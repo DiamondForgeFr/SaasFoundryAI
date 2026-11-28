@@ -45,6 +45,7 @@ export const HARNESS_ALLOWED_COMMANDS: readonly string[] = [
   `Bash(${WORKFLOW_CLI} status *)`,
   `Bash(${WORKFLOW_CLI} next *)`,
   `Bash(${WORKFLOW_CLI} help)`,
+  `Bash(${BOARD_CLI} help)`,
   ...['status', 'get-ticket', 'get-labels', 'get-complexity', 'get-parent', 'get-issue-type', 'list', 'list-incomplete-children'].map((command) => `Bash(${BOARD_CLI} ${command} *)`),
   'Bash(sf status *)',
   'Bash(sf agents list *)',
