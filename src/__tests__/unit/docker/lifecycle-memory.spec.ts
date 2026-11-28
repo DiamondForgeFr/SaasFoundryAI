@@ -8,6 +8,7 @@ import {
   isMemoryTight,
   parseMeminfo,
   parseMemoryEvents,
+  parseMemoryStat,
   parsePressure,
   parseProcessStatus,
   readMemorySample,
@@ -63,6 +64,7 @@ async function fakeMachine(root: string, options: { limit?: string; oomKill?: nu
   await writeFile(join(cgroupRoot, 'memory.peak'), `${7 * 1024 * 1024 * 1024}\n`)
   await writeFile(join(cgroupRoot, 'memory.max'), `${options.limit ?? 'max'}\n`)
   await writeFile(join(cgroupRoot, 'memory.events'), `low 0\nhigh 0\nmax 3\noom 1\noom_kill ${options.oomKill ?? 0}\noom_group_kill 0\n`)
+  await writeFile(join(cgroupRoot, 'memory.stat'), `anon ${4 * 1024 * 1024 * 1024}\nfile ${2 * 1024 * 1024 * 1024}\nkernel 1048576\nshmem 0\n`)
   return { procRoot, cgroupRoot }
 }
 
@@ -94,6 +96,8 @@ describe('lifecycle memory evidence', () => {
     expect(parsePressure('')).toBeUndefined()
     expect(parseMemoryEvents('oom 2\noom_kill 1\noom_group_kill 0\n')).toEqual({ oom: 2, oomKill: 1 })
     expect(parseMemoryEvents('')).toEqual({ oom: 0, oomKill: 0 })
+    expect(parseMemoryStat('anon 1073741824\nfile 536870912\nfile_mapped 1024\n')).toEqual({ anonMiB: 1024, fileMiB: 512 })
+    expect(parseMemoryStat('')).toEqual({})
     expect(parseProcessStatus('Name:\tchrome\nVmRSS:\t  102400 kB\n')).toEqual({ name: 'chrome', rssMiB: 100 })
     expect(parseProcessStatus('Name:\tkworker/0:1\n')).toBeUndefined()
   })
@@ -105,7 +109,7 @@ describe('lifecycle memory evidence', () => {
       at: '2026-11-28T15:52:40.000Z',
       host: { totalMiB: 15991, availableMiB: 2048, swapTotalMiB: 4096, swapFreeMiB: 3072, shmemMiB: 512 },
       pressure: { someAvg10: 12.5, fullAvg10: 4.25 },
-      container: { currentMiB: 6144, peakMiB: 7168, limitMiB: 14336, oom: 1, oomKill: 1 },
+      container: { currentMiB: 6144, anonMiB: 4096, fileMiB: 2048, peakMiB: 7168, limitMiB: 14336, oom: 1, oomKill: 1 },
       top: [
         { name: 'chrome', rssMiB: 1000 },
         { name: 'node', rssMiB: 700 },
@@ -114,7 +118,7 @@ describe('lifecycle memory evidence', () => {
     })
     const line = formatMemorySample(value)
     expect(line).toBe(
-      '[sf-memory] 15:52:40Z · host available 2.0/15.6 GiB, swap used 1.0/4.0 GiB, shm 0.5 GiB · psi some 12.50% full 4.25% · container 6.0 (peak 7.0) GiB of 14.0 GiB, oom_kill 1 · top chrome 1.0, node 0.7, WebKitWebProcess 0.2 GiB'
+      '[sf-memory] 15:52:40Z · host available 2.0/15.6 GiB, swap used 1.0/4.0 GiB, shm 0.5 GiB · psi some 12.50% full 4.25% · container 6.0 (anon 4.0, file 2.0, peak 7.0) GiB of 14.0 GiB, oom_kill 1 · top chrome 1.0, node 0.7, WebKitWebProcess 0.2 GiB'
     )
     expect(line).not.toMatch(/secret-path|must-not-leak/)
     expect(JSON.stringify(value)).not.toMatch(/secret-path|must-not-leak/)
@@ -134,6 +138,8 @@ describe('lifecycle memory evidence', () => {
     expect(isMemoryTight(sample('2026-11-28T00:00:00.000Z', 3_000, 4_000))).toBe(true)
     expect(isMemoryTight(sample('2026-11-28T00:00:00.000Z', 8_000, 4_000, 1.5))).toBe(true)
     expect(isMemoryTight({ ...sample('2026-11-28T00:00:00.000Z', 8_000, 9_000), container: { currentMiB: 9_000, limitMiB: 10_000, oom: 0, oomKill: 0 } })).toBe(true)
+    // A cgroup full of reclaimable page cache is not short of memory.
+    expect(isMemoryTight({ ...sample('2026-11-28T00:00:00.000Z', 8_000, 9_000), container: { currentMiB: 9_000, anonMiB: 3_000, fileMiB: 6_000, limitMiB: 10_000, oom: 0, oomKill: 0 } })).toBe(false)
   })
 
   it('summarizes a phase from the samples inside its window only', () => {
@@ -199,7 +205,7 @@ describe('lifecycle memory evidence', () => {
     expect(readMemorySamples(file).length).toBeGreaterThanOrEqual(3)
     const lines = stdout.trim().split('\n')
     expect(lines.length).toBeGreaterThanOrEqual(3)
-    expect(lines.every((line) => line.startsWith('[sf-memory] ') && line.includes('container 6.0 (peak 7.0) GiB of no limit'))).toBe(true)
+    expect(lines.every((line) => line.startsWith('[sf-memory] ') && line.includes('container 6.0 (anon 4.0, file 2.0, peak 7.0) GiB of no limit'))).toBe(true)
   })
 
   it('stops on its own once the lane that started it is gone', async () => {

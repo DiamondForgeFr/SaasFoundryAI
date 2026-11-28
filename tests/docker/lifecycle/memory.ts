@@ -32,7 +32,12 @@ export interface MemoryPressure {
 }
 
 export interface ContainerMemory {
+  /** Everything the cgroup is charged for, page cache included: the kernel reclaims that cache before any OOM kill. */
   currentMiB: number
+  /** Anonymous memory (heaps, stacks): what the processes really hold, from `memory.stat`. */
+  anonMiB?: number
+  /** Page cache, mostly files the lane wrote or read (node_modules, builds); reclaimable. */
+  fileMiB?: number
   peakMiB?: number
   /** Absent when the cgroup has no limit (`max`). */
   limitMiB?: number
@@ -65,6 +70,7 @@ export interface PhaseMemorySummary {
   samples: number
   minHostAvailableMiB?: number
   peakContainerMiB?: number
+  peakContainerAnonMiB?: number
   maxPressureFullAvg10?: number
   oomKill?: number
 }
@@ -124,6 +130,17 @@ export function parseMemoryEvents(text: string): { oom: number; oomKill: number 
   return { oom: count('oom'), oomKill: count('oom_kill') }
 }
 
+/** The anonymous and file-backed memory of a cgroup v2 `memory.stat` file, in MiB. */
+export function parseMemoryStat(text: string): { anonMiB?: number; fileMiB?: number } {
+  const bytes = (key: string): number | undefined => {
+    const match = new RegExp(`^${key} (\\d+)$`, 'm').exec(text)
+    return match ? Number(match[1]) : undefined
+  }
+  const anon = bytes('anon')
+  const file = bytes('file')
+  return { ...(anon === undefined ? {} : { anonMiB: toMiB(anon) }), ...(file === undefined ? {} : { fileMiB: toMiB(file) }) }
+}
+
 /** The name and resident memory of a `/proc/<pid>/status` file; undefined for a kernel thread. */
 export function parseProcessStatus(text: string): ProcessMemory | undefined {
   const name = /^Name:\s+(.+)$/m.exec(text)?.[1]?.trim()
@@ -140,6 +157,7 @@ function readContainer(cgroupRoot: string): ContainerMemory | undefined {
   const events = parseMemoryEvents(readOptional(join(cgroupRoot, 'memory.events')) ?? '')
   return {
     currentMiB: toMiB(Number(current.trim())),
+    ...parseMemoryStat(readOptional(join(cgroupRoot, 'memory.stat')) ?? ''),
     ...(peak && /^\d+$/.test(peak) ? { peakMiB: toMiB(Number(peak)) } : {}),
     ...(limit && /^\d+$/.test(limit) ? { limitMiB: toMiB(Number(limit)) } : {}),
     ...events
@@ -202,9 +220,10 @@ export function formatMemorySample(sample: MemorySample): string {
   }
   if (sample.pressure) parts.push(`psi some ${sample.pressure.someAvg10.toFixed(2)}% full ${sample.pressure.fullAvg10.toFixed(2)}%`)
   if (sample.container) {
-    const { currentMiB, peakMiB, limitMiB, oomKill } = sample.container
-    const peak = peakMiB === undefined ? '' : ` (peak ${gib(peakMiB)})`
-    parts.push(`container ${gib(currentMiB)}${peak} GiB of ${limitMiB === undefined ? 'no limit' : `${gib(limitMiB)} GiB`}, oom_kill ${oomKill}`)
+    const { currentMiB, anonMiB, fileMiB, peakMiB, limitMiB, oomKill } = sample.container
+    const detail = [anonMiB === undefined ? '' : `anon ${gib(anonMiB)}`, fileMiB === undefined ? '' : `file ${gib(fileMiB)}`, peakMiB === undefined ? '' : `peak ${gib(peakMiB)}`].filter(Boolean)
+    const breakdown = detail.length > 0 ? ` (${detail.join(', ')})` : ''
+    parts.push(`container ${gib(currentMiB)}${breakdown} GiB of ${limitMiB === undefined ? 'no limit' : `${gib(limitMiB)} GiB`}, oom_kill ${oomKill}`)
   }
   if (sample.top.length > 0) parts.push(`top ${sample.top.map((entry) => `${entry.name} ${gib(entry.rssMiB)}`).join(', ')} GiB`)
   return parts.join(' · ')
@@ -217,7 +236,9 @@ export function formatMemorySample(sample: MemorySample): string {
 export function isMemoryTight(sample: MemorySample): boolean {
   if (sample.host && sample.host.availableMiB < sample.host.totalMiB / 5) return true
   if (sample.pressure && sample.pressure.fullAvg10 >= 1) return true
-  return Boolean(sample.container?.limitMiB !== undefined && sample.container.currentMiB > sample.container.limitMiB * 0.8)
+  const container = sample.container
+  // Page cache fills any limit and is reclaimed first: only what the processes hold counts.
+  return Boolean(container?.limitMiB !== undefined && (container.anonMiB ?? container.currentMiB) > container.limitMiB * 0.8)
 }
 
 /** The memory of a phase, from the samples taken between its start and its end. */
@@ -232,12 +253,14 @@ export function summarizePhaseMemory(samples: readonly MemorySample[], startedAt
   const values = <T>(pick: (sample: MemorySample) => T | undefined): T[] => window.map(pick).filter((value): value is T => value !== undefined)
   const available = values((sample) => sample.host?.availableMiB)
   const container = values((sample) => sample.container?.currentMiB)
+  const anon = values((sample) => sample.container?.anonMiB)
   const pressure = values((sample) => sample.pressure?.fullAvg10)
   const oomKill = values((sample) => sample.container?.oomKill)
   return {
     samples: window.length,
     ...(available.length > 0 ? { minHostAvailableMiB: Math.min(...available) } : {}),
     ...(container.length > 0 ? { peakContainerMiB: Math.max(...container) } : {}),
+    ...(anon.length > 0 ? { peakContainerAnonMiB: Math.max(...anon) } : {}),
     ...(pressure.length > 0 ? { maxPressureFullAvg10: Math.max(...pressure) } : {}),
     ...(oomKill.length > 0 ? { oomKill: Math.max(...oomKill) } : {})
   }
