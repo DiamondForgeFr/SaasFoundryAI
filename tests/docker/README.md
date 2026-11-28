@@ -79,6 +79,23 @@ Every lifecycle writes a versioned timing document under `timings/` with its dec
 bounded, redacted logs, events, screenshots, and traces. CI uploads timings on success or failure for 14 days and failure diagnostics for 7 days. Browser captures are failure-only and classified as
 sensitive evidence.
 
+### Memory
+
+A lifecycle container runs PostgreSQL, the generated API and web app, and Playwright's three browsers. A lifecycle prints one `[sf-memory]` line every 15 seconds, and every 5 seconds while memory is
+tight, from a sampler process of its own (`lifecycle/memory-watch.ts`): the lane runs its long steps through `execSync`, which would keep a timer in its own process silent. Each line gives the
+machine's available memory, swap and shared memory, memory pressure (`psi`, the share of the last ten seconds tasks spent stalled on memory), the container's cgroup usage, peak, limit and `oom_kill`
+count, and the three largest process groups by name (never a command line). The same samples go to `memory/<scenario>.jsonl`, and each phase of the timing document carries a `memory` summary: the
+lowest available memory, the container's peak, the worst pressure and the `oom_kill` count. `SF_TEST_MEMORY_INTERVAL_SECONDS` changes the interval; `0` turns the sampler off.
+
+The live log matters because a hosted runner that is lost mid-step (`The runner has received a shutdown signal`, exit 137 or 143, #1279) runs none of its post steps, so it uploads no artifact. Read
+the last `[sf-memory]` lines before the kill:
+
+- available memory near zero, swap used up, pressure climbing, or an `oom_kill` above zero: the lane ran out of memory;
+- plenty of memory available and no pressure: the runner was stopped from outside, and a rerun is the remedy.
+
+In CI the container's memory limit is 2 GiB below the runner's, swap included: a blow-up is then killed inside the container, the lane fails with its own report, the post steps upload the evidence,
+and the step prints the kernel's OOM records. Local runs set no limit.
+
 The workflow builds/exports the image once in its preparation job. Matrix children only load that image, so there is one cache writer and no duplicate Playwright image build.
 
 ## Legacy signal replacement

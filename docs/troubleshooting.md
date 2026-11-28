@@ -331,6 +331,25 @@ cd warmup && npm install && cd .. && rm -rf warmup
 If a lifecycle consistently times out on a known-good machine, attach its `lifecycle-timing-*` and failure diagnostic artifacts. The stable lanes and declared budgets live in
 `tests/docker/ci-lanes.ts`; the runtime implementation lives in `tests/docker/generate-and-build.ts`.
 
+## A lifecycle job is lost with `The runner has received a shutdown signal`
+
+**Symptom** — A `*-full` lifecycle job stops in the middle of a step, usually `web E2E suite in CI mode`, with no failing test:
+
+```text
+  > web E2E suite in CI mode
+##[error]Process completed with exit code 137.
+##[error]The runner has received a shutdown signal. This can happen when the runner service is stopped, or a manually started runner is canceled.
+```
+
+The job then stays in progress and ends cancelled, and no `lifecycle-timing-*` or diagnostics artifact is uploaded.
+
+**Cause** — Either the runner ran out of memory, or it was stopped from outside. The post steps never ran, so the job log is the only evidence: the lifecycle prints an `[sf-memory]` line every 15
+seconds (every 5 while memory is tight) with the runner's available memory and swap, memory pressure, the container's usage and `oom_kill` count, and its largest processes.
+
+**Fix** — Read the last `[sf-memory]` lines before the kill. Available memory near zero, swap used up, rising pressure or an `oom_kill` above zero mean memory: report it with those lines. Plenty of
+memory and no pressure mean the runner was stopped from outside: rerun the failed jobs. The lifecycle container's memory limit is 2 GiB below the runner's, so a memory blow-up normally fails the lane
+with its own report and its artifacts instead; `tests/docker/README.md` ("Memory") describes the evidence.
+
 ## Node version mismatch in CI but not locally
 
 **Symptom** — Your local `npm test` is green; the GitHub Actions run reports a TypeScript or build error nobody sees on your machine.

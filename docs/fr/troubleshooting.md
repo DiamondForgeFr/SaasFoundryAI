@@ -308,6 +308,26 @@ Consultez les artefacts `lifecycle-timing-*` et les diagnostics d'échec. Les vo
 
 Un échec de teardown ou un test instable doit être signalé avec ses artefacts ; une simple relance réussie ne suffit pas à le faire disparaître du rapport.
 
+## Un job de cycle de vie est perdu avec `The runner has received a shutdown signal`
+
+**Symptôme** — Un job de cycle de vie `*-full` s'arrête au milieu d'une étape, le plus souvent `web E2E suite in CI mode`, sans test en échec :
+
+```text
+  > web E2E suite in CI mode
+##[error]Process completed with exit code 137.
+##[error]The runner has received a shutdown signal. This can happen when the runner service is stopped, or a manually started runner is canceled.
+```
+
+Le job reste ensuite en cours puis finit annulé, et aucun artefact `lifecycle-timing-*` ni diagnostic n'est envoyé.
+
+**Cause** — Soit le runner a manqué de mémoire, soit il a été arrêté de l'extérieur. Les étapes finales n'ont pas tourné : le journal du job est la seule trace. Le cycle de vie y écrit une ligne
+`[sf-memory]` toutes les 15 secondes (toutes les 5 quand la mémoire se raréfie) : mémoire disponible et swap du runner, pression mémoire, consommation et compteur `oom_kill` du conteneur, et ses plus
+gros processus.
+
+**Correction** — Lisez les dernières lignes `[sf-memory]` avant l'arrêt. Une mémoire disponible proche de zéro, un swap épuisé, une pression qui monte ou un `oom_kill` supérieur à zéro désignent la
+mémoire : signalez-le avec ces lignes. Beaucoup de mémoire libre et aucune pression désignent un arrêt extérieur du runner : relancez les jobs en échec. La limite mémoire du conteneur est fixée 2 Gio
+sous celle du runner : un emballement mémoire fait donc normalement échouer le cycle avec son propre rapport et ses artefacts. `tests/docker/README.md` (« Memory ») décrit ces traces.
+
 ## La CI et le poste local n'utilisent pas la même version de Node
 
 **Symptôme** — Les tests locaux passent, mais GitHub Actions échoue sur TypeScript ou le build.
