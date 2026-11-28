@@ -15,7 +15,7 @@ Sample output:
 
 ```
 - project: my-app (monorepo, v1.0.0-beta)
-- workflow: github-projects
+- workflow: github-projects (SaaSFoundry Solo: Backlog → In progress → AI testing → In review → Done)
 - srs: notion — my-app-srs
 ```
 
@@ -27,7 +27,12 @@ The token after `(` is the structure: `monorepo`, `multirepo`, or `cli`. If you 
   "version": "1.0.0-beta",
   "structure": "monorepo",
   "projectName": "my-app",
-  "workflow": { "tool": "github-projects", "workingBranch": "develop" },
+  "workflow": {
+    "tool": "github-projects",
+    "template": "SaaSFoundry Solo",
+    "workingBranch": "develop",
+    "statuses": [{ "name": "Backlog" }, { "name": "In progress" }, { "name": "AI testing" }, { "name": "In review" }, { "name": "Done" }]
+  },
   "tools": { "srs": { "enabled": true, "backend": "notion" } }
 }
 ```

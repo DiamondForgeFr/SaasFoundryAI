@@ -125,7 +125,7 @@
     ".agents/skills/sf-integration-rules/backend.md": "65dad96f9e53683b2a36f18e11f270a9da841258d8910b704bc7ac5131df718d",
     ".agents/skills/sf-integration-rules/frontend.md": "a4906c5a9149411c2d888859e4d093dd77367bb03e47b3240724d94694f98446",
     ".agents/skills/sf-integration-rules/SKILL.md": "4cafc8ea9362b98bf083152f8e173ca500eb17fa0ca3f0e32c353e284583a0e7",
-    ".agents/skills/sf-integration-rules/topology.md": "6963e6bfae2de4febd56027cc456de1ebe604515da868cb857828245a54282ca",
+    ".agents/skills/sf-integration-rules/topology.md": "ff14ff0a6597c33afa504ec830211615b0e545c0bc7733d02bece44050180199",
     ".agents/skills/sf-srs/data/clustering-rules.json": "3110294b18bf3229a320ea70f5878d18c1e874b8bbc511e61ee0c948dcf0bfee",
     ".agents/skills/sf-srs/scripts/detect-eval-signals.sh": "59bdb4d7757b91d9b7c833350f28c5d609c323fd19fe804c61a9c3a89032c481",
     ".agents/skills/sf-srs/scripts/srs-cli.sh": "2c4d6d8654dd54dfd49ee3901c5714447fcfb8042739a1a06a52fbcf943fb406",
