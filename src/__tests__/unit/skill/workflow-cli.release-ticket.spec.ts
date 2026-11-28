@@ -88,6 +88,7 @@ if [ "$1 $2" = "pr list" ]; then
   case " $* " in
     *" --base develop "*) exec cat "$data/sync" ;;
     *" --state merged "*) exec cat "$data/merged" ;;
+    *" --state all "*) exec jq -s add "$data/open" "$data/merged" ;;
     *) exec cat "$data/open" ;;
   esac
 fi
@@ -142,6 +143,7 @@ exit 1
     closingIssuesReferences: [],
     mergedAt: '2026-09-27T20:00:00Z',
     mergeCommit: { oid: mergeSha },
+    state: 'MERGED',
     ...changes
   })
   answer('open', [])
@@ -293,7 +295,7 @@ describe('sf-workflow CLI — a release ticket whose RC branch is merged and del
 
     it('refuses while a pull request of the ticket is open: a new RC is work in flight', async () => {
       sandbox = await buildSandbox()
-      sandbox.answer('open', [sandbox.releasePr({ number: 810, headRefName: 'rc-1.0.1', mergedAt: null, mergeCommit: null })])
+      sandbox.answer('open', [sandbox.releasePr({ number: 810, headRefName: 'rc-1.0.1', mergedAt: null, mergeCommit: null, state: 'OPEN' })])
       expectRefused(await move('AI testing'))
     })
 
@@ -305,12 +307,61 @@ describe('sf-workflow CLI — a release ticket whose RC branch is merged and del
       expect(res.stderr).toContain('could not be verified')
     })
 
-    it('refuses several RC branches on origin: one of them could be this ticket', async () => {
+    // #1347 — an RC branch counts only for the ticket it is tied to: here by its own commits, with no pull request
+    const pushRc = (name: string, ...subjects: string[]) => {
+      sandbox.repo.git(['checkout', '-b', name, 'develop'])
+      subjects.forEach((subject, index) => {
+        writeFileSync(path.join(sandbox.repo.dir, `${name}-${index}.txt`), `${subject}\n`)
+        sandbox.repo.git(['add', `${name}-${index}.txt`])
+        sandbox.repo.git(['commit', '-m', subject])
+      })
+      sandbox.repo.git(['push', 'origin', name])
+      sandbox.repo.git(['checkout', 'develop'])
+    }
+
+    it('picks the RC branch of the ticket among several on origin', async () => {
       sandbox = await buildSandbox()
-      sandbox.repo.git(['push', 'origin', 'develop:refs/heads/rc-2.0.0', 'develop:refs/heads/rc-2.1.0'])
+      pushRc('rc-2.0.0', 'chore(#43): release v2.0.0')
+      pushRc('rc-1.0.1', 'chore(#42): release v1.0.1')
+      sandbox.repo.git(['push', 'origin', 'develop:refs/heads/rc-2.1.0'])
+      const res = await move('AI testing')
+      expect(res.code).toBe(0)
+      expect(res.stderr).toContain('origin has rc-1.0.1')
+      expect(moves()).toEqual(['update-status 42 AI testing'])
+    })
+
+    it('still refuses several RC branches tied to the ticket', async () => {
+      sandbox = await buildSandbox()
+      pushRc('rc-1.0.1', 'chore(#42): release v1.0.1')
+      pushRc('rc-1.0.2', 'chore(#42): release v1.0.2')
       const res = await move('AI testing')
       expectRefused(res)
       expect(res.stderr).toContain('several branches')
+    })
+
+    it('refuses an RC branch tied to the ticket among others: its work cannot be told apart', async () => {
+      sandbox = await buildSandbox()
+      pushRc('rc-1.0.1', 'chore(#42): release v1.0.1', 'fix(#43): late fix')
+      const res = await move('AI testing')
+      expectRefused(res)
+      expect(res.stderr).toContain('rc-1.0.1 (#42, #43) cannot be told apart')
+    })
+
+    it('refuses when the pull requests of an RC branch cannot be read', async () => {
+      sandbox = await buildSandbox()
+      pushRc('rc-1.0.1', 'chore(#42): release v1.0.1')
+      sandbox.answer('open', null)
+      const res = await move('AI testing')
+      expectRefused(res)
+      expect(res.stderr).toContain('rc-1.0.1 (pull requests that could not be read)')
+    })
+
+    it('picks the release pull request whose title names the ticket when two merged in the same second', async () => {
+      sandbox = await buildSandbox()
+      sandbox.answer('merged', [sandbox.releasePr(), sandbox.releasePr({ number: 808, headRefName: 'rc-1.0.1', title: 'Release v1.0.1' })])
+      const res = await move('AI testing')
+      expect(res.code).toBe(0)
+      expect(res.stderr).toContain('(#807, rc-1.0.0')
     })
 
     it('refuses a bundled child of the release ticket: the proof is the ticket own', async () => {
@@ -404,10 +455,31 @@ describe('sf-workflow CLI — a release ticket whose RC branch is merged and del
 
     it('refuses while a draft of a new RC is open', async () => {
       sandbox = await buildSandbox({ status: 'AI testing' })
-      sandbox.answer('open', [sandbox.releasePr({ number: 810, headRefName: 'rc-1.0.1', isDraft: true, mergedAt: null, mergeCommit: null })])
+      sandbox.answer('open', [sandbox.releasePr({ number: 810, headRefName: 'rc-1.0.1', isDraft: true, mergedAt: null, mergeCommit: null, state: 'OPEN' })])
       const res = await move('In review')
       expect(res.code).toBe(2)
       expect(res.stderr).toContain('requires a non-draft PR')
+      expect(moves()).toEqual([])
+    })
+
+    // #1347 — two RC branches with an open pull request each that closes the ticket: its title decides
+    const openRc = (number: number, headRefName: string, changes: Record<string, unknown> = {}) =>
+      sandbox.releasePr({ number, headRefName, isDraft: false, mergedAt: null, mergeCommit: null, state: 'OPEN', ...changes })
+
+    it('picks the open release pull request whose title names the ticket', async () => {
+      sandbox = await buildSandbox({ status: 'AI testing' })
+      sandbox.answer('open', [openRc(811, 'rc-1.0.2', { title: 'Release v1.0.2', isDraft: true }), openRc(810, 'rc-1.0.1')])
+      const res = await move('In review')
+      expect(res.code).toBe(0)
+      expect(moves()).toEqual(['update-status 42 In review'])
+    })
+
+    it('still refuses two open release pull requests whose titles both name the ticket', async () => {
+      sandbox = await buildSandbox({ status: 'AI testing' })
+      sandbox.answer('open', [openRc(811, 'rc-1.0.2'), openRc(810, 'rc-1.0.1')])
+      const res = await move('In review')
+      expect(res.code).toBe(2)
+      expect(res.stderr).toContain('ambiguous or unknown PR draft state')
       expect(moves()).toEqual([])
     })
 

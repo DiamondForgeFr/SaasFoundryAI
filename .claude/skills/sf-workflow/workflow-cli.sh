@@ -744,8 +744,9 @@ check_bundled_pr_parent_guard() {
 # AI Testing with its work uncommitted, or committed and never pushed, and its test report then described
 # code that nobody else could fetch. The guard reads it from git alone, so it holds for every tool. It
 # fires on `→ AI testing` from any status, which covers the Human Testing loop "fix, commit, push, return
-# to AI Testing". It asks GitHub one thing: whether a release ticket with no branch left is verified merged
-# (release_ticket_shipped, #1321). Escape hatch: SF_WORKFLOW_BYPASS_PUSHED_GUARD=1.
+# to AI Testing". It asks GitHub two things: which ticket an RC branch belongs to (release_branch_tickets, #1347),
+# and whether a release ticket with no branch left is verified merged (release_ticket_shipped, #1321). Escape
+# hatch: SF_WORKFLOW_BYPASS_PUSHED_GUARD=1.
 
 # The jq definitions that turn workflow.branchNaming into branch regexes, as the PR guards read them: the
 # ticket placeholder is replaced by the ticket's number, `{description}` by `.+`, and everything else is
@@ -797,6 +798,18 @@ PR_OWN_BRANCH_JQ_DEFS='
       or ($stacked and .isCrossRepository == false and (.baseRefName | type) == "string" and .baseRefName != $release_branch));
 '
 
+# Several release pull requests that close the ticket (#1347): two RC branches open at once, or two merged in the same
+# second. The ticket's own number in the title breaks the tie (`type(#N): …` or `[#N] …`, as verify_release_merge
+# reads it), and nothing else: when it narrows them to none or leaves several, they stay as they were and the caller
+# refuses the ambiguity as before. Read on an array of {pr: <gh pr object>}.
+RELEASE_TIE_JQ_DEFS='
+  def title_names_ticket($t): (.title // "") | type == "string"
+    and test("^\\[#" + $t + "\\](?:\\s|$)|^[[:alnum:]_.-]+\\(#" + $t + "\\)!?:");
+  def prefer_titled_release($t):
+    if length > 1 and ([.[] | select(.pr | title_names_ticket($t))] | length) == 1
+    then [.[] | select(.pr | title_names_ticket($t))] else . end;
+'
+
 # One branch regex per line: the branches that deliver ticket $1 (feature, fix), "any" for a delivery branch
 # of any ticket, "release" for the release branches. Nothing when the naming has no usable pattern.
 delivery_branch_patterns() {
@@ -816,6 +829,83 @@ branch_follows() {
     if [[ -n "$re" && "$branch" =~ $re ]]; then return 0; fi
   done <<<"$patterns"
   return 1
+}
+
+# The tickets an RC branch is tied to (#1347). Its name carries no ticket number, so an RC branch counts only for
+# the release ticket it belongs to, never for any ticket. The tie is read, in this order, from:
+#   - its pull requests into the release branch, open or merged, from this repository: the ticket of each
+#     `Closes #N` line and the ticket its title names (`type(#N): …` or `[#N] …`);
+#   - when it has none, its commits that neither the working nor the release branch of origin has (as checkout $3
+#     knows them, $4 holds their ids): the ticket of each `type(#N): …` or `[#N] …` subject.
+# $1 is the branch, $2 its commit. Prints the tickets, sorted and separated by spaces (nothing when it names none),
+# or `?` when its pull requests could not be read: an unknown tie is never this ticket's, nor proof that it is not.
+release_branch_tickets() {
+  local branch=$1 sha=$2 dir=$3 bases=$4 release payload tickets base subjects
+  local -a known=()
+  release=$(jq -r '.workflow.releaseBranch // .mainBranch // "master"' .saasfoundry.json 2>/dev/null)
+  payload=$(gh pr list --state all --head "$branch" --limit 100 --json number,title,headRefName,baseRefName,isCrossRepository,body,state 2>/dev/null </dev/null) || {
+    echo "?"
+    return 0
+  }
+  tickets=$(printf '%s' "$payload" | jq -r --arg b "$branch" --arg release "$release" '
+    if type != "array" then error("Expected PR array") else . end
+    | [.[] | select(.headRefName == $b and .baseRefName == $release and .isCrossRepository == false
+        and (.state == "OPEN" or .state == "MERGED"))]
+    | if length == 0 then "none"
+      else [.[] | ([(.body // "") | scan("(?im)^\\s*closes\\s+#([1-9][0-9]*)\\s*$") | .[0]]
+               + [(.title // "") | capture("^\\[#(?<a>[1-9][0-9]*)\\](?:\\s|$)|^[[:alnum:]_.-]+\\(#(?<b>[1-9][0-9]*)\\)!?:") | (.a // .b)])[]]
+        | unique | join(" ") end' 2>/dev/null) || {
+    echo "?"
+    return 0
+  }
+  if [[ "$tickets" != none ]]; then
+    echo "$tickets"
+    return 0
+  fi
+  # No pull request: the commits of the branch, as far as this clone has them. A base it does not have proves nothing.
+  [[ -n "$sha" ]] && git -C "$dir" cat-file -e "${sha}^{commit}" 2>/dev/null </dev/null || return 0
+  for base in $bases; do
+    git -C "$dir" cat-file -e "${base}^{commit}" 2>/dev/null </dev/null && known+=("$base")
+  done
+  [[ ${#known[@]} -gt 0 ]] || return 0
+  subjects=$(git -C "$dir" log --no-merges --format=%s "$sha" --not "${known[@]}" 2>/dev/null </dev/null) || return 0
+  printf '%s\n' "$subjects" \
+    | sed -nE -e 's/^\[#([1-9][0-9]*)\]([[:space:]].*)?$/\1/p' -e 's/^[[:alnum:]_.-]+\(#([1-9][0-9]*)\)!?:.*/\1/p' \
+    | sort -un | paste -sd ' ' -
+}
+
+# How the tickets of an RC branch ($1, from release_branch_tickets) stand to ticket $2: `own` when it is tied to that
+# ticket alone, `ambiguous` when it is tied to it among others or its tie could not be read, `other` otherwise.
+release_tie_kind() {
+  local tickets=" $1 " ticket=$2
+  if [[ "$1" == "?" ]]; then
+    echo ambiguous
+  elif [[ "$1" == "$ticket" ]]; then
+    echo own
+  elif [[ "$tickets" == *" ${ticket} "* ]]; then
+    echo ambiguous
+  else
+    echo other
+  fi
+}
+
+# An RC branch tie in words, for the refusals: "#42, #43", "no ticket", or "pull requests that could not be read".
+describe_release_tie() {
+  case "$1" in
+    "?") echo "pull requests that could not be read" ;;
+    "") echo "no ticket" ;;
+    *) local t=$1; echo "#${t// /, #}" ;;
+  esac
+}
+
+# The refusal of a ticket that has no branch but unsettled RC branches: one of them may hold its work.
+# $1 the refusal prefix, $2 the ticket, $3 the release branch, then one "<branch> (<tie>)" per RC branch.
+report_unsettled_release_branches() {
+  local refusal=$1 owner=$2 release_branch=$3
+  shift 3
+  echo -e "${RED}${refusal}: origin holds no branch of #${owner} alone, and its RC branch(es) $* cannot be told apart from #${owner}'s work.${NC}" >&2
+  echo "  An RC branch belongs to one ticket: its pull request into ${release_branch} names it in its title and on one line that reads \`Closes #<ticket>\`, or, with no pull request, its own commits name it (\`chore(#<ticket>): …\`)." >&2
+  echo "  Make that tie name one ticket (or retry once GitHub answers), then retry." >&2
 }
 
 # The ticket whose delivery branch carries ticket $1's work when $1 has no open PR of its own and one
@@ -848,8 +938,9 @@ check_pushed_commits_guard() {
   local hatch
   hatch=$(developer_hatch_line "Pushed-commits guard" 2>&1)
   local refusal="✗ Ticket #${ticket} cannot enter 'AI Testing'"
-  local nature owner=$ticket parent patterns any_patterns current origin_heads
-  local target_branch release_branch mode dir branch="" host_status
+  local nature owner=$ticket parent patterns release_patterns any_patterns current origin_heads
+  local target_branch release_branch mode dir branch="" host_status base_shas current_tie="" current_is_rc=false
+  local -a unsettled_rcs=()
   local shipped_notice="→ Ticket #${ticket} is a release ticket and its RC branch is gone from origin: its pull request is verified merged into the release branch"
 
   if ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
@@ -884,7 +975,8 @@ check_pushed_commits_guard() {
     echo "$hatch" >&2
     return 1
   fi
-  patterns+=$'\n'$(delivery_branch_patterns release)
+  # An RC branch carries no ticket number: it counts only for the release ticket it is tied to (#1347)
+  release_patterns=$(delivery_branch_patterns release)
   any_patterns=$(delivery_branch_patterns any)
 
   current=$(git symbolic-ref --short -q HEAD) || current=""
@@ -905,9 +997,21 @@ check_pushed_commits_guard() {
   target_branch=$(jq -r '.workflow.prTargetBranch // empty' .saasfoundry.json 2>/dev/null)
   release_branch=$(jq -r '.workflow.releaseBranch // .mainBranch // "master"' .saasfoundry.json 2>/dev/null)
   dir=$(pwd)
+  # The commits an RC branch shares with the working and the release branch tie it to no ticket
+  base_shas=$(awk -v a="refs/heads/${WORKING_BRANCH}" -v b="refs/heads/${release_branch}" '$2 == a || $2 == b {print $1}' <<<"$origin_heads")
   if branch_follows "$current" "$patterns"; then
     mode=branch
     branch=$current
+  elif [[ -n "$release_patterns" ]] && branch_follows "$current" "$release_patterns"; then
+    current_is_rc=true
+    current_tie=$(release_branch_tickets "$current" "$(git rev-parse HEAD 2>/dev/null)" "$dir" "$base_shas")
+    if [[ "$(release_tie_kind "$current_tie" "$owner")" == own ]]; then
+      mode=branch
+      branch=$current
+    else
+      # An RC branch of another ticket, or of none, holds no work of this one
+      mode=other
+    fi
   elif branch_follows "$current" "$any_patterns"; then
     # Another ticket's branch holds none of this ticket's work, but a worktree may hold its branch (#1345)
     mode=other
@@ -917,7 +1021,10 @@ check_pushed_commits_guard() {
     mode=host
   fi
 
-  local line name sha
+  # The branches of origin that carry the work: the ticket's own, and the RC branches tied to it alone. An RC branch
+  # tied to it among other tickets, or whose tie cannot be read, is unsettled: it never counts, and it refuses the
+  # move when the ticket has no other branch, rather than letting a shipped release stand in for work in flight.
+  local line name sha tie
   local -a names=() shas=()
   while IFS= read -r line; do
     sha=${line%%$'\t'*}
@@ -926,6 +1033,15 @@ check_pushed_commits_guard() {
     if branch_follows "$name" "$patterns"; then
       names+=("$name")
       shas+=("$sha")
+    elif [[ -n "$release_patterns" ]] && branch_follows "$name" "$release_patterns"; then
+      tie=$(release_branch_tickets "$name" "$sha" "$dir" "$base_shas")
+      case "$(release_tie_kind "$tie" "$owner")" in
+        own)
+          names+=("$name")
+          shas+=("$sha")
+          ;;
+        ambiguous) unsettled_rcs+=("${name} ($(describe_release_tie "$tie"))") ;;
+      esac
     fi
   done <<<"$origin_heads"
 
@@ -937,7 +1053,8 @@ check_pushed_commits_guard() {
         "worktree "*) wt_path=${line#worktree } ;;
         "branch refs/heads/"*)
           wt_branch=${line#branch refs/heads/}
-          if branch_follows "$wt_branch" "$patterns"; then
+          if branch_follows "$wt_branch" "$patterns" || { [[ -n "$release_patterns" ]] && branch_follows "$wt_branch" "$release_patterns" \
+            && [[ "$(release_tie_kind "$(release_branch_tickets "$wt_branch" "$(git rev-parse -q --verify "refs/heads/${wt_branch}" 2>/dev/null </dev/null)" "$dir" "$base_shas")" "$owner")" == own ]]; }; then
             found=$((found + 1))
             found_path=$wt_path
             found_branch=$wt_branch
@@ -955,7 +1072,12 @@ check_pushed_commits_guard() {
       branch=$found_branch
     elif [[ "$mode" == other ]]; then
       # Only the working branch falls back on origin alone: a checkout on another ticket's branch may hold this work by mistake
-      echo -e "${RED}${refusal}: this checkout is on ${current}, which delivers another ticket (the commits of #${owner} are on its own branch), and no worktree of this repository holds a branch of #${owner}.${NC}" >&2
+      if [[ "$current_is_rc" == true ]]; then
+        echo -e "${RED}${refusal}: this checkout is on the RC branch ${current}, which is tied to $(describe_release_tie "$current_tie") and not to #${owner} alone, and no worktree of this repository holds a branch of #${owner}.${NC}" >&2
+        echo "  An RC branch belongs to the ticket that its pull request into ${release_branch} names (title and \`Closes #<ticket>\`), or, with no pull request, that its own commits name." >&2
+      else
+        echo -e "${RED}${refusal}: this checkout is on ${current}, which delivers another ticket (the commits of #${owner} are on its own branch), and no worktree of this repository holds a branch of #${owner}.${NC}" >&2
+      fi
       echo "  Switch to the branch of #${owner}, or run the command from the checkout that holds it." >&2
       echo "$hatch" >&2
       return 1
@@ -963,6 +1085,11 @@ check_pushed_commits_guard() {
       echo -e "${YELLOW}⚠ Pushed-commits check for #${ticket}: this checkout is on ${current} and no worktree holds a branch of #${owner}; only origin was checked, and origin has ${names[0]} (${shas[0]:0:8}). The work itself is not in this checkout.${NC}" >&2
       return 0
     elif [[ ${#names[@]} -eq 0 ]]; then
+      if [[ ${#unsettled_rcs[@]} -gt 0 ]]; then
+        report_unsettled_release_branches "$refusal" "$owner" "$release_branch" "${unsettled_rcs[@]}"
+        echo "$hatch" >&2
+        return 1
+      fi
       if [[ "$owner" == "$ticket" ]] && release_ticket_shipped "$ticket"; then
         echo "$shipped_notice (#${RELEASE_PR}, ${RELEASE_HEAD_REF} at ${RELEASE_HEAD_SHA:0:8})." >&2
         return 0
@@ -981,6 +1108,11 @@ check_pushed_commits_guard() {
     # A branch the host named (worktree-agent-<id>): its work is pushed to the ticket's branch with HEAD:<branch>
     local head_sha idx pick=-1 at_head=0
     head_sha=$(git rev-parse HEAD 2>/dev/null)
+    if [[ ${#names[@]} -eq 0 && ${#unsettled_rcs[@]} -gt 0 ]]; then
+      report_unsettled_release_branches "$refusal" "$owner" "$release_branch" "${unsettled_rcs[@]}"
+      echo "$hatch" >&2
+      return 1
+    fi
     if [[ ${#names[@]} -eq 0 ]]; then
       # A shipped release, as long as this checkout holds no work that neither the release nor origin has
       if [[ "$owner" == "$ticket" ]] && release_ticket_shipped "$ticket"; then
@@ -1193,7 +1325,7 @@ get_pr_for_ticket() {
     --json number,title,headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository,baseRefName,body,mergedAt,mergeCommit,closingIssuesReferences 2>/dev/null) || return 1
   echo "$payload" | jq -r \
     --arg t "$ticket" --arg working "$WORKING_BRANCH" --arg state "$state" --arg listing "$listing" \
-    --slurpfile manifest .saasfoundry.json "${PR_RESOLVES_JQ_DEFS}${PR_OWN_BRANCH_JQ_DEFS}"'
+    --slurpfile manifest .saasfoundry.json "${PR_RESOLVES_JQ_DEFS}${PR_OWN_BRANCH_JQ_DEFS}${RELEASE_TIE_JQ_DEFS}"'
       def literal:
         explode | map(. as $c | if [92,46,94,36,124,63,42,43,40,41,91,93,123,125] | index($c)
           then [92,$c] else [$c] end) | flatten | implode;
@@ -1236,10 +1368,12 @@ get_pr_for_ticket() {
                     ((.pr.mergedAt | try fromdateiso8601 catch null) | type) != "number")
                   then error("Merged release PR is missing mergedAt")
                   else ($release_matches | sort_by(.pr.mergedAt | fromdateiso8601) | reverse) as $ordered
-                    | if (($ordered | length) > 1
-                        and ($ordered[0].pr.mergedAt | fromdateiso8601) == ($ordered[1].pr.mergedAt | fromdateiso8601))
+                    # Merged in the same second: the one whose title names the ticket (#1347)
+                    | ([$ordered[] | select((.pr.mergedAt | fromdateiso8601) == ($ordered[0].pr.mergedAt | fromdateiso8601))]
+                       | prefer_titled_release($t)) as $latest
+                    | if ($latest | length) > 1
                       then error("Latest release PR is ambiguous")
-                      else $ordered[0].pr
+                      else $latest[0].pr
                         | if ((.number | type) == "number"
                           and (.mergeCommit.oid | type) == "string" and (.mergeCommit.oid | test("^[0-9a-f]{40}$"))
                           and (.headRefOid | type) == "string" and (.headRefOid | test("^[0-9a-f]{40}$"))
@@ -1258,7 +1392,9 @@ get_pr_for_ticket() {
                   | select((.mergedAt | type) == "string" and (.mergedAt | length) > 0)
                   | (.number | tostring)][0] // empty
                 end
-            else [$matches[] | (.pr.number | tostring)]
+            # Several open release PRs that close the ticket: the one whose title names it (#1347)
+            else [(($matches | map(select(.is_release | not))) + ($matches | map(select(.is_release)) | prefer_titled_release($t)))[]
+                  | (.pr.number | tostring)]
               | if $listing == "all" then (if length > 0 then join(" ") else empty end) else .[0] // empty end
             end
         else error("Expected PR array") end
@@ -1587,11 +1723,12 @@ check_pr_existence_guard() {
     echo "Error: nature:bundled-pr tickets cannot enter Human Testing or In Review; use AI Testing → Done." >&2
     return 1
   fi
-  payload=$(gh pr list --state open --limit 1000 --json number,headRefName,baseRefName,isDraft,isCrossRepository,body,closingIssuesReferences 2>/dev/null) || {
+  payload=$(gh pr list --state open --limit 1000 --json number,title,headRefName,baseRefName,isDraft,isCrossRepository,body,closingIssuesReferences 2>/dev/null) || {
     echo "Error: unable to verify PR state; no status transition was made." >&2; return 1;
   }
-  # The ticket's own branch whatever it targets (#1280), or else the PR that resolves it among others (#1093)
-  matches=$(echo "$payload" | jq -ce --arg t "$ticket" --slurpfile manifest .saasfoundry.json "${PR_RESOLVES_JQ_DEFS}${PR_OWN_BRANCH_JQ_DEFS}"'
+  # The ticket's own branch whatever it targets (#1280), or else the PR that resolves it among others (#1093).
+  # Several open release PRs that close it: the one whose title names it (#1347).
+  matches=$(echo "$payload" | jq -ce --arg t "$ticket" --slurpfile manifest .saasfoundry.json "${PR_RESOLVES_JQ_DEFS}${PR_OWN_BRANCH_JQ_DEFS}${RELEASE_TIE_JQ_DEFS}"'
     def literal:
       explode | map(. as $c | if [92,46,94,36,124,63,42,43,40,41,91,93,123,125] | index($c)
         then [92,$c] else [$c] end) | flatten | implode;
@@ -1615,14 +1752,12 @@ check_pr_existence_guard() {
     | ($manifest[0].workflow.branchNaming.release // "rc-{version}" | release_pattern) as $release_pattern
     | ($manifest[0].workflow.releaseBranch // $manifest[0].mainBranch // "master") as $release_branch
     | if ($payload | type) == "array" then
-        [$payload[] | select(
-          own_branch_pr($patterns; $delivery_branch; $release_branch; true)
-          or
-          ((.headRefName | type) == "string"
-            and (.headRefName | test($release_pattern))
-            and .baseRefName == $release_branch
-            and [.body // "" | scan("(?im)^\\s*closes\\s+#([1-9][0-9]*)\\s*$") | .[0]] == [$t])
-        )] as $own
+        ([$payload[] | select(own_branch_pr($patterns; $delivery_branch; $release_branch; true))]
+         + ([$payload[] | select((.headRefName | type) == "string"
+              and (.headRefName | test($release_pattern))
+              and .baseRefName == $release_branch
+              and [.body // "" | scan("(?im)^\\s*closes\\s+#([1-9][0-9]*)\\s*$") | .[0]] == [$t])
+            | {pr: .}] | prefer_titled_release($t) | map(.pr))) as $own
         | if ($own | length) > 0 then $own
           else [$payload[] | select(.baseRefName == $delivery_branch and .isCrossRepository == false
               and (.headRefName | type) == "string" and (.headRefName | test($release_pattern) | not) and resolves_ticket($t))] end
@@ -1888,6 +2023,17 @@ sync_pr_merge() {
     echo "Pull request #${pr_number} was not merged into the configured PR target; nothing to synchronize."
     return 0
   }
+  # The release branch merged back into the working branch (#1347): its head names no ticket, and it delivers
+  # none. The release ticket goes to Done through update-status, whose guard reads this merge. Before #1347 the
+  # check failed on every sync-back (#1320) with "the merged branch does not identify exactly one ticket".
+  local working_branch release_branch
+  working_branch=$(jq -r '.workflow.workingBranch // "develop"' .saasfoundry.json 2>/dev/null)
+  release_branch=$(jq -r '.workflow.releaseBranch // .mainBranch // "master"' .saasfoundry.json 2>/dev/null)
+  if [[ -n "$release_branch" && "$release_branch" != "$working_branch" ]] \
+    && echo "$event" | jq -e --arg head "$release_branch" --arg base "$working_branch" '.head == $head and .base == $base' >/dev/null 2>&1; then
+    echo "::notice::Pull request #${pr_number} merges the release branch ${release_branch} back into ${working_branch}: a synchronization delivers no ticket, so it is skipped. The release ticket moves to Done with workflow-cli.sh update-status <ticket> Done, whose guard checks this merge."
+    return 0
+  fi
   live=$(gh pr view "$pr_number" --repo "$repo" --json number,state,headRefName,baseRefName,isCrossRepository,mergeCommit,body,closingIssuesReferences 2>/dev/null) || {
     echo "Error: unable to fetch live PR metadata; no ticket changed." >&2; return 2;
   }
