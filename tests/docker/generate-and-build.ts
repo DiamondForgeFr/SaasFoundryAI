@@ -46,7 +46,8 @@ import { isNpmEnvironmentFailure } from './lifecycle/npm-network'
 import { runSupervisedProcess, startSupervisedProcess } from './lifecycle/process'
 import { startPrivatePostgres, type PrivatePostgres } from './lifecycle/postgres'
 import { runProductPhase } from './lifecycle/product'
-import { finishLifecyclePhase, startLifecyclePhase, startLifecycleTiming, writeLifecycleTiming, type LifecycleTimingStart } from './lifecycle/timings'
+import { readMemorySamples, recordMemorySample, startMemoryWatch, summarizePhaseMemory, type MemoryWatch, type PhaseMemorySummary } from './lifecycle/memory'
+import { finishLifecyclePhase, lifecycleArtifactsRoot, startLifecyclePhase, startLifecycleTiming, writeLifecycleTiming, type LifecycleTimingStart } from './lifecycle/timings'
 import { canonicalTreeDigest } from './legacy-release-fixture'
 import {
   ALL_SCENARIOS,
@@ -77,6 +78,22 @@ let ACTIVE_SCENARIO_DEADLINE: number | undefined
 let ACTIVE_LIFECYCLE_TIMING: LifecycleTimingStart | undefined
 /** The first step of the running scenario that failed on the npm install environment, not on the product (#1198). */
 let ACTIVE_ENVIRONMENT_FAILURE: string | undefined
+/**
+ * The lane's memory sampler (#1279). `SF_TEST_MEMORY_INTERVAL_SECONDS` sets its interval
+ * (15 s by default) and `0` turns it off.
+ */
+let MEMORY_WATCH: MemoryWatch | undefined
+const MEMORY_INTERVAL_SECONDS = Number(process.env.SF_TEST_MEMORY_INTERVAL_SECONDS ?? 15)
+
+/** A silent sample at a phase boundary, so even a phase shorter than the interval has memory evidence. */
+function sampleMemoryBoundary(): void {
+  if (MEMORY_WATCH) recordMemorySample(MEMORY_WATCH.file, {}, () => undefined)
+}
+
+function phaseMemory(startedAt: string, finishedAt: string): PhaseMemorySummary | undefined {
+  if (!MEMORY_WATCH) return undefined
+  return summarizePhaseMemory(readMemorySamples(MEMORY_WATCH.file), startedAt, finishedAt)
+}
 
 function scenarioDeadline(timeoutSeconds: number): number {
   return ACTIVE_SCENARIO_DEADLINE ?? Date.now() + timeoutSeconds * 1_000
@@ -997,14 +1014,17 @@ async function runCliScenario(scenario: CliScenario): Promise<boolean> {
  */
 async function runStep<T>(label: string, fn: () => Promise<T> | T): Promise<T> {
   const phase = startLifecyclePhase(label)
+  sampleMemoryBoundary()
   console.log(`  > ${label}`)
   try {
     const value = await fn()
-    ACTIVE_LIFECYCLE_TIMING?.phases.push(finishLifecyclePhase(phase, 'passed'))
+    sampleMemoryBoundary()
+    ACTIVE_LIFECYCLE_TIMING?.phases.push(finishLifecyclePhase(phase, 'passed', phaseMemory))
     console.log(`    Done`)
     return value
   } catch (err) {
-    ACTIVE_LIFECYCLE_TIMING?.phases.push(finishLifecyclePhase(phase, 'failed'))
+    sampleMemoryBoundary()
+    ACTIVE_LIFECYCLE_TIMING?.phases.push(finishLifecyclePhase(phase, 'failed', phaseMemory))
     const detail = formatErrorDetails(err)
     if (isNpmEnvironmentFailure(detail)) {
       ACTIVE_ENVIRONMENT_FAILURE ??= label
@@ -1743,6 +1763,13 @@ async function main() {
   process.once('SIGINT', onSigint)
   process.once('SIGTERM', onSigterm)
 
+  // Memory goes to the live log as the lane runs: a runner lost mid-step uploads nothing, so a
+  // file alone would not say whether the machine ran out of memory (#1279).
+  if (Number.isFinite(MEMORY_INTERVAL_SECONDS) && MEMORY_INTERVAL_SECONDS > 0) {
+    const file = join(lifecycleArtifactsRoot(), 'memory', `${SCENARIO_ENV.replace(/[^\w.-]+/g, '_')}.jsonl`)
+    MEMORY_WATCH = startMemoryWatch({ file, intervalMs: MEMORY_INTERVAL_SECONDS * 1_000 })
+  }
+
   for (const [index, scenario] of scenarios.entries()) {
     if (LIFECYCLE_ABORT.signal.aborted) break
     // [sf-progress] markers are the greppable progress contract for agent
@@ -1784,6 +1811,8 @@ async function main() {
       ACTIVE_ENVIRONMENT_FAILURE = undefined
     }
   }
+
+  MEMORY_WATCH?.stop()
 
   // Final report
   console.log(`\n${'='.repeat(60)}`)
