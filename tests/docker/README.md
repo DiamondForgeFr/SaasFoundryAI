@@ -83,9 +83,13 @@ sensitive evidence.
 
 A lifecycle container runs PostgreSQL, the generated API and web app, and Playwright's three browsers. A lifecycle prints one `[sf-memory]` line every 15 seconds, and every 5 seconds while memory is
 tight, from a sampler process of its own (`lifecycle/memory-watch.ts`): the lane runs its long steps through `execSync`, which would keep a timer in its own process silent. Each line gives the
-machine's available memory, swap and shared memory, memory pressure (`psi`, the share of the last ten seconds tasks spent stalled on memory), the container's cgroup usage, peak, limit and `oom_kill`
-count, and the three largest process groups by name (never a command line). The same samples go to `memory/<scenario>.jsonl`, and each phase of the timing document carries a `memory` summary: the
-lowest available memory, the container's peak, the worst pressure and the `oom_kill` count. `SF_TEST_MEMORY_INTERVAL_SECONDS` changes the interval; `0` turns the sampler off.
+machine's available memory, swap and shared memory, memory pressure (`psi`, the share of the last ten seconds tasks spent stalled on memory), the container's cgroup usage (split into `anon`, what the
+processes hold, and `file`, page cache the kernel reclaims before any kill), peak, limit and `oom_kill` count, and the three largest process groups by name (never a command line). The same samples go
+to `memory/<scenario>.jsonl`, and each phase of the timing document carries a `memory` summary: the lowest available memory, the container's peak and anonymous peak, the worst pressure and the
+`oom_kill` count. `SF_TEST_MEMORY_INTERVAL_SECONDS` changes the interval; `0` turns the sampler off.
+
+The first sampled run (local, `new-multirepo-full`, 2026-11-28) showed where the memory goes: the lane stays under 2.6 GiB until the WebKit project of the web E2E suite, where one `WPEWebProcess` grew
+from 0.5 to 9.4 GiB in about 30 seconds, then fell back when its test ended; the container peaked at 10.6 GiB and the machine had 2.5 of 15.7 GiB left.
 
 The live log matters because a hosted runner that is lost mid-step (`The runner has received a shutdown signal`, exit 137 or 143, #1279) runs none of its post steps, so it uploads no artifact. Read
 the last `[sf-memory]` lines before the kill:
