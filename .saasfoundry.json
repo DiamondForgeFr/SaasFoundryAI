@@ -153,7 +153,7 @@
     ".agents/skills/sf-workflow/scripts/plan.sh": "cec9907f9800b41a22251352ef8cc2d589a6e55212f75ce743dcbc1f7a9cbac6",
     ".agents/skills/sf-workflow/SKILL.md": "22cd37cac6bee7955184333cd55bebb8e2dc78464dd660f08b600452a14dcb52",
     ".agents/skills/sf-workflow/statuses/1-backlog.md": "8f85751b2dc1371f416d06518c5316fc213485bf6049015b7890f0c4acb1d213",
-    ".agents/skills/sf-workflow/workflow-cli.sh": "f4c8ced4d73025bea97fa5d22cd7f2deabb0623e7265d8782339604f5df891dd",
+    ".agents/skills/sf-workflow/workflow-cli.sh": "f7dd3e2bbbfbc0b187fd364c9592965ee9a382cd4a1e7c3b597dc50af23e8765",
     ".claude/rules/claude-code.md": "2eafdde282421c15bfea3645b722ac0dfffbe0c5c04c3ce7fe3763b341717178",
     ".claude/agents/sf-light.md": "e8304d2408100d144ce2c7919ea559dc04073057385ec1624b531a25e894a05b",
     ".claude/agents/sf-edit.md": "473dd0e265d0788b1aca0e37c34ade429fd40158a146f1988d6df70818b21594",
@@ -187,7 +187,7 @@
     ".agents/skills/sf-srs/reference/spawning.md": "2fb19bcdb16bbe89041c15e3e25915600e27d4f6110a3ff457a897d3f31c62cc",
     ".agents/skills/sf-srs/reference/writing.md": "ac890c9cad6ed69394b3b414d6b24b64511ec59bdbca09ce921bd15eba415fe8",
     ".agents/skills/sf-workflow/reference/delegation.md": "a37f53af0dd668a30b30601aa4d158adfb93b44277c3c8076a7adf330afbcffc",
-    ".agents/skills/sf-workflow/reference/pull-requests.md": "8dcfaad9c98eabb71dab6d73bab9d570fd1405e0dd73a2acf368de6b7b2a86f6",
+    ".agents/skills/sf-workflow/reference/pull-requests.md": "298e747b4e5a9cd3b65d8c6e54b1d13fc9f8656b1b6c1eecd154fe5c7deef2db",
     ".agents/skills/sf-workflow/reference/ui-gate.md": "168e8bda9d280b905d8aed365f68945acdf36bbfa1a64dbfdef0432b68eca4ea"
   },
   "manifestVersion": 4

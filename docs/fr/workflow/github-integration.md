@@ -136,7 +136,13 @@ request nomme le ticket (`chore(#42): release v1.0.0`) et son corps porte une li
 
 Fusionnez la pull request de synchronisation avec `gh pr merge <N> --merge`. Nommez la méthode : le bouton GitHub garde la dernière utilisée, et un rebase ou un squash d'arbres identiques ne fusionne
 rien, alors que GitHub affiche la pull request comme fusionnée. Le garde-fou de Done ignore une telle pull request, et en exige exactement une dont le merge commit a deux parents et porte le commit de
-release.
+release. La vérification `sync-review` ignore cette pull request une fois fusionnée, et sa notice dit pourquoi : sa tête est la branche de release, qui ne nomme aucun ticket et n'en livre aucun.
+
+Une branche RC ne porte pas de numéro de ticket : elle ne compte donc que pour le ticket auquel elle est liée, celui que nomme sa pull request vers la branche de release (titre et ligne `Closes`), ou,
+tant qu'elle n'a pas de pull request, celui que nomment ses propres commits (`chore(#42): release v1.0.0` ; les commits que la branche de travail ou de release a déjà ne comptent pas). Plusieurs
+branches RC peuvent être sur origin en même temps, et une branche RC ne tient jamais lieu de la branche d'un autre ticket. Une branche RC liée au ticket parmi d'autres (un titre et une ligne `Closes`
+qui divergent, des commits de deux tickets), ou dont GitHub ne renvoie pas les pull requests, refuse le passage quand le ticket n'a pas d'autre branche. Quand plusieurs pull requests de release
+ferment le ticket (deux ouvertes à la fois, ou deux fusionnées dans la même seconde), celle dont le titre le nomme est retenue ; deux qui le nomment toutes deux sont toujours refusées.
 
 Quand le ticket n'a pas été déplacé à temps, la branche RC est déjà supprimée : il n'y a plus rien à pousser, et aucune pull request ne peut être ouverte. Les garde-fous d'AI testing et d'In review
 acceptent alors sa pull request RC **vérifiée fusionnée dans la branche de release** : une pull request de ce dépôt dont le merge commit a deux parents, garde la tête de la RC et son arbre, nomme le

@@ -6,7 +6,8 @@ import path from 'node:path'
 import { promisify } from 'node:util'
 
 const exec = promisify(execFile)
-const CLI = path.resolve(__dirname, '../../../../.claude/skills/sf-workflow/workflow-cli.sh')
+// SF_WORKFLOW_CLI_UNDER_TEST runs the spec against another copy of the script (an older one, to see it fail)
+const CLI = process.env.SF_WORKFLOW_CLI_UNDER_TEST ?? path.resolve(__dirname, '../../../../.claude/skills/sf-workflow/workflow-cli.sh')
 const repo = 'FakeOrg/FakeRepo'
 const head = 'a'.repeat(40)
 const base = 'b'.repeat(40)
@@ -320,6 +321,17 @@ esac
       await writeFile(path.join(dir, 'event.json'), JSON.stringify({ ...mergedEvent, pull_request: { ...mergedEvent.pull_request, head: { ...mergedEvent.pull_request.head, ref: 'chore/cleanup' } } }))
       const result = await merge({ LIVE: JSON.stringify({ ...mergedLive, headRefName: 'chore/cleanup' }) })
       expect(result.code).toBe(2)
+      expect(changedTicket()).toBe(false)
+    })
+
+    // #1347 — the release branch merged back into the working branch (#1320) names no ticket and delivers none:
+    // the check failed on every sync-back. It is skipped, with the reason in its output.
+    it('skips the merge of the release branch back into the working branch, and says why', async () => {
+      await writeFile(path.join(dir, 'event.json'), JSON.stringify({ ...mergedEvent, pull_request: { ...mergedEvent.pull_request, head: { ...mergedEvent.pull_request.head, ref: 'master' } } }))
+      const result = await merge({ LIVE: JSON.stringify({ ...mergedLive, headRefName: 'master', body: 'Brings v1.0.0 back to develop.' }) })
+      expect(result.code).toBe(0)
+      expect(result.stdout).toContain('::notice::Pull request #100 merges the release branch master back into develop')
+      expect(result.stdout).toContain('delivers no ticket, so it is skipped')
       expect(changedTicket()).toBe(false)
     })
 

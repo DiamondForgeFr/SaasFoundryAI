@@ -141,7 +141,14 @@ the ticket (`chore(#42): release v1.0.0`) and its body has one line that reads e
 | **Done**        | The RC is merged with a merge commit, and the release branch is merged back into the working branch with another              |
 
 Merge the synchronization pull request with `gh pr merge <N> --merge`. Name the method: the GitHub button keeps the last one used, and a rebase or a squash of identical trees merges nothing, although
-GitHub shows the pull request as merged. The Done guard ignores such a pull request, and requires exactly one whose merge commit has two parents and carries the release commit.
+GitHub shows the pull request as merged. The Done guard ignores such a pull request, and requires exactly one whose merge commit has two parents and carries the release commit. The `sync-review` check
+skips that pull request once it is merged, and its notice says why: its head is the release branch, which names no ticket and delivers none.
+
+An RC branch carries no ticket number, so it counts only for the ticket it is tied to: the one its pull request into the release branch names (title and `Closes` line), or, while it has no pull
+request, the one its own commits name (`chore(#42): release v1.0.0`; commits that the working or the release branch already has do not count). Several RC branches can sit on origin at once, and an RC
+branch never stands in for the branch of another ticket. An RC branch tied to the ticket among others (a title and a `Closes` line that disagree, commits of two tickets), or whose pull requests GitHub
+does not return, refuses the move when the ticket has no other branch. When several release pull requests close the ticket (two open at once, or two merged in the same second), the one whose title
+names it is used; two that both name it still refuse.
 
 When the ticket did not move in time, the RC branch is already deleted: there is nothing left to push, and no pull request can be open. The guards of AI testing and In review then accept its RC pull
 request **verified merged into the release branch**: a pull request of this repository whose merge commit has two parents, keeps the RC head and its tree, names the ticket and is on the release
