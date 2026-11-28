@@ -1,6 +1,8 @@
 import { mkdir, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 
+import type { PhaseMemorySummary } from './memory'
+
 export interface LifecycleTiming {
   schemaVersion: 1
   scenario: string
@@ -20,6 +22,8 @@ export interface LifecyclePhaseTiming {
   startedAt: string
   finishedAt: string
   durationMs: number
+  /** The memory the phase used, from the lane's memory samples (#1279); absent without a sampler. */
+  memory?: PhaseMemorySummary
 }
 
 export interface LifecycleTimingStart {
@@ -36,14 +40,26 @@ export function startLifecyclePhase(name: string): { name: string; startedAt: st
   return { name, startedAt: new Date().toISOString(), monotonicStart: performance.now() }
 }
 
-export function finishLifecyclePhase(phase: ReturnType<typeof startLifecyclePhase>, status: LifecyclePhaseTiming['status']): LifecyclePhaseTiming {
+export function finishLifecyclePhase(
+  phase: ReturnType<typeof startLifecyclePhase>,
+  status: LifecyclePhaseTiming['status'],
+  memory?: (startedAt: string, finishedAt: string) => PhaseMemorySummary | undefined
+): LifecyclePhaseTiming {
+  const finishedAt = new Date().toISOString()
+  const summary = memory?.(phase.startedAt, finishedAt)
   return {
     name: phase.name,
     status,
     startedAt: phase.startedAt,
-    finishedAt: new Date().toISOString(),
-    durationMs: Math.max(0, Math.round(performance.now() - phase.monotonicStart))
+    finishedAt,
+    durationMs: Math.max(0, Math.round(performance.now() - phase.monotonicStart)),
+    ...(summary ? { memory: summary } : {})
   }
+}
+
+/** The directory every lifecycle evidence file goes under: the mounted artifacts in a container. */
+export function lifecycleArtifactsRoot(): string {
+  return resolve(process.env.SF_TEST_ARTIFACTS_DIR ?? join(process.cwd(), '.tmp', 'docker-artifacts'))
 }
 
 export async function writeLifecycleTiming(
@@ -53,8 +69,7 @@ export async function writeLifecycleTiming(
   status: LifecycleTiming['status'],
   budget: { budgetMs: number; teardownReserveMs: number }
 ): Promise<void> {
-  const root = resolve(process.env.SF_TEST_ARTIFACTS_DIR ?? join(process.cwd(), '.tmp', 'docker-artifacts'))
-  const directory = join(root, 'timings')
+  const directory = join(lifecycleArtifactsRoot(), 'timings')
   await mkdir(directory, { recursive: true })
   const timing: LifecycleTiming = {
     schemaVersion: 1,
