@@ -26,11 +26,7 @@ reads exactly `Closes #<ticket>`. Move the ticket while both exist, whatever too
   testing).
 - After the merge, with a merge commit, synchronize the release branch back into the working branch with a pull request that closes no ticket, merged by the developer with `gh pr merge <N> --merge`:
   name the method, because the GitHub button keeps the last one used, and a rebase or squash of identical trees merges nothing.
-- Then **Done**. Its guard ignores a synchronization pull request that did not merge the release commit and requires exactly one that did. The `sync-review` check skips the merged synchronization pull
-  request with a notice: its head, the release branch, names no ticket.
-- An RC branch counts only for the ticket it is tied to: the one its pull request into the release branch names (title and `Closes`), or, with no pull request, the one its own commits name. It never
-  stands in for another ticket's branch. Tied to the ticket among others, or unreadable, it refuses when the ticket has no other branch. Several release pull requests that close the ticket: the one
-  whose title names it is used; two that both do still refuse.
+- Then **Done**. Its guard ignores a synchronization pull request that did not merge the release commit and requires exactly one that did.
 - A ticket that did not move in time still reaches Done: the RC branch is deleted by then, so the guards of AI testing and In review accept, instead, its RC pull request verified merged into the
   release branch (merge commit, RC head and tree, ticket in the merge title, no open pull request of the ticket). Anything GitHub does not answer, and any ambiguity, still refuses.
 - Human testing keeps asking for an open draft: on a workflow that has it, a late release ticket takes the `nature:internal` route, and that label is the developer's.
