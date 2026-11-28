@@ -53,6 +53,7 @@
       "Bash(.claude/skills/sf-workflow/workflow-cli.sh status *)",
       "Bash(.claude/skills/sf-workflow/workflow-cli.sh next *)",
       "Bash(.claude/skills/sf-workflow/workflow-cli.sh help)",
+      "Bash(.claude/skills/sf-tool-github-projects/github-projects-cli.sh help)",
       "Bash(.claude/skills/sf-tool-github-projects/github-projects-cli.sh status *)",
       "Bash(.claude/skills/sf-tool-github-projects/github-projects-cli.sh get-ticket *)",
       "Bash(.claude/skills/sf-tool-github-projects/github-projects-cli.sh get-labels *)",

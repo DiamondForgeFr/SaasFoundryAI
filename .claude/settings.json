@@ -80,7 +80,8 @@
       "Bash(gh project field-list *)",
       "Bash(sf agents route *)",
       "Bash(sf agents routing report)",
-      "Bash(sf agents routing report *)"
+      "Bash(sf agents routing report *)",
+      "Bash(.claude/skills/sf-tool-github-projects/github-projects-cli.sh help)"
     ],
     "ask": ["Bash(sf agents route --record*)", "Bash(sf agents route * --record*)", "Bash(sf agents route --retry-of*)", "Bash(sf agents route * --retry-of*)"]
   }

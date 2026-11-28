@@ -139,7 +139,7 @@
     ".agents/skills/sf-srs/templates/tickets/examples/story.md": "b061472b1540b1342f3424b777a0ddb5849ce1e62d2544627645a07e2f7a301f",
     ".agents/skills/sf-srs/templates/tickets/examples/task.md": "d3e00d8872d580137055917cce2729d1100a36e5cc9e655b0612333ea84c6364",
     ".agents/skills/sf-srs/templates/tickets/README.md": "86a02da6116ff743c16415bfe0288abf46cd67a7b3424571a245a693768f873f",
-    ".agents/skills/sf-tool-github-projects/github-projects-cli.sh": "5368fd1b849237ea2b8288612e35c139699d3368ba2ca016a8119ea47afffada",
+    ".agents/skills/sf-tool-github-projects/github-projects-cli.sh": "7a03a90cbd058b518af47ae57c8fd2760151111fcfeb66fa136c41dd1d356c32",
     ".agents/skills/sf-tool-github-projects/SKILL.md": "b081cdb23914ff00d6da73ec9cfaff3874fb25e5bebe8297d922c211a401df1f",
     ".agents/skills/sf-workflow/complexity/bug.yml": "696346684f60c1875b9181c6f4d720256eee2a7da3d3662c87d688a2bfab1319",
     ".agents/skills/sf-workflow/complexity/complex.yml": "0c0dda16d92bdbb1af37dbef23d05c53d01ad650cca83e77471aec31b00819d3",
