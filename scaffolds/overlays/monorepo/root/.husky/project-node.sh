@@ -6,6 +6,7 @@
 # When the Node on PATH is older than the major version .nvmrc names, the hook puts the version
 # nvm has installed for it first on PATH. When nvm has none, it says which Node it runs under and
 # what to do, and stops the hook: nothing continues under a Node older than the project's.
+# It then stops the hook, with the remediation, in a checkout that has not installed its dependencies (#1368).
 # POSIX sh only, safe under `sh -e`: husky 9 runs hooks with sh, which is dash on most Linux hosts.
 
 # Git runs hooks from the top of the working tree, where .nvmrc lives.
@@ -47,4 +48,11 @@ if [ -f "$sf_nvmrc" ]; then
       fi
       ;;
   esac
+fi
+
+# A new worktree checks out the tracked files only: no node_modules. The hook's tools are then missing, or
+# resolve half-way from a parent folder's node_modules and fail on the first one that does not (#1368).
+if [ -f "$PWD/package.json" ] && [ ! -d "$PWD/node_modules" ] && grep -Eq '"(dev)?[dD]ependencies"' "$PWD/package.json"; then
+  echo "husky - $PWD has not installed its dependencies (no node_modules: a new worktree has none): run \`npm ci\` there, then retry." >&2
+  exit 1
 fi

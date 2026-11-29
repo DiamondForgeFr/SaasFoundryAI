@@ -171,3 +171,81 @@ describe.each(SHELLS.flatMap((shell) => HOOK_DIRS.map((dir) => [shell, dir] as c
     expect(run.stdout).toBe('npx of node 24.19.0: --no -- commitlint --edit MSG\n')
   })
 })
+
+/**
+ * #1368 — a new worktree checks out the tracked files only, so it has no node_modules. The hooks then ran
+ * their tools half-way, resolving some from a parent folder's node_modules (a Claude Code worktree sits
+ * under the primary checkout) and failing on the first one they could not find. The helper now stops the
+ * hook first and names the install to run.
+ */
+describe.each(SHELLS.flatMap((shell) => HOOK_DIRS.map((dir) => [shell, dir] as const)))('%s -e %s: a checkout without its dependencies (#1368)', (shell, hookDir) => {
+  const DEPENDENCIES = JSON.stringify({ name: 'fixture', devDependencies: { '@commitlint/cli': '20.0.0' } })
+  let fixture: string
+  let repo: string
+  let env: NodeJS.ProcessEnv
+
+  function commitMsg(cwd: string): SpawnSyncReturns<string> {
+    return spawnSync(shell, ['-e', path.join(ROOT, hookDir, 'commit-msg'), 'MSG'], { cwd, encoding: 'utf8', env, stdio: ['ignore', 'pipe', 'pipe'] })
+  }
+
+  const refusal = (dir: string): string => `husky - ${dir} has not installed its dependencies (no node_modules: a new worktree has none): run \`npm ci\` there, then retry.\n`
+
+  beforeEach(() => {
+    fixture = realpathSync(mkdtempSync(path.join(tmpdir(), 'sf-husky-deps-')))
+    repo = path.join(fixture, 'repo')
+    mkdirSync(repo)
+    writeFileSync(path.join(repo, '.nvmrc'), '24.19.0\n')
+    const current = nodeBin(path.join(fixture, 'node24'), '24.19.0')
+    env = { ...cleanEnv(), HOME: fixture, PATH: `${current}${path.delimiter}/usr/bin${path.delimiter}/bin` }
+  })
+
+  afterEach(() => rmSync(fixture, { recursive: true, force: true }))
+
+  it('stops before any tool runs, and names the install, when package.json declares dependencies and nothing is installed', () => {
+    writeFileSync(path.join(repo, 'package.json'), DEPENDENCIES)
+    const run = commitMsg(repo)
+    expect(run.stderr).toBe(refusal(repo))
+    expect(run.status).toBe(1)
+    expect(run.stdout).toBe('')
+  })
+
+  it('runs once the dependencies are installed', () => {
+    writeFileSync(path.join(repo, 'package.json'), DEPENDENCIES)
+    mkdirSync(path.join(repo, 'node_modules'))
+    const run = commitMsg(repo)
+    expect(run.stderr).toBe('')
+    expect(run.stdout).toBe('npx of node 24.19.0: --no -- commitlint --edit MSG\n')
+  })
+
+  it.each([
+    ['no package.json', null],
+    ['a package.json without dependencies', JSON.stringify({ name: 'fixture', version: '1.0.0' })]
+  ])('runs with %s, which has nothing to install', (_label, content) => {
+    if (content !== null) writeFileSync(path.join(repo, 'package.json'), content)
+    const run = commitMsg(repo)
+    expect(run.stderr).toBe('')
+    expect(run.stdout).toBe('npx of node 24.19.0: --no -- commitlint --edit MSG\n')
+  })
+
+  it('refuses a new git worktree of an installed checkout until the worktree installs its own', () => {
+    const git = (cwd: string, ...args: string[]): SpawnSyncReturns<string> =>
+      spawnSync('git', ['-c', 'user.email=tests@example.com', '-c', 'user.name=Tests', '-c', 'commit.gpgsign=false', ...args], { cwd, encoding: 'utf8', env })
+    writeFileSync(path.join(repo, 'package.json'), DEPENDENCIES)
+    writeFileSync(path.join(repo, '.gitignore'), 'node_modules/\n.worktrees/\n')
+    mkdirSync(path.join(repo, 'node_modules'))
+    expect(git(repo, 'init', '-q', '-b', 'main').status).toBe(0)
+    expect(git(repo, 'add', '.').status).toBe(0)
+    expect(git(repo, 'commit', '-q', '-m', 'chore(#1): start').status).toBe(0)
+    // Where Claude Code puts its own: under the primary checkout, whose node_modules a tool can still reach.
+    const worktree = path.join(repo, '.worktrees', 'agent')
+    expect(git(repo, 'worktree', 'add', '-q', worktree, '-b', 'fix/1-change').status).toBe(0)
+
+    expect(commitMsg(repo).status).toBe(0)
+    const refused = commitMsg(worktree)
+    expect(refused.stderr).toBe(refusal(worktree))
+    expect(refused.status).toBe(1)
+
+    mkdirSync(path.join(worktree, 'node_modules'))
+    expect(commitMsg(worktree).stdout).toBe('npx of node 24.19.0: --no -- commitlint --edit MSG\n')
+  })
+})
