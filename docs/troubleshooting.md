@@ -83,6 +83,23 @@ nvm install    # in the project root: installs the version .nvmrc names
 With another version manager, put that Node first on the `PATH` the commit runs with. Never commit with `--no-verify` to get past it. A project generated before 1.4.0 receives the helper with
 `sf update`.
 
+## A commit hook fails, or does not run, in a new worktree
+
+**Symptom** — In a worktree opened for a ticket (`git worktree add`, or a coding agent's own worktree), the first `git commit` fails on a missing package (`eslint-plugin-prettier`, the commitlint
+CLI), or goes through without any hook running.
+
+**Cause** — A worktree checks out the tracked files only, so it has no `node_modules`. The hooks then miss their tools, or find some of them in a parent folder's `node_modules` and fail on the first
+one that is not there. Under husky 9, the hook dispatcher (`.husky/_`) is created by the install too, so a worktree that never installed runs no hook at all.
+
+**Fix** — Install the dependencies in the worktree before its first commit:
+
+```bash
+npm ci    # in the worktree: about 5 seconds and 230 MB from a warm npm cache for this CLI
+```
+
+Since 1.4.0, `.husky/project-node.sh` stops a hook that runs in a checkout whose `package.json` declares dependencies but holds no `node_modules`, and names this command. Sharing the primary
+checkout's `node_modules` with a link is not recommended: the worktree's lockfile can differ from the primary checkout's, and an install in either one changes the dependencies of the other.
+
 ## `.saasfoundry.json` is invalid (ajv error on every command)
 
 **Symptom**

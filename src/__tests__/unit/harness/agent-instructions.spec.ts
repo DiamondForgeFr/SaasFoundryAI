@@ -305,6 +305,16 @@ describe('shared agent instructions', () => {
     }
   })
 
+  // #1368: a new worktree holds the tracked files only, so its commit hooks fail (or, under husky 9, do not run)
+  // until its dependencies are installed; the rule reaches every host, the frozen bridges stay as they were.
+  it('tells whoever builds in a new worktree to install its dependencies first', () => {
+    const rule = /A new worktree has no installed dependencies, so the commit hooks fail or do not run there:\s+whoever builds in it installs them first \(`npm ci` in an npm project\)\./
+    const region = GENERATED_INSTRUCTIONS.slice(GENERATED_INSTRUCTIONS.indexOf('## Parallel implementation and Git worktrees'))
+    expect(region).toMatch(rule)
+    expect(region.search(rule)).toBeGreaterThan(region.indexOf('git worktree add <path>'))
+    for (const bridge of [COMMON_INSTRUCTIONS, ADOPTION_COMMON_INSTRUCTIONS]) expect(bridge).not.toMatch(rule)
+  })
+
   it('states the delegation and worktree rules statically, whatever coding agents the project declares', async () => {
     for (const agents of [['claude-code'], ['kimi'], ['codex', 'kimi']] as const) {
       const project = await mkdtemp(join(tmpdir(), 'sf-static-rules-'))

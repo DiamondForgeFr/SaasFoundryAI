@@ -77,6 +77,25 @@ nvm install    # à la racine du projet : installe la version nommée par .nvmrc
 Avec un autre gestionnaire de versions, placez ce Node en tête du `PATH` du commit. Ne contournez jamais l'erreur avec `--no-verify`. Un projet généré avant la 1.4.0 reçoit ce fichier avec
 `sf update`.
 
+## Un hook de commit échoue, ou ne tourne pas, dans un nouveau worktree
+
+**Symptôme** — Dans un worktree ouvert pour un ticket (`git worktree add`, ou le worktree propre à un agent de code), le premier `git commit` échoue sur un paquet introuvable
+(`eslint-plugin-prettier`, la CLI commitlint), ou passe sans qu'aucun hook ne tourne.
+
+**Cause** — Un worktree ne contient que les fichiers suivis par Git : il n'a pas de `node_modules`. Les hooks n'y trouvent pas leurs outils, ou en trouvent une partie dans le `node_modules` d'un
+dossier parent et échouent sur le premier qui manque. Sous husky 9, le répartiteur des hooks (`.husky/_`) est lui aussi créé par l'installation : un worktree qui n'a jamais installé ne lance aucun
+hook.
+
+**Correction** — Installez les dépendances dans le worktree avant son premier commit :
+
+```bash
+npm ci    # dans le worktree : environ 5 secondes et 230 Mo depuis un cache npm chaud pour cette CLI
+```
+
+Depuis la 1.4.0, `.husky/project-node.sh` arrête un hook lancé dans une copie de travail dont le `package.json` déclare des dépendances sans `node_modules`, et nomme cette commande. Partager le
+`node_modules` de la copie principale par un lien n'est pas recommandé : le lockfile du worktree peut différer de celui de la copie principale, et une installation dans l'une change les dépendances de
+l'autre.
+
 ## `.saasfoundry.json` est invalide
 
 **Symptôme**
