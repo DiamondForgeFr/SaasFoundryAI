@@ -369,12 +369,29 @@ jobs:
         run: |
           artifacts="${{ runner.temp }}/lifecycle-artifacts"
           mkdir -p "$artifacts"
+          # The container runs PostgreSQL, the generated API and web app and three browsers on the
+          # runner (#1279). Its memory limit sits below the machine's, swap included, so a
+          # blow-up is killed inside the container, where the lane reports it and the post steps
+          # upload the evidence, instead of starving the runner, which loses the job with none.
+          # The lane prints a `[sf-memory]` line as it goes: the live log survives a lost runner.
+          total_mib=$(( $(awk '/^MemTotal:/ { print $2 }' /proc/meminfo) / 1024 ))
+          limit_mib=$(( total_mib - 2048 ))
+          echo "[sf-memory] runner memory ${total_mib} MiB; lifecycle container limit ${limit_mib} MiB, no swap"
+          status=0
           docker run --rm --init --ipc=host \
+            --memory "${limit_mib}m" --memory-swap "${limit_mib}m" \
             -e "TEST_SCENARIO=${{ matrix.scenario }}" \
             -e "TEST_LIVE_DEPTH=${{ matrix.depth }}" \
             -e "SF_TEST_ARTIFACTS_DIR=/artifacts" \
             --mount "type=bind,source=$artifacts,target=/artifacts" \
-            "sf-test:${{ github.sha }}"
+            "sf-test:${{ github.sha }}" || status=$?
+          if [[ "$status" -ne 0 ]]; then
+            # 137 is a SIGKILL of the container's init: the limit above, or the kernel's OOM
+            # killer. The kernel log says which process went, when it was memory.
+            echo "[sf-memory] lifecycle container exited ${status}; kernel OOM records:"
+            sudo dmesg | grep -iE 'out of memory|oom-kill|killed process' | tail -n 20 || true
+          fi
+          exit "$status"
       - name: Normalize lifecycle artifact ownership
         if: always()
         run: |

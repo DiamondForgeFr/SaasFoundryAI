@@ -13,6 +13,8 @@ import { z } from 'zod'
  */
 import { useInviteUser, useInviteUserSchema } from '@/hooks/api/accounts/mutations/useInviteUserCreate'
 import { useInvitedUsers } from '@/hooks/api/invitations/queries/useInvitedUsers'
+import { useFormLanguageSync } from '@/hooks/ui/useFormLanguageSync'
+import { suggestAccountName } from '@/utils/account-name'
 import { invitationRefusalOf } from '@/utils/invitation-refusal'
 
 /**
@@ -28,29 +30,6 @@ import type { InviteUserPayloadDto } from '@/hooks/api/accounts/mutations/useInv
 type InviteAccountOwnerDialogProps = {
   isOpen: boolean
   onOpenChange: (open: boolean) => void
-}
-
-function capitalize(s: string) {
-  if (!s) return s
-  return s.charAt(0).toUpperCase() + s.slice(1)
-}
-
-/**
- * Generate a sensible default account name from what we know about the invitee.
- * Falls back through firstname+lastname → firstname → email user-part → "Main account".
- */
-function suggestAccountName(firstname?: string, lastname?: string, email?: string): string {
-  const fn = firstname?.trim()
-  const ln = lastname?.trim()
-  if (fn && ln) return `${capitalize(fn)} ${capitalize(ln)}'s account`
-  if (fn) return `${capitalize(fn)}'s account`
-  const e = email?.trim()
-  if (e && e.includes('@')) {
-    const userPart = e.split('@')[0].split('+')[0]
-    const firstToken = userPart.split(/[._-]/)[0]
-    if (firstToken) return `${capitalize(firstToken)}'s account`
-  }
-  return 'Main account'
 }
 
 /**
@@ -83,6 +62,7 @@ export function InviteAccountOwnerDialog({ isOpen, onOpenChange }: InviteAccount
       accountIds: []
     }
   })
+  useFormLanguageSync(form, { 'already-active': tAccount('dialogs.inviteUser.tk_already-active_') })
 
   // Live-suggest an account name based on the invitee's identity. We only auto-fill while the
   // user has not manually overridden the field (we track that via a `dirtyFields` flag from RHF).
@@ -91,9 +71,9 @@ export function InviteAccountOwnerDialog({ isOpen, onOpenChange }: InviteAccount
   const watchedEmail = form.watch('email')
   useEffect(() => {
     if (form.formState.dirtyFields.accountName) return
-    const suggested = suggestAccountName(watchedFirstname, watchedLastname, watchedEmail)
+    const suggested = suggestAccountName(tCommon, { firstname: watchedFirstname, lastname: watchedLastname, email: watchedEmail })
     form.setValue('accountName', suggested, { shouldDirty: false })
-  }, [watchedFirstname, watchedLastname, watchedEmail, form])
+  }, [watchedFirstname, watchedLastname, watchedEmail, form, tCommon])
 
   const handleSubmit = async (data: FormValues) => {
     const payload: InviteUserPayloadDto = {
@@ -115,7 +95,7 @@ export function InviteAccountOwnerDialog({ isOpen, onOpenChange }: InviteAccount
     } catch (error) {
       // An address that already has an active account is refused with a 409 and nothing is sent (#988).
       if (invitationRefusalOf(error).kind === 'already-active') {
-        form.setError('email', { type: 'server', message: tAccount('dialogs.inviteUser.tk_already-active_') })
+        form.setError('email', { type: 'already-active', message: tAccount('dialogs.inviteUser.tk_already-active_') })
         return
       }
       console.error('Failed to invite account owner', error)

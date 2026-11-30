@@ -1,0 +1,223 @@
+{
+  "kind": "budgets",
+  "schemaVersion": 1,
+  "unit": "bytes",
+  "roundTo": 1024,
+  "measuredAt": {
+    "commit": "39d107bc8a485628d1364ce0149ad7e1e31beca6",
+    "date": "2026-11-28"
+  },
+  "ceilings": {
+    "sf-workflow": {
+      "template:solo": {
+        "entry": 13312,
+        "total": 122880,
+        "files": {
+          "SKILL.md": 13312,
+          "complexity/README.md": 19456,
+          "escape-hatches.md": 38912,
+          "reference/delegation.md": 10240,
+          "reference/pull-requests.md": 6144,
+          "reference/ui-gate.md": 6144,
+          "statuses/2-in-progress.md": 6144,
+          "statuses/3-ai-testing.md": 7168,
+          "statuses/4-in-review.md": 4096,
+          "statuses/5-done.md": 3072
+        }
+      },
+      "template:team": {
+        "entry": 13312,
+        "total": 130048,
+        "files": {
+          "SKILL.md": 13312,
+          "complexity/README.md": 19456,
+          "escape-hatches.md": 38912,
+          "reference/delegation.md": 10240,
+          "reference/pull-requests.md": 6144,
+          "reference/ui-gate.md": 6144,
+          "statuses/3-in-progress.md": 7168,
+          "statuses/4-ai-testing.md": 8192,
+          "statuses/5-human-testing.md": 4096,
+          "statuses/6-in-review.md": 4096,
+          "statuses/7-done.md": 4096
+        }
+      },
+      "repo": {
+        "entry": 14336,
+        "total": 122880,
+        "files": {
+          "SKILL.md": 14336,
+          "complexity/README.md": 19456,
+          "escape-hatches.md": 38912,
+          "reference/delegation.md": 10240,
+          "reference/pull-requests.md": 6144,
+          "reference/ui-gate.md": 6144,
+          "statuses/2-in-progress.md": 6144,
+          "statuses/3-ai-testing.md": 7168,
+          "statuses/4-in-review.md": 4096,
+          "statuses/5-done.md": 3072
+        }
+      },
+      "agents": {
+        "entry": 15360,
+        "total": 123904,
+        "files": {
+          "SKILL.md": 15360,
+          "complexity/README.md": 19456,
+          "escape-hatches.md": 38912,
+          "reference/delegation.md": 10240,
+          "reference/pull-requests.md": 6144,
+          "reference/ui-gate.md": 6144,
+          "statuses/2-in-progress.md": 6144,
+          "statuses/3-ai-testing.md": 7168,
+          "statuses/4-in-review.md": 4096,
+          "statuses/5-done.md": 3072
+        }
+      }
+    },
+    "sf-srs": {
+      "template": {
+        "entry": 15360,
+        "total": 70656,
+        "files": {
+          "SKILL.md": 15360,
+          "reference/spawning.md": 5120,
+          "templates/examples/example-epic.md": 12288,
+          "templates/pages/README.md": 5120,
+          "templates/tickets/README.md": 7168,
+          "templates/tickets/examples/task.md": 5120
+        }
+      },
+      "repo": {
+        "entry": 15360,
+        "total": 70656,
+        "files": {
+          "SKILL.md": 15360,
+          "reference/spawning.md": 5120,
+          "templates/examples/example-epic.md": 12288,
+          "templates/pages/README.md": 5120,
+          "templates/tickets/README.md": 7168,
+          "templates/tickets/examples/task.md": 5120
+        }
+      },
+      "agents": {
+        "entry": 17408,
+        "total": 71680,
+        "files": {
+          "SKILL.md": 17408,
+          "reference/spawning.md": 5120,
+          "templates/examples/example-epic.md": 12288,
+          "templates/pages/README.md": 5120,
+          "templates/tickets/README.md": 7168,
+          "templates/tickets/examples/task.md": 5120
+        }
+      }
+    },
+    "tool-saasfoundry": {
+      "template": {
+        "entry": 15360,
+        "total": 44032,
+        "files": {
+          "SKILL.md": 15360,
+          "flows/feedback-bug.md": 5120,
+          "flows/intake.md": 7168,
+          "flows/milestone.md": 7168,
+          "flows/update.md": 5120
+        }
+      }
+    },
+    "sf-tool-github-projects": {
+      "template": {
+        "entry": 7168,
+        "total": 7168,
+        "files": {
+          "SKILL.md": 7168
+        }
+      },
+      "repo": {
+        "entry": 7168,
+        "total": 7168,
+        "files": {
+          "SKILL.md": 7168
+        }
+      },
+      "agents": {
+        "entry": 9216,
+        "total": 9216,
+        "files": {
+          "SKILL.md": 9216
+        }
+      }
+    },
+    "sf-integration-rules": {
+      "template": {
+        "entry": 3072,
+        "total": 68608,
+        "files": {
+          "SKILL.md": 3072,
+          "backend.md": 28672,
+          "frontend.md": 19456,
+          "topology.md": 19456
+        }
+      },
+      "repo": {
+        "entry": 3072,
+        "total": 68608,
+        "files": {
+          "SKILL.md": 3072,
+          "backend.md": 28672,
+          "frontend.md": 19456,
+          "topology.md": 19456
+        }
+      },
+      "agents": {
+        "entry": 4096,
+        "total": 69632,
+        "files": {
+          "SKILL.md": 4096,
+          "backend.md": 28672,
+          "frontend.md": 19456,
+          "topology.md": 19456
+        }
+      }
+    },
+    "instructions": {
+      "repo": {
+        "entry": 25600,
+        "total": 25600,
+        "files": {
+          "AGENTS.md": 25600
+        },
+        "extra": {
+          "region": 11264,
+          "handWritten": 15360
+        }
+      },
+      "template:harness": {
+        "entry": 4096,
+        "total": 4096
+      },
+      "template:api": {
+        "entry": 4096,
+        "total": 4096,
+        "files": {
+          "AGENTS.md": 4096
+        }
+      },
+      "template:web": {
+        "entry": 5120,
+        "total": 5120,
+        "files": {
+          "AGENTS.md": 5120
+        }
+      },
+      "template:monorepo-root": {
+        "entry": 5120,
+        "total": 5120,
+        "files": {
+          "AGENTS.md": 5120
+        }
+      }
+    }
+  }
+}

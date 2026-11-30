@@ -54,6 +54,48 @@ npm --version
 
 Ne forcez pas une installation contre `devEngines` : les builds et les commandes du projet continueront à refuser une version incompatible.
 
+## Un hook de commit échoue avec `EBADDEVENGINES`
+
+**Symptôme** — Dans un projet généré, `git commit` lancé depuis un client graphique ou un agent de code échoue, alors que les mêmes commandes passent dans votre terminal :
+
+```text
+npm error EBADDEVENGINES Invalid semver version ">=11.0.0" does not match "10.9.2" for "packageManager"
+husky - pre-commit script failed (code 1)
+```
+
+**Cause** — Git lance les hooks avec le `PATH` du processus qui commite. Un client graphique ou le shell non interactif d'un agent place souvent en premier le Node par défaut de la machine (Node 22
+avec npm 10), et non le Node 24 que nomme `.nvmrc`.
+
+**Correction** — Depuis la 1.4.0, chaque hook source d'abord `.husky/project-node.sh`. Quand le Node du `PATH` est plus ancien que la version majeure de `.nvmrc`, il place en tête du `PATH` la version
+installée par nvm (la version exacte, sinon la plus récente de la même majeure). Quand nvm n'en a aucune, le hook s'arrête et affiche le Node sous lequel il tourne, celui que demande `.nvmrc` et la
+marche à suivre :
+
+```bash
+nvm install    # à la racine du projet : installe la version nommée par .nvmrc
+```
+
+Avec un autre gestionnaire de versions, placez ce Node en tête du `PATH` du commit. Ne contournez jamais l'erreur avec `--no-verify`. Un projet généré avant la 1.4.0 reçoit ce fichier avec
+`sf update`.
+
+## Un hook de commit échoue, ou ne tourne pas, dans un nouveau worktree
+
+**Symptôme** — Dans un worktree ouvert pour un ticket (`git worktree add`, ou le worktree propre à un agent de code), le premier `git commit` échoue sur un paquet introuvable
+(`eslint-plugin-prettier`, la CLI commitlint), ou passe sans qu'aucun hook ne tourne.
+
+**Cause** — Un worktree ne contient que les fichiers suivis par Git : il n'a pas de `node_modules`. Les hooks n'y trouvent pas leurs outils, ou en trouvent une partie dans le `node_modules` d'un
+dossier parent et échouent sur le premier qui manque. Sous husky 9, le répartiteur des hooks (`.husky/_`) est lui aussi créé par l'installation : un worktree qui n'a jamais installé ne lance aucun
+hook.
+
+**Correction** — Installez les dépendances dans le worktree avant son premier commit :
+
+```bash
+npm ci    # dans le worktree : environ 5 secondes et 230 Mo depuis un cache npm chaud pour cette CLI
+```
+
+Depuis la 1.4.0, `.husky/project-node.sh` arrête un hook lancé dans une copie de travail dont le `package.json` déclare des dépendances sans `node_modules`, et nomme cette commande. Partager le
+`node_modules` de la copie principale par un lien n'est pas recommandé : le lockfile du worktree peut différer de celui de la copie principale, et une installation dans l'une change les dépendances de
+l'autre.
+
 ## `.saasfoundry.json` est invalide
 
 **Symptôme**
@@ -284,6 +326,26 @@ npm run test:docker:list -- --lane normal
 Consultez les artefacts `lifecycle-timing-*` et les diagnostics d'échec. Les voies stables sont déclarées dans `tests/docker/ci-lanes.ts` et exécutées par `tests/docker/generate-and-build.ts`.
 
 Un échec de teardown ou un test instable doit être signalé avec ses artefacts ; une simple relance réussie ne suffit pas à le faire disparaître du rapport.
+
+## Un job de cycle de vie est perdu avec `The runner has received a shutdown signal`
+
+**Symptôme** — Un job de cycle de vie `*-full` s'arrête au milieu d'une étape, le plus souvent `web E2E suite in CI mode`, sans test en échec :
+
+```text
+  > web E2E suite in CI mode
+##[error]Process completed with exit code 137.
+##[error]The runner has received a shutdown signal. This can happen when the runner service is stopped, or a manually started runner is canceled.
+```
+
+Le job reste ensuite en cours puis finit annulé, et aucun artefact `lifecycle-timing-*` ni diagnostic n'est envoyé.
+
+**Cause** — Soit le runner a manqué de mémoire, soit il a été arrêté de l'extérieur. Les étapes finales n'ont pas tourné : le journal du job est la seule trace. Le cycle de vie y écrit une ligne
+`[sf-memory]` toutes les 15 secondes (toutes les 5 quand la mémoire se raréfie) : mémoire disponible et swap du runner, pression mémoire, consommation et compteur `oom_kill` du conteneur, et ses plus
+gros processus.
+
+**Correction** — Lisez les dernières lignes `[sf-memory]` avant l'arrêt. Une mémoire disponible proche de zéro, un swap épuisé, une pression qui monte ou un `oom_kill` supérieur à zéro désignent la
+mémoire : signalez-le avec ces lignes. Beaucoup de mémoire libre et aucune pression désignent un arrêt extérieur du runner : relancez les jobs en échec. La limite mémoire du conteneur est fixée 2 Gio
+sous celle du runner : un emballement mémoire fait donc normalement échouer le cycle avec son propre rapport et ses artefacts. `tests/docker/README.md` (« Memory ») décrit ces traces.
 
 ## La CI et le poste local n'utilisent pas la même version de Node
 

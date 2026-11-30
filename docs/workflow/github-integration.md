@@ -20,7 +20,7 @@ A status is not a label, and complexity is not a phase column. Keeping them inde
 ## Prerequisites
 
 - A GitHub Projects V2 board whose `Status` field contains the selected preset's statuses.
-- The four complexity labels.
+- The four complexity labels. `sf new` creates them; when it could not, `.claude/docs/github-labels.md` lists the commands.
 - `gh` authenticated with `project` and `repo` permissions.
 - `.saasfoundry.json` configured with the board URL and branches.
 
@@ -117,6 +117,43 @@ or a pull request into another branch does not count, and two pull requests that
 
 `sync-pr-review` moves every ticket the pull request resolves: the closing references GitHub verified on a pull request into the default branch, the `Resolves` lines on any other target. When it
 cannot move one of them, it still moves the others and ends with one line per ticket that names the cause; the check then fails. The same ticket on two `Resolves` lines is refused.
+
+### A pull request stacked on another branch
+
+A ticket's own pull request is found by its head branch (`feature/{N}-…` or `fix/{N}-…`), **whatever branch it targets**. A pull request stacked on another ticket's branch, or one into a work stream,
+targets that branch rather than the PR target, and it is still the ticket's one pull request: `ai-status`, `ready-pr`, `draft-pr`, `local-ci-gate`, `create-pr` (which reuses it instead of opening a
+second one), the PR-state guard of Human testing and In review, and the open-PR check of the Done guard all find it.
+
+Two things stay refused: a pull request from another repository, and a delivery branch's pull request into the release branch. Several open pull requests for one ticket are refused as ambiguous
+(`ai-status` included, which publishes on the head of the ticket's one pull request). The PR-merged guard still asks for a merge into the PR target, where the work has to arrive, and a pull request
+that only resolves the ticket from another ticket's branch (see above) still has to target the PR target.
+
+### A release ticket
+
+A release ticket is delivered by its RC branch (`workflow.branchNaming.release`, `rc-{version}` by default) and by that branch's pull request into the release branch. The pull request's title names
+the ticket (`chore(#42): release v1.0.0`) and its body has one line that reads exactly `Closes #42`. Move the ticket while the branch and the pull request exist:
+
+| Move            | When                                                                                                                          |
+| --------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| **In progress** | The RC branch is cut                                                                                                          |
+| **AI testing**  | The RC branch is pushed                                                                                                       |
+| **In review**   | The RC pull request is ready; `sync-pr-review` makes the move when the ticket is in AI testing with no Human testing to go by |
+| **Done**        | The RC is merged with a merge commit, and the release branch is merged back into the working branch with another              |
+
+Merge the synchronization pull request with `gh pr merge <N> --merge`. Name the method: the GitHub button keeps the last one used, and a rebase or a squash of identical trees merges nothing, although
+GitHub shows the pull request as merged. The Done guard ignores such a pull request, and requires exactly one whose merge commit has two parents and carries the release commit. The `sync-review` check
+skips that pull request once it is merged, and its notice says why: its head is the release branch, which names no ticket and delivers none.
+
+An RC branch carries no ticket number, so it counts only for the ticket it is tied to: the one its pull request into the release branch names (title and `Closes` line), or, while it has no pull
+request, the one its own commits name (`chore(#42): release v1.0.0`; commits that the working or the release branch already has do not count). Several RC branches can sit on origin at once, and an RC
+branch never stands in for the branch of another ticket. An RC branch tied to the ticket among others (a title and a `Closes` line that disagree, commits of two tickets), or whose pull requests GitHub
+does not return, refuses the move when the ticket has no other branch. When several release pull requests close the ticket (two open at once, or two merged in the same second), the one whose title
+names it is used; two that both name it still refuse.
+
+When the ticket did not move in time, the RC branch is already deleted: there is nothing left to push, and no pull request can be open. The guards of AI testing and In review then accept its RC pull
+request **verified merged into the release branch**: a pull request of this repository whose merge commit has two parents, keeps the RC head and its tree, names the ticket and is on the release
+branch, with no pull request of the ticket still open. A checkout that holds other work, a GitHub answer that fails or is malformed, and any ambiguity refuse as before. Human testing keeps asking for
+an open draft, so on the Team route a late release ticket needs the `nature:internal` label, which is yours to add.
 
 ### The local CI gate
 

@@ -29,7 +29,11 @@ import { hashFileContent } from '../utils'
  * sidecar and both files stay. A CLAUDE.local.md is never touched, only reported.
  */
 
-/** Headings of the blocks the generated AGENTS.md region holds (#937). */
+/**
+ * Headings of the blocks the generated AGENTS.md region holds (#937), and of the ones it held when a CLAUDE.md shipped them:
+ * 'Managed project capabilities' is no longer a block of its own (#1101, it is a bullet of 'Reading the project status'),
+ * and a CLAUDE.md that still carries it has its unedited copy dropped like the others.
+ */
 export const REGION_HEADINGS = [
   'Coding-agent identity and onboarding',
   'Managed project capabilities',
@@ -213,10 +217,15 @@ async function planDirectory(manifest: SaaSFoundryManifest, files: DirectoryFile
       }
       continue
     }
-    const refreshed = section.heading && isShipped(kind, section) ? template.get(section.heading) : undefined
-    if (refreshed) {
-      moves.push({ heading: section.heading, action: 'refresh' })
-      placed.push(refreshed)
+    if (section.heading && isShipped(kind, section)) {
+      // Unedited shipped text: refreshed when the current template still has its heading, dropped when the template retired it (#1342)
+      const refreshed = template.get(section.heading)
+      if (refreshed) {
+        moves.push({ heading: section.heading, action: 'refresh' })
+        placed.push(refreshed)
+      } else {
+        moves.push({ heading: section.heading, action: 'drop' })
+      }
       continue
     }
     const { text, rewrites, mentions } = rewriteRemovedClaudeMdReferences(section.text, dir, removed, firstLine)

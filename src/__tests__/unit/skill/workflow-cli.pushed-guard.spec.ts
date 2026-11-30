@@ -10,7 +10,8 @@ import { initPushedRepo, sandboxGitEnv, type PushedRepo } from '../../helpers/pu
 const execFileP = promisify(execFile)
 
 const REPO_ROOT = path.resolve(__dirname, '../../../..')
-const CLI = path.resolve(REPO_ROOT, '.claude/skills/sf-workflow/workflow-cli.sh')
+// SF_WORKFLOW_CLI_UNDER_TEST runs the spec against another copy of the script (an older one, to see it fail)
+const CLI = process.env.SF_WORKFLOW_CLI_UNDER_TEST ?? path.resolve(REPO_ROOT, '.claude/skills/sf-workflow/workflow-cli.sh')
 const BASH = '/bin/bash'
 
 // The pushed-commits guard (#1104): `update-status <ticket> "AI testing"` refuses a ticket whose work is not on
@@ -381,6 +382,135 @@ describe('sf-workflow CLI — pushed-commits guard (→ AI testing)', () => {
       const res = await toAiTesting()
       expect(res.code).toBe(2)
       expect(res.stderr).toContain('origin holds no branch of #42')
+    })
+  })
+
+  // #1347 — an RC branch carries no ticket number. It used to count for every ticket: one `rc-*` branch on origin
+  // was accepted as the pushed work of any ticket that no worktree held. It now counts only for the ticket it is
+  // tied to: its pull request into the release branch (title, `Closes #N`), or else its own commits.
+  describe('an RC branch on origin', () => {
+    const pushRc = (name: string, subject: string) => {
+      sandbox.repo.git(['checkout', '-b', name, 'develop'])
+      writeFileSync(path.join(sandbox.repo.dir, `${name}.txt`), `${subject}\n`)
+      sandbox.repo.git(['add', `${name}.txt`])
+      sandbox.repo.git(['commit', '-m', subject])
+      sandbox.repo.git(['push', 'origin', name])
+    }
+    const rcPr = { number: 900, title: 'chore(#42): release v2.0.0', headRefName: 'rc-2.0.0', baseRefName: 'master', isCrossRepository: false, body: 'Closes #42', state: 'OPEN' }
+
+    it('is not the pushed work of a ticket it is not tied to', async () => {
+      sandbox = await buildSandbox()
+      sandbox.repo.git(['push', 'origin', '--delete', 'feature/42-add-stuff'])
+      pushRc('rc-2.0.0', 'chore(#99): release v2.0.0')
+      sandbox.repo.git(['checkout', 'develop'])
+      const res = await toAiTesting()
+      expect(res.code).toBe(2)
+      expect(res.stderr).toContain('origin holds no branch of #42')
+      expect(statusCalls()).toEqual([])
+    })
+
+    it('does not stand in for the ticket from a checkout on it', async () => {
+      sandbox = await buildSandbox()
+      pushRc('rc-2.0.0', 'chore(#99): release v2.0.0')
+      const res = await toAiTesting()
+      expect(res.code).toBe(2)
+      expect(res.stderr).toContain('on the RC branch rc-2.0.0, which is tied to #99')
+      expect(statusCalls()).toEqual([])
+    })
+
+    it('counts for the ticket its commits name', async () => {
+      sandbox = await buildSandbox()
+      sandbox.repo.git(['push', 'origin', '--delete', 'feature/42-add-stuff'])
+      pushRc('rc-2.0.0', 'chore(#42): release v2.0.0')
+      sandbox.repo.git(['checkout', 'develop'])
+      const res = await toAiTesting()
+      expect(res.code).toBe(0)
+      expect(res.stderr).toContain('origin has rc-2.0.0')
+    })
+
+    it('counts for the ticket its pull request names, whatever its commits say', async () => {
+      sandbox = await buildSandbox({ openPrs: [rcPr] })
+      sandbox.repo.git(['push', 'origin', '--delete', 'feature/42-add-stuff'])
+      pushRc('rc-2.0.0', 'chore(#99): release v2.0.0')
+      const res = await toAiTesting()
+      expect(res.code).toBe(0)
+      expect(statusCalls()).toEqual(['update-status 42 AI testing'])
+    })
+
+    it('refuses a pull request whose title and Closes line name different tickets', async () => {
+      sandbox = await buildSandbox({ openPrs: [{ ...rcPr, title: 'chore(#43): release v2.0.0' }] })
+      sandbox.repo.git(['push', 'origin', '--delete', 'feature/42-add-stuff'])
+      pushRc('rc-2.0.0', 'chore(#42): release v2.0.0')
+      sandbox.repo.git(['checkout', 'develop'])
+      const res = await toAiTesting()
+      expect(res.code).toBe(2)
+      expect(res.stderr).toContain('rc-2.0.0 (#42, #43) cannot be told apart')
+    })
+  })
+
+  // #1345 — the command runs from a checkout on another ticket's branch, and a worktree holds the ticket's own
+  // branch: the guard checks that worktree, as it does from the working branch, instead of refusing outright.
+  describe('from a checkout on another ticket’s branch', () => {
+    const onOtherTicketBranch = async () => {
+      sandbox = await buildSandbox()
+      sandbox.repo.git(['checkout', '-b', 'feature/43-other'])
+    }
+
+    it('lets a clean, pushed worktree of the ticket branch through', async () => {
+      await onOtherTicketBranch()
+      sandbox.repo.addWorktree('feature/42-add-stuff')
+      const res = await toAiTesting()
+      expect(res.code).toBe(0)
+      expect(res.stderr).not.toContain('delivers another ticket')
+      expect(statusCalls()).toEqual(['update-status 42 AI testing'])
+    })
+
+    it('inspects that worktree, and names it when it is dirty', async () => {
+      await onOtherTicketBranch()
+      const worktree = sandbox.repo.addWorktree('feature/42-add-stuff')
+      writeFileSync(path.join(worktree, 'work.txt'), 'changed in the worktree\n')
+      const res = await toAiTesting()
+      expect(res.code).toBe(2)
+      expect(res.stderr).toContain(`git -C ${worktree} add <paths>`)
+      expect(statusCalls()).toEqual([])
+    })
+
+    it('names the push of that worktree for a commit origin does not have', async () => {
+      await onOtherTicketBranch()
+      const worktree = sandbox.repo.addWorktree('feature/42-add-stuff')
+      sandbox.repo.commit('more.txt', 'more\n', worktree)
+      const res = await toAiTesting()
+      expect(res.code).toBe(2)
+      expect(res.stderr).toContain(`Push them: git -C ${worktree} push`)
+    })
+
+    it('ignores the changes of this checkout, which belong to the other ticket', async () => {
+      await onOtherTicketBranch()
+      sandbox.repo.addWorktree('feature/42-add-stuff')
+      writeFileSync(path.join(sandbox.repo.dir, 'work.txt'), 'work of #43 in progress\n')
+      const res = await toAiTesting()
+      expect(res.code).toBe(0)
+      expect(statusCalls()).toEqual(['update-status 42 AI testing'])
+    })
+
+    it('refuses when several worktrees hold a branch of the ticket', async () => {
+      await onOtherTicketBranch()
+      sandbox.repo.git(['branch', 'fix/42-second', 'feature/42-add-stuff'])
+      sandbox.repo.addWorktree('feature/42-add-stuff')
+      sandbox.repo.addWorktree('fix/42-second')
+      const res = await toAiTesting()
+      expect(res.code).toBe(2)
+      expect(res.stderr).toContain('several worktrees hold a branch of #42')
+      expect(statusCalls()).toEqual([])
+    })
+
+    it('still refuses when no worktree holds a branch of the ticket, even with one on origin', async () => {
+      await onOtherTicketBranch()
+      const res = await toAiTesting()
+      expect(res.code).toBe(2)
+      expect(res.stderr).toContain('delivers another ticket')
+      expect(res.stderr).toContain('no worktree of this repository holds a branch of #42')
+      expect(statusCalls()).toEqual([])
     })
   })
 

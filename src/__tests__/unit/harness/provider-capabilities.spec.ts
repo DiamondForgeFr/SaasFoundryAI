@@ -109,8 +109,15 @@ describe('a missing capability always says why (AC-3)', () => {
   })
 
   // FR-MAH-021: the identity is the explicit id and nothing else, so a name that looks like Kimi is no Kimi
-  it.each(['kimi-code', 'Kimi', 'moonshot', 'k3', 'kimi-k3', 'claude-code-kimi'])('does not read %s as the coding agent kimi', (name) => {
+  it.each(['moonshot', 'k3', 'kimi-k3', 'claude-code-kimi'])('does not read %s as the coding agent kimi, and has no suggestion either', (name) => {
     expect(() => parseRoutingProvider(name)).toThrow(`'${name}' is not a registered coding agent. Routed coding agents: claude-code, codex, kimi.`)
+    expect(findAgentProfile(name)).toBeUndefined()
+    expect(hasCapability(name, 'routing')).toBe(false)
+  })
+
+  // #1301: a name that is only a spelling of the registered id is still refused, and the refusal names the id
+  it.each(['kimi-code', 'Kimi', 'kimi_code', 'KIMI CODE'])('refuses %s, never reads it as kimi, and suggests kimi', (name) => {
+    expect(() => parseRoutingProvider(name)).toThrow(`'${name}' is not a registered coding agent. Did you mean kimi? Routed coding agents: claude-code, codex, kimi.`)
     expect(findAgentProfile(name)).toBeUndefined()
     expect(hasCapability(name, 'routing')).toBe(false)
   })
@@ -152,12 +159,16 @@ describe('a missing capability always says why (AC-3)', () => {
 describe('Kimi Code is routed by its profile and the grid, and writes tier agents by its profile (FR-MAH-021, FR-MAH-022)', () => {
   const kimi = getAgentProfile('kimi')
 
-  it('declares routing and tier agents, and states why it has no hook and no worktree tool', () => {
+  // #1332: a Kimi lead opens its worktrees with git, like Codex, instead of building in a checkout it may share
+  it('declares routing and tier agents, and states why it has no hook and no native worktree tool', () => {
     expect(kimi.capabilities.routing).toEqual({ vendor: 'moonshot', efforts: ['low', 'high', 'max'] })
-    expect(kimi.capabilities).toMatchObject({ tierAgents: { dir: '.kimi-code/agents', format: 'kimi-md', modelBinding: 'call-alias' }, hooks: null, worktrees: 'none' })
+    expect(kimi.capabilities).toMatchObject({ tierAgents: { dir: '.kimi-code/agents', format: 'kimi-md', modelBinding: 'call-alias' }, hooks: null, worktrees: 'manual' })
     expect(Object.keys(kimi.capabilities.limitations).sort()).toEqual(['hooks', 'worktrees'])
     expect(kimi.capabilities.limitations.hooks).toContain("user's own configuration")
-    expect(kimi.capabilities.limitations.worktrees).toContain('sub-tasks in the current worktree')
+    expect(kimi.capabilities.limitations.worktrees).toBe(
+      'The harness declares no host-native worktree isolation for Kimi Code: the session opens the worktree with git and hands the delegate its path.'
+    )
+    expect(kimi.capabilities.limitations.worktrees).not.toContain('sub-tasks in the current worktree')
   })
 
   it('says in its profile limitations that sf writes no ~/.kimi-code and that the alias pool is the developer', () => {

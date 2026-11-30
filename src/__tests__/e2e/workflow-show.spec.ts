@@ -1,5 +1,5 @@
-import { spawnSync } from 'child_process'
-import { mkdtemp, rm } from 'fs/promises'
+import { spawnSync } from '../helpers/bounded-child'
+import { mkdir, mkdtemp, rm, writeFile } from 'fs/promises'
 import { tmpdir } from 'os'
 import { join, resolve } from 'path'
 
@@ -56,6 +56,48 @@ describe('sf workflow show through the compiled CLI', () => {
     await withWorkflow({ tool: 'github-projects', workingBranch: 'develop', prTargetBranch: 'develop' })
 
     expect(statusLines(sf('workflow', 'show').stdout)).toEqual(['(none recorded)'])
+  })
+
+  /** The lines under the "AI Development Rules" heading, up to the next heading. */
+  const ruleLines = (stdout: string) =>
+    plain(stdout)
+      .split('AI Development Rules')[1]
+      .split('📊')[0]
+      .trim()
+      .split('\n')
+      .map((entry) => entry.trim())
+
+  // #1296 — the heading stood alone when the manifest declared no aiRules
+  it.each([
+    ['no aiRules block', undefined],
+    ['an empty aiRules block', {}]
+  ])('says the AI rules are not set, and how to set them, for %s', async (_label, aiRules) => {
+    const { workflow } = workflowConfigFromPreset('solo', 'github-projects')
+    await writeManifest(tempDir, { version: '1.0.0', generatedAt: new Date().toISOString(), structure: 'cli', projectName: 'external', workflow, aiRules })
+    const run = sf('workflow', 'show')
+
+    expect(run.status).toBe(0)
+    expect(ruleLines(run.stdout)).toEqual(['Not set. Run `sf workflow set-ai-rules` to choose them.'])
+  })
+
+  it('lists the declared AI rules under their heading', async () => {
+    const { workflow, aiRules } = workflowConfigFromPreset('solo', 'github-projects')
+    await writeManifest(tempDir, { version: '1.0.0', generatedAt: new Date().toISOString(), structure: 'cli', projectName: 'external', workflow, aiRules })
+
+    expect(ruleLines(sf('workflow', 'show').stdout)).toContain('✅ Always create branch from working')
+  })
+
+  it('says a template without AI rules does not set them', async () => {
+    await mkdir(join(tempDir, '.claude', 'workflows'), { recursive: true })
+    await writeFile(join(tempDir, '.claude', 'workflows', 'bare.json'), JSON.stringify({ name: 'bare', tool: 'github-projects', workingBranch: 'develop', prTargetBranch: 'develop' }))
+    const run = spawnSync(process.execPath, [join(CLI_ROOT, 'bin/sf.js'), 'workflow', 'show-template', 'bare'], {
+      cwd: tempDir,
+      encoding: 'utf8',
+      env: { ...process.env, HOME: tempDir, SF_SKILL_NO_WARN: '1', NO_COLOR: '1' }
+    })
+
+    expect(run.status).toBe(0)
+    expect(ruleLines(run.stdout)).toEqual(['Not set in this template. Apply it with `sf workflow use`, then run `sf workflow set-ai-rules`.'])
   })
 
   it('prints the same workflow line in sf status --agent-friendly', async () => {

@@ -171,6 +171,10 @@ Les diagnostics destinés à l’humain vont sur stderr ; stdout reste analysabl
 
 En CI, `sf update --dry-run --json > report.json` permet d’exposer les changements à venir avant leur arrivée sur la branche de travail.
 
+Le rapport liste chaque fichier que la vraie mise à jour écrit : les rafraîchissements des templates et du harness (`templateUpdate`, `harnessRefresh`), les instructions d’agent (`agentInstructions` :
+la région générée d’`AGENTS.md`, `.claude/rules/`, `.agents/skills/`, les agents de palier et `.codex/hooks.json`), `.claude/settings.json` (`harnessSettings`), `.codex/config.toml`
+(`codexInstructionLimit`) et le manifeste (`manifestWrites`). Voir [`sf update`](../cli/sf-update.md#chaque-fichier-que-la-mise-a-jour-ecrit).
+
 ## Ajouter des modules après génération
 
 Les modules ignorés pendant `sf new` restent disponibles :
@@ -188,7 +192,8 @@ sf update --non-interactive \
 
 `--add-modules` accepte une liste séparée par des virgules :
 
-- `email` — e-mail transactionnel MailerSend ;
+- `email` — e-mail transactionnel MailerSend, avec une boîte Mailpit locale pour le développement (`ports.mail`, `MAIL_CATCHER_URL`) ; un projet généré avant la boîte la reçoit de `sf update`, voir
+  [Projets créés avant le capteur d'emails](/fr/modules/email#projets-crees-avant-le-capteur-d-emails) ;
 - `storage` — stockage objet compatible S3, via MinIO Docker ou identifiants externes ;
 - `analytics` — analytics Umami auto-hébergés ;
 - `pwa` — application installable, icônes, manifeste et service worker ;
@@ -221,7 +226,7 @@ sf update --non-interactive \
 
 L’installateur :
 
-1. installe `sf-srs` sous `.claude/skills/sf-srs/` avec modèles, scripts et dispatcher ;
+1. installe `sf-srs` sous `.claude/skills/sf-srs/` avec modèles, scripts, dispatcher et les fichiers `reference/` que `SKILL.md` désigne ;
 2. installe `sf-tool-notion` s’il manque ;
 3. crée la page racine Epic dans Notion via `adapter.init()` — la page parente doit être partagée avec l’intégration ;
 4. écrit `tools.srs.*` dans `.saasfoundry.json`.

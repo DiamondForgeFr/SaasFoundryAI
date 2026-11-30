@@ -6,6 +6,58 @@ Le format suit [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/) et le pr
 
 ## [Non publié]
 
+## [1.4.0] - 2026-11-30
+
+Les projets générés peuvent terminer l'inscription et les invitations en local : le module email embarque désormais un serveur mail de développement, ces parcours n'ont plus besoin de MailerSend en
+ligne. Les skills livrés et les AGENTS.md générés sont nettement plus courts : les agents lisent moins pour le même workflow.
+
+### Ajouts
+
+- Le module email inclut un serveur mail de développement qui reçoit chaque email envoyé par l'application en local, et `sf new` le démarre. Sa mise en place est documentée en anglais et en français
+  ([#976](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/976)).
+- `sf new --agents` propose l'identifiant d'agent enregistré quand un nom en est proche, comme `kimi-code` ([#1301](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1301)).
+- `github-projects-cli.sh` répond à `help`, `--help` et `-h` ([#1316](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1316)).
+
+### Changements
+
+- Les skills workflow, SRS, GitHub Projects, integration-rules et de l'outil SaaSFoundry sont réécrits selon une même norme d'écriture, plus courte
+  ([#1097](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1097), [#1098](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1098),
+  [#1099](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1099), [#1100](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1100)).
+- La région générée d'AGENTS.md et les AGENTS.md de l'api, du web et de la racine du monorepo ne répètent plus les règles que portent les skills. `sf update` retire les sections abandonnées quand il
+  migre un CLAUDE.md ([#1101](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1101), [#1342](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1342)).
+- Les branches de version candidate et les pull requests de release sont rattachées à leur ticket de release, et le retour de master vers develop saute la synchronisation de revue
+  ([#1347](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1347)).
+- Un nouveau worktree est installé avant son premier commit : les instructions générées le disent, et les hooks git s'arrêtent avec cette consigne quand les dépendances manquent
+  ([#1368](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1368)).
+- Aucun agent principal ne change la branche du checkout principal partagé : les agents principaux Kimi Code ouvrent leurs propres worktrees, comme Codex
+  ([#1332](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1332)).
+
+### Corrections
+
+#### CLI et workflow
+
+- Un ticket de release atteint Done une fois sa branche RC mergée et supprimée ([#1321](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1321)).
+- `ai-status` et la porte de CI locale trouvent une pull request empilée, quelle que soit sa branche cible ([#1280](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1280)).
+- Le garde-fou des commits poussés trouve le worktree du ticket quand il est lancé depuis un checkout sur la branche d'un autre ticket
+  ([#1345](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1345)).
+- `sf update --dry-run` liste tous les fichiers que la mise à jour écrit, y compris AGENTS.md, `.agents/skills`, `.codex/hooks.json` et les agents de palier
+  ([#1315](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1315)).
+- Un CLI plus ancien ignore les entrées du cache local de routage qu'il ne connaît pas au lieu de rejeter tout le cache ([#1309](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1309)).
+- `sf workflow show` n'affiche plus de titre AI Development Rules vide ([#1296](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1296)).
+- `sf srs next-ids` lit toutes les pages d'une feature, et `sf srs spawn` associe une Story à son exigence par son titre, et non par les identifiants que cite son corps
+  ([#991](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/991), [#1117](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1117)).
+- L'exemple de topologie du skill integration-rules montre la ligne de workflow actuelle ([#1297](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1297)).
+
+#### Projets générés
+
+- Les erreurs de validation affichées dans les formulaires suivent la langue courante, et le nom de compte proposé l'utilise aussi ([#983](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/983),
+  [#1081](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1081)).
+- Les hooks git tournent sous la version de Node que nomme `.nvmrc`, et s'arrêtent avec un message clair quand aucun Node correspondant n'est installé
+  ([#1317](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1317)).
+- Le build de l'API du monorepo se relance quand la configuration Nest, la configuration Prisma ou le schéma changent ([#1294](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1294)).
+- Le halo de la glow card est dimensionné d'après la carte et non plus par un calque de 99999 px, qui faisait monter le moteur de Safari à environ 9 Gio de mémoire
+  ([#1367](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1367)).
+
 ## [1.3.0] - 2026-11-23
 
 Kimi Code fonctionne désormais comme agent de code aux côtés de Claude Code et de Codex, avec son propre routage et ses agents de palier. Le garde-fou refuse les lignes shell qu'il ne peut pas

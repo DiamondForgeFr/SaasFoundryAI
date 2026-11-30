@@ -61,6 +61,45 @@ npm --version
 
 If you cannot move off an older Node version, you can set `nvmrc` per project, but the build will keep refusing — there is no compatibility shim.
 
+## A commit hook fails with `EBADDEVENGINES`
+
+**Symptom** — `git commit` from a GUI client or a coding agent fails in a generated project, while the same commands pass in your terminal:
+
+```
+npm error EBADDEVENGINES Invalid semver version ">=11.0.0" does not match "10.9.2" for "packageManager"
+husky - pre-commit script failed (code 1)
+```
+
+**Cause** — Git runs the hooks with the `PATH` of the process that commits. A GUI client or an agent's non-login shell often has the machine's default Node first (Node 22 with npm 10), not the Node 24
+that `.nvmrc` names.
+
+**Fix** — Since 1.4.0, every hook sources `.husky/project-node.sh` first. When the Node on `PATH` is older than the major version `.nvmrc` names, it puts the nvm-installed version first on `PATH` (the
+exact one, otherwise the most recent of the same major). When nvm has none, the hook stops and prints the Node it runs under, the one `.nvmrc` asks for and what to do:
+
+```bash
+nvm install    # in the project root: installs the version .nvmrc names
+```
+
+With another version manager, put that Node first on the `PATH` the commit runs with. Never commit with `--no-verify` to get past it. A project generated before 1.4.0 receives the helper with
+`sf update`.
+
+## A commit hook fails, or does not run, in a new worktree
+
+**Symptom** — In a worktree opened for a ticket (`git worktree add`, or a coding agent's own worktree), the first `git commit` fails on a missing package (`eslint-plugin-prettier`, the commitlint
+CLI), or goes through without any hook running.
+
+**Cause** — A worktree checks out the tracked files only, so it has no `node_modules`. The hooks then miss their tools, or find some of them in a parent folder's `node_modules` and fail on the first
+one that is not there. Under husky 9, the hook dispatcher (`.husky/_`) is created by the install too, so a worktree that never installed runs no hook at all.
+
+**Fix** — Install the dependencies in the worktree before its first commit:
+
+```bash
+npm ci    # in the worktree: about 5 seconds and 230 MB from a warm npm cache for this CLI
+```
+
+Since 1.4.0, `.husky/project-node.sh` stops a hook that runs in a checkout whose `package.json` declares dependencies but holds no `node_modules`, and names this command. Sharing the primary
+checkout's `node_modules` with a link is not recommended: the worktree's lockfile can differ from the primary checkout's, and an install in either one changes the dependencies of the other.
+
 ## `.saasfoundry.json` is invalid (ajv error on every command)
 
 **Symptom**
@@ -308,6 +347,25 @@ cd warmup && npm install && cd .. && rm -rf warmup
 
 If a lifecycle consistently times out on a known-good machine, attach its `lifecycle-timing-*` and failure diagnostic artifacts. The stable lanes and declared budgets live in
 `tests/docker/ci-lanes.ts`; the runtime implementation lives in `tests/docker/generate-and-build.ts`.
+
+## A lifecycle job is lost with `The runner has received a shutdown signal`
+
+**Symptom** — A `*-full` lifecycle job stops in the middle of a step, usually `web E2E suite in CI mode`, with no failing test:
+
+```text
+  > web E2E suite in CI mode
+##[error]Process completed with exit code 137.
+##[error]The runner has received a shutdown signal. This can happen when the runner service is stopped, or a manually started runner is canceled.
+```
+
+The job then stays in progress and ends cancelled, and no `lifecycle-timing-*` or diagnostics artifact is uploaded.
+
+**Cause** — Either the runner ran out of memory, or it was stopped from outside. The post steps never ran, so the job log is the only evidence: the lifecycle prints an `[sf-memory]` line every 15
+seconds (every 5 while memory is tight) with the runner's available memory and swap, memory pressure, the container's usage and `oom_kill` count, and its largest processes.
+
+**Fix** — Read the last `[sf-memory]` lines before the kill. Available memory near zero, swap used up, rising pressure or an `oom_kill` above zero mean memory: report it with those lines. Plenty of
+memory and no pressure mean the runner was stopped from outside: rerun the failed jobs. The lifecycle container's memory limit is 2 GiB below the runner's, so a memory blow-up normally fails the lane
+with its own report and its artifacts instead; `tests/docker/README.md` ("Memory") describes the evidence.
 
 ## Node version mismatch in CI but not locally
 

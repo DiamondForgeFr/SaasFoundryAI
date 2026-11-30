@@ -307,6 +307,8 @@
     border-radius: inherit;
     overflow: hidden;
     pointer-events: none;
+    /* The rotating conic below is sized from this box (cq units). */
+    container-type: size;
   }
 
   /* Blurred outer glow */
@@ -322,7 +324,10 @@
 
   /* Rotating conic — clipped by overflow:hidden.
      Uses CSS custom properties so a parent can swap the highlight colour by setting
-     `--igw-color`. Defaults to --primary; the destructive variant below points it at --destructive. */
+     `--igw-color`. Defaults to --primary; the destructive variant below points it at --destructive.
+     A square of 150cqmax covers the card's diagonal at every angle (√2 ≈ 1.42), so the visible
+     halo is unchanged. Keep it bounded: a fixed giant square (it was 99999px) makes WebKit
+     allocate gigabytes for the animated layer, about 9 GiB per auth page under Playwright (#1367). */
   .glow-card .igw-border::before,
   .glow-card .igw-glow::before {
     content: '';
@@ -331,8 +336,8 @@
     top: 50%;
     left: 50%;
     transform: translate(-50%, -50%) rotate(0deg);
-    width: 99999px;
-    height: 99999px;
+    width: 150cqmax;
+    height: 150cqmax;
     background: conic-gradient(transparent 0%, transparent 78%, hsl(var(--igw-color, var(--primary)) / 0.3) 88%, hsl(var(--igw-color, var(--primary)) / 0.7) 96%, transparent 100%);
     animation: igw-rotate 14s linear infinite;
   }

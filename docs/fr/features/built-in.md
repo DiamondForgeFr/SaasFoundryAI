@@ -36,7 +36,7 @@ La sélection exacte est enregistrée dans `.saasfoundry.json`, afin que le CLI 
   "structure": "monorepo",
   "modules": {
     "harness": { "version": 1 },
-    "email": { "provider": "mailersend", "version": 1 }
+    "email": { "provider": "mailersend", "version": 2 }
   }
 }
 ```
@@ -204,8 +204,13 @@ commit, les contrôles rapides avant commit et la gate plus lourde avant push.
 ├── prepare-commit-msg
 ├── commit-msg
 ├── pre-commit
-└── pre-push
+├── pre-push
+└── project-node.sh
 ```
+
+Chaque hook source d'abord `project-node.sh` : quand le Node en tête du `PATH` est plus ancien que celui de `.nvmrc`, comme dans un client graphique ou le shell non interactif d'un agent de code, il
+lance le hook avec la version que nvm a installée pour `.nvmrc`, ou s'arrête en indiquant le Node utilisé et comment installer le bon. Il arrête aussi un hook dans une copie de travail qui n'a pas
+installé ses dépendances, comme un nouveau worktree, et nomme la commande à lancer (`npm ci`).
 
 `prepare-commit-msg` et `pre-push` n'agissent que sur les branches de release candidate (`rc-*`). Sur une HEAD détachée, comme à chaque étape d'un rebase, ils sortent sans rien vérifier : un rebase
 arrêté sur un conflit reprend avec `git rebase --continue`. Husky lance les hooks avec `sh`, ils sont donc écrits en shell POSIX : les vérifications `rc-*` s'exécutent aussi là où `sh` est dash, comme
@@ -316,8 +321,8 @@ Optionnel signifie **pris en charge et installable**, pas activé dans chaque sc
 
 ### E-mail transactionnel
 
-Le [module E-mail](/fr/modules/email) active MailerSend pour la confirmation de compte, la réinitialisation du mot de passe et les invitations. Sans lui, les mêmes templates et parcours restent
-testables localement via les logs de développement.
+Le [module E-mail](/fr/modules/email) active MailerSend pour la confirmation de compte, la réinitialisation du mot de passe et les invitations, et ajoute une boîte Mailpit locale aux services de
+développement : une inscription ou une invitation se termine sur votre machine. Sans lui, les mêmes templates et parcours restent testables localement via les logs de développement.
 
 ```bash
 sf update --add-modules email \

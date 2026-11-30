@@ -30,13 +30,14 @@ start. Key directories:
 | `scaffolds/overlays/`         | Topology overrides (`monorepo/`, `multirepo/`) and module overlays (`modules/email/`, `modules/storage/`)  |
 | `scaffolds/skills-templates/` | Skill templates that ship into generated projects (sf-srs, sf-workflow, sf-integration-rules, …)           |
 | `tests/docker/`               | Real lifecycle E2E lanes — browser → API → PostgreSQL for fresh generation and update                      |
-| `.claude/skills/`             | Local copies of the same skills the scaffolds ship — drift-guarded against `scaffolds/skills-templates/`   |
+| `tests/skill-check/`          | The skill check — rule ledger, byte ceilings and plan-only agent replay for the agent-facing documents     |
+| `.claude/skills/`             | Local copies of the skills the scaffolds ship — the files the drift guard lists are byte-equal             |
 | `.claude/docs/`               | Reference docs the agent reads during dev (architecture-modules, architecture-skills, migration-framework) |
 
 For deeper guidance on how to add or modify a module or skill, read the architecture docs the agent uses:
 
 - `.claude/docs/architecture-modules.md` — how modules compose (blueprint markers + overlay files + installer)
-- `.claude/docs/architecture-skills.md` — skill template shape and the drift-guard contract
+- `.claude/docs/architecture-skills.md` — the writing standard for agent-facing documents, the skill template shape and the drift-guard contract
 - `.claude/docs/migration-framework.md` — every breaking manifest or module change must ship through this
 
 The immutable previous-release lifecycle fixture has a separate maintainer runbook in
@@ -84,6 +85,7 @@ sf new --project-name local-test --structure monorepo
 | `npm run test:unit`                                   | Just the unit project (fastest)                                                                       | Quick local feedback                                                         |
 | `npm run test:integration`                            | Just integration tests (filesystem builders, scaffolds, installers)                                   | When changing builders / installers                                          |
 | `npm run test:e2e`                                    | E2E tests (CLI command surface)                                                                       | When changing command wiring                                                 |
+| `npm run skill:check`                                 | Rule ledger, links and byte ceilings of the skills and instructions                                   | After editing a skill or its documents; no model                             |
 | `npm run test:staged`                                 | Classifies the staged snapshot and runs only its configured validation lanes                          | What Husky runs before every commit                                          |
 | `npm run test:impact -- --base <ref> --head <ref>`    | Classifies a Git range and executes its configured validation lanes                                   | Targeted local or CI-equivalent validation                                   |
 | `npm run test:pre-commit`                             | Compatibility alias for `test:staged`                                                                 | Existing local tooling                                                       |
@@ -163,7 +165,7 @@ Backlog → In progress → AI testing → In review → Done
 ```
 
 - There is no Ready and no Human testing: the developer works alone, and the pull request review (`In review`) is the human gate. `AI testing → In review` needs no `nature:*` label.
-- Read `.claude/skills/sf-workflow/statuses/<N>-<name>.md` before any transition — the file lists the mandatory entry actions and exit conditions.
+- Read `.claude/skills/sf-workflow/statuses/<N>-<name>.md` before any transition — the file lists the steps and the exit conditions.
 - Use the workflow CLI: `.claude/skills/sf-workflow/workflow-cli.sh update-status <ticket> <status> --reason "..."`. Don't drag cards in the GitHub Projects UI manually — the CLI runs the guards (PR
   existence, complexity label, parent-status mirror, …) the UI doesn't know about.
 - Child tickets are native GitHub sub-issues, not checkboxes. Create them via `.claude/skills/sf-tool-github-projects/github-projects-cli.sh create-subtask`.
@@ -182,13 +184,19 @@ These flows are documented in dedicated reference docs because they have their o
 - **Adding a new module** — read [`.claude/docs/architecture-modules.md`](https://github.com/DiamondForgeFr/SaasFoundryAI/blob/develop/.claude/docs/architecture-modules.md). Cover the markers, the
   overlay layout, the installer's `currentVersion` + `migrations`, the manifest delta, and the lifecycle/fast-test signal mapping you'll update under `tests/docker/`.
 - **Adding or editing a skill** — read [`.claude/docs/architecture-skills.md`](https://github.com/DiamondForgeFr/SaasFoundryAI/blob/develop/.claude/docs/architecture-skills.md). Cover the
-  `scaffolds/skills-templates/<name>/` source tree, the drift-guard test that pins it byte-equal to `.claude/skills/<name>/`, and the SKILL.md / scripts split.
+  `scaffolds/skills-templates/<name>/` source tree, the files the drift-guard test pins byte-equal to their `.claude/skills/<name>/` copy, and the SKILL.md / scripts split.
+- **Writing for agents** — the same document opens with the
+  [writing standard](https://github.com/DiamondForgeFr/SaasFoundryAI/blob/develop/.claude/docs/architecture-skills.md#writing-standard-for-agent-facing-documents) every skill, status document and
+  generated instruction follows: three tiers, pointers that lead with their trigger, one source of truth per rule, sizes in bytes. A change to one of them updates its rule ledger and passes
+  `npm run skill:check`; the plan-only agent replay that compares an agent's behaviour before and after is described in
+  [`tests/skill-check/README.md`](https://github.com/DiamondForgeFr/SaasFoundryAI/blob/develop/tests/skill-check/README.md).
 
 ## Releasing
 
 Releases run from `master`. RC Git hooks validate state but never mutate commits or create tags:
 
-1. From `develop`, branch `rc-X.Y.Z` (e.g. `rc-2.0.0`).
+1. From `develop`, branch `rc-X.Y.Z` (e.g. `rc-2.0.0`). Move the release ticket to **In progress** here, to **AI testing** once the branch is pushed and to **In review** once its PR is ready, all
+   before the merge deletes the branch (see [A release ticket](/workflow/github-integration#a-release-ticket)).
 2. Before the first push, run `npm version X.Y.Z --no-git-tag-version`, update the changelog, and commit both with the release ticket scope.
 3. Push the RC branch and open its PR to `master`. The branch version must match `X.Y.Z`, and the full Docker matrix must pass.
 4. Merge with a merge commit, update the local `master`, verify its exact commit and package contents, then create and push the annotated `vX.Y.Z` tag.
@@ -201,7 +209,8 @@ Releases run from `master`. RC Git hooks validate state but never mutate commits
 
    A failed run can be retried with `gh workflow run publish-stable.yml --ref vX.Y.Z -f tag=vX.Y.Z`.
 
-6. Synchronize the release commit back to `develop` and verify a clean global install.
+6. Synchronize the release commit back to `develop` with a `master` → `develop` PR, merged with `gh pr merge <N> --merge`: name the method, because the GitHub button keeps the last one used and a
+   rebase or a squash merges nothing here. Then move the release ticket to **Done**, and verify a clean global install.
 
 npm authenticates the workflow through [trusted publishing](https://docs.npmjs.com/trusted-publishers): GitHub Actions OIDC, with provenance. No token is stored or renewed. One-time setup on
 npmjs.com, done once for the package:
@@ -232,7 +241,8 @@ For the v1.0 / v2.0 acceptance rubric, see [`.claude/docs/release-objectives.md`
 - [Workflow skill](/skills/core-skills) — full reference for the workflow CLI and status transitions
 - [Module system](/guide/module-system) — user-facing view (what modules are and how to add them to a project)
 - [Architecture: modules](https://github.com/DiamondForgeFr/SaasFoundryAI/blob/develop/.claude/docs/architecture-modules.md) — internal reference for adding new modules
-- [Architecture: skills](https://github.com/DiamondForgeFr/SaasFoundryAI/blob/develop/.claude/docs/architecture-skills.md) — internal reference for adding new skills
+- [Architecture: skills](https://github.com/DiamondForgeFr/SaasFoundryAI/blob/develop/.claude/docs/architecture-skills.md) — internal reference for adding new skills, and the writing standard for
+  agent-facing documents
 - [Migration framework](https://github.com/DiamondForgeFr/SaasFoundryAI/blob/develop/.claude/docs/migration-framework.md) — required reading before any breaking change
 
 ### Synchronizing the review button with GitHub Projects

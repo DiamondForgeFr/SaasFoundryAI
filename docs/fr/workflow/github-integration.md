@@ -20,7 +20,7 @@ Un statut n'est pas un label et la complexité n'est pas une colonne de phase. L
 ## Prérequis
 
 - Un tableau GitHub Projects V2 dont le champ `Status` contient les statuts du preset choisi.
-- Les quatre labels de complexité.
+- Les quatre labels de complexité. `sf new` les crée ; quand il n'a pas pu, `.claude/docs/github-labels.md` donne les commandes.
 - `gh` authentifié avec les droits `project` et `repo`.
 - `.saasfoundry.json` configuré avec l'URL du tableau et les branches.
 
@@ -111,6 +111,43 @@ ambiguës.
 `sync-pr-review` fait avancer chaque ticket que la pull request résout : les références de fermeture vérifiées par GitHub sur une pull request vers la branche par défaut, les lignes `Resolves` vers
 toute autre cible. Quand il ne peut pas faire avancer l'un d'eux, il fait quand même avancer les autres et termine par une ligne par ticket qui en donne la cause ; la vérification échoue alors. Le
 même ticket sur deux lignes `Resolves` est refusé.
+
+### Une pull request empilée sur une autre branche
+
+La pull request propre d'un ticket se retrouve par sa branche de tête (`feature/{N}-…` ou `fix/{N}-…`), **quelle que soit la branche qu'elle vise**. Une pull request empilée sur la branche d'un autre
+ticket, ou vers un flux de travail, vise cette branche plutôt que la cible des PR, et reste l'unique pull request du ticket : `ai-status`, `ready-pr`, `draft-pr`, `local-ci-gate`, `create-pr` (qui la
+réutilise au lieu d'en ouvrir une seconde), le garde-fou d'état de PR de Human testing et d'In review, et la vérification de PR ouverte du garde-fou de Done la trouvent toutes.
+
+Deux choses restent refusées : une pull request d'un autre dépôt, et la pull request d'une branche de livraison vers la branche de release. Plusieurs pull requests ouvertes pour un même ticket sont
+refusées comme ambiguës (`ai-status` compris, qui publie sur la tête de l'unique pull request du ticket). Le garde-fou de PR fusionnée exige toujours une fusion dans la cible des PR, là où le travail
+doit arriver, et une pull request qui ne fait que résoudre le ticket depuis la branche d'un autre ticket (voir plus haut) doit toujours viser la cible des PR.
+
+### Un ticket de release
+
+Un ticket de release est livré par sa branche RC (`workflow.branchNaming.release`, `rc-{version}` par défaut) et par la pull request de cette branche vers la branche de release. Le titre de la pull
+request nomme le ticket (`chore(#42): release v1.0.0`) et son corps porte une ligne qui est exactement `Closes #42`. Déplacez le ticket tant que la branche et la pull request existent :
+
+| Passage         | Moment                                                                                                                                   |
+| --------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| **In progress** | La branche RC est créée                                                                                                                  |
+| **AI testing**  | La branche RC est poussée                                                                                                                |
+| **In review**   | La pull request RC est prête ; `sync-pr-review` fait le passage quand le ticket est en AI testing et n'a pas à passer par Human testing  |
+| **Done**        | La RC est fusionnée avec un merge commit, et la branche de release est refusionnée dans la branche de travail avec un autre merge commit |
+
+Fusionnez la pull request de synchronisation avec `gh pr merge <N> --merge`. Nommez la méthode : le bouton GitHub garde la dernière utilisée, et un rebase ou un squash d'arbres identiques ne fusionne
+rien, alors que GitHub affiche la pull request comme fusionnée. Le garde-fou de Done ignore une telle pull request, et en exige exactement une dont le merge commit a deux parents et porte le commit de
+release. La vérification `sync-review` ignore cette pull request une fois fusionnée, et sa notice dit pourquoi : sa tête est la branche de release, qui ne nomme aucun ticket et n'en livre aucun.
+
+Une branche RC ne porte pas de numéro de ticket : elle ne compte donc que pour le ticket auquel elle est liée, celui que nomme sa pull request vers la branche de release (titre et ligne `Closes`), ou,
+tant qu'elle n'a pas de pull request, celui que nomment ses propres commits (`chore(#42): release v1.0.0` ; les commits que la branche de travail ou de release a déjà ne comptent pas). Plusieurs
+branches RC peuvent être sur origin en même temps, et une branche RC ne tient jamais lieu de la branche d'un autre ticket. Une branche RC liée au ticket parmi d'autres (un titre et une ligne `Closes`
+qui divergent, des commits de deux tickets), ou dont GitHub ne renvoie pas les pull requests, refuse le passage quand le ticket n'a pas d'autre branche. Quand plusieurs pull requests de release
+ferment le ticket (deux ouvertes à la fois, ou deux fusionnées dans la même seconde), celle dont le titre le nomme est retenue ; deux qui le nomment toutes deux sont toujours refusées.
+
+Quand le ticket n'a pas été déplacé à temps, la branche RC est déjà supprimée : il n'y a plus rien à pousser, et aucune pull request ne peut être ouverte. Les garde-fous d'AI testing et d'In review
+acceptent alors sa pull request RC **vérifiée fusionnée dans la branche de release** : une pull request de ce dépôt dont le merge commit a deux parents, garde la tête de la RC et son arbre, nomme le
+ticket et se trouve sur la branche de release, sans autre pull request du ticket encore ouverte. Un checkout qui porte d'autres travaux, une réponse de GitHub en échec ou malformée, et toute ambiguïté
+refusent comme avant. Human testing exige toujours un brouillon ouvert : sur le parcours Team, un ticket de release en retard a donc besoin du label `nature:internal`, qu'il vous revient d'ajouter.
 
 ### La porte de CI locale
 

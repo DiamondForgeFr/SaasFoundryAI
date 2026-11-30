@@ -100,6 +100,7 @@ load_config() {
   PROJECT_URL=$(jq -r '.workflow.projectUrl // empty' .saasfoundry.json)
   WORKING_BRANCH=$(jq -r '.workflow.workingBranch // "develop"' .saasfoundry.json)
   DELIVERY_TARGET_BRANCH=$(jq -r '.workflow.prTargetBranch // .workflow.workingBranch // "develop"' .saasfoundry.json)
+  RELEASE_BRANCH=$(jq -r '.workflow.releaseBranch // .mainBranch // "master"' .saasfoundry.json)
 
   # Parse owner + project number from PROJECT_URL in one pass. Supported shapes:
   #   https://github.com/orgs/{owner}/projects/{number}
@@ -1997,8 +1998,9 @@ resolve_remote_ticket_branch() {
 # delivery, the session takes a ticket's draft pull request out of draft from the primary checkout,
 # on the working branch: the ticket branch lives in the agent's worktree, and the local HEAD says
 # nothing about it. The pull request is looked up on GitHub instead: the one open pull request of
-# this repository whose head branch follows the ticket's delivery naming (feature, fix), or the
-# one --head names (release convention allowed) or --pr picks. Several candidates are refused and
+# this repository whose head branch follows the ticket's delivery naming (feature, fix), whatever
+# branch it targets (#1280: a pull request stacked on another ticket's branch is the ticket's own),
+# or the one --head names (release convention allowed) or --pr picks. Several candidates are refused and
 # listed. verify_pr_head_on_origin then checks its head commit against origin, and the local CI
 # gate reads that commit. Another ticket's pull request is accepted only when it resolves this ticket
 # (#1093): one pull request into the delivery branch that delivers several tickets, with one body line
@@ -2186,20 +2188,27 @@ read_branch_pr() {
       then . else error("Incomplete PR state") end') || {
     echo "Error: ambiguous or incomplete PR state for ${CURRENT_BRANCH}." >&2; return 1;
   }
+  # A release PR targets the release branch and closes exactly the ticket. A delivery PR comes from this
+  # repository and targets the delivery branch or whatever branch it is stacked on, another ticket's or a
+  # work stream's (#1280): the base is not hardcoded, and only the release branch is refused, which a
+  # delivery branch never goes to directly.
   if ! echo "$BRANCH_PRS" | jq -e \
-      --arg base "$PR_TARGET_BRANCH" --arg ticket "$PR_TICKET" --arg kind "$PR_CONTEXT_KIND" '
+      --arg base "$PR_TARGET_BRANCH" --arg ticket "$PR_TICKET" --arg kind "$PR_CONTEXT_KIND" --arg release "$RELEASE_BRANCH" '
         length == 0
         or (length == 1
-          and .[0].baseRefName == $base
           and .[0].isCrossRepository == false
-          and ($kind != "release"
-            or ((.[0].title | test("^\\[#" + $ticket + "\\](?:\\s|$)|^[[:alnum:]_.-]+\\(#" + $ticket + "\\)(?:!)?:"))
-              and [.[] | .body | scan("(?im)^\\s*closes\\s+#([1-9][0-9]*)\\s*$") | .[0]] == [$ticket])))
+          and (if $kind == "release"
+            then .[0].baseRefName == $base
+              and (.[0].title | test("^\\[#" + $ticket + "\\](?:\\s|$)|^[[:alnum:]_.-]+\\(#" + $ticket + "\\)(?:!)?:"))
+              and [.[] | .body | scan("(?im)^\\s*closes\\s+#([1-9][0-9]*)\\s*$") | .[0]] == [$ticket]
+            else .[0].baseRefName == $base
+              or ((.[0].baseRefName | type) == "string" and (.[0].baseRefName | length) > 0 and .[0].baseRefName != $release)
+            end))
       ' >/dev/null 2>&1; then
     if [[ "$PR_CONTEXT_KIND" == release ]]; then
       echo "Error: release PR must target ${PR_TARGET_BRANCH}, use a [#${PR_TICKET}] or type(#${PR_TICKET}): title, and contain exactly 'Closes #${PR_TICKET}'." >&2
     else
-      echo "Error: delivery PR must target ${PR_TARGET_BRANCH} in the same repository." >&2
+      echo "Error: delivery PR must come from this repository and target ${PR_TARGET_BRANCH} or the branch it is stacked on, never the release branch ${RELEASE_BRANCH}." >&2
     fi
     return 1
   fi
@@ -3305,7 +3314,59 @@ case "$COMMAND" in
   create-pr | ready-pr | local-ci-gate) refuse_in_delegated_worktree "$COMMAND" "$@" ;;
 esac
 
+print_usage() {
+  echo "Usage: $0 <command> [args...]"
+  echo ""
+  echo "Available commands:"
+  echo "  help | --help | -h                       Print this usage"
+  echo "  create-ticket <story|task|issue> <title> [--body-file <f>] [--complexity <c>] [--nature <n>] [--milestone <m>] [--ui]"
+  echo "                                           Create a top-level ticket on the board in Backlog, typed and labelled"
+  echo "  create-subtask <parent> <title> [body] [--type <epic|story|task|issue>] [--milestone <m>] [--ui]"
+  echo "                                           Create a sub-issue linked to parent (default type: story)"
+  echo "  create-epic <title> [body]               Create a top-level Epic (no parent)"
+  echo "  comment <ticket> <body-file|->           Record a note on the ticket"
+  echo "  status <ticket>                          Read status from the project board"
+  echo "  update-status <ticket> <status-name>     Write status on the project board"
+  echo "  add-to-project <ticket> [--status <s>] [--json]"
+  echo "                                           Put an issue on the board (default Backlog; one already there keeps its status,"
+  echo "                                           one there with no status gets it; --json prints the resulting board status)"
+  echo "  set-complexity <ticket> <level>          bug | low | medium | complex"
+  echo "  get-complexity <ticket>                  Read current complexity label"
+  echo "  get-labels <ticket>                      Print every label name (one per line)"
+  echo "  set-ui <ticket>                          Mark the ticket as a change of the user interface (label ui)"
+  echo "  clear-ui <ticket>                        Remove the ui marker"
+  echo "  record-ui-validation <ticket> (--mockup <link-or-path> --approved-by <name> | --supplied \"<what>\") [--date <YYYY-MM-DD>]"
+  echo "                                           Record the developer's mockup validation on the ticket"
+  echo "  get-ui-validation <ticket>               Print the latest validation record as JSON (nothing when there is none)"
+  echo "  list-incomplete-children <parent>       Print native children whose board Status is not Done"
+  echo "  inspect-srs-tickets <parent> --fr ID=URL...  Inspect open/closed SRS ticket candidates as JSON"
+  echo "  link-subtask <parent> <child>           Idempotently attach an existing orphan child"
+  echo "  unlink-subtask <parent> <child>         Detach a child from that parent (the issue stays open)"
+  echo "  get-parent <child>                      Print the native parent issue as JSON"
+  echo "  get-issue-type <ticket>                 Print the native issue type as JSON"
+  echo "  get-ticket <ticket>                      Print title + body (for scripting)"
+  echo "  create-pr <ticket> [--draft] [--head <branch>]"
+  echo "                                           Open PR for the ticket branch (current branch, else the ticket branch pushed at HEAD)"
+  echo "                                           --head names the ticket branch pushed to origin when the checkout is on another"
+  echo "                                           branch (a worktree agent's host branch); origin must hold it at the local HEAD"
+  echo "  ready-pr <ticket> [--head <branch> | --pr <number>]"
+  echo "                                           Mark the ticket PR ready for review"
+  echo "  draft-pr <ticket> [--head <branch> | --pr <number>]"
+  echo "                                           Return the ticket PR to draft"
+  echo "                                           Off the ticket branch (the primary checkout), the ticket's one open PR is found"
+  echo "                                           on GitHub from the branch naming; its head must be origin's commit for that branch"
+  echo "  local-ci-gate <ticket> [--head <branch> | --pr <number>] [--skip-local-ci \"<reason>\"]"
+  echo "                                           Check the required local CI statuses on the ticket PR head (changes nothing)"
+  echo "  list [status]                            List project items (optionally filtered)"
+  echo "  milestone <sub> [args]                   create|list|show|scope|assign|associate|readiness"
+  echo "  cache-clear                              Drop the on-disk schema cache"
+  echo "  ensure-issue-types [--dry-run]           Idempotently create missing issue types from .saasfoundry.json"
+  echo "  assign-type <issue> <type>               Assign a native GitHub Issue Type (sf-epic|sf-story|sf-task|sf-issue)"
+  echo "  delete-issue-type <type>                 Remove an issue type from the org (cleanup)"
+}
+
 case "$COMMAND" in
+  help | --help | -h) print_usage ;;
   create-subtask)     cmd_create_subtask "$@" ;;
   create-epic)        cmd_create_epic "$@" ;;
   create-ticket)      cmd_create_ticket "$@" ;;
@@ -3340,58 +3401,12 @@ case "$COMMAND" in
   "")
     echo -e "${RED}Error: No command specified${NC}"
     echo ""
-    echo "Usage: $0 <command> [args...]"
-    echo ""
-    echo "Available commands:"
-    echo "  create-ticket <story|task|issue> <title> [--body-file <f>] [--complexity <c>] [--nature <n>] [--milestone <m>] [--ui]"
-    echo "                                           Create a top-level ticket on the board in Backlog, typed and labelled"
-    echo "  create-subtask <parent> <title> [body] [--type <epic|story|task|issue>] [--milestone <m>] [--ui]"
-    echo "                                           Create a sub-issue linked to parent (default type: story)"
-    echo "  create-epic <title> [body]               Create a top-level Epic (no parent)"
-    echo "  comment <ticket> <body-file|->           Record a note on the ticket"
-    echo "  status <ticket>                          Read status from the project board"
-    echo "  update-status <ticket> <status-name>     Write status on the project board"
-    echo "  add-to-project <ticket> [--status <s>] [--json]"
-    echo "                                           Put an issue on the board (default Backlog; one already there keeps its status,"
-    echo "                                           one there with no status gets it; --json prints the resulting board status)"
-    echo "  set-complexity <ticket> <level>          bug | low | medium | complex"
-    echo "  get-complexity <ticket>                  Read current complexity label"
-    echo "  get-labels <ticket>                      Print every label name (one per line)"
-    echo "  set-ui <ticket>                          Mark the ticket as a change of the user interface (label ui)"
-    echo "  clear-ui <ticket>                        Remove the ui marker"
-    echo "  record-ui-validation <ticket> (--mockup <link-or-path> --approved-by <name> | --supplied \"<what>\") [--date <YYYY-MM-DD>]"
-    echo "                                           Record the developer's mockup validation on the ticket"
-    echo "  get-ui-validation <ticket>               Print the latest validation record as JSON (nothing when there is none)"
-    echo "  list-incomplete-children <parent>       Print native children whose board Status is not Done"
-    echo "  inspect-srs-tickets <parent> --fr ID=URL...  Inspect open/closed SRS ticket candidates as JSON"
-    echo "  link-subtask <parent> <child>           Idempotently attach an existing orphan child"
-    echo "  unlink-subtask <parent> <child>         Detach a child from that parent (the issue stays open)"
-    echo "  get-parent <child>                      Print the native parent issue as JSON"
-    echo "  get-issue-type <ticket>                 Print the native issue type as JSON"
-    echo "  get-ticket <ticket>                      Print title + body (for scripting)"
-    echo "  create-pr <ticket> [--draft] [--head <branch>]"
-    echo "                                           Open PR for the ticket branch (current branch, else the ticket branch pushed at HEAD)"
-    echo "                                           --head names the ticket branch pushed to origin when the checkout is on another"
-    echo "                                           branch (a worktree agent's host branch); origin must hold it at the local HEAD"
-    echo "  ready-pr <ticket> [--head <branch> | --pr <number>]"
-    echo "                                           Mark the ticket PR ready for review"
-    echo "  draft-pr <ticket> [--head <branch> | --pr <number>]"
-    echo "                                           Return the ticket PR to draft"
-    echo "                                           Off the ticket branch (the primary checkout), the ticket's one open PR is found"
-    echo "                                           on GitHub from the branch naming; its head must be origin's commit for that branch"
-    echo "  local-ci-gate <ticket> [--head <branch> | --pr <number>] [--skip-local-ci \"<reason>\"]"
-    echo "                                           Check the required local CI statuses on the ticket PR head (changes nothing)"
-    echo "  list [status]                            List project items (optionally filtered)"
-    echo "  milestone <sub> [args]                   create|list|show|scope|assign|associate|readiness"
-    echo "  cache-clear                              Drop the on-disk schema cache"
-    echo "  ensure-issue-types [--dry-run]           Idempotently create missing issue types from .saasfoundry.json"
-    echo "  assign-type <issue> <type>               Assign a native GitHub Issue Type (sf-epic|sf-story|sf-task|sf-issue)"
-    echo "  delete-issue-type <type>                 Remove an issue type from the org (cleanup)"
+    print_usage
     exit 1
     ;;
   *)
     echo -e "${RED}Error: Unknown command '${COMMAND}'${NC}"
-    echo "Available: create-ticket, create-subtask, create-epic, comment, status, update-status, add-to-project, set-complexity, get-complexity, get-labels, set-ui, clear-ui, record-ui-validation, get-ui-validation, list-incomplete-children, inspect-srs-tickets, link-subtask, unlink-subtask, get-parent, get-issue-type, get-ticket, create-pr, ready-pr, draft-pr, local-ci-gate, list, cache-clear, ensure-issue-types, assign-type, delete-issue-type, milestone"
+    echo "Available: help, create-ticket, create-subtask, create-epic, comment, status, update-status, add-to-project, set-complexity, get-complexity, get-labels, set-ui, clear-ui, record-ui-validation, get-ui-validation, list-incomplete-children, inspect-srs-tickets, link-subtask, unlink-subtask, get-parent, get-issue-type, get-ticket, create-pr, ready-pr, draft-pr, local-ci-gate, list, cache-clear, ensure-issue-types, assign-type, delete-issue-type, milestone"
     exit 1
     ;;
 esac

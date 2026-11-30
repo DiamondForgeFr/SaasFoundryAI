@@ -169,6 +169,10 @@ Human-readable diagnostics go to stderr; stdout remains parseable. For example, 
 
 Pair this with `sf update --dry-run --json > report.json` in CI to surface upcoming changes before they reach the working branch.
 
+The report lists every file the real update writes: the template and harness refreshes (`templateUpdate`, `harnessRefresh`), the agent instructions (`agentInstructions`: the generated region of
+`AGENTS.md`, `.claude/rules/`, `.agents/skills/`, the tier agents and `.codex/hooks.json`), `.claude/settings.json` (`harnessSettings`), `.codex/config.toml` (`codexInstructionLimit`) and the manifest
+(`manifestWrites`). See [`sf update`](../cli/sf-update.md#every-file-the-update-writes).
+
 ## Adding modules post-generation
 
 The second flow is independent of the template update. Modules you skipped at `sf new` stay available forever — `sf update` detects them and offers to install:
@@ -186,7 +190,8 @@ sf update --non-interactive \
 
 The `--add-modules` flag accepts a comma-separated list:
 
-- `email` — MailerSend transactional mail
+- `email` — MailerSend transactional mail, with a local Mailpit inbox for development (`ports.mail`, `MAIL_CATCHER_URL`); a project generated before the inbox existed gets it from `sf update`, see
+  [Projects created before the mail catcher](/modules/email#projects-created-before-the-mail-catcher)
 - `storage` — S3-compatible object storage (Docker MinIO or external credentials)
 - `analytics` — Umami self-hosted analytics
 - `pwa` — installable web app support, icons, manifest, and service worker
@@ -223,7 +228,7 @@ sf update --non-interactive \
 
 What the installer does :
 
-1. Installs the `sf-srs` skill under `.claude/skills/sf-srs/` (templates, scripts, dispatcher)
+1. Installs the `sf-srs` skill under `.claude/skills/sf-srs/` (templates, scripts, dispatcher, and the `reference/` files `SKILL.md` points to)
 2. Installs `sf-tool-notion` if not already present (the SRS V1 backend)
 3. Bootstraps the Epic root page on Notion via `adapter.init()` — sharing the parent page with the Notion integration is a prerequisite
 4. Writes `tools.srs.*` into `.saasfoundry.json` (enabled, backend, rootPage)

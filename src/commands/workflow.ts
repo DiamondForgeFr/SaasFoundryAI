@@ -22,10 +22,11 @@ import { mutateProjectManifestSafe } from '../manifest-file'
 import { assertGitBranchName } from '../run'
 import { assertBoardUrl, boardRemediation, isMissingBoard } from '../utils/workflow-board'
 import { getRemoteUrl } from '../utils/git-info'
+import { LOCAL_PROBE_BOUNDS } from '../utils/local-probe-bounds'
 import { AGENT_LOCAL_CI_CONTEXT, localCiGateSummary, moltenPublishesToGithub, moltenStatusContexts, resolveLocalCiGate } from '../local-ci-gate'
 import { MOLTEN_PROJECT_FILE } from '../molten-pipeline'
 import { workflowStatusNames } from '../status/render'
-import type { SaaSFoundryManifest, WorkflowStatus, WorkflowTemplate } from '../types'
+import type { AIRules, SaaSFoundryManifest, WorkflowStatus, WorkflowTemplate } from '../types'
 
 const WORKFLOWS_DIR = path.join(os.homedir(), '.claude', 'workflows')
 const HISTORY_FILE = path.join(WORKFLOWS_DIR, '.history.json')
@@ -169,16 +170,7 @@ function showWorkflowConfig(manifest: SaaSFoundryManifest) {
     }
   }
 
-  console.log(chalk.blue('\n⚙️  AI Development Rules\n'))
-  if (aiRules) {
-    Object.entries(aiRules).forEach(([key, value]) => {
-      const label = key
-        .replace(/([A-Z])/g, ' $1')
-        .toLowerCase()
-        .replace(/^./, (str) => str.toUpperCase())
-      console.log(`  ${value ? chalk.green('✅') : chalk.gray('❌')} ${label}`)
-    })
-  }
+  printAIRules(aiRules, 'Not set. Run `sf workflow set-ai-rules` to choose them.')
 
   // The statuses in the order of the manifest, by name: each entry is an object, which printed as [object Object] (#1249)
   console.log(chalk.blue('\n📊 Workflow Statuses\n'))
@@ -555,7 +547,7 @@ function moltenRequiredStatuses(projectRoot: string, fail: (message: string) => 
 
 /** Local or on origin. Outside a git repository nothing can be checked, so the branch is not reported missing. */
 function branchExists(branch: string): boolean {
-  const git = (...args: string[]) => spawnSync('git', args, { stdio: 'ignore' }).status === 0
+  const git = (...args: string[]) => spawnSync('git', args, { stdio: 'ignore', ...LOCAL_PROBE_BOUNDS }).status === 0
   if (!git('rev-parse', '--git-dir')) return true
   return git('rev-parse', '--verify', '--quiet', `refs/heads/${branch}`) || git('rev-parse', '--verify', '--quiet', `refs/remotes/origin/${branch}`)
 }
@@ -880,16 +872,7 @@ async function showTemplate(templateName?: string) {
   console.log(chalk.bold('PR target branch:'), template.prTargetBranch)
   console.log(chalk.bold('Require code review:'), template.requireCodeReview ? 'Yes' : 'No')
 
-  console.log(chalk.blue('\n⚙️  AI Development Rules\n'))
-  if (template.aiRules) {
-    Object.entries(template.aiRules).forEach(([key, value]) => {
-      const label = key
-        .replace(/([A-Z])/g, ' $1')
-        .toLowerCase()
-        .replace(/^./, (str) => str.toUpperCase())
-      console.log(`  ${value ? chalk.green('✅') : chalk.gray('❌')} ${label}`)
-    })
-  }
+  printAIRules(template.aiRules, 'Not set in this template. Apply it with `sf workflow use`, then run `sf workflow set-ai-rules`.')
 
   console.log()
 }
@@ -897,6 +880,23 @@ async function showTemplate(templateName?: string) {
 // ============================================================================
 // Helper functions
 // ============================================================================
+
+/** The AI rules under their heading, or one line saying they are not set: never the heading alone (#1296). */
+function printAIRules(aiRules: AIRules | undefined, notSet: string) {
+  console.log(chalk.blue('\n⚙️  AI Development Rules\n'))
+  const entries = Object.entries(aiRules ?? {})
+  if (!entries.length) {
+    console.log(chalk.gray(`  ${notSet}`))
+    return
+  }
+  entries.forEach(([key, value]) => {
+    const label = key
+      .replace(/([A-Z])/g, ' $1')
+      .toLowerCase()
+      .replace(/^./, (str) => str.toUpperCase())
+    console.log(`  ${value ? chalk.green('✅') : chalk.gray('❌')} ${label}`)
+  })
+}
 
 async function ensureWorkflowsDir(): Promise<void> {
   try {

@@ -209,13 +209,14 @@ The hook is a guardrail against the ordinary path the refusals used to teach, no
 
 - **Protects:** a ticket enters AI testing with its work committed and pushed, so that the test plan and the report describe code anyone can fetch. The guard reads git alone, in the checkout that
   holds the work: the ticket branch of this checkout; the delivery parent's branch for a `nature:bundled-pr` child; a branch the host named (`worktree-agent-<id>`) against the one ticket branch of
-  `origin`; from the primary checkout, the worktree that holds the ticket branch (with none, `origin` alone is checked and the notice says so). Tracked changes, staged or not, a branch `origin` lacks,
-  a commit it does not have, a branch it moved past, an unreachable `origin` and a detached HEAD all refuse, and the message names the add, commit and push (or `git pull --rebase`) command to run.
-  Untracked files only warn.
+  `origin`; from the primary checkout, the worktree that holds the ticket branch (with none, `origin` alone is checked and the notice says so); from a checkout on another ticket's branch, that same
+  worktree (with none, the move is refused). Several worktrees on a branch of the ticket refuse. Tracked changes, staged or not, a branch `origin` lacks, a commit it does not have, a branch it moved
+  past, an unreachable `origin` and a detached HEAD all refuse, and the message names the add, commit and push (or `git pull --rebase`) command to run. Untracked files only warn.
 - **Applies to:** `update-status <ticket> "AI testing"`, from any status, so the return from Human testing ("fix, commit, push, return to AI testing") is covered. Every tool: it needs git, not the
   board.
 - **Legitimate:** `origin` is down or refuses the push and the work is safe elsewhere (a bundle, another remote) that you name. Not a case for the hatch: a dirty tree (commit it), an unpushed commit
-  (push it), a branch named off the convention (rename it, or push to the ticket branch).
+  (push it), a branch named off the convention (rename it, or push to the ticket branch), or a release ticket whose RC branch was deleted by its merge: the guard reads that merge on GitHub and accepts
+  it when it is verified, as long as this checkout holds no other work (reference/pull-requests.md → "A release ticket").
 - **Illegitimate:** "I will push after the tests", leaving the work uncommitted so a test run is not disturbed, pushing later "for the report".
 - **Record:** automatic, a ticket comment naming the variable and `SF_WORKFLOW_BYPASS_REASON`. Complete it with what is unpushed and where the work is.
 
@@ -224,7 +225,8 @@ The hook is a guardrail against the ordinary path the refusals used to teach, no
 - **Protects:** Human testing needs an open draft PR and In review needs an open, ready PR whose head branch matches the ticket (`feature/<N>-...`, `fix/<N>-...` or the project's `branchNaming`) and
   targets the configured branch. Release PRs follow the RC branch pattern and an explicit `Closes #<N>`.
 - **Applies to:** `update-status` to Human testing or In review. Fails closed when the PR state is unknown or ambiguous.
-- **Legitimate:** the PR is real but opened from a differently named branch that cannot be renamed. State the PR URL.
+- **Legitimate:** the PR is real but opened from a differently named branch that cannot be renamed. State the PR URL. Not a case for the hatch: a release ticket whose RC PR is already merged, which In
+  review accepts when the merge is verified (Human testing does not).
 - **Illegitimate:** moving on without a PR; working around a `branchNaming` pattern that has no `{N}` placeholder. In that case realign `branchNaming` in `.saasfoundry.json`; the guard is correct.
 - **Record:** ticket comment with the PR URL and the branch name.
 
@@ -234,7 +236,8 @@ The hook is a guardrail against the ordinary path the refusals used to teach, no
   approval is not a merge. Aggregate Epics, verified `nature:bundled-pr` children, `srs:*` tickets and the bootstrap ticket are exempt without any hatch.
 - **Applies to:** `update-status <ticket> Done`. Fails closed when PR state cannot be verified.
 - **Legitimate:** the work reached the working branch without a PR that the guard can match (an emergency hotfix pushed directly, a PR merged into a differently configured branch, a squash that lost
-  the ticket link), and you can name the commit.
+  the ticket link), and you can name the commit. Not a case for the hatch: a release whose synchronization PR was merged by rebase or squash. Open another one and have it merged with
+  `gh pr merge <N> --merge`; the guard ignores the first.
 - **Illegitimate:** the PR is still open or awaiting merge; Done "because it was approved"; Done before CI finished.
 - **Record:** ticket comment with the commit SHA or PR URL proving the work is on the working branch.
 
@@ -293,7 +296,7 @@ the rule there.
 - **Protects:** every commit names the number of a ticket that exists, `<type>(#<N>): <description>`. commitlint refuses a placeholder (`#TBD`, `#XXX`, `#12a`) with the `ticket-reference` rule, and it
   already refused any header without a numbered scope.
 - **No hatch:** a subject can always be reworded once the ticket exists, so nothing legitimate needs a placeholder. When the ticket tool is unreachable, stop and report it
-  (`statuses/*-in-progress.md`, "An unreachable ticket tool or remote"); the developer decides what happens meanwhile.
+  (`statuses/*-in-progress.md`, the step on an unreachable ticket tool or remote); the developer decides what happens meanwhile.
 
 ### Branch guard: `SF_WORKFLOW_BYPASS_BRANCH_GUARD`
 

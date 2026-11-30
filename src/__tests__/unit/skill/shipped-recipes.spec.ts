@@ -31,15 +31,8 @@ const COUNTER_EXAMPLES: Record<string, string[]> = {
   'workflow/escape-hatches.md': ['*'],
   // names the constructs the hook refuses, and the one form of the commit idiom it leaves alone on Claude Code
   'harness/claude-code.md': ['python3 - <<EOF', 'node -e', 'python3 -c', 'bash -c', 'eval', `git commit -m "$(cat <<'EOF' … EOF)"`],
-  // the `eval` subcommand of `sf srs`, named in two tables
-  'sf-srs/SKILL.md': ['eval'],
   // a line of the script the profiles are read by, shown to explain which keys it reads: a listing, not a command to run
   'workflow/complexity/README.md': ['ANALYZE_ENABLED=$(step_value "$CONFIG_FILE" analyze enabled)'],
-  // the usage synopsis of the SRS script: `write|draft|spawn|validate|eval` is a list of actions
-  'workflow/SKILL.md': ['.claude/skills/sf-srs/scripts/srs-cli.sh write|draft|spawn|validate|eval'],
-  // "an inline script such as `node -e`" in the errors to avoid of In Progress
-  'workflow/statuses/3-in-progress.md': ['node -e'],
-  'workflow/statuses-solo/2-in-progress.md': ['node -e'],
   // "never an inline `python3 -c` script"
   'optional/sf-tool-atlassian/SKILL.md': ['python3 -c']
 }
@@ -106,7 +99,7 @@ describe('the recipes the harness ships (skills, status documents, rules)', () =
   it('finds the recipes to check', () => {
     expect(files.length).toBeGreaterThan(30)
     expect(recipes.length).toBeGreaterThan(150)
-    expect(recipes.some((recipe) => recipe.file === 'workflow/statuses-solo/2-in-progress.md' && recipe.text.startsWith('git checkout <workingBranch>'))).toBe(true)
+    expect(recipes.some((recipe) => recipe.file === 'workflow/statuses-solo/2-in-progress.md' && recipe.text.startsWith('git worktree add <path>'))).toBe(true)
   })
 
   it('has none that chains commands, substitutes one into another, loops, runs an inline script or writes a file through a heredoc', () => {

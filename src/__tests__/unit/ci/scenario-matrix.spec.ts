@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process'
+import { execFileSync } from '../../helpers/bounded-child'
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
 
@@ -68,6 +68,18 @@ describe('lifecycle workflow contract', () => {
     expect(workflow).toContain('target=/artifacts')
     expect(workflow).toContain('SF_TEST_ARTIFACTS_DIR=/artifacts')
     expect(workflow).not.toContain('/var/run/docker.sock')
+  })
+
+  // #1279: a runner starved of memory loses the job and every post step; a container limit
+  // below the machine's, swap included, keeps the kill inside the lane, and a failed run prints
+  // the kernel's OOM records while the runner is still there.
+  it('keeps a memory blow-up inside the lifecycle container and prints its evidence', () => {
+    const step = workflow.match(/- name: Run lifecycle\n[\s\S]*?(?=\n {6}- name: )/)?.[0] ?? ''
+    expect(step).toContain("total_mib=$(( $(awk '/^MemTotal:/ { print $2 }' /proc/meminfo) / 1024 ))")
+    expect(step).toContain('limit_mib=$(( total_mib - 2048 ))')
+    expect(step).toContain('--memory "${limit_mib}m" --memory-swap "${limit_mib}m"')
+    expect(step).toContain('|| status=$?')
+    expect(step).toMatch(/if \[\[ "\$status" -ne 0 \]\]; then[\s\S]*sudo dmesg \| grep -iE 'out of memory\|oom-kill\|killed process'[\s\S]*fi\n\s+exit "\$status"/)
   })
 
   it('always verifies timings and retains diagnostics only on failure', () => {
