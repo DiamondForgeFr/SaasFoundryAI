@@ -284,7 +284,7 @@ export const envSchema = z.object({
 
 ```json
 {
-  "version": "1.3.0",
+  "version": "1.4.0",
   "structure": "monorepo",
   "projectName": "my-saas",
   "modules": {
