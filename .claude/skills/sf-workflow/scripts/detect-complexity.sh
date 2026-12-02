@@ -5,13 +5,17 @@
 
 SKILL_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
-# Colors
-RED='\033[0;31m'
-GREEN='\033[0;32m'
-YELLOW='\033[1;33m'
-BLUE='\033[0;34m'
-PURPLE='\033[0;35m'
-NC='\033[0m' # No Color
+# Colors, only on a terminal and never when NO_COLOR is set (https://no-color.org, #1346): a tool that runs this
+# script and reads its messages gets plain text. stdout and stderr are checked apart, since messages go to both:
+# RED and the others colour what goes to stdout, ERR_RED what goes to stderr.
+RED='' GREEN='' YELLOW='' BLUE='' PURPLE='' NC=''
+if [[ -z "${NO_COLOR:-}" && -t 1 ]]; then
+  RED='\033[0;31m' GREEN='\033[0;32m' YELLOW='\033[1;33m' BLUE='\033[0;34m' PURPLE='\033[0;35m' NC='\033[0m'
+fi
+ERR_RED='' ERR_NC=''
+if [[ -z "${NO_COLOR:-}" && -t 2 ]]; then
+  ERR_RED='\033[0;31m' ERR_NC='\033[0m'
+fi
 
 # Check arguments
 if [[ $# -lt 1 ]]; then
@@ -23,14 +27,14 @@ TICKET_NUMBER=$1
 
 # Load configuration
 if [[ ! -f ".saasfoundry.json" ]]; then
-  echo -e "${RED}Error: .saasfoundry.json not found${NC}" >&2
+  echo -e "${ERR_RED}Error: .saasfoundry.json not found${ERR_NC}" >&2
   exit 1
 fi
 
 WORKFLOW_TOOL=$(jq -r '.workflow.tool // empty' .saasfoundry.json)
 
 if [[ -z "$WORKFLOW_TOOL" ]]; then
-  echo -e "${RED}Error: No workflow tool configured${NC}" >&2
+  echo -e "${ERR_RED}Error: No workflow tool configured${ERR_NC}" >&2
   exit 1
 fi
 
@@ -50,7 +54,7 @@ if [[ ! -f "$TOOL_CLI" ]]; then
   # Fallback to user's global skills
   TOOL_CLI="$HOME/.claude/skills/tool-${WORKFLOW_TOOL}/${WORKFLOW_TOOL}-cli.sh"
   if [[ ! -f "$TOOL_CLI" ]]; then
-    echo -e "${RED}Error: Tool CLI not found${NC}" >&2
+    echo -e "${ERR_RED}Error: Tool CLI not found${ERR_NC}" >&2
     exit 1
   fi
 fi
@@ -64,7 +68,7 @@ echo ""
 TICKET_DATA=$("$TOOL_CLI" get-ticket "$TICKET_NUMBER" 2>&1)
 
 if [[ $? -ne 0 ]]; then
-  echo -e "${RED}Error fetching ticket${NC}" >&2
+  echo -e "${ERR_RED}Error fetching ticket${ERR_NC}" >&2
   echo "$TICKET_DATA" >&2
   exit 1
 fi
