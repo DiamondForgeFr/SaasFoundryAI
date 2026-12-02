@@ -51,6 +51,9 @@ const SECURITY_OVERRIDES = {
   '@prisma/config': { 'deepmerge-ts': '8.0.2', effect: '3.22.1' },
   prisma: { mysql2: '3.24.4' }
 }
+// GHSA-ghv9-86vm-4v8m (critical, cross-spawn >= 7.0.0 < 7.1.0): every parent declares ^7.0.3 or ^7.0.6, so a lock refresh fixes it
+// without an override. The API reaches it in production through prisma -> @prisma/dev -> foreground-child.
+const CROSS_SPAWN_PATCHED_FLOOR = '7.1.0'
 
 function readJson<T>(path: string): T {
   return JSON.parse(readFileSync(path, 'utf8')) as T
@@ -170,6 +173,21 @@ describe('committed multirepo lockfiles', () => {
 
     expect(minimumResolutionDrift(api!.lock, { 'fast-uri': '3.1.9', handlebars: '4.7.10', qs: '6.16.0' })).toEqual([])
     expect(minimumResolutionDrift(web!.lock, { 'fast-uri': '3.1.9', 'source-map-js': '1.2.2' })).toEqual([])
+  })
+
+  it.each(fixtures)('$app lock resolves a cross-spawn patched against GHSA-ghv9-86vm-4v8m', ({ lock }) => {
+    expect(minimumResolutionDrift(lock, { 'cross-spawn': CROSS_SPAWN_PATCHED_FLOOR })).toEqual([])
+  })
+
+  it('fails when a lock goes back to a vulnerable cross-spawn, even beside a patched copy', () => {
+    const api = fixtures.find((fixture) => fixture.app === 'api')!
+    const staleLock = structuredClone(api.lock)
+    staleLock.packages['node_modules/cross-spawn'].version = '7.0.6'
+    expect(minimumResolutionDrift(staleLock, { 'cross-spawn': CROSS_SPAWN_PATCHED_FLOOR })).toEqual(['cross-spawn: expected every resolution to be at least 7.1.0, received 7.0.6'])
+
+    const nestedStaleCopy = structuredClone(api.lock)
+    nestedStaleCopy.packages['node_modules/foreground-child/node_modules/cross-spawn'] = { version: '7.0.6' }
+    expect(minimumResolutionDrift(nestedStaleCopy, { 'cross-spawn': CROSS_SPAWN_PATCHED_FLOOR })).toEqual(['cross-spawn: expected every resolution to be at least 7.1.0, received 7.0.6, 7.1.2'])
   })
 
   it('resolves the pinned, patched Vite in the web lock and keeps both web overlays on the same pin', () => {
