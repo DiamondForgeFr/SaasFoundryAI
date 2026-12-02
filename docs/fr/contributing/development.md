@@ -16,6 +16,11 @@ Les applications générées suivent leur propre `.nvmrc` et ciblent actuellemen
 
 La résolution des voies de cycle de vie utilise le runtime TypeScript du dépôt et n'ajoute pas de dépendance séparée à `jq`.
 
+Les CLI du workflow et du tableau sont du bash sur **`jq`**, et leurs specs lancent le `jq` de votre PATH : 1.7.1 sur macOS (`/usr/bin/jq`), 1.8.1 sur l'`ubuntu-latest` de GitHub. Les deux divergent
+sur certains filtres (depuis jq 1.8, `null | rtrimstr(...)` est une erreur, #1305) : `npm run test:jq-compat` relance donc ces specs sous la version que GitHub embarque. Il télécharge ce jq une fois,
+vérifie son SHA-256 et le garde dans `node_modules/.cache/` : rien à installer. La CI locale l'exécute comme job `jq-compat` ; hors ligne, faites pointer `SF_JQ_COMPAT_BIN` vers un jq de la version
+épinglée. Le job unit de GitHub avertit quand le jq du runner n'est plus celui épinglé : alignez alors `JQ_PIN` dans `scripts/jq-compat.ts`, sommes de contrôle comprises (#1308).
+
 ## Structure du dépôt
 
 Le fichier [`AGENTS.md`](https://github.com/DiamondForgeFr/SaasFoundryAI/blob/develop/AGENTS.md), lu par tous les agents de code dont Claude Code, expose les règles opérationnelles. Les principaux

@@ -229,6 +229,8 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run test:unit
+      # The local CI runs the jq specs under a pinned jq, the one this runner ships (#1308): warn when the image moves on
+      - run: npm run test:jq-compat -- --check-runner
 
   integration:
     name: Integration Tests
