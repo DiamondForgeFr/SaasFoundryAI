@@ -15,6 +15,11 @@ installers, and migrations that generate user projects).
 
 Lifecycle lane resolution uses the repository's TypeScript runtime and has no separate `jq` dependency.
 
+The workflow and board CLIs are bash over **`jq`**, and their specs run the `jq` on your PATH: 1.7.1 on macOS (`/usr/bin/jq`), 1.8.1 on GitHub's `ubuntu-latest`. The two disagree on some filters
+(since jq 1.8, `null | rtrimstr(...)` is an error, #1305), so `npm run test:jq-compat` runs those specs again under the release GitHub ships. It downloads that jq once, checks its SHA-256 and keeps it
+in `node_modules/.cache/`: nothing to install. The local CI runs it as its `jq-compat` job; offline, point `SF_JQ_COMPAT_BIN` at a jq of the pinned version. The GitHub unit job warns when the runner's
+jq is no longer the pinned one: move `JQ_PIN` in `scripts/jq-compat.ts` to it, checksums included (#1308).
+
 ## Repository layout
 
 The high-level shape is documented in [`AGENTS.md`](https://github.com/DiamondForgeFr/SaasFoundryAI/blob/develop/AGENTS.md) — the same file every coding agent, Claude Code included, reads at session
