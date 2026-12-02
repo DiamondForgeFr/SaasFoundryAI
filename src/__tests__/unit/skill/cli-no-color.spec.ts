@@ -1,9 +1,11 @@
-import { execFile, spawnSync } from 'child_process'
+import { execFile } from 'child_process'
 import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from 'fs'
 import { mkdir, realpath, rm, writeFile } from 'fs/promises'
 import { tmpdir } from 'os'
 import path from 'path'
 import { promisify } from 'util'
+
+import { spawnSync } from '../../helpers/bounded-child'
 
 const execFileP = promisify(execFile)
 const REPO_ROOT = path.resolve(__dirname, '../../../..')
