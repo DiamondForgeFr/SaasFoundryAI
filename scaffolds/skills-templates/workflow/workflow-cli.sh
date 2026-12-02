@@ -16,17 +16,22 @@ if [[ -z "${GH_REPO:-}" ]]; then
   unset _sf_origin _sf_host _sf_owner _sf_name
 fi
 
-# Colors
-RED='\033[0;31m'
-GREEN='\033[0;32m'
-YELLOW='\033[1;33m'
-BLUE='\033[0;34m'
-NC='\033[0m' # No Color
+# Colors, only on a terminal and never when NO_COLOR is set (https://no-color.org, #1346): a tool that runs this
+# script and reads its messages gets plain text. stdout and stderr are checked apart, since messages go to both:
+# RED and the others colour what goes to stdout, ERR_RED and the others what goes to stderr.
+RED='' GREEN='' YELLOW='' BLUE='' NC=''
+if [[ -z "${NO_COLOR:-}" && -t 1 ]]; then
+  RED='\033[0;31m' GREEN='\033[0;32m' YELLOW='\033[1;33m' BLUE='\033[0;34m' NC='\033[0m'
+fi
+ERR_RED='' ERR_GREEN='' ERR_YELLOW='' ERR_BLUE='' ERR_NC=''
+if [[ -z "${NO_COLOR:-}" && -t 2 ]]; then
+  ERR_RED='\033[0;31m' ERR_GREEN='\033[0;32m' ERR_YELLOW='\033[1;33m' ERR_BLUE='\033[0;34m' ERR_NC='\033[0m'
+fi
 
 # Load configuration from .saasfoundry.json (single source of truth)
 load_config() {
   if [[ ! -f ".saasfoundry.json" ]]; then
-    echo -e "${RED}Error: .saasfoundry.json not found${NC}" >&2
+    echo -e "${ERR_RED}Error: .saasfoundry.json not found${ERR_NC}" >&2
     echo "This command must be run from the project root." >&2
     exit 1
   fi
@@ -35,7 +40,7 @@ load_config() {
   WORKING_BRANCH=$(jq -r '.workflow.workingBranch // "develop"' .saasfoundry.json)
 
   if [[ -z "$WORKFLOW_TOOL" ]]; then
-    echo -e "${RED}Error: No workflow tool configured in .saasfoundry.json${NC}" >&2
+    echo -e "${ERR_RED}Error: No workflow tool configured in .saasfoundry.json${ERR_NC}" >&2
     exit 1
   fi
 }
@@ -66,7 +71,7 @@ route_to_tool() {
     # Fallback to installed tool skill
     tool_cli="$HOME/.claude/skills/tool-${tool}/${tool}-cli.sh"
     if [[ ! -f "$tool_cli" ]]; then
-      echo -e "${RED}Error: Tool skill for '${tool}' not found${NC}" >&2
+      echo -e "${ERR_RED}Error: Tool skill for '${tool}' not found${ERR_NC}" >&2
       echo "Expected: $(get_tool_cli $tool)" >&2
       exit 1
     fi
@@ -125,7 +130,7 @@ get_current_status() {
       fi
       ;;
     *)
-      echo -e "${RED}Unknown workflow tool: $WORKFLOW_TOOL${NC}" >&2
+      echo -e "${ERR_RED}Unknown workflow tool: $WORKFLOW_TOOL${ERR_NC}" >&2
       return 1
       ;;
   esac
@@ -304,7 +309,7 @@ announce_bypasses() {
   [[ ${#active[@]} -eq 0 ]] && return 0
 
   local reason="${SF_WORKFLOW_BYPASS_REASON:-no reason given}"
-  echo -e "${YELLOW}⚠ Guard bypass for #${ticket} → '${target}': ${active[*]} (reason: ${reason})${NC}" >&2
+  echo -e "${ERR_YELLOW}⚠ Guard bypass for #${ticket} → '${target}': ${active[*]} (reason: ${reason})${ERR_NC}" >&2
   {
     echo "**Workflow guard bypassed** on the transition to \`${target}\`."
     echo ""
@@ -312,7 +317,7 @@ announce_bypasses() {
     echo ""
     echo "Reason: ${reason}"
   } | route_to_tool "$WORKFLOW_TOOL" comment "$ticket" - >/dev/null 2>&1 ||
-    echo -e "${YELLOW}  The bypass could not be recorded on #${ticket}; record it by hand.${NC}" >&2
+    echo -e "${ERR_YELLOW}  The bypass could not be recorded on #${ticket}; record it by hand.${ERR_NC}" >&2
 }
 
 # A refusal never teaches how to get past its guard. An escape hatch is the developer's to apply
@@ -356,7 +361,7 @@ refuse_in_delegated_worktree() {
   done
   [[ "$command" == "ready-pr" ]] && why="the pull request is marked ready"
   [[ -z "$why" ]] && return 0
-  echo -e "${RED}✗ ${command} refused: ${why}, and a delegated worktree never does that.${NC}" >&2
+  echo -e "${ERR_RED}✗ ${command} refused: ${why}, and a delegated worktree never does that.${ERR_NC}" >&2
   echo "  This checkout is the worktree of a delegated agent. An escape hatch, and taking a pull request out of draft, belong to the developer or the coordinating session: they run it from the primary checkout." >&2
   echo "  Stop with the ticket in AI Testing, report this refusal and ask the developer." >&2
   exit 2
@@ -374,7 +379,7 @@ check_srs_guard() {
   label=$(get_ticket_srs_label "$ticket") || return 0   # fail-open on fetch error — don't punish offline/auth issues
 
   if [[ -n "$label" ]]; then
-    echo -e "${RED}✗ Ticket #${ticket} carries '${label}' — the code-path transition to '${target}' is blocked.${NC}" >&2
+    echo -e "${ERR_RED}✗ Ticket #${ticket} carries '${label}' — the code-path transition to '${target}' is blocked.${ERR_NC}" >&2
     echo "" >&2
     echo "  SRS tickets flow through the drafting lifecycle, not the code-path lifecycle." >&2
     echo "  Use instead:" >&2
@@ -439,7 +444,7 @@ check_complexity_guard() {
     local issue_type
     if issue_type=$(get_ticket_issue_type "$ticket" 2>/dev/null) && [[ "$issue_type" == "sf-epic" ]]; then return 0; fi
 
-    echo -e "${RED}✗ Ticket #${ticket} has no complexity label — cannot transition to '${target}'.${NC}" >&2
+    echo -e "${ERR_RED}✗ Ticket #${ticket} has no complexity label — cannot transition to '${target}'.${ERR_NC}" >&2
     echo "" >&2
     echo "  Every ticket must be tagged with one of: bug | low | medium | complex" >&2
     echo "  before it leaves Backlog. The adaptive workflow keys off this label." >&2
@@ -518,7 +523,7 @@ check_nature_guard() {
     # review is the human gate).
     if ! status_in_sequence "Human Testing"; then
       if [[ "$nature" == "bundled-pr" ]]; then
-        echo -e "${RED}✗ Ticket #${ticket} is 'nature:bundled-pr' — cannot enter 'In Review'.${NC}" >&2
+        echo -e "${ERR_RED}✗ Ticket #${ticket} is 'nature:bundled-pr' — cannot enter 'In Review'.${ERR_NC}" >&2
         echo "  Bundled-PR tickets go AI Testing → Done directly (PR at the delivery parent)." >&2
         return 1
       fi
@@ -528,7 +533,7 @@ check_nature_guard() {
       return 0
     fi
     if [[ "$nature" == "bundled-pr" ]]; then
-      echo -e "${RED}✗ Ticket #${ticket} is 'nature:bundled-pr' — cannot enter 'In Review'.${NC}" >&2
+      echo -e "${ERR_RED}✗ Ticket #${ticket} is 'nature:bundled-pr' — cannot enter 'In Review'.${ERR_NC}" >&2
       echo "" >&2
       echo "  Bundled-PR tickets have no individual PR (merge happens via the verified" >&2
       echo "  non-Epic delivery parent). They go AI Testing → Done directly." >&2
@@ -539,7 +544,7 @@ check_nature_guard() {
       developer_hatch_line "Nature guard"
       return 1
     fi
-    echo -e "${RED}✗ Ticket #${ticket} is in 'AI Testing' and lacks 'nature:internal' — cannot skip Human Testing.${NC}" >&2
+    echo -e "${ERR_RED}✗ Ticket #${ticket} is in 'AI Testing' and lacks 'nature:internal' — cannot skip Human Testing.${ERR_NC}" >&2
     echo "" >&2
     echo "  Default workflow requires AI Testing → Human Testing → In Review." >&2
     echo "  Next: open the draft PR if there is none, then move the ticket to Human testing:" >&2
@@ -558,7 +563,7 @@ check_nature_guard() {
     if [[ "$nature" == "bundled-pr" ]]; then
       return 0
     fi
-    echo -e "${RED}✗ Ticket #${ticket} is in 'AI Testing' and lacks 'nature:bundled-pr' — cannot skip 'In Review'.${NC}" >&2
+    echo -e "${ERR_RED}✗ Ticket #${ticket} is in 'AI Testing' and lacks 'nature:bundled-pr' — cannot skip 'In Review'.${ERR_NC}" >&2
     echo "" >&2
     echo "  Default workflow goes through 'In Review' (where the PR is opened, reviewed," >&2
     echo "  and merged). Only 'nature:bundled-pr' subs may go AI Testing → Done directly." >&2
@@ -616,7 +621,7 @@ check_ui_mockup_guard() {
 
   local record
   if ! record=$(route_to_tool "$WORKFLOW_TOOL" get-ui-validation "$ticket" 2>/dev/null); then
-    echo -e "${RED}✗ Ticket #${ticket} carries the 'ui' marker and its mockup validation could not be read — no status transition was made.${NC}" >&2
+    echo -e "${ERR_RED}✗ Ticket #${ticket} carries the 'ui' marker and its mockup validation could not be read — no status transition was made.${ERR_NC}" >&2
     echo "  Retry once the comments of the ticket can be read." >&2
     developer_hatch_line "UI mockup guard"
     return 1
@@ -624,7 +629,7 @@ check_ui_mockup_guard() {
   [[ -n "$record" ]] && return 0
 
   local workflow=".claude/skills/sf-workflow/workflow-cli.sh"
-  echo -e "${RED}✗ Ticket #${ticket} changes the user interface ('ui' marker) and has no mockup validation record — cannot move it to '${target}'.${NC}" >&2
+  echo -e "${ERR_RED}✗ Ticket #${ticket} changes the user interface ('ui' marker) and has no mockup validation record — cannot move it to '${target}'.${ERR_NC}" >&2
   echo "" >&2
   echo "  The developer validates a mockup before the visual work reaches their review. Once they have approved it, record it:" >&2
   echo "    ${workflow} record-ui-validation ${ticket} --mockup <link-or-path> --approved-by <name> [--date YYYY-MM-DD]" >&2
@@ -663,7 +668,7 @@ check_incomplete_children_guard() {
   count=$(printf '%s' "$children" | jq 'length')
   [[ "$count" -eq 0 ]] && return 0
 
-  echo -e "${RED}✗ Ticket #${ticket} has ${count} native child issue(s) not verified Done — cannot transition to 'Done'.${NC}" >&2
+  echo -e "${ERR_RED}✗ Ticket #${ticket} has ${count} native child issue(s) not verified Done — cannot transition to 'Done'.${ERR_NC}" >&2
   printf '%s' "$children" | jq -r '.[] | "  #\(.number) \(.title // "untitled"): \(.status // "status unavailable")"' >&2
   echo "  Move every child to Done on the project board before completing its parent." >&2
   developer_hatch_line "Children guard"
@@ -903,7 +908,7 @@ describe_release_tie() {
 report_unsettled_release_branches() {
   local refusal=$1 owner=$2 release_branch=$3
   shift 3
-  echo -e "${RED}${refusal}: origin holds no branch of #${owner} alone, and its RC branch(es) $* cannot be told apart from #${owner}'s work.${NC}" >&2
+  echo -e "${ERR_RED}${refusal}: origin holds no branch of #${owner} alone, and its RC branch(es) $* cannot be told apart from #${owner}'s work.${ERR_NC}" >&2
   echo "  An RC branch belongs to one ticket: its pull request into ${release_branch} names it in its title and on one line that reads \`Closes #<ticket>\`, or, with no pull request, its own commits name it (\`chore(#<ticket>): …\`)." >&2
   echo "  Make that tie name one ticket (or retry once GitHub answers), then retry." >&2
 }
@@ -944,7 +949,7 @@ check_pushed_commits_guard() {
   local shipped_notice="→ Ticket #${ticket} is a release ticket and its RC branch is gone from origin: its pull request is verified merged into the release branch"
 
   if ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-    echo -e "${RED}${refusal}: this directory is not a git repository, so the push of its work cannot be checked.${NC}" >&2
+    echo -e "${ERR_RED}${refusal}: this directory is not a git repository, so the push of its work cannot be checked.${ERR_NC}" >&2
     echo "$hatch" >&2
     return 1
   fi
@@ -970,7 +975,7 @@ check_pushed_commits_guard() {
   fi
   patterns=$(delivery_branch_patterns "$owner")
   if [[ -z "$patterns" ]]; then
-    echo -e "${RED}${refusal}: no branch can be matched to #${owner}.${NC}" >&2
+    echo -e "${ERR_RED}${refusal}: no branch can be matched to #${owner}.${ERR_NC}" >&2
     report_unusable_delivery_patterns
     echo "$hatch" >&2
     return 1
@@ -981,13 +986,13 @@ check_pushed_commits_guard() {
 
   current=$(git symbolic-ref --short -q HEAD) || current=""
   if [[ -z "$current" ]]; then
-    echo -e "${RED}${refusal}: HEAD is detached, so no branch holds the work.${NC}" >&2
+    echo -e "${ERR_RED}${refusal}: HEAD is detached, so no branch holds the work.${ERR_NC}" >&2
     echo "  Check out the ticket branch (or create it with git switch -c <branch>), commit and push, then retry." >&2
     echo "$hatch" >&2
     return 1
   fi
   origin_heads=$(git ls-remote --heads origin 2>/dev/null) || {
-    echo -e "${RED}${refusal}: origin could not be read, so the push of the work cannot be verified.${NC}" >&2
+    echo -e "${ERR_RED}${refusal}: origin could not be read, so the push of the work cannot be verified.${ERR_NC}" >&2
     echo "  Retry once origin is reachable." >&2
     echo "$hatch" >&2
     return 1
@@ -1063,7 +1068,7 @@ check_pushed_commits_guard() {
       esac
     done < <(git worktree list --porcelain 2>/dev/null)
     if [[ "$found" -gt 1 ]]; then
-      echo -e "${RED}${refusal}: several worktrees hold a branch of #${owner}; run the command from the one that has the work.${NC}" >&2
+      echo -e "${ERR_RED}${refusal}: several worktrees hold a branch of #${owner}; run the command from the one that has the work.${ERR_NC}" >&2
       echo "$hatch" >&2
       return 1
     elif [[ "$found" -eq 1 ]]; then
@@ -1073,16 +1078,16 @@ check_pushed_commits_guard() {
     elif [[ "$mode" == other ]]; then
       # Only the working branch falls back on origin alone: a checkout on another ticket's branch may hold this work by mistake
       if [[ "$current_is_rc" == true ]]; then
-        echo -e "${RED}${refusal}: this checkout is on the RC branch ${current}, which is tied to $(describe_release_tie "$current_tie") and not to #${owner} alone, and no worktree of this repository holds a branch of #${owner}.${NC}" >&2
+        echo -e "${ERR_RED}${refusal}: this checkout is on the RC branch ${current}, which is tied to $(describe_release_tie "$current_tie") and not to #${owner} alone, and no worktree of this repository holds a branch of #${owner}.${ERR_NC}" >&2
         echo "  An RC branch belongs to the ticket that its pull request into ${release_branch} names (title and \`Closes #<ticket>\`), or, with no pull request, that its own commits name." >&2
       else
-        echo -e "${RED}${refusal}: this checkout is on ${current}, which delivers another ticket (the commits of #${owner} are on its own branch), and no worktree of this repository holds a branch of #${owner}.${NC}" >&2
+        echo -e "${ERR_RED}${refusal}: this checkout is on ${current}, which delivers another ticket (the commits of #${owner} are on its own branch), and no worktree of this repository holds a branch of #${owner}.${ERR_NC}" >&2
       fi
       echo "  Switch to the branch of #${owner}, or run the command from the checkout that holds it." >&2
       echo "$hatch" >&2
       return 1
     elif [[ ${#names[@]} -eq 1 ]]; then
-      echo -e "${YELLOW}⚠ Pushed-commits check for #${ticket}: this checkout is on ${current} and no worktree holds a branch of #${owner}; only origin was checked, and origin has ${names[0]} (${shas[0]:0:8}). The work itself is not in this checkout.${NC}" >&2
+      echo -e "${ERR_YELLOW}⚠ Pushed-commits check for #${ticket}: this checkout is on ${current} and no worktree holds a branch of #${owner}; only origin was checked, and origin has ${names[0]} (${shas[0]:0:8}). The work itself is not in this checkout.${ERR_NC}" >&2
       return 0
     elif [[ ${#names[@]} -eq 0 ]]; then
       if [[ ${#unsettled_rcs[@]} -gt 0 ]]; then
@@ -1094,12 +1099,12 @@ check_pushed_commits_guard() {
         echo "$shipped_notice (#${RELEASE_PR}, ${RELEASE_HEAD_REF} at ${RELEASE_HEAD_SHA:0:8})." >&2
         return 0
       fi
-      echo -e "${RED}${refusal}: origin holds no branch of #${owner}, and no worktree of this repository holds one.${NC}" >&2
+      echo -e "${ERR_RED}${refusal}: origin holds no branch of #${owner}, and no worktree of this repository holds one.${ERR_NC}" >&2
       echo "  Push the ticket branch first: git push -u origin <branch>   (pattern: workflow.branchNaming.feature / .fix)" >&2
       echo "$hatch" >&2
       return 1
     else
-      echo -e "${RED}${refusal}: origin holds several branches of #${owner} (${names[*]}) and no worktree here says which one has the work.${NC}" >&2
+      echo -e "${ERR_RED}${refusal}: origin holds several branches of #${owner} (${names[*]}) and no worktree here says which one has the work.${ERR_NC}" >&2
       echo "  Run the command from the checkout that holds the work." >&2
       echo "$hatch" >&2
       return 1
@@ -1126,7 +1131,7 @@ check_pushed_commits_guard() {
         fi
         echo "  Its release PR #${RELEASE_PR} is merged, but this checkout holds work that is not committed, or that neither the release nor origin is known to have." >&2
       fi
-      echo -e "${RED}${refusal}: this checkout is on ${current} and origin holds no branch of #${owner}.${NC}" >&2
+      echo -e "${ERR_RED}${refusal}: this checkout is on ${current} and origin holds no branch of #${owner}.${ERR_NC}" >&2
       echo "  Push the work to the ticket branch: git push origin HEAD:<branch>   (pattern: workflow.branchNaming.feature / .fix)" >&2
       echo "$hatch" >&2
       return 1
@@ -1140,7 +1145,7 @@ check_pushed_commits_guard() {
     if [[ "$at_head" -eq 0 && ${#names[@]} -eq 1 ]]; then
       pick=0
     elif [[ "$at_head" -ne 1 ]]; then
-      echo -e "${RED}${refusal}: origin holds several branches of #${owner} (${names[*]}) and none is the only one at HEAD.${NC}" >&2
+      echo -e "${ERR_RED}${refusal}: origin holds several branches of #${owner} (${names[*]}) and none is the only one at HEAD.${ERR_NC}" >&2
       echo "  Push the work to the right one: git push origin HEAD:<branch>" >&2
       echo "$hatch" >&2
       return 1
@@ -1169,14 +1174,14 @@ check_pushed_commits_guard() {
   # carries output folders and scratch files that are not part of any ticket.
   local dirty untracked paths shown
   dirty=$(git -C "$dir" status --porcelain --untracked-files=no 2>/dev/null) || {
-    echo -e "${RED}${refusal}: the state of ${dir} could not be read.${NC}" >&2
+    echo -e "${ERR_RED}${refusal}: the state of ${dir} could not be read.${ERR_NC}" >&2
     echo "$hatch" >&2
     return 1
   }
   if [[ -n "$dirty" ]]; then
     paths=$(printf '%s\n' "$dirty" | cut -c4-)
     shown=$(printf '%s\n' "$paths" | head -n 5 | sed 's/^/    /')
-    echo -e "${RED}${refusal}: $(printf '%s\n' "$dirty" | grep -c .) tracked file(s) of ${dir} are modified and not committed:${NC}" >&2
+    echo -e "${ERR_RED}${refusal}: $(printf '%s\n' "$dirty" | grep -c .) tracked file(s) of ${dir} are modified and not committed:${ERR_NC}" >&2
     echo "$shown" >&2
     [[ "$(printf '%s\n' "$paths" | grep -c .)" -gt 5 ]] && echo "    ..." >&2
     echo "  Commit them, then push:" >&2
@@ -1186,12 +1191,12 @@ check_pushed_commits_guard() {
   fi
   untracked=$(git -C "$dir" status --porcelain 2>/dev/null | grep '^??' | cut -c4- | head -n 3 || true)
   if [[ -n "$untracked" ]]; then
-    echo -e "${YELLOW}⚠ Untracked files in ${dir} are not committed (not blocking): $(printf '%s\n' "$untracked" | paste -sd ',' - | sed 's/,/, /g')${NC}" >&2
+    echo -e "${ERR_YELLOW}⚠ Untracked files in ${dir} are not committed (not blocking): $(printf '%s\n' "$untracked" | paste -sd ',' - | sed 's/,/, /g')${ERR_NC}" >&2
   fi
 
   # The committed work against origin
   head=$(git -C "$dir" rev-parse HEAD 2>/dev/null) || {
-    echo -e "${RED}${refusal}: the HEAD commit of ${dir} could not be read.${NC}" >&2
+    echo -e "${ERR_RED}${refusal}: the HEAD commit of ${dir} could not be read.${ERR_NC}" >&2
     echo "$hatch" >&2
     return 1
   }
@@ -1201,17 +1206,17 @@ check_pushed_commits_guard() {
       echo "$shipped_notice (#${RELEASE_PR}, ${RELEASE_HEAD_REF} at ${RELEASE_HEAD_SHA:0:8})." >&2
       return 0
     fi
-    echo -e "${RED}${refusal}: ${branch} is not on origin.${NC}" >&2
+    echo -e "${ERR_RED}${refusal}: ${branch} is not on origin.${ERR_NC}" >&2
     echo "  Push it: ${push_new_cmd}" >&2
     echo "$hatch" >&2
     return 1
   fi
   if [[ "$remote" != "$head" ]]; then
     if git -C "$dir" merge-base --is-ancestor "$remote" "$head" 2>/dev/null; then
-      echo -e "${RED}${refusal}: $(git -C "$dir" rev-list --count "${remote}..${head}" 2>/dev/null || echo some) commit(s) of ${branch} (${head:0:8}) are not on origin (${remote:0:8}).${NC}" >&2
+      echo -e "${ERR_RED}${refusal}: $(git -C "$dir" rev-list --count "${remote}..${head}" 2>/dev/null || echo some) commit(s) of ${branch} (${head:0:8}) are not on origin (${remote:0:8}).${ERR_NC}" >&2
       echo "  Push them: ${push_cmd}" >&2
     else
-      echo -e "${RED}${refusal}: origin/${branch} is at ${remote:0:8}, which this checkout (${head:0:8}) does not contain.${NC}" >&2
+      echo -e "${ERR_RED}${refusal}: origin/${branch} is at ${remote:0:8}, which this checkout (${head:0:8}) does not contain.${ERR_NC}" >&2
       echo "  Integrate origin first, then push: ${pull_cmd} && ${push_cmd}" >&2
     fi
     echo "$hatch" >&2
@@ -1481,12 +1486,12 @@ verify_release_merge() {
     and (.parents | type) == "array" and (.parents | length) == 2
     and .parents[1].sha == $head
   ' <<< "$merge_commit" >/dev/null 2>&1; then
-    echo -e "${RED}✗ Release PR #${number} was not integrated with a two-parent merge commit preserving the RC head — ${outcome}.${NC}" >&2
+    echo -e "${ERR_RED}✗ Release PR #${number} was not integrated with a two-parent merge commit preserving the RC head — ${outcome}.${ERR_NC}" >&2
     return 1
   fi
   if ! jq -e --arg tree "$(jq -r '.tree.sha' <<< "$merge_commit")" \
     '(.tree.sha | type) == "string" and .tree.sha == $tree' <<< "$rc_commit" >/dev/null 2>&1; then
-    echo -e "${RED}✗ Release merge tree differs from the verified RC tree — ${outcome}.${NC}" >&2
+    echo -e "${ERR_RED}✗ Release merge tree differs from the verified RC tree — ${outcome}.${ERR_NC}" >&2
     return 1
   fi
   merge_message=$(jq -r '.message' <<< "$merge_commit")
@@ -1494,15 +1499,15 @@ verify_release_merge() {
   expected_github_message=$(printf 'Merge pull request #%s from %s/%s\n\n%s' "$number" "$head_owner" "$head_ref" "$title")
   if [[ "$merge_message" == "$expected_github_message" ]]; then
     if ! printf '%s\n' "$title" | grep -Eq "^(\\[#${ticket}\\]([[:space:]]|$)|[[:alnum:]_.-]+\\(#${ticket}\\)(!)?:)"; then
-      echo -e "${RED}✗ Verified release PR #${number} does not have a ticket-aware title for #${ticket} — ${outcome}.${NC}" >&2
+      echo -e "${ERR_RED}✗ Verified release PR #${number} does not have a ticket-aware title for #${ticket} — ${outcome}.${ERR_NC}" >&2
       return 1
     fi
   elif ! printf '%s\n' "$merge_first_line" | grep -Eq "^(\\[#${ticket}\\]([[:space:]]|$)|[[:alnum:]_.-]+\\(#${ticket}\\)(!)?:)"; then
-    echo -e "${RED}✗ Release PR body and immutable merge title do not agree on ticket #${ticket} — ${outcome}.${NC}" >&2
+    echo -e "${ERR_RED}✗ Release PR body and immutable merge title do not agree on ticket #${ticket} — ${outcome}.${ERR_NC}" >&2
     return 1
   fi
   if printf '%s\n' "$merge_message" | grep -Eqi "$CLOSING_DIRECTIVE_RE"; then
-    echo -e "${RED}✗ Release merge commit embeds a closing directive that would close the ticket during working-branch synchronization — ${outcome}.${NC}" >&2
+    echo -e "${ERR_RED}✗ Release merge commit embeds a closing directive that would close the ticket during working-branch synchronization — ${outcome}.${ERR_NC}" >&2
     return 1
   fi
   RELEASE_PR=$number RELEASE_REPO=$repo RELEASE_MERGE_SHA=$merge_sha RELEASE_HEAD_SHA=$head_sha RELEASE_HEAD_REF=$head_ref
@@ -1525,7 +1530,7 @@ release_ticket_shipped() {
   release_branch=$(jq -r '.workflow.releaseBranch // .mainBranch // "master"' .saasfoundry.json)
   ancestry=$(gh api "repos/${RELEASE_REPO}/compare/${RELEASE_MERGE_SHA}...${release_branch}" --jq .status 2>/dev/null) || ancestry=""
   if [[ "$ancestry" != "identical" && "$ancestry" != "ahead" ]]; then
-    echo -e "${RED}✗ The merge commit of release PR #${RELEASE_PR} is not verified on ${release_branch} — ${outcome}.${NC}" >&2
+    echo -e "${ERR_RED}✗ The merge commit of release PR #${RELEASE_PR} is not verified on ${release_branch} — ${outcome}.${ERR_NC}" >&2
     return 1
   fi
   return 0
@@ -1580,7 +1585,7 @@ check_pr_merged_guard() {
   }
 
   if [[ -n "$pr_number" ]]; then
-    echo -e "${RED}✗ Ticket #${ticket} has an open PR (#${pr_number}) — cannot transition to 'Done'.${NC}" >&2
+    echo -e "${ERR_RED}✗ Ticket #${ticket} has an open PR (#${pr_number}) — cannot transition to 'Done'.${ERR_NC}" >&2
     echo "" >&2
     echo "  An open PR means its configured target branch doesn't have the commits yet." >&2
     echo "  The PR merge event is what should trigger 'Done' — not reviewer approval." >&2
@@ -1598,7 +1603,7 @@ check_pr_merged_guard() {
     return 1
   }
   if [[ -z "$merged_pr" ]]; then
-    echo -e "${RED}✗ Ticket #${ticket} has no verified merged PR into its configured working or release branch — cannot transition to 'Done'.${NC}" >&2
+    echo -e "${ERR_RED}✗ Ticket #${ticket} has no verified merged PR into its configured working or release branch — cannot transition to 'Done'.${ERR_NC}" >&2
     echo "  Open and merge the ticket PR before marking the ticket Done." >&2
     developer_hatch_line "PR merged guard"
     report_unusable_delivery_patterns
@@ -1630,7 +1635,7 @@ check_pr_merged_guard() {
       | if length > 0 and all(.[]; (.number | type) == "number") then .[] | "\(.number)\t\(.mergeCommit.oid)"
         else error("Expected a release synchronization PR") end
     ' <<< "$sync_pr_payload" 2>/dev/null) || {
-      echo -e "${RED}✗ No unique clean ${release_branch} → ${working_branch} synchronization PR preserves release commit ${merge_sha} — cannot transition to 'Done'.${NC}" >&2
+      echo -e "${ERR_RED}✗ No unique clean ${release_branch} → ${working_branch} synchronization PR preserves release commit ${merge_sha} — cannot transition to 'Done'.${ERR_NC}" >&2
       return 1
     }
     while IFS=$'\t' read -r sync_number sync_oid; do
@@ -1656,11 +1661,11 @@ check_pr_merged_guard() {
       fi
     done <<< "$sync_candidates"
     if [[ "$sync_count" -gt 1 ]]; then
-      echo -e "${RED}✗ No unique clean ${release_branch} → ${working_branch} synchronization PR preserves release commit ${merge_sha}: ${sync_count} of them merged it — cannot transition to 'Done'.${NC}" >&2
+      echo -e "${ERR_RED}✗ No unique clean ${release_branch} → ${working_branch} synchronization PR preserves release commit ${merge_sha}: ${sync_count} of them merged it — cannot transition to 'Done'.${ERR_NC}" >&2
       return 1
     fi
     if [[ "$sync_count" -eq 0 ]] || ! jq -e --arg release "$merge_sha" '.parents[1].sha == $release' <<< "$sync_commit" >/dev/null 2>&1; then
-      echo -e "${RED}✗ Release synchronization was not integrated with a two-parent merge commit whose second parent is the release commit — cannot transition to 'Done'.${NC}" >&2
+      echo -e "${ERR_RED}✗ Release synchronization was not integrated with a two-parent merge commit whose second parent is the release commit — cannot transition to 'Done'.${ERR_NC}" >&2
       [[ -n "$sync_ignored" ]] && echo "  Merged without merging the release commit (rebase, squash or fast-forward): ${sync_ignored}." >&2
       echo "  Open a ${release_branch} → ${working_branch} pull request and have it merged with: gh pr merge <N> --merge" >&2
       echo "  (name the method: the GitHub button keeps the last one used)." >&2
@@ -1669,7 +1674,7 @@ check_pr_merged_guard() {
     [[ -n "$sync_ignored" ]] && echo "→ Ignored synchronization PR ${sync_ignored}: its merge commit does not merge the release commit." >&2
     sync_message=$(jq -r '.message' <<< "$sync_commit")
     if printf '%s\n' "$sync_message" | grep -Eqi "$CLOSING_DIRECTIVE_RE"; then
-      echo -e "${RED}✗ Release synchronization merge commit embeds a closing directive — cannot transition to 'Done'.${NC}" >&2
+      echo -e "${ERR_RED}✗ Release synchronization merge commit embeds a closing directive — cannot transition to 'Done'.${ERR_NC}" >&2
       return 1
     fi
     sync_status=$(gh api "repos/${repo}/compare/${sync_merge_sha}...${working_branch}" --jq .status 2>/dev/null) || {
@@ -1677,7 +1682,7 @@ check_pr_merged_guard() {
       return 1
     }
     if [[ "$sync_status" != "identical" && "$sync_status" != "ahead" ]]; then
-      echo -e "${RED}✗ Release synchronization merge is not an ancestor of ${working_branch}; merge the release branch back with a merge commit before 'Done'.${NC}" >&2
+      echo -e "${ERR_RED}✗ Release synchronization merge is not an ancestor of ${working_branch}; merge the release branch back with a merge commit before 'Done'.${ERR_NC}" >&2
       return 1
     fi
   fi
@@ -1810,12 +1815,12 @@ check_local_ci_guard() {
   normalized=$(echo "$target" | tr '[:upper:]' '[:lower:]' | awk '{$1=$1;print}')
   if [[ "$normalized" != "human testing" ]]; then
     if [[ -n "$LOCAL_CI_SKIP_REASON" ]]; then
-      echo -e "${YELLOW}⚠ --skip-local-ci only applies to a move to Human testing; it is ignored for '${target}'.${NC}" >&2
+      echo -e "${ERR_YELLOW}⚠ --skip-local-ci only applies to a move to Human testing; it is ignored for '${target}'.${ERR_NC}" >&2
     fi
     return 0
   fi
   if [[ "$WORKFLOW_TOOL" != "github-projects" ]]; then
-    echo -e "${YELLOW}⚠ The local CI gate is not available for ${WORKFLOW_TOOL} (it reads the pull request of github-projects): run the project's heavy validation as statuses/4-ai-testing.md says.${NC}" >&2
+    echo -e "${ERR_YELLOW}⚠ The local CI gate is not available for ${WORKFLOW_TOOL} (it reads the pull request of github-projects): run the project's heavy validation as statuses/4-ai-testing.md says.${ERR_NC}" >&2
     return 0
   fi
   local -a args=("$ticket") skip_args=()
@@ -1826,13 +1831,13 @@ check_local_ci_guard() {
   fi
   # The PR existence guard was bypassed, so no pull request is known to carry the skip: record it on the ticket
   if [[ -n "$LOCAL_CI_SKIP_REASON" && -z "$GUARD_PR_NUMBER" ]]; then
-    echo -e "${YELLOW}⚠ No pull request could be resolved for #${ticket}; the skip is recorded on the ticket.${NC}" >&2
+    echo -e "${ERR_YELLOW}⚠ No pull request could be resolved for #${ticket}; the skip is recorded on the ticket.${ERR_NC}" >&2
     printf 'Local CI gate skipped: %s\n\nThe move to Human testing could not read a pull request head (the PR existence guard was bypassed).\n' "$LOCAL_CI_SKIP_REASON" |
       route_to_tool "$WORKFLOW_TOOL" comment "$ticket" - >/dev/null 2>&1 ||
-      echo -e "${YELLOW}  The skip could not be recorded on #${ticket}; record it by hand.${NC}" >&2
+      echo -e "${ERR_YELLOW}  The skip could not be recorded on #${ticket}; record it by hand.${ERR_NC}" >&2
     return 0
   fi
-  echo -e "${RED}✗ Ticket #${ticket} cannot enter 'Human testing': its local CI is not green on the pull request head.${NC}" >&2
+  echo -e "${ERR_RED}✗ Ticket #${ticket} cannot enter 'Human testing': its local CI is not green on the pull request head.${ERR_NC}" >&2
   if [[ -z "$LOCAL_CI_SKIP_REASON" ]]; then
     echo "  Make the statuses green (the gate above names the command), then retry." >&2
     developer_hatch_line "Local CI guard"
@@ -2536,13 +2541,13 @@ case "$COMMAND" in
       exit 1
     fi
     if ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-      echo -e "${RED}✗ Not a git repository — run 'git init' first.${NC}" >&2
+      echo -e "${ERR_RED}✗ Not a git repository — run 'git init' first.${ERR_NC}" >&2
       exit 2
     fi
     MAIN_BRANCH=$(jq -r '.mainBranch // "main"' .saasfoundry.json)
     MESSAGE=$(bootstrap_commit_message "$TICKET")
     if ! git remote | grep -qx origin; then
-      echo -e "${RED}✗ No 'origin' remote: the main and working branches must reach GitHub for the workflow to work.${NC}" >&2
+      echo -e "${ERR_RED}✗ No 'origin' remote: the main and working branches must reach GitHub for the workflow to work.${ERR_NC}" >&2
       echo "  Add it, then re-run: git remote add origin <url>" >&2
       exit 2
     fi
@@ -2550,7 +2555,7 @@ case "$COMMAND" in
     if git rev-parse --verify -q HEAD >/dev/null 2>&1; then
       ROOT=$(git rev-list --max-parents=0 HEAD 2>/dev/null)
       if [[ "$(printf '%s\n' "$ROOT" | wc -l | tr -d ' ')" != "1" || "$(git log -1 --format=%s "$ROOT")" != "$MESSAGE" ]]; then
-        echo -e "${RED}✗ This repository already has commits: bootstrap only starts an empty repository.${NC}" >&2
+        echo -e "${ERR_RED}✗ This repository already has commits: bootstrap only starts an empty repository.${ERR_NC}" >&2
         echo "  Ticket #${TICKET} follows the normal workflow: branch from ${WORKING_BRANCH} and open a pull request." >&2
         exit 2
       fi
@@ -2558,7 +2563,7 @@ case "$COMMAND" in
     else
       CURRENT=$(git symbolic-ref --short -q HEAD)
       if [[ "$CURRENT" != "$MAIN_BRANCH" ]]; then
-        echo -e "${RED}✗ The repository is on '${CURRENT}', the manifest's main branch is '${MAIN_BRANCH}'.${NC}" >&2
+        echo -e "${ERR_RED}✗ The repository is on '${CURRENT}', the manifest's main branch is '${MAIN_BRANCH}'.${ERR_NC}" >&2
         echo "  Switch the empty repository to it, then re-run: git symbolic-ref HEAD refs/heads/${MAIN_BRANCH}" >&2
         exit 2
       fi
@@ -2566,28 +2571,28 @@ case "$COMMAND" in
       "$0" update-status "$TICKET" "In progress" || exit $?
       git add -A
       if git diff --cached --quiet; then
-        echo -e "${RED}✗ Nothing to commit: install the harness (or add the project files) first.${NC}" >&2
+        echo -e "${ERR_RED}✗ Nothing to commit: install the harness (or add the project files) first.${ERR_NC}" >&2
         exit 2
       fi
       echo -e "${YELLOW}Committing $(git diff --cached --name-only | wc -l | tr -d ' ') file(s) on ${MAIN_BRANCH}:${NC}"
       git diff --cached --name-only | sed 's/^/  /'
       if ! git commit -q -m "$MESSAGE"; then
-        echo -e "${RED}✗ The commit failed (see git's message above); nothing was pushed. Fix it, then re-run: workflow-cli.sh bootstrap ${TICKET}${NC}" >&2
+        echo -e "${ERR_RED}✗ The commit failed (see git's message above); nothing was pushed. Fix it, then re-run: workflow-cli.sh bootstrap ${TICKET}${ERR_NC}" >&2
         exit 1
       fi
     fi
 
     if ! git push -u origin "$MAIN_BRANCH"; then
-      echo -e "${RED}✗ Could not push ${MAIN_BRANCH}. Fix access, then re-run: workflow-cli.sh bootstrap ${TICKET}${NC}" >&2
+      echo -e "${ERR_RED}✗ Could not push ${MAIN_BRANCH}. Fix access, then re-run: workflow-cli.sh bootstrap ${TICKET}${ERR_NC}" >&2
       exit 1
     fi
     if [[ "$WORKING_BRANCH" != "$MAIN_BRANCH" ]]; then
       if ! git rev-parse --verify -q "refs/heads/${WORKING_BRANCH}" >/dev/null 2>&1 && ! git branch "$WORKING_BRANCH" "$MAIN_BRANCH"; then
-        echo -e "${RED}✗ Could not create ${WORKING_BRANCH} from ${MAIN_BRANCH}.${NC}" >&2
+        echo -e "${ERR_RED}✗ Could not create ${WORKING_BRANCH} from ${MAIN_BRANCH}.${ERR_NC}" >&2
         exit 1
       fi
       if ! git push -u origin "$WORKING_BRANCH"; then
-        echo -e "${RED}✗ Could not push ${WORKING_BRANCH}. Fix access, then re-run: workflow-cli.sh bootstrap ${TICKET}${NC}" >&2
+        echo -e "${ERR_RED}✗ Could not push ${WORKING_BRANCH}. Fix access, then re-run: workflow-cli.sh bootstrap ${TICKET}${ERR_NC}" >&2
         exit 1
       fi
       echo -e "${GREEN}✓ Working branch ${WORKING_BRANCH} created from ${MAIN_BRANCH}${NC}"
@@ -2766,7 +2771,7 @@ case "$COMMAND" in
         exit 1
         ;;
       *)
-        echo -e "${RED}Unknown milestone subcommand: $SUB${NC}" >&2
+        echo -e "${ERR_RED}Unknown milestone subcommand: $SUB${ERR_NC}" >&2
         echo "Run: workflow-cli.sh milestone help" >&2
         exit 1
         ;;
@@ -2776,7 +2781,7 @@ case "$COMMAND" in
     # surface — exit 2, per .claude/docs/exit-codes.md, so a caller can
     # tell "this tool cannot" from "this broke".
     if ! milestone_supported "$WORKFLOW_TOOL"; then
-      echo -e "${RED}The '${WORKFLOW_TOOL}' adapter does not implement milestones yet.${NC}" >&2
+      echo -e "${ERR_RED}The '${WORKFLOW_TOOL}' adapter does not implement milestones yet.${ERR_NC}" >&2
       echo "Milestones are defined in the workflow layer and projected per tool." >&2
       echo "Supported today: github-projects." >&2
       exit 2
@@ -2808,7 +2813,7 @@ case "$COMMAND" in
   set-ui|clear-ui|record-ui-validation|get-ui-validation)
     load_config
     if ! ui_supported "$WORKFLOW_TOOL"; then
-      echo -e "${RED}The '${WORKFLOW_TOOL}' adapter does not implement the ui marker yet.${NC}" >&2
+      echo -e "${ERR_RED}The '${WORKFLOW_TOOL}' adapter does not implement the ui marker yet.${ERR_NC}" >&2
       echo "Supported today: github-projects." >&2
       exit 2
     fi
@@ -2836,7 +2841,7 @@ case "$COMMAND" in
     # Validate ticket is in the drafting lifecycle (has a srs:* label).
     SRS_LABEL=$(get_ticket_srs_label "$TICKET" || true)
     if [[ -z "$SRS_LABEL" ]]; then
-      echo -e "${RED}✗ Ticket #${TICKET} has no srs:* label — transition-drafting does not apply.${NC}" >&2
+      echo -e "${ERR_RED}✗ Ticket #${TICKET} has no srs:* label — transition-drafting does not apply.${ERR_NC}" >&2
       echo "  Apply 'srs:drafting' (or srs:update / srs:new) before running this command." >&2
       exit 2
     fi
@@ -2851,13 +2856,13 @@ case "$COMMAND" in
     case "$PHASE" in
       done)
         if [[ "$BOARD_STATUS_NORMALIZED" != "in progress" && "$BOARD_STATUS_NORMALIZED" != "done" ]]; then
-          echo -e "${RED}✗ Ticket #${TICKET} must be in 'In progress' (or already 'Done') before running transition-drafting done (current: ${BOARD_STATUS:-unknown}).${NC}" >&2
+          echo -e "${ERR_RED}✗ Ticket #${TICKET} must be in 'In progress' (or already 'Done') before running transition-drafting done (current: ${BOARD_STATUS:-unknown}).${ERR_NC}" >&2
           exit 2
         fi
         ;;
       *)
         if [[ "$BOARD_STATUS_NORMALIZED" != "in progress" ]]; then
-          echo -e "${RED}✗ Ticket #${TICKET} must be in 'In progress' before running transition-drafting ${PHASE} (current: ${BOARD_STATUS:-unknown}).${NC}" >&2
+          echo -e "${ERR_RED}✗ Ticket #${TICKET} must be in 'In progress' before running transition-drafting ${PHASE} (current: ${BOARD_STATUS:-unknown}).${ERR_NC}" >&2
           exit 2
         fi
         ;;
@@ -2874,7 +2879,7 @@ case "$COMMAND" in
     done
     require_srs_cli() {
       if [[ -z "$SRS_CLI" ]]; then
-        echo -e "${RED}✗ Expected an executable sf-srs wrapper (.claude/skills/sf-srs/scripts/srs-cli.sh, or next to this skill). Run the SRS skill install first.${NC}" >&2
+        echo -e "${ERR_RED}✗ Expected an executable sf-srs wrapper (.claude/skills/sf-srs/scripts/srs-cli.sh, or next to this skill). Run the SRS skill install first.${ERR_NC}" >&2
         exit 2
       fi
     }
@@ -2904,11 +2909,11 @@ case "$COMMAND" in
             --spec)
               DRAFT_SPEC="${DRAFTING_ARGS[$((DRAFT_INDEX + 1))]:-}"
               if [[ -z "$DRAFT_SPEC" || "$DRAFT_SPEC" == --* ]]; then
-                echo -e "${RED}✗ --spec requires a path.${NC}" >&2
+                echo -e "${ERR_RED}✗ --spec requires a path.${ERR_NC}" >&2
                 exit 2
               fi
               if [[ ! -f "$DRAFT_SPEC" ]]; then
-                echo -e "${RED}✗ Spec file not found: ${DRAFT_SPEC}${NC}" >&2
+                echo -e "${ERR_RED}✗ Spec file not found: ${DRAFT_SPEC}${ERR_NC}" >&2
                 exit 2
               fi
               DRAFT_ACTION=(write)
@@ -2917,14 +2922,14 @@ case "$COMMAND" in
               [[ "${#DRAFT_ACTION[@]}" -eq 0 ]] && DRAFT_ACTION=(draft)
               ;;
             --ticket)
-              echo -e "${RED}✗ No drafter takes a ticket: draft the spec from #${TICKET}, then pass --spec <file>.${NC}" >&2
+              echo -e "${ERR_RED}✗ No drafter takes a ticket: draft the spec from #${TICKET}, then pass --spec <file>.${ERR_NC}" >&2
               exit 2
               ;;
           esac
           DRAFT_INDEX=$((DRAFT_INDEX + 1))
         done
         if [[ "${#DRAFT_ACTION[@]}" -eq 0 ]]; then
-          echo -e "${RED}✗ ai-draft takes --spec <file> (write a drafted spec) or --from notion-pages|codebase (draft from existing material).${NC}" >&2
+          echo -e "${ERR_RED}✗ ai-draft takes --spec <file> (write a drafted spec) or --from notion-pages|codebase (draft from existing material).${ERR_NC}" >&2
           exit 2
         fi
         require_srs_cli
@@ -2952,23 +2957,23 @@ case "$COMMAND" in
               SPAWN_VALUE_INDEX=$((SPAWN_INDEX + 1))
               SPAWN_VALUE="${DRAFTING_ARGS[$SPAWN_VALUE_INDEX]:-}"
               if [[ -z "$SPAWN_VALUE" || "$SPAWN_VALUE" == --* ]]; then
-                echo -e "${RED}✗ ${SPAWN_ARG} requires a value.${NC}" >&2
+                echo -e "${ERR_RED}✗ ${SPAWN_ARG} requires a value.${ERR_NC}" >&2
                 exit 2
               fi
               if [[ "$SPAWN_ARG" == "--ticket" && "$SPAWN_VALUE" == "$TICKET" ]]; then
-                echo -e "${RED}✗ #${TICKET} is the drafting ticket, not a delivery parent: --ticket names an existing version Epic.${NC}" >&2
+                echo -e "${ERR_RED}✗ #${TICKET} is the drafting ticket, not a delivery parent: --ticket names an existing version Epic.${ERR_NC}" >&2
                 exit 2
               fi
               if [[ "$SPAWN_ARG" == "--epic" ]]; then
                 if [[ "$SPAWN_EPIC_SEEN" -eq 1 ]]; then
-                  echo -e "${RED}✗ --epic may only be supplied once.${NC}" >&2
+                  echo -e "${ERR_RED}✗ --epic may only be supplied once.${ERR_NC}" >&2
                   exit 2
                 fi
                 SPAWN_EPIC_SEEN=1
               fi
               if [[ "$SPAWN_ARG" == "--reconciliation-plan" ]]; then
                 if [[ "$SPAWN_PLAN_SEEN" -eq 1 ]]; then
-                  echo -e "${RED}✗ --reconciliation-plan may only be supplied once.${NC}" >&2
+                  echo -e "${ERR_RED}✗ --reconciliation-plan may only be supplied once.${ERR_NC}" >&2
                   exit 2
                 fi
                 SPAWN_PLAN_SEEN=1
@@ -2981,13 +2986,13 @@ case "$COMMAND" in
               SPAWN_INDEX=$((SPAWN_INDEX + 1))
               ;;
             *)
-              echo -e "${RED}✗ Unknown spawning option '${SPAWN_ARG}'.${NC}" >&2
+              echo -e "${ERR_RED}✗ Unknown spawning option '${SPAWN_ARG}'.${ERR_NC}" >&2
               exit 2
               ;;
           esac
         done
         if [[ "$SPAWN_EPIC_SEEN" -ne 1 || "$SPAWN_PLAN_SEEN" -ne 1 ]]; then
-          echo -e "${RED}✗ Spawning requires --epic and --reconciliation-plan so the approved scope is reconciled before mutation.${NC}" >&2
+          echo -e "${ERR_RED}✗ Spawning requires --epic and --reconciliation-plan so the approved scope is reconciled before mutation.${ERR_NC}" >&2
           echo "  Usage: workflow-cli.sh transition-drafting ${TICKET} spawning --epic <feature-url-or-id> [--version <title-url-or-id>] [--milestone <name>] --reconciliation-plan <path> [--dry-run]" >&2
           exit 2
         fi
@@ -3003,7 +3008,7 @@ case "$COMMAND" in
         print_status_banner "Done"
         ;;
       *)
-        echo -e "${RED}✗ Unknown phase '${PHASE}'${NC}" >&2
+        echo -e "${ERR_RED}✗ Unknown phase '${PHASE}'${ERR_NC}" >&2
         echo "  Phases: ai-draft | human-review | spawning | done" >&2
         exit 1
         ;;

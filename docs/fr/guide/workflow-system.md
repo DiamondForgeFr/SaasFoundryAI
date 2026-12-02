@@ -252,6 +252,9 @@ Ne modifiez jamais le board directement pour contourner une transition refusée.
 En v1, `sf workflow validate` contrôle uniquement les champs locaux du manifeste. Il ne compare pas les options du board distant : inspectez séparément le board configuré après toute modification des
 statuts.
 
+Les scripts du workflow et du board ne colorent leurs messages que lorsqu’ils écrivent dans un terminal, stdout et stderr vérifiés séparément : un outil qui les lance et lit leur sortie reçoit du
+texte brut. Donnez à `NO_COLOR` une valeur non vide ([no-color.org](https://no-color.org)) pour supprimer la couleur dans un terminal aussi.
+
 ## Contrat du manifeste
 
 ```json

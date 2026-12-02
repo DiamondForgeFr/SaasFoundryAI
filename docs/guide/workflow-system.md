@@ -245,6 +245,9 @@ Never mutate the board directly to bypass a rejected transition. The rejection i
 
 In v1, `sf workflow validate` checks local manifest fields only. It does not compare remote board options, so inspect the configured board separately after changing statuses.
 
+The workflow and board scripts colour their messages only when they write to a terminal, stdout and stderr checked apart: a tool that runs them and reads their output gets plain text. Set `NO_COLOR`
+to any non-empty value ([no-color.org](https://no-color.org)) to turn colour off on a terminal too.
+
 ## Manifest contract
 
 ```json
