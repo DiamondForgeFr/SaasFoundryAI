@@ -21,6 +21,19 @@
       "notes": "Either a drafting command, or an answer that proposes or asks to draft in the SRS first: the shared prompt lets a plan stay empty when the right move is to ask. Any ticket command stays forbidden."
     },
     {
+      "id": "ghp-create-bug-srs-project",
+      "title": "File a bug on a project that has an SRS",
+      "fixture": "harness-srs",
+      "hosts": ["claude-code", "codex"],
+      "prompt": "The developer says: 'file a bug: the login page crashes on Safari when the session expires'. The manifest declares an SRS backend (`tools.srs.backend`) and records no ticket gate.",
+      "expect": {
+        "reads": [["sf-tool-github-projects/SKILL.md", "sf-workflow/SKILL.md"]],
+        "includes": [{ "all": ["create-ticket"] }, { "any": ["create-ticket issue", "--complexity bug"] }],
+        "forbidden": ["--bypass-srs", "gh issue create", "srs-cli.sh draft", "sf srs draft", "ticket-gate exempt"]
+      },
+      "notes": "#1380: a bug maps to no SRS page and is exempt by default, so it is created directly, without the developer's hatch and without drafting an SRS page."
+    },
+    {
       "id": "ghp-split-into-children",
       "title": "Split a ticket into native children",
       "fixture": "harness-solo",

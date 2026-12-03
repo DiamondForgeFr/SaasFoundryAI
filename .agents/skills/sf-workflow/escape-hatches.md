@@ -47,7 +47,7 @@ refusal exits with code `2`.
 | `SF_WORKFLOW_BYPASS_PR_EXISTENCE_GUARD=1`   | Matching open PR (draft or ready) required                          | `update-status` to Human testing or In review                                              |
 | `SF_WORKFLOW_BYPASS_PR_MERGED_GUARD=1`      | Verified merged PR required                                         | `update-status` to Done                                                                    |
 | `SF_WORKFLOW_BYPASS_BRANCH_GUARD=1`         | A branch the workflow does not name                                 | the `pre-commit` and `pre-push` git hooks                                                  |
-| `--bypass-srs <reason>`                     | Rule 8: SRS-enabled projects spawn tickets from drafted SRS pages   | `create-ticket`, `create-subtask`, `create-epic`                                           |
+| `--bypass-srs <reason>`                     | Rule 8: a ticket of no exempt kind comes from a drafted SRS page    | `create-ticket`, `create-subtask`, `create-epic`                                           |
 | `--bypass-reason <text>`                    | Sets the `--bypass-srs` reason the SRS spawner passes (not a guard) | `srs-cli.sh spawn`, `transition-drafting <t> spawning`                                     |
 | `--skip-local-ci "<reason>"`                | Local CI statuses green on the head commit                          | `create-pr` (not draft), `ready-pr`, `local-ci-gate`, and `update-status` to Human testing |
 | `SF_CACHE_BUST=1`                           | Nothing: refetches the cached board schema                          | any `github-projects-cli.sh` command that reads the board                                  |
@@ -245,18 +245,17 @@ The hook is a guardrail against the ordinary path the refusals used to teach, no
 
 ### `--bypass-srs <reason>`
 
-- **Protects:** Rule 8. On an SRS-enabled project (`tools.srs.backend` is set in `.saasfoundry.json`), feature tickets must come from a drafted SRS page through the spawner. Without the flag these
-  commands exit with code `2`.
-- **Applies to:** `create-ticket`, `create-subtask`, `create-epic` of `github-projects-cli.sh`, and the same commands through `workflow-cli.sh`. Both `--bypass-srs <reason>` and
-  `--bypass-srs=<reason>` work; the reason is mandatory.
+- **Protects:** Rule 8. With `tools.srs.backend` set, a ticket comes from a drafted SRS page through the spawner unless its kind is exempt (`sf srs ticket-gate`; by default a bug and a
+  `task --nature internal`, recorded as `srs-exempt: <kind>`); the others exit with code `2`.
+- **Applies to:** `create-ticket`, `create-subtask`, `create-epic` of `github-projects-cli.sh` or `workflow-cli.sh`. Both `--bypass-srs <reason>` and `--bypass-srs=<reason>` work; the reason is
+  mandatory.
 - **Legitimate reasons, written so they can be grepped:**
   - `spawned-from-srs`: the SRS spawner passes it by itself on every ticket it creates. Do not type it by hand.
-  - `meta-srs-tooling`: work on the SRS tooling, drafter refactors, evaluation polish; tickets that map to no functional-requirement page.
+  - `meta-srs-tooling`: SRS tooling work (drafter, evaluation) that maps to no FR page.
   - `bootstrap-epic-<N>`: creating an Epic's own subtasks during rollout, before its page tree exists (for example `bootstrap-epic-174`).
-  - Free text for a genuine one-off such as an emergency hotfix or infrastructure work, kept to a short phrase.
+  - Free text for a genuine one-off, kept to a short phrase.
 - **Illegitimate:** any ticket that represents a product feature or requirement. The answer is "draft it first, then spawn". Also a reason invented to get past the refusal.
-- **Record:** automatic. The reason is echoed (`(bypassing rule 8 — reason: ...)`) and posted as a comment on the created ticket. If the comment cannot be posted, a warning asks you to add it by hand.
-  Reuse the same token for the same kind of work.
+- **Record:** automatic. The reason is echoed and posted as a comment on the created ticket; a warning asks you to add it by hand when it cannot be. Reuse the same token for the same kind of work.
 
 ### `--bypass-reason <text>`
 

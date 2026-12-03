@@ -8,6 +8,7 @@ import { parseArgs as parseListVersionsArgs, runListVersions } from '../srs/bin/
 import { parseArgs as parseNextIdsArgs, runNextIds } from '../srs/bin/next-ids'
 import { parseArgs as parseNormalizeArgs, runNormalize } from '../srs/bin/normalize'
 import { parseArgs as parseSpawnArgs, runSpawn } from '../srs/bin/spawn'
+import { runTicketGate } from '../srs/bin/ticket-gate'
 import { parseArgs as parseValidateArgs, runValidate } from '../srs/bin/validate'
 import { parseArgs as parseWriteArgs, runWriteSrs } from '../srs/bin/write-srs'
 
@@ -43,6 +44,9 @@ Actions:
                                          --dry-run (update-fr only) prints the old to new plan and writes nothing
   eval [--path <dir>] [--root-page <id>] [--threshold <pct>] [--json] [--manifest]
                                          Score SRS freshness vs. codebase (batch)
+  ticket-gate [status] | exempt <bug|internal-task|task...|none> [--json]
+                                         Read or record which tickets the board CLI creates without an SRS page
+                                         (rule 8; default bug and internal-task). The developer's decision
 
 Common options:
   --manifest <path>                      Manifest file to read (default: .saasfoundry.json)
@@ -148,6 +152,9 @@ export async function srsCommand(subcommand?: string, ...rest: string[]): Promis
         code = await runEvalSrs(options)
         break
       }
+      case 'ticket-gate':
+        code = await runTicketGate(argv)
+        break
       default:
         process.stderr.write(`sf srs: unknown action '${action}'\n`)
         emitUsage()

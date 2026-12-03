@@ -606,6 +606,20 @@
               }
             }
           }
+        },
+        "ticketGate": {
+          "type": "object",
+          "description": "Which tickets the board CLI creates without an SRS page (rule 8). Written only by sf srs ticket-gate. Omission means exempt bug and internal-task.",
+          "properties": {
+            "exempt": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "enum": ["bug", "internal-task", "task"]
+              }
+            }
+          }
         }
       }
     },

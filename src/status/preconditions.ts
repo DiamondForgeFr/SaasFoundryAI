@@ -5,6 +5,7 @@ import type { HarnessAgent } from '../harness/agent-registry'
 import { CAPTURE_ERROR_WINDOW_DAYS } from '../harness/capture-errors'
 import { hookCliText } from '../harness/hook-cli'
 import { BOOTSTRAP_COMMAND } from '../installers/harness-provisioning'
+import { srsTicketGateOf, srsTicketGateSummary } from '../srs/ticket-gate'
 import { boardRemediation, isMissingBoard } from '../utils/workflow-board'
 import { appPaths, type StatusReport } from './collect'
 import { CODEX_INSTRUCTION_LIMIT, compareCliVersions, compareVersions, MIN_CLAUDE_CODE_VERSION } from './instruction-diagnostics'
@@ -78,11 +79,12 @@ function checkSrs(report: StatusReport): Precondition {
       name: 'srs',
       description: 'SRS module installed',
       status: 'warn',
-      details: `Backend ${srs.backend} enabled but rootPage missing`,
+      details: `Backend ${srs.backend} enabled but rootPage missing; ${srsTicketGateSummary(srsTicketGateOf(report.manifest))}`,
       remediation: 'Run `sf update --add-modules srs` to finalize SRS setup.'
     }
   }
-  return { name: 'srs', description: 'SRS module installed', status: 'ok', details: `${srs.backend} → ${srs.rootPage.name}` }
+  // The board CLI refuses a ticket without an SRS page on this project unless its kind is exempt (#1380): say which
+  return { name: 'srs', description: 'SRS module installed', status: 'ok', details: `${srs.backend} → ${srs.rootPage.name}; ${srsTicketGateSummary(srsTicketGateOf(report.manifest))}` }
 }
 
 function checkGit(report: StatusReport): Precondition {

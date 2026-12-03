@@ -320,11 +320,15 @@ qui active tout de même une échappatoire ([plus bas](#qui-applique-une-echappa
 | `SF_WORKFLOW_BYPASS_PR_EXISTENCE_GUARD=1`                                                   | Exige une PR ouverte correspondante (brouillon ou prête) pour Human testing et In review         |
 | `SF_WORKFLOW_BYPASS_PR_MERGED_GUARD=1`                                                      | Exige une PR fusionnée vérifiée avant Done                                                       |
 | `SF_WORKFLOW_BYPASS_BRANCH_GUARD=1` sur `git commit` ou `git push`                          | Le garde-fou de branche des hooks git : le travail se fait sur une branche que nomme le workflow |
-| `--bypass-srs <raison>` sur `create-ticket`, `create-subtask`, `create-epic`                | Règle 8 : les tickets d’un projet avec SRS viennent du spawner SRS                               |
+| `--bypass-srs <raison>` sur `create-ticket`, `create-subtask`, `create-epic`                | Règle 8 : un ticket d’un type non exempté vient du spawner SRS                                   |
 | `--bypass-reason <texte>` sur `srs-cli.sh spawn`                                            | Fixe la raison `--bypass-srs` des tickets créés ; ne désactive aucun contrôle                    |
 | `--skip-local-ci "<raison>"` sur `create-pr`, `ready-pr`, `update-status … "Human testing"` | Exige que les statuts de CI locale requis soient verts sur le commit de tête                     |
 | `SF_CACHE_BUST=1`                                                                           | Pas un garde-fou : recharge le schéma du board mis en cache                                      |
 | `SF_DISABLE_SRS_HOOK=1`                                                                     | Pas un garde-fou : coupe le rappel du détecteur d’intention SRS                                  |
+
+La règle 8 ne demande aucune échappatoire pour un ticket d’un type exempté : par défaut un bug (type `issue`, ou `--complexity bug`) et une tâche interne (`task --nature internal`), que le CLI inscrit
+sur le ticket sous `srs-exempt: <type>`. Le développeur fixe les types exemptés avec `sf srs ticket-gate exempt <bug|internal-task|task...|none>` ; `sf status` les affiche. Une story et un epic ne
+sont jamais exemptés.
 
 `--bypass-srs` et `--skip-local-ci` exigent une raison. La raison est la trace : choisissez un jeton facile à retrouver avec `grep`, comme `meta-srs-tooling`. `--bypass-srs` la publie sur le ticket
 créé et `--skip-local-ci` l’écrit sur la pull request (ou sur le ticket quand aucune pull request ne peut le porter). Les usages légitimes et illégitimes de chaque échappatoire, ainsi que la trace à

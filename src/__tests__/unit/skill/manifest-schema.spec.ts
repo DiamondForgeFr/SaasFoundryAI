@@ -6,6 +6,7 @@ import addFormats from 'ajv-formats'
 import { TICKET_DELIVERY_DECISIONS } from '../../../harness/delegation'
 import { ROUTING_EFFORTS, ROUTING_PROVIDERS, TASK_KINDS, routingOverrideIssues } from '../../../harness/routing-grid'
 import { SHELL_SHAPE_MODES } from '../../../harness/shell-guard-mode'
+import { SRS_EXEMPT_KINDS } from '../../../srs/ticket-gate'
 
 // Regression guard for #286: the JSON Schema is the single source of truth
 // for `.saasfoundry.json`. If a canonical shape from manifest-schema.md stops
@@ -384,5 +385,30 @@ describe('saasfoundry-manifest.schema.json — the guard hook shell shape mode (
   it('does not bump the manifest version or add a migration: the harness block stays version-agnostic', () => {
     expect(schema.properties.modules.properties.harness.required).toEqual(['version'])
     expect(schema.properties.modules.properties.harness.properties.version.minimum).toBe(0)
+  })
+})
+
+describe('saasfoundry-manifest.schema.json — the SRS ticket gate (#1380)', () => {
+  const srs = (ticketGate?: unknown) => ({ ...baseManifest, tools: { srs: { enabled: true, backend: 'notion', ...(ticketGate === undefined ? {} : { ticketGate }) } } })
+
+  it('accepts an SRS block that records no gate — the shape every existing project is in', () => {
+    expect(validate(srs())).toBe(true)
+  })
+
+  it.each([[[]], [['bug']], [['bug', 'internal-task', 'task']]])('accepts the exempt list %j', (exempt) => {
+    expect(validate(srs({ exempt }))).toBe(true)
+  })
+
+  it.each([
+    ['a story', { exempt: ['story'] }],
+    ['an epic', { exempt: ['epic'] }],
+    ['a repeated kind', { exempt: ['bug', 'bug'] }],
+    ['a bare string', { exempt: 'bug' }]
+  ])('rejects %s', (_, ticketGate) => {
+    expect(validate(srs(ticketGate))).toBe(false)
+  })
+
+  it('names exactly the kinds the command records', () => {
+    expect(schema.definitions.srsToolConfig.properties.ticketGate.properties.exempt.items.enum).toEqual([...SRS_EXEMPT_KINDS])
   })
 })
