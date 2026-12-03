@@ -28,6 +28,7 @@ Requires the [SRS module](/modules/srs) to be installed and a backend configured
 | `normalize`    | Enumerate an Epic's FR pages and create Story sub-tickets                  |
 | `apply-update` | Add a requirement, or change an existing FR in place, from a patch         |
 | `eval`         | Score SRS freshness against the codebase                                   |
+| `ticket-gate`  | Read or record which tickets the board CLI creates without an SRS page     |
 
 ### Details
 
@@ -51,7 +52,14 @@ sf srs normalize [--feature <url-or-id>] [--version-name <name>] [--apply]
 
 sf srs apply-update [--patch <path>] [--dry-run] [--manifest <path>]
 sf srs eval [--path <dir>] [--root-page <id>] [--threshold <pct>] [--json] [--manifest <path>]
+
+sf srs ticket-gate [status] [--json]
+sf srs ticket-gate exempt <bug|internal-task|task...|none> [--json]
 ```
+
+`ticket-gate` reads or records the kinds of ticket that `create-ticket`, `create-subtask` and `create-epic` create without an SRS page (rule 8), in `tools.srs.ticketGate.exempt`. Absent, it exempts a
+`bug` (type `issue`, or `--complexity bug`) and an `internal-task` (`task --nature internal`); `task` exempts every task, `none` exempts nothing, and a story or an epic is never exempt. Choosing the
+kinds is the developer's decision. It exits 3 on a project without an SRS backend.
 
 `write` re-reads a feature it adds a version to, right before the first page, and refuses the batch (exit 2, nothing written) when that feature already holds the version title or number, or any
 UR/FR/DS/TC/NFR id the batch declares — two sessions extending one feature used to write the same `v3` and the same ids. `next-ids` gives the numbers to use instead, read from the SRS itself rather

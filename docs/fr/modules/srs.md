@@ -117,8 +117,17 @@ Codes communs : `0` succès, `2` entrée invalide, `3` backend absent, `4` backe
 
 ## Pont obligatoire entre spec et ticket
 
-Quand `tools.srs.backend` est défini, une Story sous un Epic SRS doit venir de sa page FR canonique. `create-subtask` refuse l'appel direct, sauf `--bypass-srs <raison>` pour un véritable ticket méta
-ou un bootstrap antérieur à l'arborescence.
+Quand `tools.srs.backend` est défini, un ticket qui porte une exigence produit doit venir de sa page FR canonique. `create-ticket`, `create-subtask` et `create-epic` refusent une story ou un epic,
+avec le code 2, sauf si le développeur passe `--bypass-srs <raison>` pour un véritable ticket méta ou un bootstrap antérieur à l'arborescence.
+
+Un ticket qui ne correspond à aucune page SRS passe sans échappatoire quand le projet exempte son type. Par défaut :
+
+- un **bug** : type `issue` (le rapport de bug), ou une `task` créée avec `--complexity bug` ;
+- une **tâche interne** : une `task` créée avec `--nature internal` (montée de harness ou de dépendance, infrastructure, outillage).
+
+Le CLI inscrit le type sur le nouveau ticket sous un jeton facile à retrouver avec `grep` (`srs-exempt: bug`, `srs-exempt: internal-task`), la trace d'audit reste donc. Une `task` sans nature, et une
+sous-tâche de type `task`, restent refusées. Le développeur restreint ou élargit la liste avec `sf srs ticket-gate exempt <bug|internal-task|task...|none>`, qui l'enregistre dans
+`tools.srs.ticketGate.exempt` (`task` exempte toute tâche) ; `sf srs ticket-gate status` et `sf status` affichent la règle en vigueur. Une story et un epic ne sont jamais exemptés.
 
 Un besoin produit suit donc toujours : **rédiger la FR → approuver → réconcilier → spawn**.
 
@@ -126,14 +135,15 @@ Un besoin produit suit donc toujours : **rédiger la FR → approuver → récon
 
 ### `.saasfoundry.json → tools.srs.*`
 
-| Clé                      | Rôle                                                          |
-| ------------------------ | ------------------------------------------------------------- |
-| `enabled`                | Active le hook conversationnel et la protection spec → ticket |
-| `backend`                | `notion` en v1                                                |
-| `rootPage.{id,url,name}` | Racine où les nouveaux Epics sont créés                       |
-| `pendingIngestion`       | Signal temporaire d'ingestion au prochain démarrage           |
+| Clé                      | Rôle                                                                |
+| ------------------------ | ------------------------------------------------------------------- |
+| `enabled`                | Active le hook conversationnel et la protection spec → ticket       |
+| `backend`                | `notion` en v1                                                      |
+| `rootPage.{id,url,name}` | Racine où les nouveaux Epics sont créés                             |
+| `pendingIngestion`       | Signal temporaire d'ingestion au prochain démarrage                 |
+| `ticketGate.exempt`      | Types de ticket créés sans page SRS ; absent : bug et tâche interne |
 
-Ne modifiez pas `pendingIngestion` à la main : le CLI en est propriétaire.
+Ne modifiez pas `pendingIngestion` à la main : le CLI en est propriétaire. `ticketGate` n'est écrit que par `sf srs ticket-gate`.
 
 ### Environnement du backend Notion
 

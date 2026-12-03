@@ -5,14 +5,14 @@ can react uniformly.
 
 ## Canonical codes
 
-| Code | Meaning                             | When                                                                                                                                                                                   |
-| ---- | ----------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `0`  | Success (or "no-op success")        | Operation completed. Includes no-op cases like `eval` finding no FRs, or `list` returning an empty set.                                                                                |
-| `1`  | Generic error                       | Unexpected failure: missing dependency (`jq`, `gh`), failed API call, malformed command, filesystem error. Also used by `eval` when `score < threshold` (DRIFT).                       |
-| `2`  | Rule / gating refusal               | Caller violated a rule the CLI is enforcing. Today: `github-projects-cli.sh create-subtask` without `--bypass-srs` on an SRS-enabled project (Rule 8). Message prints the remediation. |
-| `3`  | Missing manifest configuration      | `.saasfoundry.json` lacks a required field for the requested action. Example: `srs-cli.sh` actions when `tools.srs.backend` is unset.                                                  |
-| `4`  | Unknown / invalid manifest value    | A required field is present but carries an unsupported value. Example: `tools.srs.backend: "foo"` when the adapter registry has no `foo`.                                              |
-| `5`  | Adapter / integration runtime error | A downstream adapter (Notion SDK, `gh` auth) raised an error that the CLI could not recover from.                                                                                      |
+| Code | Meaning                             | When                                                                                                                                                                                |
+| ---- | ----------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `0`  | Success (or "no-op success")        | Operation completed. Includes no-op cases like `eval` finding no FRs, or `list` returning an empty set.                                                                             |
+| `1`  | Generic error                       | Unexpected failure: missing dependency (`jq`, `gh`), failed API call, malformed command, filesystem error. Also used by `eval` when `score < threshold` (DRIFT).                    |
+| `2`  | Rule / gating refusal               | Caller violated a rule the CLI is enforcing. Today: `github-projects-cli.sh create-ticket` of a non-exempt kind on an SRS-enabled project (Rule 8). Message prints the remediation. |
+| `3`  | Missing manifest configuration      | `.saasfoundry.json` lacks a required field for the requested action. Example: `srs-cli.sh` actions when `tools.srs.backend` is unset.                                               |
+| `4`  | Unknown / invalid manifest value    | A required field is present but carries an unsupported value. Example: `tools.srs.backend: "foo"` when the adapter registry has no `foo`.                                           |
+| `5`  | Adapter / integration runtime error | A downstream adapter (Notion SDK, `gh` auth) raised an error that the CLI could not recover from.                                                                                   |
 
 ## Per-script mapping
 

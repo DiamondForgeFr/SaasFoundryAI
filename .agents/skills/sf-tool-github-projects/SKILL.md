@@ -52,9 +52,10 @@ Ticket titles, bodies and comments follow `language.tickets` in `.saasfoundry.js
 
 ## Tickets on an SRS project
 
-With `tools.srs.backend` set in `.saasfoundry.json`, `create-ticket`, `create-subtask` and `create-epic` exit with code `2` unless the ticket comes from the SRS spawner (`sf-srs`) or carries
-`--bypass-srs <reason>`; a feature is drafted in the SRS first. The hatch is the developer's to authorize: read [escape-hatches.md](../sf-workflow/escape-hatches.md) for its legitimate reasons and the
-record to leave. The CLI posts the reason as a comment on the new ticket, so use a grep-able token (`meta-srs-tooling`, `bootstrap-epic-<N>`).
+With `tools.srs.backend` set in `.saasfoundry.json`, `create-ticket`, `create-subtask` and `create-epic` exit with code `2` unless the ticket comes from the SRS spawner (`sf-srs`), is of an exempt
+kind or carries `--bypass-srs <reason>`; a feature is drafted in the SRS first. Exempt by default (`sf srs ticket-gate`): a bug (`issue`, or `--complexity bug`) and a `task --nature internal`; the CLI
+posts `srs-exempt: <kind>` on it. The hatch is the developer's: [escape-hatches.md](../sf-workflow/escape-hatches.md) has its reasons. The CLI posts the reason, so use a grep-able token
+(`meta-srs-tooling`, `bootstrap-epic-<N>`).
 
 ## Pull requests
 

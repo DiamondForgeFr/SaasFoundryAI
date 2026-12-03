@@ -3,6 +3,7 @@ import type { HarnessAgent } from './harness/agent-registry'
 import type { HarnessDelegation } from './harness/delegation'
 import type { HarnessGuard } from './harness/shell-guard-mode'
 import type { RoutingOverrides } from './harness/routing-grid'
+import type { SrsTicketGate } from './srs/ticket-gate'
 
 export interface DbCredentials {
   host: string
@@ -276,6 +277,11 @@ export interface SrsToolConfig {
   rootPage?: SrsPageRef
   pendingIngestion?: PendingIngestion
   scan?: SrsScanConfig
+  /**
+   * Which tickets the board CLI creates without an SRS page (#1380): `sf srs ticket-gate`. Optional, absence means
+   * bug and internal-task, so it needs no migration (see `src/srs/ticket-gate.ts`).
+   */
+  ticketGate?: SrsTicketGate
 }
 
 /**

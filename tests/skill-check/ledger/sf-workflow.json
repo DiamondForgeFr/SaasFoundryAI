@@ -115,11 +115,11 @@
     },
     {
       "id": "srs-handoff",
-      "summary": "SRS tickets go through transition-drafting, never update-status; spawned stories come from the spawner",
+      "summary": "SRS tickets go through transition-drafting, never update-status; spawned stories come from the spawner; a bug and an internal task need no SRS page by default",
       "owner": "SKILL.md",
       "tier": "reference",
-      "tokens": ["transition-drafting", "srs:drafting", "--bypass-srs", "srs-cli.sh validate"],
-      "source": "workflow-cli.srs-drafting.spec.ts"
+      "tokens": ["transition-drafting", "srs:drafting", "--bypass-srs", "srs-cli.sh validate", "sf srs ticket-gate", "srs-exempt: <kind>"],
+      "source": "workflow-cli.srs-drafting.spec.ts, github-projects-cli.srs-ticket-gate.spec.ts"
     },
     {
       "id": "draft-pr-lifecycle",

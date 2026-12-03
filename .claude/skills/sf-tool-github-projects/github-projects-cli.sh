@@ -456,6 +456,59 @@ EOF
 }
 
 # ───────────────────────────────────────────────────────────────────────────
+# Rule 8 (the workflow skill): the SRS ticket gate of create-ticket, create-subtask, create-epic
+#
+# On a project with tools.srs.backend set, a ticket that carries a product requirement (a story, an epic) comes from
+# a drafted SRS page through the spawner. A ticket that maps to no SRS page passes when the project exempts its kind
+# (#1380): tools.srs.ticketGate.exempt, written only by `sf srs ticket-gate`, absent means bug and internal-task. The
+# kind is recorded on the ticket (srs-exempt: <kind>). Anything else needs the developer's --bypass-srs <reason>.
+# ───────────────────────────────────────────────────────────────────────────
+
+# srs_ticket_kind <type> [complexity] [nature]: what the gate sees. A bug is the bug report type (issue) or a task of
+# complexity bug; an internal task is a task of nature internal. A story or an epic is never exempt.
+srs_ticket_kind() {
+  case "$1" in
+    issue) echo bug ;;
+    task)
+      if [ "${2:-}" = bug ]; then echo bug; elif [ "${3:-}" = internal ]; then echo internal-task; else echo task; fi
+      ;;
+    *) echo "$1" ;;
+  esac
+}
+
+# srs_gate_refuses <kind> <bypass-reason>: 0 when rule 8 refuses the ticket. Sets SRS_BACKEND, and SRS_EXEMPT_KIND when
+# the ticket passes as an exempt kind. Without the hatch, a list the CLI cannot read exempts nothing: the gate fails closed.
+SRS_BACKEND="" SRS_EXEMPT_KIND=""
+srs_gate_refuses() {
+  [ -f ".saasfoundry.json" ] || return 1
+  SRS_BACKEND=$(jq -r '.tools.srs.backend // empty' .saasfoundry.json)
+  [ -n "$SRS_BACKEND" ] && [ -z "$2" ] || return 1
+  if jq -e --arg kind "$1" '(.tools.srs.ticketGate.exempt // ["bug", "internal-task"]) | any(.[]; . == $kind)' .saasfoundry.json >/dev/null 2>&1; then
+    SRS_EXEMPT_KIND=$1
+    return 1
+  fi
+  return 0
+}
+
+# The end of every rule 8 refusal: what passes on this project, and who applies the hatch.
+srs_gate_refusal_tail() {
+  local exempt
+  exempt=$(jq -r '(.tools.srs.ticketGate.exempt // ["bug", "internal-task"]) | if length == 0 then "nothing" else join(", ") end' .saasfoundry.json 2>/dev/null) || exempt="nothing"
+  echo "" >&2
+  echo "  This is a $1. Without an SRS page this project creates: ${exempt} (sf srs ticket-gate status)." >&2
+  echo "  A bug is type issue or --complexity bug; an internal task is a task with --nature internal." >&2
+  developer_hatch_line "--bypass-srs <reason>"
+  echo "  See .claude/skills/sf-workflow/SKILL.md → Critical rule 8." >&2
+}
+
+# A ticket created as an exempt kind carries it as a comment, the audit trail of the gate. Best effort, like the bypass.
+record_srs_exemption() {
+  [ -n "$SRS_EXEMPT_KIND" ] || return 0
+  gh issue comment "$1" --body "Created without an SRS source: \`srs-exempt: ${SRS_EXEMPT_KIND}\`, a kind the SRS ticket gate of this project exempts (\`sf srs ticket-gate status\`)." >/dev/null 2>&1 ||
+    echo -e "${YELLOW}  The srs-exempt kind could not be recorded on #$1; record it by hand.${NC}" >&2
+}
+
+# ───────────────────────────────────────────────────────────────────────────
 # Command: create-subtask
 # ───────────────────────────────────────────────────────────────────────────
 
@@ -562,32 +615,23 @@ cmd_create_subtask() {
     BODY=$(render_skeleton_body "$TICKET_TYPE" "$TITLE")
   fi
 
-  # Rule 8 (sf-workflow SKILL.md) — on SRS-enabled projects, subtask creation
-  # is supposed to flow through `srs-cli.sh spawn` so tickets inherit an SRS
-  # page. Any ad-hoc call must opt out explicitly with --bypass-srs <reason>.
-  # The reason is not interpreted — it's an audit-trail hint echoed after the
-  # success line so the intent is visible in shell history / PR review.
-  if [ -f ".saasfoundry.json" ]; then
-    local srs_backend
-    srs_backend=$(jq -r '.tools.srs.backend // empty' .saasfoundry.json)
-    if [ -n "$srs_backend" ] && [ -z "$BYPASS_SRS_REASON" ]; then
-      echo -e "${RED}✗ Rule 8: this project has SRS enabled (tools.srs.backend=${srs_backend}).${NC}" >&2
-      echo "  Feature subtasks must be spawned from a drafted SRS page via:" >&2
-      echo "    .claude/skills/sf-srs/scripts/srs-cli.sh spawn --ticket <parent> --epic <page-url>" >&2
-      echo "" >&2
-      echo "  If this subtask is genuinely off-spec (emergency, infra work, meta-ticket, …)," >&2
-      echo "  re-run with an explicit bypass + reason:" >&2
-      echo "    $0 create-subtask ${PARENT_NUMBER} \"${TITLE}\" --bypass-srs \"<reason>\"" >&2
-      echo "" >&2
-      echo "  See .claude/skills/sf-workflow/SKILL.md → Critical rule 8." >&2
-      exit 2
-    fi
+  # Rule 8 — on an SRS project, a feature subtask flows through `srs-cli.sh spawn`
+  # so it inherits an SRS page; a bug (--type issue) passes when the project
+  # exempts it (srs_gate_refuses). A subtask has no --nature: a task subtask is
+  # the kind `task`, exempt only when the developer widened the gate to it.
+  if srs_gate_refuses "$(srs_ticket_kind "$TICKET_TYPE")" "$BYPASS_SRS_REASON"; then
+    echo -e "${RED}✗ Rule 8: this project has SRS enabled (tools.srs.backend=${SRS_BACKEND}).${NC}" >&2
+    echo "  Feature subtasks must be spawned from a drafted SRS page via:" >&2
+    echo "    .claude/skills/sf-srs/scripts/srs-cli.sh spawn --ticket <parent> --epic <page-url>" >&2
+    srs_gate_refusal_tail "$(srs_ticket_kind "$TICKET_TYPE")"
+    exit 2
   fi
 
   echo -e "${YELLOW}Creating subtask for parent issue #${PARENT_NUMBER}...${NC}"
   if [ -n "$BYPASS_SRS_REASON" ]; then
     printf '%b  (bypassing rule 8 — reason: %s)%b\n' "${BLUE}" "${BYPASS_SRS_REASON}" "${NC}"
   fi
+  [ -z "$SRS_EXEMPT_KIND" ] || echo "  (rule 8: srs-exempt: ${SRS_EXEMPT_KIND}, no SRS page needed)"
 
   PARENT_NODE_ID=$(gh issue view "$PARENT_NUMBER" --json id --jq ".id" 2>/dev/null)
   if [ -z "$PARENT_NODE_ID" ]; then
@@ -617,6 +661,7 @@ cmd_create_subtask() {
     exit 1
   fi
   record_srs_bypass "$CHILD_NUMBER" "$BYPASS_SRS_REASON"
+  record_srs_exemption "$CHILD_NUMBER"
 
   VIEW_STATUS=0
   CHILD_NODE_ID=$(gh issue view "$CHILD_NUMBER" --json id --jq ".id") || VIEW_STATUS=$?
@@ -739,20 +784,14 @@ cmd_create_epic() {
     exit 1
   fi
 
-  # Rule 8 — same contract as create-subtask: on an SRS-enabled project, ticket
-  # creation flows from a drafted SRS page unless the caller opts out explicitly.
-  if [ -f ".saasfoundry.json" ]; then
-    local srs_backend
-    srs_backend=$(jq -r '.tools.srs.backend // empty' .saasfoundry.json)
-    if [ -n "$srs_backend" ] && [ -z "$BYPASS_SRS_REASON" ]; then
-      echo -e "${RED}✗ Rule 8: this project has SRS enabled (tools.srs.backend=${srs_backend}).${NC}" >&2
-      echo "  Epics are spawned from a drafted SRS version page via:" >&2
-      echo "    sf srs spawn --epic <feature-url> --version <version>" >&2
-      echo "" >&2
-      echo "  For an Epic that is genuinely off-spec (transverse batch, infra work, …):" >&2
-      echo "    $0 create-epic \"${TITLE}\" --bypass-srs \"<reason>\"" >&2
-      exit 2
-    fi
+  # Rule 8 — an Epic holds stories, so it is never an exempt kind: on an SRS
+  # project it flows from a drafted SRS version page, or the developer's hatch.
+  if srs_gate_refuses epic "$BYPASS_SRS_REASON"; then
+    echo -e "${RED}✗ Rule 8: this project has SRS enabled (tools.srs.backend=${SRS_BACKEND}).${NC}" >&2
+    echo "  Epics are spawned from a drafted SRS version page via:" >&2
+    echo "    sf srs spawn --epic <feature-url> --version <version>" >&2
+    srs_gate_refusal_tail epic
+    exit 2
   fi
 
   if [ -z "$BODY" ]; then
@@ -878,19 +917,16 @@ cmd_create_ticket() {
     exit 1
   fi
 
-  # Rule 8 — same contract as create-subtask and create-epic
-  if [ -f ".saasfoundry.json" ]; then
-    local srs_backend
-    srs_backend=$(jq -r '.tools.srs.backend // empty' .saasfoundry.json)
-    if [ -n "$srs_backend" ] && [ -z "$BYPASS_SRS_REASON" ]; then
-      echo -e "${RED}✗ Rule 8: this project has SRS enabled (tools.srs.backend=${srs_backend}).${NC}" >&2
-      echo "  Feature tickets are spawned from a drafted SRS version page via:" >&2
-      echo "    sf srs spawn --epic <feature-url> --version <version>" >&2
-      echo "" >&2
-      echo "  For a ticket that is genuinely off-spec (bootstrap, infra work, emergency fix, …):" >&2
-      echo "    $0 create-ticket ${TICKET_TYPE} \"${TITLE}\" --bypass-srs \"<reason>\"" >&2
-      exit 2
-    fi
+  # Rule 8 — same contract as create-subtask and create-epic; a bug and an
+  # internal task pass when the project exempts their kind
+  local SRS_KIND
+  SRS_KIND=$(srs_ticket_kind "$TICKET_TYPE" "$COMPLEXITY" "$NATURE")
+  if srs_gate_refuses "$SRS_KIND" "$BYPASS_SRS_REASON"; then
+    echo -e "${RED}✗ Rule 8: this project has SRS enabled (tools.srs.backend=${SRS_BACKEND}).${NC}" >&2
+    echo "  Feature tickets are spawned from a drafted SRS version page via:" >&2
+    echo "    sf srs spawn --epic <feature-url> --version <version>" >&2
+    srs_gate_refusal_tail "$SRS_KIND"
+    exit 2
   fi
 
   # The board configuration is read before creating anything, so a misconfigured
@@ -901,6 +937,7 @@ cmd_create_ticket() {
   if [ -n "$BYPASS_SRS_REASON" ]; then
     printf '%b  (bypassing rule 8 — reason: %s)%b\n' "${BLUE}" "${BYPASS_SRS_REASON}" "${NC}"
   fi
+  [ -z "$SRS_EXEMPT_KIND" ] || echo "  (rule 8: srs-exempt: ${SRS_EXEMPT_KIND}, no SRS page needed)"
 
   local ISSUE_URL TICKET_NUMBER CREATE_STATUS=0
   if [ -n "$BODY_FILE" ]; then
@@ -920,6 +957,7 @@ cmd_create_ticket() {
   echo -e "${GREEN}✓ Ticket #${TICKET_NUMBER} created${NC}"
   echo "Issue URL: $ISSUE_URL"
   record_srs_bypass "$TICKET_NUMBER" "$BYPASS_SRS_REASON"
+  record_srs_exemption "$TICKET_NUMBER"
 
   # Each step below is reported; the ticket exists whatever happens next, so a failed
   # step names the command that finishes it rather than pretending nothing was done
