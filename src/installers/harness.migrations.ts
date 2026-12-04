@@ -1,14 +1,17 @@
 import chalk from 'chalk'
 import { existsSync } from 'fs'
-import { readdir, readFile, rmdir, unlink } from 'fs/promises'
-import { join } from 'path'
+import { mkdir, readdir, readFile, rmdir, unlink, writeFile } from 'fs/promises'
+import { dirname, join } from 'path'
 
 import { applyClaudeMdMigration, planClaudeMdMigration, previewClaudeMdMigration } from '../harness/claude-md-migration'
 import { logHarnessSettings, previewHarnessSettings, syncHarnessSettingsForProject } from '../harness/harness-settings'
-import type { ModuleMigration } from '../migrations/module/types'
+import { writeMigratedFile } from '../migrations/module/conflict'
+import type { ModuleMigration, ModuleMigrationPreview } from '../migrations/module/types'
 import { hasTechnicalStack } from '../project-capabilities'
+import { SaaSFoundryManifest, isScaffoldManifest } from '../types'
 import { hashFileContent } from '../utils'
 import { STACK_SKILLS } from './core-skills.installer'
+import { DEPENDENCY_SCAN_SCRIPT, DependencySecurityFile, planDependencySecurity, renderDependencySecurityFiles, resolveSecurityBranches } from './dependency-security'
 
 /** Where a deposited skill lives: the Claude copy first, then the shared-agent mirror projected from it. */
 const SKILL_ROOTS = ['.claude/skills', '.agents/skills'] as const
@@ -197,7 +200,97 @@ export const wireDelegationCapture: ModuleMigration = {
   }
 }
 
-export const harnessMigrations: ModuleMigration[] = [dropStackSkillsWithoutStack, dropPerAppClaudeInMonorepo, moveClaudeMdToAgentsMd, wireDelegationCapture]
+type SecurityFileAction = 'create' | 'update' | 'unchanged' | 'sidecar' | 'keep'
+
+/** What the migration does with one file of the scan in this project. */
+async function planSecurityFile(projectDir: string, file: DependencySecurityFile, manifest: SaaSFoundryManifest): Promise<SecurityFileAction> {
+  const fullPath = join(projectDir, file.path)
+  if (!existsSync(fullPath)) return 'create'
+  const current = await readFile(fullPath, 'utf8')
+  if (current === file.content) return 'unchanged'
+  // The policy file holds the project's own reviewed findings: once it exists it is never rewritten.
+  if (file.userOwned) return 'keep'
+  // A file of that name the harness never wrote (a scan the project had already) is not ours to replace, nor is one the user edited.
+  const baseline = manifest.fileHashes?.[file.path]
+  return baseline && hashFileContent(current) === baseline ? 'update' : 'sidecar'
+}
+
+/** The scan goes to a harness project that has something to scan. */
+async function decideDependencySecurity(projectDir: string): Promise<{ deposit: true } | { deposit: false; reason: string }> {
+  const plan = await planDependencySecurity(projectDir)
+  return plan.install ? { deposit: true } : { deposit: false, reason: plan.reason }
+}
+
+/**
+ * harness v5 → v6 (#1384). A project installed before the dependency security scan has none: no script, no policy
+ * and no workflow, so a blocking advisory in a runtime dependency is found only when a pull request happens to fail on it.
+ * This deposits `scripts/saasfoundry/dependency-scan.cjs` and its policy module, `security/dependencies.json` (the
+ * project's own from then on: written when absent, never rewritten) and `.github/workflows/dependency-security.yml`,
+ * with the same bytes `sf new` writes (`renderDependencySecurityFiles`).
+ *
+ * A generated project is left alone: the template refresh that follows adds the same files from the builders, as it adds any
+ * new template file, and tracks them like the rest of the template. A harness project with no npm lockfile and no go.mod gets
+ * nothing, and the update says why. A file of that name that the harness
+ * did not write, or that the user edited, stays as it is and the proposal goes to `<path>.saasfoundry.new`. The files
+ * written, and those already identical, become the baseline of the next refresh (`fileHashes`), which then follows the CLI
+ * like the other harness deposits. Idempotent: a second run finds every file identical.
+ */
+export const addDependencySecurity: ModuleMigration = {
+  from: 5,
+  to: 6,
+  name: 'add-dependency-security',
+  preview: async (projectDir, manifest) => {
+    if (isScaffoldManifest(manifest)) return []
+    const decision = await decideDependencySecurity(projectDir)
+    if (!decision.deposit) return [{ action: 'skip', source: DEPENDENCY_SCAN_SCRIPT, reason: `dependency security scan not installed: ${decision.reason}` }]
+    const files = await renderDependencySecurityFiles(resolveSecurityBranches({ mainBranch: manifest.mainBranch, workflow: manifest.workflow }))
+    const previews: ModuleMigrationPreview[] = []
+    for (const file of files) {
+      const action = await planSecurityFile(projectDir, file, manifest)
+      if (action === 'unchanged' || action === 'keep') continue
+      previews.push({
+        action: action === 'create' ? 'add' : action,
+        source: file.path,
+        ...(action === 'sidecar' ? { target: `${file.path}.saasfoundry.new` } : {}),
+        reason: action === 'sidecar' ? 'a file of that name exists that the harness did not write or you edited: the proposal goes to a sidecar' : 'dependency security scan'
+      })
+    }
+    return previews
+  },
+  up: async (projectDir, manifest) => {
+    if (isScaffoldManifest(manifest)) return
+    const decision = await decideDependencySecurity(projectDir)
+    if (!decision.deposit) {
+      console.log(chalk.yellow(`  Dependency security scan not installed: ${decision.reason}.`))
+      return
+    }
+    const files = await renderDependencySecurityFiles(resolveSecurityBranches({ mainBranch: manifest.mainBranch, workflow: manifest.workflow }))
+    const fileHashes: Record<string, string> = {}
+    const installed: string[] = []
+    const sidecars: string[] = []
+    for (const file of files) {
+      const action = await planSecurityFile(projectDir, file, manifest)
+      if (action === 'keep') continue
+      if (action === 'sidecar') {
+        const sidecar = join(projectDir, `${file.path}.saasfoundry.new`)
+        await mkdir(dirname(sidecar), { recursive: true })
+        await writeFile(sidecar, file.content)
+        sidecars.push(file.path)
+        continue
+      }
+      if (action !== 'unchanged') {
+        await writeMigratedFile(projectDir, file.path, file.content, manifest)
+        installed.push(file.path)
+      }
+      fileHashes[file.path] = hashFileContent(file.content)
+    }
+    if (installed.length > 0) console.log(chalk.gray(`  Installed the dependency security scan: ${installed.join(', ')}. Its policy is security/dependencies.json.`))
+    for (const path of sidecars) console.log(chalk.yellow(`  Kept ${path}, which the harness did not write: the scan's version is in ${path}.saasfoundry.new — merge it, or keep your own scan.`))
+    return { fileHashes }
+  }
+}
+
+export const harnessMigrations: ModuleMigration[] = [dropStackSkillsWithoutStack, dropPerAppClaudeInMonorepo, moveClaudeMdToAgentsMd, wireDelegationCapture, addDependencySecurity]
 
 /** Files under `dir` with no `fileHashes` entry: not deposited by the harness, so never removed. */
 async function untrackedFiles(projectDir: string, dir: string, hashes: Record<string, string>): Promise<string[]> {

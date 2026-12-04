@@ -1,5 +1,5 @@
-import { readFile } from 'node:fs/promises'
-import { join, resolve } from 'node:path'
+import { access, mkdir, readFile, writeFile } from 'node:fs/promises'
+import { dirname, join, resolve } from 'node:path'
 
 import { blueprintsPath } from '../types'
 
@@ -48,6 +48,92 @@ export async function renderDependencySecurityWorkflow({ mainBranch, workingBran
   const pullRequestBranches = [...new Set([working, mainBranch])]
   const template = await readFile(dependencySecurityTemplatePath('workflow'), 'utf8')
   return template.replaceAll('{{SECURITY_PR_BRANCHES_JSON}}', JSON.stringify(pullRequestBranches)).replaceAll('{{SECURITY_PUSH_BRANCHES_JSON}}', JSON.stringify([working]))
+}
+
+/** The branches a project's workflow names, as the manifest and the builders know them. */
+export interface SecurityBranchSources {
+  mainBranch?: string
+  workflow?: { workingBranch?: string; releaseBranch?: string }
+}
+
+/**
+ * The branches the workflow runs on, resolved the one way for every deposit (a new project, a harness install, a module
+ * migration), so each renders the same bytes: the release branch the workflow declares (`releaseBranch`), else the main
+ * branch of the project, else `main`; and the working branch the workflow declares.
+ */
+export function resolveSecurityBranches({ mainBranch, workflow }: SecurityBranchSources): RenderDependencySecurityWorkflowParams {
+  return { mainBranch: workflow?.releaseBranch || mainBranch || 'main', workingBranch: workflow?.workingBranch || undefined }
+}
+
+/** One file of the scan as a project receives it. */
+export interface DependencySecurityFile {
+  /** Project-relative path. */
+  path: string
+  content: string
+  /**
+   * The project owns it once deposited: it is written when absent and never refreshed. The policy file holds the project's
+   * own reviewed findings; the script, its policy module and the workflow follow the CLI like the other harness deposits.
+   */
+  userOwned: boolean
+}
+
+/** The project-relative paths the harness tracks and refreshes (the policy file is the project's own). */
+export const DEPENDENCY_SECURITY_TRACKED_PATHS: readonly string[] = [DEPENDENCY_SCAN_SCRIPT, DEPENDENCY_POLICY_MODULE, DEPENDENCY_WORKFLOW_FILE]
+
+export interface DependencySecurityFilesParams extends RenderDependencySecurityWorkflowParams {
+  /** False for a project that has nothing the scan can read: it gets no workflow (the scan files are still written). Default true. */
+  workflow?: boolean
+}
+
+/**
+ * The files of the scan, rendered. Every deposit builds its files here, so `sf new`, a harness install and the module
+ * migration write the same bytes.
+ */
+export async function renderDependencySecurityFiles({ mainBranch, workingBranch, workflow = true }: DependencySecurityFilesParams): Promise<DependencySecurityFile[]> {
+  const read = (name: keyof typeof DEPENDENCY_SECURITY_TEMPLATES) => readFile(dependencySecurityTemplatePath(name), 'utf8')
+  const files: DependencySecurityFile[] = [
+    { path: DEPENDENCY_SCAN_SCRIPT, content: await read('script'), userOwned: false },
+    { path: DEPENDENCY_POLICY_MODULE, content: await read('policyModule'), userOwned: false }
+  ]
+  if (workflow) files.push({ path: DEPENDENCY_WORKFLOW_FILE, content: await renderDependencySecurityWorkflow({ mainBranch, workingBranch }), userOwned: false })
+  files.push({ path: DEPENDENCY_POLICY_FILE, content: await read('policy'), userOwned: true })
+  return files
+}
+
+export interface InstallDependencySecurityParams extends DependencySecurityFilesParams {
+  targetPath: string
+}
+
+/**
+ * Write the scan into a project: the script, its policy module and the workflow (replaced), the policy file only when the
+ * project has none. Returns the project-relative paths it wrote. The caller decides whether the project gets the scan.
+ */
+export async function installDependencySecurity({ targetPath, ...params }: InstallDependencySecurityParams): Promise<string[]> {
+  const written: string[] = []
+  for (const file of await renderDependencySecurityFiles(params)) {
+    const destination = join(targetPath, file.path)
+    if (file.userOwned && (await pathExists(destination))) continue
+    await mkdir(dirname(destination), { recursive: true })
+    await writeFile(destination, file.content)
+    written.push(file.path)
+  }
+  return written
+}
+
+/**
+ * What the project already holds of the scan: nothing, or the scan with or without its workflow. A refresh deposits what the
+ * project has and nothing else, so it never adds a workflow the project went without, nor the scan to a project that has none.
+ */
+export async function installedDependencySecurity(projectDir: string): Promise<false | { workflow: boolean }> {
+  if (!(await pathExists(join(projectDir, DEPENDENCY_SCAN_SCRIPT)))) return false
+  return { workflow: await pathExists(join(projectDir, DEPENDENCY_WORKFLOW_FILE)) }
+}
+
+async function pathExists(path: string): Promise<boolean> {
+  return access(path).then(
+    () => true,
+    () => false
+  )
 }
 
 interface PolicyModule {
