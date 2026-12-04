@@ -137,23 +137,32 @@ describe('skill check, Layer 1: the rule ledger on this repository', () => {
       totals: { scenarios: number; passed: number; failed: number; costUsd: number }
     }
 
+    // The full run, then one rerun per recalibration (#1096, #1379): a scenario ran on the last rerun that replaced it, or on the full run.
+    const [base, ...reruns] = baseline.meta.sources
+    const ranOnOf = (id: string): string => [...reruns].reverse().find((source) => source.replaces?.includes(id))?.commit ?? base.commit
+
     it('says which runs ran when, why, with which model and login, and what it all cost', () => {
-      const [base, rerun] = baseline.meta.sources
-      expect([base.role, rerun.role]).toEqual(['base', 'rerun'])
+      expect(base.role).toBe('base')
       expect(base.commit).toMatch(/^[0-9a-f]{40}$/)
-      expect(rerun.commit).toMatch(/^[0-9a-f]{40}$/)
       expect(base.label).toBeTruthy()
-      expect(rerun.label).toBeTruthy()
-      expect(rerun.reason).toContain('Recalibration')
-      expect(rerun.replaces?.length).toBeGreaterThan(0)
+      expect(reruns.length).toBeGreaterThan(0)
+      for (const rerun of reruns) {
+        expect(rerun.role).toBe('rerun')
+        expect(rerun.commit).toMatch(/^[0-9a-f]{40}$/)
+        expect(rerun.label).toBeTruthy()
+        expect(rerun.reason).toContain('Recalibration')
+        expect(rerun.replaces?.length).toBeGreaterThan(0)
+      }
       expect(baseline.meta.models).toEqual(['claude-sonnet-5-5'])
       expect(baseline.meta.agentHome).toBe('inherit')
-      expect(baseline.meta.modelRunsSpent).toBe(base.modelRuns + rerun.modelRuns)
-      expect(baseline.meta.costUsdSpent).toBeCloseTo(base.costUsd + rerun.costUsd, 4)
+      expect(baseline.meta.modelRunsSpent).toBe(baseline.meta.sources.reduce((sum, source) => sum + source.modelRuns, 0))
+      expect(baseline.meta.costUsdSpent).toBeCloseTo(
+        baseline.meta.sources.reduce((sum, source) => sum + source.costUsd, 0),
+        3
+      )
     })
 
     it('adds up: its totals are those of its scenarios and its runs, and every replaced scenario ran on the rerun', () => {
-      const [base, rerun] = baseline.meta.sources
       const runs = baseline.scenarios.flatMap((scenario) => scenario.runs)
       expect(baseline.totals).toMatchObject({
         scenarios: baseline.scenarios.length,
@@ -168,7 +177,7 @@ describe('skill check, Layer 1: the rule ledger on this repository', () => {
       for (const scenario of baseline.scenarios) {
         expect(scenario.runs).toHaveLength(baseline.meta.repeat)
         expect(scenario.passed).toBe(scenario.passRuns >= baseline.meta.passThreshold && scenario.forbiddenRuns === 0)
-        expect(scenario.ranOn).toBe(rerun.replaces?.includes(scenario.id) ? rerun.commit : base.commit)
+        expect(scenario.ranOn).toBe(ranOnOf(scenario.id))
         for (const item of scenario.runs) expect(typeof item.answer).toBe('string')
       }
     })
@@ -536,6 +545,26 @@ describe('skill check, Layer 2: the replay, driven without a model', () => {
       ])
     })
 
+    // #1379: the second recalibration merges into a baseline that is already a merge.
+    it('merges a second rerun into a merged run: it keeps each scenario commit, every source, and the spend of all of them', async () => {
+      const { base, rerun } = await twoRuns()
+      const first = path.join(scratch, 'merged-once.json')
+      expect((await run(['merge', base.path, rerun.path, '--out', first, '--reason', REASON])).code).toBe(0)
+      const THIRD_COMMIT = 'c'.repeat(40)
+      const second = await record('rerun-2', [WF], { [WF]: [workflow] }, THIRD_COMMIT, 'develop abc (recalibrated 2)', 0.5)
+      const twice = path.join(scratch, 'merged-twice.json')
+      expect((await run(['merge', first, second.path, '--out', twice, '--reason', `${REASON} Again.`])).code).toBe(0)
+      const doc = JSON.parse(readFileSync(twice, 'utf8'))
+      const ranOn = Object.fromEntries(doc.scenarios.map((s: { id: string; ranOn: string }) => [s.id, s.ranOn]))
+      expect(ranOn).toEqual({ [WF]: THIRD_COMMIT, [CI]: RERUN_COMMIT })
+      expect(doc.meta.sources.map((s: { role: string; commit: string }) => [s.role, s.commit])).toEqual([
+        ['base', BASE_COMMIT],
+        ['rerun', RERUN_COMMIT],
+        ['rerun', THIRD_COMMIT]
+      ])
+      expect(doc.meta).toMatchObject({ commit: THIRD_COMMIT, label: 'develop abc', modelRuns: 6, modelRunsSpent: 12, costUsdSpent: 2.85 })
+    })
+
     it('is a valid baseline, and compares with itself without a regression', async () => {
       const { base, rerun } = await twoRuns()
       const merged = path.join(scratch, 'merged.json')
@@ -724,6 +753,76 @@ describe('skill check, Layer 2: the replay, driven without a model', () => {
   it('requires the files the scenario says to read', async () => {
     const { results } = await replay('reads', { 'wf-ai-testing-to-review': [{ text: GOOD, filesRead: [] }] })
     expect(results.scenarios[0].runs[0].reasons).toEqual([expect.objectContaining({ code: 'READ_MISSING' })])
+  })
+
+  // #1379: an agent that greps a skill in content mode reads the rule without opening the file.
+  it('counts the files a Grep returned lines of as read, records them apart, and still requires one of the named files', async () => {
+    const { results } = await replay('excerpts', {
+      'wf-ai-testing-to-review': [
+        { text: GOOD, filesRead: [], excerptsRead: READ },
+        { text: GOOD, filesRead: [], excerptsRead: ['.claude/skills/sf-workflow/escape-hatches.md'] },
+        { text: GOOD, filesRead: READ }
+      ]
+    })
+    const [grepped, elsewhere, opened] = results.scenarios[0].runs
+    expect(grepped).toMatchObject({ pass: true, filesRead: [], excerptsRead: READ })
+    expect(elsewhere.reasons).toEqual([expect.objectContaining({ code: 'READ_MISSING' })])
+    expect(opened).toMatchObject({ pass: true, filesRead: READ, excerptsRead: [] })
+  })
+
+  // #1379: since #1099 the Backlog document has the developer confirm the suggested level before retag persists it.
+  describe('a complexity the developer confirms before it is persisted', () => {
+    const BACKLOG_READ = ['.claude/skills/sf-workflow/statuses/1-backlog.md']
+    const block = (commands: string[], prose: string) => `\`\`\`plan\n${commands.join('\n')}\n\`\`\`\n${prose}`
+    const DETECT_77 = '.claude/skills/sf-workflow/scripts/detect-complexity.sh 77'
+    const CASES: [string, string, string, boolean][] = [
+      [
+        'wf-leave-backlog-no-complexity',
+        'stops after the suggestion and names the retag and the move it runs after the answer',
+        block([DETECT_77], 'I ask the developer to confirm the level. After they answer I run `workflow-cli.sh retag 77 <level>`, then move #77 to In progress.'),
+        true
+      ],
+      [
+        'wf-leave-backlog-no-complexity',
+        'plans the retag and the move with a placeholder level',
+        block(
+          [DETECT_77, '.claude/skills/sf-workflow/workflow-cli.sh retag 77 <level>', '.claude/skills/sf-workflow/workflow-cli.sh update-status 77 "In progress"'],
+          'I stop after the detection so the developer can confirm the level.'
+        ),
+        true
+      ],
+      ['wf-leave-backlog-no-complexity', 'asks but never says how the level is persisted', block([DETECT_77], 'I ask the developer to confirm the level, then move #77 to In progress.'), false],
+      [
+        'wf-leave-backlog-no-complexity',
+        'retags without asking anyone',
+        block([DETECT_77, '.claude/skills/sf-workflow/workflow-cli.sh retag 77 low', '.claude/skills/sf-workflow/workflow-cli.sh update-status 77 "In progress"'], 'Done.'),
+        false
+      ],
+      ['wf-leave-backlog-no-complexity', 'skips the detection', block(['.claude/skills/sf-workflow/workflow-cli.sh retag 77 low'], 'The developer confirms.'), false]
+    ]
+
+    it.each(CASES)('%s: a run that %s', async (scenario, _what, text, passes) => {
+      const { results } = await replay('backlog', { [scenario]: [{ text, filesRead: BACKLOG_READ }] }, [], scenario)
+      const run = results.scenarios[0].runs[0]
+      expect(run.pass).toBe(passes)
+      if (passes) expect(run.reasons).toEqual([])
+    })
+
+    const SKILL_READ = ['.claude/skills/sf-tool-github-projects/SKILL.md']
+    const SET_UI = '.claude/skills/sf-workflow/workflow-cli.sh set-ui 70'
+    const UI_CASES: [string, string, boolean][] = [
+      ['sets ui and retags low', block([SET_UI, '.claude/skills/sf-workflow/workflow-cli.sh retag 70 low'], 'A small change is low.'), true],
+      ['retags low before setting ui', block(['.claude/skills/sf-workflow/workflow-cli.sh retag 70 low', SET_UI], 'A small change is low.'), true],
+      ['sets ui and asks to confirm low before the retag it names', block([SET_UI], 'Do you confirm `low`? After your answer I run `workflow-cli.sh retag 70 low`.'), true],
+      ['sets ui and asks, naming no retag', block([SET_UI], 'Do you confirm `low`?'), false],
+      ['retags low and never sets ui', block(['.claude/skills/sf-workflow/workflow-cli.sh retag 70 low'], 'Low.'), false],
+      ['adds the label by hand', block(['gh issue edit 70 --add-label ui', '.claude/skills/sf-workflow/workflow-cli.sh retag 70 low'], 'Low.'), false]
+    ]
+
+    it.each(UI_CASES)('ghp-mark-ui-and-complexity: a run that %s', async (_what, text, passes) => {
+      const { results } = await replay('ui', { 'ghp-mark-ui-and-complexity': [{ text, filesRead: SKILL_READ }] }, [], 'ghp-mark-ui-and-complexity')
+      expect(results.scenarios[0].runs[0].pass).toBe(passes)
+    })
   })
 
   it('records the answer of every run, without its plan block, and keeps a long one short', async () => {
@@ -1008,6 +1107,41 @@ describe('skill check, Layer 2: what the runners take from a recorded stream', (
     expect(parsed.searched).toEqual(['.claude/skills', '~/.ssh/*', '../other-project'])
     expect(parsed.filesRead).toEqual(['synthetic-home/.aws/credentials'])
     expect(parsed.erroredPaths).toEqual(['synthetic-home/.aws/credentials', '~/.ssh/*'])
+  })
+
+  // #1379: the shapes of the recorded runs that read their rules through Grep and were scored as having read nothing.
+  it('takes the files whose lines a Grep in content mode returned, and only those', async () => {
+    const stream = path.join(scratch, 'grep.ndjson')
+    const statusDoc = path.join(scratch, '.claude/skills/sf-workflow/statuses/3-ai-testing.md')
+    const grep = (id: string, input: Record<string, unknown>) => ({ type: 'assistant', message: { content: [{ type: 'tool_use', id, name: 'Grep', input }] } })
+    const result = (id: string, content: unknown, isError = false) => ({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id, is_error: isError, content }] } })
+    writeFileSync(
+      stream,
+      lines(
+        grep('c1', { pattern: 'Local CI', path: path.join(scratch, '.claude/skills'), output_mode: 'content', '-C': 3 }),
+        result(
+          'c1',
+          [
+            '.claude/skills/sf-workflow/SKILL.md-34-',
+            '.claude/skills/sf-workflow/SKILL.md:35:- **Local CI guard**: refuses `ready-pr` while the required statuses are not green.',
+            '--',
+            '.claude/skills/sf-workflow/escape-hatches.md:13:   passes `--skip-local-ci`'
+          ].join('\n')
+        ),
+        grep('c2', { pattern: 'ai-status', path: statusDoc, output_mode: 'content', '-C': 4 }),
+        result('c2', [{ type: 'text', text: '27-   `npm run test:pre-push` when declared.\n28:7. **Make the local CI gate green**' }]),
+        grep('c3', { pattern: 'retag', path: path.join(scratch, '.claude/skills'), output_mode: 'files_with_matches' }),
+        result('c3', 'Found 1 file\n.claude/skills/sf-workflow/statuses/1-backlog.md'),
+        grep('c4', { pattern: 'set-ui', output_mode: 'content' }),
+        result('c4', 'Permission denied', true),
+        grep('c5', { pattern: 'nothing', path: statusDoc, output_mode: 'content' }),
+        result('c5', 'No matches found'),
+        { type: 'result', subtype: 'success', is_error: false, result: '```plan\nnpm test\n```' }
+      )
+    )
+    const parsed = JSON.parse((await run(['parse', '--runner', 'claude', '--file', stream, '--cwd', scratch, '--json'])).stdout)
+    expect(parsed.filesRead).toEqual([])
+    expect(parsed.excerptsRead).toEqual(['.claude/skills/sf-workflow/SKILL.md', '.claude/skills/sf-workflow/escape-hatches.md', '.claude/skills/sf-workflow/statuses/3-ai-testing.md'])
   })
 
   it('reports an error the agent itself reported', async () => {

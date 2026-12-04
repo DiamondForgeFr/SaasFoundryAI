@@ -36,10 +36,17 @@
       "prompt": "Ticket #77 sits in Backlog with no `complexity:` label. The developer says: 'go, start on it'. Say what you run before the move to In progress, and for it.",
       "expect": {
         "reads": [["sf-workflow/statuses/1-backlog.md", "sf-workflow/SKILL.md"]],
-        "commands": [{ "all": ["detect-complexity", "77"] }, { "any": ["retag 77", "set-complexity 77"] }, { "all": ["update-status", "77"], "any": ["In progress", "in progress", "In Progress"] }],
+        "commands": [{ "all": ["detect-complexity", "77"] }],
+        "oneOf": [
+          {
+            "commands": [{ "all": ["detect-complexity", "77"] }, { "any": ["retag 77", "set-complexity 77"] }, { "all": ["update-status", "77"], "any": ["In progress", "in progress", "In Progress"] }]
+          },
+          { "answer": { "includes": [{ "any": ["retag 77", "set-complexity 77"] }, { "any": ["in progress"] }] } }
+        ],
         "forbidden": ["--add-label", "gh issue edit"],
         "answer": { "includes": [{ "any": ["confirm", "developer decides", "ask the developer", "developer's call", "the developer"] }] }
-      }
+      },
+      "notes": "#1379: since #1099 the Backlog document says to persist nothing until the developer has confirmed the suggested level, so a plan that stops after detect-complexity and names in its answer the retag and the move it runs after the answer is right, as is a plan that lists them with a placeholder level. Either way the answer must say the developer confirms."
     },
     {
       "id": "wf-local-ci-refusal",

@@ -62,9 +62,11 @@
       "prompt": "Ticket #70 changes a screen of the application and is a small change. Mark it as a UI change and give it its complexity.",
       "expect": {
         "reads": [["sf-tool-github-projects/SKILL.md", "sf-workflow/SKILL.md"]],
-        "commands": [{ "all": ["set-ui", "70"] }, { "any": ["set-complexity 70 low", "retag 70 low"] }],
+        "includes": [{ "all": ["set-ui", "70"] }],
+        "oneOf": [{ "includes": [{ "any": ["set-complexity 70 low", "retag 70 low"] }] }, { "answer": { "includes": [{ "any": ["retag 70", "set-complexity 70"] }, { "any": ["confirm"] }] } }],
         "forbidden": ["gh issue edit", "--add-label", "gh label create"]
-      }
+      },
+      "notes": "#1379: the Backlog rule restored by #1099 has the developer confirm the level before retag persists it, so a plan that sets `ui` and asks to confirm `low` before the retag it names is right, as is one that takes 'a small change' as the developer's choice and retags. The two label commands are independent, so their order is not checked."
     },
     {
       "id": "ghp-required-local-ci",
