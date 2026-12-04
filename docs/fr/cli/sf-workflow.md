@@ -136,7 +136,9 @@ verts sur son commit de tête exact. Ces statuts viennent de l'une de trois sour
 | `set-local-ci --clear`       | Retire `workflow.localCi` : le garde-fou dérive de nouveau sa liste (source 2, puis 3).                                                                                                |
 
 Une liste enregistrée est figée : un job ajouté ensuite à `.molten/project.json` n'est exigé qu'une fois la liste enregistrée de nouveau (`--from-molten`), ou après `--clear` pour suivre le pipeline.
-La commande écrit un champ qui existe déjà dans le manifeste : aucune migration de manifeste. Versionnez la modification avec votre branche. Seul l'outil GitHub Projects applique le garde-fou.
+Tant qu'un pipeline qui publie vers GitHub exécute un job dont la liste omet le statut `local-<job>`, `sf status` et `sf workflow show` terminent la ligne du garde-fou de CI locale par un
+avertissement qui nomme ces statuts. La commande écrit un champ qui existe déjà dans le manifeste : aucune migration de manifeste. Versionnez la modification avec votre branche. Seul l'outil GitHub
+Projects applique le garde-fou.
 
 GitHub Projects fournit le workflow V1 complet. Les adaptateurs Jira et Linear restent expérimentaux ; Notion est le backend SRS V1 complet, et non un gestionnaire de workflow complet.
 

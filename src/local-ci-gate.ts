@@ -28,6 +28,11 @@ export interface LocalCiGate {
   requiredStatuses: string[]
   /** A Molten pipeline exists whose verdicts the gate cannot read (it does not publish to GitHub). */
   moltenNote?: string
+  /**
+   * `manifest` only (#1388): the `local-<job>` statuses a Molten pipeline publishing to GitHub runs that the recorded
+   * list does not require. The list is pinned, so a job added to the pipeline later is not gated until it is recorded.
+   */
+  unrequiredMoltenStatuses?: string[]
 }
 
 export type LocalCiGateResult = LocalCiGate | { error: string }
@@ -56,7 +61,9 @@ export function resolveLocalCiGate(projectRoot: string, manifest: SaaSFoundryMan
       return { error: 'workflow.localCi.requiredStatuses must be a list of commit status contexts (strings)' }
     }
     const requiredStatuses = declared as string[]
-    return { source: requiredStatuses.length > 0 ? 'manifest' : 'manifest-none', requiredStatuses }
+    if (requiredStatuses.length === 0) return { source: 'manifest-none', requiredStatuses }
+    const unrequired = unrequiredMoltenStatuses(projectRoot, requiredStatuses)
+    return { source: 'manifest', requiredStatuses, ...(unrequired.length > 0 ? { unrequiredMoltenStatuses: unrequired } : {}) }
   }
 
   const file = path.join(projectRoot, MOLTEN_PROJECT_FILE)
@@ -78,13 +85,34 @@ export function resolveLocalCiGate(projectRoot: string, manifest: SaaSFoundryMan
   return { source: 'agent', requiredStatuses: [AGENT_LOCAL_CI_CONTEXT], ...(moltenNote ? { moltenNote } : {}) }
 }
 
+/**
+ * The `local-<job>` statuses of `.molten/project.json` that a recorded list leaves out, when that pipeline publishes to
+ * GitHub (#1388). Only a warning: the manifest still wins, so a file that cannot be read yields nothing here.
+ */
+function unrequiredMoltenStatuses(projectRoot: string, requiredStatuses: string[]): string[] {
+  const file = path.join(projectRoot, MOLTEN_PROJECT_FILE)
+  if (!fs.existsSync(file)) return []
+  let project: unknown
+  try {
+    project = JSON.parse(fs.readFileSync(file, 'utf8'))
+  } catch {
+    return []
+  }
+  if (!moltenPublishesToGithub(project)) return []
+  return moltenStatusContexts(project).filter((context) => !requiredStatuses.includes(context))
+}
+
 /** The gate on one line: how many statuses, and from where. */
 export function localCiGateSummary(gate: LocalCiGateResult): string {
   if ('error' in gate) return `unreadable (${gate.error})`
   const count = gate.requiredStatuses.length
   switch (gate.source) {
-    case 'manifest':
-      return `${count} status${count === 1 ? '' : 'es'} from workflow.localCi.requiredStatuses`
+    case 'manifest': {
+      const summary = `${count} status${count === 1 ? '' : 'es'} from workflow.localCi.requiredStatuses`
+      const unrequired = gate.unrequiredMoltenStatuses ?? []
+      if (unrequired.length === 0) return summary
+      return `${summary}; warning: ${MOLTEN_PROJECT_FILE} also runs ${unrequired.join(', ')}, which the list does not require (record them with \`sf workflow set-local-ci --from-molten\`)`
+    }
     case 'manifest-none':
       return 'none: workflow.localCi.requiredStatuses is an empty list (no local CI declared)'
     case 'molten':

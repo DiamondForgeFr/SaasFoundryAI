@@ -133,7 +133,8 @@ head commit. The statuses come from one of three sources, in this order, and `sf
 | `set-local-ci --none`        | Records an empty list: a deliberate "this project has no local CI". The gate prints a notice and checks nothing.                                                              |
 | `set-local-ci --clear`       | Removes `workflow.localCi`: the gate derives its list again (source 2, then 3).                                                                                               |
 
-A recorded list is pinned: a job added to `.molten/project.json` afterwards is not required until you record the list again (`--from-molten`), or `--clear` it to follow the pipeline. The command
+A recorded list is pinned: a job added to `.molten/project.json` afterwards is not required until you record the list again (`--from-molten`), or `--clear` it to follow the pipeline. While a pipeline
+that publishes to GitHub runs a job whose `local-<job>` status the list leaves out, `sf status` and `sf workflow show` end the local CI gate line with a warning naming those statuses. The command
 writes a field that already exists in the manifest: there is no manifest migration. Commit the change with your branch. The gate is applied by the GitHub Projects tool only.
 
 ## See Also
