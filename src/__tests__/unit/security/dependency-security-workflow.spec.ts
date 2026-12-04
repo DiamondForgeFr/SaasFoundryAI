@@ -1,0 +1,236 @@
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+import { load } from 'js-yaml'
+
+import { spawnSync } from '../../helpers/bounded-child'
+import {
+  DEPENDENCY_POLICY_FILE,
+  DEPENDENCY_SCAN_SCRIPT,
+  DEPENDENCY_SECURITY_NAME,
+  DEPENDENCY_SECURITY_TEMPLATES,
+  DEPENDENCY_WORKFLOW_FILE,
+  dependencySecurityTemplatePath,
+  planDependencySecurity,
+  renderDependencySecurityWorkflow
+} from '../../../installers/dependency-security'
+
+interface Step {
+  name?: string
+  uses?: string
+  if?: string
+  run?: string
+  shell?: string
+  with?: Record<string, unknown>
+}
+
+interface Workflow {
+  name: string
+  on: { pull_request: { branches: string[] }; push: { branches: string[] }; schedule: Array<{ cron: string }>; workflow_dispatch: unknown }
+  permissions: Record<string, string>
+  concurrency: { group: string; 'cancel-in-progress': boolean }
+  jobs: Record<string, { name: string; 'runs-on': string; 'timeout-minutes': number; steps: Step[] }>
+}
+
+describe('the dependency security templates', () => {
+  it.each(Object.keys(DEPENDENCY_SECURITY_TEMPLATES) as Array<keyof typeof DEPENDENCY_SECURITY_TEMPLATES>)('ships the %s template', (name) => {
+    expect(existsSync(dependencySecurityTemplatePath(name))).toBe(true)
+  })
+
+  it('lands each file where the workflow, the scan and the policy expect it', () => {
+    expect(Object.values(DEPENDENCY_SECURITY_TEMPLATES).map((entry) => entry.target)).toEqual([
+      'scripts/saasfoundry/dependency-scan.cjs',
+      'scripts/saasfoundry/dependency-policy.cjs',
+      'security/dependencies.json',
+      '.github/workflows/dependency-security.yml'
+    ])
+  })
+})
+
+describe('the dependency security workflow', () => {
+  const render = async (mainBranch = 'master', workingBranch: string | undefined = 'develop') => load(await renderDependencySecurityWorkflow({ mainBranch, workingBranch })) as Workflow
+
+  it('is named Dependency security, and so is its one job, for the check "Dependency security / Dependency security"', async () => {
+    const workflow = await render()
+    expect(workflow.name).toBe(DEPENDENCY_SECURITY_NAME)
+    expect(Object.values(workflow.jobs).map((job) => job.name)).toEqual([DEPENDENCY_SECURITY_NAME])
+  })
+
+  it('runs on pull requests, on pushes to the working branch and every week', async () => {
+    const { on } = await render('master', 'develop')
+    expect(on.pull_request.branches).toEqual(['develop', 'master'])
+    expect(on.push.branches).toEqual(['develop'])
+    expect(on.schedule).toHaveLength(1)
+    expect(on.schedule[0].cron).toMatch(/^\d{1,2} \d{1,2} \* \* [0-6]$/)
+    expect(on).toHaveProperty('workflow_dispatch')
+  })
+
+  it('takes the branch names of the project, whatever they are', async () => {
+    const { on } = await render('trunk', 'integration')
+    expect(on.pull_request.branches).toEqual(['integration', 'trunk'])
+    expect(on.push.branches).toEqual(['integration'])
+  })
+
+  it('has one branch when the project has no separate working branch', async () => {
+    for (const workingBranch of [undefined, 'main']) {
+      const { on } = load(await renderDependencySecurityWorkflow({ mainBranch: 'main', workingBranch })) as Workflow
+      expect(on.pull_request.branches).toEqual(['main'])
+      expect(on.push.branches).toEqual(['main'])
+    }
+  })
+
+  it('leaves no placeholder behind', async () => {
+    expect(await renderDependencySecurityWorkflow({ mainBranch: 'master', workingBranch: 'develop' })).not.toMatch(/\{\{[A-Z_]+\}\}/)
+  })
+
+  it('only reads the repository, and cancels a superseded run', async () => {
+    const workflow = await render()
+    expect(workflow.permissions).toEqual({ contents: 'read' })
+    expect(workflow.concurrency['cancel-in-progress']).toBe(true)
+  })
+
+  it('runs the installed scan as its last step, after the scanners it needs are in place', async () => {
+    const [job] = Object.values((await render()).jobs)
+    expect(job['runs-on']).toBe('ubuntu-latest')
+    expect(job['timeout-minutes']).toBeGreaterThan(0)
+    expect(job.steps[job.steps.length - 1]).toEqual({ name: 'Scan the dependencies', run: `node ${DEPENDENCY_SCAN_SCRIPT}` })
+    const setupGo = job.steps.find((step) => step.uses?.startsWith('actions/setup-go@'))
+    expect(setupGo?.if).toContain("hashFiles('**/go.mod')")
+  })
+
+  it('pins every action to a commit', async () => {
+    const [job] = Object.values((await render()).jobs)
+    const uses = job.steps.flatMap((step) => (step.uses ? [step.uses] : []))
+    expect(uses.length).toBeGreaterThanOrEqual(3)
+    for (const reference of uses) expect(reference).toMatch(/^[\w.-]+\/[\w.-]+@[0-9a-f]{40}$/)
+  })
+
+  describe('the step that installs the npm the policy pins', () => {
+    let project: string
+    let binDirectory: string
+
+    beforeEach(() => {
+      project = mkdtempSync(join(tmpdir(), 'sf-dependency-workflow-'))
+      binDirectory = join(project, 'bin')
+      mkdirSync(binDirectory)
+      writeFileSync(join(binDirectory, 'npm'), '#!/bin/sh\necho "$@" >> "$NPM_LOG"\n')
+      chmodSync(join(binDirectory, 'npm'), 0o755)
+    })
+
+    afterEach(() => {
+      rmSync(project, { recursive: true, force: true })
+    })
+
+    async function installStep(): Promise<string> {
+      const [job] = Object.values((await render()).jobs)
+      const step = job.steps.find((candidate) => candidate.name === 'Install the npm the policy pins')
+      expect(step?.shell).toBe('bash')
+      return step?.run ?? ''
+    }
+
+    async function runStep(policy: string | undefined): Promise<{ status: number | null; installed: string }> {
+      if (policy !== undefined) {
+        mkdirSync(join(project, 'security'))
+        writeFileSync(join(project, DEPENDENCY_POLICY_FILE), policy)
+      }
+      const log = join(project, 'npm.log')
+      const result = spawnSync('bash', ['-eo', 'pipefail', '-c', await installStep()], {
+        cwd: project,
+        encoding: 'utf8',
+        env: { ...process.env, PATH: `${binDirectory}:${process.env.PATH}`, NPM_LOG: log }
+      })
+      return { status: result.status, installed: existsSync(log) ? readFileSync(log, 'utf8').trim() : '' }
+    }
+
+    it('installs the exact version the policy pins', async () => {
+      expect(await runStep(JSON.stringify({ version: 1, scanners: { npm: '11.21.3' } }))).toEqual({ status: 0, installed: 'install --global npm@11.21.3' })
+    })
+
+    it('installs the latest of a major the policy pins', async () => {
+      expect(await runStep(JSON.stringify({ version: 1, scanners: { npm: '11' } }))).toEqual({ status: 0, installed: 'install --global npm@11' })
+    })
+
+    it.each([
+      ['a policy that pins no npm', JSON.stringify({ version: 1, scanners: { govulncheck: 'v1.10.0' } })],
+      ['a policy without scanners', JSON.stringify({ version: 1 })],
+      ['a policy that is not JSON', '{ nope'],
+      ['no policy file', undefined]
+    ])('installs nothing and does not fail for %s: the scan reports it with its own status', async (_name, policy) => {
+      expect(await runStep(policy)).toEqual({ status: 0, installed: '' })
+    })
+  })
+})
+
+describe('planDependencySecurity', () => {
+  let project: string
+
+  beforeEach(() => {
+    project = mkdtempSync(join(tmpdir(), 'sf-dependency-plan-'))
+  })
+
+  afterEach(() => {
+    rmSync(project, { recursive: true, force: true })
+  })
+
+  function write(path: string, content = '{}'): void {
+    mkdirSync(join(project, path, '..'), { recursive: true })
+    writeFileSync(join(project, path), content)
+  }
+
+  it('installs the workflow for a project with an npm lockfile', async () => {
+    write('apps/web/package-lock.json')
+    expect(await planDependencySecurity(project)).toEqual({ install: true, npmRoots: ['apps/web'], goModules: [] })
+  })
+
+  it('installs it for a project with a go.mod only', async () => {
+    write('go.mod', 'module example.com/app\n')
+    expect(await planDependencySecurity(project)).toEqual({ install: true, npmRoots: [], goModules: ['.'] })
+  })
+
+  it('installs it for both ecosystems', async () => {
+    write('package-lock.json')
+    write('services/api/go.mod', 'module api\n')
+    expect(await planDependencySecurity(project)).toEqual({ install: true, npmRoots: ['.'], goModules: ['services/api'] })
+  })
+
+  it('installs nothing, and says why, for a project with no npm lockfile and no go.mod', async () => {
+    write('README.md', '# app')
+    expect(await planDependencySecurity(project)).toEqual({ install: false, reason: 'the project has no package-lock.json and no go.mod, so there is nothing for the scan to read' })
+  })
+
+  it('says what it found instead: another package manager, or a package.json that has no lockfile', async () => {
+    write('package.json', '{"name":"app"}')
+    write('pnpm-lock.yaml', 'lockfileVersion: 9\n')
+    write('yarn.lock', '')
+    expect(await planDependencySecurity(project)).toEqual({
+      install: false,
+      reason:
+        'the project has no package-lock.json and no go.mod, so there is nothing for the scan to read; it found pnpm-lock.yaml and yarn.lock, which the scan does not read (it reads npm lockfiles only)'
+    })
+
+    rmSync(join(project, 'pnpm-lock.yaml'))
+    rmSync(join(project, 'yarn.lock'))
+    expect(await planDependencySecurity(project)).toEqual({
+      install: false,
+      reason: 'the project has no package-lock.json and no go.mod, so there is nothing for the scan to read; it found a package.json without a package-lock.json: run npm install to create one'
+    })
+  })
+
+  it('does not count what is in a dependency directory or what the policy excludes', async () => {
+    write('node_modules/dep/package-lock.json')
+    write('legacy/package-lock.json')
+    write(DEPENDENCY_POLICY_FILE, JSON.stringify({ version: 1, exclude: ['legacy'] }))
+    expect(await planDependencySecurity(project)).toMatchObject({ install: false })
+  })
+
+  it('ignores a policy it cannot read', async () => {
+    write('legacy/package-lock.json')
+    write(DEPENDENCY_POLICY_FILE, '{ nope')
+    expect(await planDependencySecurity(project)).toEqual({ install: true, npmRoots: ['legacy'], goModules: [] })
+  })
+
+  it('names the workflow file the installer writes', () => {
+    expect(DEPENDENCY_WORKFLOW_FILE).toBe('.github/workflows/dependency-security.yml')
+  })
+})
