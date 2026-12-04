@@ -97,6 +97,20 @@ function spawnRunner(command, args, { cwd, env, timeoutMs = 10 * 60_000, maxByte
   })
 }
 
+const NETWORK_FAILURE = /ECONNRESET|ECONNREFUSED|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|ENETUNREACH|socket hang up|request to \S+ failed/i
+
+/** An `npm audit` that did not reach the registry: it timed out, or it printed the network error the registry call raised. */
+function isTransientAuditFailure(result) {
+  if (result.error === 'timeout') return true
+  if (result.error || result.signal) return false
+  try {
+    const body = JSON.parse(result.stdout)
+    return Boolean(body && body.error && NETWORK_FAILURE.test(String(body.message ?? '')))
+  } catch {
+    return false
+  }
+}
+
 /** Did the command run to its end and exit with one of the codes the caller accepts? */
 const ranWith = (result, codes) => !result.error && !result.signal && codes.includes(result.code)
 
@@ -257,7 +271,13 @@ async function runScan({ root = process.cwd(), now = new Date(), env = process.e
         }
         log(`npm audit: ${entry.location} (${entry.file}${entry.workspaces.length > 0 ? `, ${entry.workspaces.length} workspaces` : ''})`)
         const args = ['audit', '--json', '--include=dev', '--include=optional', '--include=peer', ...(entry.workspaces.length > 0 ? ['--workspaces', '--include-workspace-root'] : [])]
-        const result = await run('npm', args, { cwd: path.join(rootPath, entry.location === '.' ? '' : entry.location), timeoutMs: NPM_AUDIT_TIMEOUT_MS })
+        const auditOptions = { cwd: path.join(rootPath, entry.location === '.' ? '' : entry.location), timeoutMs: NPM_AUDIT_TIMEOUT_MS }
+        let result = await run('npm', args, auditOptions)
+        // The registry is a network call: one that stalled or was reset gets one more try before it counts as a failure.
+        if (isTransientAuditFailure(result)) {
+          log(`npm audit: ${entry.location}: the registry did not answer, trying once more`)
+          result = await run('npm', args, auditOptions)
+        }
         raw.push({ name: `npm-audit-${locationSlug(entry.location)}`, scanner: 'npm-audit', location: entry.location, text: result.stdout })
         if (result.error || result.signal || ![0, 1].includes(result.code)) {
           fail('scanner-failed', `${describeFailure('npm audit', result)} for ${entry.location}`)

@@ -1,0 +1,49 @@
+# Dependency security scan, installed by SaaSFoundryAI. The scan reads security/dependencies.json:
+# it runs npm audit and govulncheck at the versions that file pins, and fails the run when a runtime dependency has a
+# high or critical advisory the policy does not record as reviewed. Edit the policy, not this file.
+name: Dependency security
+
+on:
+  pull_request:
+    branches: ["develop","master"]
+  push:
+    branches: ["develop"]
+  schedule:
+    # A new advisory can block a project that did not change: scan it every week as well.
+    - cron: '17 5 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  dependency-security:
+    name: Dependency security
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 24
+      - name: Install the npm the policy pins
+        shell: bash
+        run: |
+          pin="$(node -p "(require('./security/dependencies.json').scanners || {}).npm || ''" 2>/dev/null || true)"
+          if [ -n "$pin" ]; then
+            npm install --global "npm@${pin}"
+          fi
+      - name: Set up Go for govulncheck
+        if: ${{ hashFiles('**/go.mod') != '' }}
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+          cache: false
+      - name: Scan the dependencies
+        run: node scripts/saasfoundry/dependency-scan.cjs

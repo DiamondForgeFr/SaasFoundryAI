@@ -361,6 +361,44 @@ describe('dependency scan', () => {
       expectFailure(report, code)
     })
 
+    describe('an audit the registry did not answer', () => {
+      const stalled = ok('', { code: null, error: 'timeout' })
+      const reset = ok(JSON.stringify({ message: 'request to https://registry.npmjs.org/-/npm/v1/security/audits/quick failed, reason: read ECONNRESET', error: { summary: '', detail: '' } }), {
+        code: 1
+      })
+      const audits = () => calls.filter((call) => call.args[0] === 'audit')
+
+      beforeEach(() => {
+        writePolicy()
+        write('package-lock.json', simpleLock)
+      })
+
+      it.each([
+        ['stalled', stalled],
+        ['was reset', reset]
+      ])('is tried once more when it %s, and the second answer counts', async (_name, first) => {
+        let attempts = 0
+        const { report } = await scan(fakeRunner((call) => (call.args[0] === 'audit' && (attempts += 1) === 1 ? first : undefined)))
+
+        expect(report).toMatchObject({ status: 'pass', exitCode: 0 })
+        expect(audits()).toHaveLength(2)
+      })
+
+      it('is a failure when the second try fails too', async () => {
+        const { report } = await scan(fakeRunner((call) => (call.args[0] === 'audit' ? stalled : undefined)))
+
+        expectFailure(report, 'scanner-failed')
+        expect(audits()).toHaveLength(2)
+      })
+
+      it('is not tried again for a failure that is not the network', async () => {
+        const { report } = await scan(fakeRunner((call) => (call.args[0] === 'audit' ? ok('npm ERR! boom', { code: 1 }) : undefined)))
+
+        expectFailure(report, 'scanner-output')
+        expect(audits()).toHaveLength(1)
+      })
+    })
+
     it('when npm cannot start', async () => {
       writePolicy()
       write('package-lock.json', simpleLock)
