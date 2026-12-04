@@ -1,0 +1,127 @@
+# Dependency security
+
+SaaSFoundryAI installs one dependency security scan in every project it manages. The project's own CI tells the developer when a dependency has a blocking advisory, and which one, instead of a pull
+request turning red for a reason nobody can read.
+
+The scan finds the project's ecosystems (every npm lockfile with its workspaces, every Go module), runs each one's native scanner at a version the policy pins (`npm audit`, `govulncheck`), and applies
+a policy that says what blocks.
+
+## What `sf new` and `sf update` install
+
+| File                                        | Role                                                                                 | Who owns it                               |
+| ------------------------------------------- | ------------------------------------------------------------------------------------ | ----------------------------------------- |
+| `scripts/saasfoundry/dependency-scan.cjs`   | The scan                                                                             | The CLI: `sf update` refreshes it         |
+| `scripts/saasfoundry/dependency-policy.cjs` | The rules the scan applies and how a scanner's output becomes findings               | The CLI: `sf update` refreshes it         |
+| `security/dependencies.json`                | The policy of the project: pinned scanners, severity, directories, reviewed findings | You: written when absent, never rewritten |
+| `.github/workflows/dependency-security.yml` | The workflow and its job, both named `Dependency security`                           | The CLI: `sf update` refreshes it         |
+
+- A **generated project** (`sf new`) receives the four files: the monorepo root, and each repository of a multirepo. `sf update` brings them to a project generated earlier through the template
+  refresh, like any new template file.
+- A **harness-only project** (`sf new --profile harness`, `sf update`) receives them when it has an npm lockfile or a `go.mod`. A project with neither gets **no workflow**, and `sf new` or `sf update`
+  prints why: the scan has nothing to read. The harness module goes from version 5 to 6 with the `add-dependency-security` migration (see [Updating projects](/guide/updating-projects)).
+- A file of that name that the harness did not write, or that you edited, stays as it is: the CLI's version goes to `<path>.saasfoundry.new` and you merge it. `sf update --dry-run` lists what would be
+  written.
+
+## The workflow
+
+`Dependency security / Dependency security` runs on pull requests into the working branch and the release branch, on pushes to the working branch, every week, and on demand. It installs the npm the
+policy pins, sets up Go only when the project has a `go.mod`, and runs the script. It only reads the repository (`contents: read`) and every action it uses is pinned to a commit. The branch names come
+from `.saasfoundry.json`.
+
+The weekly run matters: an advisory published overnight can block a project that did not change.
+
+## What blocks
+
+| Finding                                                                       | Result                                          |
+| ----------------------------------------------------------------------------- | ----------------------------------------------- |
+| High or critical (`failOn`), in a dependency that ships with the project      | **Blocks**: exit code 1                         |
+| Moderate or low, in a runtime dependency                                      | Reported, does not fail                         |
+| In a development-only dependency (`devDependencies` and what only they need)  | Reported, does not fail                         |
+| In a documentation-only dependency (a directory listed in `documentation`)    | Reported, does not fail                         |
+| A Go vulnerability the project's code imports or requires but never calls     | Reported, does not fail                         |
+| A Go vulnerability the project's code calls (`govulncheck` gives no severity) | **Blocks**                                      |
+| A finding the policy records as reviewed, until its expiry date               | Reported as reviewed, does not fail             |
+| A reviewed finding past its expiry date                                       | **Blocks** again, the day after the expiry date |
+
+For npm, "runtime" is read from the lockfile: a package reached from a workspace's `dependencies`, `optionalDependencies` or required peers is runtime; one only reached through `devDependencies` is
+development; one only reached from a workspace under a `documentation` directory is documentation. What the lockfile cannot place counts as runtime, so the scan never hides a finding it could not
+classify.
+
+## Exit codes and statuses
+
+| Exit code | Status                  | Meaning                                                                                    |
+| --------- | ----------------------- | ------------------------------------------------------------------------------------------ |
+| 0         | `pass`                  | Every scanner ran and nothing blocks                                                       |
+| 1         | `blocked`               | Every scanner ran and at least one finding blocks                                          |
+| 2         | `scanner-input-failure` | Part of the scan could not run: **never 0**. The findings of what did run are still listed |
+
+A scan that cannot run exits 2 whatever it found elsewhere. The reasons are named: no policy file, an invalid policy, no lockfile for a `package.json` that declares dependencies (`missing-lockfile`),
+a lockfile older than version 2, an npm or a `govulncheck` of another version than the pinned one (`scanner-version`), a registry or a vulnerability database that did not answer, a scanner that timed
+out. An `npm audit` the registry did not answer is tried once more before it counts. A project with no npm lockfile and no `go.mod` is `no-ecosystem`.
+
+The scan prints a summary. With `--json` it prints the whole result instead: status, exit code, coverage, findings, reasons. It never prints an absolute path, an environment value or a token.
+
+```bash
+node scripts/saasfoundry/dependency-scan.cjs            # summary
+node scripts/saasfoundry/dependency-scan.cjs --json     # the result as JSON
+node scripts/saasfoundry/dependency-scan.cjs --root ../other-project
+```
+
+## The policy file
+
+`security/dependencies.json`, format version 1. A key the scan does not know is an error, so a typo never silences the policy.
+
+```json
+{
+  "version": 1,
+  "scanners": { "npm": "11.21.3", "govulncheck": "v1.10.0" },
+  "failOn": "high",
+  "documentation": [],
+  "exclude": [],
+  "reviewed": []
+}
+```
+
+| Key                    | Meaning                                                                                                                                             |
+| ---------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `scanners.npm`         | The npm the scan runs. A full version (`11.21.3`) or a prefix (`11`, any 11.x). The workflow installs it; any other npm is exit 2                   |
+| `scanners.govulncheck` | The exact `govulncheck` version, installed with `go install` before the scan                                                                        |
+| `failOn`               | The lowest severity that blocks: `low`, `moderate`, `high` (default) or `critical`. A finding of unknown severity counts as meeting it              |
+| `documentation`        | Directories whose dependencies only serve the documentation. A finding there is reported, not blocking                                              |
+| `exclude`              | Directories the scan never reads: a test fixture, a template. A `package.json` with dependencies and no lockfile outside them is `missing-lockfile` |
+| `reviewed`             | Findings you accept for now, each with `advisory` (a GHSA, CVE or GO id), `reason` and `expires` (a date, `YYYY-MM-DD`)                             |
+
+```json
+"reviewed": [
+  {
+    "advisory": "GHSA-xxxx-xxxx-xxxx",
+    "reason": "The vulnerable function is never called; upgrade tracked in #123",
+    "expires": "2027-01-31"
+  }
+]
+```
+
+A review accepts the finding through its `expires` date, and the finding blocks again the next day (UTC). The scan notes a review that matches no finding and one that expires within two weeks. Review
+the finding, do not silence it: the reason is what the next reader sees.
+
+The scan skips `node_modules`, `vendor`, `testdata`, `dist`, `coverage`, hidden directories and symbolic links.
+
+## Network
+
+The scan downloads its pinned scanners (the npm registry for npm, the Go module proxy for `govulncheck`) and sends the package coordinates to the advisory databases (the npm registry's audit endpoint,
+`vuln.go.dev`). No other project data leaves the runner.
+
+## Known gaps
+
+- **`npm audit` only sees the lockfile.** A copy of a library bundled inside a package is invisible to it: for example the DOMPurify that the Monaco editor embeds is not a package of the tree, so an
+  advisory on DOMPurify is not reported against it. The scan cannot find what no lockfile lists. Keep such bundles in mind when you read a green result, and track them by hand (a `reviewed` entry
+  cannot cover what is never reported).
+- npm lockfiles only: a project that uses `yarn.lock` or `pnpm-lock.yaml` has no npm lockfile, gets no workflow, and a `package.json` of it that declares dependencies is `missing-lockfile` when the
+  scan runs.
+- Go: the scan analyses the host platform of the runner; code compiled only for another platform is not analysed.
+- The workflow runs on `ubuntu-latest`; the script is not tested on Windows.
+
+## The lifecycle lane of this repository
+
+The Docker lifecycle lane used to run an `npm audit` of its own on each generated project. It now runs the scan the generated project carries, so the lane and the project share one policy: a high
+runtime advisory in a generated project fails the lane exactly as it fails the project's own CI. This repository also runs the same scan on itself, with its policy in `security/dependencies.json`.

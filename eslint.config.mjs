@@ -5,7 +5,8 @@ import noVersionPrefixPlugin from './eslint-rules/no-version-prefix.mjs'
 
 export default [
   {
-    ignores: ['node_modules', 'dist', 'coverage', 'scaffolds', 'blueprints', 'overlays', 'docs/.vitepress/cache', 'docs/.vitepress/dist', 'docs-dist', '.claude/worktrees', '.tmp', '.temp', '.nyc_output']
+    // `scripts/saasfoundry` holds the scan this repository receives from its own CLI: a deposit `sf update` refreshes, like `scaffolds`
+    ignores: ['node_modules', 'dist', 'coverage', 'scaffolds', 'scripts/saasfoundry', 'blueprints', 'overlays', 'docs/.vitepress/cache', 'docs/.vitepress/dist', 'docs-dist', '.claude/worktrees', '.tmp', '.temp', '.nyc_output']
   },
 
   ...tseslint.configs.recommended,
