@@ -108,7 +108,7 @@
   },
   "modules": {
     "harness": {
-      "version": 5,
+      "version": 6,
       "agents": ["claude-code", "codex", "kimi"],
       "managed": true,
       "delegation": {
@@ -118,7 +118,7 @@
     },
     "email": {
       "provider": "none",
-      "version": 1
+      "version": 2
     }
   },
   "fileHashes": {
@@ -189,7 +189,10 @@
     ".agents/skills/sf-srs/reference/writing.md": "ac890c9cad6ed69394b3b414d6b24b64511ec59bdbca09ce921bd15eba415fe8",
     ".agents/skills/sf-workflow/reference/delegation.md": "a37f53af0dd668a30b30601aa4d158adfb93b44277c3c8076a7adf330afbcffc",
     ".agents/skills/sf-workflow/reference/pull-requests.md": "8dcfaad9c98eabb71dab6d73bab9d570fd1405e0dd73a2acf368de6b7b2a86f6",
-    ".agents/skills/sf-workflow/reference/ui-gate.md": "168e8bda9d280b905d8aed365f68945acdf36bbfa1a64dbfdef0432b68eca4ea"
+    ".agents/skills/sf-workflow/reference/ui-gate.md": "168e8bda9d280b905d8aed365f68945acdf36bbfa1a64dbfdef0432b68eca4ea",
+    "scripts/saasfoundry/dependency-scan.cjs": "5a9087430c503d615e5d1b301d8d0887c7aff9f4e0200a43f1cc423163667648",
+    "scripts/saasfoundry/dependency-policy.cjs": "4a50741e9ca4bdc0b44f08127d9fb80606bc63a71d6e0b1ded5d3b486b2b935b",
+    ".github/workflows/dependency-security.yml": "f87c0c16fe39063137d5c1ca9f619c2f8309ace14f80889546edae17788b9189"
   },
   "manifestVersion": 4
 }
