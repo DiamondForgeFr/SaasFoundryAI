@@ -1,0 +1,557 @@
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
+
+import {
+  Finding,
+  LODASH_HIGH,
+  LODASH_MODERATE,
+  MARKED_HIGH,
+  MINIMIST_CRITICAL,
+  Policy,
+  SECURITY_DIR,
+  TEXT_OSV,
+  auditReport,
+  auditVulnerability,
+  calledFinding,
+  defaultPolicy,
+  govulncheckStream,
+  importedFinding,
+  importedOsv,
+  monorepoLock,
+  policyModule,
+  requiredFinding,
+  requiredOsv
+} from './dependency-scan.fixtures'
+
+const {
+  EXIT_CODES,
+  ScanInputError,
+  buildReport,
+  cleanLine,
+  createRedactor,
+  evaluatePolicy,
+  fixedFromRange,
+  normalizeAdvisoryId,
+  normalizeGovulncheck,
+  normalizeNpmAudit,
+  parseJsonStream,
+  pinMatches,
+  validatePolicy
+} = policyModule
+
+const NOW = new Date('2026-12-04T10:00:00Z')
+
+function finding(overrides: Partial<Finding> = {}): Finding {
+  return {
+    id: 'GHSA-aaaa-bbbb-cccc',
+    aliases: [],
+    ecosystem: 'npm',
+    package: 'left-pad',
+    version: '1.0.0',
+    severity: 'high',
+    summary: 'A finding',
+    scope: 'runtime',
+    location: '.',
+    ...overrides
+  }
+}
+
+function policyError(raw: unknown): { code: string; message: string } {
+  try {
+    validatePolicy(raw)
+  } catch (error) {
+    return error as { code: string; message: string }
+  }
+  throw new Error('the policy was accepted')
+}
+
+describe('validatePolicy', () => {
+  it('accepts the policy file the harness ships', () => {
+    const shipped = JSON.parse(readFileSync(resolve(SECURITY_DIR, 'dependencies.json'), 'utf8'))
+    expect(validatePolicy(shipped)).toEqual({
+      version: 1,
+      scanners: { npm: '11.21.3', govulncheck: 'v1.10.0' },
+      failOn: 'high',
+      documentation: [],
+      exclude: [],
+      reviewed: []
+    })
+  })
+
+  it('defaults what the file leaves out', () => {
+    expect(validatePolicy({ version: 1 })).toEqual({ version: 1, scanners: {}, failOn: 'high', documentation: [], exclude: [], reviewed: [] })
+  })
+
+  it('normalises directories and advisory ids', () => {
+    const policy = validatePolicy({
+      version: 1,
+      documentation: ['./docs/', 'docs', 'sites//x'],
+      exclude: ['tests/fixtures/'],
+      reviewed: [{ advisory: 'ghsa-ABCD-1234-wxyz', reason: ' accepted ', expires: '2027-01-31' }]
+    })
+    expect(policy.documentation).toEqual(['docs', 'sites/x'])
+    expect(policy.exclude).toEqual(['tests/fixtures'])
+    expect(policy.reviewed).toEqual([{ advisory: 'GHSA-abcd-1234-wxyz', reason: 'accepted', expires: '2027-01-31' }])
+  })
+
+  it.each<[string, unknown, string]>([
+    ['not an object', [], 'must be a JSON object'],
+    ['an unknown key', { version: 1, failon: 'high' }, 'unknown key "failon"'],
+    ['another version', { version: 2 }, '"version" must be 1'],
+    ['an unknown severity', { version: 1, failOn: 'medium' }, '"failOn" must be one of'],
+    ['an unknown scanner', { version: 1, scanners: { snyk: '1' } }, 'unknown scanner "snyk"'],
+    ['a floating npm pin', { version: 1, scanners: { npm: 'latest' } }, '"scanners.npm" must be a version'],
+    ['a floating govulncheck pin', { version: 1, scanners: { govulncheck: 'latest' } }, '"scanners.govulncheck" must be an exact version'],
+    ['a directory that leaves the project', { version: 1, exclude: ['../elsewhere'] }, 'exclude[0]'],
+    ['an absolute directory', { version: 1, documentation: ['/srv/docs'] }, 'documentation[0]'],
+    ['the project root as a directory', { version: 1, documentation: ['.'] }, 'documentation[0]'],
+    ['a review without reason', { version: 1, reviewed: [{ advisory: 'GHSA-aaaa-bbbb-cccc', expires: '2027-01-31' }] }, 'reviewed[0].reason'],
+    ['a review without expiry', { version: 1, reviewed: [{ advisory: 'GHSA-aaaa-bbbb-cccc', reason: 'x' }] }, 'reviewed[0].expires'],
+    ['an impossible expiry date', { version: 1, reviewed: [{ advisory: 'GHSA-aaaa-bbbb-cccc', reason: 'x', expires: '2027-02-30' }] }, 'reviewed[0].expires'],
+    ['an expiry that is not a date', { version: 1, reviewed: [{ advisory: 'GHSA-aaaa-bbbb-cccc', reason: 'x', expires: 'next year' }] }, 'reviewed[0].expires'],
+    ['a review without advisory id', { version: 1, reviewed: [{ advisory: 'not an id', reason: 'x', expires: '2027-01-31' }] }, 'reviewed[0].advisory'],
+    ['an unknown review key', { version: 1, reviewed: [{ advisory: 'GHSA-aaaa-bbbb-cccc', reason: 'x', expires: '2027-01-31', until: '2028-01-01' }] }, 'unknown key "until"'],
+    [
+      'the same advisory reviewed twice',
+      {
+        version: 1,
+        reviewed: [
+          { advisory: 'GHSA-aaaa-bbbb-cccc', reason: 'x', expires: '2027-01-31' },
+          { advisory: 'ghsa-AAAA-bbbb-cccc', reason: 'y', expires: '2027-02-01' }
+        ]
+      },
+      'reviewed twice'
+    ]
+  ])('refuses %s', (_name, raw, message) => {
+    const error = policyError(raw)
+    expect(error).toBeInstanceOf(ScanInputError)
+    expect(error.code).toBe('policy-invalid')
+    expect(error.message).toContain(message)
+  })
+
+  it('names every problem at once', () => {
+    const error = policyError({ version: 3, failOn: 'none', extra: true })
+    expect(error.message).toContain('unknown key "extra"')
+    expect(error.message).toContain('"version" must be 1')
+    expect(error.message).toContain('"failOn" must be one of')
+  })
+})
+
+describe('pinMatches', () => {
+  it.each([
+    ['11.21.3', '11.21.3', true],
+    ['11', '11.21.3', true],
+    ['11.21', '11.21.3', true],
+    ['11.21.3', '11.21.4', false],
+    ['1', '11.21.3', false],
+    ['11', '10.9.2', false],
+    ['v1.10.0', 'v1.10.0', true],
+    ['11.21.3', '', false]
+  ])('pin %s against %s is %s', (pin, installed, expected) => {
+    expect(pinMatches(pin, installed)).toBe(expected)
+  })
+})
+
+describe('normalizeAdvisoryId', () => {
+  it.each([
+    ['ghsa-HRXW-jjj6-2G2J', 'GHSA-hrxw-jjj6-2g2j'],
+    ['cve-2026-0001', 'CVE-2026-0001'],
+    ['go-2026-6603', 'GO-2026-6603'],
+    ['  GHSA-aaaa-bbbb-cccc ', 'GHSA-aaaa-bbbb-cccc'],
+    ['', ''],
+    ['two words', ''],
+    ['x'.repeat(65), ''],
+    [42, '']
+  ])('%p becomes %p', (input, expected) => {
+    expect(normalizeAdvisoryId(input)).toBe(expected)
+  })
+})
+
+describe('fixedFromRange', () => {
+  it.each([
+    ['<4.17.21', '4.17.21'],
+    ['>=4.0.0 <4.17.21', '4.17.21'],
+    ['<=4.17.23', undefined],
+    ['>=1.0.0', undefined],
+    [undefined, undefined]
+  ])('%p gives %p', (range, expected) => {
+    expect(fixedFromRange(range)).toBe(expected)
+  })
+})
+
+describe('cleanLine', () => {
+  it('keeps one short line without markup', () => {
+    expect(cleanLine('  a\n\tmulti   line <b>title</b> with `code`\u0007 ')).toBe('a multi line btitle/b with code')
+  })
+
+  it('bounds the text', () => {
+    const line = cleanLine('x'.repeat(500), 20)
+    expect([...line]).toHaveLength(21)
+    expect(line.endsWith('…')).toBe(true)
+  })
+})
+
+describe('createRedactor', () => {
+  const redact = createRedactor({
+    roots: ['/work/app', '/private/work/app'],
+    env: { NODE_AUTH_TOKEN: 'abcd-1234-efgh-5678', DB_PASSWORD: 'p@ss/word!', HOME: '/home/runner', CI: 'true', SHORT_TOKEN: 'abc' }
+  })
+
+  it('makes the project root relative', () => {
+    expect(redact('error in /work/app/apps/web/package-lock.json')).toBe('error in apps/web/package-lock.json')
+    expect(redact('cwd is /work/app')).toBe('cwd is .')
+    expect(redact('see /private/work/app/docs')).toBe('see docs')
+  })
+
+  it('does not take another directory for the root', () => {
+    expect(redact('/work/app-other/file')).toBe('[path]')
+  })
+
+  it.each([
+    ['a path of another machine', 'ENOENT: /home/runner/.npm/_logs/2026-debug.log', 'ENOENT: [path]'],
+    ['a path after an equals sign', 'cache=/Users/dev/.cache/npm', 'cache=[path]'],
+    ['a quoted path', 'cannot read "/etc/passwd" now', 'cannot read "[path]" now'],
+    ['a home shortcut', 'wrote ~/.npmrc', 'wrote [path]'],
+    ['a Windows path', String.raw`open C:\Users\dev\app\go.mod failed`, 'open [path] failed'],
+    ['a file URL', 'at file:///home/runner/work/app/x.js:1', 'at [path]']
+  ])('removes %s', (_name, input, expected) => {
+    expect(redact(input)).toBe(expected)
+  })
+
+  it('removes the value of a secret environment variable, and only of those', () => {
+    expect(redact('failed with abcd-1234-efgh-5678 in the header')).toBe('failed with *** in the header')
+    expect(redact('the password was p@ss/word!')).toBe('the password was ***')
+    expect(redact('abc stays: too short to be a secret, and CI is true')).toBe('abc stays: too short to be a secret, and CI is true')
+  })
+
+  it.each([
+    ['a GitHub token', 'token ghp_abcdefghijklmnopqrstuvwxyz0123456789 here', 'token *** here'],
+    ['an npm token', 'npm_abcdefghijklmnopqrstuvwxyz0123456789', '***'],
+    ['credentials in a URL', 'GET https://user:s3cret@registry.example.com/pkg', 'GET https://***@registry.example.com/pkg'],
+    ['a registry auth line', '//registry.npmjs.org/:_authToken=NpmTokenValue123', '//registry.npmjs.org/:_authToken=***'],
+    ['a bearer header', 'Authorization: Bearer abcdefghijklmnop', 'Authorization: Bearer ***'],
+    ['a token assignment', 'GITHUB_TOKEN=whatever-value done', 'GITHUB_TOKEN=*** done']
+  ])('removes %s', (_name, input, expected) => {
+    expect(redact(input)).toBe(expected)
+  })
+
+  it.each([
+    'https://github.com/advisories/GHSA-aaaa-bbbb-cccc',
+    'request to https://registry.npmjs.org/-/npm/v1/security/advisories/bulk failed',
+    '@scope/package and node_modules/left-pad and ./relative/path and ../up',
+    'range >=1.0.0 <2.0.0 and a/b and 1/2'
+  ])('leaves %p alone', (text) => {
+    expect(redact(text)).toBe(text)
+  })
+})
+
+describe('parseJsonStream', () => {
+  it('reads the objects of a stream, pretty printed or not, whatever the strings hold', () => {
+    const values = parseJsonStream('{"a": "x } { y"}\n{\n  "b": {"c": "q\\"}"}\n}  {"d": 1}')
+    expect(values).toEqual([{ a: 'x } { y' }, { b: { c: 'q"}' } }, { d: 1 }])
+  })
+
+  it('refuses a truncated or unbalanced stream', () => {
+    expect(() => parseJsonStream('{"a": 1')).toThrow('truncated')
+    expect(() => parseJsonStream('{"a": 1}}')).toThrow('not a JSON stream')
+  })
+})
+
+describe('normalizeNpmAudit', () => {
+  const normalize = (vulnerabilities: Record<string, unknown>, policy: Policy = defaultPolicy({ documentation: ['docs'] }), lockRoot = '.') =>
+    normalizeNpmAudit({ output: auditReport(vulnerabilities), lock: monorepoLock, lockRoot, policy })
+
+  it('makes one finding per advisory with its package, version, fix and advisory ids', () => {
+    const { findings, packages } = normalize({ lodash: auditVulnerability('lodash', [LODASH_HIGH, LODASH_MODERATE], ['node_modules/lodash']) })
+    expect(packages).toBe(1)
+    expect(findings).toHaveLength(2)
+    expect(findings[0]).toEqual({
+      id: 'GHSA-35jh-r3h4-6jhm',
+      aliases: ['NPM-1106913'],
+      ecosystem: 'npm',
+      package: 'lodash',
+      version: '4.17.20',
+      fixed: '4.17.21',
+      severity: 'high',
+      summary: 'Command Injection in lodash',
+      url: 'https://github.com/advisories/GHSA-35jh-r3h4-6jhm',
+      scope: 'runtime',
+      location: '.',
+      paths: ['node_modules/lodash']
+    })
+    expect(findings[1].severity).toBe('moderate')
+  })
+
+  it('takes the fix from the package when the range names none', () => {
+    const { findings } = normalize({ lodash: auditVulnerability('lodash', [{ ...LODASH_HIGH, range: '<=4.17.23' }], ['node_modules/lodash'], { name: 'lodash', version: '4.18.1' }) })
+    expect(findings[0].fixed).toBe('4.18.1')
+  })
+
+  it('classifies a dependency as runtime, documentation or development from where the lockfile uses it', () => {
+    const { findings } = normalize({
+      lodash: auditVulnerability('lodash', [LODASH_HIGH], ['node_modules/lodash']),
+      marked: auditVulnerability('marked', [MARKED_HIGH], ['node_modules/marked']),
+      minimist: auditVulnerability('minimist', [MINIMIST_CRITICAL], ['node_modules/minimist'])
+    })
+    const scopes = Object.fromEntries(findings.map((entry) => [entry.package, entry.scope]))
+    expect(scopes).toEqual({ lodash: 'runtime', marked: 'documentation', minimist: 'development' })
+  })
+
+  it('treats the documentation workspace as runtime when the policy does not list it', () => {
+    const { findings } = normalize({ marked: auditVulnerability('marked', [MARKED_HIGH], ['node_modules/marked']) }, defaultPolicy())
+    expect(findings[0].scope).toBe('runtime')
+  })
+
+  it('resolves a nested copy like Node does, and keeps the strongest scope of a package', () => {
+    const { findings } = normalize({
+      inner: auditVulnerability('inner', [LODASH_HIGH], ['node_modules/inner', 'node_modules/wrapper/node_modules/inner'])
+    })
+    expect(findings.map((entry) => [entry.version, entry.scope])).toEqual([
+      ['1.0.0', 'development'],
+      ['2.0.0', 'runtime']
+    ])
+  })
+
+  it('counts an optional dependency as runtime and a dependency of a development tool as development', () => {
+    const { findings } = normalize({
+      'native-extra': auditVulnerability('native-extra', [LODASH_HIGH], ['node_modules/native-extra']),
+      'dev-dep': auditVulnerability('dev-dep', [LODASH_HIGH], ['node_modules/dev-dep'])
+    })
+    expect(Object.fromEntries(findings.map((entry) => [entry.package, entry.scope]))).toEqual({ 'native-extra': 'runtime', 'dev-dep': 'development' })
+  })
+
+  it('makes what a lockfile under a documentation directory ships documentation, and its tooling development', () => {
+    const documentationLock = {
+      lockfileVersion: 3,
+      packages: {
+        '': { name: 'docs', dependencies: { lodash: '4.17.20' }, devDependencies: { minimist: '0.0.8' } },
+        'node_modules/lodash': { version: '4.17.20' },
+        'node_modules/minimist': { version: '0.0.8', dev: true }
+      }
+    }
+    const { findings } = normalizeNpmAudit({
+      output: auditReport({
+        lodash: auditVulnerability('lodash', [LODASH_HIGH], ['node_modules/lodash']),
+        minimist: auditVulnerability('minimist', [MINIMIST_CRITICAL], ['node_modules/minimist'])
+      }),
+      lock: documentationLock,
+      lockRoot: 'sites/docs',
+      policy: defaultPolicy({ documentation: ['sites/docs'] })
+    })
+    expect(Object.fromEntries(findings.map((entry) => [entry.package, entry.scope]))).toEqual({ lodash: 'documentation', minimist: 'development' })
+  })
+
+  it('counts what it cannot place as runtime', () => {
+    const { findings } = normalize({ ghost: auditVulnerability('ghost', [LODASH_HIGH], ['node_modules/ghost']) })
+    expect(findings[0]).toMatchObject({ scope: 'runtime', version: undefined })
+  })
+
+  it('leaves a package that is only vulnerable through another one to the finding on that one', () => {
+    const { findings, packages } = normalize({
+      lodash: auditVulnerability('lodash', [LODASH_HIGH], ['node_modules/lodash']),
+      wrapper: { name: 'wrapper', severity: 'high', via: ['lodash'], effects: [], nodes: ['node_modules/wrapper'] }
+    })
+    expect(packages).toBe(2)
+    expect(findings.map((entry) => entry.package)).toEqual(['lodash'])
+  })
+
+  it('gives an advisory without a GitHub url an id of the registry', () => {
+    const { findings } = normalize({ lodash: auditVulnerability('lodash', [{ ...LODASH_HIGH, url: undefined }], ['node_modules/lodash']) })
+    expect(findings[0]).toMatchObject({ id: 'NPM-1106913', aliases: [] })
+  })
+
+  it('names the scanner failure, with its cause and without the machine', () => {
+    const failure = JSON.stringify({
+      message: 'request to https://registry.npmjs.org/-/npm/v1/security/audits/quick failed, reason: getaddrinfo ENOTFOUND registry.npmjs.org',
+      error: { code: 'ENOTFOUND', summary: '' }
+    })
+    expect(() => normalizeNpmAudit({ output: failure, lock: monorepoLock, lockRoot: '.', policy: defaultPolicy() })).toThrow(/npm audit failed \(ENOTFOUND\): .*ENOTFOUND registry\.npmjs\.org/)
+    try {
+      normalizeNpmAudit({ output: failure, lock: monorepoLock, lockRoot: '.', policy: defaultPolicy() })
+    } catch (error) {
+      expect((error as { code: string }).code).toBe('scanner-failed')
+    }
+  })
+
+  it.each([
+    ['text that is not JSON', 'npm ERR! something'],
+    ['an empty output', ''],
+    ['a JSON array', '[]'],
+    ['a report of another version', JSON.stringify({ auditReportVersion: 1, vulnerabilities: {} })],
+    ['a report with no vulnerabilities field', JSON.stringify({ auditReportVersion: 2 })]
+  ])('refuses %s', (_name, output) => {
+    expect(() => normalizeNpmAudit({ output, lock: monorepoLock, lockRoot: '.', policy: defaultPolicy() })).toThrow(ScanInputError)
+  })
+})
+
+describe('normalizeGovulncheck', () => {
+  const policy = defaultPolicy()
+  const requiredOfCalled = { osv: 'GO-2021-0113', fixed_version: 'v0.3.7', trace: [{ module: 'golang.org/x/text', version: 'v0.3.5' }] }
+  const stream = govulncheckStream({ osvs: [TEXT_OSV, importedOsv, requiredOsv], findings: [requiredFinding, requiredOfCalled, importedFinding, calledFinding, importedFinding, requiredOfCalled] })
+
+  it('reads the highest level of each vulnerability and module', () => {
+    const findings = normalizeGovulncheck({ output: stream, location: 'services/api', policy, expectedVersion: 'v1.10.0' })
+    expect(findings.map((entry) => [entry.id, entry.reachability]).sort()).toEqual([
+      ['GO-2021-0113', 'called'],
+      ['GO-2022-1059', 'imported'],
+      ['GO-2026-5970', 'required']
+    ])
+    const called = findings.find((entry) => entry.id === 'GO-2021-0113')
+    expect(called).toEqual({
+      id: 'GO-2021-0113',
+      aliases: ['CVE-2021-38561', 'GHSA-ppp9-7jff-5vj2'],
+      ecosystem: 'go',
+      package: 'golang.org/x/text',
+      version: '0.3.5',
+      fixed: '0.3.7',
+      severity: 'unknown',
+      summary: 'Out-of-bounds read in golang.org/x/text/language',
+      url: 'https://pkg.go.dev/vuln/GO-2021-0113',
+      scope: 'runtime',
+      reachability: 'called',
+      location: 'services/api'
+    })
+  })
+
+  it('takes a module under a documentation directory as documentation', () => {
+    const findings = normalizeGovulncheck({ output: stream, location: 'docs/tools', policy: defaultPolicy({ documentation: ['docs'] }) })
+    expect(new Set(findings.map((entry) => entry.scope))).toEqual(new Set(['documentation']))
+  })
+
+  it('finds nothing in a clean scan', () => {
+    expect(normalizeGovulncheck({ output: govulncheckStream(), location: '.', policy })).toEqual([])
+  })
+
+  it('refuses another scanner version than the pinned one', () => {
+    expect(() => normalizeGovulncheck({ output: govulncheckStream({ version: 'v1.9.0' }), location: '.', policy, expectedVersion: 'v1.10.0' })).toThrow(
+      'govulncheck v1.10.0 is required, but v1.9.0 ran'
+    )
+  })
+
+  it.each([
+    ['no output', ''],
+    ['output with no configuration message', '{"progress": {"message": "x"}}'],
+    ['another tool', '{"config": {"scanner_name": "other"}}'],
+    ['a truncated stream', govulncheckStream().slice(0, -5)]
+  ])('refuses %s', (_name, output) => {
+    expect(() => normalizeGovulncheck({ output, location: '.', policy })).toThrow(ScanInputError)
+  })
+})
+
+describe('evaluatePolicy', () => {
+  const evaluate = (findings: Finding[], policy = defaultPolicy(), now = NOW) => evaluatePolicy(findings, policy, now)
+
+  it.each<[string, Finding, string, string]>([
+    ['a high runtime finding', finding({ severity: 'high' }), 'blocking', 'runtime-high'],
+    ['a critical runtime finding', finding({ severity: 'critical' }), 'blocking', 'runtime-critical'],
+    ['a moderate runtime finding', finding({ severity: 'moderate' }), 'reported', 'below-threshold'],
+    ['a low runtime finding', finding({ severity: 'low' }), 'reported', 'below-threshold'],
+    ['a critical development-only finding', finding({ severity: 'critical', scope: 'development' }), 'reported', 'development-only'],
+    ['a critical documentation-only finding', finding({ severity: 'critical', scope: 'documentation' }), 'reported', 'documentation-only'],
+    ['a runtime finding of unknown severity', finding({ severity: 'unknown' }), 'blocking', 'runtime-unknown'],
+    ['a Go vulnerability the code calls', finding({ ecosystem: 'go', severity: 'unknown', reachability: 'called' }), 'blocking', 'runtime-unknown'],
+    ['a Go vulnerability only imported', finding({ ecosystem: 'go', severity: 'unknown', reachability: 'imported' }), 'reported', 'not-called'],
+    ['a Go vulnerability only required', finding({ ecosystem: 'go', severity: 'unknown', reachability: 'required' }), 'reported', 'not-called']
+  ])('%s is %s (%s)', (_name, entry, disposition, why) => {
+    const result = evaluate([entry])
+    expect(result.findings[0]).toMatchObject({ disposition, why })
+    expect(result.counts.blocking).toBe(disposition === 'blocking' ? 1 : 0)
+  })
+
+  it('blocks from the severity the policy names', () => {
+    const moderate = finding({ severity: 'moderate' })
+    expect(evaluate([moderate], defaultPolicy({ failOn: 'moderate' })).counts.blocking).toBe(1)
+    expect(evaluate([finding({ severity: 'high' })], defaultPolicy({ failOn: 'critical' })).counts.blocking).toBe(0)
+    expect(evaluate([finding({ severity: 'info' })], defaultPolicy({ failOn: 'low' })).counts.blocking).toBe(0)
+  })
+
+  describe('a review', () => {
+    const review = (expires: string, advisory = 'GHSA-aaaa-bbbb-cccc') => defaultPolicy({ reviewed: [{ advisory, reason: 'no exposed path', expires }] })
+
+    it('accepts a blocking finding up to its expiry date', () => {
+      const result = evaluate([finding()], review('2026-12-20'))
+      expect(result.findings[0]).toMatchObject({ disposition: 'reviewed', review: { reason: 'no exposed path', expires: '2026-12-20' } })
+      expect(result.counts).toEqual({ total: 1, blocking: 0, reviewed: 1, reported: 0 })
+      expect(result.reasons).toEqual([])
+    })
+
+    it('still accepts it on the day of its expiry', () => {
+      expect(evaluate([finding()], review('2026-12-04')).counts.blocking).toBe(0)
+    })
+
+    it('blocks again the day after its expiry, and says why', () => {
+      const result = evaluate([finding()], review('2026-12-03'))
+      expect(result.findings[0]).toMatchObject({ disposition: 'blocking', reviewExpired: { expires: '2026-12-03' } })
+      expect(result.reasons).toEqual(['the review of GHSA-aaaa-bbbb-cccc expired on 2026-12-03: high GHSA-aaaa-bbbb-cccc in left-pad@1.0.0 (.) blocks again'])
+    })
+
+    it('counts the expiry date in UTC', () => {
+      expect(evaluate([finding()], review('2026-12-04'), new Date('2026-12-04T23:59:59Z')).counts.blocking).toBe(0)
+      expect(evaluate([finding()], review('2026-12-04'), new Date('2026-12-05T00:00:00Z')).counts.blocking).toBe(1)
+    })
+
+    it('matches any alias of the finding', () => {
+      const result = evaluate([finding({ id: 'GO-2021-0113', aliases: ['CVE-2021-38561'], ecosystem: 'go', reachability: 'called', severity: 'unknown' })], review('2027-01-01', 'CVE-2021-38561'))
+      expect(result.findings[0].disposition).toBe('reviewed')
+    })
+
+    it('does not accept another advisory', () => {
+      expect(evaluate([finding()], review('2027-01-01', 'GHSA-zzzz-zzzz-zzzz')).counts.blocking).toBe(1)
+    })
+
+    it('says so when a review matches nothing, expires soon, or has expired', () => {
+      const policy = defaultPolicy({
+        reviewed: [
+          { advisory: 'GHSA-unused-0000-0000', reason: 'x', expires: '2027-06-01' },
+          { advisory: 'GHSA-aaaa-bbbb-cccc', reason: 'x', expires: '2026-12-10' }
+        ]
+      })
+      expect(evaluate([finding()], policy).notes).toEqual([
+        'the review of GHSA-unused-0000-0000 matches no finding: remove it from security/dependencies.json',
+        'the review of GHSA-aaaa-bbbb-cccc expires on 2026-12-10'
+      ])
+      expect(evaluatePolicy([finding()], policy, NOW, { complete: false }).notes).toEqual(['the review of GHSA-aaaa-bbbb-cccc expires on 2026-12-10'])
+    })
+  })
+
+  it('lists the blocking findings first, then by severity', () => {
+    const result = evaluate([
+      finding({ id: 'GHSA-1111-1111-1111', severity: 'moderate' }),
+      finding({ id: 'GHSA-2222-2222-2222', severity: 'high' }),
+      finding({ id: 'GHSA-3333-3333-3333', severity: 'critical', scope: 'development' }),
+      finding({ id: 'GHSA-4444-4444-4444', severity: 'critical' })
+    ])
+    expect(result.findings.map((entry) => entry.id)).toEqual(['GHSA-4444-4444-4444', 'GHSA-2222-2222-2222', 'GHSA-3333-3333-3333', 'GHSA-1111-1111-1111'])
+    expect(result.counts).toEqual({ total: 4, blocking: 2, reviewed: 0, reported: 2 })
+  })
+})
+
+describe('buildReport', () => {
+  const tools = { node: 'v22.15.0', npm: '11.21.3' }
+  const build = (input: Partial<Parameters<typeof buildReport>[0]> = {}) => buildReport({ policy: defaultPolicy(), coverage: [], failures: [], findings: [], tools, now: NOW, ...input })
+
+  it('passes when nothing blocks', () => {
+    expect(build({ findings: [finding({ severity: 'moderate' })] })).toMatchObject({ schema: 1, status: 'pass', exitCode: 0, reasons: [] })
+  })
+
+  it('is blocked, exit 1, when a runtime finding is high', () => {
+    const report = build({ findings: [finding()] })
+    expect(report).toMatchObject({ status: 'blocked', exitCode: 1 })
+    expect(report.reasons).toHaveLength(1)
+  })
+
+  it('is a scanner input failure, exit 2, when part of the scan did not run, whatever else it found', () => {
+    const clean = build({ failures: [{ code: 'scanner-failed', message: 'npm audit failed' }] })
+    expect(clean).toMatchObject({ status: 'scanner-input-failure', exitCode: 2, reasons: ['scanner-failed: npm audit failed'] })
+    const withFinding = build({ failures: [{ code: 'missing-lockfile', message: 'no lockfile' }], findings: [finding()] })
+    expect(withFinding).toMatchObject({ status: 'scanner-input-failure', exitCode: 2, counts: { blocking: 1 } })
+    expect(withFinding.reasons[0]).toBe('missing-lockfile: no lockfile')
+  })
+
+  it('carries the content the moltenterm report reads', () => {
+    const report = build()
+    expect(Object.keys(report)).toEqual(expect.arrayContaining(['schema', 'status', 'exitCode', 'coverage', 'findings', 'reasons']))
+    expect(report.generatedAt).toBe('2026-12-04T10:00:00.000Z')
+    expect(EXIT_CODES).toEqual({ pass: 0, blocked: 1, 'scanner-input-failure': 2 })
+  })
+})
