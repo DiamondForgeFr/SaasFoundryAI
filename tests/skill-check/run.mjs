@@ -381,7 +381,7 @@ function cmdMerge(opts) {
   })
   mkdirSync(dirname(resolve(opts.out)), { recursive: true })
   writeFileSync(resolve(opts.out), `${formatJson(merged)}\n`)
-  const rerun = merged.meta.sources[1]
+  const rerun = merged.meta.sources.at(-1)
   emit(
     opts,
     merged,
