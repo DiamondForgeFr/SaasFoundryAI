@@ -129,6 +129,38 @@ describe('the dependency scan of the lifecycle lane (replaces its own npm audit)
     expect(() => runInstalledDependencyScan(project, { runner: runner({ status: 1, stdout: '', stderr: 'boom' }), env: { PATH: '/usr/bin' } })).toThrow('printed no report')
   })
 
+  it('runs the scan of each repository of a multirepo, which carries its own, and names the repository', () => {
+    for (const app of ['demo-api', 'demo-web']) {
+      mkdirSync(join(project, 'apps', app, 'scripts/saasfoundry'), { recursive: true })
+      mkdirSync(join(project, 'apps', app, 'security'), { recursive: true })
+      writeFileSync(join(project, 'apps', app, 'scripts/saasfoundry/dependency-scan.cjs'), '')
+      writeFileSync(join(project, 'apps', app, 'security/dependencies.json'), JSON.stringify({ version: 1, scanners: {} }))
+    }
+    const scanned: string[] = []
+    const perRepository: ScanRunner = (command, args, options) => {
+      if (command === 'node') scanned.push(options.cwd)
+      return { status: 0, stdout: report(), stderr: '' }
+    }
+
+    const results = runInstalledDependencyScan(project, { runner: perRepository, env: { PATH: '/usr/bin' } })
+
+    expect(scanned).toEqual([join(project, 'apps/demo-api'), join(project, 'apps/demo-web')])
+    expect(results.map((result) => result.message.split(' the installed')[0])).toEqual(['OK: apps/demo-api:', 'OK: apps/demo-web:'])
+    expect(results.every((result) => result.passed)).toBe(true)
+  })
+
+  it('names the repository of a multirepo whose scan could not run', () => {
+    mkdirSync(join(project, 'apps/demo-api/scripts/saasfoundry'), { recursive: true })
+    mkdirSync(join(project, 'apps/demo-api/security'), { recursive: true })
+    writeFileSync(join(project, 'apps/demo-api/scripts/saasfoundry/dependency-scan.cjs'), '')
+    writeFileSync(join(project, 'apps/demo-api/security/dependencies.json'), JSON.stringify({ version: 1, scanners: {} }))
+    const failure = report({ status: 'scanner-input-failure', exitCode: 2, reasons: ['policy-invalid: nope'] })
+
+    expect(() => runInstalledDependencyScan(project, { runner: runner({ status: 2, stdout: failure }), env: { PATH: '/usr/bin' } })).toThrow(
+      'apps/demo-api: The installed dependency scan could not run: policy-invalid: nope'
+    )
+  })
+
   it('fails a project that has no scan', () => {
     const [result] = runInstalledDependencyScan(project, { runner: runner({}) })
     expect(result.passed).toBe(false)
