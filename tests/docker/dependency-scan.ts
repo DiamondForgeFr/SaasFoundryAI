@@ -1,7 +1,7 @@
 import { spawnSync } from 'node:child_process'
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { delimiter, join } from 'node:path'
+import { delimiter, join, relative } from 'node:path'
 
 import { AssertionResult } from './assertions'
 
@@ -75,17 +75,45 @@ function scanEnvironment(projectDir: string, runner: ScanRunner, baseEnv: NodeJS
   return { ...baseEnv, PATH: `${join(prefix, 'node_modules', '.bin')}${delimiter}${baseEnv.PATH ?? ''}` }
 }
 
+const carriesScan = (directory: string): boolean => existsSync(join(directory, SCAN_SCRIPT)) && existsSync(join(directory, POLICY_FILE))
+
 /**
- * Run the installed scan on a generated project and turn its verdict into assertions: a pass is an OK, a blocking finding is a
- * FAIL naming it, and a scan that could not run throws (the lane reports it as an error, as it did for an unreachable registry).
+ * The directories of a generated project that carry the scan: the project root (a monorepo, or a single repository), else each
+ * repository under `apps/` (a multirepo, where every repository is a project of its own).
+ */
+function scanRoots(projectDir: string): string[] {
+  if (carriesScan(projectDir)) return [projectDir]
+  const apps = join(projectDir, 'apps')
+  if (!existsSync(apps)) return []
+  return readdirSync(apps, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory() && carriesScan(join(apps, entry.name)))
+    .map((entry) => join(apps, entry.name))
+    .sort()
+}
+
+/**
+ * Run the installed scan on a generated project (on each repository of a multirepo) and turn its verdict into assertions: a pass is
+ * an OK, a blocking finding is a FAIL naming it, and a scan that could not run throws (the lane reports it as an error, as it did
+ * for an unreachable registry).
  */
 export function runInstalledDependencyScan(projectDir: string, options: { runner?: ScanRunner; env?: NodeJS.ProcessEnv } = {}): AssertionResult[] {
   const runner = options.runner ?? defaultScanRunner
-  if (!existsSync(join(projectDir, SCAN_SCRIPT)) || !existsSync(join(projectDir, POLICY_FILE))) {
-    return [{ passed: false, message: `FAIL: the generated project has no dependency scan (${SCAN_SCRIPT} and ${POLICY_FILE} are both expected)` }]
+  const roots = scanRoots(projectDir)
+  if (roots.length === 0) {
+    return [{ passed: false, message: `FAIL: the generated project has no dependency scan (${SCAN_SCRIPT} and ${POLICY_FILE} are both expected, at its root or in each repository under apps/)` }]
   }
+  return roots.flatMap((root) => {
+    const label = root === projectDir ? '' : `${relative(projectDir, root)}: `
+    try {
+      return scanOne(root, runner, options.env ?? process.env).map((result) => ({ ...result, message: result.message.replace(/^(OK|FAIL): /, `$1: ${label}`) }))
+    } catch (error) {
+      throw new Error(`${label}${(error as Error).message}`)
+    }
+  })
+}
 
-  const env = scanEnvironment(projectDir, runner, options.env ?? process.env)
+function scanOne(projectDir: string, runner: ScanRunner, baseEnv: NodeJS.ProcessEnv): AssertionResult[] {
+  const env = scanEnvironment(projectDir, runner, baseEnv)
   const result = runner('node', [SCAN_SCRIPT, '--json'], { cwd: projectDir, env, timeoutMs: SCAN_TIMEOUT_MS })
   let report: ScanReport
   try {
