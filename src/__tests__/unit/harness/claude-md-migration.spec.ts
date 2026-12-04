@@ -55,10 +55,10 @@ describe('harness migration v3 → v4: move-claude-md-to-agents-md (#938)', () =
     ...overrides
   })
 
-  it('is the 3 → 4 step of the harness chain, which #935 extends to 5', () => {
+  it('is the 3 → 4 step of the harness chain, which #935 extends to 5 and #1384 to 6', () => {
     expect(harnessMigrations[2]).toBe(moveClaudeMdToAgentsMd)
     expect(moveClaudeMdToAgentsMd).toMatchObject({ from: 3, to: 4 })
-    expect(harnessInstallerMeta.currentVersion).toBe(5)
+    expect(harnessInstallerMeta.currentVersion).toBe(6)
   })
 
   it('moves a harness CLAUDE.md into AGENTS.md, removes CLAUDE.md and adds the generated region and the Claude rule', async () => {

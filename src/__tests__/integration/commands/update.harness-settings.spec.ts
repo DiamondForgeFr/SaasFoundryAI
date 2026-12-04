@@ -203,7 +203,7 @@ describe('updateCommand — .claude/settings.json and the harness v4 → v5 migr
       expect(allow).not.toContain(record)
       expect(output()).toContain(`.claude/settings.json: removed the rule ${mark}`)
       expect(output()).toContain(`.claude/settings.json: removed the rule ${record}`)
-      expect((await readManifest()).modules?.harness?.version).toBe(5)
+      expect((await readManifest()).modules?.harness?.version).toBe(harnessInstallerMeta.currentVersion)
 
       // A project that adds one back afterwards keeps it: no later update removes a rule
       const settings = JSON.parse(await read(SETTINGS))
@@ -247,7 +247,7 @@ describe('updateCommand — .claude/settings.json and the harness v4 → v5 migr
       await updateCommand({ nonInteractive: true })
 
       expect(output().split('has `hooks` that is not an object: left as it is')).toHaveLength(2)
-      expect((await readManifest()).modules?.harness?.version).toBe(5)
+      expect((await readManifest()).modules?.harness?.version).toBe(harnessInstallerMeta.currentVersion)
     })
 
     it('leaves a settings file that is not JSON as it is and writes the proposal beside it, without failing the update', async () => {
@@ -485,9 +485,9 @@ describe('updateCommand — .claude/settings.json and the harness v4 → v5 migr
       expect(settings.permissions?.allow).toContain('Bash(sf agents route *)')
       // The consent is the developer's own answer: the update never records one
       const manifest = await readManifest()
-      expect(manifest.modules?.harness?.version).toBe(5)
+      expect(manifest.modules?.harness?.version).toBe(harnessInstallerMeta.currentVersion)
       expect(manifest.modules?.harness?.delegation).toBeUndefined()
-      expect(output()).toContain("Migrated module 'harness' v3 → v5 via [003→004 move-claude-md-to-agents-md, 004→005 wire-delegation-capture]")
+      expect(output()).toContain("Migrated module 'harness' v3 → v6 via [003→004 move-claude-md-to-agents-md, 004→005 wire-delegation-capture, 005→006 add-dependency-security]")
     })
 
     it('is byte-idempotent: a second sf update writes nothing', async () => {

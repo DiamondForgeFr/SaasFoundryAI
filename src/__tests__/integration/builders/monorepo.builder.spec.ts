@@ -45,6 +45,19 @@ describe('createMonorepoRoot (integration)', () => {
     await expect(readFile(join(tempDir, '.husky/pre-commit'), 'utf8')).resolves.toContain('npm run test:staged')
   })
 
+  // #1384 — a generated project is an npm project: it gets the dependency security scan before its lockfile exists
+  it('deposits the dependency security scan at the root, with its policy and its Dependency security workflow', async () => {
+    await createMonorepoRoot(monorepoRootParams())
+
+    for (const path of ['scripts/saasfoundry/dependency-scan.cjs', 'scripts/saasfoundry/dependency-policy.cjs', 'security/dependencies.json', '.github/workflows/dependency-security.yml']) {
+      await expectFileExists(join(tempDir, path))
+    }
+    const workflow = await readFile(join(tempDir, '.github/workflows/dependency-security.yml'), 'utf8')
+    expect(workflow).toContain('name: Dependency security')
+    expect(workflow).not.toMatch(/\{\{[A-Z_]+\}\}/)
+    await expect(readFile(join(tempDir, '.prettierignore'), 'utf8')).resolves.toContain('**/.github/workflows/dependency-security.yml')
+  })
+
   /**
    * #627 — a generated monorepo had no README at its root.
    *

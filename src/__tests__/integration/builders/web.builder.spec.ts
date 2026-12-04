@@ -43,6 +43,9 @@ describe('createWebApp (integration)', () => {
       await expectFileExists(join(tempDir, 'apps/test-project-web/src/main.tsx'))
       await expectFileExists(join(tempDir, 'apps/test-project-web/.saasfoundry/validation.json'))
       await expectFileExists(join(tempDir, 'apps/test-project-web/scripts/saasfoundry/impact-classifier.mjs'))
+      // #1384 — each repository of a multirepo gets the dependency security scan
+      await expectFileExists(join(tempDir, 'apps/test-project-web/scripts/saasfoundry/dependency-scan.cjs'))
+      await expectFileExists(join(tempDir, 'apps/test-project-web/.github/workflows/dependency-security.yml'))
       await expect(readFile(join(tempDir, 'apps/test-project-web/.husky/pre-commit'), 'utf8')).resolves.toContain('npm run test:staged')
     })
 

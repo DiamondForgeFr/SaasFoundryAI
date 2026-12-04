@@ -11,6 +11,7 @@ import { emailInstallerMeta, installEmailModule } from '../installers/email.inst
 import { installOptionalSkills } from '../installers/optional-skills.installer'
 import { installPwaModule, pwaInstallerMeta } from '../installers/pwa.installer'
 import { installSkills } from '../installers/skills.installer'
+import { installedDependencySecurity } from '../installers/dependency-security'
 import { assertHarnessWritePathsSafe, computeHarnessFileHashes, harnessInstallerMeta, installHarness, isHarnessTrackedPath, mergeHarnessUserFiles } from '../installers/harness.installer'
 import { installSrsSkill } from '../installers/srs-skill.installer'
 import { installStorageModule } from '../installers/storage.installer'
@@ -1023,7 +1024,9 @@ async function depositHarnessInTempDir(
       mainBranch: manifest.mainBranch,
       workflow: overrides?.workflow ?? manifest.workflow,
       advancedSkills: overrides?.advancedSkills ?? manifest.modules?.advancedSkills ?? [],
-      stackPresent: hasTechnicalStack(manifest) || isCliSourceRepository(process.cwd())
+      stackPresent: hasTechnicalStack(manifest) || isCliSourceRepository(process.cwd()),
+      // The temp dir is empty: the live project says whether it has the dependency security scan to refresh.
+      dependencySecurity: await installedDependencySecurity('.')
     })
     if (manifest.tools?.srs?.enabled) {
       await installSrsSkill({ targetPath: tempDir })
