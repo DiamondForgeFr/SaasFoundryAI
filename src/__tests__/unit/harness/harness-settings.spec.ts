@@ -20,6 +20,7 @@ import {
 import { CLAUDE_GUARD_COMMAND, CLAUDE_GUARD_HOOKS } from '../../../harness/guard-hook'
 import { SESSION_START_COMMAND, SESSION_START_HOOKS } from '../../../harness/session-start-hook'
 import type { SaaSFoundryManifest } from '../../../types'
+import { SRS_INTENT_HOOK_COMMAND } from '../../../utils/claude-settings'
 
 const FIXTURES = join(__dirname, '../../fixtures/released-bridges')
 const released = (version: string): Promise<string> => readFile(join(FIXTURES, version, 'settings.json'), 'utf8')
@@ -378,6 +379,24 @@ describe('syncHarnessSettings (#935)', () => {
     expect(result).toEqual({ path: SETTINGS, status: 'unchanged' })
     expect(await read(SETTINGS)).toBe(bytes)
     expect((await stat(join(dir, SETTINGS))).mtimeMs).toBe(before.mtimeMs)
+  })
+
+  // #1382: a local CI run dropped the SRS hook from this repository's settings, and `sf status` then asked for
+  // `sf agents refresh --scope shared` to bring a guard hook back. That refresh (revoke on) adds the missing guard
+  // and keeps the SRS prompt hook of a project that has the SRS module.
+  it('brings a missing guard hook back and keeps the SRS prompt hook of a project with the SRS module (#1382)', async () => {
+    const own = JSON.parse(await readFile(join(ROOT, SETTINGS), 'utf8')) as Settings
+    const withoutGuard: Settings = { ...own, hooks: Object.fromEntries(Object.entries(own.hooks ?? {}).filter(([event]) => event !== 'PreToolUse')) }
+    expect(withoutGuard.hooks?.UserPromptSubmit?.flatMap((group) => group.hooks.map((hook) => hook.command))).toEqual([SRS_INTENT_HOOK_COMMAND])
+    await put(SETTINGS, JSON.stringify(withoutGuard, null, 2))
+
+    const result = await syncHarnessSettings(dir, '.', { revoke: true })
+
+    expect(result).toEqual({ path: SETTINGS, status: 'merged' })
+    const after = JSON.parse(await read(SETTINGS)) as Settings
+    expect(after.hooks?.PreToolUse).toEqual(CLAUDE_GUARD_HOOKS.PreToolUse)
+    expect(after.hooks?.UserPromptSubmit).toEqual(own.hooks?.UserPromptSubmit)
+    expect(after.permissions).toEqual(own.permissions)
   })
 
   it('writes nothing the second time', async () => {

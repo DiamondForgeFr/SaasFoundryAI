@@ -3,6 +3,8 @@ import { resolve } from 'node:path'
 
 import { liveRoleName } from '../../../../tests/docker/e2e/support/data'
 
+const REPO_ROOT = resolve(__dirname, '../../../..')
+
 describe('live journey selector contract', () => {
   it.each([
     ['monorepo', 'creation'],
@@ -29,7 +31,7 @@ describe('live journey selector contract', () => {
     ['rejection dialog', 'scaffolds/blueprints/web/src/components/dialogs/reject-reactivation-dialog.tsx', ['reactivation-reject-note', 'reactivation-reject-submit']],
     ['confirmation dialog', 'scaffolds/blueprints/web/src/components/ui/custom/confirm-dialog.tsx', ['confirm-dialog-confirm']]
   ])('keeps stable selectors for %s', async (_label, path, selectors) => {
-    const source = await readFile(resolve(path), 'utf8')
+    const source = await readFile(resolve(REPO_ROOT, path), 'utf8')
     for (const selector of selectors) expect(source).toContain(selector)
   })
 })

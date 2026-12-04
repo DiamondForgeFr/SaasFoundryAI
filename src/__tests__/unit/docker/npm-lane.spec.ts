@@ -12,7 +12,8 @@ import { isNpmEnvironmentFailure, NPM_ENVIRONMENT_FAILURE_MARKER, NPM_NETWORK_RE
 // #1198 — `sf new` runs `npm install` inside the CLI, out of reach of the lane's npm settings:
 // registry resets failed the lane and a stalled install held it until the 1800 s budget.
 // The lifecycle image puts this wrapper first on PATH.
-const LANE_DIR = resolve('tests/docker/lifecycle/npm-lane')
+const REPO_ROOT = resolve(__dirname, '../../../..')
+const LANE_DIR = resolve(REPO_ROOT, 'tests/docker/lifecycle/npm-lane')
 const LAUNCHER = join(LANE_DIR, 'npm')
 const lane = require(join(LANE_DIR, 'npm-lane.cjs')) as {
   LANE_NPM_ENV: Readonly<Record<string, string>>
@@ -120,7 +121,7 @@ if (mode === 'env') {
   })
 
   it('is first on the lifecycle image PATH, after the tests are copied, and executable', () => {
-    const dockerfile = readFileSync(resolve('Dockerfile.test'), 'utf8')
+    const dockerfile = readFileSync(resolve(REPO_ROOT, 'Dockerfile.test'), 'utf8')
     const copy = dockerfile.indexOf('COPY tests/docker/ /workspace/')
     const path = dockerfile.indexOf('ENV PATH="/workspace/lifecycle/npm-lane:${PATH}"')
     expect(copy).toBeGreaterThan(-1)
@@ -155,7 +156,7 @@ if (mode === 'env') {
   it.each(['scaffolds/overlays/monorepo/web/package.json', 'scaffolds/overlays/multirepo/web/package.json'])(
     'keeps the generated web postinstall in %s from installing browsers in the lane, and only in the lane',
     (manifest) => {
-      const postinstall = (JSON.parse(readFileSync(resolve(manifest), 'utf8')) as { scripts: Record<string, string> }).scripts.postinstall
+      const postinstall = (JSON.parse(readFileSync(resolve(REPO_ROOT, manifest), 'utf8')) as { scripts: Record<string, string> }).scripts.postinstall
       const bin = join(root, 'fake-npx-bin')
       mkdirSync(bin, { recursive: true })
       const calls = join(root, 'npx-calls')

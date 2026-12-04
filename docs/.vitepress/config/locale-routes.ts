@@ -4,7 +4,8 @@ import { markdownPathToRoute, type DocumentationLocale } from './locale-paths'
 
 export { documentationLink, localizedRoute, markdownPathToRoute, routeForPage, routeWithoutLocale } from './locale-paths'
 
-const docsRoot = resolve(process.cwd(), 'docs')
+/** VitePress runs from the repository root; a caller elsewhere (a spec, #1382) names the docs directory. */
+const defaultDocsRoot = (): string => resolve(process.cwd(), 'docs')
 
 /**
  * English-only maintainer pages kept out of the published site. `engineering/` holds what
@@ -20,7 +21,7 @@ const markdownFiles = (directory: string): string[] =>
     return entry.isDirectory() ? markdownFiles(absolute) : extname(entry.name) === '.md' ? [absolute] : []
   })
 
-export const discoverLocaleRoutes = (locale: DocumentationLocale): string[] => {
+export const discoverLocaleRoutes = (locale: DocumentationLocale, docsRoot: string = defaultDocsRoot()): string[] => {
   const localeRoot = locale === 'en' ? docsRoot : resolve(docsRoot, locale)
   return markdownFiles(localeRoot)
     .filter((file) => {

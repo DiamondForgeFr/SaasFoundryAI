@@ -100,6 +100,14 @@ La durée dépend de la machine et du cache ; fiez-vous aux artefacts de timing 
 Le classifieur élargit vers le plan complet en cas de lockfile, de configuration racine, de changement du workflow ou du classifieur, de chemin inconnu ou de plage Git invalide. Consultez
 [Validation adaptée à l'impact](/fr/guide/impact-aware-validation) pour la matrice et les commandes d'inspection.
 
+### Une exécution des tests laisse le dépôt intact
+
+Chaque fichier de spec démarre dans un répertoire de travail propre à l'exécution, jamais dans le dépôt, et une spec n'écrit que dans un répertoire temporaire qu'elle crée. Une exécution Jest qui
+modifie un fichier suivi du dépôt d'où elle est lancée échoue après son résumé et nomme chaque fichier. La cause habituelle est une spec qui se place dans un projet temporaire avec `process.chdir` et
+dépasse son délai : son `afterEach` revient au répertoire de départ alors que la commande qu'elle a lancée écrit encore. Examinez la modification avec `git diff`, annulez-la avec `git restore`, puis
+donnez à la spec des chemins absolus ou un délai plus large. Un fichier que vous modifiez vous-même pendant l'exécution est signalé aussi : relancez la suite
+([#1382](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1382)).
+
 ## Commits conventionnels
 
 Chaque commit suit :

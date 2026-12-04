@@ -17,8 +17,8 @@ const navigation = read('docs/.vitepress/config/navigation.ts')
 // release preparation updates both, so the test follows them instead of pinning a literal (#1120).
 const latestStableRelease = /^## \[(\d+\.\d+\.\d+)\] - /m.exec(read('docs/changelog.md'))?.[1]
 const theme = read('docs/.vitepress/theme/custom.css')
-const englishRoutes = discoverLocaleRoutes('en')
-const frenchRoutes = discoverLocaleRoutes('fr')
+const englishRoutes = discoverLocaleRoutes('en', resolve(root, 'docs'))
+const frenchRoutes = discoverLocaleRoutes('fr', resolve(root, 'docs'))
 
 const relativeLuminance = (hex: string): number => {
   const channels = [1, 3, 5].map((index) => Number.parseInt(hex.slice(index, index + 2), 16) / 255).map((value) => (value <= 0.03928 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4))

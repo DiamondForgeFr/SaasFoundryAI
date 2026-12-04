@@ -1,5 +1,9 @@
 /** @type {import('jest').Config} */
 module.exports = {
+  // Every run, whatever its projects, fails when a spec changed a tracked file of the checkout it ran
+  // from (#1382): the setup records the tracked files, the teardown compares them.
+  globalSetup: '<rootDir>/jest.global-setup.js',
+  globalTeardown: '<rootDir>/jest.global-teardown.js',
   // Multi-project configuration for unit, integration, and E2E tests
   projects: [
     {

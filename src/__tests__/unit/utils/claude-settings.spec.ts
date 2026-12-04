@@ -13,6 +13,8 @@ import {
   reconcileSrsIntentHook
 } from '../../../utils/claude-settings'
 
+const REPO_ROOT = join(__dirname, '../../../..')
+
 const HARNESS_HOOKS: ClaudeHooksConfig = {
   SessionStart: [{ hooks: [{ type: 'command', command: 'sf status --claude-friendly --no-network' }] }],
   UserPromptSubmit: [{ hooks: [{ type: 'command', command: '.claude/skills/sf-srs/scripts/srs-intent-hook.sh' }] }]
@@ -146,7 +148,7 @@ describe('reconcileSrsIntentHook', () => {
 
 describe('scaffold Claude settings', () => {
   it.each(['blueprints/api', 'blueprints/web', 'overlays/monorepo/root'])('does not register SRS before opt-in in %s', async (scaffold) => {
-    const path = join(process.cwd(), 'scaffolds', scaffold, '.claude', 'settings.json')
+    const path = join(REPO_ROOT, 'scaffolds', scaffold, '.claude', 'settings.json')
     const settings = JSON.parse(await readFile(path, 'utf8'))
     expect(settings.hooks.SessionStart).toBeDefined()
     expect(settings.hooks.UserPromptSubmit).toBeUndefined()
@@ -154,7 +156,7 @@ describe('scaffold Claude settings', () => {
 
   // #935 — the templates carry the harness hooks, the same ones an installed project is brought to
   it.each(['blueprints/api', 'blueprints/web', 'overlays/monorepo/root'])('registers the delegation capture hooks in %s', async (scaffold) => {
-    const path = join(process.cwd(), 'scaffolds', scaffold, '.claude', 'settings.json')
+    const path = join(REPO_ROOT, 'scaffolds', scaffold, '.claude', 'settings.json')
     const settings = JSON.parse(await readFile(path, 'utf8'))
     expect(settings.hooks.SubagentStop[0].matcher).toBe('sf-.*')
     expect(settings.hooks.PostToolUse[0].matcher).toBe('Agent|Task')

@@ -2,7 +2,7 @@ import { spawnSync } from '../../helpers/bounded-child'
 import { resolve } from 'node:path'
 
 describe('lifecycle process egress guard', () => {
-  const guard = resolve('tests/docker/lifecycle/egress-guard.cjs')
+  const guard = resolve(__dirname, '../../../../tests/docker/lifecycle/egress-guard.cjs')
 
   it('blocks non-loopback TCP destinations before a connection is opened', () => {
     const child = spawnSync(
