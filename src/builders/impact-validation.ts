@@ -113,6 +113,7 @@ function prettierIgnore(profile: ImpactValidationProfile): string {
     'scripts/saasfoundry/',
     '.github/workflows/test.yml',
     '**/.github/workflows/pr-review-sync.yml',
+    '**/.github/workflows/dependency-security.yml',
     '.claude/',
     '.agents/',
     'CLAUDE.md',

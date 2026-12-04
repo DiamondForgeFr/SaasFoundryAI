@@ -1,6 +1,7 @@
 import { readFile, writeFile } from 'fs/promises'
 import { join, resolve } from 'path'
 
+import { installDependencySecurity, resolveSecurityBranches } from '../installers/dependency-security'
 import { depositEmailDeployConfig, depositEmailSharedTypes } from '../installers/email.installer'
 import { depositStorageSharedConfig } from '../installers/storage.installer'
 import { installWorkflowArtifacts } from '../installers/harness.installer'
@@ -108,6 +109,8 @@ export async function renderMonorepoRoot({
   await replaceInFile(at('AGENTS.md'), [[/http:\/\/localhost:3500/g, `http://localhost:${apiPort}`]])
 
   await installImpactValidation(targetDir, 'monorepo')
+  // A generated project is an npm project: it gets the dependency security scan whether or not its lockfile exists yet.
+  await installDependencySecurity({ targetPath: targetDir, ...resolveSecurityBranches({ mainBranch, workflow }) })
 
   // Branch placeholders in CI workflows: PRs target the working branch + main, deploys push from main
   const ciPrBranchList = [...new Set([workflow?.workingBranch || mainBranch, mainBranch])]

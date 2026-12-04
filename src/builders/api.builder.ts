@@ -3,6 +3,7 @@ import { chmod, readFile, rm, writeFile } from 'fs/promises'
 import { join, resolve } from 'path'
 
 import { GENERATED_REGION_END, GENERATED_REGION_START } from '../harness/agent-instructions'
+import { installDependencySecurity, resolveSecurityBranches } from '../installers/dependency-security'
 import { installEmailModule } from '../installers/email.installer'
 import { installStorageModule } from '../installers/storage.installer'
 import { installWorkflowArtifacts } from '../installers/harness.installer'
@@ -217,7 +218,10 @@ export async function renderApiApp({
   // carries the generated region the agent-instruction planner fills (#937).
   if (!isMonorepo) await replaceInFile(`${apiPath}/AGENTS.md`, [[/\s*$/, `\n\n${GENERATED_REGION_START}\n${GENERATED_REGION_END}\n`]])
 
-  if (!isMonorepo) await installImpactValidation(apiPath, 'api')
+  if (!isMonorepo) {
+    await installImpactValidation(apiPath, 'api')
+    await installDependencySecurity({ targetPath: apiPath, ...resolveSecurityBranches({ mainBranch, workflow }) })
+  }
 
   // Branch placeholders in CI workflows: PRs target the working branch + main, deploys push from main
   const ciPrBranchList = [...new Set([workflow?.workingBranch || mainBranch, mainBranch])]

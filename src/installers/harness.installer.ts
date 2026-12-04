@@ -1,8 +1,10 @@
+import chalk from 'chalk'
 import { lstat, readFile, readdir, writeFile } from 'fs/promises'
 import { join, resolve, sep } from 'path'
 
 import { installClaudeDocs } from './claude-docs.installer'
 import { installCoreSkills } from './core-skills.installer'
+import { DEPENDENCY_POLICY_FILE, DEPENDENCY_SECURITY_TRACKED_PATHS, installDependencySecurity, planDependencySecurity, resolveSecurityBranches } from './dependency-security'
 import { harnessMigrations } from './harness.migrations'
 import { installOptionalSkills } from './optional-skills.installer'
 import { installToolSkill } from './tool-skill.installer'
@@ -12,11 +14,11 @@ import { needsSharedInstructions, resolveHarnessAgents } from '../harness/agent-
 import { mergeHarnessSettings } from '../harness/harness-settings'
 import type { ModuleInstaller } from '../migrations/module/types'
 import { SaaSFoundryManifest, WorkflowConfig, skillsTemplatesPath } from '../types'
-import { computeFileHashes, fileExists } from '../utils'
+import { computeFileHashes, fileExists, hashFileContent } from '../utils'
 
 export const harnessInstallerMeta: ModuleInstaller = {
   name: 'harness',
-  currentVersion: 5,
+  currentVersion: 6,
   migrations: harnessMigrations
 }
 
@@ -89,11 +91,25 @@ export async function assertHarnessWritePathsSafe(targetPath: string): Promise<v
   })
   if (githubStat?.isSymbolicLink() || (githubStat && !githubStat.isDirectory())) throw new Error(`Unsafe harness path: ${githubRoot} must be a real directory.`)
   await inspectHarnessTree(join(githubRoot, 'workflows'))
+
+  // The dependency security scan lands in `scripts/saasfoundry/` and `security/`: a link in either place would send a write elsewhere.
+  for (const directory of ['scripts', join('scripts', 'saasfoundry'), 'security']) {
+    const stat = await lstat(join(root, directory)).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT') return undefined
+      throw error
+    })
+    if (stat && (stat.isSymbolicLink() || !stat.isDirectory())) throw new Error(`Unsafe harness path: ${join(root, directory)} must be a real directory.`)
+  }
+  for (const path of [...DEPENDENCY_SECURITY_TRACKED_PATHS, DEPENDENCY_POLICY_FILE]) await inspectHarnessTree(join(root, path))
 }
 
-/** Is this project-root-relative path inside the harness-tracked scope? */
+/**
+ * Is this project-root-relative path inside the harness-tracked scope? The dependency security scan (its script, its policy
+ * module and its workflow) is; its policy file is the project's own and is not.
+ */
 export function isHarnessTrackedPath(relPath: string): boolean {
   if (relPath.startsWith('.claude/docs/')) return true
+  if (DEPENDENCY_SECURITY_TRACKED_PATHS.includes(relPath)) return true
   return relPath.startsWith(`.claude/skills/${HARNESS_SKILL_PREFIX}`)
 }
 
@@ -115,6 +131,9 @@ export async function computeHarnessFileHashes(targetPath: string): Promise<Reco
       const projectRelPath = `${dir}/${relPath.split(sep).join('/')}`
       if (isHarnessTrackedPath(projectRelPath)) hashes[projectRelPath] = hash
     }
+  }
+  for (const path of DEPENDENCY_SECURITY_TRACKED_PATHS) {
+    if (await fileExists(join(targetPath, path))) hashes[path] = hashFileContent(await readFile(join(targetPath, path)))
   }
   return hashes
 }
@@ -163,6 +182,12 @@ export interface InstallHarnessParams {
    * `targetPath`: `sf update` deposits into an empty temp directory.
    */
   stackPresent?: boolean
+  /**
+   * Whether the dependency security scan is deposited, and with its workflow or not. Omitted, the project at `targetPath`
+   * decides: a project with an npm lockfile or a go.mod gets the scan, one with neither gets nothing and is told why.
+   * `sf update` deposits into an empty temp directory and says what the live project holds instead.
+   */
+  dependencySecurity?: false | { workflow: boolean }
 }
 
 // The hooks and permission rules live in one module, shared with the migration, `sf update` and the
@@ -232,7 +257,8 @@ export async function installHarness({
   workflow,
   advancedSkills = [],
   agents,
-  stackPresent = false
+  stackPresent = false,
+  dependencySecurity
 }: InstallHarnessParams): Promise<AgentInstructionsReport | undefined> {
   await assertHarnessWritePathsSafe(targetPath)
   const declaredAgents = resolveHarnessAgents(agents)
@@ -262,12 +288,26 @@ export async function installHarness({
   await assertHarnessWritePathsSafe(targetPath)
   await installWorkflowArtifacts({ targetPath, workflow })
 
+  const securityDeposit = dependencySecurity ?? (await decideDependencySecurity(targetPath))
+  if (securityDeposit) {
+    await assertHarnessWritePathsSafe(targetPath)
+    await installDependencySecurity({ targetPath, ...resolveSecurityBranches({ mainBranch, workflow }), workflow: securityDeposit.workflow })
+  }
+
   await assertHarnessWritePathsSafe(targetPath)
   await mergeHarnessSettings(targetPath)
 
   // Fills the generated region of AGENTS.md and the declared hosts' additions.
   // Omission retains the legacy Claude-only declaration.
   return addAgentInstructions(targetPath, declaredAgents)
+}
+
+/** The scan goes to a project that has something to scan; one that has not is told why, and gets no workflow. */
+async function decideDependencySecurity(targetPath: string): Promise<{ workflow: boolean } | false> {
+  const plan = await planDependencySecurity(targetPath)
+  if (plan.install) return { workflow: true }
+  console.log(chalk.yellow(`  Dependency security scan not installed: ${plan.reason}.`))
+  return false
 }
 
 async function addAgentInstructions(targetPath: string, agents: HarnessAgent[]): Promise<AgentInstructionsReport> {

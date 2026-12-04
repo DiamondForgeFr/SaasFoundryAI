@@ -415,6 +415,78 @@ describe('updateCommand — harness deposits refresh (FLOW 1b)', () => {
     const manifest = await readManifest()
     expect(manifest.version).toBe(FRESH_VERSION)
   })
+  // #1384 — the dependency security scan reaches an installed harness through the v5 → v6 migration, then follows the CLI
+  describe('the dependency security scan', () => {
+    const SCRIPT = 'scripts/saasfoundry/dependency-scan.cjs'
+    const MODULE = 'scripts/saasfoundry/dependency-policy.cjs'
+    const POLICY = 'security/dependencies.json'
+    const WORKFLOW = '.github/workflows/dependency-security.yml'
+    const output = () => logSpy.mock.calls.flat().join('\n')
+
+    /** A harness installed by a CLI before the scan: tracked deposits, version 5. */
+    const installV5 = async () => {
+      const hashes = await installTrackedHarness()
+      await writeManifest({ modules: { harness: { version: 5, managed: true } }, workflow: { tool: 'none' }, fileHashes: hashes })
+    }
+
+    it('installs it in a project that has an npm lockfile, with its baselines, and the refresh then follows the CLI', async () => {
+      await installV5()
+      await writeFile(join(projectDir, 'package-lock.json'), JSON.stringify({ name: 'acme', lockfileVersion: 3, packages: { '': { name: 'acme' } } }))
+
+      await updateCommand({ nonInteractive: true })
+
+      const manifest = await readManifest()
+      expect(manifest.modules.harness.version).toBe(harnessInstallerMeta.currentVersion)
+      for (const path of [SCRIPT, MODULE, WORKFLOW, POLICY]) expect(existsSync(join(projectDir, path))).toBe(true)
+      for (const path of [SCRIPT, MODULE, WORKFLOW]) expect(manifest.fileHashes[path]).toBe(hashFileContent(await readFile(join(projectDir, path), 'utf8')))
+      expect(await readFile(join(projectDir, WORKFLOW), 'utf8')).toContain('name: Dependency security')
+
+      // An older script the project never edited is brought up to the CLI's by the next refresh, in place.
+      await writeFile(join(projectDir, SCRIPT), 'older script\n')
+      manifest.fileHashes[SCRIPT] = hashFileContent('older script\n')
+      manifest.version = FRESH_VERSION
+      await writeFile(manifestPath(), JSON.stringify(manifest, null, 2))
+      await updateCommand({ nonInteractive: true })
+      expect(await readFile(join(projectDir, SCRIPT), 'utf8')).toContain('Dependency security scan.')
+      expect(existsSync(join(projectDir, `${SCRIPT}.saasfoundry.new`))).toBe(false)
+    })
+
+    it('installs nothing in a project with no npm lockfile and no go.mod, and says why', async () => {
+      await installV5()
+
+      await updateCommand({ nonInteractive: true })
+
+      for (const path of [SCRIPT, MODULE, WORKFLOW, POLICY]) expect(existsSync(join(projectDir, path))).toBe(false)
+      expect(output()).toContain('Dependency security scan not installed: the project has no package-lock.json and no go.mod')
+      expect((await readManifest()).modules.harness.version).toBe(harnessInstallerMeta.currentVersion)
+    })
+
+    it('never adds the scan to a project that went without it, nor a workflow it does not hold', async () => {
+      await installV5()
+      await writeFile(join(projectDir, 'package-lock.json'), JSON.stringify({ name: 'acme', lockfileVersion: 3, packages: { '': { name: 'acme' } } }))
+      await updateCommand({ nonInteractive: true })
+      await rm(join(projectDir, WORKFLOW))
+      const manifest = await readManifest()
+      manifest.version = FRESH_VERSION
+      await writeFile(manifestPath(), JSON.stringify(manifest, null, 2))
+
+      await updateCommand({ nonInteractive: true })
+
+      expect(existsSync(join(projectDir, WORKFLOW))).toBe(false)
+      expect(existsSync(join(projectDir, SCRIPT))).toBe(true)
+    })
+
+    it('lists what it would install on a dry run, and writes nothing', async () => {
+      await installV5()
+      await writeFile(join(projectDir, 'package-lock.json'), JSON.stringify({ name: 'acme', lockfileVersion: 3, packages: { '': { name: 'acme' } } }))
+      const before = await readFile(manifestPath(), 'utf8')
+
+      await updateCommand({ nonInteractive: true, dryRun: true })
+
+      expect(existsSync(join(projectDir, SCRIPT))).toBe(false)
+      expect(await readFile(manifestPath(), 'utf8')).toBe(before)
+    })
+  })
 })
 
 // Regression for the examine Critical finding: after a conflicted refresh,
