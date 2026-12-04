@@ -152,10 +152,17 @@ describe('the dependency security deposit', () => {
       })
 
       it('installs nothing in a project with no npm lockfile and no go.mod, and says why', async () => {
-        await installHarness({ targetPath: dir, ...params })
+        const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => undefined)
+        try {
+          await installHarness({ targetPath: dir, ...params })
 
-        for (const path of [DEPENDENCY_SCAN_SCRIPT, DEPENDENCY_POLICY_MODULE, DEPENDENCY_POLICY_FILE, DEPENDENCY_WORKFLOW_FILE]) expect(existsSync(join(dir, path))).toBe(false)
-        expect(output()).toContain('Dependency security scan not installed: the project has no package-lock.json and no go.mod')
+          for (const path of [DEPENDENCY_SCAN_SCRIPT, DEPENDENCY_POLICY_MODULE, DEPENDENCY_POLICY_FILE, DEPENDENCY_WORKFLOW_FILE]) expect(existsSync(join(dir, path))).toBe(false)
+          // on stderr: a script that calls the installer reads its result on stdout
+          expect(warnSpy.mock.calls.flat().join('\n')).toContain('Dependency security scan not installed: the project has no package-lock.json and no go.mod')
+          expect(output()).not.toContain('Dependency security scan not installed')
+        } finally {
+          warnSpy.mockRestore()
+        }
       })
 
       it('deposits what the caller says, whatever the directory holds', async () => {
