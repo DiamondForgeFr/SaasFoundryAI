@@ -306,7 +306,8 @@ export async function installHarness({
 async function decideDependencySecurity(targetPath: string): Promise<{ workflow: boolean } | false> {
   const plan = await planDependencySecurity(targetPath)
   if (plan.install) return { workflow: true }
-  console.log(chalk.yellow(`  Dependency security scan not installed: ${plan.reason}.`))
+  // stderr, like the other notices of this installer: a script that calls it reads its result on stdout
+  console.warn(chalk.yellow(`  Dependency security scan not installed: ${plan.reason}.`))
   return false
 }
 
