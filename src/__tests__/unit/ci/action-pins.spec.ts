@@ -7,6 +7,7 @@ const ROOT = resolve(__dirname, '../../../..')
 const GENERATED_WORKFLOWS = [
   'scaffolds/skills-templates/workflow/github/pr-review-sync.yml',
   'scaffolds/shared/validation/test.workflow.yml',
+  'scaffolds/shared/security/dependency-security.workflow.yml',
   'scaffolds/blueprints/api/.github/workflows/deployment.yml',
   'scaffolds/blueprints/web/.github/workflows/deployment.yml',
   'scaffolds/overlays/monorepo/root/.github/workflows/deployment-api.yml',
@@ -21,6 +22,7 @@ const GENERATED_WORKFLOWS = [
 const FIRST_NODE24_MAJOR: Record<string, number> = {
   'actions/checkout': 5,
   'actions/setup-node': 5,
+  'actions/setup-go': 7,
   'actions/github-script': 8,
   'docker/setup-buildx-action': 4,
   'docker/login-action': 4,
