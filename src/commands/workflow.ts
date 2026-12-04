@@ -158,7 +158,8 @@ function showWorkflowConfig(manifest: SaaSFoundryManifest) {
   console.log(chalk.bold('Require code review:'), workflow.requireCodeReview ? 'Yes' : 'No')
   // The statuses the local CI gate requires before review, and where that list comes from (#1104)
   const gate = resolveLocalCiGate(process.cwd(), manifest)
-  console.log(chalk.bold('Local CI gate:'), 'error' in gate ? chalk.red(localCiGateSummary(gate)) : localCiGateSummary(gate))
+  const gateColour = 'error' in gate ? chalk.red : gate.unrequiredMoltenStatuses ? chalk.yellow : (text: string) => text
+  console.log(chalk.bold('Local CI gate:'), gateColour(localCiGateSummary(gate)))
   if (!('error' in gate) && gate.source !== 'manifest-none') {
     for (const context of gate.requiredStatuses) console.log(chalk.gray(`  - ${context}`))
   }

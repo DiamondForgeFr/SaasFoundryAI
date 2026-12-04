@@ -82,6 +82,7 @@
         "local-build",
         "local-package",
         "local-unit",
+        "local-jq-compat",
         "local-integration",
         "local-e2e",
         "local-docs-build",
