@@ -6,9 +6,9 @@ import { discoverLocaleRoutes } from '../../../../docs/.vitepress/config/locale-
 import { createThemeConfig } from '../../../../docs/.vitepress/config/navigation'
 import { documentationLocaleParityMode, evaluateLocaleParity, type LocaleParityMode } from '../../../../docs/.vitepress/config/translation-policy'
 
-const englishRoutes = discoverLocaleRoutes('en')
-const frenchRoutes = discoverLocaleRoutes('fr')
 const repositoryRoot = resolve(__dirname, '../../../..')
+const englishRoutes = discoverLocaleRoutes('en', resolve(repositoryRoot, 'docs'))
+const frenchRoutes = discoverLocaleRoutes('fr', resolve(repositoryRoot, 'docs'))
 
 const collectSidebarLinks = (items: DefaultTheme.SidebarItem[]): string[] =>
   items.flatMap((item) => [item.link, ...(item.items ? collectSidebarLinks(item.items) : [])]).filter((link): link is string => Boolean(link))

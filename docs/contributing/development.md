@@ -104,6 +104,13 @@ sf new --project-name local-test --structure monorepo
 The impact classifier fails wide: lockfiles, root build configuration, workflow/classifier changes, unknown paths, and invalid ranges select full validation. See
 [Impact-aware validation](/guide/impact-aware-validation) for the path matrix and dry-run commands.
 
+### A test run leaves the checkout untouched
+
+Every spec file starts in a scratch directory of the run, never in the checkout, and a spec writes only into a temporary directory it creates. A Jest run that changes a tracked file of the checkout it
+ran from fails after its summary and names each file. The usual cause is a spec that moves into a temporary project with `process.chdir` and times out: its `afterEach` moves back while the command it
+started is still writing. Inspect the change with `git diff`, restore it with `git restore`, then give the spec absolute paths or a wider budget. A file you edit yourself during the run is reported
+too: rerun the suite ([#1382](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1382)).
+
 ## Conventional commits + commitlint
 
 Every commit message goes through `@commitlint/cli` with the rules in `commitlint.config.js`. The pattern is:
