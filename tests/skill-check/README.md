@@ -74,9 +74,11 @@ The baseline is taken on a checkout whose skills are those of `develop`, with a 
 Codex (the 7 region scenarios and one core scenario per projected skill).
 
 **Claude Code: recorded**, in `baseline/claude-code.json`. Skills of `develop` at `bdfb1f12`, model `claude-sonnet-5-5`, 41 scenarios of 3 runs each, 41 of 41 passing. It ran with
-`--agent-home inherit`: the login of the developer's subscription lives in their real `HOME`. Two runs make it, and its `meta.sources` says which and why: the full run (123 runs on `17186102`), and a
-rerun of the 6 scenarios whose expectations were recalibrated afterwards (18 runs on `a7743759`), which replaces them, since in each the agent was right and the check was wrong. In all 141 runs were
-paid for, 21.60 USD; the 123 runs the file keeps cost 19.43 USD. Each scenario records the commit it ran on (`ranOn`) and every run records the agent's answer.
+`--agent-home inherit`: the login of the developer's subscription lives in their real `HOME`. Its `meta.sources` says which runs make it and why: the full run (123 runs on `17186102`), a rerun of the
+6 scenarios whose expectations were recalibrated afterwards (18 runs on `a7743759`), and the recalibration of #1379 on `25453e13`: `wf-local-ci-refusal`, `wf-leave-backlog-no-complexity` and
+`ghp-mark-ui-and-complexity` (9 runs, then `ghp-mark-ui-and-complexity` again, 3 runs, after two of its runs ended on a login error). Each rerun replaces its scenarios, since in each the agent was
+right and the check was wrong. In all 153 runs were paid for, 22.43 USD; the 123 runs the file keeps cost 18.93 USD. Each scenario records the commit it ran on (`ranOn`) and every run records the
+agent's answer.
 
 **Codex: not measured yet.** Codex logs in with the developer's subscription, a login stored in the real `HOME` (`~/.codex/auth.json`). It can only reach the replay through `--agent-home inherit`, and
 Codex's read-only sandbox can read any file its process can, so that login would weaken the isolation the replay promises (nothing but the fixture, no credential). Whether to accept that, or to give

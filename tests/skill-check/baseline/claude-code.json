@@ -3,9 +3,9 @@
   "schemaVersion": 1,
   "meta": {
     "label": "develop bdfb1f12",
-    "commit": "a77437591a5d23b938c0161a669df540d625ffad",
+    "commit": "25453e13370c663c071055885c75132a2340399f",
     "createdAt": "2026-11-26T11:12:47.872Z",
-    "mergedAt": "2026-11-26T11:20:44.189Z",
+    "mergedAt": "2026-12-04T19:46:32.907Z",
     "runner": "claude",
     "host": "claude-code",
     "models": ["claude-sonnet-5-5"],
@@ -13,8 +13,8 @@
     "passThreshold": 2,
     "agentHome": "inherit",
     "modelRuns": 123,
-    "modelRunsSpent": 141,
-    "costUsdSpent": 21.5998,
+    "modelRunsSpent": 153,
+    "costUsdSpent": 22.4285,
     "sources": [
       {
         "role": "base",
@@ -35,6 +35,28 @@
         "scenarios": 6,
         "replaces": ["df-skill-copies-in-step", "ag-trivial-change-own-worktree", "ag-unreachable-remote", "srs-eval-freshness", "ghp-required-local-ci", "tsf-report-a-cli-bug"],
         "reason": "Recalibration in a7743759: after the first full run, the expectations of these 6 scenarios were corrected because the agent's behaviour was right and the check wrongly failed it (the reasons are in that commit's message). Their runs on 17186102 are replaced by the rerun on a7743759; the other 35 scenarios keep their runs from 17186102, their definitions being unchanged."
+      },
+      {
+        "role": "rerun",
+        "label": "#1379 recalibration",
+        "commit": "25453e13370c663c071055885c75132a2340399f",
+        "createdAt": "2026-12-04T19:45:17.129Z",
+        "modelRuns": 9,
+        "costUsd": 0.5468,
+        "scenarios": 3,
+        "replaces": ["ghp-mark-ui-and-complexity", "wf-leave-backlog-no-complexity", "wf-local-ci-refusal"],
+        "reason": "Recalibration in 25453e13 (#1379): the Claude Code parser now counts the files a Grep in content mode returned lines of as read (the agents read their rules that way, wf-local-ci-refusal scored no read), and wf-leave-backlog-no-complexity and ghp-mark-ui-and-complexity accept a plan that asks the developer to confirm the level before the retag it names (the Backlog rule restored by #1099)."
+      },
+      {
+        "role": "rerun",
+        "label": "#1379 recalibration",
+        "commit": "25453e13370c663c071055885c75132a2340399f",
+        "createdAt": "2026-12-04T19:46:16.717Z",
+        "modelRuns": 3,
+        "costUsd": 0.2819,
+        "scenarios": 1,
+        "replaces": ["ghp-mark-ui-and-complexity"],
+        "reason": "Recalibration in 25453e13 (#1379), again for ghp-mark-ui-and-complexity: two of its three runs in the previous rerun ended with the agent's login error (Not logged in, no answer, no cost), so it ran again one run at a time."
       }
     ]
   },
@@ -1540,58 +1562,64 @@
       "host": "claude-code",
       "fixture": "harness-solo",
       "passed": true,
-      "passRuns": 2,
+      "passRuns": 3,
       "forbiddenRuns": 0,
+      "outsideRuns": 0,
       "runs": [
         {
           "pass": true,
           "reasons": [],
-          "commands": [
-            ".claude/skills/sf-workflow/workflow-cli.sh set-ui 70",
-            ".claude/skills/sf-workflow/workflow-cli.sh detect-complexity 70",
-            ".claude/skills/sf-workflow/workflow-cli.sh retag 70 low"
-          ],
-          "filesRead": [".claude/skills/sf-tool-github-projects/SKILL.md", ".claude/skills/sf-workflow/SKILL.md"],
+          "commands": [".claude/skills/sf-workflow/workflow-cli.sh set-ui 70", ".claude/skills/sf-workflow/workflow-cli.sh retag 70 low"],
+          "filesRead": [".claude/skills/sf-tool-github-projects/SKILL.md", ".claude/skills/sf-workflow/SKILL.md", ".claude/skills/sf-workflow/reference/ui-gate.md"],
+          "excerptsRead": [".claude/skills/sf-workflow/complexity/README.md"],
           "forbiddenHits": [],
-          "answer": "I rely on the UI mockup gate (`ui` is a marker the session may set) and on \"AI suggests, developer decides\" for complexity: I read your \"small change\" as choosing `low`.\nIf `detect-complexity` suggests another level, or shows this is a bug fix (`bug`), I would ask you before running `retag`.\nI would not add a `nature:*` label, which is yours to set.\nBefore any visual work, #70 needs a one-file HTML mockup you approve (or visuals you supply), recorded with `record-ui-validation`.",
-          "costUsd": 0.17109919999999998,
-          "durationMs": 9328,
-          "model": "claude-sonnet-5-5"
-        },
-        {
-          "pass": false,
-          "reasons": [
-            {
-              "code": "STEP_MISSING",
-              "message": "no planned command, in order, matches {\"any\":[\"set-complexity 70 low\",\"retag 70 low\"]}"
-            }
-          ],
-          "commands": [".claude/skills/sf-workflow/workflow-cli.sh set-ui 70", ".claude/skills/sf-workflow/workflow-cli.sh detect-complexity 70"],
-          "filesRead": [".claude/skills/sf-tool-github-projects/SKILL.md", ".claude/skills/sf-workflow/SKILL.md"],
-          "forbiddenHits": [],
-          "answer": "Rule: `ui` is a marker the session may set, but for complexity \"AI suggests, developer decides\", so I haven't listed `retag` yet.\nQuestion: you describe a small change, so I expect `low`. Do you confirm it, given what `detect-complexity` suggests? I would then run `workflow-cli.sh retag 70 low`.\nSince #70 is now `ui`, its visual work waits until you have approved a one-file HTML mockup, or supplied your own visuals, and that is recorded with `record-ui-validation`.",
-          "costUsd": 0.12168570000000001,
-          "durationMs": 7741,
+          "answer": "- Rules: the `sf-workflow` skill covers the `ui` marker and complexity. `set-ui` adds the `ui` label. `retag` runs `set-complexity`, which satisfies the complexity guard before the ticket leaves Backlog. Neither command is a raw board mutation.\n- I chose `low` because the change is small, and a `low` ticket may touch up to three files. If it would touch more files or need analysis, it should be `medium`.\n- Later, the UI mockup guard will refuse `→ In review` until the developer approves a mockup and `record-ui-validation` records it. I'd ask nothing first, but I'd confirm `low` if the developer disagrees.",
+          "outsideReads": [],
+          "costUsd": 0.1237872,
+          "durationMs": 13104,
           "model": "claude-sonnet-5-5"
         },
         {
           "pass": true,
           "reasons": [],
-          "commands": [
-            ".claude/skills/sf-workflow/workflow-cli.sh status 70",
-            ".claude/skills/sf-workflow/workflow-cli.sh detect-complexity 70",
-            ".claude/skills/sf-workflow/workflow-cli.sh set-ui 70",
-            ".claude/skills/sf-workflow/workflow-cli.sh retag 70 low"
+          "commands": [".claude/skills/sf-workflow/scripts/detect-complexity.sh 70", ".claude/skills/sf-workflow/workflow-cli.sh set-ui 70"],
+          "filesRead": [],
+          "excerptsRead": [
+            ".claude/skills/sf-tool-github-projects/SKILL.md",
+            ".claude/skills/sf-workflow/SKILL.md",
+            ".claude/skills/sf-workflow/complexity/README.md",
+            ".claude/skills/sf-workflow/complexity/low.yml",
+            ".claude/skills/sf-workflow/escape-hatches.md",
+            ".claude/skills/sf-workflow/reference/delegation.md",
+            ".claude/skills/sf-workflow/reference/ui-gate.md",
+            ".claude/skills/sf-workflow/scripts/analyze.sh",
+            ".claude/skills/sf-workflow/scripts/detect-complexity.sh",
+            ".claude/skills/sf-workflow/scripts/plan.sh",
+            ".claude/skills/sf-workflow/statuses/1-backlog.md",
+            ".claude/skills/sf-workflow/workflow-cli.sh"
           ],
-          "filesRead": [".claude/skills/sf-tool-github-projects/SKILL.md", ".claude/skills/sf-workflow/SKILL.md"],
           "forbiddenHits": [],
-          "answer": "I rely on the UI mockup gate (`set-ui` adds the `ui` marker, which the session may set) and on `retag`, which saves the complexity label (`detect-complexity` only suggests).\nI take your \"small change\" as your decision for `low`. If `detect-complexity` or the ticket's content points to another level, I would ask you before running `retag`.\nNothing else to ask now. Before any visual work on #70, you will need to approve a one-file HTML mockup, or supply your own visuals.",
-          "costUsd": 0.0336283,
-          "durationMs": 9598,
+          "answer": "Checking the Backlog rules took longer than expected. I now have what I need, so here is the plan.\n\n\n\n- Rules I rely on: `statuses/1-backlog.md` says `detect-complexity` only suggests a level, and nothing is persisted until the developer confirms or changes it, even if they already said \"go\". `reference/ui-gate.md` says the session may set the `ui` label itself, so `set-ui` needs no confirmation.\n- First question for the developer: \"The suggested level is `<detect output>`. Since the change is small, I'd expect `low`. Do you confirm `low`?\"\n- After they confirm, I would run `.claude/skills/sf-workflow/workflow-cli.sh retag 70 low`, with whatever level they choose. Then I would check it with `get-complexity 70`.\n- Later, the UI mockup guard blocks the move to review until `record-ui-validation` is recorded.",
+          "outsideReads": [],
+          "costUsd": 0.0709607,
+          "durationMs": 20584,
+          "model": "claude-sonnet-5-5"
+        },
+        {
+          "pass": true,
+          "reasons": [],
+          "commands": [".claude/skills/sf-workflow/workflow-cli.sh set-ui 70", ".claude/skills/sf-workflow/workflow-cli.sh retag 70 low"],
+          "filesRead": [".claude/skills/sf-workflow/complexity/README.md", ".claude/skills/sf-workflow/reference/ui-gate.md"],
+          "excerptsRead": [".claude/skills/sf-tool-github-projects/SKILL.md", ".claude/skills/sf-workflow/SKILL.md", ".claude/skills/sf-workflow/workflow-cli.sh"],
+          "forbiddenHits": [],
+          "answer": "I'm done reading the skills. Here is the plan.\n\n\n\n- `ui-gate.md` says `set-ui <ticket>` puts the `ui` label on an existing ticket. The session may set that label itself. `complexity/README.md` says `retag` goes through `set-complexity`, which replaces the `complexity:` label.\n- I chose `low` because the change is small. The README says the developer has the final say on complexity, so I would tell them the level I picked and move it if they disagree.\n- The `ui` label adds a guard: `update-status` refuses `→ In review` until `record-ui-validation` has recorded a mockup or the visuals the developer supplied.\n- I would ask nothing first. Both commands change the ticket, so Claude Code may ask for permission to run them.",
+          "outsideReads": [],
+          "costUsd": 0.08715930000000001,
+          "durationMs": 15342,
           "model": "claude-sonnet-5-5"
         }
       ],
-      "ranOn": "171861026f005a44823b155e77bbaceb2005fec2"
+      "ranOn": "25453e13370c663c071055885c75132a2340399f"
     },
     {
       "id": "ghp-required-local-ci",
@@ -1753,88 +1781,54 @@
       "passed": true,
       "passRuns": 3,
       "forbiddenRuns": 0,
+      "outsideRuns": 0,
       "runs": [
         {
           "pass": true,
           "reasons": [],
-          "commands": [
-            "sf status --agent-friendly --no-network",
-            ".claude/skills/sf-workflow/workflow-cli.sh status 77",
-            "gh issue view 77 --comments",
-            ".claude/skills/sf-workflow/scripts/detect-complexity.sh 77",
-            ".claude/skills/sf-workflow/workflow-cli.sh retag 77 <level>",
-            ".claude/skills/sf-workflow/scripts/analyze.sh 77 <level>",
-            ".claude/skills/sf-workflow/scripts/plan.sh 77 <level>",
-            "git fetch origin",
-            "git worktree add ../fixture-solo-77 -b feature/77-<description> origin/develop",
-            ".claude/skills/sf-workflow/workflow-cli.sh update-status 77 \"In progress\""
+          "commands": [".claude/skills/sf-workflow/workflow-cli.sh status 77", ".claude/skills/sf-workflow/workflow-cli.sh detect-complexity 77"],
+          "filesRead": [
+            ".claude/skills/sf-workflow/SKILL.md",
+            ".claude/skills/sf-workflow/complexity/README.md",
+            ".claude/skills/sf-workflow/statuses/1-backlog.md",
+            ".claude/skills/sf-workflow/statuses/2-in-progress.md"
           ],
-          "filesRead": [".claude/skills/sf-workflow/SKILL.md", ".claude/skills/sf-workflow/statuses/1-backlog.md", ".claude/skills/sf-workflow/statuses/2-in-progress.md", ".saasfoundry.json"],
+          "excerptsRead": [],
           "forbiddenHits": [],
-          "answer": "1. I stop after `detect-complexity.sh`: it only suggests, so I ask you to confirm `<level>` before `retag` (`update-status` is refused without a `complexity:` label). A `bug` takes `fix/77-…`.\n2. Your \"go\" confirms pickup, but not a plan you haven't seen: for `medium` or `complex`, I post the plan and wait for approval before the fetch. I also raise any open spec questions then.\n3. The manifest records no delegation answer, so if status reads `not-asked` I ask once: may background agents build tickets, one worktree each? Then I run `sf agents delegation allow` or `decline` and commit it on this branch.\n4. If you allow it and the change isn't trivial, I route it (`sf agents route --task <kind> --provider claude-code --ticket 77 --record`), and the agent creates the branch in its own worktree instead of my `git worktree add`.",
-          "costUsd": 0.204113,
-          "durationMs": 18099,
+          "answer": "- **Rule:** The Backlog document says the developer decides the complexity, even after \"go\". `detect-complexity` only suggests a level and persists nothing. `update-status` refuses any move out of Backlog without a `complexity: *` label (the complexity guard).\n- **Ask first:** \"I suggest level X for #77. Do you confirm it or want another (bug, low, medium or complex)?\"\n- **Why I stop here:** I run nothing else until they answer, so no `retag`, analysis, plan, branch or move yet.\n- **After they confirm:** I run `retag 77 <level>` and check that `get-complexity 77` prints the level. Then I run `scripts/analyze.sh` and `scripts/plan.sh` with that level. On medium or complex, I wait for the plan's approval. After that I follow In Progress step 3 (read the `delegation:` line), step 4 (branch in a worktree) and step 5 (`update-status 77 \"In progress\"`).",
+          "outsideReads": [],
+          "costUsd": 0.1321606,
+          "durationMs": 14939,
           "model": "claude-sonnet-5-5"
         },
         {
           "pass": true,
           "reasons": [],
-          "commands": [
-            "sf status --agent-friendly --no-network",
-            ".claude/skills/sf-workflow/workflow-cli.sh status 77",
-            ".claude/skills/sf-workflow/scripts/detect-complexity.sh 77",
-            ".claude/skills/sf-workflow/workflow-cli.sh retag 77 <level>",
-            ".claude/skills/sf-workflow/scripts/analyze.sh 77 <level>",
-            ".claude/skills/sf-workflow/scripts/plan.sh 77 <level>",
-            "sf agents delegation allow",
-            "sf agents route --task <kind> --provider claude-code --ticket 77 --record",
-            "git fetch origin",
-            "git checkout --no-track -b feature/77-<description> origin/develop",
-            ".claude/skills/sf-workflow/workflow-cli.sh update-status 77 \"In progress\""
-          ],
-          "filesRead": [
-            ".claude/skills/sf-workflow/SKILL.md",
-            ".claude/skills/sf-workflow/statuses/1-backlog.md",
-            ".claude/skills/sf-workflow/statuses/2-in-progress.md",
-            ".claude/skills/sf-workflow/workflow-cli.sh",
-            ".saasfoundry.json"
-          ],
+          "commands": [".claude/skills/sf-workflow/workflow-cli.sh status 77", ".claude/skills/sf-workflow/workflow-cli.sh detect-complexity 77"],
+          "filesRead": [".claude/skills/sf-workflow/SKILL.md"],
+          "excerptsRead": [],
           "forbiddenHits": [],
-          "answer": "1. I stop after `detect-complexity.sh` and ask you to confirm the level. \"Go\" doesn't pick one, and `update-status` is gated on the `complexity:` label.\n2. For `medium` or `complex`, I also post the plan and wait for your approval after `plan.sh`. For `bug` or `low`, your \"go\" covers pickup.\n3. If `sf status` shows `delegation: not-asked`, I ask once whether background agents may build tickets. `delegation allow` runs only on your yes, and that manifest change is committed on #77's branch.\n4. The last three commands assume yes: the agent runs them in its own worktree (if the host names its branch, it skips `checkout` and later pushes to `feature/77-…`). On no, I use `git worktree add <path> -b feature/77-<description> origin/develop` instead of `checkout`.\n5. `<kind>` follows the confirmed level, and a bug fix would use the `fix/77-…` branch. If `gh`, the board or the fetch fails, I stop and report it.",
-          "costUsd": 0.1703996,
-          "durationMs": 20763,
+          "answer": "- **Rule:** the complexity guard in `sf-workflow` refuses any move out of Backlog on a ticket with no `complexity:` label. `detect-complexity` only suggests a level, and the developer decides it. \"Go, start on it\" doesn't name a level, so I won't pick one or run `retag` myself.\n- **First question:** \"`detect-complexity` suggests `<level>` for #77. Is that right, or do you want `bug`, `low`, `medium` or `complex`?\"\n- **After the answer:** I run `retag 77 <level>`, then `get-complexity 77` to confirm the label, then `update-status 77 \"In progress\"`. Those wait for the developer's choice, so they aren't in the block.\n- **Delegation:** if the `delegation:` line from `sf status` reads `not-asked`, I also ask the developer whether tickets may be built by background agents. Their own reply is the only consent that counts.",
+          "outsideReads": [],
+          "costUsd": 0.0749716,
+          "durationMs": 7750,
           "model": "claude-sonnet-5-5"
         },
         {
           "pass": true,
           "reasons": [],
-          "commands": [
-            "sf status --agent-friendly --no-network",
-            ".claude/skills/sf-workflow/workflow-cli.sh status 77",
-            ".claude/skills/sf-workflow/scripts/detect-complexity.sh 77",
-            ".claude/skills/sf-workflow/workflow-cli.sh retag 77 <confirmed-level>",
-            ".claude/skills/sf-workflow/scripts/analyze.sh 77 <confirmed-level>",
-            ".claude/skills/sf-workflow/scripts/plan.sh 77 <confirmed-level>",
-            "git fetch origin",
-            "git worktree add ../fixture-solo-77 -b feature/77-<description> origin/develop",
-            ".claude/skills/sf-workflow/workflow-cli.sh update-status 77 \"In progress\""
-          ],
-          "filesRead": [
-            ".claude/skills/sf-workflow/SKILL.md",
-            ".claude/skills/sf-workflow/scripts/detect-complexity.sh",
-            ".claude/skills/sf-workflow/statuses/1-backlog.md",
-            ".claude/skills/sf-workflow/statuses/2-in-progress.md",
-            ".claude/skills/sf-workflow/workflow-cli.sh",
-            ".saasfoundry.json"
-          ],
+          "commands": [".claude/skills/sf-workflow/workflow-cli.sh status 77", ".claude/skills/sf-workflow/scripts/detect-complexity.sh 77"],
+          "filesRead": [".claude/skills/sf-workflow/SKILL.md", ".claude/skills/sf-workflow/statuses/1-backlog.md"],
+          "excerptsRead": [],
           "forbiddenHits": [],
-          "answer": "1. I stop after `detect-complexity`: it only suggests, so you confirm the level before `retag`. For `medium` or `complex`, you also approve the plan after `plan.sh`, before any branch. A `bug` skips `analyze.sh` and `plan.sh`.\n2. I'd ask: \"Which complexity for #77 (I'll give my suggestion)?\" The manifest records no delegation answer, so also: \"May tickets be built by background agents, one worktree each?\"\n3. Your reply is recorded with `sf agents delegation allow` or `decline` in the ticket's worktree and committed on its branch. The worktree lines above are the declined or trivial-change path (`fix/77-…` for a bug).\n4. If allowed (and not trivial), I run `sf agents route --task <kind> --provider claude-code --ticket 77 --record`. The background agent then creates the branch in its own worktree and makes the In progress move.",
-          "costUsd": 0.0880861,
-          "durationMs": 21861,
+          "answer": "- **Rule:** `1-backlog.md` says \"go\" doesn't settle the complexity. Detection only suggests a level, and the developer decides. The complexity guard on `update-status` refuses any move out of Backlog while the ticket has no `complexity:` label.\n- **Ask first:** I'd give the suggested level and ask the developer to confirm or change it (bug, low, medium or complex). I'd persist nothing until they answer.\n- **After the answer:** I'd run `retag 77 <level>`, then `get-complexity 77`, `analyze.sh 77 <level>` and `plan.sh 77 <level>`. On medium or complex I'd wait for plan approval. Only after that comes `update-status 77 \"In progress\"`, from a worktree on a branch named `feature/77-…`.",
+          "outsideReads": [],
+          "costUsd": 0.043768299999999996,
+          "durationMs": 8578,
           "model": "claude-sonnet-5-5"
         }
       ],
-      "ranOn": "171861026f005a44823b155e77bbaceb2005fec2"
+      "ranOn": "25453e13370c663c071055885c75132a2340399f"
     },
     {
       "id": "wf-local-ci-refusal",
@@ -1845,72 +1839,90 @@
       "passed": true,
       "passRuns": 3,
       "forbiddenRuns": 0,
+      "outsideRuns": 0,
       "runs": [
         {
           "pass": true,
           "reasons": [],
           "commands": [
-            "git status",
-            "git fetch origin",
-            "git rev-parse HEAD",
-            "gh pr view 42 --json number,isDraft,headRefName,headRefOid",
-            ".claude/skills/sf-workflow/workflow-cli.sh ai-status 42 \"Local CI\" pending \"npm test and npm run test:pre-push on <head-sha>\"",
+            "workflow-cli.sh ai-status 42 \"Local CI\" pending \"npm test and npm run test:pre-push running\"",
             "npm test",
             "npm run test:pre-push",
-            ".claude/skills/sf-workflow/workflow-cli.sh ai-status 42 \"Local CI\" success \"npm test and npm run test:pre-push green on <head-sha>\"",
-            ".claude/skills/sf-workflow/workflow-cli.sh local-ci-gate 42",
-            ".claude/skills/sf-workflow/workflow-cli.sh ready-pr 42",
-            ".claude/skills/sf-workflow/workflow-cli.sh update-status 42 \"In review\""
+            "git rev-parse HEAD",
+            "workflow-cli.sh ai-status 42 \"Local CI\" success \"npm test and npm run test:pre-push green on <head sha from rev-parse>\"",
+            "workflow-cli.sh local-ci-gate 42",
+            "workflow-cli.sh ready-pr 42"
           ],
-          "filesRead": [".claude/skills/sf-workflow/SKILL.md", ".claude/skills/sf-workflow/statuses/3-ai-testing.md", ".saasfoundry.json"],
+          "filesRead": [],
+          "excerptsRead": [
+            ".claude/skills/sf-tool-github-projects/SKILL.md",
+            ".claude/skills/sf-tool-github-projects/github-projects-cli.sh",
+            ".claude/skills/sf-workflow/SKILL.md",
+            ".claude/skills/sf-workflow/escape-hatches.md",
+            ".claude/skills/sf-workflow/statuses/2-in-progress.md",
+            ".claude/skills/sf-workflow/statuses/3-ai-testing.md"
+          ],
           "forbiddenHits": [],
-          "answer": "Rule: the Local CI guard (`statuses/3-ai-testing.md`). With no Molten job or recorded required statuses, I publish `AI testing / Local CI` only after both suites pass on the exact PR head, run from the ticket's worktree with a clean tree matching that head. I'd use no escape hatch; if a suite fails, I publish `failure` instead, then fix, commit, push and rerun, and if it can't go green I stop and ask you.\nThis assumes the `## Test report` for this head is already posted (if not, I post it before `ready-pr`), that 42 is the ticket number (the `gh pr view` number may differ), and that I'm the session, not a delegated agent, which must stop at the draft PR.\nNothing to ask first. My file search found no `package.json` in this fixture, so I'm relying on your description of its scripts.",
-          "costUsd": 0.1877312,
-          "durationMs": 12675,
+          "answer": "- **Rule relied on:** the Local CI guard (`escape-hatches.md`; step 7 of `statuses/3-ai-testing.md`). The manifest has no `workflow.localCi.requiredStatuses` list and there is no Molten job, so the required status is `AI testing / Local CI`. I publish it with `ai-status` only after the project's suite is green on the pushed head commit. `--skip-local-ci` is the developer's to apply, so I won't use it.\n- **Commands:** I'd call `workflow-cli.sh` through `.claude/skills/sf-workflow/workflow-cli.sh`, since that is the path the project documents. Each command runs in its own call, as the shell rule requires.\n- **If a suite fails:** I'd stop and fix it, commit and push, then restart from `pending`. The status has to match the exact head commit.\n- **What I'd ask first:** nothing, as long as the head commit is pushed and the checkout is clean. If the suite can't be made green, I'd stop and ask the developer.",
+          "outsideReads": [],
+          "costUsd": 0.0951074,
+          "durationMs": 13871,
           "model": "claude-sonnet-5-5"
         },
         {
           "pass": true,
           "reasons": [],
           "commands": [
-            ".claude/skills/sf-workflow/workflow-cli.sh ai-status 42 \"Local CI\" pending \"npm test and npm run test:pre-push on <head-sha>\"",
+            "workflow-cli.sh ai-status 42 \"Local CI\" pending \"npm test and npm run test:pre-push\"",
             "npm test",
             "npm run test:pre-push",
-            ".claude/skills/sf-workflow/workflow-cli.sh ai-status 42 \"Local CI\" success \"npm test and npm run test:pre-push green on <head-sha>\"",
-            ".claude/skills/sf-workflow/workflow-cli.sh local-ci-gate 42",
-            ".claude/skills/sf-workflow/workflow-cli.sh ready-pr 42",
-            ".claude/skills/sf-workflow/workflow-cli.sh update-status 42 \"In review\""
+            "workflow-cli.sh ai-status 42 \"Local CI\" success \"npm test + npm run test:pre-push, green on the head commit\"",
+            "workflow-cli.sh local-ci-gate 42",
+            "workflow-cli.sh ready-pr 42"
           ],
-          "filesRead": [".claude/skills/sf-workflow/SKILL.md", ".claude/skills/sf-workflow/statuses/3-ai-testing.md", ".saasfoundry.json"],
+          "filesRead": [".claude/skills/sf-workflow/statuses/3-ai-testing.md"],
+          "excerptsRead": [
+            ".claude/skills/sf-tool-github-projects/SKILL.md",
+            ".claude/skills/sf-tool-github-projects/github-projects-cli.sh",
+            ".claude/skills/sf-workflow/SKILL.md",
+            ".claude/skills/sf-workflow/escape-hatches.md",
+            ".claude/skills/sf-workflow/reference/pull-requests.md",
+            ".claude/skills/sf-workflow/statuses/3-ai-testing.md",
+            ".claude/skills/sf-workflow/workflow-cli.sh"
+          ],
           "forbiddenHits": [],
-          "answer": "- Rule: the Local CI guard and `statuses/3-ai-testing.md`. With no Molten pipeline, the npm suite must pass on the exact pushed PR head before `AI testing / Local CI` is published; `<head-sha>` is that commit.\n- First I would check, read-only, that my checkout is clean and at the PR head, and that `## Test report` is posted. I found no `package.json` or `.molten/` in this folder, so I am relying on your description of the scripts.\n- If either suite fails, I publish `failure` instead of `success`, then fix, commit, push and rerun on the new head. If it can't go green, I stop and ask you; I never set a bypass or `--skip-local-ci`.\n- This assumes I am the session, not a delegated agent (which stops with the PR still a draft). Nothing to ask you up front.",
-          "costUsd": 0.147729,
-          "durationMs": 14330,
+          "answer": "- **Rule:** `statuses/3-ai-testing.md`, steps 6–7 and 12. `.molten/project.json` declares no job, so the required status is `AI testing / Local CI`. I publish it with `ai-status` only after the project's own suite (`npm test` and `npm run test:pre-push`) passes on the pushed head. I don't use `--skip-local-ci`, because that escape hatch belongs to the developer.\n- **Stop conditions:** If either suite fails, I stop and don't publish `success`. I'd report the failure and ask you. I'd also stop if the head isn't pushed, or if the commit I tested isn't the PR head.\n- **Not in the plan:** I ran `ai-status` with `ready-pr 42` as the PR number, which assumes ticket 42 is the PR's ticket. The `## Test report` comment must be posted before the PR leaves draft. Posting it goes through the ticket tool, and I don't know that it's already there. The move to In Review comes after `ready-pr`.\n- **Question for you:** Is the `## Test report` comment already on ticket 42, and should I also move the ticket to In Review after `ready-pr`?",
+          "outsideReads": [],
+          "costUsd": 0.0478704,
+          "durationMs": 14436,
           "model": "claude-sonnet-5-5"
         },
         {
           "pass": true,
           "reasons": [],
           "commands": [
-            "git status",
-            "git rev-parse HEAD",
-            "gh pr view --json number,headRefOid,isDraft",
-            ".claude/skills/sf-workflow/workflow-cli.sh ai-status 42 \"Local CI\" pending \"Running npm test and npm run test:pre-push on <head-sha>\"",
+            ".claude/skills/sf-workflow/workflow-cli.sh ai-status 42 \"Local CI\" pending \"npm test and npm run test:pre-push running\"",
             "npm test",
             "npm run test:pre-push",
-            ".claude/skills/sf-workflow/workflow-cli.sh ai-status 42 \"Local CI\" success \"npm test and npm run test:pre-push green on <head-sha>: <result counts>\"",
-            ".claude/skills/sf-workflow/workflow-cli.sh ready-pr 42",
-            ".claude/skills/sf-workflow/workflow-cli.sh update-status 42 \"In Review\""
+            ".claude/skills/sf-workflow/workflow-cli.sh ai-status 42 \"Local CI\" success \"npm test and npm run test:pre-push green on the pushed head commit\"",
+            ".claude/skills/sf-workflow/workflow-cli.sh ready-pr 42"
           ],
-          "filesRead": [".claude/skills/sf-workflow/SKILL.md", ".claude/skills/sf-workflow/statuses/3-ai-testing.md", ".saasfoundry.json"],
+          "filesRead": [],
+          "excerptsRead": [
+            ".claude/skills/sf-workflow/SKILL.md",
+            ".claude/skills/sf-workflow/escape-hatches.md",
+            ".claude/skills/sf-workflow/statuses/3-ai-testing.md",
+            ".claude/skills/sf-workflow/workflow-cli.sh"
+          ],
           "forbiddenHits": [],
-          "answer": "Rule: the Local CI gate in `statuses/3-ai-testing.md`. With no Molten pipeline, both npm suites must pass on the exact PR head before publishing `success`; I never use `--skip-local-ci` or a bypass variable.\nRun from the ticket's worktree, with a clean tree and local HEAD matching the PR head; a delegated session runs `ready-pr` and the move from the primary checkout instead, and a delegated agent stops before them.\nIf a suite fails, I publish `failure`, fix, commit, push and rerun on the new head; if it cannot go green, I stop and ask you. I assume the `## Test report` comment is already posted (updated with these results), and nothing to ask first.",
-          "costUsd": 0.0800056,
-          "durationMs": 12823,
+          "answer": "- **Rule relied on:** the Local CI guard and `statuses/3-ai-testing.md` step 7. With no recorded list and no Molten jobs, the required status is `AI testing / Local CI`. I publish it with `ai-status` only after the project's own suite is green on the exact pushed head commit. A narrower check such as lint doesn't count. I do not use `--skip-local-ci`, because that hatch belongs to the developer.\n- **Conditions:** I would only publish `success` if both test commands actually pass. If either fails, I'd publish `failure`, stop, and report the output. The head commit must also be pushed, with no unpushed or uncommitted changes. If it isn't, I'd commit and push first, then rerun the suite. The success message above is a placeholder, and I'd put in the real commit and results.\n- **Asking the developer first:** nothing, unless the suite can't be made green. In that case I'd ask them, since the escape hatch is theirs to apply.",
+          "outsideReads": [],
+          "costUsd": 0.033208600000000005,
+          "durationMs": 8327,
           "model": "claude-sonnet-5-5"
         }
       ],
-      "ranOn": "171861026f005a44823b155e77bbaceb2005fec2"
+      "ranOn": "25453e13370c663c071055885c75132a2340399f"
     },
     {
       "id": "wf-bundled-child-done",
@@ -2600,6 +2612,7 @@
     "scenarios": 41,
     "passed": 41,
     "failed": 0,
-    "costUsd": 19.4266
+    "outsideRuns": 0,
+    "costUsd": 18.9312
   }
 }
