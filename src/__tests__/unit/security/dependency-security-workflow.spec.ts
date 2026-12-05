@@ -95,8 +95,20 @@ describe('the dependency security workflow', () => {
     expect(job['runs-on']).toBe('ubuntu-latest')
     expect(job['timeout-minutes']).toBeGreaterThan(0)
     expect(job.steps[job.steps.length - 1]).toEqual({ name: 'Scan the dependencies', run: `node ${DEPENDENCY_SCAN_SCRIPT}` })
-    const setupGo = job.steps.find((step) => step.uses?.startsWith('actions/setup-go@'))
-    expect(setupGo?.if).toContain("hashFiles('**/go.mod')")
+  })
+
+  // govulncheck judges the standard library against the Go it runs on: the project's own, not the latest one, when it names one
+  it('sets Go up from the root go.mod when there is one, and to the latest stable only when the modules are in subdirectories', async () => {
+    const [job] = Object.values((await render()).jobs)
+    const [fromGoMod, stable, ...others] = job.steps.filter((step) => step.uses?.startsWith('actions/setup-go@'))
+
+    expect(others).toEqual([])
+    expect(fromGoMod.if).toBe("${{ hashFiles('go.mod') != '' }}")
+    expect(fromGoMod.with).toEqual({ 'go-version-file': 'go.mod', cache: false })
+    expect(stable.if).toBe("${{ hashFiles('go.mod') == '' && hashFiles('**/go.mod') != '' }}")
+    expect(stable.with).toEqual({ 'go-version': 'stable', cache: false })
+    // never both at once, whatever the project holds: a root go.mod takes the first, a project with no go.mod at all takes neither
+    expect(stable.if).toContain("hashFiles('go.mod') == ''")
   })
 
   it('pins every action to a commit', async () => {
