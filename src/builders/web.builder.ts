@@ -5,6 +5,7 @@ import { join, resolve } from 'path'
 
 import { GENERATED_REGION_END, GENERATED_REGION_START } from '../harness/agent-instructions'
 import { installAnalyticsModule } from '../installers/analytics.installer'
+import { installDependencySecurity, resolveSecurityBranches } from '../installers/dependency-security'
 import { installPwaModule } from '../installers/pwa.installer'
 import { installWorkflowArtifacts } from '../installers/harness.installer'
 import { DEFAULT_PORTS } from '../ports'
@@ -166,7 +167,10 @@ export async function renderWebApp({
     await writeFile(deploymentYmlPath, deploymentYmlContent)
   }
 
-  if (!isMonorepo) await installImpactValidation(webPath, 'web')
+  if (!isMonorepo) {
+    await installImpactValidation(webPath, 'web')
+    await installDependencySecurity({ targetPath: webPath, ...resolveSecurityBranches({ mainBranch, workflow }) })
+  }
 
   // Branch placeholders in CI workflows: PRs target the working branch + main, deploys push from main
   const ciPrBranchList = [...new Set([workflow?.workingBranch || mainBranch, mainBranch])]

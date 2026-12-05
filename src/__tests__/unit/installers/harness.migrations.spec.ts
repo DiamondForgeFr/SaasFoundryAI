@@ -56,7 +56,7 @@ describe('harness migration v1 → v2: drop-stack-skills-without-stack', () => {
   it('is the start of the harness chain', () => {
     expect(harnessMigrations.slice(0, 2)).toEqual([dropStackSkillsWithoutStack, dropPerAppClaudeInMonorepo])
     expect(dropStackSkillsWithoutStack).toMatchObject({ from: 1, to: 2 })
-    expect(harnessInstallerMeta).toMatchObject({ currentVersion: 5, migrations: harnessMigrations })
+    expect(harnessInstallerMeta).toMatchObject({ currentVersion: 6, migrations: harnessMigrations })
   })
 
   it('removes the untouched deposit and its mirror, and their fileHashes entries', async () => {
@@ -233,10 +233,11 @@ describe('harness migration v4 → v5: wire-delegation-capture', () => {
     ...overrides
   })
 
-  it('follows the CLAUDE.md move and ends the chain at the installer version', () => {
-    expect(harnessMigrations.at(-1)).toBe(wireDelegationCapture)
+  it('follows the CLAUDE.md move and is followed by the dependency security scan (#1384)', () => {
+    expect(harnessMigrations[3]).toBe(wireDelegationCapture)
     expect(wireDelegationCapture).toMatchObject({ from: 4, to: 5, name: 'wire-delegation-capture' })
-    expect(harnessInstallerMeta.currentVersion).toBe(wireDelegationCapture.to)
+    expect(harnessMigrations.at(-1)).toMatchObject({ from: wireDelegationCapture.to, name: 'add-dependency-security' })
+    expect(harnessInstallerMeta.currentVersion).toBe(harnessMigrations.at(-1)?.to)
   })
 
   it('merges the capture hooks and the delegation permissions into the settings a 1.0.1 harness left', async () => {

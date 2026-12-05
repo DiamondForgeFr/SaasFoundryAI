@@ -1,5 +1,5 @@
-import { readFile } from 'node:fs/promises'
-import { join, resolve } from 'node:path'
+import { access, lstat, mkdir, readFile, writeFile } from 'node:fs/promises'
+import { dirname, join, resolve } from 'node:path'
 
 import { blueprintsPath } from '../types'
 
@@ -50,6 +50,135 @@ export async function renderDependencySecurityWorkflow({ mainBranch, workingBran
   return template.replaceAll('{{SECURITY_PR_BRANCHES_JSON}}', JSON.stringify(pullRequestBranches)).replaceAll('{{SECURITY_PUSH_BRANCHES_JSON}}', JSON.stringify([working]))
 }
 
+/** The branches a project's workflow names, as the manifest and the builders know them. */
+export interface SecurityBranchSources {
+  mainBranch?: string
+  workflow?: { workingBranch?: string; releaseBranch?: string }
+}
+
+/**
+ * The branches the workflow runs on, resolved the one way for every deposit (a new project, a harness install, a module
+ * migration), so each renders the same bytes: the release branch the workflow declares (`releaseBranch`), else the main
+ * branch of the project, else `main`; and the working branch the workflow declares.
+ */
+export function resolveSecurityBranches({ mainBranch, workflow }: SecurityBranchSources): RenderDependencySecurityWorkflowParams {
+  return { mainBranch: workflow?.releaseBranch || mainBranch || 'main', workingBranch: workflow?.workingBranch || undefined }
+}
+
+/** One file of the scan as a project receives it. */
+export interface DependencySecurityFile {
+  /** Project-relative path. */
+  path: string
+  content: string
+  /**
+   * The project owns it once deposited: it is written when absent and never refreshed. The policy file holds the project's
+   * own reviewed findings; the script, its policy module and the workflow follow the CLI like the other harness deposits.
+   */
+  userOwned: boolean
+}
+
+/** The project-relative paths the harness tracks and refreshes (the policy file is the project's own). */
+export const DEPENDENCY_SECURITY_TRACKED_PATHS: readonly string[] = [DEPENDENCY_SCAN_SCRIPT, DEPENDENCY_POLICY_MODULE, DEPENDENCY_WORKFLOW_FILE]
+
+export interface DependencySecurityFilesParams extends RenderDependencySecurityWorkflowParams {
+  /**
+   * False for a project that holds the scan without its workflow (a refresh deposits what the project has): the workflow is left out.
+   * A project that has nothing to scan gets none of the files, and the caller never renders them. Default true.
+   */
+  workflow?: boolean
+}
+
+/**
+ * The files of the scan, rendered. Every deposit builds its files here, so `sf new`, a harness install and the module
+ * migration write the same bytes.
+ */
+export async function renderDependencySecurityFiles({ mainBranch, workingBranch, workflow = true }: DependencySecurityFilesParams): Promise<DependencySecurityFile[]> {
+  const read = (name: keyof typeof DEPENDENCY_SECURITY_TEMPLATES) => readFile(dependencySecurityTemplatePath(name), 'utf8')
+  const files: DependencySecurityFile[] = [
+    { path: DEPENDENCY_SCAN_SCRIPT, content: await read('script'), userOwned: false },
+    { path: DEPENDENCY_POLICY_MODULE, content: await read('policyModule'), userOwned: false }
+  ]
+  if (workflow) files.push({ path: DEPENDENCY_WORKFLOW_FILE, content: await renderDependencySecurityWorkflow({ mainBranch, workingBranch }), userOwned: false })
+  files.push({ path: DEPENDENCY_POLICY_FILE, content: await read('policy'), userOwned: true })
+  return files
+}
+
+export interface InstallDependencySecurityParams extends DependencySecurityFilesParams {
+  targetPath: string
+}
+
+export interface InstalledDependencySecurityFiles {
+  /** The project-relative paths written. */
+  written: string[]
+  /** The files the project already had under that name and that differ: left as they are, the CLI's version beside them in `<path>.saasfoundry.new`. */
+  sidecars: string[]
+}
+
+/**
+ * Write the scan into a project: the script, its policy module, the workflow and the policy file, each only where the project has
+ * no file of that name. A file already there that differs is the project's (a scan it had, an edit): it stays, and the CLI's version
+ * goes to `<path>.saasfoundry.new`, as the migration does. The caller decides whether the project gets the scan.
+ */
+export async function installDependencySecurity({ targetPath, ...params }: InstallDependencySecurityParams): Promise<InstalledDependencySecurityFiles> {
+  const result: InstalledDependencySecurityFiles = { written: [], sidecars: [] }
+  for (const file of await renderDependencySecurityFiles(params)) {
+    const destination = join(targetPath, file.path)
+    if (await pathExists(destination)) {
+      if (!file.userOwned && (await readFile(destination, 'utf8')) !== file.content) {
+        await writeFile(`${destination}.saasfoundry.new`, file.content)
+        result.sidecars.push(file.path)
+      }
+      continue
+    }
+    await mkdir(dirname(destination), { recursive: true })
+    await writeFile(destination, file.content)
+    result.written.push(file.path)
+  }
+  return result
+}
+
+/** A path of the scan that is a link or not the kind of file it should be: a write there would land elsewhere. */
+async function assertRealPath(path: string, kind: 'directory' | 'file'): Promise<void> {
+  const stat = await lstat(path).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') return undefined
+    throw error
+  })
+  if (!stat) return
+  const unsafe = stat.isSymbolicLink() || (kind === 'directory' ? !stat.isDirectory() : !stat.isFile() || stat.nlink > 1)
+  if (unsafe) throw new Error(`Unsafe harness path: ${path} must be a real ${kind}.`)
+}
+
+/**
+ * Refuse to write the scan through a link: `scripts/`, `scripts/saasfoundry/` and `security/` must be real directories and each of
+ * its files a plain file. Checked where the scan is written, never for a harness install or refresh that leaves it alone.
+ */
+export async function assertDependencySecurityWritePathsSafe(targetPath: string): Promise<void> {
+  const root = resolve(targetPath)
+  for (const directory of ['scripts', join('scripts', 'saasfoundry'), 'security', '.github', join('.github', 'workflows')]) await assertRealPath(join(root, directory), 'directory')
+  for (const path of [...DEPENDENCY_SECURITY_TRACKED_PATHS, DEPENDENCY_POLICY_FILE]) await assertRealPath(join(root, path), 'file')
+}
+
+/** Does the path belong to the scan the harness writes? */
+export function isDependencySecurityPath(path: string): boolean {
+  return DEPENDENCY_SECURITY_TRACKED_PATHS.includes(path) || path === DEPENDENCY_POLICY_FILE
+}
+
+/**
+ * What the project already holds of the scan: nothing, or the scan with or without its workflow. A refresh deposits what the
+ * project has and nothing else, so it never adds a workflow the project went without, nor the scan to a project that has none.
+ */
+export async function installedDependencySecurity(projectDir: string): Promise<false | { workflow: boolean }> {
+  if (!(await pathExists(join(projectDir, DEPENDENCY_SCAN_SCRIPT)))) return false
+  return { workflow: await pathExists(join(projectDir, DEPENDENCY_WORKFLOW_FILE)) }
+}
+
+async function pathExists(path: string): Promise<boolean> {
+  return access(path).then(
+    () => true,
+    () => false
+  )
+}
+
 interface PolicyModule {
   validatePolicy(raw: unknown): { exclude: string[]; documentation: string[] }
 }
@@ -74,8 +203,8 @@ async function projectExclusions(projectDir: string, policyModule: PolicyModule)
 
 /**
  * Does the project have something the scan can read: an npm lockfile or a go.mod (the same discovery the scan runs)? A
- * project with neither gets no workflow, and the reason says what was looked for and what was found instead, so `sf update`
- * can tell the developer why.
+ * project with neither gets none of the scan's files (so no workflow either), and the reason says what was looked for and what
+ * was found instead, so `sf update` can tell the developer why.
  */
 export async function planDependencySecurity(projectDir: string): Promise<DependencySecurityPlan> {
   const policyModule = require(join(SECURITY_SOURCE, 'dependency-policy.cjs')) as PolicyModule
@@ -92,4 +221,17 @@ export async function planDependencySecurity(projectDir: string): Promise<Depend
     install: false,
     reason: `the project has no package-lock.json and no go.mod, so there is nothing for the scan to read${hints.length > 0 ? `; ${hints.join('; ')}` : ''}`
   }
+}
+
+/**
+ * A harness project that had nothing to scan when the harness was installed (typically `sf new --profile harness` before the first
+ * `npm install`) does not get the scan when a lockfile appears: the migration ran once. This says so, once per update: the notice, or
+ * undefined when the project holds the scan or its policy, or still has nothing to scan.
+ */
+export async function missingDependencySecurityNotice(projectDir: string): Promise<string | undefined> {
+  if ((await installedDependencySecurity(projectDir)) || (await pathExists(join(projectDir, DEPENDENCY_POLICY_FILE)))) return undefined
+  const plan = await planDependencySecurity(projectDir)
+  if (!plan.install) return undefined
+  const found = [plan.npmRoots.length > 0 ? 'an npm lockfile' : '', plan.goModules.length > 0 ? 'a go.mod' : ''].filter(Boolean).join(' and ')
+  return `This project now has ${found} to scan but carries no dependency security scan: it had nothing to scan when the harness was installed, and the scan is added at install time only. See the Dependency security guide (guide/dependency-security in the documentation, \`sf docs\`).`
 }

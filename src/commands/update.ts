@@ -11,6 +11,13 @@ import { emailInstallerMeta, installEmailModule } from '../installers/email.inst
 import { installOptionalSkills } from '../installers/optional-skills.installer'
 import { installPwaModule, pwaInstallerMeta } from '../installers/pwa.installer'
 import { installSkills } from '../installers/skills.installer'
+import {
+  DEPENDENCY_POLICY_FILE,
+  assertDependencySecurityWritePathsSafe,
+  installedDependencySecurity,
+  isDependencySecurityPath,
+  missingDependencySecurityNotice
+} from '../installers/dependency-security'
 import { assertHarnessWritePathsSafe, computeHarnessFileHashes, harnessInstallerMeta, installHarness, isHarnessTrackedPath, mergeHarnessUserFiles } from '../installers/harness.installer'
 import { installSrsSkill } from '../installers/srs-skill.installer'
 import { installStorageModule } from '../installers/storage.installer'
@@ -116,9 +123,24 @@ function withoutSharedAgentHashes(hashes: Record<string, string>): Record<string
   return Object.fromEntries(Object.entries(hashes).filter(([path]) => !isSharedAgentPath(path)))
 }
 
-/** The three hash sets of a template refresh, without the shared agent paths it must never touch. */
+/**
+ * The policy of the dependency security scan, at the root of a project or of a repository under `apps/`. The scaffold deposits it as a template,
+ * but it is the project's from then on: its `reviewed` entries are what the team accepted, and a refresh must not replace them, nor leave a
+ * `.saasfoundry.new` proposal of the default every release.
+ */
+function isDependencyPolicyPath(path: string): boolean {
+  const normalized = path.replaceAll('\\', '/')
+  return normalized === DEPENDENCY_POLICY_FILE || /^apps\/[^/]+\/security\/dependencies\.json$/.test(normalized)
+}
+
+/**
+ * The three hash sets of a template refresh, without the shared agent paths it must never touch, and without the policy file of the scan
+ * wherever the project already has one (written when absent, never rewritten: a project without one still gets it, as an added file).
+ */
 export function comparableTemplateHashes(baseHashes: Record<string, string>, currentHashes: Record<string, string>, targetHashes: Record<string, string>): FileHashComparison {
-  return { baseHashes: withoutSharedAgentHashes(baseHashes), currentHashes: withoutSharedAgentHashes(currentHashes), targetHashes: withoutSharedAgentHashes(targetHashes) }
+  const withoutOwned = (hashes: Record<string, string>): Record<string, string> =>
+    Object.fromEntries(Object.entries(withoutSharedAgentHashes(hashes)).filter(([path]) => !(isDependencyPolicyPath(path) && path in currentHashes)))
+  return { baseHashes: withoutOwned(baseHashes), currentHashes: withoutOwned(currentHashes), targetHashes: withoutOwned(targetHashes) }
 }
 
 export const DEPENDENCY_REFRESH_JOURNAL = '.saasfoundry-dependency-refresh.json'
@@ -1023,7 +1045,9 @@ async function depositHarnessInTempDir(
       mainBranch: manifest.mainBranch,
       workflow: overrides?.workflow ?? manifest.workflow,
       advancedSkills: overrides?.advancedSkills ?? manifest.modules?.advancedSkills ?? [],
-      stackPresent: hasTechnicalStack(manifest) || isCliSourceRepository(process.cwd())
+      stackPresent: hasTechnicalStack(manifest) || isCliSourceRepository(process.cwd()),
+      // The temp dir is empty: the live project says whether it has the dependency security scan to refresh.
+      dependencySecurity: await installedDependencySecurity('.')
     })
     if (manifest.tools?.srs?.enabled) {
       await installSrsSkill({ targetPath: tempDir })
@@ -1087,6 +1111,15 @@ function logAgentInstructionsSummary(summary: SelectedAgentInstructionsSummary):
   if (summary.removed.length) console.log(chalk.green(`    ${summary.removed.length} shared copy(ies) no longer generated, removed (${describeHosts(summary.removed)})`))
   if (summary.conflicts.length) console.log(chalk.yellow(`    ${summary.conflicts.length} edited file(s) left as they are (${describeHosts(summary.conflicts)})`))
   console.log()
+}
+
+/**
+ * What a harness refresh checks before it writes a file: the harness paths are real, and when the file is one of the dependency security
+ * scan, so are the paths of the scan. A project whose `scripts/` or `security/` is a link keeps the rest of its harness refreshed.
+ */
+async function beforeHarnessWrite(path: string): Promise<void> {
+  await assertHarnessWritePathsSafe('.')
+  if (isDependencySecurityPath(path.replaceAll('\\', '/'))) await assertDependencySecurityWritePathsSafe('.')
 }
 
 interface RefreshHarnessOptions {
@@ -1193,7 +1226,7 @@ async function refreshHarnessDeposits(
       }
     } else {
       spinner.start('Refreshing harness deposits...')
-      const { applied, conflicts, added } = await applyFileUpdates(updates, tempDir, spinner, effectiveStrategy, async () => assertHarnessWritePathsSafe('.'))
+      const { applied, conflicts, added } = await applyFileUpdates(updates, tempDir, spinner, effectiveStrategy, beforeHarnessWrite)
       spinner.succeed(chalk.green('Harness refresh complete.'))
 
       if (applied.length > 0) console.log(chalk.green(`  ${applied.length} file(s) updated in place`))
@@ -1413,6 +1446,12 @@ async function updateCommandInternal(opts: UpdateCommandOptions = {}) {
       if (!dryRun) {
         await persistManifest()
       }
+    }
+
+    // A harness project that had nothing to scan when the harness was installed does not get the scan when a lockfile appears: say so.
+    if (!isScaffoldManifest(manifest) && manifest.modules?.harness) {
+      const notice = await missingDependencySecurityNotice('.')
+      if (notice) console.log(chalk.yellow(`  ${notice}\n`))
     }
 
     // Materialise the language block on projects that predate it, so the knob is
@@ -1981,7 +2020,7 @@ async function updateCommandInternal(opts: UpdateCommandOptions = {}) {
             if (conservative) {
               updates = updates.map((u) => (u.action === 'update' ? { ...u, action: 'conflict' as const } : u))
             }
-            await applyFileUpdates(updates, deposit.tempDir, moduleSpinner, conservative ? 'save-new' : conflictStrategy, async () => assertHarnessWritePathsSafe('.'))
+            await applyFileUpdates(updates, deposit.tempDir, moduleSpinner, conservative ? 'save-new' : conflictStrategy, beforeHarnessWrite)
             const instructions = await mergeHarnessUserFiles({
               targetPath: '.',
               projectName: manifest.projectName,
