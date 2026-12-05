@@ -17,9 +17,12 @@ Le contrôle trouve les écosystèmes du projet (chaque lockfile npm avec ses wo
 
 - Un **projet généré** (`sf new`) reçoit les quatre fichiers : la racine du monorepo, et chaque dépôt d'un multirepo. `sf update` les apporte à un projet généré plus tôt par le rafraîchissement des
   templates, comme tout nouveau fichier de template.
-- Un **projet harness seul** (`sf new --profile harness`, `sf update`) les reçoit quand il a un lockfile npm ou un `go.mod`. Un projet qui n'a ni l'un ni l'autre ne reçoit **aucun workflow**, et
-  `sf new` ou `sf update` dit pourquoi : le contrôle n'a rien à lire. Le module harness passe de la version 5 à la version 6 avec la migration `add-dependency-security` (voir
+- Un **projet harness seul** (`sf new --profile harness`, `sf update`) les reçoit quand il a un lockfile npm ou un `go.mod`. Un projet qui n'a ni l'un ni l'autre ne reçoit **aucun des quatre
+  fichiers**, et `sf new` ou `sf update` dit pourquoi : le contrôle n'a rien à lire. Le module harness passe de la version 5 à la version 6 avec la migration `add-dependency-security` (voir
   [Mettre à jour les projets](/fr/guide/updating-projects)).
+- **Le contrôle n'est ajouté qu'à l'installation, pour l'instant.** Un projet harness seul qui n'avait rien à contrôler quand le harness a été installé (typiquement `sf new --profile harness` avant le
+  premier `npm install`) ne reçoit pas le contrôle quand un lockfile apparaît plus tard. `sf update` le lui dit (le projet a maintenant quelque chose à contrôler et ne porte aucun contrôle) et renvoie
+  ici ; une version ultérieure ajoutera le contrôle aux projets existants.
 - Un fichier de ce nom que le harness n'a pas écrit, ou que vous avez modifié, reste tel quel : la version de la CLI va dans `<chemin>.saasfoundry.new` et vous la fusionnez. `sf update --dry-run`
   liste ce qui serait écrit.
 
@@ -85,14 +88,14 @@ node scripts/saasfoundry/dependency-scan.cjs --root ../autre-projet
 }
 ```
 
-| Clé                    | Sens                                                                                                                                                                               |
-| ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `scanners.npm`         | Le npm que le contrôle utilise. Une version complète (`11.21.3`) ou un préfixe (`11`, toute 11.x). Le workflow l'installe ; tout autre npm donne le code 2                         |
-| `scanners.govulncheck` | La version exacte de `govulncheck`, installée avec `go install` avant le contrôle                                                                                                  |
-| `failOn`               | La sévérité minimale qui bloque : `low`, `moderate`, `high` (défaut) ou `critical`. Un constat de sévérité inconnue compte comme l'atteignant                                      |
-| `documentation`        | Les dossiers dont les dépendances ne servent qu'à la documentation. Un constat y est signalé, pas bloquant                                                                         |
-| `exclude`              | Les dossiers que le contrôle ne lit jamais : une fixture de test, un template. Un `package.json` avec des dépendances et sans lockfile hors de ces dossiers est `missing-lockfile` |
-| `reviewed`             | Les constats que vous acceptez pour l'instant, chacun avec `advisory` (un identifiant GHSA, CVE ou GO), `reason` et `expires` (une date, `AAAA-MM-JJ`)                             |
+| Clé                    | Sens                                                                                                                                                                                                                                                                                                                                               |
+| ---------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `scanners.npm`         | Le npm que le contrôle utilise. Une version complète (`11.21.3`) ou un préfixe (`11`, toute 11.x). Le workflow l'installe ; tout autre npm donne le code 2                                                                                                                                                                                         |
+| `scanners.govulncheck` | La version exacte de `govulncheck`, installée avec `go install` avant le contrôle                                                                                                                                                                                                                                                                  |
+| `failOn`               | La sévérité minimale qui bloque : `low`, `moderate`, `high` (défaut) ou `critical`. Un constat de sévérité inconnue compte comme l'atteignant                                                                                                                                                                                                      |
+| `documentation`        | Les dossiers dont les dépendances ne servent qu'à la documentation. Un constat y est signalé, pas bloquant                                                                                                                                                                                                                                         |
+| `exclude`              | Les dossiers où le contrôle ne cherche ni lockfile, ni `go.mod`, ni `package.json` : une fixture de test, un template. Il n'exclut pas un workspace npm qu'un lockfile liste : ce workspace est audité avec son lockfile, où qu'il soit. Un `package.json` avec des dépendances et sans lockfile, hors des dossiers exclus, est `missing-lockfile` |
+| `reviewed`             | Les constats que vous acceptez pour l'instant, chacun avec `advisory` (un identifiant GHSA, CVE ou GO), `reason` et `expires` (une date, `AAAA-MM-JJ`)                                                                                                                                                                                             |
 
 ```json
 "reviewed": [
@@ -119,9 +122,12 @@ registre npm, `vuln.go.dev`). Aucune autre donnée du projet ne quitte le runner
 - **`npm audit` ne voit que le lockfile.** Une copie d'une bibliothèque embarquée dans un paquet lui est invisible : par exemple le DOMPurify qu'embarque l'éditeur Monaco n'est pas un paquet de
   l'arbre, donc un avis sur DOMPurify n'est pas signalé contre lui. Le contrôle ne peut pas trouver ce qu'aucun lockfile ne liste. Gardez ces copies en tête quand vous lisez un résultat vert, et
   suivez-les à la main (une entrée `reviewed` ne peut pas couvrir ce qui n'est jamais signalé).
-- Lockfiles npm seulement : un projet qui utilise `yarn.lock` ou `pnpm-lock.yaml` n'a pas de lockfile npm, ne reçoit aucun workflow, et un de ses `package.json` qui déclare des dépendances est
-  `missing-lockfile` quand le contrôle tourne.
+- Lockfiles npm seulement : un projet qui utilise `yarn.lock` ou `pnpm-lock.yaml` n'a pas de lockfile npm, donc un projet harness seul de ce genre ne reçoit aucun des fichiers du contrôle, et un de
+  ses `package.json` qui déclare des dépendances est `missing-lockfile` quand le contrôle tourne.
 - Go : le contrôle analyse la plateforme hôte du runner ; le code compilé seulement pour une autre plateforme n'est pas analysé.
+- Chaîne d'outils Go : `govulncheck` juge la bibliothèque standard par rapport au Go sur lequel il tourne. Le workflow installe le Go que demande le `go.mod` de la racine. Un projet à plusieurs
+  modules, ou dont les modules sont seulement dans des sous-dossiers, est jugé avec une seule chaîne d'outils pour tous (celle de la racine, sinon la dernière stable) : la politique ne peut pas
+  épingler une version de Go par module.
 - Le workflow tourne sur `ubuntu-latest` ; le script n'est pas testé sous Windows.
 
 ## La voie de cycle de vie de ce dépôt
