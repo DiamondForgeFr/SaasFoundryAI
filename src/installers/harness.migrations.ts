@@ -11,7 +11,14 @@ import { hasTechnicalStack } from '../project-capabilities'
 import { SaaSFoundryManifest, isScaffoldManifest } from '../types'
 import { hashFileContent } from '../utils'
 import { STACK_SKILLS } from './core-skills.installer'
-import { DEPENDENCY_SCAN_SCRIPT, DependencySecurityFile, planDependencySecurity, renderDependencySecurityFiles, resolveSecurityBranches } from './dependency-security'
+import {
+  DEPENDENCY_SCAN_SCRIPT,
+  DependencySecurityFile,
+  assertDependencySecurityWritePathsSafe,
+  planDependencySecurity,
+  renderDependencySecurityFiles,
+  resolveSecurityBranches
+} from './dependency-security'
 
 /** Where a deposited skill lives: the Claude copy first, then the shared-agent mirror projected from it. */
 const SKILL_ROOTS = ['.claude/skills', '.agents/skills'] as const
@@ -264,6 +271,8 @@ export const addDependencySecurity: ModuleMigration = {
       console.log(chalk.yellow(`  Dependency security scan not installed: ${decision.reason}.`))
       return
     }
+    // The scan is written here: a link in the way of its files stops the migration, which the update reports, and nothing else of the harness
+    await assertDependencySecurityWritePathsSafe(projectDir)
     const files = await renderDependencySecurityFiles(resolveSecurityBranches({ mainBranch: manifest.mainBranch, workflow: manifest.workflow }))
     const fileHashes: Record<string, string> = {}
     const installed: string[] = []
@@ -282,7 +291,8 @@ export const addDependencySecurity: ModuleMigration = {
         await writeMigratedFile(projectDir, file.path, file.content, manifest)
         installed.push(file.path)
       }
-      fileHashes[file.path] = hashFileContent(file.content)
+      // A baseline is for a file the refresh follows: the policy file is the project's own, it has none
+      if (!file.userOwned) fileHashes[file.path] = hashFileContent(file.content)
     }
     if (installed.length > 0) console.log(chalk.gray(`  Installed the dependency security scan: ${installed.join(', ')}. Its policy is security/dependencies.json.`))
     for (const path of sidecars) console.log(chalk.yellow(`  Kept ${path}, which the harness did not write: the scan's version is in ${path}.saasfoundry.new — merge it, or keep your own scan.`))
