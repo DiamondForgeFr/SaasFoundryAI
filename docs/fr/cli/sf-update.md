@@ -319,6 +319,22 @@ templates : un changement de template ne transforme jamais un fichier déjà mis
 Prévisualisez : `sf update --dry-run` liste le fichier sous `harnessSettings` du rapport (`merged`, `created`, `sidecar`), ou dans l'aperçu de la migration `wire-delegation-capture` en attente quand
 le harness est encore sous la v5.
 
+### Le contrôle de sécurité des dépendances (harness v6)
+
+Un projet installé avant le contrôle n'en a aucun. La migration harness v5 → v6 (`add-dependency-security`) dépose `scripts/saasfoundry/dependency-scan.cjs`,
+`scripts/saasfoundry/dependency-policy.cjs`, `security/dependencies.json` et `.github/workflows/dependency-security.yml`, avec les mêmes octets que `sf new`, et enregistre les références de ce qu'elle
+a écrit pour que le prochain rafraîchissement suive la CLI.
+
+- Un **projet harness seul** sans lockfile npm ni `go.mod` ne reçoit rien, et la mise à jour dit pourquoi : le contrôle n'a rien à lire.
+- Le contrôle n'est ajouté qu'à l'installation, pour l'instant : un projet qui n'avait rien à contrôler à ce moment-là et a quelque chose plus tard apprend par `sf update` qu'il ne porte aucun
+  contrôle, et rien n'est installé. Une version ultérieure ajoutera le contrôle aux projets existants.
+- Un fichier de ce nom que le harness n'a pas écrit, ou que vous avez modifié, reste tel quel ; la version de la CLI va dans `<chemin>.saasfoundry.new`.
+- `security/dependencies.json` est à vous : écrit s'il est absent, jamais réécrit.
+- Un **projet généré** reçoit les mêmes fichiers par le rafraîchissement des templates, comme tout nouveau fichier de template.
+
+Prévisualiser : `sf update --dry-run` liste les fichiers dans l'aperçu de la migration `add-dependency-security` en attente. La politique et ce qui bloque sont décrits dans
+[Sécurité des dépendances](/fr/guide/dependency-security).
+
 ### Limite d'instructions de Codex
 
 Codex charge l'`AGENTS.md` de chaque dossier, de la racine Git jusqu'à celui où il démarre, et cesse d'ajouter des fichiers dès que la taille cumulée atteint `project_doc_max_bytes`, 32 Kio par

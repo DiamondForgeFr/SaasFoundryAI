@@ -307,6 +307,21 @@ comparison: a template change never turns a file the merge brought up to date in
 Preview it: `sf update --dry-run` lists the file under `harnessSettings` of the report (`merged`, `created`, `sidecar`), or in the preview of the pending `wire-delegation-capture` migration when the
 harness is still below v5.
 
+### The dependency security scan (harness v6)
+
+A project installed before the scan has none. The harness v5 → v6 migration (`add-dependency-security`) deposits `scripts/saasfoundry/dependency-scan.cjs`, `scripts/saasfoundry/dependency-policy.cjs`,
+`security/dependencies.json` and `.github/workflows/dependency-security.yml`, with the same bytes `sf new` writes, and records the baselines of what it wrote so the next refresh follows the CLI.
+
+- A **harness-only project** with no npm lockfile and no `go.mod` gets nothing, and the update says why: the scan has nothing to read.
+- The scan is added at install time only, for now: a project that had nothing to scan then and has something later is told by `sf update` that it carries no scan, and nothing is installed. A later
+  version adds the scan to existing projects.
+- A file of that name that the harness did not write, or that you edited, stays as it is; the CLI's version goes to `<path>.saasfoundry.new`.
+- `security/dependencies.json` is yours: written when absent, never rewritten.
+- A **generated project** receives the same files through the template refresh, like any new template file.
+
+Preview it: `sf update --dry-run` lists the files in the preview of the pending `add-dependency-security` migration. The policy and what blocks are described in
+[Dependency security](/guide/dependency-security).
+
 ### Codex instruction limit
 
 Codex loads the `AGENTS.md` of every directory from the Git root down to where it starts, and stops adding files once the combined size reaches `project_doc_max_bytes`, 32 KiB by default. What it cuts
