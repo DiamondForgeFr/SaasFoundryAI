@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process'
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { delimiter, join, relative } from 'node:path'
 
@@ -49,6 +49,12 @@ function matchesPin(pin: string, installed: string): boolean {
 
 const pinnedNpmPrefixes = new Map<string, string>()
 
+/** Remove the temporary directories that hold the pinned npm the lane installed: at the end of the process, or when a spec asks. */
+export function removePinnedNpmPrefixes(): void {
+  for (const prefix of pinnedNpmPrefixes.values()) rmSync(prefix, { recursive: true, force: true })
+  pinnedNpmPrefixes.clear()
+}
+
 /**
  * The environment the scan runs in: the lane's own, with the npm the policy pins first on the PATH when the lane's npm is
  * another one. The scan refuses any other npm (`scanner-version`), and the image's npm moves with its Node release.
@@ -70,25 +76,29 @@ function scanEnvironment(projectDir: string, runner: ScanRunner, baseEnv: NodeJS
     prefix = mkdtempSync(join(tmpdir(), 'sf-lane-npm-'))
     const install = runner('npm', ['install', '--prefix', prefix, `npm@${pin}`, '--no-audit', '--no-fund'], { cwd: projectDir, env: baseEnv, timeoutMs: INSTALL_TIMEOUT_MS })
     if (install.status !== 0) throw new Error(`The npm ${pin} the dependency scan pins could not be installed for the lane: ${(install.stderr || install.error || '').slice(-500)}`)
+    if (pinnedNpmPrefixes.size === 0) process.once('exit', removePinnedNpmPrefixes)
     pinnedNpmPrefixes.set(pin, prefix)
   }
   return { ...baseEnv, PATH: `${join(prefix, 'node_modules', '.bin')}${delimiter}${baseEnv.PATH ?? ''}` }
 }
 
 const carriesScan = (directory: string): boolean => existsSync(join(directory, SCAN_SCRIPT)) && existsSync(join(directory, POLICY_FILE))
+const holdsDependencies = (directory: string): boolean => ['package.json', 'package-lock.json', 'go.mod'].some((name) => existsSync(join(directory, name)))
 
 /**
  * The directories of a generated project that carry the scan: the project root (a monorepo, or a single repository), else each
- * repository under `apps/` (a multirepo, where every repository is a project of its own).
+ * repository under `apps/` (a multirepo, where every repository is a project of its own). A repository under `apps/` that holds
+ * dependencies and does not carry the scan is reported apart: a builder that stopped depositing it must fail the lane, not shrink it.
  */
-function scanRoots(projectDir: string): string[] {
-  if (carriesScan(projectDir)) return [projectDir]
+function scanRoots(projectDir: string): { roots: string[]; uncovered: string[] } {
+  if (carriesScan(projectDir)) return { roots: [projectDir], uncovered: [] }
   const apps = join(projectDir, 'apps')
-  if (!existsSync(apps)) return []
-  return readdirSync(apps, { withFileTypes: true })
-    .filter((entry) => entry.isDirectory() && carriesScan(join(apps, entry.name)))
+  if (!existsSync(apps)) return { roots: [], uncovered: [] }
+  const repositories = readdirSync(apps, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory())
     .map((entry) => join(apps, entry.name))
     .sort()
+  return { roots: repositories.filter(carriesScan), uncovered: repositories.filter((directory) => !carriesScan(directory) && holdsDependencies(directory)) }
 }
 
 /**
@@ -98,14 +108,22 @@ function scanRoots(projectDir: string): string[] {
  */
 export function runInstalledDependencyScan(projectDir: string, options: { runner?: ScanRunner; env?: NodeJS.ProcessEnv } = {}): AssertionResult[] {
   const runner = options.runner ?? defaultScanRunner
-  const roots = scanRoots(projectDir)
-  if (roots.length === 0) {
+  const { roots, uncovered } = scanRoots(projectDir)
+  if (roots.length === 0 && uncovered.length === 0) {
     return [{ passed: false, message: `FAIL: the generated project has no dependency scan (${SCAN_SCRIPT} and ${POLICY_FILE} are both expected, at its root or in each repository under apps/)` }]
   }
+  const missing: AssertionResult[] = uncovered.map((directory) => ({
+    passed: false,
+    message: `FAIL: ${relative(projectDir, directory)} holds dependencies and has no dependency scan (${SCAN_SCRIPT} and ${POLICY_FILE} are both expected)`
+  }))
+  return [...missing, ...scanRepositories(projectDir, roots, runner, options.env ?? process.env)]
+}
+
+function scanRepositories(projectDir: string, roots: string[], runner: ScanRunner, env: NodeJS.ProcessEnv): AssertionResult[] {
   return roots.flatMap((root) => {
     const label = root === projectDir ? '' : `${relative(projectDir, root)}: `
     try {
-      return scanOne(root, runner, options.env ?? process.env).map((result) => ({ ...result, message: result.message.replace(/^(OK|FAIL): /, `$1: ${label}`) }))
+      return scanOne(root, runner, env).map((result) => ({ ...result, message: result.message.replace(/^(OK|FAIL): /, `$1: ${label}`) }))
     } catch (error) {
       throw new Error(`${label}${(error as Error).message}`)
     }

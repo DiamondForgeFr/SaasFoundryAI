@@ -17,8 +17,11 @@ a policy that says what blocks.
 
 - A **generated project** (`sf new`) receives the four files: the monorepo root, and each repository of a multirepo. `sf update` brings them to a project generated earlier through the template
   refresh, like any new template file.
-- A **harness-only project** (`sf new --profile harness`, `sf update`) receives them when it has an npm lockfile or a `go.mod`. A project with neither gets **no workflow**, and `sf new` or `sf update`
-  prints why: the scan has nothing to read. The harness module goes from version 5 to 6 with the `add-dependency-security` migration (see [Updating projects](/guide/updating-projects)).
+- A **harness-only project** (`sf new --profile harness`, `sf update`) receives them when it has an npm lockfile or a `go.mod`. A project with neither gets **none of the four files**, and `sf new` or
+  `sf update` prints why: the scan has nothing to read. The harness module goes from version 5 to 6 with the `add-dependency-security` migration (see [Updating projects](/guide/updating-projects)).
+- **The scan is added at install time only, for now.** A harness-only project that had nothing to scan when the harness was installed (typically `sf new --profile harness` before the first
+  `npm install`) does not get the scan when a lockfile appears later. `sf update` tells it so (the project now has something to scan and carries no scan) and points here; a later version adds the scan
+  to existing projects.
 - A file of that name that the harness did not write, or that you edited, stays as it is: the CLI's version goes to `<path>.saasfoundry.new` and you merge it. `sf update --dry-run` lists what would be
   written.
 
@@ -82,14 +85,14 @@ node scripts/saasfoundry/dependency-scan.cjs --root ../other-project
 }
 ```
 
-| Key                    | Meaning                                                                                                                                             |
-| ---------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `scanners.npm`         | The npm the scan runs. A full version (`11.21.3`) or a prefix (`11`, any 11.x). The workflow installs it; any other npm is exit 2                   |
-| `scanners.govulncheck` | The exact `govulncheck` version, installed with `go install` before the scan                                                                        |
-| `failOn`               | The lowest severity that blocks: `low`, `moderate`, `high` (default) or `critical`. A finding of unknown severity counts as meeting it              |
-| `documentation`        | Directories whose dependencies only serve the documentation. A finding there is reported, not blocking                                              |
-| `exclude`              | Directories the scan never reads: a test fixture, a template. A `package.json` with dependencies and no lockfile outside them is `missing-lockfile` |
-| `reviewed`             | Findings you accept for now, each with `advisory` (a GHSA, CVE or GO id), `reason` and `expires` (a date, `YYYY-MM-DD`)                             |
+| Key                    | Meaning                                                                                                                                                                                                                                                                                                                                               |
+| ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `scanners.npm`         | The npm the scan runs. A full version (`11.21.3`) or a prefix (`11`, any 11.x). The workflow installs it; any other npm is exit 2                                                                                                                                                                                                                     |
+| `scanners.govulncheck` | The exact `govulncheck` version, installed with `go install` before the scan                                                                                                                                                                                                                                                                          |
+| `failOn`               | The lowest severity that blocks: `low`, `moderate`, `high` (default) or `critical`. A finding of unknown severity counts as meeting it                                                                                                                                                                                                                |
+| `documentation`        | Directories whose dependencies only serve the documentation. A finding there is reported, not blocking                                                                                                                                                                                                                                                |
+| `exclude`              | Directories where the scan looks for no lockfile, no `go.mod` and no `package.json`: a test fixture, a template. It does not exclude an npm workspace that a lockfile lists: that workspace is audited with its lockfile, wherever it is. A `package.json` with dependencies and no lockfile, outside the excluded directories, is `missing-lockfile` |
+| `reviewed`             | Findings you accept for now, each with `advisory` (a GHSA, CVE or GO id), `reason` and `expires` (a date, `YYYY-MM-DD`)                                                                                                                                                                                                                               |
 
 ```json
 "reviewed": [
@@ -116,9 +119,11 @@ The scan downloads its pinned scanners (the npm registry for npm, the Go module 
 - **`npm audit` only sees the lockfile.** A copy of a library bundled inside a package is invisible to it: for example the DOMPurify that the Monaco editor embeds is not a package of the tree, so an
   advisory on DOMPurify is not reported against it. The scan cannot find what no lockfile lists. Keep such bundles in mind when you read a green result, and track them by hand (a `reviewed` entry
   cannot cover what is never reported).
-- npm lockfiles only: a project that uses `yarn.lock` or `pnpm-lock.yaml` has no npm lockfile, gets no workflow, and a `package.json` of it that declares dependencies is `missing-lockfile` when the
-  scan runs.
+- npm lockfiles only: a project that uses `yarn.lock` or `pnpm-lock.yaml` has no npm lockfile, so a harness-only project of that kind gets none of the scan's files, and a `package.json` of it that
+  declares dependencies is `missing-lockfile` when the scan runs.
 - Go: the scan analyses the host platform of the runner; code compiled only for another platform is not analysed.
+- Go toolchain: `govulncheck` judges the standard library against the Go it runs on. The workflow sets up the Go that the root `go.mod` asks for. A project with several modules, or modules only in
+  subdirectories, is judged against one toolchain for all of them (the root one, else the latest stable): the policy cannot pin a Go version per module.
 - The workflow runs on `ubuntu-latest`; the script is not tested on Windows.
 
 ## The lifecycle lane of this repository
