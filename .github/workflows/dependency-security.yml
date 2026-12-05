@@ -39,8 +39,16 @@ jobs:
           if [ -n "$pin" ]; then
             npm install --global "npm@${pin}"
           fi
-      - name: Set up Go for govulncheck
-        if: ${{ hashFiles('**/go.mod') != '' }}
+      # govulncheck judges the standard library against the Go it runs on: the version the root go.mod asks for, as the project builds with it.
+      - name: Set up Go for govulncheck, as the root go.mod asks
+        if: ${{ hashFiles('go.mod') != '' }}
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      # No root go.mod: the modules are in subdirectories, and the latest stable Go is the one every module is judged against.
+      - name: Set up Go for govulncheck, latest stable
+        if: ${{ hashFiles('go.mod') == '' && hashFiles('**/go.mod') != '' }}
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: stable

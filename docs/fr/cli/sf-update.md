@@ -326,6 +326,8 @@ Un projet installé avant le contrôle n'en a aucun. La migration harness v5 →
 a écrit pour que le prochain rafraîchissement suive la CLI.
 
 - Un **projet harness seul** sans lockfile npm ni `go.mod` ne reçoit rien, et la mise à jour dit pourquoi : le contrôle n'a rien à lire.
+- Le contrôle n'est ajouté qu'à l'installation, pour l'instant : un projet qui n'avait rien à contrôler à ce moment-là et a quelque chose plus tard apprend par `sf update` qu'il ne porte aucun
+  contrôle, et rien n'est installé. Une version ultérieure ajoutera le contrôle aux projets existants.
 - Un fichier de ce nom que le harness n'a pas écrit, ou que vous avez modifié, reste tel quel ; la version de la CLI va dans `<chemin>.saasfoundry.new`.
 - `security/dependencies.json` est à vous : écrit s'il est absent, jamais réécrit.
 - Un **projet généré** reçoit les mêmes fichiers par le rafraîchissement des templates, comme tout nouveau fichier de template.

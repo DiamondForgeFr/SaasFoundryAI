@@ -313,6 +313,8 @@ A project installed before the scan has none. The harness v5 → v6 migration (`
 `security/dependencies.json` and `.github/workflows/dependency-security.yml`, with the same bytes `sf new` writes, and records the baselines of what it wrote so the next refresh follows the CLI.
 
 - A **harness-only project** with no npm lockfile and no `go.mod` gets nothing, and the update says why: the scan has nothing to read.
+- The scan is added at install time only, for now: a project that had nothing to scan then and has something later is told by `sf update` that it carries no scan, and nothing is installed. A later
+  version adds the scan to existing projects.
 - A file of that name that the harness did not write, or that you edited, stays as it is; the CLI's version goes to `<path>.saasfoundry.new`.
 - `security/dependencies.json` is yours: written when absent, never rewritten.
 - A **generated project** receives the same files through the template refresh, like any new template file.

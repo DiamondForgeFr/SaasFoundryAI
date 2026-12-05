@@ -13,7 +13,8 @@ interface ScanProcess {
 
 type ScanRunner = (command: string, args: string[], options: { cwd: string; env: NodeJS.ProcessEnv; timeoutMs: number }) => ScanProcess
 
-const { installScanForValidation, runInstalledDependencyScan } = require('../../../../tests/docker/dependency-scan') as {
+const { installScanForValidation, removePinnedNpmPrefixes, runInstalledDependencyScan } = require('../../../../tests/docker/dependency-scan') as {
+  removePinnedNpmPrefixes: () => void
   installScanForValidation: (root: string, templatesDirectory: string) => void
   runInstalledDependencyScan: (projectDir: string, options?: { runner?: ScanRunner; env?: NodeJS.ProcessEnv }) => AssertionResult[]
 }
@@ -147,6 +148,48 @@ describe('the dependency scan of the lifecycle lane (replaces its own npm audit)
     expect(scanned).toEqual([join(project, 'apps/demo-api'), join(project, 'apps/demo-web')])
     expect(results.map((result) => result.message.split(' the installed')[0])).toEqual(['OK: apps/demo-api:', 'OK: apps/demo-web:'])
     expect(results.every((result) => result.passed)).toBe(true)
+  })
+
+  it('fails for a repository of a multirepo that holds dependencies and has no scan, instead of scanning one repository fewer', () => {
+    const carries = (app: string) => {
+      mkdirSync(join(project, 'apps', app, 'scripts/saasfoundry'), { recursive: true })
+      mkdirSync(join(project, 'apps', app, 'security'), { recursive: true })
+      writeFileSync(join(project, 'apps', app, 'scripts/saasfoundry/dependency-scan.cjs'), '')
+      writeFileSync(join(project, 'apps', app, 'security/dependencies.json'), JSON.stringify({ version: 1, scanners: {} }))
+    }
+    carries('demo-api')
+    mkdirSync(join(project, 'apps/demo-web'), { recursive: true })
+    writeFileSync(join(project, 'apps/demo-web/package-lock.json'), '{}')
+    mkdirSync(join(project, 'apps/notes'), { recursive: true }) // a directory that holds no dependency is not a repository to scan
+
+    const results = runInstalledDependencyScan(project, { runner: runner({}), env: { PATH: '/usr/bin' } })
+
+    expect(results.map((result) => [result.passed, result.message.split(' (')[0]])).toEqual([
+      [false, 'FAIL: apps/demo-web holds dependencies and has no dependency scan'],
+      [true, 'OK: apps/demo-api: the installed dependency scan found no blocking finding']
+    ])
+  })
+
+  it('does not look for a scan under apps/ of a monorepo, whose root carries it', () => {
+    installScan()
+    mkdirSync(join(project, 'apps/web'), { recursive: true })
+    writeFileSync(join(project, 'apps/web/package.json'), '{}')
+
+    const results = runInstalledDependencyScan(project, { runner: runner({}), env: { PATH: '/usr/bin' } })
+
+    expect(results).toHaveLength(1)
+    expect(results[0].passed).toBe(true)
+  })
+
+  it('removes the temporary directory of the pinned npm it installed', () => {
+    installScan('11.21.3')
+    runInstalledDependencyScan(project, { runner: runner({}, '10.9.2'), env: { PATH: '/usr/bin' } })
+    const prefix = String(calls[calls.length - 1].env.PATH?.split(delimiter)[0]).replace(/[\\/]node_modules[\\/]\.bin$/, '')
+    expect(existsSync(prefix)).toBe(true)
+
+    removePinnedNpmPrefixes()
+
+    expect(existsSync(prefix)).toBe(false)
   })
 
   it('names the repository of a multirepo whose scan could not run', () => {
