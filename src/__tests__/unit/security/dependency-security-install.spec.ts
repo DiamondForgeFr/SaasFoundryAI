@@ -9,9 +9,11 @@ import {
   DEPENDENCY_SCAN_SCRIPT,
   DEPENDENCY_SECURITY_TRACKED_PATHS,
   DEPENDENCY_WORKFLOW_FILE,
+  assertDependencySecurityWritePathsSafe,
   dependencySecurityTemplatePath,
   installDependencySecurity,
   installedDependencySecurity,
+  missingDependencySecurityNotice,
   renderDependencySecurityFiles,
   renderDependencySecurityWorkflow,
   resolveSecurityBranches
@@ -91,19 +93,28 @@ describe('the dependency security deposit', () => {
   })
 
   describe('installDependencySecurity', () => {
-    it('writes the scan, and the policy only when the project has none', async () => {
+    it('writes the scan, and never replaces a file the project already has: its own policy, and a script or workflow of the same name', async () => {
       await put(DEPENDENCY_POLICY_FILE, '{ "version": 1, "reviewed": [] }\n')
-      await put(DEPENDENCY_SCAN_SCRIPT, 'old script\n')
+      await put(DEPENDENCY_SCAN_SCRIPT, 'a script of our own\n')
 
-      const written = await installDependencySecurity({ targetPath: dir, mainBranch: 'main' })
+      const { written, sidecars } = await installDependencySecurity({ targetPath: dir, mainBranch: 'main' })
 
-      expect(written).toEqual([DEPENDENCY_SCAN_SCRIPT, DEPENDENCY_POLICY_MODULE, DEPENDENCY_WORKFLOW_FILE])
-      expect(await read(DEPENDENCY_SCAN_SCRIPT)).toBe(readFileSync(dependencySecurityTemplatePath('script'), 'utf8'))
+      expect(written).toEqual([DEPENDENCY_POLICY_MODULE, DEPENDENCY_WORKFLOW_FILE])
+      expect(sidecars).toEqual([DEPENDENCY_SCAN_SCRIPT])
+      expect(await read(DEPENDENCY_SCAN_SCRIPT)).toBe('a script of our own\n')
+      expect(await read(`${DEPENDENCY_SCAN_SCRIPT}.saasfoundry.new`)).toBe(readFileSync(dependencySecurityTemplatePath('script'), 'utf8'))
       expect(await read(DEPENDENCY_POLICY_FILE)).toBe('{ "version": 1, "reviewed": [] }\n')
+      expect(existsSync(join(dir, `${DEPENDENCY_POLICY_FILE}.saasfoundry.new`))).toBe(false)
+    })
+
+    it('leaves a file that is already the CLI one alone, without a sidecar', async () => {
+      await installDependencySecurity({ targetPath: dir, mainBranch: 'main' })
+      const second = await installDependencySecurity({ targetPath: dir, mainBranch: 'main' })
+      expect(second).toEqual({ written: [], sidecars: [] })
     })
 
     it('writes the policy of a project that has none, and no workflow when it is not wanted', async () => {
-      const written = await installDependencySecurity({ targetPath: dir, mainBranch: 'main', workflow: false })
+      const { written } = await installDependencySecurity({ targetPath: dir, mainBranch: 'main', workflow: false })
       expect(written).toEqual([DEPENDENCY_SCAN_SCRIPT, DEPENDENCY_POLICY_MODULE, DEPENDENCY_POLICY_FILE])
       expect(existsSync(join(dir, DEPENDENCY_WORKFLOW_FILE))).toBe(false)
     })
@@ -114,6 +125,31 @@ describe('the dependency security deposit', () => {
       expect(await installedDependencySecurity(dir)).toEqual({ workflow: false })
       await installDependencySecurity({ targetPath: dir, mainBranch: 'main' })
       expect(await installedDependencySecurity(dir)).toEqual({ workflow: true })
+    })
+  })
+
+  describe('the notice of a project that had nothing to scan', () => {
+    it('is given when a lockfile or a go.mod has appeared since, and the scan is absent', async () => {
+      await put('package-lock.json', LOCK)
+      await put('services/api/go.mod', 'module api\n')
+
+      const notice = await missingDependencySecurityNotice(dir)
+
+      expect(notice).toContain('This project now has an npm lockfile and a go.mod to scan but carries no dependency security scan')
+      expect(notice).toContain('guide/dependency-security')
+      // the fact and the guide only: no instruction to edit the manifest by hand or to roll a module version back
+      expect(notice).not.toMatch(/\.saasfoundry\.json|modules\.harness|version/)
+    })
+
+    it.each<[string, () => Promise<unknown>]>([
+      ['nothing to scan yet', () => rm(join(dir, 'package-lock.json'))],
+      ['the scan', () => installDependencySecurity({ targetPath: dir, mainBranch: 'main' })],
+      ['a policy of its own, without the script', () => put(DEPENDENCY_POLICY_FILE, '{"version":1}\n')]
+    ])('is not given to a project that has %s', async (_name, setup) => {
+      await put('package-lock.json', LOCK)
+      await setup()
+
+      expect(await missingDependencySecurityNotice(dir)).toBeUndefined()
     })
   })
 
@@ -132,10 +168,34 @@ describe('the dependency security deposit', () => {
       expect(hashes[DEPENDENCY_SCAN_SCRIPT]).toBe(hashFileContent(await read(DEPENDENCY_SCAN_SCRIPT)))
     })
 
-    it('refuses to write through a link', async () => {
+    it('refuses to write the scan through a link, and only the scan', async () => {
       await mkdir(join(dir, 'elsewhere'))
       await symlink(join(dir, 'elsewhere'), join(dir, 'security'))
-      await expect(assertHarnessWritePathsSafe(dir)).rejects.toThrow('Unsafe harness path')
+      await expect(assertDependencySecurityWritePathsSafe(dir)).rejects.toThrow('Unsafe harness path')
+      await expect(assertDependencySecurityWritePathsSafe(await mkdtemp(join(tmpdir(), 'sf-dependency-clean-')))).resolves.toBeUndefined()
+      // a link at `scripts/` or `security/` must not stop the rest of the harness from being installed or refreshed
+      await expect(assertHarnessWritePathsSafe(dir)).resolves.toBeUndefined()
+    })
+
+    it('does not write the scan through a link at scripts/, but installs the rest of the harness of a project with nothing to scan', async () => {
+      await mkdir(join(dir, 'elsewhere'))
+      await symlink(join(dir, 'elsewhere'), join(dir, 'scripts'))
+      const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => undefined)
+      const withScan = await mkdtemp(join(tmpdir(), 'sf-dependency-link-'))
+      try {
+        await installHarness({ targetPath: dir, projectName: 'acme', version: '1.4.0', mainBranch: 'main' })
+        expect(existsSync(join(dir, '.claude/skills/sf-git-commit/SKILL.md'))).toBe(true)
+
+        // the same link, in a project that has something to scan: the scan is what is refused, and nothing is written through the link
+        await mkdir(join(withScan, 'elsewhere'))
+        await symlink(join(withScan, 'elsewhere'), join(withScan, 'scripts'))
+        await writeFile(join(withScan, 'package-lock.json'), LOCK)
+        await expect(installHarness({ targetPath: withScan, projectName: 'acme', version: '1.4.0', mainBranch: 'main' })).rejects.toThrow('Unsafe harness path')
+        expect(existsSync(join(withScan, 'elsewhere/saasfoundry'))).toBe(false)
+      } finally {
+        warnSpy.mockRestore()
+        await rm(withScan, { recursive: true, force: true })
+      }
     })
 
     describe('installHarness', () => {
@@ -196,8 +256,23 @@ describe('the dependency security deposit', () => {
 
       const files = await renderDependencySecurityFiles({ mainBranch: 'main', workingBranch: 'develop' })
       for (const file of files) expect(await read(file.path)).toBe(file.content)
-      expect(patch).toEqual({ fileHashes: Object.fromEntries(files.map((file) => [file.path, hashFileContent(file.content)])) })
+      // a baseline for the files the refresh follows, none for the policy file, which is the project's own
+      expect(patch).toEqual({
+        fileHashes: Object.fromEntries(files.filter((file) => !file.userOwned).map((file) => [file.path, hashFileContent(file.content)]))
+      })
+      expect(Object.keys((patch as { fileHashes: Record<string, string> }).fileHashes)).not.toContain(DEPENDENCY_POLICY_FILE)
       expect(output()).toContain('Installed the dependency security scan')
+    })
+
+    it('stops at a link in the way of its files, before writing anything, and leaves a project without the scan alone', async () => {
+      await put('package-lock.json', LOCK)
+      await mkdir(join(dir, 'elsewhere'))
+      await symlink(join(dir, 'elsewhere'), join(dir, 'security'))
+
+      await expect(addDependencySecurity.up(dir, harnessManifest())).rejects.toThrow('Unsafe harness path')
+
+      expect(existsSync(join(dir, DEPENDENCY_SCAN_SCRIPT))).toBe(false)
+      expect(existsSync(join(dir, 'elsewhere/dependencies.json'))).toBe(false)
     })
 
     it('writes what `sf new` writes, byte for byte', async () => {
