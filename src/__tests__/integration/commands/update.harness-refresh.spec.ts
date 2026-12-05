@@ -1,5 +1,5 @@
 import { existsSync } from 'fs'
-import { mkdir, readFile, rm, writeFile } from 'fs/promises'
+import { mkdir, readFile, rm, symlink, writeFile } from 'fs/promises'
 import { tmpdir } from 'os'
 import { join } from 'path'
 
@@ -485,6 +485,39 @@ describe('updateCommand — harness deposits refresh (FLOW 1b)', () => {
 
       expect(existsSync(join(projectDir, SCRIPT))).toBe(false)
       expect(await readFile(manifestPath(), 'utf8')).toBe(before)
+    })
+
+    it('tells a project that had nothing to scan when the harness was installed, and has something since, that it carries no scan', async () => {
+      await installV5()
+      await updateCommand({ nonInteractive: true })
+      expect(existsSync(join(projectDir, SCRIPT))).toBe(false)
+      expect(output()).not.toContain('carries no dependency security scan')
+
+      await writeFile(join(projectDir, 'package-lock.json'), JSON.stringify({ name: 'acme', lockfileVersion: 3, packages: { '': { name: 'acme' } } }))
+      const before = await readFile(manifestPath(), 'utf8')
+      await updateCommand({ nonInteractive: true })
+
+      expect(output()).toContain('This project now has an npm lockfile to scan but carries no dependency security scan')
+      expect(output()).toContain('guide/dependency-security')
+      // it says the fact: it installs nothing, and tells no one to edit the manifest
+      expect(output()).not.toContain('modules.harness.version')
+      expect(existsSync(join(projectDir, SCRIPT))).toBe(false)
+      expect((await readManifest()).modules.harness).toEqual(JSON.parse(before).modules.harness)
+    })
+
+    it('does not stop the refresh of the rest of the harness for a link at security/, when there is nothing to scan', async () => {
+      const hashes = await installTrackedHarness()
+      const stalePath = '.claude/skills/sf-git-commit/SKILL.md'
+      await writeFile(join(projectDir, stalePath), 'old template content\n')
+      hashes[stalePath] = hashFileContent('old template content\n')
+      await mkdir(join(projectDir, 'elsewhere'))
+      await symlink(join(projectDir, 'elsewhere'), join(projectDir, 'security'))
+      await writeManifest({ modules: { harness: { version: harnessInstallerMeta.currentVersion, managed: true } }, workflow: { tool: 'none' }, fileHashes: hashes })
+
+      await updateCommand({ nonInteractive: true })
+
+      expect(await readFile(join(projectDir, stalePath), 'utf8')).not.toBe('old template content\n')
+      expect(process.exitCode).not.toBe(1)
     })
   })
 })

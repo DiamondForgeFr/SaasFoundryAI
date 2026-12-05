@@ -4,7 +4,7 @@ import { join, resolve, sep } from 'path'
 
 import { installClaudeDocs } from './claude-docs.installer'
 import { installCoreSkills } from './core-skills.installer'
-import { DEPENDENCY_POLICY_FILE, DEPENDENCY_SECURITY_TRACKED_PATHS, installDependencySecurity, planDependencySecurity, resolveSecurityBranches } from './dependency-security'
+import { DEPENDENCY_SECURITY_TRACKED_PATHS, assertDependencySecurityWritePathsSafe, installDependencySecurity, planDependencySecurity, resolveSecurityBranches } from './dependency-security'
 import { harnessMigrations } from './harness.migrations'
 import { installOptionalSkills } from './optional-skills.installer'
 import { installToolSkill } from './tool-skill.installer'
@@ -91,16 +91,8 @@ export async function assertHarnessWritePathsSafe(targetPath: string): Promise<v
   })
   if (githubStat?.isSymbolicLink() || (githubStat && !githubStat.isDirectory())) throw new Error(`Unsafe harness path: ${githubRoot} must be a real directory.`)
   await inspectHarnessTree(join(githubRoot, 'workflows'))
-
-  // The dependency security scan lands in `scripts/saasfoundry/` and `security/`: a link in either place would send a write elsewhere.
-  for (const directory of ['scripts', join('scripts', 'saasfoundry'), 'security']) {
-    const stat = await lstat(join(root, directory)).catch((error: NodeJS.ErrnoException) => {
-      if (error.code === 'ENOENT') return undefined
-      throw error
-    })
-    if (stat && (stat.isSymbolicLink() || !stat.isDirectory())) throw new Error(`Unsafe harness path: ${join(root, directory)} must be a real directory.`)
-  }
-  for (const path of [...DEPENDENCY_SECURITY_TRACKED_PATHS, DEPENDENCY_POLICY_FILE]) await inspectHarnessTree(join(root, path))
+  // The paths of the dependency security scan are checked where it is written (assertDependencySecurityWritePathsSafe), not here: a
+  // project whose `scripts/` or `security/` is a link must still be able to have the rest of its harness installed and refreshed.
 }
 
 /**
@@ -291,7 +283,9 @@ export async function installHarness({
   const securityDeposit = dependencySecurity ?? (await decideDependencySecurity(targetPath))
   if (securityDeposit) {
     await assertHarnessWritePathsSafe(targetPath)
-    await installDependencySecurity({ targetPath, ...resolveSecurityBranches({ mainBranch, workflow }), workflow: securityDeposit.workflow })
+    await assertDependencySecurityWritePathsSafe(targetPath)
+    const { sidecars } = await installDependencySecurity({ targetPath, ...resolveSecurityBranches({ mainBranch, workflow }), workflow: securityDeposit.workflow })
+    for (const path of sidecars) console.warn(chalk.yellow(`  Kept ${path}, which the harness did not write: the scan's version is in ${path}.saasfoundry.new — merge it, or keep your own scan.`))
   }
 
   await assertHarnessWritePathsSafe(targetPath)
