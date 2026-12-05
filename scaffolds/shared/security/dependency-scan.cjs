@@ -139,7 +139,7 @@ function discover(root, policy) {
         if (entry.name === 'package-lock.json') found.npmRoots.push(relative)
         else if (entry.name === 'go.mod') found.goModules.push(relative)
         else if (entry.name === 'package.json') found.manifests.push(relative)
-        else if (OTHER_LOCKFILES.includes(entry.name)) found.foreignLocks.set(relative, entry.name)
+        else if (OTHER_LOCKFILES.includes(entry.name)) found.foreignLocks.set(relative, [...(found.foreignLocks.get(relative) ?? []), entry.name])
       }
     }
     for (const entry of entries) {
@@ -288,7 +288,7 @@ async function runScan({ root = process.cwd(), now = new Date(), env = process.e
           continue
         }
         if (!hasDependencies(manifest)) continue
-        const other = found.foreignLocks.get(location)
+        const other = (found.foreignLocks.get(location) ?? []).join(' and ')
         fail(
           'missing-lockfile',
           `${joinRelative(location, 'package.json')} declares dependencies but there is no package-lock.json${other ? ` (${other} found: this scan reads npm lockfiles only)` : ''}; add one, or list ${location === '.' ? 'the directory' : location} in "exclude"`
