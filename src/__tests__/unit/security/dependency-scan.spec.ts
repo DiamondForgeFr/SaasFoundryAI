@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join, relative, resolve } from 'node:path'
 
@@ -72,11 +72,25 @@ describe('dependency scan', () => {
     write('security/dependencies.json', defaultPolicy(overrides))
   }
 
+  /** Does the lockfile of this directory declare workspaces at its root, as npm reads them? */
+  function declaresWorkspaces(directory: string): boolean {
+    try {
+      const declared = JSON.parse(readFileSync(join(project, directory, 'package-lock.json'), 'utf8')).packages?.['']?.workspaces
+      return (Array.isArray(declared) ? declared : (declared?.packages ?? [])).length > 0
+    } catch {
+      return false
+    }
+  }
+
   /** A fake runner: the answers a healthy scan gets, unless `override` answers the call first. */
   function fakeRunner(override: (call: Call) => Partial<RunnerResult> | undefined = () => undefined): Runner {
     return async (command, args, options) => {
       const call: Call = { command: basename(command), args, cwd: relative(project, options.cwd ?? project) || '.', env: options.env ?? {} }
       calls.push(call)
+      // npm itself: `--workspaces` in a project whose root declares none is an error, whatever the lockfile lists
+      if (call.command === 'npm' && args[0] === 'audit' && args.includes('--workspaces') && !declaresWorkspaces(call.cwd)) {
+        return ok(JSON.stringify({ error: { summary: 'No workspaces found!', detail: '' } }), { code: 1 })
+      }
       const custom = override(call)
       if (custom) return { code: 0, signal: null, stdout: '', stderr: '', ...custom }
       if (call.command === 'npm' && args[0] === '--version') return ok('11.21.3\n')
@@ -290,7 +304,7 @@ describe('dependency scan', () => {
     it('but not for a package.json that has no dependency, is a workspace of a lockfile, or sits in an excluded directory', async () => {
       writePolicy({ exclude: ['tests/fixtures'] })
       write('package.json', { name: 'root', workspaces: ['apps/*'] })
-      write('package-lock.json', { name: 'root', lockfileVersion: 3, packages: { '': { name: 'root' }, 'apps/web': { name: 'web', dependencies: { lodash: '4.17.20' } } } })
+      write('package-lock.json', { name: 'root', lockfileVersion: 3, packages: { '': { name: 'root', workspaces: ['apps/*'] }, 'apps/web': { name: 'web', dependencies: { lodash: '4.17.20' } } } })
       write('apps/web/package.json', { name: 'web', dependencies: { lodash: '4.17.20' } })
       write('tools/package.json', { name: 'tools', scripts: { build: 'x' } })
       write('tests/fixtures/app/package.json', { name: 'fixture', dependencies: { lodash: '4.17.20' } })
@@ -436,6 +450,43 @@ describe('dependency scan', () => {
     })
   })
 
+  describe('a project with `file:` dependencies and no workspace', () => {
+    // What npm writes for "shared": "file:../shared" and "lib": "file:vendor/lib": the lockfile lists both, linked like workspaces
+    const fileLock = {
+      name: 'app',
+      lockfileVersion: 3,
+      packages: {
+        '': { name: 'app', dependencies: { shared: 'file:../shared', lib: 'file:vendor/lib', lodash: '4.17.20' } },
+        '../shared': { name: 'shared', version: '1.0.0' },
+        'vendor/lib': { name: 'lib', version: '1.0.0' },
+        'node_modules/shared': { resolved: '../shared', link: true },
+        'node_modules/lib': { resolved: 'vendor/lib', link: true },
+        'node_modules/lodash': { version: '4.17.20' }
+      }
+    }
+
+    it('is audited without --workspaces, which npm refuses in a project that declares none', async () => {
+      writePolicy()
+      write('package-lock.json', fileLock)
+
+      const { report } = await scan()
+
+      expect(report).toMatchObject({ status: 'pass', exitCode: 0 })
+      expect(report.coverage[0]).toMatchObject({ status: 'scanned', workspaces: [] })
+      expect(calls.find((call) => call.args[0] === 'audit')?.args).toEqual(['audit', '--json', '--include=dev', '--include=optional', '--include=peer'])
+    })
+
+    it('still passes --workspaces to a project that declares them, and only the workspaces it declares', async () => {
+      writePolicy()
+      write('package-lock.json', { ...fileLock, packages: { ...fileLock.packages, '': { ...fileLock.packages[''], workspaces: ['apps/*'] }, 'apps/web': { name: 'web' } } })
+
+      const { report } = await scan()
+
+      expect(report.coverage[0]).toMatchObject({ status: 'scanned', workspaces: ['apps/web'] })
+      expect(calls.find((call) => call.args[0] === 'audit')?.args).toContain('--workspaces')
+    })
+  })
+
   describe('discovery', () => {
     it('finds every npm lockfile and go.mod, without following links or entering dependency, hidden and excluded directories', () => {
       write('package-lock.json', simpleLock)
@@ -552,6 +603,31 @@ describe('dependency scan', () => {
       expect(result.stdout).toContain('Dependency security: scanner-input-failure (exit 2)')
       expect(result.stdout).toContain('policy-missing: security/dependencies.json does not exist')
       expect(result.stdout).not.toContain(project)
+    })
+
+    describe('when its policy module is lost or broken (a file of the project, like the script)', () => {
+      let installed: string
+
+      beforeEach(() => {
+        installed = join(project, 'scripts/saasfoundry')
+        mkdirSync(installed, { recursive: true })
+        copyFileSync(SCRIPT, join(installed, 'dependency-scan.cjs'))
+      })
+
+      it.each([
+        ['missing', undefined, 'MODULE_NOT_FOUND'],
+        ['not loadable', "throw new Error('boom at /home/runner/work/app')", 'error']
+      ])('exits 2, never the 1 of an uncaught error, when the module is %s, and names no path', (_name, content, cause) => {
+        if (content) writeFileSync(join(installed, 'dependency-policy.cjs'), content)
+
+        const result = spawnSync('node', [join(installed, 'dependency-scan.cjs'), '--root', project], { encoding: 'utf8' })
+
+        expect(result.status).toBe(2)
+        expect(result.stderr).toContain('Dependency security: scanner-input-failure (exit 2)')
+        expect(result.stderr).toContain(`dependency-policy.cjs, which the scan needs beside itself, could not be loaded (${cause})`)
+        expect(result.stderr).not.toContain(project)
+        expect(result.stderr).not.toContain('/home/runner')
+      })
     })
 
     it('runs as a script: --help exits 0', () => {
