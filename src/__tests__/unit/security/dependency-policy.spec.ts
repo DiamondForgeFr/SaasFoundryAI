@@ -31,6 +31,7 @@ const {
   createRedactor,
   evaluatePolicy,
   fixedFromRange,
+  lockfileWorkspaces,
   normalizeAdvisoryId,
   normalizeGovulncheck,
   normalizeNpmAudit,
@@ -204,7 +205,24 @@ describe('createRedactor', () => {
   })
 
   it('does not take another directory for the root', () => {
-    expect(redact('/work/app-other/file')).toBe('[path]')
+    expect(redact('/srv/work/app-other/file')).toBe('[path]')
+  })
+
+  it('removes a path of a machine from its first directory on, however short', () => {
+    expect(redact('cannot open /tmp')).toBe('cannot open [path]')
+    expect(redact('in /usr/local/lib/node_modules/npm/index.js')).toBe('in [path]')
+    expect(redact('at /github/workspace/package-lock.json')).toBe('at [path]')
+  })
+
+  it('leaves a route of an advisory title alone', () => {
+    const title = 'SSRF in /api/proxy through /v1/users/{id} and /healthz'
+    expect(redact(title)).toBe(title)
+  })
+
+  it('does not take the name of the git author for a secret', () => {
+    const git = createRedactor({ env: { GIT_AUTHOR_NAME: 'Jane Developer', GIT_AUTHOR_EMAIL: 'jane@example.com', NODE_AUTH_TOKEN: 'secret-token-1', AWS_SECRET_ACCESS_KEY: 'aws-secret-value' } })
+    expect(git('commit by Jane Developer, jane@example.com')).toBe('commit by Jane Developer, jane@example.com')
+    expect(git('sent secret-token-1 and aws-secret-value')).toBe('sent *** and ***')
   })
 
   it.each([
@@ -242,6 +260,33 @@ describe('createRedactor', () => {
     'range >=1.0.0 <2.0.0 and a/b and 1/2'
   ])('leaves %p alone', (text) => {
     expect(redact(text)).toBe(text)
+  })
+})
+
+describe('lockfileWorkspaces', () => {
+  const lock = (root: Record<string, unknown>, paths: string[]) => ({ lockfileVersion: 3, packages: { '': root, ...Object.fromEntries(paths.map((path) => [path, { name: path }])) } })
+
+  it('lists the directories the root declares as workspaces, inside the lockfile root', () => {
+    expect(lockfileWorkspaces(lock({ workspaces: ['apps/*', 'packages/**'] }, ['apps/web', 'apps/api', 'packages/a/b', 'tools/x', 'node_modules/left-pad']))).toEqual([
+      'apps/api',
+      'apps/web',
+      'packages/a/b'
+    ])
+    expect(lockfileWorkspaces(lock({ workspaces: { packages: ['./docs/'] } }, ['docs']))).toEqual(['docs'])
+  })
+
+  it('honours a negated pattern', () => {
+    expect(lockfileWorkspaces(lock({ workspaces: ['apps/*', '!apps/legacy'] }, ['apps/web', 'apps/legacy']))).toEqual(['apps/web'])
+  })
+
+  it('takes a `file:` dependency for no workspace: a lockfile lists it, linked like one, and the project has no workspace', () => {
+    // What npm writes for "shared": "file:../shared" and "lib": "file:vendor/lib" in a project that declares no workspaces
+    const file = lock({ name: 'app', dependencies: { shared: 'file:../shared', lib: 'file:vendor/lib' } }, ['../shared', 'vendor/lib'])
+    expect(lockfileWorkspaces(file)).toEqual([])
+  })
+
+  it('takes neither a link outside the lockfile root nor a link the patterns do not declare for a workspace', () => {
+    expect(lockfileWorkspaces(lock({ workspaces: ['apps/*'] }, ['apps/web', '../shared', 'vendor/lib']))).toEqual(['apps/web'])
   })
 })
 

@@ -14,7 +14,8 @@
  *     "scanners": { "npm": "11.21.3", "govulncheck": "v1.10.0" },   the pinned versions the scan runs
  *     "failOn": "high",                                              the lowest severity that blocks: low, moderate, high, critical
  *     "documentation": [],                                           directories whose dependencies only serve the documentation
- *     "exclude": [],                                                 directories the scan never reads
+ *     "exclude": [],                                                 directories where the scan looks for no lockfile and no go.mod
+ *                                                                    (an npm workspace that a lockfile lists is audited with it, wherever it is)
  *     "reviewed": [ { "advisory": "GHSA-xxxx-xxxx-xxxx", "reason": "why it is accepted", "expires": "2027-01-31" } ]
  *   }
  *
@@ -188,7 +189,10 @@ function pinMatches(pin, installed) {
 // Text from a scanner or an advisory database is data, never trusted for what it prints: it is cleaned and bounded before it
 // reaches a report, and anything that looks like a machine path, an environment value or a token is removed.
 
-const SECRET_NAME = /(?:TOKEN|SECRET|PASSWORD|PASSWD|PASSPHRASE|CREDENTIAL|API_?KEY|AUTH|PRIVATE|COOKIE|_PAT$)/i
+// A whole word of the name, so that GIT_AUTHOR_NAME is not taken for an AUTH secret
+const SECRET_NAME = /(?:^|_)(?:TOKEN|SECRET|PASSWORD|PASSWD|PASSPHRASE|CREDENTIALS?|API_?KEY|AUTH|AUTHORIZATION|PRIVATE|COOKIE|PAT)(?:_|$)/i
+/** The first directory of an absolute path of a machine: what a leaked path starts with, as opposed to a route such as /api/proxy. */
+const MACHINE_ROOTS = 'tmp|home|Users|var|etc|usr|opt|root|private|mnt|srv|proc|run|snap|nix|Volumes|github|__w|builds|workspaces?|cygdrive'
 const TOKEN_PATTERNS = [
   /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b/g,
   /\bgithub_pat_[A-Za-z0-9_]{20,}\b/g,
@@ -234,7 +238,7 @@ function createRedactor({ roots = [], env = {} } = {}) {
       .replace(/file:\/\/[^\s'"`<>]*/gi, '[path]')
       .replace(/\b[A-Za-z]:(?:\\\\|\\|\/)[^\s'"`<>]*/g, '[path]')
       .replace(/(?<![\w.:/~@-])~[\\/][^\s'"`<>]*/g, '[path]')
-      .replace(/(?<![\w.:/~@%+-])\/(?!\/)[^\s'"`<>()[\]{},;|]+/g, '[path]')
+      .replace(new RegExp(`(?<![\\w.:/~@%+-])\\/(?:${MACHINE_ROOTS})(?![\\w.-])[^\\s'"\`<>()[\\]{},;|]*`, 'g'), '[path]')
   }
 }
 
@@ -255,10 +259,32 @@ const stripV = (version) => (typeof version === 'string' ? version.replace(/^v/,
 // npm
 // ---------------------------------------------------------------------------------------------------------------------
 
-/** The directories of the npm workspaces a lockfile lists: its `packages` entries that are not under a node_modules directory. */
+/** A workspace pattern of package.json (`apps/*`, `packages/**`) as a test on a lockfile directory. */
+function workspacePatternTest(pattern) {
+  const normalized = pattern.trim().replace(/^\.\//, '').replace(/\/+$/, '')
+  const source = normalized
+    .split('/')
+    .map((segment) => (segment === '**' ? '.*' : segment.split('*').map(escapeRegExp).join('[^/]*')))
+    .join('/')
+  const test = new RegExp(`^${source}$`)
+  return (directory) => test.test(directory)
+}
+
+/**
+ * The directories of the npm workspaces a lockfile lists. A lockfile lists more than workspaces under its `packages`: a `file:`
+ * dependency is there too (`../shared`, `vendor/lib`), linked like a workspace. A directory is a workspace only when it sits inside the
+ * lockfile root and a workspace pattern of the root declares it, so `npm audit --workspaces` is never asked for workspaces the project
+ * does not have (npm answers "No workspaces found!").
+ */
 function lockfileWorkspaces(lock) {
+  const declared = lock.packages?.['']?.workspaces
+  const patterns = (Array.isArray(declared) ? declared : Array.isArray(declared?.packages) ? declared.packages : []).filter((pattern) => typeof pattern === 'string' && pattern.trim() !== '')
+  const included = patterns.filter((pattern) => !pattern.startsWith('!')).map(workspacePatternTest)
+  const excluded = patterns.filter((pattern) => pattern.startsWith('!')).map((pattern) => workspacePatternTest(pattern.slice(1)))
+  if (included.length === 0) return []
   return Object.keys(lock.packages ?? {})
-    .filter((key) => key !== '' && !key.includes('node_modules/'))
+    .filter((key) => key !== '' && !key.includes('node_modules/') && !key.startsWith('../') && !key.startsWith('/') && !/^[A-Za-z]:/.test(key))
+    .filter((key) => included.some((test) => test(key)) && !excluded.some((test) => test(key)))
     .sort()
 }
 

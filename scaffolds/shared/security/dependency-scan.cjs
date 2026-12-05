@@ -27,7 +27,22 @@ const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
 
-const policyModule = require('./dependency-policy.cjs')
+/**
+ * The policy module is a file of the project like the script: a project can lose or break it. A script that cannot start must say
+ * so with the exit code 2 (the scan could not give a verdict), not with the code 1 Node gives an uncaught error, which means "blocked".
+ */
+function loadPolicyModule() {
+  try {
+    return require('./dependency-policy.cjs')
+  } catch (error) {
+    if (require.main !== module) throw error
+    const cause = error && typeof error.code === 'string' ? error.code : 'error'
+    process.stderr.write(`Dependency security: scanner-input-failure (exit 2)\n  - policy-module: dependency-policy.cjs, which the scan needs beside itself, could not be loaded (${cause})\n`)
+    process.exit(2)
+  }
+}
+
+const policyModule = loadPolicyModule()
 const { STATUS, ScanInputError, buildReport, cleanLine, createRedactor, isInside, lockfileWorkspaces, normalizeGovulncheck, normalizeNpmAudit, pinMatches, validatePolicy } = policyModule
 
 const POLICY_FILE = 'security/dependencies.json'
