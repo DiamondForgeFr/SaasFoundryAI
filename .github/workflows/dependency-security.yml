@@ -53,5 +53,38 @@ jobs:
         with:
           go-version: stable
           cache: false
+      # The report goes to the runner's temporary directory: outside the checkout, so the scan never reads its own output.
       - name: Scan the dependencies
-        run: node scripts/saasfoundry/dependency-scan.cjs
+        run: node scripts/saasfoundry/dependency-scan.cjs --out "$RUNNER_TEMP/dependency-security"
+      # The scan writes report.json and report.md on every verdict. A run that never reached it (a step before failed, the script is gone,
+      # the job timed out) still leaves a report that says the scan could not give a verdict: never an empty artifact, never a pass.
+      - name: Write a report if the scan wrote none
+        if: ${{ always() }}
+        shell: bash
+        run: |
+          directory="$RUNNER_TEMP/dependency-security"
+          mkdir -p "$directory"
+          if [ ! -f "$directory/report.json" ]; then
+            reason="workflow: the scan wrote no report; read the log of the scan step"
+            printf '{"schema":1,"status":"scanner-input-failure","exitCode":2,"generatedAt":"%s","coverage":[],"findings":[],"reasons":["%s"],"notes":[]}\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$reason" > "$directory/report.json"
+            printf '# Dependency security\n\nStatus: **scanner-input-failure** (exit code 2)\n\nThe scan could not give a verdict.\n\n## Reasons\n\n- %s\n' "$reason" > "$directory/report.md"
+          fi
+      - name: Show the report in the job summary
+        if: ${{ always() }}
+        shell: bash
+        run: |
+          if [ -f "$RUNNER_TEMP/dependency-security/report.md" ]; then
+            cat "$RUNNER_TEMP/dependency-security/report.md" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Dependency security: no report.md was written." >> "$GITHUB_STEP_SUMMARY"
+          fi
+      # The artifact is named after the run and its attempt: a re-run of the job uploads under a name of its own, and a reader that wants
+      # the reports of a project matches dependency-security-*. report.json is at its root.
+      - name: Upload the report
+        if: ${{ always() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: dependency-security-${{ github.run_number }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/dependency-security
+          if-no-files-found: error
+          retention-days: 30
