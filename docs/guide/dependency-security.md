@@ -8,17 +8,19 @@ a policy that says what blocks.
 
 ## What `sf new` and `sf update` install
 
-| File                                        | Role                                                                                 | Who owns it                               |
-| ------------------------------------------- | ------------------------------------------------------------------------------------ | ----------------------------------------- |
-| `scripts/saasfoundry/dependency-scan.cjs`   | The scan                                                                             | The CLI: `sf update` refreshes it         |
-| `scripts/saasfoundry/dependency-policy.cjs` | The rules the scan applies and how a scanner's output becomes findings               | The CLI: `sf update` refreshes it         |
-| `security/dependencies.json`                | The policy of the project: pinned scanners, severity, directories, reviewed findings | You: written when absent, never rewritten |
-| `.github/workflows/dependency-security.yml` | The workflow and its job, both named `Dependency security`                           | The CLI: `sf update` refreshes it         |
+| File                                                | Role                                                                                 | Who owns it                               |
+| --------------------------------------------------- | ------------------------------------------------------------------------------------ | ----------------------------------------- |
+| `scripts/saasfoundry/dependency-scan.cjs`           | The scan                                                                             | The CLI: `sf update` refreshes it         |
+| `scripts/saasfoundry/dependency-policy.cjs`         | The rules the scan applies and how a scanner's output becomes findings               | The CLI: `sf update` refreshes it         |
+| `scripts/saasfoundry/dependency-report.schema.json` | The JSON Schema of `report.json`: what a tool can rely on when it reads the report   | The CLI: `sf update` refreshes it         |
+| `security/dependencies.json`                        | The policy of the project: pinned scanners, severity, directories, reviewed findings | You: written when absent, never rewritten |
+| `.github/workflows/dependency-security.yml`         | The workflow and its job, both named `Dependency security`                           | The CLI: `sf update` refreshes it         |
 
-- A **generated project** (`sf new`) receives the four files: the monorepo root, and each repository of a multirepo. `sf update` brings them to a project generated earlier through the template
+- A **generated project** (`sf new`) receives the five files: the monorepo root, and each repository of a multirepo. `sf update` brings them to a project generated earlier through the template
   refresh, like any new template file.
-- A **harness-only project** (`sf new --profile harness`, `sf update`) receives them when it has an npm lockfile or a `go.mod`. A project with neither gets **none of the four files**, and `sf new` or
-  `sf update` prints why: the scan has nothing to read. The harness module goes from version 5 to 6 with the `add-dependency-security` migration (see [Updating projects](/guide/updating-projects)).
+- A **harness-only project** (`sf new --profile harness`, `sf update`) receives them when it has an npm lockfile or a `go.mod`. A project with neither gets **none of the five files**, and `sf new` or
+  `sf update` prints why: the scan has nothing to read. The harness module goes from version 5 to 6 with the `add-dependency-security` migration (see [Updating projects](/guide/updating-projects)). A
+  project that already holds the scan from before its report gets the schema file with the next `sf update`, like any file of the harness the CLI starts to track.
 - **The scan is added at install time only, for now.** A harness-only project that had nothing to scan when the harness was installed (typically `sf new --profile harness` before the first
   `npm install`) does not get the scan when a lockfile appears later. `sf update` tells it so (the project now has something to scan and carries no scan) and points here; a later version adds the scan
   to existing projects.
@@ -28,8 +30,11 @@ a policy that says what blocks.
 ## The workflow
 
 `Dependency security / Dependency security` runs on pull requests into the working branch and the release branch, on pushes to the working branch, every week, and on demand. It installs the npm the
-policy pins, sets up Go only when the project has a `go.mod`, and runs the script. It only reads the repository (`contents: read`) and every action it uses is pinned to a commit. The branch names come
-from `.saasfoundry.json`.
+policy pins, sets up Go only when the project has a `go.mod`, and runs the script with `--out`, so the run leaves [a report](#the-report). It only reads the repository (`contents: read`) and every
+action it uses is pinned to a commit. The branch names come from `.saasfoundry.json`.
+
+After the scan, three steps run whatever the scan did, a failing run included: one writes a report if the scan wrote none, one shows `report.md` in the job summary, one uploads the report as an
+artifact.
 
 The weekly run matters: an advisory published overnight can block a project that did not change.
 
@@ -54,9 +59,12 @@ classify.
 
 | Exit code | Status                  | Meaning                                                                                    |
 | --------- | ----------------------- | ------------------------------------------------------------------------------------------ |
-| 0         | `pass`                  | Every scanner ran and nothing blocks                                                       |
-| 1         | `blocked`               | Every scanner ran and at least one finding blocks                                          |
+| 0         | `reported-only`         | Every scanner ran and nothing blocks                                                       |
+| 1         | `blocked-policy`        | Every scanner ran and at least one finding blocks                                          |
 | 2         | `scanner-input-failure` | Part of the scan could not run: **never 0**. The findings of what did run are still listed |
+
+The status names are the ones MoltenTerm's own scan reports, so a tool that reads one reads the other. Earlier versions of the scan named the first two `pass` and `blocked`; `sf update` brings the
+script, and with it the names, and a workflow that read `status` must read `exitCode`, which never changed.
 
 A scan that cannot run exits 2 whatever it found elsewhere. The reasons are named: no policy file, an invalid policy, no lockfile for a `package.json` that declares dependencies (`missing-lockfile`),
 a lockfile older than version 2, an npm or a `govulncheck` of another version than the pinned one (`scanner-version`), a registry or a vulnerability database that did not answer, a scanner that timed
@@ -68,7 +76,51 @@ The scan prints a summary. With `--json` it prints the whole result instead: sta
 node scripts/saasfoundry/dependency-scan.cjs            # summary
 node scripts/saasfoundry/dependency-scan.cjs --json     # the result as JSON
 node scripts/saasfoundry/dependency-scan.cjs --root ../other-project
+node scripts/saasfoundry/dependency-scan.cjs --out security-report   # the report files, in an empty directory
 ```
+
+## The report
+
+With `--out <directory>` the scan writes its report there, **whatever the verdict**: a pass, a block and a scan that could not run all leave the same files.
+
+| File          | For      | Holds                                                                                                                                        |
+| ------------- | -------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `report.json` | A tool   | The result: status, exit code, coverage, findings, reasons, notes, and the list of the raw outputs. Its format is the one `moltenterm` reads |
+| `report.md`   | A person | The same result in Markdown: the status, what was scanned, the blocking findings first, the reviewed and the reported ones                   |
+| `raw/*.json`  | A person | The output of each native scanner (`npm audit`, `govulncheck`), redacted, for when the summary is not enough                                 |
+
+The directory must be absent or empty: the scan refuses one that holds a file, with exit 2 and before it scans anything, so a report never mixes with another run's files. It writes `report.json` last,
+as a whole file, so a reader that finds it finds a complete report. If it cannot write the files, it exits 2, never 0.
+
+**A finding** carries what a reader needs to act on it: `id`, `package`, `version`, `fixedVersion`, `severity`, `title`, `surface` (`shipped-runtime`, `developer-build-install` or `docs-only`),
+`published` (the day, for a Go advisory), and `verdict` (`blocked` or `reported`). It also carries what the policy did with it: `disposition` (`blocking`, `reviewed` or `reported`), `why`, the review
+when there is one, and the `location` of the lockfile or module it comes from. A reviewed finding is `reported`, never `blocked`, until its review expires.
+
+**The schema** is `scripts/saasfoundry/dependency-report.schema.json` (JSON Schema draft-07). It is the contract of the report: every field it holds, the three statuses and the exit code each one goes
+with, and the rule that a path is relative to the project. The scan writes no absolute path, environment value or token in any of the files, and the schema refuses a path that is absolute, that starts
+with `~` or `file:`, or that leaves the project.
+
+**A scan that could not start** still leaves a report. If the script crashes, or cannot load its policy module, it writes a minimal `scanner-input-failure` report that says why. If it never ran at all
+(a step before it failed, the job timed out), the workflow writes that report itself. The artifact is never empty, and a missing report never reads as a pass.
+
+### In CI
+
+The workflow writes the report to the runner's temporary directory, outside the checkout, so the scan never reads its own output, and then:
+
+- shows `report.md` in the **job summary**, so the verdict is on the run page without downloading anything. The Markdown is bounded: a project with thousands of findings lists the first 40 of each
+  group and says how many more `report.json` holds;
+- uploads the directory as the artifact **`dependency-security-<run number>-<run attempt>`**, with `report.json` at its root, for **30 days**. A re-run of the job uploads under a name of its own, and
+  a reader that wants the reports of a project matches `dependency-security-*`. The upload fails the step when there is nothing to upload, instead of warning.
+
+The report steps run on a failing run too: a blocked run is exactly the one whose report is read.
+
+Download an artifact with the GitHub CLI:
+
+```bash
+gh run download <run id> --name dependency-security-<run number>-<run attempt>
+```
+
+A tool that reads these reports needs nothing from the project but this: the artifact name, `report.json` at its root, and the format name `moltenterm`.
 
 ## The policy file
 
@@ -130,3 +182,6 @@ The scan downloads its pinned scanners (the npm registry for npm, the Go module 
 
 The Docker lifecycle lane used to run an `npm audit` of its own on each generated project. It now runs the scan the generated project carries, so the lane and the project share one policy: a high
 runtime advisory in a generated project fails the lane exactly as it fails the project's own CI. This repository also runs the same scan on itself, with its policy in `security/dependencies.json`.
+
+The lane runs the scan with `--out` and reads what it leaves, as the project's CI does: it checks `report.json` against the schema the project carries, expects `report.md` and each raw output the
+report lists, and decides on the report's `exitCode`, never on a status name. A report that does not validate is an error of the lane, so a scan that changes its format cannot go unseen.
