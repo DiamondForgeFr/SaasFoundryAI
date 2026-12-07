@@ -3,6 +3,7 @@ import { resolve } from 'node:path'
 const ROOT = resolve(__dirname, '../../../..')
 export const SECURITY_DIR = resolve(ROOT, 'scaffolds/shared/security')
 
+/** A finding as the scanners' output becomes it, before the policy: the policy module's own names (`fixed`, `summary`). */
 export interface Finding {
   id: string
   aliases: string[]
@@ -12,6 +13,7 @@ export interface Finding {
   fixed?: string
   severity: string
   summary: string
+  published?: string
   url?: string
   scope: string
   location: string
@@ -19,6 +21,30 @@ export interface Finding {
   paths?: string[]
   disposition?: string
   why?: string
+  review?: { reason: string; expires: string }
+  reviewExpired?: { reason: string; expires: string }
+}
+
+/** A finding as the report holds it: the names MoltenTerm's reader takes (`fixedVersion`, `title`, `surface`, `verdict`) beside the scan's own. */
+export interface ReportFinding {
+  id: string
+  aliases: string[]
+  ecosystem: string
+  package: string
+  version?: string
+  fixedVersion?: string
+  severity: string
+  title?: string
+  surface: string
+  published?: string
+  verdict: string
+  disposition: string
+  why: string
+  scope: string
+  location: string
+  url?: string
+  reachability?: string
+  paths?: string[]
   review?: { reason: string; expires: string }
   reviewExpired?: { reason: string; expires: string }
 }
@@ -41,9 +67,10 @@ export interface Report {
   policy: { file: string; failOn: string; reviewed: number }
   coverage: Array<{ ecosystem: string; scanner: string; location: string; file: string; workspaces?: string[]; status: string; code?: string }>
   counts: { total: number; blocking: number; reviewed: number; reported: number }
-  findings: Finding[]
+  findings: ReportFinding[]
   reasons: string[]
   notes: string[]
+  raw?: Array<{ scanner: string; location: string; file: string }>
 }
 
 export interface RunnerResult {
@@ -59,6 +86,7 @@ export type Runner = (command: string, args: string[], options: { cwd?: string; 
 export interface PolicyModule {
   EXIT_CODES: Record<string, number>
   STATUS: { PASS: string; BLOCKED: string; INPUT_FAILURE: string }
+  SURFACES: Record<string, string>
   ScanInputError: new (code: string, message: string) => Error & { code: string }
   buildReport: (input: { policy: Policy; coverage: unknown[]; failures: Array<{ code: string; message: string }>; findings: Finding[]; tools: Record<string, string>; now?: Date }) => Report
   cleanLine: (text: unknown, limit?: number) => string
@@ -71,19 +99,28 @@ export interface PolicyModule {
   normalizeNpmAudit: (input: { output: string; lock: unknown; lockRoot: string; policy: Policy }) => { findings: Finding[]; packages: number }
   parseJsonStream: (text: string) => Array<Record<string, unknown>>
   pinMatches: (pin: unknown, installed: unknown) => boolean
+  toReportFinding: (finding: Finding) => ReportFinding
   validatePolicy: (raw: unknown) => Policy
+}
+
+export interface RawOutput {
+  name: string
+  scanner: string
+  location: string
+  text: string
 }
 
 export interface ScanModule {
   POLICY_FILE: string
   discover: (root: string, policy: Policy) => { npmRoots: string[]; goModules: string[]; manifests: string[]; unreadable: string[] }
+  formatMarkdown: (report: Report) => string
   formatSummary: (report: Report) => string
   main: (argv: string[], io?: { out?: (text: string) => void; err?: (text: string) => void; runner?: Runner; env?: Record<string, string | undefined>; now?: Date }) => Promise<number>
-  parseArguments: (argv: string[]) => { root?: string; json?: boolean; help?: boolean; error?: string }
-  runScan: (options: { root?: string; now?: Date; env?: Record<string, string | undefined>; runner?: Runner; log?: (line: string) => void }) => Promise<{
-    report: Report
-    raw: Array<{ name: string; scanner: string; location: string; text: string }>
-  }>
+  parseArguments: (argv: string[]) => { root?: string; json?: boolean; out?: string; help?: boolean; error?: string }
+  prepareOutDirectory: (directory: string) => string
+  runScan: (options: { root?: string; now?: Date; env?: Record<string, string | undefined>; runner?: Runner; log?: (line: string) => void }) => Promise<{ report: Report; raw: RawOutput[] }>
+  writeFailureReport: (outDirectory: string, reason: string) => void
+  writeReportFiles: (directory: string, report: Report, raw: RawOutput[]) => Report
 }
 
 export const policyModule = require(resolve(SECURITY_DIR, 'dependency-policy.cjs')) as PolicyModule
@@ -202,6 +239,9 @@ export const TEXT_OSV = {
   details: 'Some `{braces}` and "quotes" in the details must not confuse the stream splitter.',
   database_specific: { url: 'https://pkg.go.dev/vuln/GO-2021-0113' }
 }
+
+/** The same advisory with the day the Go vulnerability database published it: an RFC 3339 moment, as `govulncheck -json` prints it. */
+export const PUBLISHED_TEXT_OSV = { ...TEXT_OSV, published: '2021-10-06T17:51:21Z' }
 
 export const calledFinding = {
   osv: 'GO-2021-0113',

@@ -1,5 +1,6 @@
 import { spawnSync } from 'node:child_process'
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { delimiter, join, relative } from 'node:path'
 
@@ -11,9 +12,14 @@ import { AssertionResult } from './assertions'
  * `security/dependencies.json`) instead of keeping an `npm audit` of its own, so the policy has one source. A runtime
  * dependency with a high or critical advisory that the policy does not record as reviewed fails the lane; a scan that
  * could not run is an error of the lane, never a pass.
+ *
+ * The lane reads the scan's report files, as the project's CI uploads them: `report.json` is checked against the schema the project
+ * carries (`scripts/saasfoundry/dependency-report.schema.json`), so a real scan gives evidence that the report holds its format,
+ * `report.md` and each raw output the report lists must exist, and the verdict is the report's `exitCode`, never a status name.
  */
 
 const SCAN_SCRIPT = 'scripts/saasfoundry/dependency-scan.cjs'
+const REPORT_SCHEMA = 'scripts/saasfoundry/dependency-report.schema.json'
 const POLICY_FILE = 'security/dependencies.json'
 const SCAN_TIMEOUT_MS = 20 * 60_000
 const INSTALL_TIMEOUT_MS = 5 * 60_000
@@ -35,9 +41,38 @@ export function defaultScanRunner(command: string, args: string[], options: { cw
 
 interface ScanReport {
   status: string
+  exitCode: number
   reasons: string[]
   counts: { total: number; blocking: number; reviewed: number; reported: number }
   coverage: Array<{ ecosystem: string; location: string; status: string }>
+  raw?: Array<{ file: string }>
+}
+
+interface SchemaValidator {
+  (data: unknown): boolean
+  errors?: Array<{ instancePath: string; message?: string }> | null
+}
+
+/**
+ * Compile the schema of the report with the ajv of the CLI: the lane runs from its own folder, whose runtime has no ajv, and the CLI
+ * (`CLI_PATH`) is installed with its development dependencies. Beside that, the repository this file sits in is the CLI too, which is
+ * where the unit specs find it, whatever directory they run from.
+ */
+function compileReportSchema(schemaFile: string): SchemaValidator {
+  const bases = [join(process.env.CLI_PATH || '/cli', 'package.json'), join(__dirname, '..', '..', 'package.json'), join(process.cwd(), 'package.json')]
+  const failures: string[] = []
+  for (const base of bases) {
+    let Ajv: new (options: { allErrors: boolean }) => { compile(schema: unknown): SchemaValidator }
+    try {
+      const loaded = createRequire(base)('ajv') as { default?: typeof Ajv } & typeof Ajv
+      Ajv = loaded.default ?? loaded
+    } catch (error) {
+      failures.push((error as Error).message.split('\n')[0])
+      continue
+    }
+    return new Ajv({ allErrors: true }).compile(JSON.parse(readFileSync(schemaFile, 'utf8')))
+  }
+  throw new Error(`ajv, which checks the report of the dependency scan against its schema, could not be loaded from the CLI (${failures.join('; ')})`)
 }
 
 /** A pin of fewer segments ("11") covers every version that starts with it, like the scan's own check. */
@@ -130,20 +165,52 @@ function scanRepositories(projectDir: string, roots: string[], runner: ScanRunne
   })
 }
 
-function scanOne(projectDir: string, runner: ScanRunner, baseEnv: NodeJS.ProcessEnv): AssertionResult[] {
-  const env = scanEnvironment(projectDir, runner, baseEnv)
-  const result = runner('node', [SCAN_SCRIPT, '--json'], { cwd: projectDir, env, timeoutMs: SCAN_TIMEOUT_MS })
+/** What a scan left in its output directory: its report, checked against the schema, and the files the report names. */
+function readScanReport(outDirectory: string, validate: SchemaValidator, result: ScanProcess): ScanReport {
+  const reportFile = join(outDirectory, 'report.json')
+  if (!existsSync(reportFile))
+    throw new Error(`The installed dependency scan wrote no report.json (exit ${result.status ?? result.error ?? 'unknown'}): ${(result.stderr || result.stdout).slice(-500)}`)
   let report: ScanReport
   try {
-    report = JSON.parse(result.stdout) as ScanReport
+    report = JSON.parse(readFileSync(reportFile, 'utf8')) as ScanReport
   } catch {
-    throw new Error(`The installed dependency scan printed no report (exit ${result.status ?? result.error ?? 'unknown'}): ${(result.stderr || result.stdout).slice(-500)}`)
+    throw new Error('The installed dependency scan wrote a report.json that is not JSON')
   }
+  if (!validate(report)) {
+    const problems = (validate.errors ?? []).slice(0, 5).map((error) => `${error.instancePath || '/'} ${error.message ?? 'is not valid'}`)
+    throw new Error(`The report.json of the installed dependency scan does not validate against ${REPORT_SCHEMA}: ${problems.join('; ')}`)
+  }
+  if (!existsSync(join(outDirectory, 'report.md'))) throw new Error('The installed dependency scan wrote no report.md')
+  for (const entry of report.raw ?? []) {
+    if (!existsSync(join(outDirectory, entry.file))) throw new Error(`The installed dependency scan lists ${entry.file} in its report and wrote no such file`)
+  }
+  if (result.status !== report.exitCode) throw new Error(`The installed dependency scan exited ${result.status ?? result.error ?? 'unknown'} and its report says ${report.exitCode}`)
+  return report
+}
 
-  if (report.status === 'scanner-input-failure') throw new Error(`The installed dependency scan could not run: ${report.reasons.join('; ')}`)
-  if (report.status === 'blocked') return [{ passed: false, message: `FAIL: the installed dependency scan blocks this project\n${report.reasons.map((reason) => `  - ${reason}`).join('\n')}` }]
-  const scanned = report.coverage.filter((entry) => entry.status === 'scanned').map((entry) => `${entry.ecosystem} ${entry.location}`)
-  return [{ passed: true, message: `OK: the installed dependency scan found no blocking finding (${scanned.join(', ')}; ${report.counts.reported} reported, ${report.counts.reviewed} reviewed)` }]
+function scanOne(projectDir: string, runner: ScanRunner, baseEnv: NodeJS.ProcessEnv): AssertionResult[] {
+  const schemaFile = join(projectDir, REPORT_SCHEMA)
+  if (!existsSync(schemaFile)) return [{ passed: false, message: `FAIL: the generated project carries no ${REPORT_SCHEMA}, which checks the report of its dependency scan` }]
+  const validate = compileReportSchema(schemaFile)
+  const env = scanEnvironment(projectDir, runner, baseEnv)
+  const outDirectory = mkdtempSync(join(tmpdir(), 'sf-lane-report-'))
+  try {
+    const result = runner('node', [SCAN_SCRIPT, '--out', outDirectory], { cwd: projectDir, env, timeoutMs: SCAN_TIMEOUT_MS })
+    const report = readScanReport(outDirectory, validate, result)
+
+    // The verdict is the exit code of the report: a status name that changes must never turn a blocked project into a pass.
+    if (report.exitCode === 2) throw new Error(`The installed dependency scan could not run: ${report.reasons.join('; ')}`)
+    if (report.exitCode !== 0) return [{ passed: false, message: `FAIL: the installed dependency scan blocks this project\n${report.reasons.map((reason) => `  - ${reason}`).join('\n')}` }]
+    const scanned = report.coverage.filter((entry) => entry.status === 'scanned').map((entry) => `${entry.ecosystem} ${entry.location}`)
+    return [
+      {
+        passed: true,
+        message: `OK: the installed dependency scan found no blocking finding (${scanned.join(', ')}; ${report.counts.reported} reported, ${report.counts.reviewed} reviewed; report.json valid against its schema, report.md written)`
+      }
+    ]
+  } finally {
+    rmSync(outDirectory, { recursive: true, force: true })
+  }
 }
 
 /**
@@ -154,6 +221,7 @@ export function installScanForValidation(root: string, templatesDirectory: strin
   for (const [source, target] of [
     ['dependency-scan.cjs', SCAN_SCRIPT],
     ['dependency-policy.cjs', 'scripts/saasfoundry/dependency-policy.cjs'],
+    ['dependency-report.schema.json', REPORT_SCHEMA],
     ['dependencies.json', POLICY_FILE]
   ]) {
     mkdirSync(join(root, target, '..'), { recursive: true })

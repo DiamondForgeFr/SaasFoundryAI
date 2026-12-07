@@ -7,6 +7,8 @@ import { load } from 'js-yaml'
 import { spawnSync } from '../../helpers/bounded-child'
 import {
   DEPENDENCY_POLICY_FILE,
+  DEPENDENCY_REPORT_ARTIFACT_GLOB,
+  DEPENDENCY_REPORT_FILE,
   DEPENDENCY_SCAN_SCRIPT,
   DEPENDENCY_SECURITY_NAME,
   DEPENDENCY_SECURITY_TEMPLATES,
@@ -42,6 +44,7 @@ describe('the dependency security templates', () => {
     expect(Object.values(DEPENDENCY_SECURITY_TEMPLATES).map((entry) => entry.target)).toEqual([
       'scripts/saasfoundry/dependency-scan.cjs',
       'scripts/saasfoundry/dependency-policy.cjs',
+      'scripts/saasfoundry/dependency-report.schema.json',
       'security/dependencies.json',
       '.github/workflows/dependency-security.yml'
     ])
@@ -90,11 +93,95 @@ describe('the dependency security workflow', () => {
     expect(workflow.concurrency['cancel-in-progress']).toBe(true)
   })
 
-  it('runs the installed scan as its last step, after the scanners it needs are in place', async () => {
+  it('runs the installed scan after the scanners it needs are in place, and has it write its report outside the checkout', async () => {
     const [job] = Object.values((await render()).jobs)
     expect(job['runs-on']).toBe('ubuntu-latest')
     expect(job['timeout-minutes']).toBeGreaterThan(0)
-    expect(job.steps[job.steps.length - 1]).toEqual({ name: 'Scan the dependencies', run: `node ${DEPENDENCY_SCAN_SCRIPT}` })
+    const scan = job.steps.findIndex((step) => step.name === 'Scan the dependencies')
+    expect(job.steps[scan]).toEqual({ name: 'Scan the dependencies', run: `node ${DEPENDENCY_SCAN_SCRIPT} --out "$RUNNER_TEMP/dependency-security"` })
+    const before = job.steps.slice(0, scan)
+    expect(before.filter((step) => step.uses?.startsWith('actions/setup-go@'))).toHaveLength(2)
+    expect(before.some((step) => step.name === 'Install the npm the policy pins')).toBe(true)
+  })
+
+  // The report is the artifact a tool reads when the check failed: it must exist, in the job summary and as an artifact, on a failed run too.
+  describe('the report of every run', () => {
+    const REPORT_STEPS = ['Write a report if the scan wrote none', 'Show the report in the job summary', 'Upload the report']
+
+    it('is written, shown and uploaded by steps after the scan, each of which runs whatever the scan did', async () => {
+      const [job] = Object.values((await render()).jobs)
+      const scan = job.steps.findIndex((step) => step.name === 'Scan the dependencies')
+
+      expect(job.steps.slice(scan + 1).map((step) => step.name)).toEqual(REPORT_STEPS)
+      for (const step of job.steps.slice(scan + 1)) expect(step.if).toBe('${{ always() }}')
+    })
+
+    it('uploads the directory the scan wrote, as an artifact named after the run and its attempt, with report.json at its root', async () => {
+      const [job] = Object.values((await render()).jobs)
+      const scan = job.steps.find((step) => step.name === 'Scan the dependencies')
+      const upload = job.steps.find((step) => step.name === 'Upload the report')
+
+      expect(upload?.uses).toMatch(/^actions\/upload-artifact@[0-9a-f]{40}$/)
+      expect(upload?.with).toEqual({
+        name: 'dependency-security-${{ github.run_number }}-${{ github.run_attempt }}',
+        path: '${{ runner.temp }}/dependency-security',
+        'if-no-files-found': 'error',
+        'retention-days': 30
+      })
+      // the directory the scan writes is the one that is uploaded: an upload of the directory puts report.json at the root of the artifact
+      expect(scan?.run).toContain(String(upload?.with?.path).replace('${{ runner.temp }}', '$RUNNER_TEMP'))
+      // the name is one a reader finds with the glob it declares
+      const name = String(upload?.with?.name).replace('${{ github.run_number }}', '42').replace('${{ github.run_attempt }}', '2')
+      expect(name).toBe('dependency-security-42-2')
+      expect(new RegExp(`^${DEPENDENCY_REPORT_ARTIFACT_GLOB.replaceAll('*', '.*')}$`).test(name)).toBe(true)
+      expect(DEPENDENCY_REPORT_FILE).toBe('report.json')
+    })
+
+    it('keeps the report 30 days and fails the step, instead of warning, when there is nothing to upload', async () => {
+      const [job] = Object.values((await render()).jobs)
+      const upload = job.steps.find((step) => step.name === 'Upload the report')
+      expect(upload?.with?.['retention-days']).toBe(30)
+      expect(upload?.with?.['if-no-files-found']).toBe('error')
+    })
+
+    describe('the step that shows the report in the job summary', () => {
+      let directory: string
+
+      beforeEach(() => {
+        directory = mkdtempSync(join(tmpdir(), 'sf-dependency-summary-'))
+        mkdirSync(join(directory, 'temp'))
+      })
+
+      afterEach(() => {
+        rmSync(directory, { recursive: true, force: true })
+      })
+
+      const runSummaryStep = async () => {
+        const [job] = Object.values((await render()).jobs)
+        const step = job.steps.find((candidate) => candidate.name === 'Show the report in the job summary')
+        expect(step?.shell).toBe('bash')
+        const summary = join(directory, 'summary.md')
+        const result = spawnSync('bash', ['-eo', 'pipefail', '-c', step?.run ?? ''], {
+          cwd: directory,
+          encoding: 'utf8',
+          env: { ...process.env, RUNNER_TEMP: join(directory, 'temp'), GITHUB_STEP_SUMMARY: summary }
+        })
+        return { status: result.status, summary: existsSync(summary) ? readFileSync(summary, 'utf8') : '' }
+      }
+
+      it('appends report.md to the summary of the job, so a person reads the verdict without downloading anything', async () => {
+        mkdirSync(join(directory, 'temp', 'dependency-security'))
+        writeFileSync(join(directory, 'temp', 'dependency-security', 'report.md'), '# Dependency security\n\nStatus: **blocked-policy** (exit code 1)\n')
+
+        expect(await runSummaryStep()).toEqual({ status: 0, summary: '# Dependency security\n\nStatus: **blocked-policy** (exit code 1)\n' })
+      })
+
+      it('says there is no report when there is none, and does not fail', async () => {
+        const { status, summary } = await runSummaryStep()
+        expect(status).toBe(0)
+        expect(summary).toContain('no report.md was written')
+      })
+    })
   })
 
   // govulncheck judges the standard library against the Go it runs on: the project's own, not the latest one, when it names one

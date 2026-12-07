@@ -4,25 +4,35 @@ import { dirname, join, resolve } from 'node:path'
 import { blueprintsPath } from '../types'
 
 /**
- * The dependency security scan the harness installs in every project it manages: a script, its policy module, a policy
- * file and a CI workflow. The files themselves are templates under `scaffolds/shared/security/`; this module knows where
- * they land, which project gets them, and renders the workflow.
+ * The dependency security scan the harness installs in every project it manages: a script, its policy module, the schema of
+ * its report, a policy file and a CI workflow. The files themselves are templates under `scaffolds/shared/security/`; this
+ * module knows where they land, which project gets them, and renders the workflow.
  */
 const SECURITY_SOURCE = resolve(blueprintsPath, '../shared/security')
 
 /** Where the scan lands in a project, relative to its root. */
 export const DEPENDENCY_SCAN_SCRIPT = 'scripts/saasfoundry/dependency-scan.cjs'
 export const DEPENDENCY_POLICY_MODULE = 'scripts/saasfoundry/dependency-policy.cjs'
+export const DEPENDENCY_REPORT_SCHEMA = 'scripts/saasfoundry/dependency-report.schema.json'
 export const DEPENDENCY_POLICY_FILE = 'security/dependencies.json'
 export const DEPENDENCY_WORKFLOW_FILE = '.github/workflows/dependency-security.yml'
 
 /** The name of the workflow and of its job as a pull request shows them: `Dependency security / Dependency security`. */
 export const DEPENDENCY_SECURITY_NAME = 'Dependency security'
 
+/**
+ * The report the workflow uploads, as a tool that reads the project's CI finds it: the artifact (its name holds the run number and
+ * the attempt, so a glob), the file at its root, and its format, the one MoltenTerm's own scan writes and reads.
+ */
+export const DEPENDENCY_REPORT_ARTIFACT_GLOB = 'dependency-security-*'
+export const DEPENDENCY_REPORT_FILE = 'report.json'
+export const DEPENDENCY_REPORT_FORMAT = 'moltenterm'
+
 /** The templates of the scan and the file each one becomes in a project. */
 export const DEPENDENCY_SECURITY_TEMPLATES = {
   script: { source: 'dependency-scan.cjs', target: DEPENDENCY_SCAN_SCRIPT },
   policyModule: { source: 'dependency-policy.cjs', target: DEPENDENCY_POLICY_MODULE },
+  reportSchema: { source: 'dependency-report.schema.json', target: DEPENDENCY_REPORT_SCHEMA },
   policy: { source: 'dependencies.json', target: DEPENDENCY_POLICY_FILE },
   workflow: { source: 'dependency-security.workflow.yml', target: DEPENDENCY_WORKFLOW_FILE }
 } as const
@@ -72,13 +82,14 @@ export interface DependencySecurityFile {
   content: string
   /**
    * The project owns it once deposited: it is written when absent and never refreshed. The policy file holds the project's
-   * own reviewed findings; the script, its policy module and the workflow follow the CLI like the other harness deposits.
+   * own reviewed findings; the script, its policy module, the schema of the report and the workflow follow the CLI like the other
+   * harness deposits.
    */
   userOwned: boolean
 }
 
 /** The project-relative paths the harness tracks and refreshes (the policy file is the project's own). */
-export const DEPENDENCY_SECURITY_TRACKED_PATHS: readonly string[] = [DEPENDENCY_SCAN_SCRIPT, DEPENDENCY_POLICY_MODULE, DEPENDENCY_WORKFLOW_FILE]
+export const DEPENDENCY_SECURITY_TRACKED_PATHS: readonly string[] = [DEPENDENCY_SCAN_SCRIPT, DEPENDENCY_POLICY_MODULE, DEPENDENCY_REPORT_SCHEMA, DEPENDENCY_WORKFLOW_FILE]
 
 export interface DependencySecurityFilesParams extends RenderDependencySecurityWorkflowParams {
   /**
@@ -96,7 +107,8 @@ export async function renderDependencySecurityFiles({ mainBranch, workingBranch,
   const read = (name: keyof typeof DEPENDENCY_SECURITY_TEMPLATES) => readFile(dependencySecurityTemplatePath(name), 'utf8')
   const files: DependencySecurityFile[] = [
     { path: DEPENDENCY_SCAN_SCRIPT, content: await read('script'), userOwned: false },
-    { path: DEPENDENCY_POLICY_MODULE, content: await read('policyModule'), userOwned: false }
+    { path: DEPENDENCY_POLICY_MODULE, content: await read('policyModule'), userOwned: false },
+    { path: DEPENDENCY_REPORT_SCHEMA, content: await read('reportSchema'), userOwned: false }
   ]
   if (workflow) files.push({ path: DEPENDENCY_WORKFLOW_FILE, content: await renderDependencySecurityWorkflow({ mainBranch, workingBranch }), userOwned: false })
   files.push({ path: DEPENDENCY_POLICY_FILE, content: await read('policy'), userOwned: true })
@@ -115,7 +127,7 @@ export interface InstalledDependencySecurityFiles {
 }
 
 /**
- * Write the scan into a project: the script, its policy module, the workflow and the policy file, each only where the project has
+ * Write the scan into a project: the script, its policy module, the schema of its report, the workflow and the policy file, each only where the project has
  * no file of that name. A file already there that differs is the project's (a scan it had, an edit): it stays, and the CLI's version
  * goes to `<path>.saasfoundry.new`, as the migration does. The caller decides whether the project gets the scan.
  */

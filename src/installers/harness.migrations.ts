@@ -231,9 +231,10 @@ async function decideDependencySecurity(projectDir: string): Promise<{ deposit: 
 /**
  * harness v5 → v6 (#1384). A project installed before the dependency security scan has none: no script, no policy
  * and no workflow, so a blocking advisory in a runtime dependency is found only when a pull request happens to fail on it.
- * This deposits `scripts/saasfoundry/dependency-scan.cjs` and its policy module, `security/dependencies.json` (the
- * project's own from then on: written when absent, never rewritten) and `.github/workflows/dependency-security.yml`,
- * with the same bytes `sf new` writes (`renderDependencySecurityFiles`).
+ * This deposits `scripts/saasfoundry/dependency-scan.cjs` and its policy module, the JSON Schema of the report the scan writes
+ * (`scripts/saasfoundry/dependency-report.schema.json`, #1385), `security/dependencies.json` (the project's own from then on:
+ * written when absent, never rewritten) and `.github/workflows/dependency-security.yml`, with the same bytes `sf new` writes
+ * (`renderDependencySecurityFiles`).
  *
  * A generated project is left alone: the template refresh that follows adds the same files from the builders, as it adds any
  * new template file, and tracks them like the rest of the template. A harness project with no npm lockfile and no go.mod gets

@@ -23,6 +23,7 @@ const FIRST_NODE24_MAJOR: Record<string, number> = {
   'actions/checkout': 5,
   'actions/setup-node': 5,
   'actions/setup-go': 7,
+  'actions/upload-artifact': 6,
   'actions/github-script': 8,
   'docker/setup-buildx-action': 4,
   'docker/login-action': 4,
