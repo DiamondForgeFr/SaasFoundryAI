@@ -3,6 +3,7 @@ import type { HarnessAgent } from './harness/agent-registry'
 import type { HarnessDelegation } from './harness/delegation'
 import type { HarnessGuard } from './harness/shell-guard-mode'
 import type { RoutingOverrides } from './harness/routing-grid'
+import type { SecurityConfig } from './security/scan-declaration'
 import type { SrsTicketGate } from './srs/ticket-gate'
 
 export interface DbCredentials {
@@ -454,6 +455,12 @@ export interface SaaSFoundryManifest {
   workflow?: WorkflowConfig
   aiRules?: AIRules
   tools?: ToolsConfig
+  /**
+   * The project's dependency security scan, declared where tools read it (#1386): `scan` has the shape of MoltenTerm's `ci.security`
+   * (`.molten/project.json`), and is written there too when the repository has that file. Optional, so a manifest written before it keeps
+   * validating and behaves as before, which is why it ships without a migration (see migration-framework.md, "When NOT to add a migration").
+   */
+  security?: SecurityConfig
 }
 
 /** Modules block of a project scaffolded by `sf new` (full/stack profile) — the five stack keys are guaranteed. */

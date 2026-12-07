@@ -34,6 +34,7 @@ import { AdvancedSkillCredentials } from '../prompts/skills.prompts'
 import { promptSrsConfiguration } from '../prompts/srs.prompts'
 import { bootstrapSrs } from '../runners/srs.runner'
 import { NotionSrsAdapter } from '../tools/notion/srs.adapter'
+import { declareNotices, declareProjectScan, promptMoltenChoice } from '../security/declare'
 import { runManifestMigrations } from '../migrations/manifest/registry'
 import { previewModuleMigrations, runModuleMigrations } from '../migrations/module/registry'
 import { classifyProjectCapabilities, hasTechnicalStack } from '../project-capabilities'
@@ -1293,6 +1294,34 @@ export function moduleSelectionPrefill(requested: string[] | undefined, nonInter
   return nonInteractive ? { selectedModules: [] } : {}
 }
 
+/**
+ * Declare the dependency scan where tools read it (#1386): `security.scan` in the manifest and `ci.security` in a `.molten/project.json` the
+ * repository already has, on every update, so a project that received the scan with this release, or earlier, ends up declaring it. A
+ * declaration that differs from the one MoltenTerm's file holds is put to the developer when the update is interactive, and only reported
+ * otherwise. On a dry run nothing is written: the writes the real run would make are recorded in the report.
+ */
+async function declareDependencyScan(
+  manifest: SaaSFoundryManifest,
+  { dryRun, interactive, dryRunReport, persistManifest }: { dryRun: boolean; interactive: boolean; dryRunReport: UpdateDryRunReport | null; persistManifest: () => Promise<void> }
+): Promise<void> {
+  // A dry run reads the project and changes nothing, the manifest in memory included
+  const target = dryRun ? (JSON.parse(JSON.stringify(manifest)) as SaaSFoundryManifest) : manifest
+  const declaration = await declareProjectScan({ projectRoot: '.', manifest: target, mode: dryRun ? 'dry-run' : 'apply', interactive: interactive && !dryRun, prompt: promptMoltenChoice })
+  if (declaration.manifestChanged) {
+    if (dryRun) noteManifestWrite(dryRunReport, '.saasfoundry.json', 'security')
+    else await persistManifest()
+  }
+  if (dryRun) {
+    for (const path of declaration.repositoryManifests) noteManifestWrite(dryRunReport, path, 'security')
+    for (const path of declaration.moltenFiles) noteManifestWrite(dryRunReport, path, 'ci.security')
+  }
+  for (const notice of declareNotices(declaration, { mode: dryRun ? 'dry-run' : 'apply' })) {
+    // A dry run lists the writes with the manifests it would rewrite
+    if (dryRun && notice.level === 'info') continue
+    console.log((notice.level === 'warn' ? chalk.yellow : chalk.gray)(`  ${notice.text.replaceAll('\n', '\n  ')}\n`))
+  }
+}
+
 export async function updateCommand(opts: UpdateCommandOptions = {}) {
   validateUpdateOutputOptions(opts)
   validateLegacyAdoptionOptions(opts)
@@ -1718,6 +1747,10 @@ async function updateCommandInternal(opts: UpdateCommandOptions = {}) {
       console.log(chalk.yellow('  The initial legacy template refresh still has unresolved changes. Resolve them and rerun sf update before adding modules.\n'))
       return
     }
+
+    // The scan the refresh above left in the project, declared where tools read it. Before the agent instructions, so the manifest they
+    // persist already holds it, and before FLOW 2, whose early returns would otherwise skip it.
+    await declareDependencyScan(manifest, { dryRun, interactive: !nonInteractive, dryRunReport, persistManifest })
 
     // Existing projects may still carry the legacy unconditional SRS hook.
     // Reconcile it even when no modules are selected below.
@@ -2222,6 +2255,9 @@ async function updateCommandInternal(opts: UpdateCommandOptions = {}) {
       // their deposited files — sweeping the whole user repo would treat the
       // user's own code as SaaSFoundryAI templates.
       moduleSpinner.text = 'Updating project manifest...'
+      // A harness added just now may have brought the scan: declare it before the manifest is written. No question here, a spinner is running:
+      // a declaration that differs is reported, and the next update asks.
+      if (selectedModules.includes('harness')) await declareDependencyScan(manifest, { dryRun: false, interactive: false, dryRunReport: null, persistManifest: async () => {} })
       if (isScaffoldManifest(manifest)) {
         manifest.fileHashes = { ...(manifest.fileHashes ?? {}) }
         const unmanaged = new Set(manifest.unmanagedPaths ?? [])

@@ -66,7 +66,7 @@ The preview lists every file the real update writes, under the section that writ
 | `agentInstructions`     | The generated region of `AGENTS.md`, the host rules (`.claude/rules/`), the shared skill copies (`.agents/skills/`), the tier agents of every declared host, `.codex/hooks.json`. |
 | `harnessSettings`       | `.claude/settings.json`.                                                                                                                                                          |
 | `codexInstructionLimit` | `.codex/config.toml`.                                                                                                                                                             |
-| `manifestWrites`        | `.saasfoundry.json`, with the parts rewritten (`version`, `fileHashes`, `language`).                                                                                              |
+| `manifestWrites`        | `.saasfoundry.json`, with the parts rewritten (`version`, `fileHashes`, `language`, `security`), and `.molten/project.json` when its `ci.security` would be written.              |
 
 `agentInstructions` is rendered from the project as the template or harness refresh would leave it: a skill file the refresh adds also shows its shared copy under `.agents/skills/`. Each list
 (`update`, `add`, `conflict`, `remove`) holds project-relative paths, so the files of each host read under their directory. The human-readable preview counts them per host, and the real update closes
@@ -324,6 +324,22 @@ A project installed before the scan has none. The harness v5 → v6 migration (`
 
 Preview it: `sf update --dry-run` lists the files in the preview of the pending `add-dependency-security` migration. The policy and what blocks are described in
 [Dependency security](/guide/dependency-security).
+
+#### Declaring the scan
+
+When the harness's scan is installed, every `sf update` declares it where tools read it: `security.scan` in `.saasfoundry.json`, and `ci.security` in the repository's `.molten/project.json` when it
+has one (never created). This is not a migration: the field is optional, and a project without it behaves as before. The step runs on every update, even when nothing else is pending, and a second run
+changes nothing.
+
+- A `security.scan` the manifest already holds is never replaced. The `ci.security` of `.molten/project.json` is added when it is missing, and only that key is written: the rest of the file stays byte
+  for byte.
+- A `ci.security` that **differs** is never overwritten silently. An interactive `sf update` asks (`replace`, `adopt` or `leave`); with `--non-interactive`, `--dry-run` or `--json` the update writes
+  nothing, shows both declarations and the command to run, `sf security declare --molten <replace|adopt|leave>`.
+- A `.molten/project.json` that cannot be read, or that is a link, is not touched and the update says so.
+- In a multirepo each repository is declared in its own manifest and its own `.molten/project.json`.
+
+Preview it: `sf update --dry-run` lists `.saasfoundry.json` (`security`) and `.molten/project.json` (`ci.security`) under `manifestWrites`, and writes nothing. The command, its choices and the shape
+of the declaration are in [`sf security`](./sf-security.md).
 
 ### Codex instruction limit
 

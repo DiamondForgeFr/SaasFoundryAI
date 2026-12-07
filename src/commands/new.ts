@@ -23,6 +23,7 @@ import { startBackend, startFrontend, startMonorepoApps, waitForServer } from '.
 import { bootstrapSrs } from '../runners/srs.runner'
 import { getHuskySetupCommand, openTerminal } from '../runners/terminal.runner'
 import { languageConfigFromAnswers } from '../language'
+import { declareNotices, declareProjectScan } from '../security/declare'
 import { targetManifestVersion } from '../migrations/manifest/registry'
 import { resolvePorts } from '../ports'
 import { renderTechnicalStack } from '../renderers/technical-stack.renderer'
@@ -226,6 +227,8 @@ export async function newCommand(opts: NewCommandOptions = {}) {
         harness: { ...manifest.modules?.harness, version: manifest.modules?.harness?.version ?? harnessInstallerMeta.currentVersion, agents: selectedAgents }
       }
     }
+    // The scan the builders deposited, declared where tools read it, before the manifest is written (and projected into each repository)
+    provisioning.push(...(await declareScan(manifest)))
     await writeFile('.saasfoundry.json', JSON.stringify(manifest, null, 2))
     await writeMultirepoAgentManifests(manifest, startProjectAnswers.projectName)
     await installSelectedAgentInstructions(manifest, startProjectAnswers.projectName, selectedAgents)
@@ -714,6 +717,16 @@ async function bootstrapSrsWorkspace(startProjectAnswers: Answers, onProgress: (
 }
 
 /**
+ * Declare the dependency scan the project received, in the manifest about to be written and in a `.molten/project.json` the repository
+ * already has (#1386). `sf new` never asks a question while it works: a declaration that differs from the one the file holds is left as
+ * it is and reported, and `sf security declare` decides it.
+ */
+async function declareScan(manifest: SaaSFoundryManifest): Promise<string[]> {
+  const declaration = await declareProjectScan({ projectRoot: '.', manifest, mode: 'apply', interactive: false })
+  return declareNotices(declaration, { mode: 'apply' }).map((notice) => (notice.level === 'warn' ? chalk.yellow(`⚠️  ${notice.text}`) : chalk.green(`✓ ${notice.text}`)))
+}
+
+/**
  * Harness-profile execution: deposit the AI harness onto the existing
  * repository (cwd) and write a minimal `cli` manifest. Harness-only manifests
  * retain deposit baselines but omit scaffold module markers, so `sf update`
@@ -771,6 +784,8 @@ async function runHarnessInstall(config: Answers): Promise<void> {
       aiRules: config.aiRules,
       tools: buildManifestTools(srsTools, config)
     }
+    // A repository that had something to scan got the scan: declare it where tools read it (a project with nothing to scan declares nothing)
+    provisioning.push(...(await declareScan(manifest)))
     await writeFile('.saasfoundry.json', JSON.stringify(manifest, null, 2))
 
     // SRS is deposited after the initial harness bridge. Publish the complete

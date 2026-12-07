@@ -16,6 +16,7 @@ import { resumeCommand } from './commands/resume'
 import { statusCommand } from './commands/status'
 import { workflowCommand } from './commands/workflow'
 import { registerAgentCommands } from './commands/agents'
+import { registerSecurityCommands } from './commands/security'
 import { maybeEmitStaleSkillWarning } from './skill/warn'
 
 void maybeEmitStaleSkillWarning(process.argv, version)
@@ -118,6 +119,7 @@ program
   .option('--check-gh', 'Probe for the GitHub CLI (gh) in PATH')
   .action((opts) => statusCommand(opts))
 registerAgentCommands(program.command('agents').description('Manage additive coding-agent support on an existing harness'))
+registerSecurityCommands(program.command('security').description("Declare the project's dependency security scan where tools read it"))
 program
   .command('workflow')
   .description('Manage workflow configuration and AI rules')

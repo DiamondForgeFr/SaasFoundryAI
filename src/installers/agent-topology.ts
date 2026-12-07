@@ -33,6 +33,8 @@ export function projectMultirepoChildManifest(manifest: SaaSFoundryManifest, app
     workflow: manifest.workflow ? JSON.parse(JSON.stringify(manifest.workflow)) : undefined,
     aiRules: manifest.aiRules ? JSON.parse(JSON.stringify(manifest.aiRules)) : undefined,
     tools: manifest.tools ? JSON.parse(JSON.stringify(manifest.tools)) : undefined,
+    // The scan each repository holds is declared in its own manifest (#1386)
+    security: manifest.security ? JSON.parse(JSON.stringify(manifest.security)) : undefined,
     skillsAccounts: manifest.skillsAccounts ? JSON.parse(JSON.stringify(manifest.skillsAccounts)) : undefined,
     fileHashes: {}
   }

@@ -124,12 +124,23 @@ jq -r '.language.codeComments // "en"' .saasfoundry.json  # code comments and co
     "tracker": { "name": "github-projects" },
     "docs": { "name": "notion", "account": "default" },
     "design": [{ "name": "figma", "account": "work" }]
+  },
+  "security": {
+    // The dependency security scan, declared where tools read it (#1386): the shape of MoltenTerm's `ci.security`. Optional.
+    "scan": {
+      "checks": ["Dependency security / Dependency security"],
+      "report": { "artifact": "dependency-security-*", "file": "report.json", "format": "moltenterm" },
+      "dependencyfiles": ["security/dependencies.json", "scripts/saasfoundry/dependency-*.cjs"]
+    }
   }
 }
 ```
 
 > `tools.{tracker,docs,design}` is the tools-first selection registry (FR-CONFIG-ENGINE-04): one selected entry-point tool per category (`design` is a list). Additive and optional — readers fall back
 > to `workflow.tool` (tracker) and `tools.srs.backend` (docs) when the registry is absent. Connection status (ok/warn) is recomputed live by `sf status`, never persisted here.
+
+> `security.scan` is written by `sf new`, `sf update` and `sf security declare`, only when the harness's own dependency scan is installed (or the manifest already holds a declaration). It is the same
+> declaration as `ci.security` of `.molten/project.json`, which the CLI keeps in step when that file exists and never creates. Additive and optional, so it ships without a migration.
 
 ## Contract
 
