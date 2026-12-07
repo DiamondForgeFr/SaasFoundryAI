@@ -1,0 +1,175 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Dependency security report",
+  "description": "report.json of the dependency security scan (scripts/saasfoundry/dependency-scan.cjs --out): the moltenterm report, schema 1, the format MoltenTerm's own scan writes and reads. A reader that knows the format takes status, exitCode, coverage, findings and reasons; the other fields say more to a person. The scan writes no absolute path, environment value or token: every path field is relative to the project.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "status", "exitCode", "generatedAt", "coverage", "findings", "reasons"],
+  "properties": {
+    "schema": { "const": 1, "description": "The version of the report format." },
+    "status": {
+      "enum": ["reported-only", "blocked-policy", "scanner-input-failure"],
+      "description": "reported-only: every scanner ran and nothing blocks (exit 0). blocked-policy: every scanner ran and at least one finding blocks (exit 1). scanner-input-failure: part of the scan could not run, never a pass (exit 2)."
+    },
+    "exitCode": { "enum": [0, 1, 2], "description": "The exit code of the scan, which goes with the status." },
+    "generatedAt": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?Z$", "description": "When the report was written, in UTC." },
+    "tools": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "The versions of the tools that ran.",
+      "properties": {
+        "node": { "type": "string", "maxLength": 40 },
+        "npm": { "type": "string", "maxLength": 40 },
+        "go": { "type": "string", "maxLength": 40 },
+        "govulncheck": { "type": "string", "maxLength": 40 }
+      }
+    },
+    "policy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["file", "failOn", "reviewed"],
+      "description": "The policy the scan applied.",
+      "properties": {
+        "file": { "const": "security/dependencies.json" },
+        "failOn": { "enum": ["low", "moderate", "high", "critical"] },
+        "reviewed": { "type": "integer", "minimum": 0, "description": "How many findings the policy records as reviewed." }
+      }
+    },
+    "coverage": {
+      "type": "array",
+      "description": "What the scan looked at: one entry per npm lockfile, go.mod or package.json without a lockfile.",
+      "items": { "$ref": "#/definitions/coverage" }
+    },
+    "counts": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["total", "blocking", "reviewed", "reported"],
+      "properties": {
+        "total": { "type": "integer", "minimum": 0 },
+        "blocking": { "type": "integer", "minimum": 0 },
+        "reviewed": { "type": "integer", "minimum": 0 },
+        "reported": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "findings": {
+      "type": "array",
+      "description": "The advisories the scanners found, the blocking ones first.",
+      "items": { "$ref": "#/definitions/finding" }
+    },
+    "reasons": {
+      "type": "array",
+      "description": "Why the status is not reported-only: the causes that stopped the scan, then each blocking finding.",
+      "items": { "type": "string", "maxLength": 1000 }
+    },
+    "notes": {
+      "type": "array",
+      "description": "What to know about the policy itself: a review that matches no finding, a review that expires soon.",
+      "items": { "type": "string", "maxLength": 1000 }
+    },
+    "raw": {
+      "type": "array",
+      "description": "The redacted output of each native scanner, kept beside the report. Present when the scan wrote its files.",
+      "items": { "$ref": "#/definitions/rawOutput" }
+    }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "status": { "const": "reported-only" } }, "required": ["status"] },
+      "then": { "properties": { "exitCode": { "const": 0 } } }
+    },
+    {
+      "if": { "properties": { "status": { "const": "blocked-policy" } }, "required": ["status"] },
+      "then": { "properties": { "exitCode": { "const": 1 } } }
+    },
+    {
+      "if": { "properties": { "status": { "const": "scanner-input-failure" } }, "required": ["status"] },
+      "then": { "properties": { "exitCode": { "const": 2 } } }
+    }
+  ],
+  "definitions": {
+    "relativePath": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 400,
+      "pattern": "^(?!/|~|[A-Za-z]:|file:)(?!(?:.*/)?\\.\\.(?:/|$))[^\\\\]+$",
+      "description": "A path relative to the project: never absolute, never starting with ~ or file:, never a drive letter, never leaving the project."
+    },
+    "date": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+    "advisoryId": { "type": "string", "maxLength": 64, "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]*$" },
+    "review": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["reason", "expires"],
+      "properties": {
+        "reason": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "expires": { "$ref": "#/definitions/date" }
+      }
+    },
+    "coverage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ecosystem", "scanner", "location", "file", "status"],
+      "properties": {
+        "ecosystem": { "enum": ["npm", "go"] },
+        "scanner": { "enum": ["npm-audit", "govulncheck"] },
+        "location": { "$ref": "#/definitions/relativePath" },
+        "file": { "$ref": "#/definitions/relativePath" },
+        "workspaces": { "type": "array", "items": { "$ref": "#/definitions/relativePath" } },
+        "status": { "enum": ["scanned", "failed"] },
+        "code": { "type": "string", "pattern": "^[a-z][a-z0-9-]*$", "description": "Why a failed entry failed." }
+      }
+    },
+    "finding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ecosystem", "id", "package", "severity", "surface", "verdict", "disposition", "why", "scope", "location", "aliases"],
+      "description": "One advisory in one package. ecosystem, id, package, version, fixedVersion, severity, title, surface, published and verdict are the fields MoltenTerm's reader takes.",
+      "properties": {
+        "ecosystem": { "enum": ["npm", "go"] },
+        "id": { "$ref": "#/definitions/advisoryId" },
+        "package": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "version": { "type": "string", "minLength": 1, "maxLength": 64, "description": "The installed version." },
+        "fixedVersion": { "type": "string", "minLength": 1, "maxLength": 64, "description": "The first version that fixes the advisory, when the scanner says it." },
+        "severity": { "enum": ["info", "low", "moderate", "high", "critical", "unknown"] },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "surface": {
+          "enum": ["shipped-runtime", "developer-build-install", "docs-only"],
+          "description": "How far the package reaches: the project that ships, what only a developer's build installs, what only the documentation loads."
+        },
+        "published": { "$ref": "#/definitions/date" },
+        "verdict": { "enum": ["blocked", "reported"], "description": "blocked: the policy fails the scan on it. reported: it does not, a reviewed finding included." },
+        "disposition": { "enum": ["blocking", "reviewed", "reported"], "description": "What the policy did with it: blocking, accepted by a review, or reported only." },
+        "why": { "type": "string", "pattern": "^(development-only|documentation-only|not-called|below-threshold|runtime-(info|low|moderate|high|critical|unknown))$" },
+        "scope": { "enum": ["runtime", "documentation", "development"] },
+        "location": { "$ref": "#/definitions/relativePath" },
+        "aliases": { "type": "array", "items": { "$ref": "#/definitions/advisoryId" } },
+        "reachability": { "enum": ["required", "imported", "called"], "description": "Go only: how far the project's code reaches the vulnerable code." },
+        "url": { "type": "string", "pattern": "^https://", "maxLength": 400 },
+        "paths": { "type": "array", "maxItems": 5, "items": { "$ref": "#/definitions/relativePath" }, "description": "npm only: where the package sits in the lockfile." },
+        "review": { "$ref": "#/definitions/review" },
+        "reviewExpired": { "$ref": "#/definitions/review" }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "disposition": { "const": "blocking" } }, "required": ["disposition"] },
+          "then": { "properties": { "verdict": { "const": "blocked" } } },
+          "else": { "properties": { "verdict": { "const": "reported" } } }
+        },
+        {
+          "if": { "properties": { "disposition": { "const": "reviewed" } }, "required": ["disposition"] },
+          "then": { "required": ["review"], "properties": { "review": { "$ref": "#/definitions/review" } } }
+        }
+      ]
+    },
+    "rawOutput": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["scanner", "location", "file"],
+      "properties": {
+        "scanner": { "enum": ["npm-audit", "govulncheck"] },
+        "location": { "$ref": "#/definitions/relativePath" },
+        "file": { "type": "string", "pattern": "^raw/[A-Za-z0-9._-]+\\.json$" }
+      }
+    }
+  }
+}

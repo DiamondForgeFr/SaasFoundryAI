@@ -28,8 +28,12 @@ const SEVERITIES = ['info', 'low', 'moderate', 'high', 'critical']
 const FAIL_ON = ['low', 'moderate', 'high', 'critical']
 const SEVERITY_ALIASES = { critical: 'critical', high: 'high', moderate: 'moderate', medium: 'moderate', low: 'low', info: 'info', informational: 'info', none: 'info' }
 
-/** The verdict of a scan and the exit code that goes with it. */
-const STATUS = { PASS: 'pass', BLOCKED: 'blocked', INPUT_FAILURE: 'scanner-input-failure' }
+/**
+ * The verdict of a scan and the exit code that goes with it. The values are the ones of the moltenterm report (schema 1), which
+ * MoltenTerm's own scan writes and its reader falls back on: `blocked-policy` names the blocking findings of a report that marks
+ * none of them, and `scanner-input-failure` says the scan could not run.
+ */
+const STATUS = { PASS: 'reported-only', BLOCKED: 'blocked-policy', INPUT_FAILURE: 'scanner-input-failure' }
 const EXIT_CODES = { [STATUS.PASS]: 0, [STATUS.BLOCKED]: 1, [STATUS.INPUT_FAILURE]: 2 }
 
 const POLICY_KEYS = ['version', 'scanners', 'failOn', 'documentation', 'exclude', 'reviewed']
@@ -96,6 +100,16 @@ function isCalendarDate(text) {
   if (typeof text !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(text)) return false
   const date = new Date(`${text}T00:00:00Z`)
   return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === text
+}
+
+/** The day (`YYYY-MM-DD`, UTC) of a date or an RFC 3339 moment an advisory database gives; undefined for any other text. */
+function advisoryDay(value) {
+  if (typeof value !== 'string') return undefined
+  const text = value.trim()
+  if (isCalendarDate(text)) return text
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(text)) return undefined
+  const moment = new Date(text)
+  return Number.isNaN(moment.getTime()) ? undefined : moment.toISOString().slice(0, 10)
 }
 
 /**
@@ -520,6 +534,7 @@ function normalizeGovulncheck({ output, location, policy, expectedVersion }) {
       fixed: group.fixed,
       severity: osvSeverity(osv),
       summary: cleanLine(osv?.summary ?? ''),
+      published: advisoryDay(osv?.published),
       url: typeof url === 'string' && url.startsWith('https://') ? url : undefined,
       scope: isDocumentation ? 'documentation' : 'runtime',
       reachability: group.level,
@@ -613,6 +628,41 @@ function evaluatePolicy(findings, policy, now = new Date(), { complete = true } 
   return { findings: evaluated, counts, reasons, notes }
 }
 
+/** How far a dependency reaches, in the words of the moltenterm report: what ships, what only a developer's build installs, what only the documentation loads. */
+const SURFACES = { runtime: 'shipped-runtime', development: 'developer-build-install', documentation: 'docs-only' }
+
+/**
+ * A finding as the report holds it. The fields MoltenTerm's reader takes are named as it names them (`fixedVersion`, `title`,
+ * `surface`, `published`, `verdict`: a finding blocks or is only reported, and a reviewed one is reported); the others (`disposition`,
+ * `why`, `scope`, `location`, `aliases`, `reachability`, `url`, `paths`, `review`, `reviewExpired`) say more to a person and are
+ * ignored by a reader that does not know them. A value that is not known is left out.
+ */
+function toReportFinding(finding) {
+  const entry = {
+    ecosystem: finding.ecosystem,
+    id: finding.id,
+    package: finding.package,
+    version: finding.version,
+    fixedVersion: finding.fixed,
+    severity: finding.severity,
+    title: finding.summary || undefined,
+    surface: SURFACES[finding.scope],
+    published: finding.published,
+    verdict: finding.disposition === 'blocking' ? 'blocked' : 'reported',
+    disposition: finding.disposition,
+    why: finding.why,
+    scope: finding.scope,
+    location: finding.location,
+    aliases: finding.aliases,
+    reachability: finding.reachability,
+    url: finding.url,
+    paths: finding.paths,
+    review: finding.review,
+    reviewExpired: finding.reviewExpired
+  }
+  return Object.fromEntries(Object.entries(entry).filter(([, value]) => value !== undefined))
+}
+
 /**
  * The result of a scan, the content of the moltenterm report (schema 1): `status`, `exitCode`, `coverage`, `findings` and
  * `reasons`, with the tool versions, the counts and the notes. A scan that could not run part of its work is
@@ -630,7 +680,7 @@ function buildReport({ policy, coverage, failures, findings, tools, now = new Da
     policy: { file: 'security/dependencies.json', failOn: policy.failOn, reviewed: policy.reviewed.length },
     coverage,
     counts: verdict.counts,
-    findings: verdict.findings,
+    findings: verdict.findings.map(toReportFinding),
     reasons: [...failures.map((failure) => `${failure.code}: ${failure.message}`), ...verdict.reasons],
     notes: verdict.notes
   }
@@ -641,6 +691,7 @@ module.exports = {
   FAIL_ON,
   SEVERITIES,
   STATUS,
+  SURFACES,
   ScanInputError,
   buildReport,
   cleanLine,
@@ -655,5 +706,6 @@ module.exports = {
   normalizeRelativeDirectory,
   parseJsonStream,
   pinMatches,
+  toReportFinding,
   validatePolicy
 }

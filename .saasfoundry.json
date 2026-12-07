@@ -190,9 +190,10 @@
     ".agents/skills/sf-workflow/reference/delegation.md": "a37f53af0dd668a30b30601aa4d158adfb93b44277c3c8076a7adf330afbcffc",
     ".agents/skills/sf-workflow/reference/pull-requests.md": "8dcfaad9c98eabb71dab6d73bab9d570fd1405e0dd73a2acf368de6b7b2a86f6",
     ".agents/skills/sf-workflow/reference/ui-gate.md": "168e8bda9d280b905d8aed365f68945acdf36bbfa1a64dbfdef0432b68eca4ea",
-    "scripts/saasfoundry/dependency-scan.cjs": "ecca06a5dca0b3b25b340a2e268d68a2f1acfabe645ea196f0414f458c5c5806",
-    "scripts/saasfoundry/dependency-policy.cjs": "02cfc9fe92b0fd71a875dc5916882117551e97e926f0fc5431929abfa1cd831f",
-    ".github/workflows/dependency-security.yml": "611eae1dc06f584a9dd3e3470b986dcad0d1e0949342869e8f3921c037c8b99f"
+    "scripts/saasfoundry/dependency-scan.cjs": "84c21f4bf02e2f57ed3dfa5a53766f84ecaf32a5e6e6930dbfc0a95e6d9b0b6a",
+    "scripts/saasfoundry/dependency-policy.cjs": "c465e31489d531d98ddc1880f1560d46092b225131736744e91dd416d63de8b5",
+    "scripts/saasfoundry/dependency-report.schema.json": "ba78fac82e65cf65ac0d8647271fca733b4d57c31853330fe159e6e7f2451fe7",
+    ".github/workflows/dependency-security.yml": "cf6d3f25f82467892eeed02e7013d75e52fc40ea8ec73364398d654bf5598589"
   },
   "manifestVersion": 4
 }

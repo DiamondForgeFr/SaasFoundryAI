@@ -9,14 +9,19 @@
  * a high or critical finding in a runtime dependency blocks, a development-only or documentation-only finding and a reviewed
  * one (advisory id, reason, expiry date) are reported without failing.
  *
- *   node scripts/saasfoundry/dependency-scan.cjs [--root <directory>] [--json]
+ *   node scripts/saasfoundry/dependency-scan.cjs [--root <directory>] [--json] [--out <directory>]
  *
  * Exit codes: 0 no blocking finding, 1 at least one blocking finding, 2 the scan could not give a verdict (status
  * `scanner-input-failure`: no policy, a lockfile missing, a scanner of another version, the network refused). It is never 0
  * when part of the work did not run.
  *
+ * With `--out <directory>` the scan also leaves its report there, whatever the verdict (the directory is created, and must be empty):
+ * `report.json` (the moltenterm report, schema 1, validated by dependency-report.schema.json), `report.md` (the same verdict for a
+ * person) and `raw/` (the redacted output of each native scanner). A scan that cannot start still writes the report, with the
+ * status `scanner-input-failure`. The CI workflow uploads that directory as an artifact.
+ *
  * The scan downloads its pinned scanners and sends the package coordinates to the advisory databases (the npm registry, the Go
- * vulnerability database); nothing else leaves the machine. It prints no absolute path, environment value or token.
+ * vulnerability database); nothing else leaves the machine. It prints and writes no absolute path, environment value or token.
  *
  * `runScan` returns the whole result as an object (`report`, shaped as the moltenterm report schema 1: status, exitCode,
  * coverage, findings, reasons) and the raw output of each scanner (`raw`); the script prints a summary of it.
@@ -27,6 +32,51 @@ const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
 
+// ---------------------------------------------------------------------------------------------------------------------
+// The report of a scan that could not start
+//
+// These helpers run before the policy module is loaded (it may be the very thing that is missing), so they need nothing from it, and
+// nothing defined further down: the text of an error never goes into them, only a reason the caller wrote.
+// ---------------------------------------------------------------------------------------------------------------------
+
+/** Write a file so that it exists whole or not at all: a hidden temporary file (an artifact upload skips it), then a rename. */
+function writeFileAtomically(file, text) {
+  const temporary = path.join(path.dirname(file), `.${path.basename(file)}.tmp`)
+  fs.writeFileSync(temporary, text)
+  fs.renameSync(temporary, file)
+}
+
+/** The system code of an error (`ENOENT`, `MODULE_NOT_FOUND`), or `error`: never its message, which can carry a path. */
+function errorCode(error) {
+  return error && typeof error.code === 'string' && /^[A-Z][A-Z0-9_]{1,40}$/.test(error.code) ? error.code : 'error'
+}
+
+/** The value of `--out` on a command line, or undefined: read without the parser, which needs the policy module. */
+function outDirectoryOf(argv) {
+  const index = argv.lastIndexOf('--out')
+  const value = index === -1 ? undefined : argv[index + 1]
+  return value && !value.startsWith('--') ? value : undefined
+}
+
+/**
+ * Leave a `scanner-input-failure` report (report.json and report.md) in the output directory of a scan that could not run, unless a
+ * report is already there. It never throws: the directory may be the reason the scan failed, and the exit code still says 2.
+ */
+function writeFailureReport(outDirectory, reason) {
+  try {
+    const directory = path.resolve(outDirectory)
+    fs.mkdirSync(directory, { recursive: true })
+    if (fs.existsSync(path.join(directory, 'report.json'))) return
+    const report = { schema: 1, status: 'scanner-input-failure', exitCode: 2, generatedAt: new Date().toISOString(), tools: { node: process.version }, coverage: [], findings: [], reasons: [reason], notes: [] }
+    const markup = /[&<>|`[\]\r\n]/g
+    const markdown = ['# Dependency security', '', 'Status: **scanner-input-failure** (exit code 2)', '', 'The scan could not give a verdict.', '', '## Reasons', '', `- ${reason.replace(markup, ' ')}`, ''].join('\n')
+    writeFileAtomically(path.join(directory, 'report.md'), markdown)
+    writeFileAtomically(path.join(directory, 'report.json'), `${JSON.stringify(report, null, 2)}\n`)
+  } catch {
+    // the directory cannot be written: the exit code and the log still say what happened
+  }
+}
+
 /**
  * The policy module is a file of the project like the script: a project can lose or break it. A script that cannot start must say
  * so with the exit code 2 (the scan could not give a verdict), not with the code 1 Node gives an uncaught error, which means "blocked".
@@ -36,8 +86,10 @@ function loadPolicyModule() {
     return require('./dependency-policy.cjs')
   } catch (error) {
     if (require.main !== module) throw error
-    const cause = error && typeof error.code === 'string' ? error.code : 'error'
-    process.stderr.write(`Dependency security: scanner-input-failure (exit 2)\n  - policy-module: dependency-policy.cjs, which the scan needs beside itself, could not be loaded (${cause})\n`)
+    const reason = `policy-module: dependency-policy.cjs, which the scan needs beside itself, could not be loaded (${errorCode(error)})`
+    process.stderr.write(`Dependency security: scanner-input-failure (exit 2)\n  - ${reason}\n`)
+    const outDirectory = outDirectoryOf(process.argv.slice(2))
+    if (outDirectory) writeFailureReport(outDirectory, reason)
     process.exit(2)
   }
 }
@@ -400,9 +452,9 @@ function formatSummary(report) {
     lines.push('', `${title} (${items.length})`)
     for (const finding of items.slice(0, MAX_LISTED)) {
       const target = `${finding.package}${finding.version ? `@${finding.version}` : ''}`
-      const fix = finding.fixed ? `, fixed in ${finding.fixed}` : ''
+      const fix = finding.fixedVersion ? `, fixed in ${finding.fixedVersion}` : ''
       const review = finding.disposition === 'reviewed' ? `, reviewed until ${finding.review.expires}: ${finding.review.reason}` : ''
-      lines.push(`  ${finding.severity} ${finding.id} ${target} [${finding.location}] ${finding.why}${fix}${review}${finding.summary ? ` - ${finding.summary}` : ''}`)
+      lines.push(`  ${finding.severity} ${finding.id} ${target} [${finding.location}] ${finding.why}${fix}${review}${finding.title ? ` - ${finding.title}` : ''}`)
     }
     if (items.length > MAX_LISTED) lines.push(`  ... and ${items.length - MAX_LISTED} more`)
   }
@@ -423,11 +475,134 @@ function formatSummary(report) {
   return lines.join('\n')
 }
 
-const USAGE = 'Usage: node dependency-scan.cjs [--root <directory>] [--json]\n  Exit codes: 0 no blocking finding, 1 a blocking finding, 2 the scan could not give a verdict.'
+// ---------------------------------------------------------------------------------------------------------------------
+// The report files: report.json, report.md and raw/
+// ---------------------------------------------------------------------------------------------------------------------
 
-/** Parse the command line: `{ root, json }`, or `{ help }`, or `{ error }`. */
+const MARKDOWN_ESCAPES = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '|': '&#124;', '`': '&#96;', '[': '&#91;', ']': '&#93;', '\r': ' ', '\n': ' ', '\u2028': ' ', '\u2029': ' ' }
+
+/**
+ * A value from an advisory or a scanner, made safe for a Markdown table cell or line: no markup, no link, no break of the table or of
+ * the line. The report is data written by a CI job, shown in a job summary and read by people and tools.
+ */
+function escapeMarkdown(value) {
+  return String(value ?? '').replace(/[&<>|`[\]\r\n\u2028\u2029]/g, (character) => MARKDOWN_ESCAPES[character])
+}
+
+const MARKDOWN_VERDICTS = {
+  'reported-only': 'No finding blocks.',
+  'blocked-policy': 'At least one finding blocks: the check fails.',
+  'scanner-input-failure': 'The scan could not give a verdict: the check fails, and this is never a pass.'
+}
+const FINDING_COLUMNS = ['Severity', 'Advisory', 'Package', 'Fixed in', 'Surface', 'Why', 'Title']
+
+function findingCells(finding) {
+  const target = `${finding.package}${finding.version ? `@${finding.version}` : ''} (${finding.location})`
+  const why =
+    finding.disposition === 'reviewed' && finding.review
+      ? `reviewed until ${finding.review.expires}: ${finding.review.reason}`
+      : finding.reviewExpired
+        ? `${finding.why}; the review expired on ${finding.reviewExpired.expires}`
+        : finding.why
+  return [finding.severity, finding.id, target, finding.fixedVersion ?? '', finding.surface, why, finding.title ?? '']
+}
+
+/**
+ * The verdict of a report for a person, as Markdown: the status and exit code first, what was scanned, a table each for the blocking,
+ * the reviewed and the reported findings, then the reasons and the notes. A table lists at most MAX_LISTED findings and says how many
+ * more report.json holds, so the text stays far under the 1 MiB GitHub accepts for a job summary however many advisories there are.
+ */
+function formatMarkdown(report) {
+  const lines = ['# Dependency security', '', `Status: **${escapeMarkdown(report.status)}** (exit code ${escapeMarkdown(report.exitCode)})`, '', MARKDOWN_VERDICTS[report.status] ?? '', '']
+  const scanned = report.coverage.filter((entry) => entry.status === 'scanned')
+  lines.push(`Scanned: ${escapeMarkdown(scanned.length > 0 ? scanned.map((entry) => `${entry.ecosystem} ${entry.location}`).join(', ') : 'nothing')}`)
+  const tools = Object.entries(report.tools ?? {}).map(([name, version]) => `${name} ${version}`)
+  if (tools.length > 0) lines.push('', `Tools: ${escapeMarkdown(tools.join(', '))}`)
+  if (report.counts) lines.push('', `Findings: ${report.counts.total} (${report.counts.blocking} blocking, ${report.counts.reviewed} reviewed, ${report.counts.reported} reported)`)
+  lines.push('')
+
+  const more = (count) => `_and ${count - MAX_LISTED} more in report.json_`
+  const table = (title, items) => {
+    if (items.length === 0) return
+    lines.push(`## ${title} (${items.length})`, '', `| ${FINDING_COLUMNS.join(' | ')} |`, `| ${FINDING_COLUMNS.map(() => '---').join(' | ')} |`)
+    for (const finding of items.slice(0, MAX_LISTED)) lines.push(`| ${findingCells(finding).map(escapeMarkdown).join(' | ')} |`)
+    if (items.length > MAX_LISTED) lines.push('', more(items.length))
+    lines.push('')
+  }
+  const list = (title, items) => {
+    if (items.length === 0) return
+    lines.push(`## ${title}`, '', ...items.slice(0, MAX_LISTED).map((item) => `- ${escapeMarkdown(item)}`))
+    if (items.length > MAX_LISTED) lines.push('', more(items.length))
+    lines.push('')
+  }
+  table(
+    'Blocking',
+    report.findings.filter((finding) => finding.disposition === 'blocking')
+  )
+  table(
+    'Reviewed',
+    report.findings.filter((finding) => finding.disposition === 'reviewed')
+  )
+  table(
+    'Reported, not blocking',
+    report.findings.filter((finding) => finding.disposition === 'reported')
+  )
+  list('Reasons', report.reasons)
+  list('Notes', report.notes)
+  return `${lines.join('\n').trimEnd()}\n`
+}
+
+/**
+ * Create the output directory of a report, and refuse one that already holds something: a stale file would be uploaded beside the new
+ * report, as if the scan had written it. Throws a ScanInputError that names the cause, never the path.
+ */
+function prepareOutDirectory(directory) {
+  const resolved = path.resolve(directory)
+  try {
+    fs.mkdirSync(resolved, { recursive: true })
+    if (fs.readdirSync(resolved).length > 0) throw new ScanInputError('out-directory', '--out must name an empty directory: a file left there would be uploaded with the new report')
+  } catch (error) {
+    if (error instanceof ScanInputError) throw error
+    throw new ScanInputError('out-directory', `--out could not be used as a directory (${errorCode(error)})`)
+  }
+  return resolved
+}
+
+/** A file name that no earlier one took: two locations can give the same slug (`a/b` and `a-b`), and the second must not overwrite the first. */
+function uniqueName(name, taken) {
+  let candidate = name
+  for (let counter = 2; taken.has(candidate); counter += 1) candidate = `${name}-${counter}`
+  taken.add(candidate)
+  return candidate
+}
+
+/**
+ * Write the files of a scan into its output directory (see prepareOutDirectory): the redacted output of each scanner under `raw/`,
+ * `report.md`, and `report.json` last, so that a report.json that exists is a whole one. Returns the report as written, which lists
+ * the raw files by their path inside the directory.
+ */
+function writeReportFiles(directory, report, raw) {
+  const taken = new Set()
+  const index = []
+  const kept = raw.filter((entry) => entry.text.trim() !== '')
+  if (kept.length > 0) fs.mkdirSync(path.join(directory, 'raw'), { recursive: true })
+  for (const entry of kept) {
+    const name = uniqueName(entry.name, taken)
+    writeFileAtomically(path.join(directory, 'raw', `${name}.json`), entry.text)
+    index.push({ scanner: entry.scanner, location: entry.location, file: `raw/${name}.json` })
+  }
+  const written = { ...report, raw: index }
+  writeFileAtomically(path.join(directory, 'report.md'), formatMarkdown(written))
+  writeFileAtomically(path.join(directory, 'report.json'), `${JSON.stringify(written, null, 2)}\n`)
+  return written
+}
+
+const USAGE =
+  'Usage: node dependency-scan.cjs [--root <directory>] [--json] [--out <directory>]\n  --out writes report.json, report.md and raw/ into an empty directory.\n  Exit codes: 0 no blocking finding, 1 a blocking finding, 2 the scan could not give a verdict.'
+
+/** Parse the command line: `{ root, json, out }`, or `{ help }`, or `{ error }`. */
 function parseArguments(argv) {
-  const options = { root: undefined, json: false }
+  const options = { root: undefined, json: false, out: undefined }
   for (let index = 0; index < argv.length; index += 1) {
     const argument = argv[index]
     if (argument === '--json') options.json = true
@@ -436,12 +611,19 @@ function parseArguments(argv) {
       const value = argv[(index += 1)]
       if (!value || value.startsWith('--')) return { error: '--root needs a directory' }
       options.root = value
+    } else if (argument === '--out') {
+      const value = argv[(index += 1)]
+      if (!value || value.startsWith('--')) return { error: '--out needs a directory' }
+      options.out = value
     } else return { error: `unknown argument ${cleanLine(argument, 40)}` }
   }
   return options
 }
 
-/** Run the script: print the summary (or, with --json, the report) and return the exit code. */
+/**
+ * Run the script: print the summary (or, with --json, the report), write the report files when --out names a directory, and return
+ * the exit code. A scan whose files could not be written exits 2: its artifact is part of its verdict.
+ */
 async function main(argv, { out = (text) => process.stdout.write(`${text}\n`), err = (text) => process.stderr.write(`${text}\n`), runner, env, now } = {}) {
   const options = parseArguments(argv)
   if (options.help) {
@@ -452,20 +634,47 @@ async function main(argv, { out = (text) => process.stdout.write(`${text}\n`), e
     err(`${options.error}\n${USAGE}`)
     return 2
   }
-  const { report } = await runScan({ root: options.root, runner, env, now, log: options.json ? err : out })
+  let directory
+  if (options.out) {
+    try {
+      directory = prepareOutDirectory(options.out)
+    } catch (error) {
+      err(`Dependency security: scanner-input-failure (exit 2)\n  - ${error.code}: ${error.message}`)
+      return 2
+    }
+  }
+  const result = await runScan({ root: options.root, runner, env, now, log: options.json ? err : out })
+  let { report } = result
+  let exitCode = report.exitCode
+  let written = false
+  if (directory) {
+    try {
+      report = writeReportFiles(directory, report, result.raw)
+      written = true
+    } catch (error) {
+      err(`Dependency security: the report could not be written to the output directory (${errorCode(error)})`)
+      exitCode = 2
+    }
+  }
   out(options.json ? JSON.stringify(report, null, 2) : formatSummary(report))
-  return report.exitCode
+  if (written && !options.json) out(`\nReport files: report.json, report.md and ${report.raw.length} scanner output${report.raw.length === 1 ? '' : 's'} under raw/`)
+  return exitCode
 }
 
-module.exports = { POLICY_FILE, STATUS, discover, formatSummary, main, parseArguments, runScan, spawnRunner }
+module.exports = { POLICY_FILE, STATUS, discover, formatMarkdown, formatSummary, main, parseArguments, prepareOutDirectory, runScan, spawnRunner, writeFailureReport, writeReportFiles }
 
 if (require.main === module) {
-  main(process.argv.slice(2)).then(
+  const argv = process.argv.slice(2)
+  main(argv).then(
     (code) => {
       process.exitCode = code
     },
     (error) => {
-      process.stderr.write(`Dependency security scan failed to run: ${cleanLine(createRedactor({ roots: [process.cwd()], env: process.env })(error && error.message ? error.message : error), 200)}\n`)
+      const outDirectory = outDirectoryOf(argv)
+      const redact = createRedactor({ roots: [process.cwd(), ...(outDirectory ? [path.resolve(outDirectory)] : [])], env: process.env })
+      const message = cleanLine(redact(error && error.message ? error.message : error), 200)
+      process.stderr.write(`Dependency security scan failed to run: ${message}\n`)
+      if (outDirectory) writeFailureReport(outDirectory, `internal-error: ${message}`)
       process.exitCode = 2
     }
   )
