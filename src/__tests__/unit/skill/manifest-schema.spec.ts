@@ -6,6 +6,7 @@ import addFormats from 'ajv-formats'
 import { TICKET_DELIVERY_DECISIONS } from '../../../harness/delegation'
 import { ROUTING_EFFORTS, ROUTING_PROVIDERS, TASK_KINDS, routingOverrideIssues } from '../../../harness/routing-grid'
 import { SHELL_SHAPE_MODES } from '../../../harness/shell-guard-mode'
+import { REPORT_FORMATS, harnessScanDeclaration } from '../../../security/scan-declaration'
 import { SRS_EXEMPT_KINDS } from '../../../srs/ticket-gate'
 
 // Regression guard for #286: the JSON Schema is the single source of truth
@@ -410,5 +411,49 @@ describe('saasfoundry-manifest.schema.json — the SRS ticket gate (#1380)', () 
 
   it('names exactly the kinds the command records', () => {
     expect(schema.definitions.srsToolConfig.properties.ticketGate.properties.exempt.items.enum).toEqual([...SRS_EXEMPT_KINDS])
+  })
+})
+
+describe('saasfoundry-manifest.schema.json — the declared dependency scan (#1386)', () => {
+  const withScan = (scan: unknown) => ({ ...baseManifest, security: { scan } })
+
+  it('accepts a manifest that declares no scan — the shape every existing project is in, so no migration', () => {
+    expect(validate(baseManifest)).toBe(true)
+    expect(validate({ ...baseManifest, security: {} })).toBe(true)
+  })
+
+  it('accepts the declaration the harness makes', () => {
+    expect(validate(withScan(harnessScanDeclaration()))).toBe(true)
+  })
+
+  it.each([
+    ['checks alone', { checks: ['Dependency security'] }],
+    ['a report with an artifact alone', { checks: ['Scan'], report: { artifact: 'scan-*' } }],
+    ['dependency files', { checks: ['Scan'], dependencyfiles: ['security/*.json'] }]
+  ])('accepts %s', (_, scan) => {
+    expect(validate(withScan(scan))).toBe(true)
+  })
+
+  it.each([
+    ['no checks', {}],
+    ['an empty list of checks', { checks: [] }],
+    ['a blank check', { checks: ['  '] }],
+    ['checks that are not a list', { checks: 'Scan' }],
+    ['a report without an artifact', { checks: ['Scan'], report: { file: 'report.json' } }],
+    ['a blank artifact', { checks: ['Scan'], report: { artifact: ' ' } }],
+    ['an unknown report format', { checks: ['Scan'], report: { artifact: 'a', format: 'sarif' } }],
+    ['an unknown key of the report', { checks: ['Scan'], report: { artifact: 'a', path: 'x' } }],
+    ['a blank dependency file', { checks: ['Scan'], dependencyfiles: [''] }],
+    ['an unknown key of the scan', { checks: ['Scan'], jobs: [] }]
+  ])('rejects %s', (_, scan) => {
+    expect(validate(withScan(scan))).toBe(false)
+  })
+
+  it('rejects a key beside scan', () => {
+    expect(validate({ ...baseManifest, security: { scan: harnessScanDeclaration(), choice: 'keep' } })).toBe(false)
+  })
+
+  it('names exactly the report formats MoltenTerm reads and the command checks', () => {
+    expect(schema.definitions.dependencyScanDeclaration.properties.report.properties.format.enum).toEqual([...REPORT_FORMATS])
   })
 })

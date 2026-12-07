@@ -106,6 +106,7 @@
     "fs-extra": "11.4.1",
     "ignore": "7.0.14",
     "inquirer": "8.2.7",
+    "jsonc-parser": "3.3.1",
     "module-alias": "2.3.4",
     "ora": "5.4.1",
     "shelljs": "0.10.0",

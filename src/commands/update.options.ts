@@ -9,8 +9,11 @@ import type { Answers, DbCredentials, S3Credentials } from '../types'
 import { parseWorkflowFlag } from './workflow-flag'
 
 export type ConflictStrategy = 'keep' | 'replace' | 'save-new'
-/** The parts of a manifest an update rewrites: the CLI version it follows, the file baselines, the language block. */
-export type ManifestWriteChange = 'version' | 'fileHashes' | 'language'
+/**
+ * What an update rewrites in a file it keeps: the CLI version a manifest follows, its file baselines, its language block, and the scan
+ * declaration (`security` of a manifest, `ci.security` of `.molten/project.json`).
+ */
+export type ManifestWriteChange = 'version' | 'fileHashes' | 'language' | 'security' | 'ci.security'
 export type UpdateTargetProfile = 'full'
 
 export interface UpdateCommandOptions {

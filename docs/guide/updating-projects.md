@@ -23,6 +23,9 @@ the delegation capture hooks and the permission rules are merged into it, your o
 `.saasfoundry.new` proposal instead of an edit. `sf agents refresh` is no longer required after an update for that. See
 [Delegation capture and permissions](/cli/sf-update#delegation-capture-and-permissions-harness-v5).
 
+The same goes for the **dependency scan declaration**: when the harness's scan is installed, `sf update` records it in `security.scan` of the manifest and in `ci.security` of an existing
+`.molten/project.json`, and never overwrites a different declaration without asking. See [Declaring the scan](/cli/sf-update#declaring-the-scan).
+
 ## Adopt a project created before manifest support
 
 Legacy adoption is separate from updating templates or adding modules. It supports only the integrity-pinned multirepo output of the published `saasfoundry-cli@1.0.0-beta` package. It does not infer
@@ -171,7 +174,7 @@ Pair this with `sf update --dry-run --json > report.json` in CI to surface upcom
 
 The report lists every file the real update writes: the template and harness refreshes (`templateUpdate`, `harnessRefresh`), the agent instructions (`agentInstructions`: the generated region of
 `AGENTS.md`, `.claude/rules/`, `.agents/skills/`, the tier agents and `.codex/hooks.json`), `.claude/settings.json` (`harnessSettings`), `.codex/config.toml` (`codexInstructionLimit`) and the manifest
-(`manifestWrites`). See [`sf update`](../cli/sf-update.md#every-file-the-update-writes).
+(`manifestWrites`, which also lists a `.molten/project.json` whose `ci.security` would be written). See [`sf update`](../cli/sf-update.md#every-file-the-update-writes).
 
 ## Adding modules post-generation
 

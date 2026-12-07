@@ -299,6 +299,9 @@
     },
     "tools": {
       "$ref": "#/definitions/toolsConfig"
+    },
+    "security": {
+      "$ref": "#/definitions/securityConfig"
     }
   },
   "definitions": {
@@ -540,6 +543,46 @@
         },
         "requireHumanCheckOnPushedBranch": {
           "type": "boolean"
+        }
+      }
+    },
+    "securityConfig": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "The project's dependency security scan, declared where tools read it. Optional: a manifest without it behaves as before, so it ships without a migration. Written by sf new, sf update and sf security declare.",
+      "properties": {
+        "scan": {
+          "$ref": "#/definitions/dependencyScanDeclaration"
+        }
+      }
+    },
+    "dependencyScanDeclaration": {
+      "type": "object",
+      "required": ["checks"],
+      "additionalProperties": false,
+      "description": "The dependency scan, in the shape of MoltenTerm's ci.security declaration (.molten/project.json): a tool that reads either one follows the scan without asking the developer.",
+      "properties": {
+        "checks": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "pattern": "\\S" },
+          "description": "The checks that are the scan, each as the check's name or 'workflow / job' as a pull request shows it. * stands for any text."
+        },
+        "report": {
+          "type": "object",
+          "required": ["artifact"],
+          "additionalProperties": false,
+          "description": "Where the scan leaves its report: the CI artifact of the run and the file inside it.",
+          "properties": {
+            "artifact": { "type": "string", "pattern": "\\S", "description": "The artifact's name, or a glob of it (dependency-security-*) when its name carries the run number." },
+            "file": { "type": "string", "description": "The file inside the artifact, relative. report.json when left out." },
+            "format": { "type": "string", "enum": ["moltenterm", "govulncheck", "npm-audit", "osv"], "description": "The format of the report file. Found from the file when left out." }
+          }
+        },
+        "dependencyfiles": {
+          "type": "array",
+          "items": { "type": "string", "pattern": "\\S" },
+          "description": "Files, beside the usual manifests and lockfiles, whose change counts as a dependency change: a path or a glob."
         }
       }
     },

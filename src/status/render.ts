@@ -7,7 +7,7 @@ import { hookCliText } from '../harness/hook-cli'
 import { isAllDefaultLanguages, resolveOutputLanguages } from '../language'
 import { localCiGateSummary } from '../local-ci-gate'
 import type { WorkflowConfig, WorkflowStatus } from '../types'
-import type { StatusCli, StatusDelegation, StatusLocalCi, StatusReport, StatusRouting, StatusRoutingState } from './collect'
+import type { StatusCli, StatusDelegation, StatusDependencyScan, StatusLocalCi, StatusMoltenScan, StatusReport, StatusRouting, StatusRoutingState } from './collect'
 import type { Precondition, PreconditionStatus } from './preconditions'
 
 export interface RenderPayload {
@@ -185,6 +185,37 @@ export function localCiSummary(localCi: StatusLocalCi): string {
   return `MoltenTerm pipeline (${localCi.jobs} job${localCi.jobs === 1 ? '' : 's'})`
 }
 
+/** How a repository's `.molten/project.json` stands against the declared scan, in a few words; `no-file` says nothing (it is not an issue). */
+function moltenScanText(entry: StatusMoltenScan): string | undefined {
+  switch (entry.state) {
+    case 'same':
+      return `${entry.file}: same`
+    case 'differs':
+      return `${entry.file} ci.security differs (sf security declare)`
+    case 'absent':
+      return `${entry.file} declares no ci.security (sf security declare adds it)`
+    case 'unreadable':
+      return `${entry.file} unreadable (${entry.message ?? 'unknown error'})`
+    default:
+      return undefined
+  }
+}
+
+/**
+ * The dependency scan the project declares (#1386), on one line: the check, where its report is, and whether `.molten/project.json` says the
+ * same. A scan the harness installed but the manifest does not declare yet says so, and `none declared` says there is nothing.
+ */
+export function dependencyScanSummary(scan: StatusDependencyScan): string {
+  const molten = scan.molten.map(moltenScanText).filter((text): text is string => text !== undefined)
+  if (scan.declared) {
+    const report = scan.declared.report
+    const where = report ? `report ${report.artifact}/${report.file || 'report.json'}${report.format ? `, ${report.format}` : ''}` : 'no report declared, the advisories are read from the job log'
+    return `${scan.declared.checks.join('; ')} (${[where, ...molten].join('; ')})`
+  }
+  if (scan.installed) return `installed, not declared (run sf update)${molten.length > 0 ? `; ${molten.join('; ')}` : ''}`
+  return 'none declared'
+}
+
 const STATUS_ICON: Record<PreconditionStatus, string> = { ok: '✓', warn: '⚠', fail: '✗', skip: '·' }
 
 function colorize(status: PreconditionStatus, text: string): string {
@@ -230,6 +261,7 @@ export function renderHuman(payload: RenderPayload): string {
   }
   if (report.localCi) lines.push(`${chalk.gray('local-ci:')} ${localCiSummary(report.localCi)}`)
   if (report.localCiGate) lines.push(`${chalk.gray('local-ci gate:')} ${localCiGateSummary(report.localCiGate)}`)
+  if (report.dependencyScan) lines.push(`${chalk.gray('dependency-scan:')} ${dependencyScanSummary(report.dependencyScan)}`)
   if (report.installedSkills.length > 0) {
     lines.push(`${chalk.gray('Skills:')} ${report.installedSkills.join(', ')}`)
   }
@@ -291,6 +323,8 @@ export function renderJson(payload: RenderPayload): string {
     localCi: report.localCi ?? null,
     // Additive (#1104): the commit statuses the local CI gate requires and where that list comes from, null unless the workflow tool is github-projects
     localCiGate: report.localCiGate ?? null,
+    // Additive (#1386): the dependency scan the project declares in its manifest and in .molten/project.json, null without a manifest
+    dependencyScan: report.dependencyScan ?? null,
     // Additive (#1103): the CLI that produced the report and, in the CLI's own repository, how its build stands
     cli: report.cli ?? null,
     git: report.git,
@@ -353,6 +387,7 @@ export function renderAgentFriendly(payload: RenderPayload): string {
   }
   if (report.localCi) lines.push(`- local-ci: ${localCiSummary(report.localCi)}`)
   if (report.localCiGate) lines.push(`- local-ci-gate: ${localCiGateSummary(report.localCiGate)}`)
+  if (report.dependencyScan) lines.push(`- dependency-scan: ${dependencyScanSummary(report.dependencyScan)}`)
   if (report.installedSkills.length > 0) {
     lines.push(`- skills: ${report.installedSkills.join(', ')}`)
   }

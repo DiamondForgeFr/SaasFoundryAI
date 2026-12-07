@@ -68,7 +68,7 @@ L'aperçu liste chaque fichier que la vraie mise à jour écrit, sous la section
 | `agentInstructions`     | La région générée d'`AGENTS.md`, les règles d'hôte (`.claude/rules/`), les copies partagées des skills (`.agents/skills/`), les agents de palier de chaque hôte déclaré, `.codex/hooks.json`. |
 | `harnessSettings`       | `.claude/settings.json`.                                                                                                                                                                      |
 | `codexInstructionLimit` | `.codex/config.toml`.                                                                                                                                                                         |
-| `manifestWrites`        | `.saasfoundry.json`, avec les parties réécrites (`version`, `fileHashes`, `language`).                                                                                                        |
+| `manifestWrites`        | `.saasfoundry.json`, avec les parties réécrites (`version`, `fileHashes`, `language`, `security`), et `.molten/project.json` quand son `ci.security` serait écrit.                            |
 
 `agentInstructions` est rendu à partir du projet tel que le rafraîchissement des templates ou du harness le laisserait : un fichier de skill que le rafraîchissement ajoute montre aussi sa copie
 partagée sous `.agents/skills/`. Chaque liste (`update`, `add`, `conflict`, `remove`) contient des chemins relatifs au projet, si bien que les fichiers de chaque hôte se lisent sous leur répertoire.
@@ -336,6 +336,22 @@ Un projet installé avant le contrôle n'en a aucun. La migration harness v5 →
 
 Prévisualiser : `sf update --dry-run` liste les fichiers dans l'aperçu de la migration `add-dependency-security` en attente. La politique et ce qui bloque sont décrits dans
 [Sécurité des dépendances](/fr/guide/dependency-security).
+
+#### Déclarer le contrôle
+
+Quand le contrôle du harness est installé, chaque `sf update` le déclare là où les outils le lisent : `security.scan` dans `.saasfoundry.json`, et `ci.security` dans le `.molten/project.json` du dépôt
+quand il existe (jamais créé). Ce n'est pas une migration : le champ est facultatif, et un projet qui ne l'a pas se comporte comme avant. L'étape s'exécute à chaque mise à jour, y compris quand rien
+d'autre n'est à faire, et une deuxième exécution ne change rien.
+
+- Un `security.scan` que le manifeste contient déjà n'est jamais remplacé. Le `ci.security` de `.molten/project.json` est ajouté s'il est absent, et seule cette clé est écrite : le reste du fichier
+  reste identique octet pour octet.
+- Un `ci.security` qui **diffère** n'est jamais écrasé en silence. Un `sf update` interactif demande (`replace`, `adopt` ou `leave`) ; avec `--non-interactive`, `--dry-run` ou `--json`, la mise à jour
+  n'écrit rien, affiche les deux déclarations et la commande à lancer, `sf security declare --molten <replace|adopt|leave>`.
+- Un `.molten/project.json` illisible, ou qui est un lien, n'est pas touché et la mise à jour le dit.
+- Dans un multirepo, chaque dépôt est déclaré dans son propre manifeste et son propre `.molten/project.json`.
+
+Prévisualiser : `sf update --dry-run` liste `.saasfoundry.json` (`security`) et `.molten/project.json` (`ci.security`) sous `manifestWrites`, et n'écrit rien. La commande, ses choix et la forme de la
+déclaration sont décrits dans [`sf security`](./sf-security.md).
 
 ### Limite d'instructions de Codex
 

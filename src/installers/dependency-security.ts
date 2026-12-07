@@ -22,7 +22,8 @@ export const DEPENDENCY_SECURITY_NAME = 'Dependency security'
 
 /**
  * The report the workflow uploads, as a tool that reads the project's CI finds it: the artifact (its name holds the run number and
- * the attempt, so a glob), the file at its root, and its format, the one MoltenTerm's own scan writes and reads.
+ * the attempt, so a glob), the file at its root, and its format, the one MoltenTerm's own scan writes and reads. The project declares
+ * them for the tools that read it (`security.scan` in `.saasfoundry.json`, `ci.security` in `.molten/project.json`).
  */
 export const DEPENDENCY_REPORT_ARTIFACT_GLOB = 'dependency-security-*'
 export const DEPENDENCY_REPORT_FILE = 'report.json'

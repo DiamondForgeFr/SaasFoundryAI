@@ -38,6 +38,51 @@ artifact.
 
 The weekly run matters: an advisory published overnight can block a project that did not change.
 
+## Where the scan is declared
+
+A tool that reads your project's CI should not have to guess which check is the scan, or where its report is. SaaSFoundryAI declares it in two places, in the shape of MoltenTerm's `ci.security`:
+
+| File                   | Key             | Written                                                                  |
+| ---------------------- | --------------- | ------------------------------------------------------------------------ |
+| `.saasfoundry.json`    | `security.scan` | Always, once the harness's scan is installed                             |
+| `.molten/project.json` | `ci.security`   | Only when the repository already has that file: the CLI never creates it |
+
+```json
+"security": {
+  "scan": {
+    "checks": ["Dependency security / Dependency security"],
+    "report": { "artifact": "dependency-security-*", "file": "report.json", "format": "moltenterm" },
+    "dependencyfiles": ["security/dependencies.json", "scripts/saasfoundry/dependency-*.cjs"]
+  }
+}
+```
+
+- `checks` names the check the installed workflow produces, `<workflow name> / <job name>`, as a pull request lists it.
+- `report` says where a failed run leaves its report: the artifact (a glob, because its name carries the run number), the file inside it and its format.
+- `dependencyfiles` are the files, beside the usual manifests and lockfiles, whose change counts as a dependency change: the policy, and the script and policy module that read it.
+
+A tool that reads either file follows the scan without asking you. The declaration is built from the installer's own names, so it cannot drift from the workflow.
+
+**When it is written.** `sf new` (both profiles), every `sf update` and `sf security declare` write it, and only where the harness's own scan is installed: its script, and the workflow that runs it
+under the names above. A project that wrote its own `Dependency security` workflow is not declared as the harness's. The step is idempotent, and a second run changes nothing. In a multirepo each
+repository has its own manifest and its own `.molten/project.json`, declared one by one.
+
+**It never overwrites silently.** A `security.scan` the manifest already holds is never replaced by the harness's. When `.molten/project.json` already declares a `ci.security` that says something
+else, both declarations are shown and you choose:
+
+| Choice    | Effect                                                                                         |
+| --------- | ---------------------------------------------------------------------------------------------- |
+| `replace` | `.molten/project.json` takes the project's declaration. Only `ci.security` is rewritten        |
+| `adopt`   | `.saasfoundry.json` records the declaration of `.molten/project.json`; the file is not touched |
+| `leave`   | Both stay as they are. `leave` is asked again at the next interactive `sf update`              |
+
+An interactive `sf update` asks. A non-interactive one, `sf update --dry-run` and `sf new` never ask: they write nothing and print both declarations with the command to run,
+`sf security declare --molten <replace|adopt|leave>`. A `.molten/project.json` that cannot be read, or that is a link, is never written and the update says so. The edit changes `ci.security` and
+nothing else: the rest of the file, its layout included, stays byte for byte, and the result is parsed again before it is written.
+
+**Reading it.** `sf status` shows a `dependency-scan` line with the declared check, its report and whether `.molten/project.json` says the same; `sf security status` prints the details. See
+[`sf security`](/cli/sf-security).
+
 ## What blocks
 
 | Finding                                                                       | Result                                          |

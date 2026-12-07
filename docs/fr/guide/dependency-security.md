@@ -39,6 +39,54 @@ job, l'une téléverse le rapport comme artefact.
 
 L'exécution hebdomadaire compte : un avis publié dans la nuit peut bloquer un projet qui n'a pas changé.
 
+## Où le contrôle est déclaré
+
+Un outil qui lit la CI de votre projet ne devrait pas avoir à deviner quel check est le contrôle, ni où est son rapport. SaaSFoundryAI le déclare à deux endroits, dans la forme du `ci.security` de
+MoltenTerm :
+
+| Fichier                | Clé             | Écrit                                                                 |
+| ---------------------- | --------------- | --------------------------------------------------------------------- |
+| `.saasfoundry.json`    | `security.scan` | Toujours, dès que le contrôle du harness est installé                 |
+| `.molten/project.json` | `ci.security`   | Seulement quand le dépôt a déjà ce fichier : la CLI ne le crée jamais |
+
+```json
+"security": {
+  "scan": {
+    "checks": ["Dependency security / Dependency security"],
+    "report": { "artifact": "dependency-security-*", "file": "report.json", "format": "moltenterm" },
+    "dependencyfiles": ["security/dependencies.json", "scripts/saasfoundry/dependency-*.cjs"]
+  }
+}
+```
+
+- `checks` nomme le check que produit le workflow installé, `<nom du workflow> / <nom du job>`, tel qu'une pull request le liste.
+- `report` dit où une exécution en échec laisse son rapport : l'artefact (un glob, car son nom porte le numéro d'exécution), le fichier qu'il contient et son format.
+- `dependencyfiles` sont les fichiers, en plus des manifestes et lockfiles habituels, dont le changement compte comme un changement de dépendances : la politique, et le script et le module de règles
+  qui la lisent.
+
+Un outil qui lit l'un ou l'autre fichier suit le contrôle sans vous poser de question. La déclaration est construite à partir des noms de l'installeur lui-même : elle ne peut pas s'écarter du
+workflow.
+
+**Quand elle est écrite.** `sf new` (les deux profils), chaque `sf update` et `sf security declare` l'écrivent, et seulement là où le contrôle du harness lui-même est installé : son script, et le
+workflow qui le lance sous les noms ci-dessus. Un projet qui a écrit son propre workflow `Dependency security` n'est pas déclaré comme celui du harness. L'étape est idempotente : une deuxième
+exécution ne change rien. Dans un multirepo, chaque dépôt a son propre manifeste et son propre `.molten/project.json`, déclarés un par un.
+
+**Elle n'écrase jamais en silence.** Un `security.scan` que le manifeste contient déjà n'est jamais remplacé par celui du harness. Quand `.molten/project.json` déclare déjà un `ci.security` qui dit
+autre chose, les deux déclarations sont montrées et vous choisissez :
+
+| Choix     | Effet                                                                                                 |
+| --------- | ----------------------------------------------------------------------------------------------------- |
+| `replace` | `.molten/project.json` prend la déclaration du projet. Seul `ci.security` est réécrit                 |
+| `adopt`   | `.saasfoundry.json` enregistre la déclaration de `.molten/project.json` ; le fichier n'est pas touché |
+| `leave`   | Les deux restent comme ils sont. `leave` est redemandé au prochain `sf update` interactif             |
+
+Un `sf update` interactif pose la question. Un `sf update` non interactif, `sf update --dry-run` et `sf new` ne la posent jamais : ils n'écrivent rien et affichent les deux déclarations avec la
+commande à lancer, `sf security declare --molten <replace|adopt|leave>`. Un `.molten/project.json` illisible, ou qui est un lien, n'est jamais écrit et la mise à jour le dit. L'édition change
+`ci.security` et rien d'autre : le reste du fichier, sa mise en forme comprise, reste identique octet pour octet, et le résultat est relu avant d'être écrit.
+
+**La lire.** `sf status` affiche une ligne `dependency-scan` avec le check déclaré, son rapport et si `.molten/project.json` dit la même chose ; `sf security status` donne le détail. Voir
+[`sf security`](/fr/cli/sf-security).
+
 ## Ce qui bloque
 
 | Constat                                                                                          | Résultat                                       |
