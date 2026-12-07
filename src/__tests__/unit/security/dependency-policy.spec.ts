@@ -576,12 +576,12 @@ describe('buildReport', () => {
   const build = (input: Partial<Parameters<typeof buildReport>[0]> = {}) => buildReport({ policy: defaultPolicy(), coverage: [], failures: [], findings: [], tools, now: NOW, ...input })
 
   it('passes when nothing blocks', () => {
-    expect(build({ findings: [finding({ severity: 'moderate' })] })).toMatchObject({ schema: 1, status: 'pass', exitCode: 0, reasons: [] })
+    expect(build({ findings: [finding({ severity: 'moderate' })] })).toMatchObject({ schema: 1, status: 'reported-only', exitCode: 0, reasons: [] })
   })
 
   it('is blocked, exit 1, when a runtime finding is high', () => {
     const report = build({ findings: [finding()] })
-    expect(report).toMatchObject({ status: 'blocked', exitCode: 1 })
+    expect(report).toMatchObject({ status: 'blocked-policy', exitCode: 1 })
     expect(report.reasons).toHaveLength(1)
   })
 
@@ -597,6 +597,86 @@ describe('buildReport', () => {
     const report = build()
     expect(Object.keys(report)).toEqual(expect.arrayContaining(['schema', 'status', 'exitCode', 'coverage', 'findings', 'reasons']))
     expect(report.generatedAt).toBe('2026-12-04T10:00:00.000Z')
-    expect(EXIT_CODES).toEqual({ pass: 0, blocked: 1, 'scanner-input-failure': 2 })
+    expect(EXIT_CODES).toEqual({ 'reported-only': 0, 'blocked-policy': 1, 'scanner-input-failure': 2 })
+  })
+
+  describe('a finding of the report', () => {
+    const only = (entry: Finding, policy = defaultPolicy()) => build({ findings: [entry], policy }).findings[0]
+
+    it('is named as the reader of MoltenTerm names it: fixedVersion, title, surface, published, verdict', () => {
+      const entry = only(
+        finding({ fixed: '1.0.1', summary: 'Prototype pollution', published: '2021-10-06', url: 'https://github.com/advisories/GHSA-aaaa-bbbb-cccc', paths: ['node_modules/left-pad'] })
+      )
+
+      expect(entry).toEqual({
+        ecosystem: 'npm',
+        id: 'GHSA-aaaa-bbbb-cccc',
+        package: 'left-pad',
+        version: '1.0.0',
+        fixedVersion: '1.0.1',
+        severity: 'high',
+        title: 'Prototype pollution',
+        surface: 'shipped-runtime',
+        published: '2021-10-06',
+        verdict: 'blocked',
+        disposition: 'blocking',
+        why: 'runtime-high',
+        scope: 'runtime',
+        location: '.',
+        aliases: [],
+        url: 'https://github.com/advisories/GHSA-aaaa-bbbb-cccc',
+        paths: ['node_modules/left-pad']
+      })
+      expect(entry).not.toHaveProperty('fixed')
+      expect(entry).not.toHaveProperty('summary')
+    })
+
+    it('leaves out what the scanner did not say, instead of an empty value', () => {
+      const entry = only(finding({ version: undefined, summary: '' }))
+      expect(Object.keys(entry)).not.toEqual(expect.arrayContaining(['version', 'fixedVersion', 'title', 'published', 'reachability', 'review']))
+    })
+
+    it.each([
+      ['runtime', 'shipped-runtime'],
+      ['development', 'developer-build-install'],
+      ['documentation', 'docs-only']
+    ])('reaches %s as the surface %s', (scope, surface) => {
+      expect(only(finding({ scope })).surface).toBe(surface)
+    })
+
+    it('is blocked only when it blocks: a reviewed finding and a reported one are reported', () => {
+      expect(only(finding())).toMatchObject({ verdict: 'blocked', disposition: 'blocking' })
+      expect(only(finding({ severity: 'moderate' }))).toMatchObject({ verdict: 'reported', disposition: 'reported' })
+      const reviewed = defaultPolicy({ reviewed: [{ advisory: 'GHSA-aaaa-bbbb-cccc', reason: 'no exposed path', expires: '2026-12-20' }] })
+      expect(only(finding(), reviewed)).toMatchObject({ verdict: 'reported', disposition: 'reviewed', review: { expires: '2026-12-20' } })
+      const expired = defaultPolicy({ reviewed: [{ advisory: 'GHSA-aaaa-bbbb-cccc', reason: 'no exposed path', expires: '2026-12-03' }] })
+      expect(only(finding(), expired)).toMatchObject({ verdict: 'blocked', disposition: 'blocking', reviewExpired: { expires: '2026-12-03' } })
+    })
+  })
+})
+
+describe('the publication day of a Go advisory', () => {
+  const published = (value: unknown) => {
+    const stream = govulncheckStream({ osvs: [{ ...TEXT_OSV, published: value }], findings: [calledFinding] })
+    return normalizeGovulncheck({ output: stream, location: '.', policy: defaultPolicy() })[0].published
+  }
+
+  it.each([
+    ['an RFC 3339 moment', '2021-10-06T17:51:21Z', '2021-10-06'],
+    ['a moment with fractions of a second', '2021-10-06T17:51:21.123456Z', '2021-10-06'],
+    ['a moment with an offset, read in UTC', '2021-10-06T23:30:00-02:00', '2021-10-07'],
+    ['a plain day', '2021-10-06', '2021-10-06']
+  ])('is kept for %s', (_name, value, day) => {
+    expect(published(value)).toBe(day)
+  })
+
+  it.each([
+    ['text that is no date', 'yesterday'],
+    ['a day that does not exist', '2021-02-31'],
+    ['a moment with no time zone', '2021-10-06T17:51:21'],
+    ['a number', 20211006],
+    ['nothing', undefined]
+  ])('is left out for %s', (_name, value) => {
+    expect(published(value)).toBeUndefined()
   })
 })

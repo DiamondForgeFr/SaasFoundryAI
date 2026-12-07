@@ -419,6 +419,7 @@ describe('updateCommand — harness deposits refresh (FLOW 1b)', () => {
   describe('the dependency security scan', () => {
     const SCRIPT = 'scripts/saasfoundry/dependency-scan.cjs'
     const MODULE = 'scripts/saasfoundry/dependency-policy.cjs'
+    const SCHEMA = 'scripts/saasfoundry/dependency-report.schema.json'
     const POLICY = 'security/dependencies.json'
     const WORKFLOW = '.github/workflows/dependency-security.yml'
     const output = () => logSpy.mock.calls.flat().join('\n')
@@ -437,8 +438,8 @@ describe('updateCommand — harness deposits refresh (FLOW 1b)', () => {
 
       const manifest = await readManifest()
       expect(manifest.modules.harness.version).toBe(harnessInstallerMeta.currentVersion)
-      for (const path of [SCRIPT, MODULE, WORKFLOW, POLICY]) expect(existsSync(join(projectDir, path))).toBe(true)
-      for (const path of [SCRIPT, MODULE, WORKFLOW]) expect(manifest.fileHashes[path]).toBe(hashFileContent(await readFile(join(projectDir, path), 'utf8')))
+      for (const path of [SCRIPT, MODULE, SCHEMA, WORKFLOW, POLICY]) expect(existsSync(join(projectDir, path))).toBe(true)
+      for (const path of [SCRIPT, MODULE, SCHEMA, WORKFLOW]) expect(manifest.fileHashes[path]).toBe(hashFileContent(await readFile(join(projectDir, path), 'utf8')))
       expect(await readFile(join(projectDir, WORKFLOW), 'utf8')).toContain('name: Dependency security')
 
       // An older script the project never edited is brought up to the CLI's by the next refresh, in place.
@@ -451,12 +452,31 @@ describe('updateCommand — harness deposits refresh (FLOW 1b)', () => {
       expect(existsSync(join(projectDir, `${SCRIPT}.saasfoundry.new`))).toBe(false)
     })
 
+    // #1385 — a project that holds the scan from before its report has no schema to validate it: the refresh adds it, with no version bump
+    it('adds the schema of the report to a project that holds the scan without it, with its baseline, on the next refresh', async () => {
+      await installV5()
+      await writeFile(join(projectDir, 'package-lock.json'), JSON.stringify({ name: 'acme', lockfileVersion: 3, packages: { '': { name: 'acme' } } }))
+      await updateCommand({ nonInteractive: true })
+      const manifest = await readManifest()
+      const schema = await readFile(join(projectDir, SCHEMA), 'utf8')
+      await rm(join(projectDir, SCHEMA))
+      delete manifest.fileHashes[SCHEMA]
+      manifest.version = FRESH_VERSION
+      await writeFile(manifestPath(), JSON.stringify(manifest, null, 2))
+
+      await updateCommand({ nonInteractive: true })
+
+      expect(await readFile(join(projectDir, SCHEMA), 'utf8')).toBe(schema)
+      expect((await readManifest()).fileHashes[SCHEMA]).toBe(hashFileContent(schema))
+      expect(existsSync(join(projectDir, `${SCHEMA}.saasfoundry.new`))).toBe(false)
+    })
+
     it('installs nothing in a project with no npm lockfile and no go.mod, and says why', async () => {
       await installV5()
 
       await updateCommand({ nonInteractive: true })
 
-      for (const path of [SCRIPT, MODULE, WORKFLOW, POLICY]) expect(existsSync(join(projectDir, path))).toBe(false)
+      for (const path of [SCRIPT, MODULE, SCHEMA, WORKFLOW, POLICY]) expect(existsSync(join(projectDir, path))).toBe(false)
       expect(output()).toContain('Dependency security scan not installed: the project has no package-lock.json and no go.mod')
       expect((await readManifest()).modules.harness.version).toBe(harnessInstallerMeta.currentVersion)
     })

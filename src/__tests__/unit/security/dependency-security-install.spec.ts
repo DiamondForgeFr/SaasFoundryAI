@@ -6,6 +6,7 @@ import { dirname, join } from 'node:path'
 import {
   DEPENDENCY_POLICY_FILE,
   DEPENDENCY_POLICY_MODULE,
+  DEPENDENCY_REPORT_SCHEMA,
   DEPENDENCY_SCAN_SCRIPT,
   DEPENDENCY_SECURITY_TRACKED_PATHS,
   DEPENDENCY_WORKFLOW_FILE,
@@ -65,24 +66,26 @@ describe('the dependency security deposit', () => {
   const output = (): string => logSpy.mock.calls.flat().join('\n')
 
   describe('the files', () => {
-    it('are the script, its policy module, the workflow and the project-owned policy, byte for byte from the templates', async () => {
+    it('are the script, its policy module, the schema of its report, the workflow and the project-owned policy, byte for byte from the templates', async () => {
       const files = await renderDependencySecurityFiles({ mainBranch: 'master', workingBranch: 'develop' })
 
       expect(files.map((file) => [file.path, file.userOwned])).toEqual([
         [DEPENDENCY_SCAN_SCRIPT, false],
         [DEPENDENCY_POLICY_MODULE, false],
+        [DEPENDENCY_REPORT_SCHEMA, false],
         [DEPENDENCY_WORKFLOW_FILE, false],
         [DEPENDENCY_POLICY_FILE, true]
       ])
       expect(files[0].content).toBe(readFileSync(dependencySecurityTemplatePath('script'), 'utf8'))
       expect(files[1].content).toBe(readFileSync(dependencySecurityTemplatePath('policyModule'), 'utf8'))
-      expect(files[2].content).toBe(await renderDependencySecurityWorkflow({ mainBranch: 'master', workingBranch: 'develop' }))
-      expect(files[3].content).toBe(readFileSync(dependencySecurityTemplatePath('policy'), 'utf8'))
+      expect(files[2].content).toBe(readFileSync(dependencySecurityTemplatePath('reportSchema'), 'utf8'))
+      expect(files[3].content).toBe(await renderDependencySecurityWorkflow({ mainBranch: 'master', workingBranch: 'develop' }))
+      expect(files[4].content).toBe(readFileSync(dependencySecurityTemplatePath('policy'), 'utf8'))
     })
 
     it('leave out the workflow when asked', async () => {
       const files = await renderDependencySecurityFiles({ mainBranch: 'main', workflow: false })
-      expect(files.map((file) => file.path)).toEqual([DEPENDENCY_SCAN_SCRIPT, DEPENDENCY_POLICY_MODULE, DEPENDENCY_POLICY_FILE])
+      expect(files.map((file) => file.path)).toEqual([DEPENDENCY_SCAN_SCRIPT, DEPENDENCY_POLICY_MODULE, DEPENDENCY_REPORT_SCHEMA, DEPENDENCY_POLICY_FILE])
     })
 
     it('resolve the branches the one way: the workflow release branch, else the main branch, else main', () => {
@@ -99,7 +102,7 @@ describe('the dependency security deposit', () => {
 
       const { written, sidecars } = await installDependencySecurity({ targetPath: dir, mainBranch: 'main' })
 
-      expect(written).toEqual([DEPENDENCY_POLICY_MODULE, DEPENDENCY_WORKFLOW_FILE])
+      expect(written).toEqual([DEPENDENCY_POLICY_MODULE, DEPENDENCY_REPORT_SCHEMA, DEPENDENCY_WORKFLOW_FILE])
       expect(sidecars).toEqual([DEPENDENCY_SCAN_SCRIPT])
       expect(await read(DEPENDENCY_SCAN_SCRIPT)).toBe('a script of our own\n')
       expect(await read(`${DEPENDENCY_SCAN_SCRIPT}.saasfoundry.new`)).toBe(readFileSync(dependencySecurityTemplatePath('script'), 'utf8'))
@@ -115,7 +118,7 @@ describe('the dependency security deposit', () => {
 
     it('writes the policy of a project that has none, and no workflow when it is not wanted', async () => {
       const { written } = await installDependencySecurity({ targetPath: dir, mainBranch: 'main', workflow: false })
-      expect(written).toEqual([DEPENDENCY_SCAN_SCRIPT, DEPENDENCY_POLICY_MODULE, DEPENDENCY_POLICY_FILE])
+      expect(written).toEqual([DEPENDENCY_SCAN_SCRIPT, DEPENDENCY_POLICY_MODULE, DEPENDENCY_REPORT_SCHEMA, DEPENDENCY_POLICY_FILE])
       expect(existsSync(join(dir, DEPENDENCY_WORKFLOW_FILE))).toBe(false)
     })
 
@@ -154,9 +157,9 @@ describe('the dependency security deposit', () => {
   })
 
   describe('the harness', () => {
-    it('tracks the script, its module and the workflow, and leaves the policy to the project', () => {
+    it('tracks the script, its module, the schema of its report and the workflow, and leaves the policy to the project', () => {
       for (const path of DEPENDENCY_SECURITY_TRACKED_PATHS) expect(isHarnessTrackedPath(path)).toBe(true)
-      expect(DEPENDENCY_SECURITY_TRACKED_PATHS).toEqual([DEPENDENCY_SCAN_SCRIPT, DEPENDENCY_POLICY_MODULE, DEPENDENCY_WORKFLOW_FILE])
+      expect(DEPENDENCY_SECURITY_TRACKED_PATHS).toEqual([DEPENDENCY_SCAN_SCRIPT, DEPENDENCY_POLICY_MODULE, DEPENDENCY_REPORT_SCHEMA, DEPENDENCY_WORKFLOW_FILE])
       expect(isHarnessTrackedPath(DEPENDENCY_POLICY_FILE)).toBe(false)
       expect(isHarnessTrackedPath('scripts/saasfoundry/impact-classifier.mjs')).toBe(false)
     })
@@ -216,7 +219,8 @@ describe('the dependency security deposit', () => {
         try {
           await installHarness({ targetPath: dir, ...params })
 
-          for (const path of [DEPENDENCY_SCAN_SCRIPT, DEPENDENCY_POLICY_MODULE, DEPENDENCY_POLICY_FILE, DEPENDENCY_WORKFLOW_FILE]) expect(existsSync(join(dir, path))).toBe(false)
+          for (const path of [DEPENDENCY_SCAN_SCRIPT, DEPENDENCY_POLICY_MODULE, DEPENDENCY_REPORT_SCHEMA, DEPENDENCY_POLICY_FILE, DEPENDENCY_WORKFLOW_FILE])
+            expect(existsSync(join(dir, path))).toBe(false)
           // on stderr: a script that calls the installer reads its result on stdout
           expect(warnSpy.mock.calls.flat().join('\n')).toContain('Dependency security scan not installed: the project has no package-lock.json and no go.mod')
           expect(output()).not.toContain('Dependency security scan not installed')
@@ -359,10 +363,11 @@ describe('the dependency security deposit', () => {
       expect(preview.map((entry) => [entry.action, entry.source])).toEqual([
         ['add', DEPENDENCY_SCAN_SCRIPT],
         ['add', DEPENDENCY_POLICY_MODULE],
+        ['add', DEPENDENCY_REPORT_SCHEMA],
         ['sidecar', DEPENDENCY_WORKFLOW_FILE],
         ['add', DEPENDENCY_POLICY_FILE]
       ])
-      expect(preview[2].target).toBe(`${DEPENDENCY_WORKFLOW_FILE}.saasfoundry.new`)
+      expect(preview[3].target).toBe(`${DEPENDENCY_WORKFLOW_FILE}.saasfoundry.new`)
       expect(existsSync(join(dir, DEPENDENCY_SCAN_SCRIPT))).toBe(false)
     })
 

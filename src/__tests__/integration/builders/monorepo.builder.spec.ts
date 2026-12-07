@@ -49,7 +49,13 @@ describe('createMonorepoRoot (integration)', () => {
   it('deposits the dependency security scan at the root, with its policy and its Dependency security workflow', async () => {
     await createMonorepoRoot(monorepoRootParams())
 
-    for (const path of ['scripts/saasfoundry/dependency-scan.cjs', 'scripts/saasfoundry/dependency-policy.cjs', 'security/dependencies.json', '.github/workflows/dependency-security.yml']) {
+    for (const path of [
+      'scripts/saasfoundry/dependency-scan.cjs',
+      'scripts/saasfoundry/dependency-policy.cjs',
+      'scripts/saasfoundry/dependency-report.schema.json',
+      'security/dependencies.json',
+      '.github/workflows/dependency-security.yml'
+    ]) {
       await expectFileExists(join(tempDir, path))
     }
     const workflow = await readFile(join(tempDir, '.github/workflows/dependency-security.yml'), 'utf8')
