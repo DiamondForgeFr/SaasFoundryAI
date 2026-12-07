@@ -40,7 +40,21 @@
             { "name": "docs-build", "title": "Docs build", "lane": "docs", "run": "npm run docs:build" },
             { "name": "docs-integrity", "title": "Docs integrity", "lane": "docs", "run": "npm run test:docs-integrity" },
             { "name": "docker-normal", "title": "Docker lifecycle (normal lane)", "lane": "docker", "run": "npm run test:pre-push" }
-        ]
+        ],
+        "security": {
+            "checks": [
+                "Dependency security / Dependency security"
+            ],
+            "report": {
+                "artifact": "dependency-security-*",
+                "file": "report.json",
+                "format": "moltenterm"
+            },
+            "dependencyfiles": [
+                "security/dependencies.json",
+                "scripts/saasfoundry/dependency-*.cjs"
+            ]
+        }
     },
     "release": {
         "rc": [
