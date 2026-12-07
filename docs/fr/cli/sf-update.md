@@ -322,9 +322,11 @@ le harness est encore sous la v5.
 ### Le contrôle de sécurité des dépendances (harness v6)
 
 Un projet installé avant le contrôle n'en a aucun. La migration harness v5 → v6 (`add-dependency-security`) dépose `scripts/saasfoundry/dependency-scan.cjs`,
-`scripts/saasfoundry/dependency-policy.cjs`, `security/dependencies.json` et `.github/workflows/dependency-security.yml`, avec les mêmes octets que `sf new`, et enregistre les références de ce qu'elle
-a écrit pour que le prochain rafraîchissement suive la CLI.
+`scripts/saasfoundry/dependency-policy.cjs`, `scripts/saasfoundry/dependency-report.schema.json` (le schéma du rapport que le contrôle écrit), `security/dependencies.json` et
+`.github/workflows/dependency-security.yml`, avec les mêmes octets que `sf new`, et enregistre les références de ce qu'elle a écrit pour que le prochain rafraîchissement suive la CLI.
 
+- Un projet qui porte déjà le contrôle d'avant son rapport (la même version 6 du harness) reçoit le fichier de schéma au prochain `sf update`, comme un nouveau fichier du harness ; son workflow et son
+  script suivent la CLI comme tout autre fichier suivi, et une copie que vous avez modifiée reste telle quelle, avec la version de la CLI à côté dans `<chemin>.saasfoundry.new`.
 - Un **projet harness seul** sans lockfile npm ni `go.mod` ne reçoit rien, et la mise à jour dit pourquoi : le contrôle n'a rien à lire.
 - Le contrôle n'est ajouté qu'à l'installation, pour l'instant : un projet qui n'avait rien à contrôler à ce moment-là et a quelque chose plus tard apprend par `sf update` qu'il ne porte aucun
   contrôle, et rien n'est installé. Une version ultérieure ajoutera le contrôle aux projets existants.

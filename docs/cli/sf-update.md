@@ -310,8 +310,11 @@ harness is still below v5.
 ### The dependency security scan (harness v6)
 
 A project installed before the scan has none. The harness v5 → v6 migration (`add-dependency-security`) deposits `scripts/saasfoundry/dependency-scan.cjs`, `scripts/saasfoundry/dependency-policy.cjs`,
-`security/dependencies.json` and `.github/workflows/dependency-security.yml`, with the same bytes `sf new` writes, and records the baselines of what it wrote so the next refresh follows the CLI.
+`scripts/saasfoundry/dependency-report.schema.json` (the schema of the report the scan writes), `security/dependencies.json` and `.github/workflows/dependency-security.yml`, with the same bytes
+`sf new` writes, and records the baselines of what it wrote so the next refresh follows the CLI.
 
+- A project that already holds the scan from before its report (the same harness version 6) gets the schema file with the next `sf update`, as a new file of the harness; its workflow and script follow
+  the CLI like any other tracked file, and a copy you edited stays as it is, with the CLI's version beside it in `<path>.saasfoundry.new`.
 - A **harness-only project** with no npm lockfile and no `go.mod` gets nothing, and the update says why: the scan has nothing to read.
 - The scan is added at install time only, for now: a project that had nothing to scan then and has something later is told by `sf update` that it carries no scan, and nothing is installed. A later
   version adds the scan to existing projects.
