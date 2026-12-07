@@ -195,5 +195,16 @@
     "scripts/saasfoundry/dependency-report.schema.json": "ba78fac82e65cf65ac0d8647271fca733b4d57c31853330fe159e6e7f2451fe7",
     ".github/workflows/dependency-security.yml": "cf6d3f25f82467892eeed02e7013d75e52fc40ea8ec73364398d654bf5598589"
   },
-  "manifestVersion": 4
+  "manifestVersion": 4,
+  "security": {
+    "scan": {
+      "checks": ["Dependency security / Dependency security"],
+      "report": {
+        "artifact": "dependency-security-*",
+        "file": "report.json",
+        "format": "moltenterm"
+      },
+      "dependencyfiles": ["security/dependencies.json", "scripts/saasfoundry/dependency-*.cjs"]
+    }
+  }
 }
