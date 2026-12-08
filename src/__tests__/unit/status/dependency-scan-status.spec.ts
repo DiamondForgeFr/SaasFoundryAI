@@ -5,6 +5,7 @@ import { dirname, join } from 'path'
 import { DEPENDENCY_SCAN_SCRIPT, DEPENDENCY_WORKFLOW_FILE, renderDependencySecurityWorkflow } from '../../../installers/dependency-security'
 import { harnessScanDeclaration, type DependencyScanDeclaration } from '../../../security/scan-declaration'
 import { collectStatus } from '../../../status/collect'
+import { evaluatePreconditions } from '../../../status/preconditions'
 import { dependencyScanSummary, renderAgentFriendly, renderHuman, renderJson } from '../../../status/render'
 
 const AT = '2026-12-07T08:00:00.000Z'
@@ -180,6 +181,82 @@ describe('the dependency scan in sf status (#1386, AC-4)', () => {
       // The scan script is a stub that would fail loudly if status ran it
       await put(DEPENDENCY_SCAN_SCRIPT, 'throw new Error("status ran the scan")\n')
       expect((await report()).dependencyScan?.installed).toBe(true)
+    })
+
+    // #1387 — one scan per project: the scan the project already runs, and the developer's answer
+    describe('a project that already runs a scan (#1387)', () => {
+      const AUDIT = 'name: Audit\non: [push]\njobs:\n  deps:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm audit --audit-level=high\n'
+      const FOUND = { repository: '.', source: 'workflow', path: '.github/workflows/audit.yml', check: 'Audit / deps', scanner: 'npm audit' }
+      const harness = { modules: { harness: { version: 6, managed: true } } }
+      const decided = (scan: 'harness' | 'project') => ({ security: { choice: { scan, decidedAt: AT } } })
+      const warning = async () => evaluatePreconditions(await report()).find((precondition) => precondition.name === 'dependencyScan')
+
+      beforeEach(async () => {
+        await put('package-lock.json', '{}')
+        await put('.github/workflows/audit.yml', AUDIT)
+      })
+
+      it('reports the scan it found, and tells the agent to ask the developer, then run the command the developer picks', async () => {
+        await manifest(harness)
+        expect((await report()).dependencyScan).toEqual({ installed: false, molten: [], found: [FOUND] })
+        expect(await render(renderAgentFriendly)).toContain('- dependency-scan: none declared; scan choice: not asked: Audit / deps found, ask the developer, then sf security scan keep|replace')
+        expect(JSON.parse(await render(renderJson)).dependencyScan).toEqual({ installed: false, molten: [], found: [FOUND] })
+      })
+
+      it('raises one warning with the remediation, and none once the developer chose', async () => {
+        await manifest(harness)
+        expect(await warning()).toMatchObject({
+          status: 'warn',
+          details: 'Audit / deps found and no choice recorded: the harness installs no second scan beside it',
+          remediation: expect.stringContaining('sf security scan keep')
+        })
+
+        await manifest({ ...harness, ...decided('project') })
+        expect(await warning()).toBeUndefined()
+      })
+
+      it('says the choice, and the scan kept', async () => {
+        await manifest({ ...harness, ...decided('project') })
+        expect((await report()).dependencyScan).toEqual({ installed: false, molten: [], choice: { scan: 'project', decidedAt: AT }, found: [FOUND] })
+        expect(await render(renderAgentFriendly)).toContain('- dependency-scan: none declared; scan choice: project (kept: Audit / deps)')
+      })
+
+      it('says a choice of the harness scan, and the workflow that still runs one', async () => {
+        await installScan()
+        await manifest({ ...harness, ...decided('harness'), security: { ...decided('harness').security, scan: harnessScanDeclaration() } })
+        expect(await render(renderAgentFriendly)).toContain('(report dependency-security-*/report.json, moltenterm); scan choice: harness')
+        expect((await report()).dependencyScan?.found).toEqual([FOUND])
+      })
+
+      it('names the declaration of a kept scan when no workflow runs it', async () => {
+        await rm(join(root, '.github/workflows/audit.yml'))
+        await manifest({ ...harness, security: { scan: other, choice: { scan: 'project', decidedAt: AT } } })
+        expect(await render(renderAgentFriendly)).toContain('scan choice: project (kept: Scan dependencies)')
+      })
+
+      it('has nothing to say of a project the harness does not manage, and no warning', async () => {
+        await manifest()
+        expect((await report()).dependencyScan).toEqual({ installed: false, molten: [] })
+        expect(await warning()).toBeUndefined()
+      })
+
+      it('has nothing to say of a harness project with no other scan', async () => {
+        await rm(join(root, '.github/workflows/audit.yml'))
+        await manifest(harness)
+        expect((await report()).dependencyScan).toEqual({ installed: false, molten: [] })
+        expect(await warning()).toBeUndefined()
+      })
+
+      it('counts the declaration of MoltenTerm as a scan, and the harness`s own workflow as none', async () => {
+        await rm(join(root, '.github/workflows/audit.yml'))
+        await installScan()
+        await manifest(harness)
+        expect((await report()).dependencyScan?.found).toBeUndefined()
+        await molten({ ci: { security: other } })
+        expect((await report()).dependencyScan?.found).toEqual([
+          { repository: '.', source: 'declaration', path: '.molten/project.json', check: 'Scan dependencies', scanner: 'declared in ci.security' }
+        ])
+      })
     })
   })
 })

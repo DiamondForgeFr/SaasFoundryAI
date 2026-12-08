@@ -229,6 +229,61 @@ describe('the dependency security deposit', () => {
         }
       })
 
+      // #1387 — one scan per project: a repository that already runs a dependency scan gets none beside it
+      describe('in a project that already runs a scan (#1387)', () => {
+        const AUDIT = 'name: Audit\non: [push]\njobs:\n  deps:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm audit --audit-level=high\n'
+        let warnSpy: jest.SpyInstance
+        const warned = () => warnSpy.mock.calls.flat().join('\n')
+        const scanFiles = [DEPENDENCY_SCAN_SCRIPT, DEPENDENCY_POLICY_MODULE, DEPENDENCY_REPORT_SCHEMA, DEPENDENCY_POLICY_FILE, DEPENDENCY_WORKFLOW_FILE]
+
+        beforeEach(async () => {
+          warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => undefined)
+          await put('package-lock.json', LOCK)
+        })
+        afterEach(() => warnSpy.mockRestore())
+
+        it('installs no second scan, and names the one it found and the commands that decide', async () => {
+          await put('.github/workflows/audit.yml', AUDIT)
+          await installHarness({ targetPath: dir, ...params })
+          for (const path of scanFiles) expect(existsSync(join(dir, path))).toBe(false)
+          expect(warned()).toContain('Audit / deps (.github/workflows/audit.yml, npm audit)')
+          expect(warned()).toContain('sf security scan keep')
+          expect(warned()).toContain('sf security scan replace')
+          expect(await read('.github/workflows/audit.yml')).toBe(AUDIT)
+        })
+
+        it('installs no second scan beside a scan the manifest declares', async () => {
+          await installHarness({ targetPath: dir, ...params, security: { scan: { checks: ['Scan dependencies'] } } })
+          for (const path of scanFiles) expect(existsSync(join(dir, path))).toBe(false)
+          expect(warned()).toContain('Scan dependencies')
+        })
+
+        it('installs none when the developer chose to keep their scan, even when the workflow is gone', async () => {
+          await installHarness({ targetPath: dir, ...params, security: { choice: { scan: 'project', decidedAt: '2026-12-08T09:00:00.000Z' } } })
+          for (const path of scanFiles) expect(existsSync(join(dir, path))).toBe(false)
+          expect(warned()).toContain('the developer chose to keep the project')
+        })
+
+        it('installs the scan when the developer replaced theirs and no workflow runs another', async () => {
+          await installHarness({ targetPath: dir, ...params, security: { scan: { checks: ['Scan dependencies'] }, choice: { scan: 'harness', decidedAt: '2026-12-08T09:00:00.000Z' } } })
+          expect(existsSync(join(dir, DEPENDENCY_WORKFLOW_FILE))).toBe(true)
+        })
+
+        it('installs none while a workflow still runs the scan the developer replaced', async () => {
+          await put('.github/workflows/audit.yml', AUDIT)
+          await installHarness({ targetPath: dir, ...params, security: { choice: { scan: 'harness', decidedAt: '2026-12-08T09:00:00.000Z' } } })
+          expect(existsSync(join(dir, DEPENDENCY_WORKFLOW_FILE))).toBe(false)
+          expect(warned()).toContain('still runs one')
+        })
+
+        it('never lets the harness workflow count as another scan: a second install changes nothing', async () => {
+          await installHarness({ targetPath: dir, ...params })
+          const first = await read(DEPENDENCY_WORKFLOW_FILE)
+          await installHarness({ targetPath: dir, ...params })
+          expect(await read(DEPENDENCY_WORKFLOW_FILE)).toBe(first)
+        })
+      })
+
       it('deposits what the caller says, whatever the directory holds', async () => {
         await installHarness({ targetPath: dir, ...params, dependencySecurity: { workflow: false } })
         expect(existsSync(join(dir, DEPENDENCY_SCAN_SCRIPT))).toBe(true)
@@ -374,6 +429,57 @@ describe('the dependency security deposit', () => {
     it('previews that a project with nothing to scan gets nothing, and why', async () => {
       const preview = await addDependencySecurity.preview!(dir, harnessManifest())
       expect(preview).toEqual([{ action: 'skip', source: DEPENDENCY_SCAN_SCRIPT, reason: expect.stringContaining('the project has no package-lock.json and no go.mod') }])
+    })
+
+    // #1387 — a project that already runs a dependency scan keeps it: the migration writes no second one, with or without a recorded choice
+    describe('in a project that already runs a scan (#1387)', () => {
+      const AUDIT = 'name: Audit\non: [push]\njobs:\n  deps:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm audit --audit-level=high\n'
+      const scanFiles = [DEPENDENCY_SCAN_SCRIPT, DEPENDENCY_POLICY_MODULE, DEPENDENCY_REPORT_SCHEMA, DEPENDENCY_POLICY_FILE, DEPENDENCY_WORKFLOW_FILE]
+      const decided = (scan: 'harness' | 'project') => ({ security: { choice: { scan, decidedAt: '2026-12-08T09:00:00.000Z' } } })
+
+      beforeEach(async () => {
+        await put('package-lock.json', LOCK)
+      })
+
+      it('previews a skip that names the scan and the commands that decide, and writes nothing', async () => {
+        await put('.github/workflows/audit.yml', AUDIT)
+        const preview = await addDependencySecurity.preview!(dir, harnessManifest())
+        expect(preview).toEqual([{ action: 'skip', source: DEPENDENCY_SCAN_SCRIPT, reason: expect.stringContaining('Audit / deps (.github/workflows/audit.yml, npm audit)') }])
+        expect(preview[0].reason).toContain('sf security scan keep')
+        for (const path of scanFiles) expect(existsSync(join(dir, path))).toBe(false)
+      })
+
+      it('installs nothing, says which scan it found, and leaves the workflow as it is', async () => {
+        await put('.github/workflows/audit.yml', AUDIT)
+        const patch = await addDependencySecurity.up(dir, harnessManifest())
+        expect(patch).toBeUndefined()
+        for (const path of scanFiles) expect(existsSync(join(dir, path))).toBe(false)
+        expect(output()).toContain('Dependency security scan not installed: the project already has a dependency scan (Audit / deps')
+        expect(await read('.github/workflows/audit.yml')).toBe(AUDIT)
+      })
+
+      it('installs nothing beside a scan the manifest declares', async () => {
+        const manifest = harnessManifest({ security: { scan: { checks: ['Scan dependencies'] } } })
+        expect(await addDependencySecurity.up(dir, manifest)).toBeUndefined()
+        for (const path of scanFiles) expect(existsSync(join(dir, path))).toBe(false)
+      })
+
+      it('installs nothing for a developer who chose to keep their scan, and says that is why', async () => {
+        const preview = await addDependencySecurity.preview!(dir, harnessManifest(decided('project')))
+        expect(preview).toEqual([{ action: 'skip', source: DEPENDENCY_SCAN_SCRIPT, reason: expect.stringContaining('the developer chose to keep the project') }])
+        expect(await addDependencySecurity.up(dir, harnessManifest(decided('project')))).toBeUndefined()
+        for (const path of scanFiles) expect(existsSync(join(dir, path))).toBe(false)
+      })
+
+      it('installs the scan for a developer who replaced theirs, once no workflow runs another', async () => {
+        await put('.github/workflows/audit.yml', AUDIT)
+        const waiting = await addDependencySecurity.preview!(dir, harnessManifest(decided('harness')))
+        expect(waiting).toEqual([{ action: 'skip', source: DEPENDENCY_SCAN_SCRIPT, reason: expect.stringContaining('still runs one') }])
+        await rm(join(dir, '.github/workflows/audit.yml'))
+        const patch = await addDependencySecurity.up(dir, harnessManifest(decided('harness')))
+        expect(existsSync(join(dir, DEPENDENCY_WORKFLOW_FILE))).toBe(true)
+        expect(patch).toMatchObject({ fileHashes: expect.objectContaining({ [DEPENDENCY_WORKFLOW_FILE]: expect.any(String) }) })
+      })
     })
   })
 })

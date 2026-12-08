@@ -243,9 +243,24 @@ dependency-scan: Dependency security / Dependency security (report dependency-se
 | `none declared`                                                                   | Aucun contrôle n'est installé ni déclaré                                                            |
 
 Un dépôt sans `.molten/project.json` n'ajoute rien à la ligne : la CLI ne crée jamais ce fichier. `--json` porte
-`{ "installed", "declared"?, "molten": [{ "repository", "file", "state", "message"? }] }` avec une entrée par dépôt (un multirepo les liste tous), `state` valant `same`, `differs`, `absent`, `no-file`
-ou `unreadable`. Le statut ne fait que lire les fichiers : il ne lance jamais `molten` ni du code du projet, et un fichier qu'il ne sait pas lire s'affiche `unreadable` sans faire échouer le statut.
-[`sf security status`](./sf-security.md) affiche la même chose avec les checks déclarés.
+`{ "installed", "declared"?, "molten": [{ "repository", "file", "state", "message"? }], "choice"?, "found"? }` avec une entrée par dépôt (un multirepo les liste tous), `state` valant `same`,
+`differs`, `absent`, `no-file` ou `unreadable`. Le statut ne fait que lire les fichiers : il ne lance jamais `molten` ni du code du projet, et un fichier qu'il ne sait pas lire s'affiche `unreadable`
+sans faire échouer le statut. [`sf security scan status`](./sf-security.md#sf-security-scan) et [`sf security status`](./sf-security.md) affichent la même chose avec les checks déclarés.
+
+#### Un seul contrôle par projet
+
+Dans un projet où le harness installe un contrôle, la ligne dit aussi à qui est le contrôle que le projet lance, et quels contrôles le projet a déjà en plus de celui du harness (voir
+[Un projet qui a déjà un contrôle](/fr/guide/dependency-security#un-projet-qui-a-deja-un-controle)) :
+
+| Ajout à la ligne                                                                                   | Sens                                                                                                                                   |
+| -------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| `; scan choice: not asked: <checks> found, ask the developer, then sf security scan keep\|replace` | Le projet lance un contrôle, rien n'est enregistré, et le harness n'en installe pas un second. L'agent demande, puis lance la commande |
+| `; scan choice: project (kept: <checks>)`                                                          | Le développeur garde le contrôle du projet                                                                                             |
+| `; scan choice: harness`                                                                           | Le développeur utilise le contrôle du harness                                                                                          |
+
+`--json` porte `choice` (`{ "scan", "decidedAt" }`) et `found` (`[{ "repository", "source": "workflow" | "declaration", "path", "check", "scanner" }]`). Avec des contrôles trouvés et aucun choix
+enregistré, la précondition `dependencyScan` est un `warn` dont la remédiation est de demander au développeur, puis de lancer `sf security scan keep` ou `sf security scan replace`. Elle ne lit que des
+fichiers locaux, donc elle tient avec `--no-network`, et elle disparaît une fois que le développeur a décidé, ainsi que dans un projet que le harness ne gère pas.
 
 ### Skills personnelles
 

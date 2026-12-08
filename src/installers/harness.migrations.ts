@@ -19,6 +19,7 @@ import {
   renderDependencySecurityFiles,
   resolveSecurityBranches
 } from './dependency-security'
+import { rootScanGate } from './dependency-security-choice'
 
 /** Where a deposited skill lives: the Claude copy first, then the shared-agent mirror projected from it. */
 const SKILL_ROOTS = ['.claude/skills', '.agents/skills'] as const
@@ -222,9 +223,13 @@ async function planSecurityFile(projectDir: string, file: DependencySecurityFile
   return baseline && hashFileContent(current) === baseline ? 'update' : 'sidecar'
 }
 
-/** The scan goes to a harness project that has something to scan. */
-async function decideDependencySecurity(projectDir: string): Promise<{ deposit: true } | { deposit: false; reason: string }> {
-  const plan = await planDependencySecurity(projectDir)
+/**
+ * The scan goes to a harness project that has something to scan and no scan of its own (#1387): one that already runs a dependency scan, or
+ * whose developer chose to keep it, is left as it is, and the reason names the scan found and the command that decides.
+ */
+async function decideDependencySecurity(projectDir: string, manifest: SaaSFoundryManifest): Promise<{ deposit: true } | { deposit: false; reason: string }> {
+  const root = await rootScanGate(projectDir, { ...manifest, structure: 'cli', projection: undefined })
+  const plan = await planDependencySecurity(projectDir, root.verdict)
   return plan.install ? { deposit: true } : { deposit: false, reason: plan.reason }
 }
 
@@ -249,7 +254,7 @@ export const addDependencySecurity: ModuleMigration = {
   name: 'add-dependency-security',
   preview: async (projectDir, manifest) => {
     if (isScaffoldManifest(manifest)) return []
-    const decision = await decideDependencySecurity(projectDir)
+    const decision = await decideDependencySecurity(projectDir, manifest)
     if (!decision.deposit) return [{ action: 'skip', source: DEPENDENCY_SCAN_SCRIPT, reason: `dependency security scan not installed: ${decision.reason}` }]
     const files = await renderDependencySecurityFiles(resolveSecurityBranches({ mainBranch: manifest.mainBranch, workflow: manifest.workflow }))
     const previews: ModuleMigrationPreview[] = []
@@ -267,7 +272,7 @@ export const addDependencySecurity: ModuleMigration = {
   },
   up: async (projectDir, manifest) => {
     if (isScaffoldManifest(manifest)) return
-    const decision = await decideDependencySecurity(projectDir)
+    const decision = await decideDependencySecurity(projectDir, manifest)
     if (!decision.deposit) {
       console.log(chalk.yellow(`  Dependency security scan not installed: ${decision.reason}.`))
       return

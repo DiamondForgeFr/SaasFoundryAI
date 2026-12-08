@@ -187,6 +187,17 @@ describe('evaluateToolCall', () => {
       ['delegation-consent', 'npx', 'npx saasfoundryai agents delegation allow'],
       ['delegation-consent', 'node', 'node bin/sf.js agents delegation allow'],
       ['delegation-consent', 'the installed binary', './node_modules/.bin/saasfoundryai agents delegation decline'],
+      ['security-choice', 'scan keep', 'sf security scan keep'],
+      ['security-choice', 'scan replace with a removal', 'sf security scan replace --remove .github/workflows/audit.yml'],
+      ['security-choice', 'scan clear', 'sf security scan clear'],
+      ['security-choice', 'a dry run of a choice', 'sf security scan replace --dry-run'],
+      ['security-choice', 'an option before the action', 'sf security scan --json keep'],
+      ['security-choice', 'npx', 'npx saasfoundryai security scan keep'],
+      ['security-choice', 'node', 'node bin/sf.js security scan replace'],
+      ['security-choice', 'the installed binary', './node_modules/.bin/saasfoundryai security scan clear'],
+      ['security-choice', 'declare with a Molten choice', 'sf security declare --molten replace'],
+      ['security-choice', 'declare with --molten=', 'sf security declare --molten=adopt --non-interactive'],
+      ['security-choice', 'declare with options first', 'sf security declare --non-interactive --molten leave'],
       ['ready-pr', 'the workflow script', `${WORKFLOW} ready-pr 1106`],
       ['ready-pr', 'the board script through bash', `bash ${BOARD} ready-pr 1106 --pr 3`],
       ['ready-pr', 'gh pr ready', 'gh pr ready 12'],
@@ -209,6 +220,14 @@ describe('evaluateToolCall', () => {
 
     it.each([
       ['the consent status', 'sf agents delegation status'],
+      ['reading the declared scan', 'sf security status'],
+      ['reading the declared scan as JSON', 'sf security status --json'],
+      ['reading the scan choice', 'sf security scan status'],
+      ['reading the scan choice as JSON', 'sf security scan status --json'],
+      ['declaring the scan without a Molten choice', 'sf security declare'],
+      ['a dry run of the declaration', 'sf security declare --dry-run --json'],
+      ['declaring without asking', 'sf security declare --non-interactive'],
+      ['another command that mentions the words', 'git log --grep="scan keep"'],
       ['returning a PR to draft', 'gh pr ready 12 --undo'],
       ['draft-pr', `${WORKFLOW} draft-pr 1106`],
       ['create-pr', `${WORKFLOW} create-pr 1106 --draft`],
@@ -321,6 +340,19 @@ describe('evaluateToolCall', () => {
       const reason = reasonOf(delegated(command))
       expect(reason).toContain('a delegated agent never')
       expect(reason).toMatch(/Stop with the ticket in AI Testing|Create the ticket without it/)
+    })
+
+    // #1387 — whose dependency scan the project runs is the developer's choice: the reason says so, and names the read-only command to report with
+    it('leave the dependency scan choice to the developer, and name the command that reads it', () => {
+      const claude = reasonOf(delegated('sf security scan replace'))
+      expect(claude).toContain('a delegated agent never chooses the project')
+      expect(claude).toContain('sf security scan status')
+      expect(claude).toContain("developer's decision")
+      expect(claude).toContain('`! <command>`')
+      const codex = evaluateToolCall({ host: 'codex', toolName: 'Bash', command: 'sf security declare --molten replace', cwd: WORKTREE })?.reason ?? ''
+      expect(codex).toContain('a delegated agent never chooses the project')
+      expect(codex).toContain('their own terminal')
+      expect(codex).not.toContain('`! <command>`')
     })
 
     it('never tell the agent a way around the guard', () => {

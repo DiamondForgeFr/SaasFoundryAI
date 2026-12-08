@@ -1,3 +1,4 @@
+import { existsSync } from 'fs'
 import { mkdir, readFile, rm, writeFile } from 'fs/promises'
 import { join } from 'path'
 import { tmpdir } from 'os'
@@ -103,7 +104,9 @@ describe('newCommand — the scan declaration (#1386, AC-2)', () => {
       expect(output()).toContain('Declared the dependency scan in .molten/project.json')
     })
 
-    it('never overwrites a ci.security that differs, never asks, and says how to decide', async () => {
+    // #1387 — a ci.security that names another scan is a scan the project already has: the harness installs none beside it, so there is
+    // nothing of its own to declare and nothing to overwrite
+    it('never overwrites a ci.security that names another scan, never asks, and installs no second scan', async () => {
       await writeFile('package-lock.json', LOCK)
       await mkdir('.molten')
       const text = `${JSON.stringify({ name: 'demo', ci: { security: OTHER } }, null, 2)}\n`
@@ -111,7 +114,11 @@ describe('newCommand — the scan declaration (#1386, AC-2)', () => {
       await newCommand(harnessOpts)
       expect(await readFile('.molten/project.json', 'utf8')).toBe(text)
       expect((await readJson('.saasfoundry.json')).security).toBeUndefined()
-      expect(output()).toContain('sf security declare --molten <replace|adopt|leave>')
+      expect(existsSync('.github/workflows/dependency-security.yml')).toBe(false)
+      expect(output()).toContain('This project already has a dependency scan (Scan dependencies (.molten/project.json, declared in ci.security))')
+      expect(output()).toContain('sf security scan keep')
+      // the configuration steps run their prompts with the answers they were given: none of them is the question of #1387
+      expect(mockedPrompt.mock.calls.filter(([questions]) => questions[0]?.name === 'answer')).toHaveLength(0)
     })
   })
 

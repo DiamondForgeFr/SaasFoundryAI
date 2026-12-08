@@ -18,6 +18,7 @@ import {
   isDependencySecurityPath,
   missingDependencySecurityNotice
 } from '../installers/dependency-security'
+import { foundScanNotice, foundScans, isPathOfRefusedScan, pendingScanQuestion, readScanChoice, refusedRoots, scanChoiceApplies, scanGate } from '../installers/dependency-security-choice'
 import { assertHarnessWritePathsSafe, computeHarnessFileHashes, harnessInstallerMeta, installHarness, isHarnessTrackedPath, mergeHarnessUserFiles } from '../installers/harness.installer'
 import { installSrsSkill } from '../installers/srs-skill.installer'
 import { installStorageModule } from '../installers/storage.installer'
@@ -35,6 +36,7 @@ import { promptSrsConfiguration } from '../prompts/srs.prompts'
 import { bootstrapSrs } from '../runners/srs.runner'
 import { NotionSrsAdapter } from '../tools/notion/srs.adapter'
 import { declareNotices, declareProjectScan, promptMoltenChoice } from '../security/declare'
+import { applyScanChoice, askScanQuestion, describeChoiceResult, type ScanQuestionResult } from '../security/scan-choice'
 import { runManifestMigrations } from '../migrations/manifest/registry'
 import { previewModuleMigrations, runModuleMigrations } from '../migrations/module/registry'
 import { classifyProjectCapabilities, hasTechnicalStack } from '../project-capabilities'
@@ -137,10 +139,18 @@ function isDependencyPolicyPath(path: string): boolean {
 /**
  * The three hash sets of a template refresh, without the shared agent paths it must never touch, and without the policy file of the scan
  * wherever the project already has one (written when absent, never rewritten: a project without one still gets it, as an added file).
+ *
+ * `refusedScanRoots` (#1387) are the repositories where the harness writes no scan: the project runs its own, or kept it. The scan the template
+ * carries is left out of the comparison there, so the refresh neither adds the files the project removed nor rewrites the ones it kept.
  */
-export function comparableTemplateHashes(baseHashes: Record<string, string>, currentHashes: Record<string, string>, targetHashes: Record<string, string>): FileHashComparison {
+export function comparableTemplateHashes(
+  baseHashes: Record<string, string>,
+  currentHashes: Record<string, string>,
+  targetHashes: Record<string, string>,
+  refusedScanRoots: readonly string[] = []
+): FileHashComparison {
   const withoutOwned = (hashes: Record<string, string>): Record<string, string> =>
-    Object.fromEntries(Object.entries(withoutSharedAgentHashes(hashes)).filter(([path]) => !(isDependencyPolicyPath(path) && path in currentHashes)))
+    Object.fromEntries(Object.entries(withoutSharedAgentHashes(hashes)).filter(([path]) => !(isDependencyPolicyPath(path) && path in currentHashes) && !isPathOfRefusedScan(path, refusedScanRoots)))
   return { baseHashes: withoutOwned(baseHashes), currentHashes: withoutOwned(currentHashes), targetHashes: withoutOwned(targetHashes) }
 }
 
@@ -1322,6 +1332,53 @@ async function declareDependencyScan(
   }
 }
 
+/**
+ * The question of #1387, asked at most once: the project has (or is getting, with the harness this update adds) the harness's scan, already
+ * runs another one, and nobody said whose it is. Nothing is asked once a choice is recorded, and the developer can answer "later", which
+ * records nothing: the next update asks again, and no second scan is installed meanwhile.
+ */
+async function askExistingScanQuestion(manifest: SaaSFoundryManifest, harnessAdded: boolean): Promise<(ScanQuestionResult & { found: number }) | undefined> {
+  if (!scanChoiceApplies(manifest) && !harnessAdded) return undefined
+  const found = await pendingScanQuestion('.', manifest)
+  if (found.length === 0) return undefined
+  const answer = await askScanQuestion('.', manifest, found)
+  return answer ? { ...answer, found: found.length } : undefined
+}
+
+/** Record the answer to the scan question, remove the files the developer confirmed, and install or declare the scan the answer leaves. */
+async function applyScanAnswer(manifest: SaaSFoundryManifest, answer: ScanQuestionResult, persistManifest: () => Promise<void>): Promise<void> {
+  // The molten difference, if any, is put to the developer by the declaration step that follows every update
+  const result = await applyScanChoice({ projectDir: '.', manifest, choice: answer.choice, remove: answer.remove, interactive: false })
+  await persistManifest()
+  for (const line of describeChoiceResult(answer.choice === 'project' ? 'keep' : 'replace', result)) console.log((line.warn ? chalk.yellow : chalk.gray)(`  ${line.text}`))
+  console.log()
+}
+
+/**
+ * What a scripted run says about a scan the project already has and nobody chose: the harness added none, which scan it found, and the
+ * commands that decide. Nothing when a choice is recorded or no other scan is found.
+ */
+async function logFoundScanNotice(manifest: SaaSFoundryManifest): Promise<void> {
+  if (!scanChoiceApplies(manifest)) return
+  const notice = foundScanNotice(await scanGate('.', manifest))
+  if (notice) console.log(chalk.yellow(`  ${notice}\n`))
+}
+
+/** What the dry run reports about the one-scan rule: the scans found, the recorded choice, and whether the real run would ask. Read-only. */
+async function dependencyScanReport(manifest: SaaSFoundryManifest, harnessAdded: boolean): Promise<UpdateDryRunReport['dependencyScan']> {
+  if (!scanChoiceApplies(manifest) && !harnessAdded) return undefined
+  const gate = await scanGate('.', manifest)
+  const found = foundScans(gate)
+  const choice = readScanChoice(manifest)
+  if (found.length === 0 && !choice) return undefined
+  return {
+    ...(choice ? { choice: choice.scan } : {}),
+    found: found.map(({ repository, source, path, check, scanner }) => ({ repository, source, path, check, scanner })),
+    wouldAsk: (await pendingScanQuestion('.', manifest)).length > 0,
+    harnessMayInstall: gate.roots.every((root) => root.verdict.deposit)
+  }
+}
+
 export async function updateCommand(opts: UpdateCommandOptions = {}) {
   validateUpdateOutputOptions(opts)
   validateLegacyAdoptionOptions(opts)
@@ -1420,6 +1477,10 @@ async function updateCommandInternal(opts: UpdateCommandOptions = {}) {
     if (transition.addHarness) prefill.selectedModules = [...new Set([...(prefill.selectedModules ?? []), 'harness'])]
   }
 
+  // One dependency scan per project (#1387): a project that already runs a scan and never said whose it is gets one question, here, before
+  // anything is written and before the lock is held. A scripted run never asks, never installs a second scan and never removes a file.
+  const scanQuestion = dryRun || nonInteractive ? undefined : await askExistingScanQuestion(manifest, prefill.selectedModules?.includes('harness') === true)
+
   // Every mutating legacy update shares the same coordinator lock as agent
   // onboarding and the technical transaction. Revalidate the safe snapshot
   // after lock acquisition so time spent in prompts cannot erase a newer edit.
@@ -1456,6 +1517,10 @@ async function updateCommandInternal(opts: UpdateCommandOptions = {}) {
       }
     }
 
+    // The answer to the scan question, applied before the module migrations: the harness migration then reads the recorded choice, and
+    // finds the scan it would write already there (an identical file is left as it is).
+    if (scanQuestion) await applyScanAnswer(manifest, scanQuestion, persistManifest)
+
     // Per-module migration chain — runs after the manifest chain so each
     // migration sees the upgraded shape, and before any template regeneration so
     // the regenerated project uses the post-migration module versions. Mutations
@@ -1478,10 +1543,12 @@ async function updateCommandInternal(opts: UpdateCommandOptions = {}) {
     }
 
     // A harness project that had nothing to scan when the harness was installed does not get the scan when a lockfile appears: say so.
+    // One that already runs a scan gets none beside it (#1387), and the update says which scan it found and what decides.
     if (!isScaffoldManifest(manifest) && manifest.modules?.harness) {
-      const notice = await missingDependencySecurityNotice('.')
+      const notice = await missingDependencySecurityNotice('.', (await scanGate('.', manifest)).roots[0]?.verdict)
       if (notice) console.log(chalk.yellow(`  ${notice}\n`))
     }
+    await logFoundScanNotice(manifest)
 
     // Materialise the language block on projects that predate it, so the knob is
     // visible rather than merely defaulted. It belongs here with the migration
@@ -1511,6 +1578,10 @@ async function updateCommandInternal(opts: UpdateCommandOptions = {}) {
         }
       : null
     if (languageBackfilled) noteManifestWrite(dryRunReport, '.saasfoundry.json', 'language')
+    if (dryRunReport) {
+      const dependencyScan = await dependencyScanReport(manifest, prefill.selectedModules?.includes('harness') === true)
+      if (dependencyScan) dryRunReport.dependencyScan = dependencyScan
+    }
 
     // Display project info
     console.log(chalk.blue('\n  SaaSFoundryAI Project Update'))
@@ -1576,7 +1647,7 @@ async function updateCommandInternal(opts: UpdateCommandOptions = {}) {
           // Three-way comparison, on baselines cleared of an earlier placeholder render (#1151)
           spinner.text = 'Comparing files...'
           const baseHashes = await repairPlaceholderBaselines(manifest, result.settings, manifest.fileHashes, currentHashes, targetHashes)
-          const comparableHashes = comparableTemplateHashes(baseHashes, currentHashes, targetHashes)
+          const comparableHashes = comparableTemplateHashes(baseHashes, currentHashes, targetHashes, refusedRoots(await scanGate('.', manifest)))
           const updates = enforceAtomicImpactValidationBundles(computeFileUpdates(comparableHashes.baseHashes, comparableHashes.currentHashes, comparableHashes.targetHashes), comparableHashes)
 
           if (updates.length === 0) {
@@ -2035,7 +2106,9 @@ async function updateCommandInternal(opts: UpdateCommandOptions = {}) {
             mainBranch: manifest.mainBranch,
             workflow: harnessConfig.workflow,
             advancedSkills: harnessConfig.advancedSkills,
-            stackPresent: hasTechnicalStack(manifest) || isCliSourceRepository(process.cwd())
+            stackPresent: hasTechnicalStack(manifest) || isCliSourceRepository(process.cwd()),
+            // The scan the project already runs, or the developer's choice, decides whether the harness writes its own (#1387)
+            security: manifest.security
           })
           // The instruction deposits (.claude/rules, GEMINI.md, .agents/skills) need their baselines too.
           harnessTargetHashes = { ...(await computeHarnessFileHashes('.')), ...instructions?.fileHashes }

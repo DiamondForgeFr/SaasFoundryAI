@@ -22,10 +22,59 @@ a policy that says what blocks.
   `sf update` prints why: the scan has nothing to read. The harness module goes from version 5 to 6 with the `add-dependency-security` migration (see [Updating projects](/guide/updating-projects)). A
   project that already holds the scan from before its report gets the schema file with the next `sf update`, like any file of the harness the CLI starts to track.
 - **The scan is added at install time only, for now.** A harness-only project that had nothing to scan when the harness was installed (typically `sf new --profile harness` before the first
-  `npm install`) does not get the scan when a lockfile appears later. `sf update` tells it so (the project now has something to scan and carries no scan) and points here; a later version adds the scan
-  to existing projects.
+  `npm install`) does not get the scan when a lockfile appears later. `sf update` tells it so (the project now has something to scan and carries no scan) and points here. A project that **already runs
+  a scan** of its own is a different case, with a command that brings the harness's scan to it: see [A project that already has a scan](#a-project-that-already-has-a-scan).
 - A file of that name that the harness did not write, or that you edited, stays as it is: the CLI's version goes to `<path>.saasfoundry.new` and you merge it. `sf update --dry-run` lists what would be
   written.
+
+## A project that already has a scan
+
+A project has **one** dependency scan. Two scans on one repository raise every advisory twice, and a pull request turns red for the same dependency under two check names. So before the harness
+installs its own scan, it looks for one the project already has:
+
+- a **workflow job** that runs a known scanner: `npm audit` (and `npm run audit`), `yarn audit`, `pnpm audit`, `audit-ci`, `better-npm-audit`, `govulncheck`, `snyk`, `osv-scanner`, `trivy`, the
+  Anchore scan, the dependency review action and OWASP dependency-check, in any file of `.github/workflows/` (each repository of a multirepo is looked at on its own);
+- a **`security.scan`** in `.saasfoundry.json`, or a **`ci.security`** in `.molten/project.json`, that names a check other than the harness's own (`Dependency security / Dependency security`).
+
+The harness's own workflow and its own declaration never count as another scan. The detection reads the files and never runs anything.
+
+**What happens when one is found.** The harness installs no scan beside it: not in `sf update` (the harness 5 to 6 migration and the template refresh included), not in `sf new --profile harness`. It
+says which scan it found and what to do:
+
+```text
+This project already has a dependency scan (Audit / deps (.github/workflows/audit.yml, npm audit)): the harness did not add its own, so no advisory is raised twice. Ask the developer, then run
+sf security scan keep (keep the project's scan) or sf security scan replace (use the harness's scan instead).
+```
+
+**You choose, once.** The answer is recorded in `.saasfoundry.json` as `security.choice` (`{ "scan": "harness" | "project", "decidedAt": "<date>" }`) and is never asked again. An interactive
+`sf update` or `sf new --profile harness` asks it as one question; `sf security scan keep` and `sf security scan replace` record it from the command line. `sf security scan clear` takes it back, and
+the next interactive update asks again.
+
+| Choice                           | Effect                                                                                                                                                                                                                                                                                                    |
+| -------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `keep` (`project`)               | The harness installs no scan. The scan the project runs is declared where tools read it (`security.scan`, and `ci.security` through [the declaration](#where-the-scan-is-declared)). If the harness's own scan was already installed, the command offers to remove it, and removes it only if you say yes |
+| `replace` (`harness`)            | The harness's scan is installed once no other workflow runs a scan, and declared. The workflows of the project's own scan are removed only if you name or confirm them                                                                                                                                    |
+| later (the interactive question) | Nothing is recorded and nothing is installed. The question comes back at the next interactive `sf update`                                                                                                                                                                                                 |
+
+**What a scripted run does.** `sf update --non-interactive`, `--dry-run`, `--json` and `sf new --non-interactive` never install a second scan, never ask and never remove anything. They print the
+notice above. `sf update --dry-run --json` reports what it found under `dependencyScan` (the recorded choice, the scans found, whether a real run would ask). `sf status` carries the same in its
+`dependency-scan` line and as a `dependencyScan` warning until you decide, so an agent that reads it asks you instead of choosing.
+
+**Replace removes only what you confirmed, and only whole files.**
+
+- A workflow is removable when **every** job of it is a scan job: removing the file removes the scan and nothing else. The command lists each one and asks, with a default of no, or removes the ones
+  you name with `--remove <path>`.
+- A scan job inside a workflow that does other things (a `CI` workflow with a `build` job and an `audit` job) is **named and never edited**: the command tells you which job still runs a scan and asks
+  you to remove it, then to run `sf security scan replace` again.
+- Only whole-file workflows and, for `keep`, the files of the harness's own scan can be removed. A harness file you edited since the CLI wrote it is never removed: the command says so and leaves it.
+- A file at a path the harness's scan needs, which the harness did not write, stays as it is, and the scan's version goes to `<path>.saasfoundry.new`.
+- Nothing else is touched: the manifest and `.molten/project.json` change only through their declarations.
+
+**The choice holds on every later `sf update`.** In a repository where the harness installs no scan (the project kept its own, nobody decided yet, or `replace` is waiting for a workflow to go), the
+template refresh neither re-adds the scan's files nor rewrites the ones that are there. Where the harness's scan is installed, the refresh keeps it like any other file of the harness. A project that
+decided has no warning in `sf status`.
+
+See [`sf security scan`](/cli/sf-security#sf-security-scan) for the commands.
 
 ## The workflow
 
