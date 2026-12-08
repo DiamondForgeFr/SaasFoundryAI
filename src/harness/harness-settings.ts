@@ -58,6 +58,12 @@ export const HARNESS_ALLOWED_COMMANDS: readonly string[] = [
   'Bash(sf agents route *)',
   'Bash(sf agents routing report)',
   'Bash(sf agents routing report *)',
+  // Reading the declared dependency scan and the developer's scan choice changes nothing (#1386, #1387). The commands that record the
+  // choice, or the answer to a difference in `.molten/project.json`, are the developer's: they are in HARNESS_ASK_COMMANDS.
+  'Bash(sf security status)',
+  'Bash(sf security status *)',
+  'Bash(sf security scan status)',
+  'Bash(sf security scan status *)',
   'Bash(gh project item-list *)',
   'Bash(gh project view *)',
   'Bash(gh project field-list *)'
@@ -70,8 +76,17 @@ export const HARNESS_REVOKED_COMMANDS: readonly string[] = ['Bash(sf agents outc
  * The forms of an allowed command that write evidence the routing acts on. A permission pattern cannot say "not this
  * flag", so `sf agents route *` stays allowed for reading and these ask: Claude Code evaluates `ask` before `allow`.
  * The flag comes right after `route` or after other options, hence two patterns each.
+ *
+ * Then the choices that are the developer's (#1387): whose dependency scan the project runs (`sf security scan keep|replace|clear`), and
+ * which declaration stands when `.molten/project.json` differs (`sf security declare --molten …`). They ask, and the guard hook refuses
+ * them to a delegated agent, as it refuses the delegation consent (`tool-call-guard.ts`).
  */
-export const HARNESS_ASK_COMMANDS: readonly string[] = ['--record', '--retry-of'].flatMap((flag) => [`Bash(sf agents route ${flag}*)`, `Bash(sf agents route * ${flag}*)`])
+export const HARNESS_ASK_COMMANDS: readonly string[] = [
+  ...['--record', '--retry-of'].flatMap((flag) => [`Bash(sf agents route ${flag}*)`, `Bash(sf agents route * ${flag}*)`]),
+  ...['keep', 'replace', 'clear'].flatMap((action) => [`Bash(sf security scan ${action})`, `Bash(sf security scan ${action} *)`]),
+  'Bash(sf security declare --molten*)',
+  'Bash(sf security declare * --molten*)'
+]
 
 /**
  * The commands an earlier release wrote and a merge of the harness hooks replaces: each test recognises one

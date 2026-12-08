@@ -38,9 +38,21 @@ export interface DependencyScanDeclaration {
   dependencyfiles?: string[]
 }
 
+/** Whose dependency scan the project runs: the harness's (`harness`) or its own (`project`). */
+export type ScanChoiceKind = 'harness' | 'project'
+
+/** The developer's answer to "keep your scan or replace it with the harness's", recorded once (#1387). */
+export interface ScanChoiceRecord {
+  scan: ScanChoiceKind
+  /** When the answer was recorded (ISO 8601). */
+  decidedAt: string
+}
+
 /** `security` of `.saasfoundry.json`. */
 export interface SecurityConfig {
   scan?: DependencyScanDeclaration
+  /** Which scan the project runs, once the developer said so (#1387). Absent means not asked: the harness installs no second scan beside another. */
+  choice?: ScanChoiceRecord
 }
 
 /** The default report file of a declaration that does not name one (`secfix.DefaultReportFile`). */
@@ -56,10 +68,18 @@ const DEPENDENCY_SCAN_FILES_GLOB = posix.join(posix.dirname(DEPENDENCY_SCAN_SCRI
  */
 export function harnessScanDeclaration(): DependencyScanDeclaration {
   return {
-    checks: [`${DEPENDENCY_SECURITY_NAME} / ${DEPENDENCY_SECURITY_NAME}`],
+    checks: [HARNESS_SCAN_CHECK],
     report: { artifact: DEPENDENCY_REPORT_ARTIFACT_GLOB, file: DEPENDENCY_REPORT_FILE, format: DEPENDENCY_REPORT_FORMAT },
     dependencyfiles: [DEPENDENCY_POLICY_FILE, DEPENDENCY_SCAN_FILES_GLOB]
   }
+}
+
+/** The check the harness's own scan shows on a pull request: `<workflow name> / <job name>`. */
+export const HARNESS_SCAN_CHECK = `${DEPENDENCY_SECURITY_NAME} / ${DEPENDENCY_SECURITY_NAME}`
+
+/** Is this declared check the one the harness's own scan shows (names compare as MoltenTerm compares them: spaces collapsed, case ignored)? */
+export function isHarnessCheck(check: string): boolean {
+  return normalizeCheck(check) === normalizeCheck(HARNESS_SCAN_CHECK)
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value)

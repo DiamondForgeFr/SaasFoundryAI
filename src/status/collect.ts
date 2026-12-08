@@ -19,8 +19,10 @@ import { type LocalCiGateResult, resolveLocalCiGate } from '../local-ci-gate'
 import { readMoltenCiJobs } from '../molten-pipeline'
 import { canConnect, DEFAULT_PORTS } from '../ports'
 import { classifyProjectCapabilities, type ProjectCapabilities } from '../project-capabilities'
+import { detectProjectScans } from '../installers/dependency-scan-detection'
+import { readScanChoice, scanChoiceApplies } from '../installers/dependency-security-choice'
 import { readMoltenSecurity } from '../security/molten-security'
-import { type DependencyScanDeclaration, harnessScanDeclaration, harnessScanInstalled, parseDeclaration, sameDeclaration, scanRepositories } from '../security/scan-declaration'
+import { type DependencyScanDeclaration, type ScanChoiceRecord, harnessScanDeclaration, harnessScanInstalled, parseDeclaration, sameDeclaration, scanRepositories } from '../security/scan-declaration'
 import type { HarnessAgent, SaaSFoundryManifest } from '../types'
 import { readManifest } from '../utils'
 import { LOCAL_PROBE_BOUNDS } from '../utils/local-probe-bounds'
@@ -193,6 +195,22 @@ export interface StatusDependencyScan {
   declared?: DependencyScanDeclaration
   /** Per repository, once there is a declaration to compare (the manifest's, or the harness's scan when it is installed). */
   molten: StatusMoltenScan[]
+  /** Whose scan the project runs, once the developer said so (`security.choice`, #1387). */
+  choice?: ScanChoiceRecord
+  /**
+   * The scans the project already has besides the harness's (a workflow that runs a scanner, a declaration), in a project the harness
+   * installs a scan in. With no `choice`, they are why the harness installs none: the developer decides (`sf security scan keep|replace`).
+   */
+  found?: StatusExistingScan[]
+}
+
+/** A scan the project already has, as status reports it. */
+export interface StatusExistingScan {
+  repository: string
+  source: 'workflow' | 'declaration'
+  path: string
+  check: string
+  scanner: string
 }
 
 export interface StatusCapabilities extends ProjectCapabilities {
@@ -512,7 +530,12 @@ export async function collectDependencyScan(projectRoot: string, manifest: SaaSF
       }
     }
   }
-  return { installed, ...(declared ? { declared } : {}), molten }
+  const choice = readScanChoice(manifest)
+  // Only a project that has, or gets, the harness's scan has a choice to make: for any other the scans it runs are its own business
+  const found = scanChoiceApplies(manifest)
+    ? [...(await detectProjectScans(projectRoot, manifest)).values()].flat().map(({ repository, source, path, check, scanner }) => ({ repository, source, path, check, scanner }))
+    : []
+  return { installed, ...(declared ? { declared } : {}), molten, ...(choice ? { choice } : {}), ...(found.length > 0 ? { found } : {}) }
 }
 
 /** The newest modification time under `dir`, tests excluded: what a build of the sources has to be newer than. */

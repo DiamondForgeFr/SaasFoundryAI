@@ -206,6 +206,10 @@ function moltenScanText(entry: StatusMoltenScan): string | undefined {
  * same. A scan the harness installed but the manifest does not declare yet says so, and `none declared` says there is nothing.
  */
 export function dependencyScanSummary(scan: StatusDependencyScan): string {
+  return `${dependencyDeclarationSummary(scan)}${dependencyChoiceSummary(scan)}`
+}
+
+function dependencyDeclarationSummary(scan: StatusDependencyScan): string {
   const molten = scan.molten.map(moltenScanText).filter((text): text is string => text !== undefined)
   if (scan.declared) {
     const report = scan.declared.report
@@ -214,6 +218,20 @@ export function dependencyScanSummary(scan: StatusDependencyScan): string {
   }
   if (scan.installed) return `installed, not declared (run sf update)${molten.length > 0 ? `; ${molten.join('; ')}` : ''}`
   return 'none declared'
+}
+
+/** The scans the project already has, as the checks a pull request shows. */
+const foundChecks = (scan: StatusDependencyScan): string => [...new Set((scan.found ?? []).map((found) => found.check))].join('; ')
+
+/**
+ * Whose scan the project runs (#1387): the harness's, or its own (`project (kept: <checks>)`); and when the project already has a scan and
+ * nobody said, what the agent does about it: ask the developer, then run the command the developer picks.
+ */
+function dependencyChoiceSummary(scan: StatusDependencyScan): string {
+  if (scan.choice?.scan === 'harness') return '; scan choice: harness'
+  if (scan.choice?.scan === 'project') return `; scan choice: project (kept: ${foundChecks(scan) || scan.declared?.checks.join('; ') || 'no scan found'})`
+  if (scan.found && scan.found.length > 0) return `; scan choice: not asked: ${foundChecks(scan)} found, ask the developer, then sf security scan keep|replace`
+  return ''
 }
 
 const STATUS_ICON: Record<PreconditionStatus, string> = { ok: '✓', warn: '⚠', fail: '✗', skip: '·' }

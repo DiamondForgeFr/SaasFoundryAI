@@ -24,9 +24,60 @@ Le contrôle trouve les écosystèmes du projet (chaque lockfile npm avec ses wo
   que la CLI se met à suivre.
 - **Le contrôle n'est ajouté qu'à l'installation, pour l'instant.** Un projet harness seul qui n'avait rien à contrôler quand le harness a été installé (typiquement `sf new --profile harness` avant le
   premier `npm install`) ne reçoit pas le contrôle quand un lockfile apparaît plus tard. `sf update` le lui dit (le projet a maintenant quelque chose à contrôler et ne porte aucun contrôle) et renvoie
-  ici ; une version ultérieure ajoutera le contrôle aux projets existants.
+  ici. Un projet qui **lance déjà un contrôle** à lui est un autre cas, avec une commande qui lui apporte celui du harness : voir [Un projet qui a déjà un contrôle](#un-projet-qui-a-deja-un-controle).
 - Un fichier de ce nom que le harness n'a pas écrit, ou que vous avez modifié, reste tel quel : la version de la CLI va dans `<chemin>.saasfoundry.new` et vous la fusionnez. `sf update --dry-run`
   liste ce qui serait écrit.
+
+## Un projet qui a déjà un contrôle
+
+Un projet a **un seul** contrôle de dépendances. Deux contrôles sur un dépôt lèvent chaque avis deux fois, et une pull request passe au rouge pour la même dépendance sous deux noms de check. Avant
+d'installer le sien, le harness cherche donc un contrôle que le projet a déjà :
+
+- un **job de workflow** qui lance un scanner connu : `npm audit` (et `npm run audit`), `yarn audit`, `pnpm audit`, `audit-ci`, `better-npm-audit`, `govulncheck`, `snyk`, `osv-scanner`, `trivy`, le
+  scan Anchore, l'action de revue des dépendances et OWASP dependency-check, dans n'importe quel fichier de `.github/workflows/` (chaque dépôt d'un multirepo est regardé séparément) ;
+- un **`security.scan`** dans `.saasfoundry.json`, ou un **`ci.security`** dans `.molten/project.json`, qui nomme un check autre que celui du harness (`Dependency security / Dependency security`).
+
+Le workflow du harness et sa propre déclaration ne comptent jamais comme un autre contrôle. La détection lit les fichiers et ne lance rien.
+
+**Quand il en trouve un.** Le harness n'installe aucun contrôle à côté : ni dans `sf update` (la migration harness 5 vers 6 et le rafraîchissement des templates compris), ni dans
+`sf new --profile harness`. Il dit lequel il a trouvé et quoi faire :
+
+```text
+This project already has a dependency scan (Audit / deps (.github/workflows/audit.yml, npm audit)): the harness did not add its own, so no advisory is raised twice. Ask the developer, then run
+sf security scan keep (keep the project's scan) or sf security scan replace (use the harness's scan instead).
+```
+
+**Vous choisissez, une fois.** La réponse est enregistrée dans `.saasfoundry.json` sous `security.choice` (`{ "scan": "harness" | "project", "decidedAt": "<date>" }`) et n'est jamais redemandée. Un
+`sf update` ou un `sf new --profile harness` interactif la pose en une seule question ; `sf security scan keep` et `sf security scan replace` l'enregistrent en ligne de commande.
+`sf security scan clear` la reprend, et la prochaine mise à jour interactive redemande.
+
+| Choix                               | Effet                                                                                                                                                                                                                                                                                                                       |
+| ----------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `keep` (`project`)                  | Le harness n'installe aucun contrôle. Le contrôle que le projet lance est déclaré là où les outils le lisent (`security.scan`, et `ci.security` par [la déclaration](#ou-le-controle-est-declare)). Si le contrôle du harness était déjà installé, la commande propose de le retirer, et ne le retire que si vous dites oui |
+| `replace` (`harness`)               | Le contrôle du harness est installé dès qu'aucun autre workflow ne lance un contrôle, et déclaré. Les workflows du contrôle du projet ne sont retirés que si vous les nommez ou les confirmez                                                                                                                               |
+| plus tard (la question interactive) | Rien n'est enregistré et rien n'est installé. La question revient au prochain `sf update` interactif                                                                                                                                                                                                                        |
+
+**Ce que fait une exécution scriptée.** `sf update --non-interactive`, `--dry-run`, `--json` et `sf new --non-interactive` n'installent jamais un second contrôle, ne demandent jamais et ne retirent
+jamais rien. Ils affichent l'avis ci-dessus. `sf update --dry-run --json` rapporte ce qu'il a trouvé sous `dependencyScan` (le choix enregistré, les contrôles trouvés, et si une vraie exécution
+demanderait). `sf status` porte la même chose dans sa ligne `dependency-scan` et comme avertissement `dependencyScan` tant que vous n'avez pas décidé : un agent qui le lit vous le demande au lieu de
+choisir.
+
+**Remplacer ne retire que ce que vous avez confirmé, et seulement des fichiers entiers.**
+
+- Un workflow est retirable quand **tous** ses jobs sont des jobs de contrôle : retirer le fichier retire le contrôle et rien d'autre. La commande les liste un par un et demande, avec non par défaut,
+  ou retire ceux que vous nommez avec `--remove <chemin>`.
+- Un job de contrôle dans un workflow qui fait autre chose (un workflow `CI` avec un job `build` et un job `audit`) est **nommé et jamais modifié** : la commande dit quel job lance encore un contrôle
+  et vous demande de le retirer, puis de relancer `sf security scan replace`.
+- Seuls les workflows entiers et, pour `keep`, les fichiers du contrôle propre du harness peuvent être retirés. Un fichier du harness que vous avez modifié depuis que la CLI l'a écrit n'est jamais
+  retiré : la commande le dit et le laisse.
+- Un fichier à un chemin dont le contrôle du harness a besoin, et que le harness n'a pas écrit, reste tel quel, et la version du contrôle va dans `<chemin>.saasfoundry.new`.
+- Rien d'autre n'est touché : le manifeste et `.molten/project.json` ne changent que par leurs déclarations.
+
+**Le choix tient à chaque `sf update` suivant.** Dans un dépôt où le harness n'installe aucun contrôle (le projet a gardé le sien, personne n'a encore décidé, ou `replace` attend qu'un workflow
+disparaisse), le rafraîchissement des templates ne rajoute pas les fichiers du contrôle et ne réécrit pas ceux qui sont là. Là où le contrôle du harness est installé, le rafraîchissement le garde
+comme tout autre fichier du harness. Un projet qui a décidé n'a plus d'avertissement dans `sf status`.
+
+Les commandes sont dans [`sf security scan`](/fr/cli/sf-security#sf-security-scan).
 
 ## Le workflow
 

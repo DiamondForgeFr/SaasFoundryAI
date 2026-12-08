@@ -8,11 +8,18 @@ asking you.
 
 `sf new` and every `sf update` already do this. `sf security declare` is the command that resolves what they only reported.
 
+A project has one dependency scan. When it already runs its own, `sf security scan` records whether it keeps it or uses the harness's (see
+[A project that already has a scan](/guide/dependency-security#a-project-that-already-has-a-scan)).
+
 ## Usage
 
 ```bash
 sf security declare [--molten <replace|adopt|leave>] [--non-interactive] [--dry-run] [--json]
 sf security status [--json]
+sf security scan keep [--remove <path>...] [--molten <choice>] [--non-interactive] [--dry-run] [--json]
+sf security scan replace [--remove <path>...] [--molten <choice>] [--non-interactive] [--dry-run] [--json]
+sf security scan status [--json]
+sf security scan clear [--json]
 ```
 
 Run it from the project root, the directory holding `.saasfoundry.json`.
@@ -56,6 +63,43 @@ make it for you.
 Prints the declared scan and where each `.molten/project.json` stands against it (`same`, `differs`, no `ci.security`, not there, unreadable). It reads the files and never runs `molten`. `--json`
 prints the same as a document.
 
+## `sf security scan`
+
+One dependency scan per project: records the developer's answer, once, in `.saasfoundry.json` as `security.choice` (`{ "scan": "harness" | "project", "decidedAt": "<date>" }`).
+
+| Command                    | What it does                                                                                                                                                                   |
+| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `sf security scan keep`    | Records `project`. The harness installs no scan, and the scan the project runs is declared where tools read it. Offers to remove the harness's own scan if it is installed too |
+| `sf security scan replace` | Records `harness`. Removes only the workflows you name or confirm, and installs the harness's scan once no other workflow runs one                                             |
+| `sf security scan status`  | Shows the recorded choice, the scans found in each repository and whether the harness may install its own. Reads only; `--json` prints the same as a document                  |
+| `sf security scan clear`   | Takes the choice back, so the next interactive `sf update` asks again. Installs and removes nothing                                                                            |
+
+`keep` and `replace` take the flags below. Running one again with the same answer is harmless: it keeps the date of the first answer.
+
+| Flag                | Description                                                                                                                            | Default |
+| ------------------- | -------------------------------------------------------------------------------------------------------------------------------------- | ------- |
+| `--remove <path>`   | Remove this file. It must be one the command lists as removable; repeat for several. Nothing is removed that is not named or confirmed | -       |
+| `--molten <choice>` | What to do when `.molten/project.json` declares another scan than the one this declares: `replace`, `adopt` or `leave`                 | -       |
+| `--non-interactive` | Never ask: only the files named with `--remove` are removed                                                                            | -       |
+| `--dry-run`         | Report what would be recorded and removed, change nothing                                                                              | -       |
+| `--json`            | Print one JSON document (implies `--non-interactive`)                                                                                  | -       |
+
+What is removable:
+
+| Command   | Removable                                                                                                                    |
+| --------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `replace` | A workflow of which **every** job runs a scanner. A scan job in a workflow that does other things is named, never edited     |
+| `keep`    | The files of the harness's own scan that the CLI wrote and you did not edit. An edited file is left, and the command says so |
+
+Without `--remove`, an interactive run asks for each removable file, with a default of no. A scripted run (`--non-interactive`, `--json`) removes only the files named with `--remove`, and a path that
+is not removable is an error before anything is written.
+
+### Who runs it
+
+The choice is the developer's. The harness puts `sf security scan keep|replace|clear` and `sf security declare --molten replace|adopt|leave` in the permissions that ask, and its guard hook refuses
+them to an agent that was handed a task: a delegated agent never records the choice. `sf security status` and `sf security scan status` only read, and are allowed. When `sf update` or `sf status`
+reports a scan with no recorded choice, the agent asks the developer once, then runs the command the developer picks.
+
 ## The declaration
 
 ```json
@@ -88,8 +132,23 @@ sf security declare --molten replace
 sf security declare --molten adopt
 ```
 
+```bash
+# The project runs its own scan: keep it, the harness installs none
+sf security scan keep
+```
+
+```bash
+# Use the harness's scan instead, and remove the workflow the project's own scan lived in
+sf security scan replace --remove .github/workflows/audit.yml
+```
+
+```bash
+# What does the project run, and may the harness install its own?
+sf security scan status
+```
+
 ## See also
 
-- [Dependency security](/guide/dependency-security) — what the scan checks, and where it is declared
+- [Dependency security](/guide/dependency-security) — what the scan checks, where it is declared, and what happens when the project already has a scan
 - [`sf status`](/cli/sf-status) — shows the `dependency-scan` line
-- [`sf update`](/cli/sf-update) — declares the scan on every update
+- [`sf update`](/cli/sf-update) — declares the scan on every update, and asks once when the project already has one

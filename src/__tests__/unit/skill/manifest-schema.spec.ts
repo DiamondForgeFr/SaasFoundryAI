@@ -6,6 +6,7 @@ import addFormats from 'ajv-formats'
 import { TICKET_DELIVERY_DECISIONS } from '../../../harness/delegation'
 import { ROUTING_EFFORTS, ROUTING_PROVIDERS, TASK_KINDS, routingOverrideIssues } from '../../../harness/routing-grid'
 import { SHELL_SHAPE_MODES } from '../../../harness/shell-guard-mode'
+import { SCAN_CHOICES } from '../../../installers/dependency-security-choice'
 import { REPORT_FORMATS, harnessScanDeclaration } from '../../../security/scan-declaration'
 import { SRS_EXEMPT_KINDS } from '../../../srs/ticket-gate'
 
@@ -449,11 +450,40 @@ describe('saasfoundry-manifest.schema.json — the declared dependency scan (#13
     expect(validate(withScan(scan))).toBe(false)
   })
 
-  it('rejects a key beside scan', () => {
-    expect(validate({ ...baseManifest, security: { scan: harnessScanDeclaration(), choice: 'keep' } })).toBe(false)
+  it('rejects a key beside scan and choice', () => {
+    expect(validate({ ...baseManifest, security: { scan: harnessScanDeclaration(), mode: 'keep' } })).toBe(false)
   })
 
   it('names exactly the report formats MoltenTerm reads and the command checks', () => {
     expect(schema.definitions.dependencyScanDeclaration.properties.report.properties.format.enum).toEqual([...REPORT_FORMATS])
+  })
+})
+
+describe('saasfoundry-manifest.schema.json — the recorded scan choice (#1387)', () => {
+  const withChoice = (choice: unknown, scan?: unknown) => ({ ...baseManifest, security: { ...(scan ? { scan } : {}), choice } })
+  const AT = '2026-12-08T09:00:00.000Z'
+
+  it.each([['harness'], ['project']])('accepts a developer who chose %s, with or without a declared scan', (which) => {
+    expect(validate(withChoice({ scan: which, decidedAt: AT }))).toBe(true)
+    expect(validate(withChoice({ scan: which, decidedAt: AT }, harnessScanDeclaration()))).toBe(true)
+  })
+
+  it('stays optional, so no manifest needs a migration: a security block with no choice still validates', () => {
+    expect(validate({ ...baseManifest, security: { scan: harnessScanDeclaration() } })).toBe(true)
+  })
+
+  it.each([
+    ['a choice with no answer', { decidedAt: AT }],
+    ['a choice with no date', { scan: 'harness' }],
+    ['an unknown answer', { scan: 'both', decidedAt: AT }],
+    ['a date that is not one', { scan: 'project', decidedAt: 'yesterday' }],
+    ['an unknown key', { scan: 'project', decidedAt: AT, reason: 'we like ours' }],
+    ['a choice that is a bare string', 'keep']
+  ])('rejects %s', (_, choice) => {
+    expect(validate(withChoice(choice))).toBe(false)
+  })
+
+  it('names exactly the two answers the command records', () => {
+    expect(schema.definitions.dependencyScanChoice.properties.scan.enum).toEqual([...SCAN_CHOICES])
   })
 })

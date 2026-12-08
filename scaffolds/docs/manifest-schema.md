@@ -131,7 +131,9 @@ jq -r '.language.codeComments // "en"' .saasfoundry.json  # code comments and co
       "checks": ["Dependency security / Dependency security"],
       "report": { "artifact": "dependency-security-*", "file": "report.json", "format": "moltenterm" },
       "dependencyfiles": ["security/dependencies.json", "scripts/saasfoundry/dependency-*.cjs"]
-    }
+    },
+    // Whose scan the project runs, once the developer said so (#1387): "harness" or "project" (it keeps its own). Absent means not asked. Optional.
+    "choice": { "scan": "project", "decidedAt": "2026-12-08T09:00:00.000Z" }
   }
 }
 ```
@@ -141,6 +143,9 @@ jq -r '.language.codeComments // "en"' .saasfoundry.json  # code comments and co
 
 > `security.scan` is written by `sf new`, `sf update` and `sf security declare`, only when the harness's own dependency scan is installed (or the manifest already holds a declaration). It is the same
 > declaration as `ci.security` of `.molten/project.json`, which the CLI keeps in step when that file exists and never creates. Additive and optional, so it ships without a migration.
+>
+> `security.choice` is written only by `sf security scan keep|replace` (or the question `sf update` and `sf new` ask once, which calls the same code), never by hand, and `sf security scan clear` takes
+> it back. While it is absent and the project already runs a dependency scan, the harness installs no second one. Additive and optional, so it ships without a migration.
 
 ## Contract
 

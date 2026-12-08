@@ -94,22 +94,27 @@ export interface ReconcileRepositoryOptions {
   prompt?: MoltenChoicePrompt
   /** The choice already made (`sf security declare --molten`): no question is asked. */
   choice?: MoltenChoice
+  /**
+   * The declaration the developer's choice of scan puts in the manifest in place of the one it holds (#1387): the kept scan, or the harness's
+   * after a replacement. It is not asked about: the developer decided it through `sf security scan keep|replace`.
+   */
+  propose?: DependencyScanDeclaration
 }
 
 /**
  * Declare the scan of one repository. The declaration is the manifest's, or the harness's when the manifest holds none and the harness's
  * scan is installed. The manifest is the caller's to write (`manifestChanged` says so); `.molten/project.json` is edited here.
  */
-export async function reconcileRepository({ repoDir, dir, label, current, mode, interactive, prompt, choice }: ReconcileRepositoryOptions): Promise<RepositoryDeclaration> {
+export async function reconcileRepository({ repoDir, dir, label, current, mode, interactive, prompt, choice, propose }: ReconcileRepositoryOptions): Promise<RepositoryDeclaration> {
   const installed = await harnessScanInstalled(repoDir)
-  const proposed = current ?? (installed ? harnessScanDeclaration() : undefined)
+  const proposed = propose ?? current ?? (installed ? harnessScanDeclaration() : undefined)
   const base = { dir, label, installed, scan: current, manifestChanged: false, moltenWritten: false }
   if (!proposed) return { ...base, molten: { state: 'not-declared' } }
 
   const problems = declarationProblems(proposed)
   if (problems.length > 0) return { ...base, molten: { state: 'invalid', problems } }
 
-  const recorded = { ...base, scan: proposed, manifestChanged: !current }
+  const recorded = { ...base, scan: proposed, manifestChanged: !current || (propose !== undefined && !sameDeclaration(propose, current)) }
   const write = async (declaration: DependencyScanDeclaration): Promise<{ ok: true } | { ok: false; message: string }> => {
     try {
       await writeMoltenSecurity(repoDir, declaration, { dryRun: mode === 'dry-run' })
@@ -134,7 +139,8 @@ export async function reconcileRepository({ repoDir, dir, label, current, mode, 
   const canAdopt = existingDeclaration !== undefined && declarationProblems(existingDeclaration).length === 0
   const context: MoltenChoiceContext = { repository: label, existing: read.security, existingDeclaration, proposed, canAdopt }
   const chosen = choice ?? (interactive && mode === 'apply' && prompt ? await prompt(context) : undefined)
-  if (chosen === undefined) return { ...base, molten: { state: 'differs', existing: read.security, existingDeclaration, proposed } }
+  // The manifest takes the declaration the developer chose a scan for; the file waits for its own choice
+  if (chosen === undefined) return { ...(propose ? recorded : base), molten: { state: 'differs', existing: read.security, existingDeclaration, proposed } }
 
   if (chosen === 'leave') return { ...recorded, molten: { state: 'left' } }
   if (chosen === 'adopt') {
@@ -157,6 +163,8 @@ export interface DeclareProjectScanOptions {
   interactive: boolean
   prompt?: MoltenChoicePrompt
   choice?: MoltenChoice
+  /** The declaration to record for a repository, by its directory (`.`, or `apps/<name>-api`), in place of the one its manifest holds (#1387). */
+  proposals?: Record<string, DependencyScanDeclaration>
 }
 
 export interface ProjectScanDeclaration {
@@ -176,7 +184,7 @@ const repositoryPath = (projectRoot: string, dir: string): string => (dir === '.
  * and `.molten/project.json` are read and written one by one. The root manifest of a multirepo holds the declaration the repositories'
  * manifests are projected from; it takes it only when no repository is waiting for a choice.
  */
-export async function declareProjectScan({ projectRoot, manifest, mode, interactive, prompt, choice }: DeclareProjectScanOptions): Promise<ProjectScanDeclaration> {
+export async function declareProjectScan({ projectRoot, manifest, mode, interactive, prompt, choice, proposals }: DeclareProjectScanOptions): Promise<ProjectScanDeclaration> {
   const repositories = scanRepositories(manifest)
   const multirepo = repositories.length > 0 && repositories[0].dir !== '.'
   const result: ProjectScanDeclaration = { repositories: [], manifestChanged: false, repositoryManifests: [], moltenFiles: [] }
@@ -189,7 +197,7 @@ export async function declareProjectScan({ projectRoot, manifest, mode, interact
     const own = snapshot ? (JSON.parse(snapshot.bytes.toString('utf8')) as SaaSFoundryManifest) : undefined
     const current = multirepo ? (own ?? manifest).security?.scan : manifest.security?.scan
 
-    const declared = await reconcileRepository({ repoDir, dir: repository.dir, label: repository.label, current, mode, interactive, prompt, choice })
+    const declared = await reconcileRepository({ repoDir, dir: repository.dir, label: repository.label, current, mode, interactive, prompt, choice, propose: proposals?.[repository.dir] })
     result.repositories.push(declared)
     if (declared.moltenWritten) result.moltenFiles.push(repository.dir === '.' ? '.molten/project.json' : `${repository.dir}/.molten/project.json`)
     if (!declared.manifestChanged || !declared.scan) continue

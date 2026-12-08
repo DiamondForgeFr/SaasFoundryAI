@@ -459,6 +459,8 @@ export interface SaaSFoundryManifest {
    * The project's dependency security scan, declared where tools read it (#1386): `scan` has the shape of MoltenTerm's `ci.security`
    * (`.molten/project.json`), and is written there too when the repository has that file. Optional, so a manifest written before it keeps
    * validating and behaves as before, which is why it ships without a migration (see migration-framework.md, "When NOT to add a migration").
+   * `choice` (#1387) records whose scan the project runs, the harness's or its own, once the developer said so: absent means not asked, and the
+   * harness then writes no second scan beside one it finds. It is optional for the same reason.
    */
   security?: SecurityConfig
 }

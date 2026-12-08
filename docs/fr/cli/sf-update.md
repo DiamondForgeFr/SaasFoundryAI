@@ -70,6 +70,9 @@ L'aperçu liste chaque fichier que la vraie mise à jour écrit, sous la section
 | `codexInstructionLimit` | `.codex/config.toml`.                                                                                                                                                                         |
 | `manifestWrites`        | `.saasfoundry.json`, avec les parties réécrites (`version`, `fileHashes`, `language`, `security`), et `.molten/project.json` quand son `ci.security` serait écrit.                            |
 
+Un rapport de simulation porte aussi `dependencyScan` (les contrôles que le projet a déjà, et si une vraie exécution demanderait : voir
+[Un projet qui a déjà un contrôle](#un-projet-qui-a-deja-un-controle)).
+
 `agentInstructions` est rendu à partir du projet tel que le rafraîchissement des templates ou du harness le laisserait : un fichier de skill que le rafraîchissement ajoute montre aussi sa copie
 partagée sous `.agents/skills/`. Chaque liste (`update`, `add`, `conflict`, `remove`) contient des chemins relatifs au projet, si bien que les fichiers de chaque hôte se lisent sous leur répertoire.
 L'aperçu lisible les compte par hôte, et la vraie mise à jour se termine sur les mêmes comptes pour ce qu'elle a écrit.
@@ -329,7 +332,8 @@ Un projet installé avant le contrôle n'en a aucun. La migration harness v5 →
   script suivent la CLI comme tout autre fichier suivi, et une copie que vous avez modifiée reste telle quelle, avec la version de la CLI à côté dans `<chemin>.saasfoundry.new`.
 - Un **projet harness seul** sans lockfile npm ni `go.mod` ne reçoit rien, et la mise à jour dit pourquoi : le contrôle n'a rien à lire.
 - Le contrôle n'est ajouté qu'à l'installation, pour l'instant : un projet qui n'avait rien à contrôler à ce moment-là et a quelque chose plus tard apprend par `sf update` qu'il ne porte aucun
-  contrôle, et rien n'est installé. Une version ultérieure ajoutera le contrôle aux projets existants.
+  contrôle, et rien n'est installé. Un projet qui **lance déjà un contrôle** à lui est un autre cas : voir [Un projet qui a déjà un contrôle](#un-projet-qui-a-deja-un-controle), et
+  `sf security scan replace` pour lui apporter celui du harness.
 - Un fichier de ce nom que le harness n'a pas écrit, ou que vous avez modifié, reste tel quel ; la version de la CLI va dans `<chemin>.saasfoundry.new`.
 - `security/dependencies.json` est à vous : écrit s'il est absent, jamais réécrit.
 - Un **projet généré** reçoit les mêmes fichiers par le rafraîchissement des templates, comme tout nouveau fichier de template.
@@ -352,6 +356,28 @@ d'autre n'est à faire, et une deuxième exécution ne change rien.
 
 Prévisualiser : `sf update --dry-run` liste `.saasfoundry.json` (`security`) et `.molten/project.json` (`ci.security`) sous `manifestWrites`, et n'écrit rien. La commande, ses choix et la forme de la
 déclaration sont décrits dans [`sf security`](./sf-security.md).
+
+#### Un projet qui a déjà un contrôle
+
+Un projet a un seul contrôle de dépendances. Avant que le harness installe le sien (la migration v5 → v6, un rafraîchissement des templates, `sf new --profile harness`), `sf update` cherche un
+contrôle que le projet a déjà : un job de workflow qui lance un scanner connu, un `security.scan` dans le manifeste, un `ci.security` dans `.molten/project.json`. S'il en trouve un, le harness
+n'installe aucun second contrôle.
+
+- Un `sf update` **interactif** pose une seule question : garder le contrôle du projet, le remplacer par celui du harness, ou décider plus tard. La réponse est enregistrée sous `security.choice` dans
+  `.saasfoundry.json` et la question n'est plus jamais posée. `keep` déclare le contrôle du projet et n'installe rien ; `replace` ne retire que les workflows de contrôle entiers que vous confirmez
+  (chacun avec non par défaut) et installe le contrôle du harness. Un job de contrôle dans un workflow qui fait autre chose est nommé et jamais modifié. Plus tard redemande au prochain `sf update`
+  interactif.
+- Un `sf update` **scripté** (`--non-interactive`, `--json`) n'installe jamais un second contrôle, ne demande jamais et ne retire jamais rien. Il nomme le contrôle trouvé et les commandes qui décident
+  : `sf security scan keep` ou `sf security scan replace`.
+- `sf update --dry-run` ne demande rien et n'écrit rien. Avec `--json`, il rapporte le contrôle sous `dependencyScan` : le `choice` enregistré, les contrôles `found`, `wouldAsk` (une vraie exécution
+  interactive demanderait) et `harnessMayInstall`. Un projet sans autre contrôle n'a pas de clé `dependencyScan`.
+- Une fois décidé, le rafraîchissement des templates tient le choix : dans un dépôt où le harness n'installe aucun contrôle, il ne rajoute pas les fichiers du contrôle et ne réécrit pas ceux qui sont
+  là.
+- Un agent qui lit `sf update` ou `sf status` et voit un contrôle sans choix enregistré le demande une fois au développeur, puis lance la commande que le développeur choisit. Les commandes qui
+  enregistrent le choix sont celles du développeur : un agent délégué en est refusé.
+
+Les commandes, les options et ce qui est retirable sont dans [`sf security scan`](./sf-security.md#sf-security-scan) ; la détection et les règles dans
+[Sécurité des dépendances](/fr/guide/dependency-security#un-projet-qui-a-deja-un-controle).
 
 ### Limite d'instructions de Codex
 

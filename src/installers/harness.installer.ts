@@ -5,6 +5,7 @@ import { join, resolve, sep } from 'path'
 import { installClaudeDocs } from './claude-docs.installer'
 import { installCoreSkills } from './core-skills.installer'
 import { DEPENDENCY_SECURITY_TRACKED_PATHS, assertDependencySecurityWritePathsSafe, installDependencySecurity, planDependencySecurity, resolveSecurityBranches } from './dependency-security'
+import { rootScanGate } from './dependency-security-choice'
 import { harnessMigrations } from './harness.migrations'
 import { installOptionalSkills } from './optional-skills.installer'
 import { installToolSkill } from './tool-skill.installer'
@@ -13,6 +14,7 @@ import { AgentInstructionsReport, HarnessAgent, installAgentInstructions } from 
 import { needsSharedInstructions, resolveHarnessAgents } from '../harness/agent-registry'
 import { mergeHarnessSettings } from '../harness/harness-settings'
 import type { ModuleInstaller } from '../migrations/module/types'
+import type { SecurityConfig } from '../security/scan-declaration'
 import { SaaSFoundryManifest, WorkflowConfig, skillsTemplatesPath } from '../types'
 import { computeFileHashes, fileExists, hashFileContent } from '../utils'
 
@@ -180,6 +182,12 @@ export interface InstallHarnessParams {
    * `sf update` deposits into an empty temp directory and says what the live project holds instead.
    */
   dependencySecurity?: false | { workflow: boolean }
+  /**
+   * What the project says about its dependency scan (`security` of its manifest, #1387): the developer's choice, and the declaration of a scan
+   * it already runs. With none, a scan the repository already has (a workflow that runs a scanner, a declaration) keeps the harness from
+   * writing a second one. Read when `dependencySecurity` is omitted.
+   */
+  security?: SecurityConfig
 }
 
 // The hooks and permission rules live in one module, shared with the migration, `sf update` and the
@@ -250,7 +258,8 @@ export async function installHarness({
   advancedSkills = [],
   agents,
   stackPresent = false,
-  dependencySecurity
+  dependencySecurity,
+  security
 }: InstallHarnessParams): Promise<AgentInstructionsReport | undefined> {
   await assertHarnessWritePathsSafe(targetPath)
   const declaredAgents = resolveHarnessAgents(agents)
@@ -280,7 +289,7 @@ export async function installHarness({
   await assertHarnessWritePathsSafe(targetPath)
   await installWorkflowArtifacts({ targetPath, workflow })
 
-  const securityDeposit = dependencySecurity ?? (await decideDependencySecurity(targetPath))
+  const securityDeposit = dependencySecurity ?? (await decideDependencySecurity(targetPath, projectName, security))
   if (securityDeposit) {
     await assertHarnessWritePathsSafe(targetPath)
     await assertDependencySecurityWritePathsSafe(targetPath)
@@ -296,9 +305,13 @@ export async function installHarness({
   return addAgentInstructions(targetPath, declaredAgents)
 }
 
-/** The scan goes to a project that has something to scan; one that has not is told why, and gets no workflow. */
-async function decideDependencySecurity(targetPath: string): Promise<{ workflow: boolean } | false> {
-  const plan = await planDependencySecurity(targetPath)
+/**
+ * The scan goes to a project that has something to scan and no scan of its own (#1387); one that has not is told why, and gets no workflow.
+ * A repository that already runs a dependency scan, or whose developer chose to keep it, gets none: a second scan raises every advisory twice.
+ */
+async function decideDependencySecurity(targetPath: string, projectName: string, security: SecurityConfig | undefined): Promise<{ workflow: boolean } | false> {
+  const root = await rootScanGate(targetPath, { structure: 'cli', projectName, security })
+  const plan = await planDependencySecurity(targetPath, root.verdict)
   if (plan.install) return { workflow: true }
   // stderr, like the other notices of this installer: a script that calls it reads its result on stdout
   console.warn(chalk.yellow(`  Dependency security scan not installed: ${plan.reason}.`))

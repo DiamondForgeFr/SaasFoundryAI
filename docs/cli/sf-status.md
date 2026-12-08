@@ -232,9 +232,24 @@ dependency-scan: Dependency security / Dependency security (report dependency-se
 | `none declared`                                                                   | No scan is installed and none is declared                                               |
 
 A repository without a `.molten/project.json` adds nothing to the line: the CLI never creates that file. `--json` carries
-`{ "installed", "declared"?, "molten": [{ "repository", "file", "state", "message"? }] }` with one entry per repository (a multirepo lists each one), `state` being `same`, `differs`, `absent`,
-`no-file` or `unreadable`. The status only reads the files: it never runs `molten` or any project code, and a file it cannot read shows as `unreadable` without failing the status.
-[`sf security status`](./sf-security.md) prints the same with the declared checks.
+`{ "installed", "declared"?, "molten": [{ "repository", "file", "state", "message"? }], "choice"?, "found"? }` with one entry per repository (a multirepo lists each one), `state` being `same`,
+`differs`, `absent`, `no-file` or `unreadable`. The status only reads the files: it never runs `molten` or any project code, and a file it cannot read shows as `unreadable` without failing the status.
+[`sf security scan status`](./sf-security.md#sf-security-scan) and [`sf security status`](./sf-security.md) print the same with the declared checks.
+
+#### One scan per project
+
+In a project the harness installs a scan in, the line also says whose scan the project runs, and the scans the project already has besides the harness's (see
+[A project that already has a scan](/guide/dependency-security#a-project-that-already-has-a-scan)):
+
+| Addition to the line                                                                               | Meaning                                                                                                                     |
+| -------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| `; scan choice: not asked: <checks> found, ask the developer, then sf security scan keep\|replace` | The project runs a scan, nothing is recorded, and the harness installs no second one. The agent asks, then runs the command |
+| `; scan choice: project (kept: <checks>)`                                                          | The developer keeps the project's scan                                                                                      |
+| `; scan choice: harness`                                                                           | The developer uses the harness's scan                                                                                       |
+
+`--json` carries `choice` (`{ "scan", "decidedAt" }`) and `found` (`[{ "repository", "source": "workflow" | "declaration", "path", "check", "scanner" }]`). With scans found and no choice recorded, the
+`dependencyScan` precondition is a `warn` whose remediation is to ask the developer, then run `sf security scan keep` or `sf security scan replace`. It reads local files only, so it holds with
+`--no-network`, and it is absent once the developer decided, and in a project the harness does not manage.
 
 ### Personal skills
 

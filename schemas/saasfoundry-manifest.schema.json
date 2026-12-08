@@ -549,11 +549,24 @@
     "securityConfig": {
       "type": "object",
       "additionalProperties": false,
-      "description": "The project's dependency security scan, declared where tools read it. Optional: a manifest without it behaves as before, so it ships without a migration. Written by sf new, sf update and sf security declare.",
+      "description": "The project's dependency security scan, declared where tools read it, and whose scan it runs. Optional: a manifest without it behaves as before, so it ships without a migration. scan is written by sf new, sf update and sf security declare; choice by sf security scan keep and replace.",
       "properties": {
         "scan": {
           "$ref": "#/definitions/dependencyScanDeclaration"
+        },
+        "choice": {
+          "$ref": "#/definitions/dependencyScanChoice"
         }
+      }
+    },
+    "dependencyScanChoice": {
+      "type": "object",
+      "required": ["scan", "decidedAt"],
+      "additionalProperties": false,
+      "description": "Whose dependency scan the project runs, once the developer said so (sf security scan keep|replace, or the question sf update asks once). Absent means not asked: the harness then writes no second scan beside one it finds. Never asked again once recorded; sf security scan clear takes it back.",
+      "properties": {
+        "scan": { "type": "string", "enum": ["harness", "project"], "description": "harness: the harness's scan is the project's. project: the project keeps its own, and the harness installs none." },
+        "decidedAt": { "type": "string", "format": "date-time", "description": "When the answer was recorded (ISO 8601)." }
       }
     },
     "dependencyScanDeclaration": {

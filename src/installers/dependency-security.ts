@@ -205,6 +205,12 @@ interface ScanModule {
 
 export type DependencySecurityPlan = { install: true; npmRoots: string[]; goModules: string[] } | { install: false; reason: string }
 
+/**
+ * Whether the harness may write its scan in a repository (#1387): never beside a scan the project already has, nor against the developer's
+ * choice to keep its own. The verdict is decided by `scanGate` (`dependency-security-choice.ts`); the plan only obeys it.
+ */
+export type ScanGateVerdict = { deposit: true } | { deposit: false; reason: string }
+
 /** The exclusions of the project's own policy, when it has a valid one: the scan never reads them, so they must not decide whether it is installed. */
 async function projectExclusions(projectDir: string, policyModule: PolicyModule): Promise<string[]> {
   try {
@@ -217,9 +223,11 @@ async function projectExclusions(projectDir: string, policyModule: PolicyModule)
 /**
  * Does the project have something the scan can read: an npm lockfile or a go.mod (the same discovery the scan runs)? A
  * project with neither gets none of the scan's files (so no workflow either), and the reason says what was looked for and what
- * was found instead, so `sf update` can tell the developer why.
+ * was found instead, so `sf update` can tell the developer why. A refusing `gate` (another scan, or the choice to keep one) comes first:
+ * the reason is then the gate's, which names the scan found and the command that decides.
  */
-export async function planDependencySecurity(projectDir: string): Promise<DependencySecurityPlan> {
+export async function planDependencySecurity(projectDir: string, gate?: ScanGateVerdict): Promise<DependencySecurityPlan> {
+  if (gate && !gate.deposit) return { install: false, reason: gate.reason }
   const policyModule = require(join(SECURITY_SOURCE, 'dependency-policy.cjs')) as PolicyModule
   const scanModule = require(join(SECURITY_SOURCE, 'dependency-scan.cjs')) as ScanModule
   const exclude = await projectExclusions(projectDir, policyModule)
@@ -238,13 +246,15 @@ export async function planDependencySecurity(projectDir: string): Promise<Depend
 
 /**
  * A harness project that had nothing to scan when the harness was installed (typically `sf new --profile harness` before the first
- * `npm install`) does not get the scan when a lockfile appears: the migration ran once. This says so, once per update: the notice, or
- * undefined when the project holds the scan or its policy, or still has nothing to scan.
+ * `npm install`) does not get the scan when a lockfile appears: the migration ran once. This says so, once per update, and names the
+ * command that adds it: the notice, or undefined when the project holds the scan or its policy, still has nothing to scan, or already
+ * has a scan of its own (`gate` refuses: the notice of that case says what to decide).
  */
-export async function missingDependencySecurityNotice(projectDir: string): Promise<string | undefined> {
+export async function missingDependencySecurityNotice(projectDir: string, gate?: ScanGateVerdict): Promise<string | undefined> {
   if ((await installedDependencySecurity(projectDir)) || (await pathExists(join(projectDir, DEPENDENCY_POLICY_FILE)))) return undefined
+  if (gate && !gate.deposit) return undefined
   const plan = await planDependencySecurity(projectDir)
   if (!plan.install) return undefined
   const found = [plan.npmRoots.length > 0 ? 'an npm lockfile' : '', plan.goModules.length > 0 ? 'a go.mod' : ''].filter(Boolean).join(' and ')
-  return `This project now has ${found} to scan but carries no dependency security scan: it had nothing to scan when the harness was installed, and the scan is added at install time only. See the Dependency security guide (guide/dependency-security in the documentation, \`sf docs\`).`
+  return `This project now has ${found} to scan but carries no dependency security scan: it had nothing to scan when the harness was installed. Run \`sf security scan replace\` to add the harness's scan, or \`sf security scan keep\` when the project runs its own. See the Dependency security guide (guide/dependency-security in the documentation, \`sf docs\`).`
 }
