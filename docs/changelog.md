@@ -6,6 +6,32 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-08
+
+Every project now gets a dependency security scan: it checks the dependencies against a policy the project owns, runs in CI, and writes a report that tools and pipelines can read. A project that
+already runs a scanner keeps one scan, and the developer chooses which.
+
+### Added
+
+- The harness installs a dependency scan, its policy file `security/dependencies.json`, which the project owns and edits, and a Dependency security workflow that runs it in CI. A finding fails the
+  check only when the policy blocks it, and a scan that cannot give a verdict fails it too ([#1384](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1384)).
+- The scan writes its report as machine-readable files, CI uploads them as an artifact, and the report format and its schema are documented in English and French
+  ([#1385](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1385)).
+- The scan is declared in the manifest (`security.scan`) and in `.molten/project.json` (`ci.security`), where other tools read it. `sf security declare` records it and `sf security status` shows it
+  ([#1386](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1386)).
+- One scan per project: when a project already runs a scanner in CI, `sf update` asks once whether to keep it or replace it with the harness scan, and records the answer.
+  `sf security scan keep|replace|status|clear` changes it later, nothing is installed or removed without that choice, and `sf status` shows it
+  ([#1387](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1387)).
+
+### Fixed
+
+- Generated projects pass their production audit again, without the cross-spawn advisory ([#1377](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1377)).
+- The SRS ticket gate asks for an SRS source on feature tickets only: bugs and internal tasks no longer need `--bypass-srs` ([#1380](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1380)).
+- `.claude/settings.json` keeps its SRS `UserPromptSubmit` hook through a local CI run ([#1382](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1382)).
+- `sf status` and `sf workflow show` warn when the local CI pipeline runs a job whose `local-<job>` status the recorded gate list leaves out
+  ([#1388](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1388)).
+- `workflow-cli.sh` and `github-projects-cli.sh` print colours only on a terminal and respect `NO_COLOR` ([#1346](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1346)).
+
 ## [1.4.0] - 2026-11-30
 
 Generated projects can finish signup and invitations locally: the email module now ships a development mail catcher, so these flows no longer need live MailerSend. The shipped skills and the generated
