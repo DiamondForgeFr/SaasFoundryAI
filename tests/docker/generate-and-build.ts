@@ -38,7 +38,7 @@ import {
   reportResults,
   scanForUnreplacedPlaceholders
 } from './assertions'
-import { auditHighProductionWorkspaces } from './npm-audit'
+import { installScanForValidation, runInstalledDependencyScan } from './dependency-scan'
 import { createArtifactSink } from './lifecycle/artifacts'
 import { verifyHarnessBrowsers } from './lifecycle/browser'
 import { browserCacheRoot, runLiveSuite } from './lifecycle/live-suite'
@@ -182,7 +182,9 @@ function validateSourceMultirepoLockfiles(): AssertionResult[] {
       run('npm ci --dry-run --ignore-scripts', destination, `source ${app} lock: npm ci --dry-run`)
     }
 
-    const results = auditHighProductionWorkspaces(validationRoot)
+    // The lockfiles a project is generated with, scanned by the scan the project will carry: one policy for the lane and the project.
+    installScanForValidation(validationRoot, join(CLI_PATH, 'scaffolds', 'shared', 'security'))
+    const results = runInstalledDependencyScan(validationRoot)
     const failures = results.filter((result) => !result.passed)
     if (failures.length > 0) throw new Error(failures.map((failure) => failure.message).join('\n'))
     return results
@@ -447,8 +449,8 @@ async function runGenerationScenario(scenario: GenerationScenario): Promise<bool
   }
 
   if (scenario.auditDependencies === true) {
-    console.log('  > production npm audit (high) across generated workspaces')
-    results.push(...auditHighProductionWorkspaces(projectDir))
+    console.log('  > the dependency scan the generated project carries')
+    results.push(...runInstalledDependencyScan(projectDir))
   }
 
   const storageInstalled = scenario.s3Setup !== 'manual'
@@ -1242,12 +1244,8 @@ async function runBootScenario(scenario: BootScenario): Promise<boolean> {
       )
     }
 
-    await runStep('production npm audit (high)', () => {
-      results.push(
-        ...auditHighProductionWorkspaces(projectDir, (cwd, args) => {
-          execFileSync('npm', args, { cwd, stdio: 'pipe', timeout: boundedScenarioTimeout(120_000) })
-        })
-      )
+    await runStep('dependency scan (the scan the project carries)', () => {
+      results.push(...runInstalledDependencyScan(projectDir))
     })
 
     await runStep('api npm run test:unit', () => {

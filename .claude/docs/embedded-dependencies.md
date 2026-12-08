@@ -77,11 +77,17 @@ override would force every consumer onto a major it was not written for.
 Do not broaden these overrides to unrelated dependency trees. Before removing one, regenerate both multirepo lockfiles from an empty npm 11 resolution and run the generated production audit. The
 committed lock guard (`src/__tests__/unit/scaffold-lockfiles.spec.ts`) must still resolve:
 
-- on the API: `fast-uri >= 3.1.9`, `handlebars >= 4.7.10`, `qs >= 6.16.0`, the js-yaml copy that `@nestjs/swagger` loads at `5.5.0`, and every exact override target above;
-- on the web app: `fast-uri >= 3.1.9`, `source-map-js >= 1.2.2`, and the pinned `vite` (`>= 8.2.4`, the first release without the 8.2.0 to 8.2.3 advisories), the same in both web overlays.
+- on the API: `cross-spawn >= 7.1.0`, `fast-uri >= 3.1.9`, `handlebars >= 4.7.10`, `qs >= 6.16.0`, the js-yaml copy that `@nestjs/swagger` loads at `5.5.0`, and every exact override target above;
+- on the web app: `cross-spawn >= 7.1.0`, `fast-uri >= 3.1.9`, `source-map-js >= 1.2.2`, and the pinned `vite` (`>= 8.2.4`, the first release without the 8.2.0 to 8.2.3 advisories), the same in both
+  web overlays.
 
 Refresh a lock for an advisory with a targeted update, not a full regeneration, so the diff stays reviewable: under Node 24.19.0 and npm 11 (the generated projects' runtime),
 `npm install --package-lock-only`, then `npm update <package> --package-lock-only`, then `npm ci --dry-run`. A full regeneration from an empty resolution is a dependency-upgrade ticket's job.
+
+An advisory whose patched release sits inside every parent's range needs that refresh and no override. `cross-spawn` (GHSA-ghv9-86vm-4v8m, critical, `>= 7.0.0 < 7.1.0`, fixed in 7.1.0, #1377) is one:
+the API reaches it in production through `prisma` → `@prisma/dev` → `foreground-child` (`^7.0.6`), the web app only through `eslint`, and every parent declares `^7.0.3` or `^7.0.6`. Both multirepo
+locks moved from 7.0.6 to 7.1.2; the monorepo, with no committed lock, resolves 7.1.x on a fresh install. A project generated before the refresh keeps its own lock at 7.0.6 and fixes it with
+`npm audit fix` (no `--force`), or with the lockfile resolve `sf update` offers when the template refresh moves a pin.
 
 ## Known residual advisories
 

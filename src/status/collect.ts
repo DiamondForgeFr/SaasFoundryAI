@@ -19,6 +19,10 @@ import { type LocalCiGateResult, resolveLocalCiGate } from '../local-ci-gate'
 import { readMoltenCiJobs } from '../molten-pipeline'
 import { canConnect, DEFAULT_PORTS } from '../ports'
 import { classifyProjectCapabilities, type ProjectCapabilities } from '../project-capabilities'
+import { detectProjectScans } from '../installers/dependency-scan-detection'
+import { readScanChoice, scanChoiceApplies } from '../installers/dependency-security-choice'
+import { readMoltenSecurity } from '../security/molten-security'
+import { type DependencyScanDeclaration, type ScanChoiceRecord, harnessScanDeclaration, harnessScanInstalled, parseDeclaration, sameDeclaration, scanRepositories } from '../security/scan-declaration'
 import type { HarnessAgent, SaaSFoundryManifest } from '../types'
 import { readManifest } from '../utils'
 import { LOCAL_PROBE_BOUNDS } from '../utils/local-probe-bounds'
@@ -73,6 +77,8 @@ export interface StatusReport {
   localCi?: StatusLocalCi
   /** The commit statuses the local CI gate requires and where that list comes from (#1104); absent unless the workflow tool is github-projects. */
   localCiGate?: LocalCiGateResult
+  /** The dependency scan the project declares in its manifest and in `.molten/project.json` (#1386); absent without a manifest. */
+  dependencyScan?: StatusDependencyScan
   /** The CLI that produced this report (#1103); absent for a caller that does not say which CLI runs. */
   cli?: StatusCli
 }
@@ -162,6 +168,50 @@ export type StatusRouting = StatusRoutingState | { error: string }
  * not raised.
  */
 export type StatusLocalCi = { runner: 'molten'; jobs: number } | { runner: 'npm'; reason: 'no-ci-jobs' } | { error: string }
+
+/** Where a repository's `.molten/project.json` stands against the scan the project declares (#1386). */
+export interface StatusMoltenScan {
+  /** `.`, or the repository of a multirepo (`apps/<name>-api`). */
+  repository: string
+  /** The file, relative to the project root. */
+  file: string
+  /**
+   * `same`: its `ci.security` says what the project declares. `differs`: it says something else. `absent`: the file declares no
+   * `ci.security`. `no-file`: the repository has no `.molten/project.json`. `unreadable`: it cannot be read as a pipeline.
+   */
+  state: 'same' | 'differs' | 'absent' | 'no-file' | 'unreadable'
+  message?: string
+}
+
+/**
+ * The dependency scan the project declares where tools read it (#1386): `security.scan` of the manifest, whether the harness's own scan is
+ * installed, and how each repository's `.molten/project.json` stands against the declaration. Status reads the files only: it never runs
+ * `molten` or any project code, and an unreadable file is said, not raised.
+ */
+export interface StatusDependencyScan {
+  /** The harness's own scan (its script and the workflow that runs it) is installed in at least one repository. */
+  installed: boolean
+  /** `security.scan` of the manifest. */
+  declared?: DependencyScanDeclaration
+  /** Per repository, once there is a declaration to compare (the manifest's, or the harness's scan when it is installed). */
+  molten: StatusMoltenScan[]
+  /** Whose scan the project runs, once the developer said so (`security.choice`, #1387). */
+  choice?: ScanChoiceRecord
+  /**
+   * The scans the project already has besides the harness's (a workflow that runs a scanner, a declaration), in a project the harness
+   * installs a scan in. With no `choice`, they are why the harness installs none: the developer decides (`sf security scan keep|replace`).
+   */
+  found?: StatusExistingScan[]
+}
+
+/** A scan the project already has, as status reports it. */
+export interface StatusExistingScan {
+  repository: string
+  source: 'workflow' | 'declaration'
+  path: string
+  check: string
+  scanner: string
+}
 
 export interface StatusCapabilities extends ProjectCapabilities {
   reason: string
@@ -445,6 +495,49 @@ function collectLocalCi(projectRoot: string): StatusLocalCi | undefined {
   }
 }
 
+/** The `security.scan` a multirepo repository's own manifest holds, read without raising: the root's declaration stands when it has none. */
+function repositoryScan(projectRoot: string, dir: string): DependencyScanDeclaration | undefined {
+  try {
+    const child = JSON.parse(fs.readFileSync(path.join(projectRoot, dir, '.saasfoundry.json'), 'utf8')) as SaaSFoundryManifest
+    return child.security?.scan
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * The dependency scan the project declares (#1386), and how each repository's `.molten/project.json` stands against it. Without a
+ * declaration in the manifest, the harness's own scan stands in for it when it is installed: that is what an update would declare.
+ */
+export async function collectDependencyScan(projectRoot: string, manifest: SaaSFoundryManifest): Promise<StatusDependencyScan> {
+  const repositories = scanRepositories(manifest)
+  const multirepo = repositories.some((repository) => repository.dir !== '.')
+  const installs = await Promise.all(repositories.map((repository) => harnessScanInstalled(path.join(projectRoot, repository.dir))))
+  const installed = installs.some(Boolean)
+  const declared = manifest.security?.scan
+  const expected = declared ?? (installed ? harnessScanDeclaration() : undefined)
+  const molten: StatusMoltenScan[] = []
+  if (expected) {
+    for (const repository of repositories) {
+      const file = multirepo ? `${repository.dir}/.molten/project.json` : '.molten/project.json'
+      const own = multirepo ? (repositoryScan(projectRoot, repository.dir) ?? expected) : expected
+      const read = await readMoltenSecurity(path.join(projectRoot, repository.dir))
+      if (read.state === 'error') molten.push({ repository: repository.dir, file, state: 'unreadable', message: read.message })
+      else if (read.state !== 'present') molten.push({ repository: repository.dir, file, state: read.state })
+      else {
+        const parsed = parseDeclaration(read.security)
+        molten.push({ repository: repository.dir, file, state: parsed.ok && sameDeclaration(parsed.declaration, own) ? 'same' : 'differs' })
+      }
+    }
+  }
+  const choice = readScanChoice(manifest)
+  // Only a project that has, or gets, the harness's scan has a choice to make: for any other the scans it runs are its own business
+  const found = scanChoiceApplies(manifest)
+    ? [...(await detectProjectScans(projectRoot, manifest)).values()].flat().map(({ repository, source, path, check, scanner }) => ({ repository, source, path, check, scanner }))
+    : []
+  return { installed, ...(declared ? { declared } : {}), molten, ...(choice ? { choice } : {}), ...(found.length > 0 ? { found } : {}) }
+}
+
 /** The newest modification time under `dir`, tests excluded: what a build of the sources has to be newer than. */
 function newestSourceFile(root: string, dir: string): { mtimeMs: number; file: string } | undefined {
   let newest: { mtimeMs: number; file: string } | undefined
@@ -511,6 +604,7 @@ export async function collectStatus(projectRoot: string, options: CollectOptions
   const delegation = await collectDelegation(projectRoot, manifest)
   const routing = await collectRouting(projectRoot, manifest, instructions.agents, options.captureProbe, options.now, options.guardProbe ?? options.captureProbe)
   const localCi = collectLocalCi(projectRoot)
+  const dependencyScan = manifest ? await collectDependencyScan(projectRoot, manifest).catch(() => undefined) : undefined
   // The gate is applied by the github-projects tool's pull request commands only
   const localCiGate = manifest?.workflow?.tool === 'github-projects' ? resolveLocalCiGate(projectRoot, manifest) : undefined
   const cli = collectCli(projectRoot, options)
@@ -539,6 +633,7 @@ export async function collectStatus(projectRoot: string, options: CollectOptions
     ...(routing ? { routing } : {}),
     ...(localCi ? { localCi } : {}),
     ...(localCiGate ? { localCiGate } : {}),
+    ...(dependencyScan ? { dependencyScan } : {}),
     ...(cli ? { cli } : {}),
     ...(database ? { database } : {})
   }

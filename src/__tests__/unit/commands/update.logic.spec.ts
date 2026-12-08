@@ -398,6 +398,59 @@ describe('templateBaselines', () => {
     expect(templateBaselines({ fileHashes: old } as never, target)).toEqual({ ...old, 'README.md': target['README.md'] })
   })
 
+  // #1387 — a repository where the harness writes no scan (the project runs its own, or kept it): the refresh neither adds the scan files the
+  // project removed nor rewrites the ones it kept. Left out of the comparison there, and only there.
+  describe('the scan of a repository the harness left alone (#1387)', () => {
+    const WORKFLOW = '.github/workflows/dependency-security.yml'
+    const SCRIPT = 'scripts/saasfoundry/dependency-scan.cjs'
+    const template = { [SCRIPT]: hashFileContent('script v1\n'), [WORKFLOW]: hashFileContent('workflow v1\n'), 'README.md': hashFileContent('readme\n') }
+    const target = { [SCRIPT]: hashFileContent('script v2\n'), [WORKFLOW]: hashFileContent('workflow v2\n'), 'README.md': hashFileContent('readme v2\n') }
+    const updatesOf = (refused: string[], current: Record<string, string>) => {
+      const comparable = comparableTemplateHashes(template, current, target, refused)
+      return computeFileUpdates(comparable.baseHashes, comparable.currentHashes, comparable.targetHashes)
+    }
+
+    it('does not add the files the project removed', () => {
+      const removed = { 'README.md': template['README.md'] }
+      expect(updatesOf([], removed).map((update) => update.path)).toEqual(expect.arrayContaining([SCRIPT, WORKFLOW]))
+      expect(updatesOf(['.'], removed)).toEqual([{ path: 'README.md', action: 'update' }])
+    })
+
+    it('does not rewrite, conflict or remove the files the project kept', () => {
+      const edited = { ...template, [WORKFLOW]: hashFileContent('workflow edited\n') }
+      expect(updatesOf(['.'], edited)).toEqual([{ path: 'README.md', action: 'update' }])
+      expect(updatesOf(['.'], template)).toEqual([{ path: 'README.md', action: 'update' }])
+    })
+
+    it('leaves the policy file of the repository out as well, and keeps refreshing the repositories it did not refuse', () => {
+      const withPolicy = {
+        'security/dependencies.json': hashFileContent('policy\n'),
+        'apps/acme-web/security/dependencies.json': hashFileContent('policy\n'),
+        'apps/acme-web/scripts/saasfoundry/dependency-scan.cjs': hashFileContent('script v1\n')
+      }
+      const tracked = { ...template, ...withPolicy }
+      const next = { ...target, ...withPolicy, 'apps/acme-web/scripts/saasfoundry/dependency-scan.cjs': hashFileContent('script v2\n'), 'security/dependencies.json': hashFileContent('new policy\n') }
+      const comparable = comparableTemplateHashes(tracked, tracked, next, ['.'])
+      expect(Object.keys(comparable.targetHashes)).not.toContain('security/dependencies.json')
+      expect(computeFileUpdates(comparable.baseHashes, comparable.currentHashes, comparable.targetHashes).map((update) => update.path)).toEqual(
+        expect.arrayContaining(['apps/acme-web/scripts/saasfoundry/dependency-scan.cjs', 'README.md'])
+      )
+    })
+
+    it('refuses the scan of one repository of a multirepo and not the other', () => {
+      const api = (path: string) => `apps/acme-api/${path}`
+      const web = (path: string) => `apps/acme-web/${path}`
+      const base = { [api(SCRIPT)]: hashFileContent('v1\n'), [web(SCRIPT)]: hashFileContent('v1\n') }
+      const next = { [api(SCRIPT)]: hashFileContent('v2\n'), [web(SCRIPT)]: hashFileContent('v2\n') }
+      const comparable = comparableTemplateHashes(base, base, next, ['apps/acme-api'])
+      expect(computeFileUpdates(comparable.baseHashes, comparable.currentHashes, comparable.targetHashes)).toEqual([{ path: web(SCRIPT), action: 'update' }])
+    })
+
+    it('changes nothing when no repository is refused', () => {
+      expect(comparableTemplateHashes(template, template, target)).toEqual(comparableTemplateHashes(template, template, target, []))
+    })
+  })
+
   it('keeps the shared agent adapter baselines the previous manifest recorded', () => {
     const manifest = { fileHashes: { 'AGENTS.md': hashFileContent('adopted adapter\n') } } as never
 

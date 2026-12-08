@@ -75,7 +75,7 @@ A ticket labelled `srs:drafting`, `srs:update` or `srs:new` stays in the `In pro
 
 {{DRAFTING_STATUSES_LIST}}
 
-Stories under an SRS Epic come from the spawner, never from hand-written tickets: `workflow-cli.sh transition-drafting <parent> spawning --epic <feature> [--version <version>] [--milestone <release>] --reconciliation-plan <path>`. Preview with `--dry-run`, then rerun the same command without it. On a project with `tools.srs.backend` set, `create-subtask` exits 2 without `--bypass-srs <reason>`: that hatch is the developer's, for meta tickets (SRS tooling), and never to duplicate an FR that already has a page; [escape-hatches.md](escape-hatches.md) lists the reasons and the record.
+Stories under an SRS Epic come from the spawner, never from hand-written tickets: `workflow-cli.sh transition-drafting <parent> spawning --epic <feature> [--version <version>] [--milestone <release>] --reconciliation-plan <path>`. Preview with `--dry-run`, then rerun the same command without it. With `tools.srs.backend` set, `create-ticket`, `create-subtask` and `create-epic` exit 2 unless the kind is exempt (`sf srs ticket-gate`; default: a bug, type `issue` or `--complexity bug`, and a `task --nature internal`, logged as `srs-exempt: <kind>`) or the developer passes `--bypass-srs <reason>` ([escape-hatches.md](escape-hatches.md)).
 
 A conversation turn that looks like a new requirement, or a change to a Functional Requirement, follows `sf-srs` → "Conversational eval hook".
 

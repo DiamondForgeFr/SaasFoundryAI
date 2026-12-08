@@ -1,6 +1,6 @@
 {
   "name": "saasfoundryai-cli",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "author": "Anthony Gachet <anthony.gachet@diamondforge.fr>",
   "license": "MIT",
   "description": "CLI for SaaSFoundryAI - Integrated SaaS Development Platform",
@@ -68,6 +68,7 @@
     "test:staged": "npm run test:impact -- --staged --config .saasfoundry/validation.commit.json",
     "test:impact-contract": "jest --selectProjects unit --runInBand src/__tests__/unit/ci/impact-classifier.spec.ts src/__tests__/unit/ci/impact-workflow.spec.ts src/__tests__/unit/ci/commit-validation.spec.ts src/__tests__/unit/ci/required-gate.spec.ts",
     "test:docs-integrity": "jest --selectProjects unit --runInBand src/__tests__/unit/docs",
+    "test:jq-compat": "tsx scripts/jq-compat.ts",
     "test:release-contract": "jest --selectProjects unit --runInBand src/__tests__/unit/release/release-contract.spec.ts",
     "test:impact:guards": "npm run format:check && npm run test:impact-contract",
     "test:impact:docs": "npm run docs:build && npm run test:docs-integrity",
@@ -105,6 +106,7 @@
     "fs-extra": "11.4.1",
     "ignore": "7.0.14",
     "inquirer": "8.2.7",
+    "jsonc-parser": "3.3.1",
     "module-alias": "2.3.4",
     "ora": "5.4.1",
     "shelljs": "0.10.0",

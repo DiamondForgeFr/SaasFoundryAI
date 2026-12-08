@@ -15,6 +15,10 @@
  * declares its budget through `globals.TEST_TIMEOUT`, and this applies it. The
  * original intent was right; only the wiring was missing.
  */
+import { mkdirSync } from 'fs'
+import { tmpdir } from 'os'
+import { join } from 'path'
+
 import { hermeticPath } from './src/__tests__/helpers/hermetic-path'
 
 /**
@@ -26,6 +30,21 @@ import { hermeticPath } from './src/__tests__/helpers/hermetic-path'
  * in `src/__tests__/unit/ci/hermetic-path.spec.ts` keeps it that way.
  */
 process.env.PATH = hermeticPath(process.env.PATH)
+
+/**
+ * A spec file starts in a scratch directory of its worker, never in the checkout (#1382).
+ *
+ * The specs that drive `sf new` and `sf update` move into a temporary project and move back to the
+ * directory they started from in their `afterEach`. When one of them timed out under load, Jest ran that
+ * `afterEach` while the command was still running, and the rest of the command resolved `.` against the
+ * checkout: a local CI run removed the SRS hook from this repository's `.claude/settings.json` that way.
+ * Starting from a scratch directory, such a command can only write there. The global setup
+ * (`jest.global-setup.js`) creates one directory for the run, which the global teardown removes before
+ * it fails the run if a tracked file of the checkout changed anyway; each worker has its own in it.
+ */
+const scratchCwd = join(process.env.SF_SPEC_SCRATCH_DIR ?? join(tmpdir(), 'sf-spec-cwd'), `worker-${process.pid}`)
+mkdirSync(scratchCwd, { recursive: true })
+process.chdir(scratchCwd)
 
 const configured = (globalThis as { TEST_TIMEOUT?: number }).TEST_TIMEOUT
 

@@ -75,6 +75,7 @@ const labels: Record<DocumentationLocale, Labels> = {
       projectStructure: 'Project Structure',
       topology: 'Monorepo vs Multirepo',
       impactValidation: 'Impact-aware validation',
+      dependencySecurity: 'Dependency security',
       agentCoexistence: 'Agent Coexistence',
       routedDelegation: 'Routed Delegation',
       hostCapabilities: 'Host Capabilities',
@@ -165,6 +166,7 @@ const labels: Record<DocumentationLocale, Labels> = {
       projectStructure: 'Structure du projet',
       topology: 'Monorepo ou multirepo',
       impactValidation: "Validation adaptée à l'impact",
+      dependencySecurity: 'Sécurité des dépendances',
       agentCoexistence: 'Coexistence des agents',
       routedDelegation: 'Délégation routée',
       hostCapabilities: "Capacités de l'hôte",
@@ -250,12 +252,15 @@ const createSidebar = (locale: DocumentationLocale, translatedRoutes: readonly s
     ]),
     [prefixPath(locale, '/cli/')]: group(
       groups.cli,
-      ['new', 'update', 'resume', 'status', 'agents', 'docs', 'modules', 'skill', 'srs', 'feedback', 'tools', 'workflow', 'uninstall'].map((command) => page(`sf ${command}`, `/cli/sf-${command}`))
+      ['new', 'update', 'resume', 'status', 'security', 'agents', 'docs', 'modules', 'skill', 'srs', 'feedback', 'tools', 'workflow', 'uninstall'].map((command) =>
+        page(`sf ${command}`, `/cli/sf-${command}`)
+      )
     ),
     [prefixPath(locale, '/guide/')]: group(groups.guide, [
       page(pages.projectStructure, '/guide/project-structure'),
       page(pages.topology, '/guide/monorepo-vs-multirepo'),
       page(pages.impactValidation, '/guide/impact-aware-validation'),
+      page(pages.dependencySecurity, '/guide/dependency-security'),
       page(pages.agentCoexistence, '/guide/agent-coexistence'),
       page(pages.routedDelegation, '/guide/routed-delegation'),
       page(pages.hostCapabilities, '/guide/host-capabilities'),
@@ -335,7 +340,7 @@ export const createThemeConfig = (locale: DocumentationLocale, translatedRoutes:
         ]
       },
       {
-        text: 'v1.4.0',
+        text: 'v1.5.0',
         items: [
           { text: nav.changelog, link: documentationLink(locale, '/changelog', translatedRoutes) },
           { text: labels[locale].pages.troubleshooting, link: documentationLink(locale, '/troubleshooting', translatedRoutes) },

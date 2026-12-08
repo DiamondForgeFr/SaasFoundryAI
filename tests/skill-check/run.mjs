@@ -52,6 +52,7 @@ Layer 2, a real agent, run by a session and never by CI:
            [--confirm]                           required to start a real agent: it spends tokens
            [--agent-home inherit]                give the agent your HOME (a login stored there); the credential paths stay denied
            [--fixtures-dir <dir>] [--keep-fixtures] [--timeout-sec 600] [--max-budget-usd 1.5]
+           [--keep-streams <dir>]                write each run's raw agent stream there (<scenario>-<n>.jsonl, unredacted: never commit it)
            [--fake-responses <file>]             answers for --runner fake
                                                  exit 1 when an agent read or searched a path outside its fixture
   compare  <before.json> <after.json>          files read, commands planned, forbidden tokens; exit 1 on a regression
@@ -89,7 +90,7 @@ export async function main(argv) {
       return cmdRun(
         parseArgs(rest, {
           booleans: ['json', 'all', 'core', 'plan', 'dry-run', 'confirm', 'keep-fixtures'],
-          strings: ['root', 'runner', 'repeat', 'model', 'concurrency', 'out', 'label', 'agent-home', 'fixtures-dir', 'timeout-sec', 'max-budget-usd', 'fake-responses', 'fixtures'],
+          strings: ['root', 'runner', 'repeat', 'model', 'concurrency', 'out', 'label', 'agent-home', 'fixtures-dir', 'timeout-sec', 'max-budget-usd', 'fake-responses', 'fixtures', 'keep-streams'],
           lists: ['skill', 'scenario']
         })
       )
@@ -289,7 +290,8 @@ async function cmdRun(opts) {
             inheritHome,
             model: opts.model,
             timeoutMs: Number(opts.timeoutSec ?? config.timeoutSec) * 1000,
-            maxBudgetUsd: opts.maxBudgetUsd
+            maxBudgetUsd: opts.maxBudgetUsd,
+            streamsDir: opts.keepStreams ? resolve(opts.keepStreams) : undefined
           })
 
     // Every path a results file or a log line carries goes through this first: the repository is public (#1360).
@@ -379,7 +381,7 @@ function cmdMerge(opts) {
   })
   mkdirSync(dirname(resolve(opts.out)), { recursive: true })
   writeFileSync(resolve(opts.out), `${formatJson(merged)}\n`)
-  const rerun = merged.meta.sources[1]
+  const rerun = merged.meta.sources.at(-1)
   emit(
     opts,
     merged,

@@ -1,0 +1,90 @@
+# Dependency security scan, installed by SaaSFoundryAI. The scan reads security/dependencies.json:
+# it runs npm audit and govulncheck at the versions that file pins, and fails the run when a runtime dependency has a
+# high or critical advisory the policy does not record as reviewed. Edit the policy, not this file.
+name: Dependency security
+
+on:
+  pull_request:
+    branches: ["develop","master"]
+  push:
+    branches: ["develop"]
+  schedule:
+    # A new advisory can block a project that did not change: scan it every week as well.
+    - cron: '17 5 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  dependency-security:
+    name: Dependency security
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 24
+      - name: Install the npm the policy pins
+        shell: bash
+        run: |
+          pin="$(node -p "(require('./security/dependencies.json').scanners || {}).npm || ''" 2>/dev/null || true)"
+          if [ -n "$pin" ]; then
+            npm install --global "npm@${pin}"
+          fi
+      # govulncheck judges the standard library against the Go it runs on: the version the root go.mod asks for, as the project builds with it.
+      - name: Set up Go for govulncheck, as the root go.mod asks
+        if: ${{ hashFiles('go.mod') != '' }}
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      # No root go.mod: the modules are in subdirectories, and the latest stable Go is the one every module is judged against.
+      - name: Set up Go for govulncheck, latest stable
+        if: ${{ hashFiles('go.mod') == '' && hashFiles('**/go.mod') != '' }}
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+          cache: false
+      # The report goes to the runner's temporary directory: outside the checkout, so the scan never reads its own output.
+      - name: Scan the dependencies
+        run: node scripts/saasfoundry/dependency-scan.cjs --out "$RUNNER_TEMP/dependency-security"
+      # The scan writes report.json and report.md on every verdict. A run that never reached it (a step before failed, the script is gone,
+      # the job timed out) still leaves a report that says the scan could not give a verdict: never an empty artifact, never a pass.
+      - name: Write a report if the scan wrote none
+        if: ${{ always() }}
+        shell: bash
+        run: |
+          directory="$RUNNER_TEMP/dependency-security"
+          mkdir -p "$directory"
+          if [ ! -f "$directory/report.json" ]; then
+            reason="workflow: the scan wrote no report; read the log of the scan step"
+            printf '{"schema":1,"status":"scanner-input-failure","exitCode":2,"generatedAt":"%s","coverage":[],"findings":[],"reasons":["%s"],"notes":[]}\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$reason" > "$directory/report.json"
+            printf '# Dependency security\n\nStatus: **scanner-input-failure** (exit code 2)\n\nThe scan could not give a verdict.\n\n## Reasons\n\n- %s\n' "$reason" > "$directory/report.md"
+          fi
+      - name: Show the report in the job summary
+        if: ${{ always() }}
+        shell: bash
+        run: |
+          if [ -f "$RUNNER_TEMP/dependency-security/report.md" ]; then
+            cat "$RUNNER_TEMP/dependency-security/report.md" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Dependency security: no report.md was written." >> "$GITHUB_STEP_SUMMARY"
+          fi
+      # The artifact is named after the run and its attempt: a re-run of the job uploads under a name of its own, and a reader that wants
+      # the reports of a project matches dependency-security-*. report.json is at its root.
+      - name: Upload the report
+        if: ${{ always() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: dependency-security-${{ github.run_number }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/dependency-security
+          if-no-files-found: error
+          retention-days: 30

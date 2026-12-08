@@ -28,6 +28,7 @@ Le [module SRS](/fr/modules/srs) doit être installé et un backend doit être c
 | `normalize`    | Énumérer les pages FR d'un Epic et créer les sous-tickets Story                            |
 | `apply-update` | Ajouter une exigence, ou modifier une FR existante sur place, à partir d'un correctif      |
 | `eval`         | Mesurer l'actualité du SRS par rapport au code                                             |
+| `ticket-gate`  | Lire ou enregistrer les tickets que le CLI du board crée sans page SRS                     |
 
 ### Détails
 
@@ -51,7 +52,14 @@ sf srs normalize [--feature <url-or-id>] [--version-name <name>] [--apply]
 
 sf srs apply-update [--patch <path>] [--dry-run] [--manifest <path>]
 sf srs eval [--path <dir>] [--root-page <id>] [--threshold <pct>] [--json] [--manifest <path>]
+
+sf srs ticket-gate [status] [--json]
+sf srs ticket-gate exempt <bug|internal-task|task...|none> [--json]
 ```
+
+`ticket-gate` lit ou enregistre les types de ticket que `create-ticket`, `create-subtask` et `create-epic` créent sans page SRS (règle 8), dans `tools.srs.ticketGate.exempt`. Absent, il exempte un
+`bug` (type `issue`, ou `--complexity bug`) et une `internal-task` (`task --nature internal`) ; `task` exempte toute tâche, `none` n'exempte rien, et une story ou un epic n'est jamais exempté. Le
+choix des types revient au développeur. La commande sort en code 3 sur un projet sans backend SRS.
 
 `write` relit la fonctionnalité à laquelle il ajoute une version, juste avant la première page, et refuse le lot (code 2, rien n’est écrit) si cette fonctionnalité porte déjà le titre ou le numéro de
 version, ou l’un des identifiants UR/FR/DS/TC/NFR que le lot déclare : deux sessions qui étendaient la même fonctionnalité écrivaient le même `v3` et les mêmes identifiants. `next-ids` donne les

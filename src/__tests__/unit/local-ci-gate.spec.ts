@@ -27,7 +27,24 @@ describe('local CI gate: the statuses a pull request requires', () => {
   describe('resolveLocalCiGate', () => {
     it('takes the manifest list as it is, and it wins over a Molten pipeline', () => {
       molten({ ci: { statuses: 'github', jobs: [{ name: 'unit' }] } })
-      expect(resolveLocalCiGate(root, manifest(['custom-ci']))).toEqual({ source: 'manifest', requiredStatuses: ['custom-ci'] })
+      expect(resolveLocalCiGate(root, manifest(['custom-ci']))).toMatchObject({ source: 'manifest', requiredStatuses: ['custom-ci'] })
+    })
+
+    // #1388 — a recorded list is pinned: a job added to the pipeline afterwards ran on every head without being gated
+    it('names the jobs of a GitHub-publishing pipeline that the recorded list does not require', () => {
+      molten({ ci: { statuses: 'github', jobs: [{ name: 'unit' }, { name: 'jq-compat' }, { name: 'lint' }] } })
+      expect(resolveLocalCiGate(root, manifest(['local-unit', 'local-lint']))).toEqual({
+        source: 'manifest',
+        requiredStatuses: ['local-unit', 'local-lint'],
+        unrequiredMoltenStatuses: ['local-jq-compat']
+      })
+    })
+
+    it('reports no drift when the list covers the pipeline, or when the pipeline does not publish to GitHub', () => {
+      molten({ ci: { statuses: 'github', jobs: [{ name: 'unit' }] } })
+      expect(resolveLocalCiGate(root, manifest(['local-unit', 'custom-ci']))).toEqual({ source: 'manifest', requiredStatuses: ['local-unit', 'custom-ci'] })
+      molten({ ci: { jobs: [{ name: 'unit' }, { name: 'lint' }] } })
+      expect(resolveLocalCiGate(root, manifest(['local-unit']))).toEqual({ source: 'manifest', requiredStatuses: ['local-unit'] })
     })
 
     it('reads an empty list as a deliberate "no local CI"', () => {
@@ -98,6 +115,10 @@ describe('local CI gate: the statuses a pull request requires', () => {
     it.each([
       [{ source: 'manifest', requiredStatuses: ['a', 'b'] }, '2 statuses from workflow.localCi.requiredStatuses'],
       [{ source: 'manifest', requiredStatuses: ['a'] }, '1 status from workflow.localCi.requiredStatuses'],
+      [
+        { source: 'manifest', requiredStatuses: ['local-a'], unrequiredMoltenStatuses: ['local-b', 'local-c'] },
+        'warning: .molten/project.json also runs local-b, local-c, which the list does not require (record them with `sf workflow set-local-ci --from-molten`)'
+      ],
       [{ source: 'manifest-none', requiredStatuses: [] }, 'none: workflow.localCi.requiredStatuses is an empty list'],
       [{ source: 'molten', requiredStatuses: ['local-a', 'local-b'] }, '2 local-<job> statuses derived from .molten/project.json'],
       [{ source: 'agent', requiredStatuses: [AGENT_LOCAL_CI_CONTEXT] }, 'AI testing / Local CI, published by ai-status'],

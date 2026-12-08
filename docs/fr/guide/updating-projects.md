@@ -23,6 +23,9 @@ et `.claude/settings.json` est **maintenu à jour** : les hooks de capture des d
 être fusionné sur place (un lien, un texte qui n'est pas du JSON) reçoit une proposition `.saasfoundry.new` au lieu d'une modification. `sf agents refresh` n'est plus nécessaire après une mise à jour
 pour cela. Voir [Capture des délégations et permissions](/fr/cli/sf-update#capture-des-delegations-et-permissions-harness-v5).
 
+Il en va de même pour la **déclaration du contrôle des dépendances** : quand le contrôle du harness est installé, `sf update` l'enregistre dans `security.scan` du manifeste et dans `ci.security` d'un
+`.molten/project.json` existant, et n'écrase jamais une déclaration différente sans demander. Voir [Déclarer le contrôle](/fr/cli/sf-update#declarer-le-controle).
+
 ## Adopter un projet antérieur au manifeste
 
 L’adoption d’un projet historique est séparée de la mise à jour des modèles et de l’ajout de modules. Elle ne prend en charge que la sortie multirepo de la release publiée
@@ -173,7 +176,8 @@ En CI, `sf update --dry-run --json > report.json` permet d’exposer les changem
 
 Le rapport liste chaque fichier que la vraie mise à jour écrit : les rafraîchissements des templates et du harness (`templateUpdate`, `harnessRefresh`), les instructions d’agent (`agentInstructions` :
 la région générée d’`AGENTS.md`, `.claude/rules/`, `.agents/skills/`, les agents de palier et `.codex/hooks.json`), `.claude/settings.json` (`harnessSettings`), `.codex/config.toml`
-(`codexInstructionLimit`) et le manifeste (`manifestWrites`). Voir [`sf update`](../cli/sf-update.md#chaque-fichier-que-la-mise-a-jour-ecrit).
+(`codexInstructionLimit`) et le manifeste (`manifestWrites`, qui liste aussi un `.molten/project.json` dont le `ci.security` serait écrit). Voir
+[`sf update`](../cli/sf-update.md#chaque-fichier-que-la-mise-a-jour-ecrit).
 
 ## Ajouter des modules après génération
 

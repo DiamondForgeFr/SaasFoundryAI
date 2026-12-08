@@ -44,6 +44,7 @@ import { parseRoutingProvider, parseTaskKind, ROUTING_PROVIDERS, routingOverride
 import { updateLocalRouting, withLogEntry } from './routing-local'
 import { renderTierAgents, TIER_AGENT_PATH } from './tier-agents'
 import { harnessInstallerMeta } from '../installers/harness.installer'
+import { NoSrsBackendError, recordedSrsExempt, srsTicketGateOf, type SrsExemptKind, type SrsTicketGateState } from '../srs/ticket-gate'
 import { SaaSFoundryManifest } from '../types'
 
 const AGENTS = getAgentIds()
@@ -281,6 +282,33 @@ export async function recordShellGuard(params: { targetPath: string; shellShape:
   if (harness.guard?.shellShape === params.shellShape) return { shellShape: params.shellShape, source: 'manifest', changed: false }
   await persist(root, before, { ...before.manifest, modules: { ...before.manifest.modules, harness: { ...harness, guard: { ...harness.guard, shellShape: params.shellShape } } } })
   return { shellShape: params.shellShape, source: 'manifest', changed: true }
+}
+
+export interface SrsTicketGateRecord extends SrsTicketGateState {
+  /** False when the same kinds were already recorded: nothing was written. */
+  changed: boolean
+}
+
+/** The SRS ticket gate a project records (#1380), read-only: bug and internal-task exempt by default. */
+export async function readSrsTicketGate(targetPath: string): Promise<SrsTicketGateState & { applies: boolean }> {
+  const { manifest } = await snapshot(resolve(targetPath))
+  return { ...srsTicketGateOf(manifest), applies: Boolean(manifest.tools?.srs?.backend) }
+}
+
+/**
+ * Record the kinds the SRS ticket gate exempts in `tools.srs.ticketGate.exempt` (#1380), through the same atomic,
+ * edit-detecting manifest replacement as the shell shape mode: it is the team's rule and travels with the repository.
+ * A project without an SRS backend has no gate to set. Recording the kinds already recorded writes nothing.
+ */
+export async function recordSrsTicketGate(params: { targetPath: string; exempt: SrsExemptKind[] }): Promise<SrsTicketGateRecord> {
+  const root = resolve(params.targetPath)
+  const before = await snapshot(root)
+  const srs = before.manifest.tools?.srs
+  if (!isObject(srs) || !srs.backend) throw new NoSrsBackendError()
+  const recorded = recordedSrsExempt(before.manifest)
+  if (recorded !== undefined && recorded.join() === params.exempt.join()) return { exempt: recorded, source: 'manifest', changed: false }
+  await persist(root, before, { ...before.manifest, tools: { ...before.manifest.tools, srs: { ...srs, ticketGate: { ...srs.ticketGate, exempt: [...params.exempt] } } } })
+  return { exempt: [...params.exempt], source: 'manifest', changed: true }
 }
 
 export interface RoutingPromotion {

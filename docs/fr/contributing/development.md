@@ -16,6 +16,11 @@ Les applications générées suivent leur propre `.nvmrc` et ciblent actuellemen
 
 La résolution des voies de cycle de vie utilise le runtime TypeScript du dépôt et n'ajoute pas de dépendance séparée à `jq`.
 
+Les CLI du workflow et du tableau sont du bash sur **`jq`**, et leurs specs lancent le `jq` de votre PATH : 1.7.1 sur macOS (`/usr/bin/jq`), 1.8.1 sur l'`ubuntu-latest` de GitHub. Les deux divergent
+sur certains filtres (depuis jq 1.8, `null | rtrimstr(...)` est une erreur, #1305) : `npm run test:jq-compat` relance donc ces specs sous la version que GitHub embarque. Il télécharge ce jq une fois,
+vérifie son SHA-256 et le garde dans `node_modules/.cache/` : rien à installer. La CI locale l'exécute comme job `jq-compat` ; hors ligne, faites pointer `SF_JQ_COMPAT_BIN` vers un jq de la version
+épinglée. Le job unit de GitHub avertit quand le jq du runner n'est plus celui épinglé : alignez alors `JQ_PIN` dans `scripts/jq-compat.ts`, sommes de contrôle comprises (#1308).
+
 ## Structure du dépôt
 
 Le fichier [`AGENTS.md`](https://github.com/DiamondForgeFr/SaasFoundryAI/blob/develop/AGENTS.md), lu par tous les agents de code dont Claude Code, expose les règles opérationnelles. Les principaux
@@ -94,6 +99,14 @@ La durée dépend de la machine et du cache ; fiez-vous aux artefacts de timing 
 
 Le classifieur élargit vers le plan complet en cas de lockfile, de configuration racine, de changement du workflow ou du classifieur, de chemin inconnu ou de plage Git invalide. Consultez
 [Validation adaptée à l'impact](/fr/guide/impact-aware-validation) pour la matrice et les commandes d'inspection.
+
+### Une exécution des tests laisse le dépôt intact
+
+Chaque fichier de spec démarre dans un répertoire de travail propre à l'exécution, jamais dans le dépôt, et une spec n'écrit que dans un répertoire temporaire qu'elle crée. Une exécution Jest qui
+modifie un fichier suivi du dépôt d'où elle est lancée échoue après son résumé et nomme chaque fichier. La cause habituelle est une spec qui se place dans un projet temporaire avec `process.chdir` et
+dépasse son délai : son `afterEach` revient au répertoire de départ alors que la commande qu'elle a lancée écrit encore. Examinez la modification avec `git diff`, annulez-la avec `git restore`, puis
+donnez à la spec des chemins absolus ou un délai plus large. Un fichier que vous modifiez vous-même pendant l'exécution est signalé aussi : relancez la suite
+([#1382](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1382)).
 
 ## Commits conventionnels
 

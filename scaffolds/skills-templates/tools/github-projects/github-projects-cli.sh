@@ -22,12 +22,17 @@ if [[ -z "${GH_REPO:-}" ]]; then
   unset _sf_origin _sf_host _sf_owner _sf_name
 fi
 
-# Colors
-RED='\033[0;31m'
-GREEN='\033[0;32m'
-YELLOW='\033[1;33m'
-BLUE='\033[0;34m'
-NC='\033[0m' # No Color
+# Colors, only on a terminal and never when NO_COLOR is set (https://no-color.org, #1346): a tool that runs this
+# script and reads its messages gets plain text. stdout and stderr are checked apart, since messages go to both:
+# RED and the others colour what goes to stdout, ERR_RED and the others what goes to stderr.
+RED='' GREEN='' YELLOW='' BLUE='' NC=''
+if [[ -z "${NO_COLOR:-}" && -t 1 ]]; then
+  RED='\033[0;31m' GREEN='\033[0;32m' YELLOW='\033[1;33m' BLUE='\033[0;34m' NC='\033[0m'
+fi
+ERR_RED='' ERR_GREEN='' ERR_YELLOW='' ERR_BLUE='' ERR_NC=''
+if [[ -z "${NO_COLOR:-}" && -t 2 ]]; then
+  ERR_RED='\033[0;31m' ERR_GREEN='\033[0;32m' ERR_YELLOW='\033[1;33m' ERR_BLUE='\033[0;34m' ERR_NC='\033[0m'
+fi
 
 # A refusal never teaches how to get past its guard. An escape hatch is the developer's to apply
 # (the workflow skill's escape-hatches.md, ground rule 2), and a guard hook refuses an agent call that
@@ -77,7 +82,7 @@ refuse_in_delegated_worktree() {
   done
   [[ "$command" == "ready-pr" ]] && why="the pull request is marked ready"
   [[ -z "$why" ]] && return 0
-  echo -e "${RED}✗ ${command} refused: ${why}, and a delegated worktree never does that.${NC}" >&2
+  echo -e "${ERR_RED}✗ ${command} refused: ${why}, and a delegated worktree never does that.${ERR_NC}" >&2
   echo "  This checkout is the worktree of a delegated agent. An escape hatch, and taking a pull request out of draft, belong to the developer or the coordinating session: they run it from the primary checkout." >&2
   echo "  Stop with the ticket in AI Testing, report this refusal and ask the developer." >&2
   exit 2
@@ -92,7 +97,7 @@ shift || true
 
 load_config() {
   if [ ! -f ".saasfoundry.json" ]; then
-    echo -e "${RED}Error: .saasfoundry.json not found${NC}" >&2
+    echo -e "${ERR_RED}Error: .saasfoundry.json not found${ERR_NC}" >&2
     echo "This command must be run from the project root." >&2
     exit 1
   fi
@@ -156,7 +161,7 @@ _cache_fresh() {
 load_project_schema() {
   load_config
   if [ -z "$PROJECT_OWNER" ] || [ -z "$PROJECT_NUMBER" ]; then
-    echo -e "${RED}Error: workflow.projectUrl is missing or malformed in .saasfoundry.json${NC}" >&2
+    echo -e "${ERR_RED}Error: workflow.projectUrl is missing or malformed in .saasfoundry.json${ERR_NC}" >&2
     echo "Expected: https://github.com/orgs/<owner>/projects/<number>" >&2
     exit 1
   fi
@@ -174,7 +179,7 @@ load_project_schema() {
 
   PROJECT_ID=$(gh project view "$PROJECT_NUMBER" --owner "$PROJECT_OWNER" --format json 2>/dev/null | jq -r '.id // empty')
   if [ -z "$PROJECT_ID" ]; then
-    echo -e "${RED}Error: Could not load project $PROJECT_NUMBER for owner $PROJECT_OWNER${NC}" >&2
+    echo -e "${ERR_RED}Error: Could not load project $PROJECT_NUMBER for owner $PROJECT_OWNER${ERR_NC}" >&2
     echo "Check that 'gh auth status' shows the 'project' scope." >&2
     exit 1
   fi
@@ -184,7 +189,7 @@ load_project_schema() {
   STATUS_FIELD_ID=$(echo "$payload" | jq -r '.fields[] | select(.name == "Status") | .id')
   STATUS_OPTIONS_JSON=$(echo "$payload" | jq -c '.fields[] | select(.name == "Status") | .options')
   if [ -z "$STATUS_FIELD_ID" ] || [ "$STATUS_FIELD_ID" = "null" ]; then
-    echo -e "${RED}Error: Project has no 'Status' field${NC}" >&2
+    echo -e "${ERR_RED}Error: Project has no 'Status' field${ERR_NC}" >&2
     exit 1
   fi
 
@@ -456,6 +461,59 @@ EOF
 }
 
 # ───────────────────────────────────────────────────────────────────────────
+# Rule 8 (the workflow skill): the SRS ticket gate of create-ticket, create-subtask, create-epic
+#
+# On a project with tools.srs.backend set, a ticket that carries a product requirement (a story, an epic) comes from
+# a drafted SRS page through the spawner. A ticket that maps to no SRS page passes when the project exempts its kind
+# (#1380): tools.srs.ticketGate.exempt, written only by `sf srs ticket-gate`, absent means bug and internal-task. The
+# kind is recorded on the ticket (srs-exempt: <kind>). Anything else needs the developer's --bypass-srs <reason>.
+# ───────────────────────────────────────────────────────────────────────────
+
+# srs_ticket_kind <type> [complexity] [nature]: what the gate sees. A bug is the bug report type (issue) or a task of
+# complexity bug; an internal task is a task of nature internal. A story or an epic is never exempt.
+srs_ticket_kind() {
+  case "$1" in
+    issue) echo bug ;;
+    task)
+      if [ "${2:-}" = bug ]; then echo bug; elif [ "${3:-}" = internal ]; then echo internal-task; else echo task; fi
+      ;;
+    *) echo "$1" ;;
+  esac
+}
+
+# srs_gate_refuses <kind> <bypass-reason>: 0 when rule 8 refuses the ticket. Sets SRS_BACKEND, and SRS_EXEMPT_KIND when
+# the ticket passes as an exempt kind. Without the hatch, a list the CLI cannot read exempts nothing: the gate fails closed.
+SRS_BACKEND="" SRS_EXEMPT_KIND=""
+srs_gate_refuses() {
+  [ -f ".saasfoundry.json" ] || return 1
+  SRS_BACKEND=$(jq -r '.tools.srs.backend // empty' .saasfoundry.json)
+  [ -n "$SRS_BACKEND" ] && [ -z "$2" ] || return 1
+  if jq -e --arg kind "$1" '(.tools.srs.ticketGate.exempt // ["bug", "internal-task"]) | any(.[]; . == $kind)' .saasfoundry.json >/dev/null 2>&1; then
+    SRS_EXEMPT_KIND=$1
+    return 1
+  fi
+  return 0
+}
+
+# The end of every rule 8 refusal: what passes on this project, and who applies the hatch.
+srs_gate_refusal_tail() {
+  local exempt
+  exempt=$(jq -r '(.tools.srs.ticketGate.exempt // ["bug", "internal-task"]) | if length == 0 then "nothing" else join(", ") end' .saasfoundry.json 2>/dev/null) || exempt="nothing"
+  echo "" >&2
+  echo "  This is a $1. Without an SRS page this project creates: ${exempt} (sf srs ticket-gate status)." >&2
+  echo "  A bug is type issue or --complexity bug; an internal task is a task with --nature internal." >&2
+  developer_hatch_line "--bypass-srs <reason>"
+  echo "  See .claude/skills/sf-workflow/SKILL.md → Critical rule 8." >&2
+}
+
+# A ticket created as an exempt kind carries it as a comment, the audit trail of the gate. Best effort, like the bypass.
+record_srs_exemption() {
+  [ -n "$SRS_EXEMPT_KIND" ] || return 0
+  gh issue comment "$1" --body "Created without an SRS source: \`srs-exempt: ${SRS_EXEMPT_KIND}\`, a kind the SRS ticket gate of this project exempts (\`sf srs ticket-gate status\`)." >/dev/null 2>&1 ||
+    echo -e "${ERR_YELLOW}  The srs-exempt kind could not be recorded on #$1; record it by hand.${ERR_NC}" >&2
+}
+
+# ───────────────────────────────────────────────────────────────────────────
 # Command: create-subtask
 # ───────────────────────────────────────────────────────────────────────────
 
@@ -488,7 +546,7 @@ cmd_create_subtask() {
         ;;
       --milestone)
         if [ -z "${2:-}" ] || [[ "${2}" == --* ]]; then
-          echo -e "${RED}Error: --milestone requires a milestone name${NC}" >&2
+          echo -e "${ERR_RED}Error: --milestone requires a milestone name${ERR_NC}" >&2
           exit 1
         fi
         MILESTONE=$2
@@ -497,14 +555,14 @@ cmd_create_subtask() {
       --bypass-srs=*)
         BYPASS_SRS_REASON="${1#--bypass-srs=}"
         if [ -z "$BYPASS_SRS_REASON" ]; then
-          echo -e "${RED}Error: --bypass-srs= requires a reason (e.g. --bypass-srs=\"emergency hotfix\")${NC}" >&2
+          echo -e "${ERR_RED}Error: --bypass-srs= requires a reason (e.g. --bypass-srs=\"emergency hotfix\")${ERR_NC}" >&2
           exit 1
         fi
         shift
         ;;
       --bypass-srs)
         if [ -z "${2:-}" ] || [[ "${2}" == --* ]]; then
-          echo -e "${RED}Error: --bypass-srs requires a reason (e.g. --bypass-srs \"emergency hotfix\")${NC}" >&2
+          echo -e "${ERR_RED}Error: --bypass-srs requires a reason (e.g. --bypass-srs \"emergency hotfix\")${ERR_NC}" >&2
           exit 1
         fi
         BYPASS_SRS_REASON=$2
@@ -516,7 +574,7 @@ cmd_create_subtask() {
         ;;
       --type)
         if [ -z "${2:-}" ] || [[ "${2}" == --* ]]; then
-          echo -e "${RED}Error: --type requires a value (epic|story|task|issue)${NC}" >&2
+          echo -e "${ERR_RED}Error: --type requires a value (epic|story|task|issue)${ERR_NC}" >&2
           exit 1
         fi
         TICKET_TYPE=$2
@@ -532,7 +590,7 @@ cmd_create_subtask() {
   case "$TICKET_TYPE" in
     epic|story|task|issue) ;;
     *)
-      echo -e "${RED}Error: --type must be one of: epic, story, task, issue (got '${TICKET_TYPE}')${NC}" >&2
+      echo -e "${ERR_RED}Error: --type must be one of: epic, story, task, issue (got '${TICKET_TYPE}')${ERR_NC}" >&2
       exit 1
       ;;
   esac
@@ -562,32 +620,23 @@ cmd_create_subtask() {
     BODY=$(render_skeleton_body "$TICKET_TYPE" "$TITLE")
   fi
 
-  # Rule 8 (sf-workflow SKILL.md) — on SRS-enabled projects, subtask creation
-  # is supposed to flow through `srs-cli.sh spawn` so tickets inherit an SRS
-  # page. Any ad-hoc call must opt out explicitly with --bypass-srs <reason>.
-  # The reason is not interpreted — it's an audit-trail hint echoed after the
-  # success line so the intent is visible in shell history / PR review.
-  if [ -f ".saasfoundry.json" ]; then
-    local srs_backend
-    srs_backend=$(jq -r '.tools.srs.backend // empty' .saasfoundry.json)
-    if [ -n "$srs_backend" ] && [ -z "$BYPASS_SRS_REASON" ]; then
-      echo -e "${RED}✗ Rule 8: this project has SRS enabled (tools.srs.backend=${srs_backend}).${NC}" >&2
-      echo "  Feature subtasks must be spawned from a drafted SRS page via:" >&2
-      echo "    .claude/skills/sf-srs/scripts/srs-cli.sh spawn --ticket <parent> --epic <page-url>" >&2
-      echo "" >&2
-      echo "  If this subtask is genuinely off-spec (emergency, infra work, meta-ticket, …)," >&2
-      echo "  re-run with an explicit bypass + reason:" >&2
-      echo "    $0 create-subtask ${PARENT_NUMBER} \"${TITLE}\" --bypass-srs \"<reason>\"" >&2
-      echo "" >&2
-      echo "  See .claude/skills/sf-workflow/SKILL.md → Critical rule 8." >&2
-      exit 2
-    fi
+  # Rule 8 — on an SRS project, a feature subtask flows through `srs-cli.sh spawn`
+  # so it inherits an SRS page; a bug (--type issue) passes when the project
+  # exempts it (srs_gate_refuses). A subtask has no --nature: a task subtask is
+  # the kind `task`, exempt only when the developer widened the gate to it.
+  if srs_gate_refuses "$(srs_ticket_kind "$TICKET_TYPE")" "$BYPASS_SRS_REASON"; then
+    echo -e "${ERR_RED}✗ Rule 8: this project has SRS enabled (tools.srs.backend=${SRS_BACKEND}).${ERR_NC}" >&2
+    echo "  Feature subtasks must be spawned from a drafted SRS page via:" >&2
+    echo "    .claude/skills/sf-srs/scripts/srs-cli.sh spawn --ticket <parent> --epic <page-url>" >&2
+    srs_gate_refusal_tail "$(srs_ticket_kind "$TICKET_TYPE")"
+    exit 2
   fi
 
   echo -e "${YELLOW}Creating subtask for parent issue #${PARENT_NUMBER}...${NC}"
   if [ -n "$BYPASS_SRS_REASON" ]; then
     printf '%b  (bypassing rule 8 — reason: %s)%b\n' "${BLUE}" "${BYPASS_SRS_REASON}" "${NC}"
   fi
+  [ -z "$SRS_EXEMPT_KIND" ] || echo "  (rule 8: srs-exempt: ${SRS_EXEMPT_KIND}, no SRS page needed)"
 
   PARENT_NODE_ID=$(gh issue view "$PARENT_NUMBER" --json id --jq ".id" 2>/dev/null)
   if [ -z "$PARENT_NODE_ID" ]; then
@@ -605,23 +654,24 @@ cmd_create_subtask() {
     ISSUE_URL=$(gh issue create --title "$FULL_TITLE") || CREATE_STATUS=$?
   fi
   if [ "$CREATE_STATUS" -ne 0 ] || [ -z "$ISSUE_URL" ]; then
-    echo -e "${RED}✗ Could not create the issue (gh exit ${CREATE_STATUS}). No subtask exists.${NC}" >&2
+    echo -e "${ERR_RED}✗ Could not create the issue (gh exit ${CREATE_STATUS}). No subtask exists.${ERR_NC}" >&2
     exit 1
   fi
 
   CHILD_NUMBER=$(echo "$ISSUE_URL" | grep -o '[0-9]*$')
   if [ -z "$CHILD_NUMBER" ]; then
-    echo -e "${RED}✗ The issue was created but its number could not be read from:${NC}" >&2
+    echo -e "${ERR_RED}✗ The issue was created but its number could not be read from:${ERR_NC}" >&2
     echo -e "  ${ISSUE_URL}" >&2
     echo -e "  It exists and is usable; it is not linked to #${PARENT_NUMBER}." >&2
     exit 1
   fi
   record_srs_bypass "$CHILD_NUMBER" "$BYPASS_SRS_REASON"
+  record_srs_exemption "$CHILD_NUMBER"
 
   VIEW_STATUS=0
   CHILD_NODE_ID=$(gh issue view "$CHILD_NUMBER" --json id --jq ".id") || VIEW_STATUS=$?
   if [ "$VIEW_STATUS" -ne 0 ] || [ -z "$CHILD_NODE_ID" ]; then
-    echo -e "${RED}✗ Issue #${CHILD_NUMBER} was created but could not be read back (gh exit ${VIEW_STATUS}).${NC}" >&2
+    echo -e "${ERR_RED}✗ Issue #${CHILD_NUMBER} was created but could not be read back (gh exit ${VIEW_STATUS}).${ERR_NC}" >&2
     echo -e "  It is not linked to #${PARENT_NUMBER}. GitHub's issue index lags a few seconds — retrying usually works." >&2
     exit 1
   fi
@@ -678,7 +728,7 @@ cmd_create_subtask() {
     if "$0" milestone assign "$CHILD_NUMBER" "$MILESTONE" >/dev/null 2>&1; then
       echo -e "${GREEN}✓ #${CHILD_NUMBER} → milestone \"${MILESTONE}\" (${milestone_source})${NC}"
     else
-      echo -e "${YELLOW}⚠ #${CHILD_NUMBER} is not on milestone \"${MILESTONE}\" (${milestone_source}). Assign it with:${NC}" >&2
+      echo -e "${ERR_YELLOW}⚠ #${CHILD_NUMBER} is not on milestone \"${MILESTONE}\" (${milestone_source}). Assign it with:${ERR_NC}" >&2
       echo "    $0 milestone assign ${CHILD_NUMBER} \"${MILESTONE}\"" >&2
     fi
   fi
@@ -688,7 +738,7 @@ cmd_create_subtask() {
   # finishes it, not a warning.
   if [ "$UI" = 1 ]; then
     if ! "$0" set-ui "$CHILD_NUMBER"; then
-      echo -e "${RED}✗ Subtask #${CHILD_NUMBER} exists, but the ui marker could not be set — finish it with:${NC}" >&2
+      echo -e "${ERR_RED}✗ Subtask #${CHILD_NUMBER} exists, but the ui marker could not be set — finish it with:${ERR_NC}" >&2
       echo "    $0 set-ui ${CHILD_NUMBER}" >&2
       exit 1
     fi
@@ -718,7 +768,7 @@ cmd_create_epic() {
     case "$1" in
       --bypass-srs)
         if [ -z "${2:-}" ]; then
-          echo -e "${RED}Error: --bypass-srs requires a reason${NC}" >&2
+          echo -e "${ERR_RED}Error: --bypass-srs requires a reason${ERR_NC}" >&2
           exit 1
         fi
         BYPASS_SRS_REASON="$2"
@@ -739,20 +789,14 @@ cmd_create_epic() {
     exit 1
   fi
 
-  # Rule 8 — same contract as create-subtask: on an SRS-enabled project, ticket
-  # creation flows from a drafted SRS page unless the caller opts out explicitly.
-  if [ -f ".saasfoundry.json" ]; then
-    local srs_backend
-    srs_backend=$(jq -r '.tools.srs.backend // empty' .saasfoundry.json)
-    if [ -n "$srs_backend" ] && [ -z "$BYPASS_SRS_REASON" ]; then
-      echo -e "${RED}✗ Rule 8: this project has SRS enabled (tools.srs.backend=${srs_backend}).${NC}" >&2
-      echo "  Epics are spawned from a drafted SRS version page via:" >&2
-      echo "    sf srs spawn --epic <feature-url> --version <version>" >&2
-      echo "" >&2
-      echo "  For an Epic that is genuinely off-spec (transverse batch, infra work, …):" >&2
-      echo "    $0 create-epic \"${TITLE}\" --bypass-srs \"<reason>\"" >&2
-      exit 2
-    fi
+  # Rule 8 — an Epic holds stories, so it is never an exempt kind: on an SRS
+  # project it flows from a drafted SRS version page, or the developer's hatch.
+  if srs_gate_refuses epic "$BYPASS_SRS_REASON"; then
+    echo -e "${ERR_RED}✗ Rule 8: this project has SRS enabled (tools.srs.backend=${SRS_BACKEND}).${ERR_NC}" >&2
+    echo "  Epics are spawned from a drafted SRS version page via:" >&2
+    echo "    sf srs spawn --epic <feature-url> --version <version>" >&2
+    srs_gate_refusal_tail epic
+    exit 2
   fi
 
   if [ -z "$BODY" ]; then
@@ -768,13 +812,13 @@ cmd_create_epic() {
   CREATE_STATUS=0
   ISSUE_URL=$(gh issue create --title "$TITLE" --body "$BODY") || CREATE_STATUS=$?
   if [ "$CREATE_STATUS" -ne 0 ] || [ -z "$ISSUE_URL" ]; then
-    echo -e "${RED}✗ Could not create the epic (gh exit ${CREATE_STATUS}). Nothing was created.${NC}" >&2
+    echo -e "${ERR_RED}✗ Could not create the epic (gh exit ${CREATE_STATUS}). Nothing was created.${ERR_NC}" >&2
     exit 1
   fi
   EPIC_NUMBER=$(echo "$ISSUE_URL" | grep -o '[0-9]*$')
 
   if [ -z "$EPIC_NUMBER" ]; then
-    echo -e "${RED}Error: could not determine the created issue number${NC}" >&2
+    echo -e "${ERR_RED}Error: could not determine the created issue number${ERR_NC}" >&2
     exit 1
   fi
 
@@ -813,7 +857,7 @@ cmd_create_ticket() {
         ;;
       --body-file | --complexity | --nature | --milestone | --bypass-srs)
         if [ -z "${2:-}" ] || [[ "${2}" == --* ]]; then
-          echo -e "${RED}Error: $1 requires a value${NC}" >&2
+          echo -e "${ERR_RED}Error: $1 requires a value${ERR_NC}" >&2
           echo "$usage" >&2
           exit 1
         fi
@@ -827,7 +871,7 @@ cmd_create_ticket() {
         shift 2
         ;;
       --*)
-        echo -e "${RED}Error: unknown create-ticket option '$1'${NC}" >&2
+        echo -e "${ERR_RED}Error: unknown create-ticket option '$1'${ERR_NC}" >&2
         echo "$usage" >&2
         exit 1
         ;;
@@ -847,50 +891,47 @@ cmd_create_ticket() {
   case "$TICKET_TYPE" in
     story | task | issue) ;;
     epic)
-      echo -e "${RED}Error: an Epic owns no PR and groups other tickets: use create-epic${NC}" >&2
+      echo -e "${ERR_RED}Error: an Epic owns no PR and groups other tickets: use create-epic${ERR_NC}" >&2
       exit 1
       ;;
     *)
-      echo -e "${RED}Error: the ticket type must be story, task or issue (got '${TICKET_TYPE}')${NC}" >&2
+      echo -e "${ERR_RED}Error: the ticket type must be story, task or issue (got '${TICKET_TYPE}')${ERR_NC}" >&2
       exit 1
       ;;
   esac
   case "$COMPLEXITY" in
     "" | bug | low | medium | complex) ;;
     *)
-      echo -e "${RED}Error: --complexity must be one of: bug, low, medium, complex${NC}" >&2
+      echo -e "${ERR_RED}Error: --complexity must be one of: bug, low, medium, complex${ERR_NC}" >&2
       exit 1
       ;;
   esac
   case "$NATURE" in
     "" | user-facing | internal) ;;
     bundled-pr)
-      echo -e "${RED}Error: nature:bundled-pr belongs to the child of a delivery parent: use create-subtask${NC}" >&2
+      echo -e "${ERR_RED}Error: nature:bundled-pr belongs to the child of a delivery parent: use create-subtask${ERR_NC}" >&2
       exit 1
       ;;
     *)
-      echo -e "${RED}Error: --nature must be user-facing or internal${NC}" >&2
+      echo -e "${ERR_RED}Error: --nature must be user-facing or internal${ERR_NC}" >&2
       exit 1
       ;;
   esac
   if [ -n "$BODY_FILE" ] && [ ! -f "$BODY_FILE" ]; then
-    echo -e "${RED}Error: --body-file '${BODY_FILE}' does not exist${NC}" >&2
+    echo -e "${ERR_RED}Error: --body-file '${BODY_FILE}' does not exist${ERR_NC}" >&2
     exit 1
   fi
 
-  # Rule 8 — same contract as create-subtask and create-epic
-  if [ -f ".saasfoundry.json" ]; then
-    local srs_backend
-    srs_backend=$(jq -r '.tools.srs.backend // empty' .saasfoundry.json)
-    if [ -n "$srs_backend" ] && [ -z "$BYPASS_SRS_REASON" ]; then
-      echo -e "${RED}✗ Rule 8: this project has SRS enabled (tools.srs.backend=${srs_backend}).${NC}" >&2
-      echo "  Feature tickets are spawned from a drafted SRS version page via:" >&2
-      echo "    sf srs spawn --epic <feature-url> --version <version>" >&2
-      echo "" >&2
-      echo "  For a ticket that is genuinely off-spec (bootstrap, infra work, emergency fix, …):" >&2
-      echo "    $0 create-ticket ${TICKET_TYPE} \"${TITLE}\" --bypass-srs \"<reason>\"" >&2
-      exit 2
-    fi
+  # Rule 8 — same contract as create-subtask and create-epic; a bug and an
+  # internal task pass when the project exempts their kind
+  local SRS_KIND
+  SRS_KIND=$(srs_ticket_kind "$TICKET_TYPE" "$COMPLEXITY" "$NATURE")
+  if srs_gate_refuses "$SRS_KIND" "$BYPASS_SRS_REASON"; then
+    echo -e "${ERR_RED}✗ Rule 8: this project has SRS enabled (tools.srs.backend=${SRS_BACKEND}).${ERR_NC}" >&2
+    echo "  Feature tickets are spawned from a drafted SRS version page via:" >&2
+    echo "    sf srs spawn --epic <feature-url> --version <version>" >&2
+    srs_gate_refusal_tail "$SRS_KIND"
+    exit 2
   fi
 
   # The board configuration is read before creating anything, so a misconfigured
@@ -901,6 +942,7 @@ cmd_create_ticket() {
   if [ -n "$BYPASS_SRS_REASON" ]; then
     printf '%b  (bypassing rule 8 — reason: %s)%b\n' "${BLUE}" "${BYPASS_SRS_REASON}" "${NC}"
   fi
+  [ -z "$SRS_EXEMPT_KIND" ] || echo "  (rule 8: srs-exempt: ${SRS_EXEMPT_KIND}, no SRS page needed)"
 
   local ISSUE_URL TICKET_NUMBER CREATE_STATUS=0
   if [ -n "$BODY_FILE" ]; then
@@ -909,17 +951,18 @@ cmd_create_ticket() {
     ISSUE_URL=$(gh issue create --title "$TITLE" --body "$(render_skeleton_body "$TICKET_TYPE" "$TITLE")") || CREATE_STATUS=$?
   fi
   if [ "$CREATE_STATUS" -ne 0 ] || [ -z "$ISSUE_URL" ]; then
-    echo -e "${RED}✗ Could not create the issue (gh exit ${CREATE_STATUS}). Nothing was created.${NC}" >&2
+    echo -e "${ERR_RED}✗ Could not create the issue (gh exit ${CREATE_STATUS}). Nothing was created.${ERR_NC}" >&2
     exit 1
   fi
   TICKET_NUMBER=$(echo "$ISSUE_URL" | grep -o '[0-9]*$')
   if [ -z "$TICKET_NUMBER" ]; then
-    echo -e "${RED}✗ The issue was created but its number could not be read from: ${ISSUE_URL}${NC}" >&2
+    echo -e "${ERR_RED}✗ The issue was created but its number could not be read from: ${ISSUE_URL}${ERR_NC}" >&2
     exit 1
   fi
   echo -e "${GREEN}✓ Ticket #${TICKET_NUMBER} created${NC}"
   echo "Issue URL: $ISSUE_URL"
   record_srs_bypass "$TICKET_NUMBER" "$BYPASS_SRS_REASON"
+  record_srs_exemption "$TICKET_NUMBER"
 
   # Each step below is reported; the ticket exists whatever happens next, so a failed
   # step names the command that finishes it rather than pretending nothing was done
@@ -953,10 +996,10 @@ cmd_create_ticket() {
 
   if [ "${#MISSING[@]}" -gt 0 ] || [ -n "$NATURE_FAILED" ]; then
     if [ "${#MISSING[@]}" -gt 0 ]; then
-      echo -e "${RED}✗ Ticket #${TICKET_NUMBER} exists, but these steps failed — finish them with:${NC}" >&2
+      echo -e "${ERR_RED}✗ Ticket #${TICKET_NUMBER} exists, but these steps failed — finish them with:${ERR_NC}" >&2
       printf '    %s\n' "${MISSING[@]}" >&2
     else
-      echo -e "${RED}✗ Ticket #${TICKET_NUMBER} exists, but one step failed:${NC}" >&2
+      echo -e "${ERR_RED}✗ Ticket #${TICKET_NUMBER} exists, but one step failed:${ERR_NC}" >&2
     fi
     # A nature label decides whether the ticket goes through Human Testing: it is the developer's to apply
     if [ -n "$NATURE_FAILED" ]; then
@@ -976,7 +1019,7 @@ record_srs_bypass() {
   local number=$1 reason=$2
   [ -n "$reason" ] || return 0
   gh issue comment "$number" --body "Created without an SRS source (\`--bypass-srs\`). Reason: ${reason}" >/dev/null 2>&1 ||
-    echo -e "${YELLOW}  The --bypass-srs reason could not be recorded on #${number}; record it by hand.${NC}" >&2
+    echo -e "${ERR_YELLOW}  The --bypass-srs reason could not be recorded on #${number}; record it by hand.${ERR_NC}" >&2
 }
 
 cmd_comment() {
@@ -985,7 +1028,7 @@ cmd_comment() {
     exit 1
   fi
   gh issue comment "$1" --body-file "$2" >/dev/null || {
-    echo -e "${RED}Error: could not comment on #$1${NC}" >&2
+    echo -e "${ERR_RED}Error: could not comment on #$1${ERR_NC}" >&2
     exit 1
   }
   echo -e "${GREEN}✓ Comment recorded on #$1${NC}"
@@ -1017,7 +1060,7 @@ cmd_status() {
   fi
   load_config
   if [ -z "$PROJECT_OWNER" ] || [ -z "$PROJECT_NUMBER" ]; then
-    echo -e "${RED}Error: workflow.projectUrl is missing or malformed in .saasfoundry.json${NC}" >&2
+    echo -e "${ERR_RED}Error: workflow.projectUrl is missing or malformed in .saasfoundry.json${ERR_NC}" >&2
     echo "Expected: https://github.com/orgs/<owner>/projects/<number>" >&2
     exit 1
   fi
@@ -1033,7 +1076,7 @@ cmd_status() {
       jq -n --argjson t "$ticket" '{ticket:$t, title:"", state:"", status:"", labels:[], error:"not-found"}'
       exit 1
     fi
-    echo -e "${RED}Error: Could not find issue #${ticket}${NC}" >&2
+    echo -e "${ERR_RED}Error: Could not find issue #${ticket}${ERR_NC}" >&2
     exit 1
   fi
 
@@ -1123,7 +1166,7 @@ cmd_add_to_project() {
   local option_id
   option_id=$(find_status_option_id "$status_name")
   if [ -z "$option_id" ]; then
-    echo -e "${RED}Error: Unknown status '${status_name}' on project board ${PROJECT_NUMBER}${NC}" >&2
+    echo -e "${ERR_RED}Error: Unknown status '${status_name}' on project board ${PROJECT_NUMBER}${ERR_NC}" >&2
     echo "Available statuses:" >&2
     echo "$STATUS_OPTIONS_JSON" | jq -r '.[].name' | sed 's/^/  - /' >&2
     exit 1
@@ -1138,7 +1181,7 @@ cmd_add_to_project() {
     url=$(gh issue view "$ticket" --json url --jq .url) || exit 1
     item_id=$(gh project item-add "$PROJECT_NUMBER" --owner "$PROJECT_OWNER" --url "$url" --format json --jq .id)
     if [ -z "$item_id" ]; then
-      echo -e "${RED}Error: could not add #${ticket} to project board ${PROJECT_NUMBER}${NC}" >&2
+      echo -e "${ERR_RED}Error: could not add #${ticket} to project board ${PROJECT_NUMBER}${ERR_NC}" >&2
       exit 1
     fi
   fi
@@ -1147,7 +1190,7 @@ cmd_add_to_project() {
     --project-id "$PROJECT_ID" \
     --field-id "$STATUS_FIELD_ID" \
     --single-select-option-id "$option_id" >/dev/null; then
-    echo -e "${RED}Error: #${ticket} is on project board ${PROJECT_NUMBER} but its status could not be set to ${status_name}${NC}" >&2
+    echo -e "${ERR_RED}Error: #${ticket} is on project board ${PROJECT_NUMBER} but its status could not be set to ${status_name}${ERR_NC}" >&2
     exit 1
   fi
 
@@ -1172,13 +1215,13 @@ cmd_update_status() {
   local item_id option_id
   item_id=$(get_project_item_id "$ticket")
   if [ -z "$item_id" ]; then
-    echo -e "${RED}Error: Ticket #${ticket} is not on project board ${PROJECT_NUMBER}${NC}" >&2
+    echo -e "${ERR_RED}Error: Ticket #${ticket} is not on project board ${PROJECT_NUMBER}${ERR_NC}" >&2
     exit 1
   fi
 
   option_id=$(find_status_option_id "$status_name")
   if [ -z "$option_id" ]; then
-    echo -e "${RED}Error: Unknown status '${status_name}'${NC}" >&2
+    echo -e "${ERR_RED}Error: Unknown status '${status_name}'${ERR_NC}" >&2
     echo "Available statuses:" >&2
     echo "$STATUS_OPTIONS_JSON" | jq -r '.[].name' | sed 's/^/  - /' >&2
     exit 1
@@ -1202,7 +1245,7 @@ cmd_update_status() {
       gh issue close "$ticket" --reason completed >/dev/null 2>&1 || true
       state=$(gh issue view "$ticket" --json state --jq .state 2>/dev/null) || state=""
       if [ "$state" != "CLOSED" ]; then
-        echo -e "${RED}✗ #${ticket} is Done on the board but its issue is still open (state: ${state:-unknown}). Close it: gh issue close ${ticket} --reason completed${NC}" >&2
+        echo -e "${ERR_RED}✗ #${ticket} is Done on the board but its issue is still open (state: ${state:-unknown}). Close it: gh issue close ${ticket} --reason completed${ERR_NC}" >&2
         exit 1
       fi
       echo -e "${GREEN}✓ Issue #${ticket} closed${NC}"
@@ -1225,7 +1268,7 @@ cmd_set_complexity() {
   case "$level" in
     bug|low|medium|complex) ;;
     *)
-      echo -e "${RED}Error: complexity must be one of: bug, low, medium, complex${NC}" >&2
+      echo -e "${ERR_RED}Error: complexity must be one of: bug, low, medium, complex${ERR_NC}" >&2
       exit 1
       ;;
   esac
@@ -1307,7 +1350,7 @@ cmd_set_ui() {
   local ticket=$1
   ensure_ui_label
   gh issue edit "$ticket" --add-label "$UI_LABEL" >/dev/null || {
-    echo -e "${RED}Error: could not mark #${ticket} as ui${NC}" >&2
+    echo -e "${ERR_RED}Error: could not mark #${ticket} as ui${ERR_NC}" >&2
     exit 1
   }
   echo -e "${GREEN}✓ Ticket #${ticket} marked ui${NC}"
@@ -1320,7 +1363,7 @@ cmd_clear_ui() {
   fi
   local ticket=$1 labels
   labels=$(gh issue view "$ticket" --json labels --jq '.labels[].name') || {
-    echo -e "${RED}Error: could not read the labels of #${ticket}${NC}" >&2
+    echo -e "${ERR_RED}Error: could not read the labels of #${ticket}${ERR_NC}" >&2
     exit 1
   }
   if ! printf '%s\n' "$labels" | grep -qix "$UI_LABEL"; then
@@ -1328,7 +1371,7 @@ cmd_clear_ui() {
     return 0
   fi
   gh issue edit "$ticket" --remove-label "$UI_LABEL" >/dev/null || {
-    echo -e "${RED}Error: could not clear the ui marker of #${ticket}${NC}" >&2
+    echo -e "${ERR_RED}Error: could not clear the ui marker of #${ticket}${ERR_NC}" >&2
     exit 1
   }
   echo -e "${GREEN}✓ Ticket #${ticket} is no longer marked ui${NC}"
@@ -1346,7 +1389,7 @@ cmd_record_ui_validation() {
     case "$1" in
       --mockup | --approved-by | --supplied | --date)
         if [ -z "${2:-}" ] || [[ "${2}" == --* ]]; then
-          echo -e "${RED}Error: $1 requires a value${NC}" >&2
+          echo -e "${ERR_RED}Error: $1 requires a value${ERR_NC}" >&2
           echo "$usage" >&2
           exit 1
         fi
@@ -1359,7 +1402,7 @@ cmd_record_ui_validation() {
         shift 2
         ;;
       *)
-        echo -e "${RED}Error: unknown record-ui-validation option '$1'${NC}" >&2
+        echo -e "${ERR_RED}Error: unknown record-ui-validation option '$1'${ERR_NC}" >&2
         echo "$usage" >&2
         exit 1
         ;;
@@ -1368,24 +1411,24 @@ cmd_record_ui_validation() {
 
   # Everything is checked before anything is written: a record the guard cannot read back is worse than none
   if { [ -n "$mockup" ] && [ -n "$supplied" ]; } || { [ -z "$mockup" ] && [ -z "$supplied" ]; }; then
-    echo -e "${RED}Error: give either --mockup (with --approved-by) or --supplied, not both and not neither${NC}" >&2
+    echo -e "${ERR_RED}Error: give either --mockup (with --approved-by) or --supplied, not both and not neither${ERR_NC}" >&2
     echo "$usage" >&2
     exit 1
   fi
   if [ -n "$mockup" ] && [ -z "$approver" ]; then
-    echo -e "${RED}Error: --mockup needs --approved-by: the record names who approved the mockup${NC}" >&2
+    echo -e "${ERR_RED}Error: --mockup needs --approved-by: the record names who approved the mockup${ERR_NC}" >&2
     echo "$usage" >&2
     exit 1
   fi
   if [ -n "$supplied" ] && [ -n "$approver" ]; then
-    echo -e "${RED}Error: --approved-by belongs to --mockup; visuals supplied by the developer need no approver${NC}" >&2
+    echo -e "${ERR_RED}Error: --approved-by belongs to --mockup; visuals supplied by the developer need no approver${ERR_NC}" >&2
     echo "$usage" >&2
     exit 1
   fi
   local value
   for value in "$mockup" "$approver" "$supplied" "$date"; do
     if [[ "$value" == *$'\n'* || "$value" == *$'\r'* ]]; then
-      echo -e "${RED}Error: every value of the record fits on one line${NC}" >&2
+      echo -e "${ERR_RED}Error: every value of the record fits on one line${ERR_NC}" >&2
       exit 1
     fi
   done
@@ -1393,7 +1436,7 @@ cmd_record_ui_validation() {
     date=$(date +%Y-%m-%d)
   fi
   if ! [[ "$date" =~ ^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$ ]]; then
-    echo -e "${RED}Error: --date must be a calendar date written YYYY-MM-DD (got '${date}')${NC}" >&2
+    echo -e "${ERR_RED}Error: --date must be a calendar date written YYYY-MM-DD (got '${date}')${ERR_NC}" >&2
     exit 1
   fi
 
@@ -1407,14 +1450,14 @@ cmd_record_ui_validation() {
     fi
     printf '\n`workflow-cli.sh update-status` reads this record before the ticket reaches the developer'"'"'s review.\n'
   } | gh issue comment "$ticket" --body-file - >/dev/null || {
-    echo -e "${RED}Error: could not record the UI mockup validation on #${ticket}${NC}" >&2
+    echo -e "${ERR_RED}Error: could not record the UI mockup validation on #${ticket}${ERR_NC}" >&2
     exit 1
   }
   echo -e "${GREEN}✓ UI mockup validation recorded on #${ticket}${NC}"
 
   # The record is read for tickets that carry the marker only: say so when it is missing, and still keep the record
   if labels=$(gh issue view "$ticket" --json labels --jq '.labels[].name' 2>/dev/null) && ! printf '%s\n' "$labels" | grep -qix "$UI_LABEL"; then
-    echo -e "${YELLOW}⚠ #${ticket} carries no ui marker, so update-status does not read this record. If the ticket changes the interface: $0 set-ui ${ticket}${NC}" >&2
+    echo -e "${ERR_YELLOW}⚠ #${ticket} carries no ui marker, so update-status does not read this record. If the ticket changes the interface: $0 set-ui ${ticket}${ERR_NC}" >&2
   fi
 }
 
@@ -1896,7 +1939,7 @@ cmd_get_ticket() {
   local data
   data=$(gh issue view "$ticket" --json title,body 2>/dev/null)
   if [ -z "$data" ]; then
-    echo -e "${RED}Error: Could not find issue #${ticket}${NC}" >&2
+    echo -e "${ERR_RED}Error: Could not find issue #${ticket}${ERR_NC}" >&2
     exit 1
   fi
   echo "Title: $(echo "$data" | jq -r '.title')"
@@ -2296,7 +2339,7 @@ resolve_local_ci_required() {
     | if . == null then "absent"
       elif type == "array" and all(.[]; type == "string" and length > 0) then "list"
       else "invalid" end' .saasfoundry.json 2>/dev/null) || {
-    echo -e "${RED}✗ Could not read workflow.localCi.requiredStatuses from .saasfoundry.json.${NC}" >&2
+    echo -e "${ERR_RED}✗ Could not read workflow.localCi.requiredStatuses from .saasfoundry.json.${ERR_NC}" >&2
     return 1
   }
   case "$kind" in
@@ -2306,19 +2349,19 @@ resolve_local_ci_required() {
       return 0
       ;;
     invalid)
-      echo -e "${RED}✗ workflow.localCi.requiredStatuses in .saasfoundry.json must be a list of commit status contexts (strings).${NC}" >&2
+      echo -e "${ERR_RED}✗ workflow.localCi.requiredStatuses in .saasfoundry.json must be a list of commit status contexts (strings).${ERR_NC}" >&2
       echo "  Record it with: sf workflow set-local-ci <context...>   (or --from-molten, --none, --clear)" >&2
       return 1
       ;;
   esac
   if [[ -f "$MOLTEN_PROJECT_FILE" ]]; then
     err=$(jq -e 'type == "object"' "$MOLTEN_PROJECT_FILE" 2>&1 >/dev/null) || {
-      echo -e "${RED}✗ Could not read ${MOLTEN_PROJECT_FILE}: ${err:-it is not a JSON object}${NC}" >&2
+      echo -e "${ERR_RED}✗ Could not read ${MOLTEN_PROJECT_FILE}: ${err:-it is not a JSON object}${ERR_NC}" >&2
       echo "  Fix the file, or record the required statuses with: sf workflow set-local-ci <context...>" >&2
       return 1
     }
     jobs=$(molten_job_names) || {
-      echo -e "${RED}✗ Could not read the CI jobs of ${MOLTEN_PROJECT_FILE}.${NC}" >&2
+      echo -e "${ERR_RED}✗ Could not read the CI jobs of ${MOLTEN_PROJECT_FILE}.${ERR_NC}" >&2
       return 1
     }
     if [[ -n "$jobs" ]]; then
@@ -2390,16 +2433,16 @@ local_ci_gate() {
   LOCAL_CI_SKIPPED=false
   resolve_local_ci_required || return 1
   if [[ "$LOCAL_CI_SOURCE" == manifest-none ]]; then
-    echo -e "${YELLOW}⚠ Local CI gate: workflow.localCi.requiredStatuses is an empty list, so this project declares no local CI and nothing is checked.${NC}" >&2
+    echo -e "${ERR_YELLOW}⚠ Local CI gate: workflow.localCi.requiredStatuses is an empty list, so this project declares no local CI and nothing is checked.${ERR_NC}" >&2
     return 0
   fi
   if [[ -n "$LOCAL_CI_SKIP_REASON" ]]; then
-    echo -e "${YELLOW}⚠ Local CI gate skipped: ${LOCAL_CI_SKIP_REASON}${NC}" >&2
+    echo -e "${ERR_YELLOW}⚠ Local CI gate skipped: ${LOCAL_CI_SKIP_REASON}${ERR_NC}" >&2
     LOCAL_CI_SKIPPED=true
     return 0
   fi
   statuses=$(gh api "repos/$(get_repo_owner_name)/commits/${head}/status?per_page=100" --jq '[.statuses[] | {context, state}]' 2>/dev/null) || {
-    echo -e "${RED}✗ Could not read the commit statuses of ${head:0:8}, so the local CI gate cannot be checked.${NC}" >&2
+    echo -e "${ERR_RED}✗ Could not read the commit statuses of ${head:0:8}, so the local CI gate cannot be checked.${ERR_NC}" >&2
     return 1
   }
   while IFS= read -r name; do
@@ -2412,7 +2455,7 @@ local_ci_gate() {
     [[ -n "$branch" ]] && where=" (${branch}"
     [[ -n "$where" && -n "$pr" ]] && where+=", PR #${pr}"
     [[ -n "$where" ]] && where+=")"
-    echo -e "${RED}✗ The project's local CI is not green on ${head:0:8}${where}:${NC}" >&2
+    echo -e "${ERR_RED}✗ The project's local CI is not green on ${head:0:8}${where}:${ERR_NC}" >&2
     printf '    %s\n' "${failing[@]}" >&2
     echo "  Required statuses: $(local_ci_source_label)." >&2
     print_local_ci_remedy "$ticket" "$branch" "$pr"
@@ -2483,7 +2526,7 @@ cmd_create_pr() {
     git push -u origin "$CURRENT_BRANCH" || PUSH_STATUS=$?
   fi
   if [ "$PUSH_STATUS" -ne 0 ]; then
-    echo -e "${RED}✗ The push failed (exit ${PUSH_STATUS}), so no pull request was created.${NC}" >&2
+    echo -e "${ERR_RED}✗ The push failed (exit ${PUSH_STATUS}), so no pull request was created.${ERR_NC}" >&2
     echo -e "  Your commits are still here — nothing was lost. Re-run this command once the push works." >&2
     exit 1
   fi
@@ -2493,7 +2536,7 @@ cmd_create_pr() {
   REMOTE_HEAD=$(git ls-remote --heads origin "$CURRENT_BRANCH" 2>/dev/null | cut -f1)
   LOCAL_HEAD=$(git rev-parse HEAD 2>/dev/null)
   if [ "$REMOTE_HEAD" != "$LOCAL_HEAD" ]; then
-    echo -e "${RED}✗ The push reported success, but origin/${CURRENT_BRANCH} does not carry your commits.${NC}" >&2
+    echo -e "${ERR_RED}✗ The push reported success, but origin/${CURRENT_BRANCH} does not carry your commits.${ERR_NC}" >&2
     echo -e "  remote: ${REMOTE_HEAD:-<branch absent>}" >&2
     echo -e "  local:  ${LOCAL_HEAD}" >&2
     echo -e "  No pull request was created. Re-run this command once the branch is on the remote." >&2
@@ -2566,7 +2609,7 @@ cmd_local_ci_gate() {
   local_ci_gate "$PR_HEAD_COMMIT" "$1" "$CURRENT_BRANCH" "$pr_number" || { echo "  Pull request #${pr_number} has not passed the local CI gate." >&2; return 1; }
   if [[ "$LOCAL_CI_SKIPPED" == true ]]; then
     gh pr comment "$pr_number" --body "Local CI gate skipped: ${LOCAL_CI_SKIP_REASON}" >/dev/null || {
-      echo -e "${YELLOW}⚠ The skip could not be recorded on pull request #${pr_number}; add the comment by hand.${NC}" >&2
+      echo -e "${ERR_YELLOW}⚠ The skip could not be recorded on pull request #${pr_number}; add the comment by hand.${ERR_NC}" >&2
     }
   fi
 }
@@ -2698,11 +2741,11 @@ cmd_cache_clear() {
 _get_issue_types_owner() {
   load_config
   if [ -z "$PROJECT_OWNER" ]; then
-    echo -e "${RED}Error: workflow.projectUrl is missing or malformed in .saasfoundry.json${NC}" >&2
+    echo -e "${ERR_RED}Error: workflow.projectUrl is missing or malformed in .saasfoundry.json${ERR_NC}" >&2
     exit 1
   fi
   if ! echo "$PROJECT_URL" | grep -q '/orgs/'; then
-    echo -e "${RED}Error: Issue Types require an organisation project (URL must contain /orgs/<owner>/projects/<n>)${NC}" >&2
+    echo -e "${ERR_RED}Error: Issue Types require an organisation project (URL must contain /orgs/<owner>/projects/<n>)${ERR_NC}" >&2
     echo "  Current projectUrl: ${PROJECT_URL}" >&2
     exit 1
   fi
@@ -2757,19 +2800,19 @@ _find_type_id() {
 _handle_issue_type_error() {
   local action=$1 detail=$2
   if echo "$detail" | grep -qiE 'INSUFFICIENT_SCOPES|admin:org'; then
-    echo -e "${RED}✗ ${action}: gh token is missing the 'admin:org' scope.${NC}" >&2
+    echo -e "${ERR_RED}✗ ${action}: gh token is missing the 'admin:org' scope.${ERR_NC}" >&2
     echo "  Issue Type mutations are org-admin operations and need this scope." >&2
     echo "  Fix once with:" >&2
     echo "    gh auth refresh --hostname github.com --scopes admin:org" >&2
     echo "  …then re-run this command. Alternative: ask an org owner to run it." >&2
   elif echo "$detail" | grep -qiE 'permission|forbidden|not authorized'; then
-    echo -e "${RED}✗ Permission denied: ${action} requires org-admin on this organisation.${NC}" >&2
+    echo -e "${ERR_RED}✗ Permission denied: ${action} requires org-admin on this organisation.${ERR_NC}" >&2
     echo "  Manual fallback — ask an org owner to:" >&2
     echo "    1. Visit https://github.com/organizations/<org>/settings/issue-types" >&2
     echo "    2. ${action}" >&2
     echo "    3. Re-run this command (the create step will become a no-op)." >&2
   else
-    echo -e "${RED}✗ ${action} failed:${NC}" >&2
+    echo -e "${ERR_RED}✗ ${action} failed:${ERR_NC}" >&2
     echo "  $detail" >&2
   fi
 }
@@ -2831,7 +2874,7 @@ cmd_ensure_issue_types() {
     if [ -z "$owner_id" ]; then
       owner_id=$(_get_org_node_id "$owner")
       if [ -z "$owner_id" ]; then
-        echo -e "${RED}Error: Could not resolve org node id for '${owner}'${NC}" >&2
+        echo -e "${ERR_RED}Error: Could not resolve org node id for '${owner}'${ERR_NC}" >&2
         exit 1
       fi
     fi
@@ -2862,7 +2905,7 @@ cmd_ensure_issue_types() {
 
 cmd_assign_type() {
   if [ "$#" -lt 2 ]; then
-    echo -e "${RED}Error: Missing arguments${NC}" >&2
+    echo -e "${ERR_RED}Error: Missing arguments${ERR_NC}" >&2
     echo "Usage: $0 assign-type <issue-number> <type-name>" >&2
     exit 1
   fi
@@ -2875,7 +2918,7 @@ cmd_assign_type() {
   local type_id
   type_id=$(_find_type_id "$owner" "$type_name")
   if [ -z "$type_id" ]; then
-    echo -e "${RED}Error: Issue type '${type_name}' not found on org '${owner}'${NC}" >&2
+    echo -e "${ERR_RED}Error: Issue type '${type_name}' not found on org '${owner}'${ERR_NC}" >&2
     echo "  Run: $0 ensure-issue-types  (or create it manually in the org settings)" >&2
     exit 1
   fi
@@ -2883,7 +2926,7 @@ cmd_assign_type() {
   local issue_id
   issue_id=$(gh issue view "$issue" --json id --jq '.id' 2>/dev/null)
   if [ -z "$issue_id" ]; then
-    echo -e "${RED}Error: Could not find issue #${issue}${NC}" >&2
+    echo -e "${ERR_RED}Error: Could not find issue #${issue}${ERR_NC}" >&2
     exit 1
   fi
 
@@ -2908,7 +2951,7 @@ cmd_assign_type() {
 
 cmd_delete_issue_type() {
   if [ "$#" -lt 1 ]; then
-    echo -e "${RED}Error: Missing arguments${NC}" >&2
+    echo -e "${ERR_RED}Error: Missing arguments${ERR_NC}" >&2
     echo "Usage: $0 delete-issue-type <type-name>" >&2
     exit 1
   fi
@@ -2980,7 +3023,7 @@ milestone_titles() {
 # the caller to the web UI to find out what it should have said.
 milestone_not_found() {
   local repo=$1 title=$2
-  echo -e "${RED}No milestone named \"${title}\" in ${repo}.${NC}" >&2
+  echo -e "${ERR_RED}No milestone named \"${title}\" in ${repo}.${ERR_NC}" >&2
   local existing
   existing=$(milestone_titles "$repo" | paste -sd ', ' -)
   if [ -n "$existing" ]; then
@@ -2998,7 +3041,7 @@ cmd_milestone() {
   local repo
   repo=$(get_repo_owner_name)
   if [ -z "$repo" ]; then
-    echo -e "${RED}Error: could not resolve the current repository (is this a git checkout with a GitHub remote?)${NC}" >&2
+    echo -e "${ERR_RED}Error: could not resolve the current repository (is this a git checkout with a GitHub remote?)${ERR_NC}" >&2
     exit 1
   fi
 
@@ -3011,14 +3054,14 @@ cmd_milestone() {
           --description) description=${2:-}; shift 2 ;;
           --due) due=${2:-}; shift 2 ;;
           --version) version=${2:-}; shift 2 ;;
-          *) echo -e "${RED}milestone create: unknown flag $1${NC}" >&2; exit 1 ;;
+          *) echo -e "${ERR_RED}milestone create: unknown flag $1${ERR_NC}" >&2; exit 1 ;;
         esac
       done
 
       # Never silently reuse. Two releases sharing a milestone is a scope
       # nobody can read afterwards, and it is an easy mistake to make twice.
       if [ -n "$(milestone_number_by_title "$repo" "$name")" ]; then
-        echo -e "${RED}A milestone named \"${name}\" already exists.${NC}" >&2
+        echo -e "${ERR_RED}A milestone named \"${name}\" already exists.${ERR_NC}" >&2
         echo "Nothing was created. Use a different name, or edit the existing one." >&2
         exit 2
       fi
@@ -3039,7 +3082,7 @@ ${MILESTONE_VERSION_MARKER} ${version}"
 
       local created
       created=$(gh api "repos/${repo}/milestones" "${args[@]}" 2>&1) || {
-        echo -e "${RED}Failed to create milestone \"${name}\"${NC}" >&2
+        echo -e "${ERR_RED}Failed to create milestone \"${name}\"${ERR_NC}" >&2
         echo "$created" >&2
         exit 1
       }
@@ -3052,7 +3095,7 @@ ${MILESTONE_VERSION_MARKER} ${version}"
       while [ $# -gt 0 ]; do
         case "$1" in
           --state) state=${2:-open}; shift 2 ;;
-          *) echo -e "${RED}milestone list: unknown flag $1${NC}" >&2; exit 1 ;;
+          *) echo -e "${ERR_RED}milestone list: unknown flag $1${ERR_NC}" >&2; exit 1 ;;
         esac
       done
       gh api "repos/${repo}/milestones?state=${state}&per_page=100" --jq \
@@ -3095,9 +3138,9 @@ Progress:  \(.closed_issues)/\(.open_issues + .closed_issues) closed" +
       # GitHub resolves to #482, and the success line echoed the whole list back (#562).
       if ! [[ "$ticket" =~ ^[0-9]+$ ]]; then
         if [[ "$name" =~ ^[0-9]+$ ]]; then
-          echo -e "${RED}milestone assign: arguments in the wrong order — expected <ticket> <milestone>, got \"${ticket}\" \"${name}\".${NC}" >&2
+          echo -e "${ERR_RED}milestone assign: arguments in the wrong order — expected <ticket> <milestone>, got \"${ticket}\" \"${name}\".${ERR_NC}" >&2
         else
-          echo -e "${RED}milestone assign: <ticket> must be one issue number, got \"${ticket}\". Assign several tickets with one call each.${NC}" >&2
+          echo -e "${ERR_RED}milestone assign: <ticket> must be one issue number, got \"${ticket}\". Assign several tickets with one call each.${ERR_NC}" >&2
         fi
         echo "Usage: $0 milestone assign <ticket> <milestone>" >&2
         exit 1
@@ -3107,12 +3150,12 @@ Progress:  \(.closed_issues)/\(.open_issues + .closed_issues) closed" +
       number=$(milestone_number_by_title "$repo" "$name")
       [ -z "$number" ] && milestone_not_found "$repo" "$name"
       patched=$(gh api "repos/${repo}/issues/${ticket}" -X PATCH -F "milestone=${number}" --jq '"\(.number) \(.milestone.number // "")"' 2>/dev/null) || {
-        echo -e "${RED}Failed to assign #${ticket} to \"${name}\"${NC}" >&2
+        echo -e "${ERR_RED}Failed to assign #${ticket} to \"${name}\"${ERR_NC}" >&2
         exit 1
       }
       # Report only what the API confirms: the issue it patched, now on that milestone.
       if [ "$patched" != "${ticket} ${number}" ]; then
-        echo -e "${RED}Failed to assign #${ticket} to \"${name}\": GitHub answered \"${patched}\" instead of \"${ticket} ${number}\"${NC}" >&2
+        echo -e "${ERR_RED}Failed to assign #${ticket} to \"${name}\": GitHub answered \"${patched}\" instead of \"${ticket} ${number}\"${ERR_NC}" >&2
         exit 1
       fi
       echo -e "${GREEN}✓ #${ticket} → milestone \"${name}\"${NC}"
@@ -3143,7 +3186,7 @@ ${MILESTONE_VERSION_MARKER} ${page}"
       fi
 
       gh api "repos/${repo}/milestones/${number}" -X PATCH -f "description=${updated}" >/dev/null 2>&1 || {
-        echo -e "${RED}Failed to associate ${page} with \"${name}\"${NC}" >&2
+        echo -e "${ERR_RED}Failed to associate ${page} with \"${name}\"${ERR_NC}" >&2
         exit 1
       }
       echo -e "${GREEN}✓ \"${name}\" now carries ${page}${NC}"
@@ -3200,7 +3243,7 @@ ${MILESTONE_VERSION_MARKER} ${page}"
       while [ $# -gt 0 ]; do
         case "$1" in
           --acknowledge) acknowledge=${2:-}; shift 2 ;;
-          *) echo -e "${RED}milestone readiness: unknown flag $1${NC}" >&2; exit 1 ;;
+          *) echo -e "${ERR_RED}milestone readiness: unknown flag $1${ERR_NC}" >&2; exit 1 ;;
         esac
       done
 
@@ -3279,7 +3322,7 @@ ${MILESTONE_FRAMED_MARKER} ${total} tickets" >/dev/null 2>&1 || true
       # path always proceeds — a gate that blocks a hotfix behind an unfinished milestone
       # gets disabled for good, and the tag is a joint call, not a checkbox.
       if [ -z "$acknowledge" ]; then
-        echo -e "${YELLOW}${open} ticket(s) still open in \"${name}\".${NC}" >&2
+        echo -e "${ERR_YELLOW}${open} ticket(s) still open in \"${name}\".${ERR_NC}" >&2
         echo "This does not block the release. To proceed, say why:" >&2
         echo "  workflow-cli.sh milestone readiness \"${name}\" --acknowledge \"<reason>\"" >&2
         echo "" >&2
@@ -3290,7 +3333,7 @@ ${MILESTONE_FRAMED_MARKER} ${total} tickets" >/dev/null 2>&1 || true
         -f "description=${description}
 
 ${MILESTONE_ACK_MARKER} released with ${open} open — ${acknowledge}" >/dev/null 2>&1 || {
-        echo -e "${RED}Could not record the acknowledgement on \"${name}\"${NC}" >&2
+        echo -e "${ERR_RED}Could not record the acknowledgement on \"${name}\"${ERR_NC}" >&2
         exit 1
       }
       echo -e "${GREEN}✓ Acknowledged: ${open} ticket(s) left open — ${acknowledge}${NC}"
@@ -3299,7 +3342,7 @@ ${MILESTONE_ACK_MARKER} released with ${open} open — ${acknowledge}" >/dev/nul
       ;;
 
     *)
-      echo -e "${RED}Unknown milestone subcommand: ${sub}${NC}" >&2
+      echo -e "${ERR_RED}Unknown milestone subcommand: ${sub}${ERR_NC}" >&2
       echo "Expected: create | list | show | scope | assign | associate | readiness" >&2
       exit 1
       ;;

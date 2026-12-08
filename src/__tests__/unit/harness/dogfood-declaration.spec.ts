@@ -81,7 +81,10 @@ describe('SaaSFoundryAI shared harness dogfood declaration', () => {
     expect(manifest.workflow.template).toBe('SaaSFoundry Solo')
     expect(manifest.workflow.statuses.map((status: { name: string }) => status.name)).toEqual(['Backlog', 'In progress', 'AI testing', 'In review', 'Done'])
     expect(manifest.workflow.releaseBranch).toBe('master')
-    expect(manifest.workflow.localCi.requiredStatuses).toHaveLength(11)
+    // Every job of the local pipeline is a required status (#1388): the recorded list is pinned, and a job added to
+    // .molten/project.json without `sf workflow set-local-ci --from-molten` ran on every head without being gated.
+    const pipeline = JSON.parse(await readFile(resolve(ROOT, '.molten/project.json'), 'utf8'))
+    expect([...manifest.workflow.localCi.requiredStatuses].sort()).toEqual(pipeline.ci.jobs.map((job: { name: string }) => `local-${job.name}`).sort())
     // The workflow skill and its portable projection hold the Solo status documents, and none of the Team ones
     for (const dir of ['.claude/skills/sf-workflow/statuses', '.agents/skills/sf-workflow/statuses']) {
       const documents = (await readdir(resolve(ROOT, dir))).sort()

@@ -27,6 +27,7 @@ export type GuardRule =
   | 'skip-local-ci'
   | 'nature-label'
   | 'delegation-consent'
+  | 'security-choice'
   | 'ready-pr'
   | 'merge'
   | 'nature-at-creation'
@@ -425,6 +426,22 @@ function delegationConsent(command: SimpleCommand): Finding | undefined {
   return undefined
 }
 
+/**
+ * R8: the developer's choice of dependency scan (#1387): `sf security scan keep|replace|clear` records whether the project keeps its own scan or
+ * uses the harness's, and `sf security declare --molten …` says which declaration stands when `.molten/project.json` differs. Reading
+ * them (`sf security status`, `sf security scan status`) and `declare` without a choice are not the decision.
+ */
+function securityChoice(command: SimpleCommand): Finding | undefined {
+  const { words } = command
+  for (let i = 0; i + 1 < words.length; i++) {
+    if (words[i] !== 'security') continue
+    const rest = words.slice(i + 2)
+    if (words[i + 1] === 'scan') return rest.some((word) => word === 'keep' || word === 'replace' || word === 'clear') ? { rule: 'security-choice' } : undefined
+    if (words[i + 1] === 'declare') return rest.some((word) => word === '--molten' || word.startsWith('--molten=')) ? { rule: 'security-choice' } : undefined
+  }
+  return undefined
+}
+
 /** R5: a pull request marked ready, by the script or by `gh`. Returning it to draft (`--undo`) is allowed. */
 function readyPr(command: SimpleCommand): Finding | undefined {
   if (invokedScript(command.words) && command.words.includes('ready-pr')) return { rule: 'ready-pr' }
@@ -448,7 +465,7 @@ function natureAtCreation(command: SimpleCommand): Finding | undefined {
 }
 
 const EVERYWHERE = [bypassVariable, skipLocalCi, natureLabel]
-const DELEGATED_ONLY = [delegationConsent, readyPr, mergePr, natureAtCreation]
+const DELEGATED_ONLY = [delegationConsent, securityChoice, readyPr, mergePr, natureAtCreation]
 
 /** Whether a path lies in a worktree an agent was given: `.claude/worktrees/…` or `.codex/worktrees/…`. */
 const inWorktree = (path: string | undefined): boolean => path !== undefined && WORKTREE_PATH.test(`${path}/`)
@@ -490,6 +507,8 @@ function reasonFor(finding: Finding, host: GuardHost): string {
       return `${HEAD} this command applies a nature label (nature:internal or nature:bundled-pr) to a ticket. Whether a ticket is internal (no Human Testing) or delivered by the pull request of its parent is the developer's call. Ask the developer whether the ticket is internal: they apply the label. Otherwise take the ticket through Human Testing.`
     case 'delegation-consent':
       return `${HEAD} a delegated agent never records the delegation consent: only the developer's own reply does, through the coordinating session. Stop with the ticket in AI Testing and report.`
+    case 'security-choice':
+      return `${HEAD} a delegated agent never chooses the project's dependency scan: whether the project keeps its own scan or uses the harness's (sf security scan keep|replace|clear), and which declaration stands when .molten/project.json differs (sf security declare --molten …), is the developer's decision, because it installs or removes a CI workflow. Stop, report what was found (sf security scan status) and ask the developer. If they decide, ${developerPath(host)}.`
     case 'ready-pr':
       return `${HEAD} a delegated agent never marks a pull request ready: on a ticket that goes through Human Testing the developer takes it out of draft, and on one that does not the coordinating session does. Stop with the ticket in AI Testing and the pull request in draft, and report.`
     case 'merge':

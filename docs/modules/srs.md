@@ -177,10 +177,21 @@ with one of them.
 
 ### Spec-to-ticket bridge (Rule 8)
 
-When `tools.srs.backend` is set, Story sub-tickets under an SRS Epic **must** be spawned from their canonical FR pages — the `workflow-cli.sh create-subtask` command rejects direct calls and exits
-with code 2 unless you pass `--bypass-srs <reason>`. Legitimate reasons are limited to:
+When `tools.srs.backend` is set, a ticket that carries a product requirement **must** be spawned from its canonical FR page: `workflow-cli.sh create-ticket`, `create-subtask` and `create-epic` refuse
+a story or an epic and exit with code 2 unless the developer passes `--bypass-srs <reason>`.
 
-- Meta tickets that don't map to an FR page (tooling, drafter refactors, eval polish)
+A ticket that maps to no SRS page passes without the hatch when the project exempts its kind. By default:
+
+- a **bug**: type `issue` (the bug report), or a `task` created with `--complexity bug`;
+- an **internal task**: a `task` created with `--nature internal` (a harness or dependency upgrade, infrastructure, tooling).
+
+The CLI posts the kind on the new ticket as a grep-able token (`srs-exempt: bug`, `srs-exempt: internal-task`), so the audit trail stays. A plain `task` and a subtask of type `task` stay refused,
+since nothing says they are internal. The developer narrows or widens the list with `sf srs ticket-gate exempt <bug|internal-task|task...|none>`, which records it in `tools.srs.ticketGate.exempt`
+(`task` exempts every task); `sf srs ticket-gate status` and `sf status` print the effective rule. A story and an epic are never exempt.
+
+`--bypass-srs <reason>` stays for the remaining cases. Legitimate reasons are limited to:
+
+- Meta tickets that don't map to an FR page and are not an exempt kind (tooling subtasks, drafter refactors, eval polish)
 - Bootstrapping an Epic's own SUBs during rollout, before the page tree exists
 
 Typing the reason is the audit trail — pick something a reviewer can grep for (`spawned-from-srs`, `meta-srs-tooling`…). If the ticket represents a product requirement, the answer is always **"go
@@ -196,8 +207,9 @@ draft it first, then spawn"**.
 | `backend`                | `'notion'` (today ; `'confluence'`, `'local-markdown'` roadmap) | Drives adapter dispatch                                                         |
 | `rootPage.{id,url,name}` | `object`                                                        | The Epic root where new Epic pages land                                         |
 | `pendingIngestion`       | `{ sourceBackend, sourceParent, createdAt }` or absent          | One-shot — signals "ingest existing notes on next open", cleared after drafting |
+| `ticketGate.exempt`      | `('bug' \| 'internal-task' \| 'task')[]` or absent              | Ticket kinds created without an SRS page; absent means bug and internal-task    |
 
-Never hand-edit `pendingIngestion` — the CLI owns it.
+Never hand-edit `pendingIngestion` — the CLI owns it. `ticketGate` is written by `sf srs ticket-gate` only.
 
 ### Environment (Notion backend)
 
@@ -232,10 +244,11 @@ restore the block from git history.
 
 `tools.srs.backend` is set to a value the registry doesn't recognise. Valid options today: `notion`. Roadmap: `confluence`, `local-markdown`. Fix the manifest.
 
-### `create-subtask` refuses my ticket with "Rule 8" error
+### `create-ticket` or `create-subtask` refuses my ticket with "Rule 8" error
 
-You're on an SRS-enabled project and the ticket you're creating maps to a product requirement. Draft the FR on the backend first, then use `srs-cli.sh spawn` to create it. If the ticket is genuinely
-meta (SRS tooling, drafter, etc.), pass `--bypass-srs <reason>`.
+You're on an SRS-enabled project and the ticket you're creating is not an exempt kind. If it maps to a product requirement, draft the FR on the backend first, then use `srs-cli.sh spawn` to create it.
+If it is a bug, create it as type `issue` or with `--complexity bug`; an internal task, as a `task` with `--nature internal`. If it is genuinely meta (SRS tooling, drafter, etc.), the developer passes
+`--bypass-srs <reason>`.
 
 ### `pendingIngestion` didn't clear after drafting
 

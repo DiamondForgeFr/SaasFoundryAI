@@ -54,6 +54,8 @@ describe('SaaSFoundryManifest drift-guard', () => {
       // `adoption`, `projection`, and `unmanagedPaths` are additive ownership
       // metadata. Their absence preserves the legacy coordinator and
       // generated-file behavior.
+      // `security` (#1386) is the same case: it records the scan the harness installed, an absent
+      // block means "nothing declared yet", and `sf update` / `sf security declare` write it.
       keys: [
         '$schema',
         'manifestVersion',
@@ -72,7 +74,8 @@ describe('SaaSFoundryManifest drift-guard', () => {
         'unmanagedPaths',
         'workflow',
         'aiRules',
-        'tools'
+        'tools',
+        'security'
       ]
     })
   })

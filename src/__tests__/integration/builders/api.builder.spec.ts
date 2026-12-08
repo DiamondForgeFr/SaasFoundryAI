@@ -47,6 +47,21 @@ describe('createApiApp (integration)', () => {
       await expect(readFile(join(tempDir, 'apps/test-project-api/.husky/pre-commit'), 'utf8')).resolves.toContain('npm run test:staged')
     })
 
+    // #1384 — each repository of a multirepo is a project of its own: it gets the dependency security scan
+    it('deposits the dependency security scan in the API repository', async () => {
+      await createApiApp(apiParams())
+
+      for (const path of [
+        'scripts/saasfoundry/dependency-scan.cjs',
+        'scripts/saasfoundry/dependency-policy.cjs',
+        'scripts/saasfoundry/dependency-report.schema.json',
+        'security/dependencies.json',
+        '.github/workflows/dependency-security.yml'
+      ]) {
+        await expectFileExists(join(tempDir, 'apps/test-project-api', path))
+      }
+    })
+
     it('should update package.json with project name', async () => {
       await createApiApp(apiParams())
 

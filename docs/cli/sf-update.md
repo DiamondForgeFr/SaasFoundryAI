@@ -66,7 +66,9 @@ The preview lists every file the real update writes, under the section that writ
 | `agentInstructions`     | The generated region of `AGENTS.md`, the host rules (`.claude/rules/`), the shared skill copies (`.agents/skills/`), the tier agents of every declared host, `.codex/hooks.json`. |
 | `harnessSettings`       | `.claude/settings.json`.                                                                                                                                                          |
 | `codexInstructionLimit` | `.codex/config.toml`.                                                                                                                                                             |
-| `manifestWrites`        | `.saasfoundry.json`, with the parts rewritten (`version`, `fileHashes`, `language`).                                                                                              |
+| `manifestWrites`        | `.saasfoundry.json`, with the parts rewritten (`version`, `fileHashes`, `language`, `security`), and `.molten/project.json` when its `ci.security` would be written.              |
+
+A dry-run report also carries `dependencyScan` (the scans the project already has and whether a real run would ask: see [A project that already has a scan](#a-project-that-already-has-a-scan)).
 
 `agentInstructions` is rendered from the project as the template or harness refresh would leave it: a skill file the refresh adds also shows its shared copy under `.agents/skills/`. Each list
 (`update`, `add`, `conflict`, `remove`) holds project-relative paths, so the files of each host read under their directory. The human-readable preview counts them per host, and the real update closes
@@ -306,6 +308,60 @@ comparison: a template change never turns a file the merge brought up to date in
 
 Preview it: `sf update --dry-run` lists the file under `harnessSettings` of the report (`merged`, `created`, `sidecar`), or in the preview of the pending `wire-delegation-capture` migration when the
 harness is still below v5.
+
+### The dependency security scan (harness v6)
+
+A project installed before the scan has none. The harness v5 → v6 migration (`add-dependency-security`) deposits `scripts/saasfoundry/dependency-scan.cjs`, `scripts/saasfoundry/dependency-policy.cjs`,
+`scripts/saasfoundry/dependency-report.schema.json` (the schema of the report the scan writes), `security/dependencies.json` and `.github/workflows/dependency-security.yml`, with the same bytes
+`sf new` writes, and records the baselines of what it wrote so the next refresh follows the CLI.
+
+- A project that already holds the scan from before its report (the same harness version 6) gets the schema file with the next `sf update`, as a new file of the harness; its workflow and script follow
+  the CLI like any other tracked file, and a copy you edited stays as it is, with the CLI's version beside it in `<path>.saasfoundry.new`.
+- A **harness-only project** with no npm lockfile and no `go.mod` gets nothing, and the update says why: the scan has nothing to read.
+- The scan is added at install time only, for now: a project that had nothing to scan then and has something later is told by `sf update` that it carries no scan, and nothing is installed. A project
+  that **already runs a scan** of its own is a different case: see [A project that already has a scan](#a-project-that-already-has-a-scan), and `sf security scan replace` to bring it the harness's
+  scan.
+- A file of that name that the harness did not write, or that you edited, stays as it is; the CLI's version goes to `<path>.saasfoundry.new`.
+- `security/dependencies.json` is yours: written when absent, never rewritten.
+- A **generated project** receives the same files through the template refresh, like any new template file.
+
+Preview it: `sf update --dry-run` lists the files in the preview of the pending `add-dependency-security` migration. The policy and what blocks are described in
+[Dependency security](/guide/dependency-security).
+
+#### Declaring the scan
+
+When the harness's scan is installed, every `sf update` declares it where tools read it: `security.scan` in `.saasfoundry.json`, and `ci.security` in the repository's `.molten/project.json` when it
+has one (never created). This is not a migration: the field is optional, and a project without it behaves as before. The step runs on every update, even when nothing else is pending, and a second run
+changes nothing.
+
+- A `security.scan` the manifest already holds is never replaced. The `ci.security` of `.molten/project.json` is added when it is missing, and only that key is written: the rest of the file stays byte
+  for byte.
+- A `ci.security` that **differs** is never overwritten silently. An interactive `sf update` asks (`replace`, `adopt` or `leave`); with `--non-interactive`, `--dry-run` or `--json` the update writes
+  nothing, shows both declarations and the command to run, `sf security declare --molten <replace|adopt|leave>`.
+- A `.molten/project.json` that cannot be read, or that is a link, is not touched and the update says so.
+- In a multirepo each repository is declared in its own manifest and its own `.molten/project.json`.
+
+Preview it: `sf update --dry-run` lists `.saasfoundry.json` (`security`) and `.molten/project.json` (`ci.security`) under `manifestWrites`, and writes nothing. The command, its choices and the shape
+of the declaration are in [`sf security`](./sf-security.md).
+
+#### A project that already has a scan
+
+A project has one dependency scan. Before the harness installs its own (the v5 → v6 migration, a template refresh, `sf new --profile harness`), `sf update` looks for one the project already has: a
+workflow job that runs a known scanner, a `security.scan` in the manifest, a `ci.security` in `.molten/project.json`. When it finds one, the harness installs no second scan.
+
+- An **interactive** `sf update` asks one question: keep the project's scan, replace it with the harness's, or decide later. The answer is recorded as `security.choice` in `.saasfoundry.json` and the
+  question is never asked again. `keep` declares the project's scan and installs nothing; `replace` removes only the whole-file scan workflows you confirm (each defaults to no) and installs the
+  harness's scan. A scan job inside a workflow that does other things is named and never edited. Later asks again at the next interactive update.
+- A **scripted** `sf update` (`--non-interactive`, `--json`) never installs a second scan, never asks and never removes anything. It names the scan it found and the commands that decide:
+  `sf security scan keep` or `sf security scan replace`.
+- `sf update --dry-run` asks and writes nothing. With `--json` it reports the scan under `dependencyScan`: the recorded `choice`, the scans `found`, `wouldAsk` (a real interactive run would ask) and
+  `harnessMayInstall`. A project with no other scan has no `dependencyScan` key.
+- Once decided, the template refresh holds the choice: in a repository where the harness installs no scan it neither re-adds the scan's files nor rewrites the ones that are there.
+- An agent that reads `sf update` or `sf status` and sees a scan with no recorded choice asks the developer once, then runs the command the developer picks. The commands that record the choice are the
+  developer's: a delegated agent is refused them.
+
+The commands, the flags and what is removable are in [`sf security scan`](./sf-security.md#sf-security-scan); the detection and the rules are in
+[Dependency security](/guide/dependency-security#a-project-that-already-has-a-scan).
 
 ### Codex instruction limit
 

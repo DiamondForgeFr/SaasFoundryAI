@@ -5,12 +5,17 @@
 
 set -e
 
-# Colors
-RED='\033[0;31m'
-GREEN='\033[0;32m'
-YELLOW='\033[1;33m'
-BLUE='\033[0;34m'
-NC='\033[0m' # No Color
+# Colors, only on a terminal and never when NO_COLOR is set (https://no-color.org, #1346): a tool that runs this
+# script and reads its messages gets plain text. stdout and stderr are checked apart, since messages go to both:
+# RED and the others colour what goes to stdout, ERR_RED and the others what goes to stderr.
+RED='' GREEN='' YELLOW='' BLUE='' NC=''
+if [[ -z "${NO_COLOR:-}" && -t 1 ]]; then
+  RED='\033[0;31m' GREEN='\033[0;32m' YELLOW='\033[1;33m' BLUE='\033[0;34m' NC='\033[0m'
+fi
+ERR_RED='' ERR_GREEN='' ERR_YELLOW='' ERR_BLUE='' ERR_NC=''
+if [[ -z "${NO_COLOR:-}" && -t 2 ]]; then
+  ERR_RED='\033[0;31m' ERR_GREEN='\033[0;32m' ERR_YELLOW='\033[1;33m' ERR_BLUE='\033[0;34m' ERR_NC='\033[0m'
+fi
 
 # Get command
 COMMAND=$1
@@ -37,7 +42,7 @@ except:
       CREDENTIALS_FILE="$CREDENTIALS_DIR/$ACCOUNT_NAME.env"
       if [[ -f "$CREDENTIALS_FILE" ]]; then
         source "$CREDENTIALS_FILE"
-        echo -e "${BLUE}Using Linear account: $ACCOUNT_NAME${NC}" >&2
+        echo -e "${ERR_BLUE}Using Linear account: $ACCOUNT_NAME${ERR_NC}" >&2
         return
       fi
     fi
@@ -48,7 +53,7 @@ except:
   if [[ -f "$SCRIPT_DIR/.env" ]]; then
     source "$SCRIPT_DIR/.env"
   else
-    echo -e "${RED}Error: No Linear credentials found${NC}" >&2
+    echo -e "${ERR_RED}Error: No Linear credentials found${ERR_NC}" >&2
     echo "Run: sf tools add linear <account-name>" >&2
     exit 1
   fi

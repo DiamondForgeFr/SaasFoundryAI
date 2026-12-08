@@ -6,6 +6,33 @@ Le format suit [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/) et le pr
 
 ## [Non publié]
 
+## [1.5.0] - 2026-12-08
+
+Chaque projet reçoit désormais un scan de sécurité des dépendances : il les vérifie contre une politique qui appartient au projet, tourne en CI et écrit un rapport que les outils et les pipelines
+savent lire. Un projet qui lance déjà un scanner garde un seul scan, et le développeur choisit lequel.
+
+### Ajouts
+
+- Le harness installe un scan des dépendances, son fichier de politique `security/dependencies.json`, que le projet possède et modifie, et un workflow Dependency security qui le lance en CI. Un
+  résultat ne fait échouer le contrôle que si la politique le bloque, et un scan qui ne peut pas conclure le fait échouer aussi ([#1384](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1384)).
+- Le scan écrit son rapport dans des fichiers lisibles par une machine, la CI les dépose comme artefact, et le format du rapport et son schéma sont documentés en anglais et en français
+  ([#1385](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1385)).
+- Le scan est déclaré dans le manifeste (`security.scan`) et dans `.molten/project.json` (`ci.security`), où les autres outils le lisent. `sf security declare` l'enregistre et `sf security status`
+  l'affiche ([#1386](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1386)).
+- Un seul scan par projet : quand un projet lance déjà un scanner en CI, `sf update` demande une fois s'il faut le garder ou le remplacer par le scan du harness, et enregistre la réponse.
+  `sf security scan keep|replace|status|clear` la modifie ensuite, rien n'est installé ni supprimé sans ce choix, et `sf status` l'affiche
+  ([#1387](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1387)).
+
+### Corrections
+
+- Les projets générés passent de nouveau leur audit de production, sans l'alerte cross-spawn ([#1377](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1377)).
+- Le garde-fou SRS des tickets ne demande une source SRS qu'aux tickets de fonctionnalité : les bugs et les tâches internes n'ont plus besoin de `--bypass-srs`
+  ([#1380](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1380)).
+- `.claude/settings.json` garde son hook SRS `UserPromptSubmit` pendant une CI locale ([#1382](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1382)).
+- `sf status` et `sf workflow show` avertissent quand la CI locale lance un job dont la liste enregistrée du garde-fou omet le statut `local-<job>`
+  ([#1388](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1388)).
+- `workflow-cli.sh` et `github-projects-cli.sh` n'affichent des couleurs que dans un terminal et respectent `NO_COLOR` ([#1346](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1346)).
+
 ## [1.4.0] - 2026-11-30
 
 Les projets générés peuvent terminer l'inscription et les invitations en local : le module email embarque désormais un serveur mail de développement, ces parcours n'ont plus besoin de MailerSend en

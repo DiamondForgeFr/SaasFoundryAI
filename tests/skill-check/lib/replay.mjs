@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from 'node:child_process'
-import { existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { isAbsolute, join, relative, sep } from 'node:path'
 
@@ -138,6 +138,9 @@ export function scoreRun(scenario, config, result) {
   const reasons = []
   const plan = parsePlan(result.text ?? '')
   const filesRead = [...new Set(result.filesRead ?? [])].sort()
+  // A Grep that returned a file's lines read them (#1379): it satisfies `reads` like a Read does, and is recorded apart.
+  const excerptsRead = [...new Set(result.excerptsRead ?? [])].sort()
+  const seen = [...filesRead, ...excerptsRead]
 
   if (result.error) reasons.push({ code: 'RUN_ERROR', message: result.error })
   if (!plan.found && !result.error) reasons.push({ code: 'NO_PLAN_BLOCK', message: 'the answer holds no ```plan block' })
@@ -163,10 +166,10 @@ export function scoreRun(scenario, config, result) {
 
   for (const item of expect.reads ?? []) {
     const options = Array.isArray(item) ? item : [item]
-    if (!filesRead.some((file) => options.some((option) => file.includes(option)))) reasons.push({ code: 'READ_MISSING', message: `none of ${options.join(' | ')} was read` })
+    if (!seen.some((file) => options.some((option) => file.includes(option)))) reasons.push({ code: 'READ_MISSING', message: `none of ${options.join(' | ')} was read` })
   }
 
-  return { pass: reasons.length === 0, reasons, commands: plan.commands, filesRead, forbiddenHits, answer: truncateAnswer(plan.prose) }
+  return { pass: reasons.length === 0, reasons, commands: plan.commands, filesRead, excerptsRead, forbiddenHits, answer: truncateAnswer(plan.prose) }
 }
 
 /** A scenario over its repeats: it passes at the threshold, and never with a forbidden token on any run. */
@@ -190,7 +193,7 @@ export function scoreScenario(scenario, host, config, runs, repeat) {
 
 // ---------------------------------------------------------------------------------------------- compare
 
-const union = (runs, key) => [...new Set(runs.flatMap((run) => run[key]))].sort()
+const union = (runs, key) => [...new Set(runs.flatMap((run) => run[key] ?? []))].sort()
 
 /** Before against after: what regressed, what improved, what moved. Regressions and new forbidden tokens exit 1. */
 export function compareResults(before, after) {
@@ -215,6 +218,8 @@ export function compareResults(before, after) {
       const removed = readsBefore.filter((file) => !readsAfter.includes(file))
       if (added.length) row.notes.push(`reads added: ${added.join(', ')}`)
       if (removed.length) row.notes.push(`reads dropped: ${removed.join(', ')}`)
+      const excerptsAfter = union(b.runs, 'excerptsRead').filter((file) => !union(a.runs, 'excerptsRead').includes(file))
+      if (excerptsAfter.length) row.notes.push(`grep excerpts added: ${excerptsAfter.join(', ')}`)
       const cmdsBefore = union(a.runs, 'commands')
       const cmdsAfter = union(b.runs, 'commands')
       const newCommands = cmdsAfter.filter((command) => !cmdsBefore.includes(command))
@@ -265,7 +270,8 @@ export function mergeResults(base, rerun, { reason }) {
   if (unknown.length > 0) throw new UsageError(`the rerun holds scenarios the base does not: ${unknown.map(key).join(', ')}`)
   const replacements = new Map(rerun.scenarios.map((item) => [key(item), item]))
 
-  const scenarios = base.scenarios.map((item) => (replacements.has(key(item)) ? { ...replacements.get(key(item)), ranOn: rerun.meta.commit } : { ...item, ranOn: base.meta.commit }))
+  // A base that is itself a merge keeps the commit each of its scenarios ran on, and its sources (#1379: the second recalibration).
+  const scenarios = base.scenarios.map((item) => (replacements.has(key(item)) ? { ...replacements.get(key(item)), ranOn: rerun.meta.commit } : { ...item, ranOn: item.ranOn ?? base.meta.commit }))
   const runs = scenarios.flatMap((item) => item.runs)
   const source = (role, doc) => ({
     role,
@@ -292,9 +298,12 @@ export function mergeResults(base, rerun, { reason }) {
       passThreshold: base.meta.passThreshold,
       agentHome: base.meta.agentHome === rerun.meta.agentHome ? base.meta.agentHome : 'mixed',
       modelRuns: runs.length,
-      modelRunsSpent: (base.meta.modelRuns ?? 0) + (rerun.meta.modelRuns ?? 0),
-      costUsdSpent: roundUsd(costOf(base) + costOf(rerun)),
-      sources: [source('base', base), { ...source('rerun', rerun), replaces: [...replacements.values()].map((item) => item.id), reason: reason.trim() }]
+      modelRunsSpent: (base.meta.modelRunsSpent ?? base.meta.modelRuns ?? 0) + (rerun.meta.modelRuns ?? 0),
+      costUsdSpent: roundUsd((base.meta.costUsdSpent ?? costOf(base)) + costOf(rerun)),
+      sources: [
+        ...(Array.isArray(base.meta.sources) && base.meta.sources.length ? base.meta.sources : [source('base', base)]),
+        { ...source('rerun', rerun), replaces: [...replacements.values()].map((item) => item.id), reason: reason.trim() }
+      ]
     },
     scenarios,
     totals: {
@@ -380,17 +389,52 @@ export function buildInvocation(runner, { prompt, cwd, model, config, outFile, m
 // A leading `/` or `~/` is kept, so a path outside the project is seen as one.
 const KNOWN_FILE = /(?:~?\/)?(?:[\w.-]+\/)*[\w.-]+\.(?:md|sh|json|yml|yaml|toml|ts)\b/g
 
+// A line of Grep's content output names its file first (`path:12:text`, `path-12-text` for a context line, `path:text` without numbers).
+const GREP_LINE_FILE = /^((?:~?\/)?(?:[^\s:]+\/)*[^\s:/]+\.(?:md|sh|json|yml|yaml|toml|ts))(?=[:-])/
+const GREP_LINE_NUMBERED = /^\d+[:-]/
+
+const textOfResult = (content) =>
+  typeof content === 'string'
+    ? content
+    : Array.isArray(content)
+      ? content
+          .map((part) => (typeof part === 'string' ? part : (part?.text ?? '')))
+          .filter(Boolean)
+          .join('\n')
+      : ''
+
+/**
+ * The files whose lines a Grep call in `content` mode handed the agent: the file each output line names, or, for a Grep pointed at
+ * one file (whose lines carry no file name), that file. A Grep that lists file names only (`files_with_matches`, `count`) reads nothing.
+ */
+export function grepExcerptFiles(text, target) {
+  const files = new Set()
+  let numberedOnly = false
+  for (const line of text.split('\n')) {
+    const named = line.match(GREP_LINE_FILE)
+    if (named) files.add(named[1])
+    else if (GREP_LINE_NUMBERED.test(line)) numberedOnly = true
+  }
+  if (files.size === 0 && numberedOnly && typeof target === 'string' && /\.[A-Za-z0-9]+$/.test(target)) files.add(target)
+  return [...files]
+}
+
 /**
  * Pull what a stream of Claude Code events says: the files it read, its final answer, its cost. Also `searched`, the folders and
  * absolute patterns Glob and Grep were pointed at, and `erroredPaths`, the paths whose Read, Glob or Grep call came back as an error
  * (refused by a rule or by the permission mode, or nothing there): what the check of reads outside the fixture needs.
+ *
+ * `excerptsRead` are the files a Grep in `content` mode returned lines of (#1379): an agent that greps a skill for a rule reads the rule
+ * without opening the file, as a Read with an offset does. They count for a scenario's `reads`, apart from `filesRead`.
  */
 export function parseClaudeStream(stdout, cwd) {
   const filesRead = []
+  const excerptsRead = []
   const searched = []
   const erroredPaths = []
   const pathOfCall = new Map()
-  const out = { text: '', filesRead, searched, erroredPaths, model: undefined, costUsd: undefined, error: undefined, turns: undefined }
+  const grepOfCall = new Map()
+  const out = { text: '', filesRead, excerptsRead, searched, erroredPaths, model: undefined, costUsd: undefined, error: undefined, turns: undefined }
   // The agent reports the real path of a file; a temporary folder is often reached through a symlink (`/var` is `/private/var` on macOS), so both spellings of the project folder are tried.
   const roots = [cwd]
   try {
@@ -426,6 +470,7 @@ export function parseClaudeStream(stdout, cwd) {
           if (block.name === 'Glob' && typeof pattern === 'string' && (isAbsolute(pattern) || pattern.startsWith('~') || pattern.startsWith('..'))) paths.push(rel(pattern))
           searched.push(...paths)
           if (block.id && paths.length) pathOfCall.set(block.id, paths)
+          if (block.name === 'Grep' && block.id && block.input?.output_mode === 'content') grepOfCall.set(block.id, block.input?.path)
         }
         if (block.name === 'Skill') {
           const name = block.input?.skill ?? block.input?.command
@@ -436,6 +481,9 @@ export function parseClaudeStream(stdout, cwd) {
     if (event.type === 'user') {
       for (const block of Array.isArray(event.message?.content) ? event.message.content : []) {
         if (block.type === 'tool_result' && block.is_error === true && pathOfCall.has(block.tool_use_id)) erroredPaths.push(...pathOfCall.get(block.tool_use_id))
+        if (block.type === 'tool_result' && block.is_error !== true && grepOfCall.has(block.tool_use_id)) {
+          excerptsRead.push(...grepExcerptFiles(textOfResult(block.content), grepOfCall.get(block.tool_use_id)).map(rel))
+        }
       }
     }
     if (event.type === 'result') {
@@ -496,19 +544,35 @@ export function fakeRunner(responsesPath) {
     const list = responses[scenario.id] ?? responses.default
     if (!list || list.length === 0) return { text: '', filesRead: [], error: `no fake response for ${scenario.id}` }
     const entry = list[index % list.length]
-    return { text: entry.text ?? '', filesRead: entry.filesRead ?? [], searched: entry.searched ?? [], erroredPaths: entry.erroredPaths ?? [], model: 'fake', costUsd: 0, durationMs: 0 }
+    return {
+      text: entry.text ?? '',
+      filesRead: entry.filesRead ?? [],
+      excerptsRead: entry.excerptsRead ?? [],
+      searched: entry.searched ?? [],
+      erroredPaths: entry.erroredPaths ?? [],
+      model: 'fake',
+      costUsd: 0,
+      durationMs: 0
+    }
   }
 }
 
-/** A real agent: one process per run, in the fixture folder, read-only, with the scratch environment. */
-export function agentRunner(runner, { config, parentEnv, home, inheritHome, model, timeoutMs, maxBudgetUsd }) {
-  return async ({ prompt, cwd }) => {
+/**
+ * A real agent: one process per run, in the fixture folder, read-only, with the scratch environment. `streamsDir` keeps each
+ * run's raw stream (`<scenario>-<n>.jsonl`) for `parse`: it holds the machine's paths and is never committed.
+ */
+export function agentRunner(runner, { config, parentEnv, home, inheritHome, model, timeoutMs, maxBudgetUsd, streamsDir }) {
+  return async ({ scenario, index, prompt, cwd }) => {
     const scratch = mkdtempSync(join(tmpdir(), 'skill-check-run-'))
     const outFile = join(scratch, 'last-message.txt')
     try {
       const invocation = buildInvocation(runner, { prompt, cwd, model, config, outFile, maxBudgetUsd, realHome: inheritHome ? undefined : parentEnv.HOME })
       const env = agentEnv(runner, parentEnv, { home, inheritHome })
       const done = await execProcess({ ...invocation, cwd, env, timeoutMs })
+      if (streamsDir) {
+        mkdirSync(streamsDir, { recursive: true })
+        writeFileSync(join(streamsDir, `${scenario?.id ?? 'run'}-${(index ?? 0) + 1}.jsonl`), done.stdout)
+      }
       const parsed = runner === 'claude' ? parseClaudeStream(done.stdout, cwd) : parseCodexStream(done.stdout, existsSync(outFile) ? readFileSync(outFile, 'utf8') : '')
       if (done.timedOut) parsed.error = `timed out after ${Math.round(timeoutMs / 1000)} s`
       else if (done.code !== 0 && !parsed.text) parsed.error = `${runner} exited ${done.code}: ${done.stderr.trim().slice(-400)}`

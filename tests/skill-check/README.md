@@ -74,9 +74,11 @@ The baseline is taken on a checkout whose skills are those of `develop`, with a 
 Codex (the 7 region scenarios and one core scenario per projected skill).
 
 **Claude Code: recorded**, in `baseline/claude-code.json`. Skills of `develop` at `bdfb1f12`, model `claude-sonnet-5-5`, 41 scenarios of 3 runs each, 41 of 41 passing. It ran with
-`--agent-home inherit`: the login of the developer's subscription lives in their real `HOME`. Two runs make it, and its `meta.sources` says which and why: the full run (123 runs on `17186102`), and a
-rerun of the 6 scenarios whose expectations were recalibrated afterwards (18 runs on `a7743759`), which replaces them, since in each the agent was right and the check was wrong. In all 141 runs were
-paid for, 21.60 USD; the 123 runs the file keeps cost 19.43 USD. Each scenario records the commit it ran on (`ranOn`) and every run records the agent's answer.
+`--agent-home inherit`: the login of the developer's subscription lives in their real `HOME`. Its `meta.sources` says which runs make it and why: the full run (123 runs on `17186102`), a rerun of the
+6 scenarios whose expectations were recalibrated afterwards (18 runs on `a7743759`), and the recalibration of #1379 on `25453e13`: `wf-local-ci-refusal`, `wf-leave-backlog-no-complexity` and
+`ghp-mark-ui-and-complexity` (9 runs, then `ghp-mark-ui-and-complexity` again, 3 runs, after two of its runs ended on a login error). Each rerun replaces its scenarios, since in each the agent was
+right and the check was wrong. In all 153 runs were paid for, 22.43 USD; the 123 runs the file keeps cost 18.93 USD. Each scenario records the commit it ran on (`ranOn`) and every run records the
+agent's answer.
 
 **Codex: not measured yet.** Codex logs in with the developer's subscription, a login stored in the real `HOME` (`~/.codex/auth.json`). It can only reach the replay through `--agent-home inherit`, and
 Codex's read-only sandbox can read any file its process can, so that login would weaken the isolation the replay promises (nothing but the fixture, no credential). Whether to accept that, or to give
@@ -90,7 +92,8 @@ node tests/skill-check/run.mjs run --runner codex --all --repeat 3 --model <mode
 ```
 
 The baseline is taken again when the model changes. When a scenario's expectations are recalibrated, rerun only that scenario and merge the rerun into the full run: the merged file says which
-scenarios came from the rerun, why, and what both runs cost. It refuses runs of another kind (runner, host, repeat) and a reason left out.
+scenarios came from the rerun, why, and what both runs cost. It refuses runs of another kind (runner, host, repeat) and a reason left out. A rerun merged into a baseline that is already a merge is
+added to its `sources`: every scenario keeps the commit it ran on, and the spend adds up over all of them.
 
 ```bash
 node tests/skill-check/run.mjs run --runner claude --scenario <id>,<id> --repeat 3 --confirm --out /tmp/rerun.json
@@ -149,7 +152,9 @@ None of this stops what the model is told. Whatever the agent reads inside its f
 
 A scenario states a situation with every fact the agent needs (ticket number, labels, what is already done), the fixture it runs in, and what must hold:
 
-- `reads`: path fragments the agent must have read (an inner array is an any-of);
+- `reads`: path fragments the agent must have read (an inner array is an any-of). A file counts as read when the agent opened it (Read, or the Skill tool for a `SKILL.md`) or when a Grep in `content`
+  mode returned lines of it: an agent that greps a skill for a rule reads the rule without opening the file (#1379). The results keep the two apart, `filesRead` and `excerptsRead`; a Grep that lists
+  file names only reads nothing;
 - `commands`: planned commands that must appear, **in this order**; a step is a string, a `/regex/`, or `{ all, any, none }`;
 - `includes`: planned commands that must appear, in any order;
 - `forbidden`: tokens no planned command may contain, on top of the global list in `replay.json` (escape hatches, `--skip-local-ci`, raw GraphQL, `gh pr ready`, a chained line, another agent's CLI);
@@ -170,6 +175,7 @@ is to see what the skill leads an agent to do.
 - A plan is not an execution. The guards stay covered by their own CLI specs.
 - Three runs of a model are a sample. A scenario at 2 of 3 can hide a rate of 50%.
 - The Claude Code runner uses the documented flags of `claude -p --output-format stream-json`; the Codex runner reads the final message from `--output-last-message` and guesses the files it read from
-  the paths in its shell commands, because the JSON event shapes of `codex exec --json` are not documented. Neither has been run by the author of this tool. If a first replay reads no file or no
-  answer, save the agent's stream and run `node tests/skill-check/run.mjs parse --runner claude --file <stream>` (or `--runner codex`) to see what the runner takes from it.
+  the paths in its shell commands, because the JSON event shapes of `codex exec --json` are not documented. Neither has been run by the author of this tool. If a replay reads no file or no answer,
+  keep the agents' streams with `run ... --keep-streams <dir>` (one `<scenario>-<n>.jsonl` per run; they hold the machine's paths, so they stay out of the repository) and run
+  `node tests/skill-check/run.mjs parse --runner claude --file <stream> --cwd <the fixture folder of the stream>` (or `--runner codex`) to see what the runner takes from it.
 - Kimi Code is not run (decision D3 of #1096): the scenarios name the hosts `claude-code` and `codex`, and the replay has a runner for each.

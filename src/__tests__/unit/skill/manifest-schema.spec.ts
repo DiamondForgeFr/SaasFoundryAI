@@ -6,6 +6,9 @@ import addFormats from 'ajv-formats'
 import { TICKET_DELIVERY_DECISIONS } from '../../../harness/delegation'
 import { ROUTING_EFFORTS, ROUTING_PROVIDERS, TASK_KINDS, routingOverrideIssues } from '../../../harness/routing-grid'
 import { SHELL_SHAPE_MODES } from '../../../harness/shell-guard-mode'
+import { SCAN_CHOICES } from '../../../installers/dependency-security-choice'
+import { REPORT_FORMATS, harnessScanDeclaration } from '../../../security/scan-declaration'
+import { SRS_EXEMPT_KINDS } from '../../../srs/ticket-gate'
 
 // Regression guard for #286: the JSON Schema is the single source of truth
 // for `.saasfoundry.json`. If a canonical shape from manifest-schema.md stops
@@ -384,5 +387,103 @@ describe('saasfoundry-manifest.schema.json — the guard hook shell shape mode (
   it('does not bump the manifest version or add a migration: the harness block stays version-agnostic', () => {
     expect(schema.properties.modules.properties.harness.required).toEqual(['version'])
     expect(schema.properties.modules.properties.harness.properties.version.minimum).toBe(0)
+  })
+})
+
+describe('saasfoundry-manifest.schema.json — the SRS ticket gate (#1380)', () => {
+  const srs = (ticketGate?: unknown) => ({ ...baseManifest, tools: { srs: { enabled: true, backend: 'notion', ...(ticketGate === undefined ? {} : { ticketGate }) } } })
+
+  it('accepts an SRS block that records no gate — the shape every existing project is in', () => {
+    expect(validate(srs())).toBe(true)
+  })
+
+  it.each([[[]], [['bug']], [['bug', 'internal-task', 'task']]])('accepts the exempt list %j', (exempt) => {
+    expect(validate(srs({ exempt }))).toBe(true)
+  })
+
+  it.each([
+    ['a story', { exempt: ['story'] }],
+    ['an epic', { exempt: ['epic'] }],
+    ['a repeated kind', { exempt: ['bug', 'bug'] }],
+    ['a bare string', { exempt: 'bug' }]
+  ])('rejects %s', (_, ticketGate) => {
+    expect(validate(srs(ticketGate))).toBe(false)
+  })
+
+  it('names exactly the kinds the command records', () => {
+    expect(schema.definitions.srsToolConfig.properties.ticketGate.properties.exempt.items.enum).toEqual([...SRS_EXEMPT_KINDS])
+  })
+})
+
+describe('saasfoundry-manifest.schema.json — the declared dependency scan (#1386)', () => {
+  const withScan = (scan: unknown) => ({ ...baseManifest, security: { scan } })
+
+  it('accepts a manifest that declares no scan — the shape every existing project is in, so no migration', () => {
+    expect(validate(baseManifest)).toBe(true)
+    expect(validate({ ...baseManifest, security: {} })).toBe(true)
+  })
+
+  it('accepts the declaration the harness makes', () => {
+    expect(validate(withScan(harnessScanDeclaration()))).toBe(true)
+  })
+
+  it.each([
+    ['checks alone', { checks: ['Dependency security'] }],
+    ['a report with an artifact alone', { checks: ['Scan'], report: { artifact: 'scan-*' } }],
+    ['dependency files', { checks: ['Scan'], dependencyfiles: ['security/*.json'] }]
+  ])('accepts %s', (_, scan) => {
+    expect(validate(withScan(scan))).toBe(true)
+  })
+
+  it.each([
+    ['no checks', {}],
+    ['an empty list of checks', { checks: [] }],
+    ['a blank check', { checks: ['  '] }],
+    ['checks that are not a list', { checks: 'Scan' }],
+    ['a report without an artifact', { checks: ['Scan'], report: { file: 'report.json' } }],
+    ['a blank artifact', { checks: ['Scan'], report: { artifact: ' ' } }],
+    ['an unknown report format', { checks: ['Scan'], report: { artifact: 'a', format: 'sarif' } }],
+    ['an unknown key of the report', { checks: ['Scan'], report: { artifact: 'a', path: 'x' } }],
+    ['a blank dependency file', { checks: ['Scan'], dependencyfiles: [''] }],
+    ['an unknown key of the scan', { checks: ['Scan'], jobs: [] }]
+  ])('rejects %s', (_, scan) => {
+    expect(validate(withScan(scan))).toBe(false)
+  })
+
+  it('rejects a key beside scan and choice', () => {
+    expect(validate({ ...baseManifest, security: { scan: harnessScanDeclaration(), mode: 'keep' } })).toBe(false)
+  })
+
+  it('names exactly the report formats MoltenTerm reads and the command checks', () => {
+    expect(schema.definitions.dependencyScanDeclaration.properties.report.properties.format.enum).toEqual([...REPORT_FORMATS])
+  })
+})
+
+describe('saasfoundry-manifest.schema.json — the recorded scan choice (#1387)', () => {
+  const withChoice = (choice: unknown, scan?: unknown) => ({ ...baseManifest, security: { ...(scan ? { scan } : {}), choice } })
+  const AT = '2026-12-08T09:00:00.000Z'
+
+  it.each([['harness'], ['project']])('accepts a developer who chose %s, with or without a declared scan', (which) => {
+    expect(validate(withChoice({ scan: which, decidedAt: AT }))).toBe(true)
+    expect(validate(withChoice({ scan: which, decidedAt: AT }, harnessScanDeclaration()))).toBe(true)
+  })
+
+  it('stays optional, so no manifest needs a migration: a security block with no choice still validates', () => {
+    expect(validate({ ...baseManifest, security: { scan: harnessScanDeclaration() } })).toBe(true)
+  })
+
+  it.each([
+    ['a choice with no answer', { decidedAt: AT }],
+    ['a choice with no date', { scan: 'harness' }],
+    ['an unknown answer', { scan: 'both', decidedAt: AT }],
+    ['a date that is not one', { scan: 'project', decidedAt: 'yesterday' }],
+    ['an unknown key', { scan: 'project', decidedAt: AT, reason: 'we like ours' }],
+    ['a choice that is a bare string', 'keep']
+  ])('rejects %s', (_, choice) => {
+    expect(validate(withChoice(choice))).toBe(false)
+  })
+
+  it('names exactly the two answers the command records', () => {
+    expect(schema.definitions.dependencyScanChoice.properties.scan.enum).toEqual([...SCAN_CHOICES])
   })
 })

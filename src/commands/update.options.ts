@@ -9,8 +9,11 @@ import type { Answers, DbCredentials, S3Credentials } from '../types'
 import { parseWorkflowFlag } from './workflow-flag'
 
 export type ConflictStrategy = 'keep' | 'replace' | 'save-new'
-/** The parts of a manifest an update rewrites: the CLI version it follows, the file baselines, the language block. */
-export type ManifestWriteChange = 'version' | 'fileHashes' | 'language'
+/**
+ * What an update rewrites in a file it keeps: the CLI version a manifest follows, its file baselines, its language block, and the scan
+ * declaration (`security` of a manifest, `ci.security` of `.molten/project.json`).
+ */
+export type ManifestWriteChange = 'version' | 'fileHashes' | 'language' | 'security' | 'ci.security'
 export type UpdateTargetProfile = 'full'
 
 export interface UpdateCommandOptions {
@@ -122,6 +125,16 @@ export interface UpdateDryRunReport {
       }
   /** Module migrations the real update would run, with what each would change (#938). */
   moduleMigrations?: PendingModuleMigrations[]
+  /**
+   * One dependency scan per project (#1387): the scans the project already has besides the harness's, the developer's recorded choice, whether the
+   * real update would ask (interactively, once) and whether the harness may install its own. Absent when the project has no other scan and no choice.
+   */
+  dependencyScan?: {
+    choice?: 'harness' | 'project'
+    found: Array<{ repository: string; source: 'workflow' | 'declaration'; path: string; check: string; scanner: string }>
+    wouldAsk: boolean
+    harnessMayInstall: boolean
+  }
   /**
    * What the real update would merge into `.claude/settings.json` (#935): the delegation capture hooks and
    * the harness permissions, kept current on every update. Absent when nothing would change, and when a

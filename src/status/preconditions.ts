@@ -5,6 +5,7 @@ import type { HarnessAgent } from '../harness/agent-registry'
 import { CAPTURE_ERROR_WINDOW_DAYS } from '../harness/capture-errors'
 import { hookCliText } from '../harness/hook-cli'
 import { BOOTSTRAP_COMMAND } from '../installers/harness-provisioning'
+import { srsTicketGateOf, srsTicketGateSummary } from '../srs/ticket-gate'
 import { boardRemediation, isMissingBoard } from '../utils/workflow-board'
 import { appPaths, type StatusReport } from './collect'
 import { CODEX_INSTRUCTION_LIMIT, compareCliVersions, compareVersions, MIN_CLAUDE_CODE_VERSION } from './instruction-diagnostics'
@@ -78,11 +79,12 @@ function checkSrs(report: StatusReport): Precondition {
       name: 'srs',
       description: 'SRS module installed',
       status: 'warn',
-      details: `Backend ${srs.backend} enabled but rootPage missing`,
+      details: `Backend ${srs.backend} enabled but rootPage missing; ${srsTicketGateSummary(srsTicketGateOf(report.manifest))}`,
       remediation: 'Run `sf update --add-modules srs` to finalize SRS setup.'
     }
   }
-  return { name: 'srs', description: 'SRS module installed', status: 'ok', details: `${srs.backend} → ${srs.rootPage.name}` }
+  // The board CLI refuses a ticket without an SRS page on this project unless its kind is exempt (#1380): say which
+  return { name: 'srs', description: 'SRS module installed', status: 'ok', details: `${srs.backend} → ${srs.rootPage.name}; ${srsTicketGateSummary(srsTicketGateOf(report.manifest))}` }
 }
 
 function checkGit(report: StatusReport): Precondition {
@@ -539,7 +541,26 @@ function checkCliBuild(report: StatusReport): Precondition | undefined {
   return { name, description, status: 'ok', details: `dist/index.js built ${new Date(distMtimeMs).toISOString()}` }
 }
 
+/**
+ * One dependency scan per project (#1387): a project that already runs a scan and never said whether to keep it has no second scan from the
+ * harness, and the scan the harness would add is waiting for the developer. A `warn`, only in that case, so a project that decided (or has no scan
+ * of its own) shows no line. It reads local files only, so it holds with `--no-network`.
+ */
+function checkDependencyScanChoice(report: StatusReport): Precondition | undefined {
+  const scan = report.dependencyScan
+  if (!report.manifest || !scan || scan.choice || !scan.found || scan.found.length === 0) return undefined
+  const checks = [...new Set(scan.found.map((found) => found.check))].join('; ')
+  return {
+    name: 'dependencyScan',
+    description: 'One dependency scan per project',
+    status: 'warn',
+    details: `${checks} found and no choice recorded: the harness installs no second scan beside it`,
+    remediation: "Ask the developer whether to keep the project's scan or replace it with the harness's, then run `sf security scan keep` or `sf security scan replace`."
+  }
+}
+
 export function evaluatePreconditions(report: StatusReport): Precondition[] {
+  const dependencyScanChoice = checkDependencyScanChoice(report)
   const ghRepository = checkGhRepository(report)
   const cliVersion = checkCliVersion(report)
   const cliBuild = checkCliBuild(report)
@@ -561,6 +582,7 @@ export function evaluatePreconditions(report: StatusReport): Precondition[] {
     ...(personalSkills ? [personalSkills] : []),
     checkGuardHook(report),
     checkCaptureErrors(report),
+    ...(dependencyScanChoice ? [dependencyScanChoice] : []),
     checkDependencies(report),
     checkDatabase(report),
     checkOrmClient(report)

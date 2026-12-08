@@ -245,6 +245,9 @@ Never mutate the board directly to bypass a rejected transition. The rejection i
 
 In v1, `sf workflow validate` checks local manifest fields only. It does not compare remote board options, so inspect the configured board separately after changing statuses.
 
+The workflow and board scripts colour their messages only when they write to a terminal, stdout and stderr checked apart: a tool that runs them and reads their output gets plain text. Set `NO_COLOR`
+to any non-empty value ([no-color.org](https://no-color.org)) to turn colour off on a terminal too.
+
 ## Manifest contract
 
 ```json
@@ -312,11 +315,14 @@ legitimate command and sends the agent back to you, and a hook refuses the agent
 | `SF_WORKFLOW_BYPASS_PR_EXISTENCE_GUARD=1`                                                  | Requires a matching open PR (draft or ready) for Human testing and In review |
 | `SF_WORKFLOW_BYPASS_PR_MERGED_GUARD=1`                                                     | Requires a verified merged PR before Done                                    |
 | `SF_WORKFLOW_BYPASS_BRANCH_GUARD=1` on `git commit` or `git push`                          | The git hooks' branch guard: work lands on a branch the workflow names       |
-| `--bypass-srs <reason>` on `create-ticket`, `create-subtask`, `create-epic`                | Rule 8: tickets of an SRS-enabled project come from the SRS spawner          |
+| `--bypass-srs <reason>` on `create-ticket`, `create-subtask`, `create-epic`                | Rule 8: a ticket of no exempt kind comes from the SRS spawner                |
 | `--bypass-reason <text>` on `srs-cli.sh spawn`                                             | Sets the `--bypass-srs` reason of spawned tickets; disables no check         |
 | `--skip-local-ci "<reason>"` on `create-pr`, `ready-pr`, `update-status … "Human testing"` | Requires the local CI statuses to be green on the head commit                |
 | `SF_CACHE_BUST=1`                                                                          | Not a guard: refetches the cached board schema                               |
 | `SF_DISABLE_SRS_HOOK=1`                                                                    | Not a guard: silences the SRS intent-detector reminder                       |
+
+Rule 8 needs no hatch for a ticket of an exempt kind: by default a bug (type `issue`, or `--complexity bug`) and an internal task (`task --nature internal`), which the CLI records on the ticket as
+`srs-exempt: <kind>`. The developer sets the exempt kinds with `sf srs ticket-gate exempt <bug|internal-task|task...|none>`; `sf status` prints them. A story and an epic are never exempt.
 
 `--bypass-srs` and `--skip-local-ci` carry a mandatory reason. The reason is the record: choose a grep-able token such as `meta-srs-tooling`. `--bypass-srs` posts it on the created ticket and
 `--skip-local-ci` writes it on the pull request (or on the ticket when no pull request can carry it). The legitimate and illegitimate uses of each hatch, and the record to leave, are in

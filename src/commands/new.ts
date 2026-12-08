@@ -8,6 +8,7 @@ import terminalLink from 'terminal-link'
 import { commitBootstrap, describeBootstrapCommit } from '../builders/bootstrap-commit'
 import { inquirerRenderer } from '../config-engine/renderers/inquirer.renderer'
 import { runConfigSession } from '../config-engine/session'
+import { foundScanNotice, pendingScanQuestion, scanGate } from '../installers/dependency-security-choice'
 import { emailInstallerMeta } from '../installers/email.installer'
 import { computeHarnessFileHashes, harnessInstallerMeta, installHarness } from '../installers/harness.installer'
 import { describeBranchProvision, ensureWorkingBranch, provisionWorkflowLabels } from '../installers/harness-provisioning'
@@ -23,6 +24,8 @@ import { startBackend, startFrontend, startMonorepoApps, waitForServer } from '.
 import { bootstrapSrs } from '../runners/srs.runner'
 import { getHuskySetupCommand, openTerminal } from '../runners/terminal.runner'
 import { languageConfigFromAnswers } from '../language'
+import { declareNotices, declareProjectScan } from '../security/declare'
+import { applyScanChoice, askScanQuestion, describeChoiceResult, type ScanQuestionResult } from '../security/scan-choice'
 import { targetManifestVersion } from '../migrations/manifest/registry'
 import { resolvePorts } from '../ports'
 import { renderTechnicalStack } from '../renderers/technical-stack.renderer'
@@ -66,7 +69,7 @@ export async function newCommand(opts: NewCommandOptions = {}) {
   // Harness profile: install the AI harness onto the existing repository and
   // stop — no scaffold, no project directory, no post-setup services.
   if (startProjectAnswers.profile === 'harness') {
-    await runHarnessInstall(startProjectAnswers)
+    await runHarnessInstall(startProjectAnswers, { nonInteractive })
     return
   }
 
@@ -226,6 +229,8 @@ export async function newCommand(opts: NewCommandOptions = {}) {
         harness: { ...manifest.modules?.harness, version: manifest.modules?.harness?.version ?? harnessInstallerMeta.currentVersion, agents: selectedAgents }
       }
     }
+    // The scan the builders deposited, declared where tools read it, before the manifest is written (and projected into each repository)
+    provisioning.push(...(await declareScan(manifest)))
     await writeFile('.saasfoundry.json', JSON.stringify(manifest, null, 2))
     await writeMultirepoAgentManifests(manifest, startProjectAnswers.projectName)
     await installSelectedAgentInstructions(manifest, startProjectAnswers.projectName, selectedAgents)
@@ -714,15 +719,37 @@ async function bootstrapSrsWorkspace(startProjectAnswers: Answers, onProgress: (
 }
 
 /**
+ * Declare the dependency scan the project received, in the manifest about to be written and in a `.molten/project.json` the repository
+ * already has (#1386). `sf new` never asks a question while it works: a declaration that differs from the one the file holds is left as
+ * it is and reported, and `sf security declare` decides it.
+ */
+async function declareScan(manifest: SaaSFoundryManifest): Promise<string[]> {
+  const declaration = await declareProjectScan({ projectRoot: '.', manifest, mode: 'apply', interactive: false })
+  return declareNotices(declaration, { mode: 'apply' }).map((notice) => (notice.level === 'warn' ? chalk.yellow(`⚠️  ${notice.text}`) : chalk.green(`✓ ${notice.text}`)))
+}
+
+/** The question of #1387 for a repository the harness is installed onto: asked once, and only when it already runs a scan the harness would repeat. */
+async function askNewProjectScanQuestion(projectName: string): Promise<ScanQuestionResult | undefined> {
+  const seed = { structure: 'cli' as const, projectName }
+  const found = await pendingScanQuestion('.', seed)
+  if (found.length === 0) return undefined
+  return askScanQuestion('.', seed, found)
+}
+
+/**
  * Harness-profile execution: deposit the AI harness onto the existing
  * repository (cwd) and write a minimal `cli` manifest. Harness-only manifests
  * retain deposit baselines but omit scaffold module markers, so `sf update`
  * refreshes the harness without attempting stack regeneration.
  */
-async function runHarnessInstall(config: Answers): Promise<void> {
+async function runHarnessInstall(config: Answers, { nonInteractive }: { nonInteractive: boolean }): Promise<void> {
   if (await fileExists('.saasfoundry.json')) {
     throw new Error('This project already has a .saasfoundry.json — use `sf update` to add modules or `sf workflow` to adjust the workflow configuration.')
   }
+
+  // One dependency scan per project (#1387): a repository that already runs a scan gets one question, before the spinner needs the terminal.
+  // A scripted run asks nothing and installs no second scan: the harness leaves the repository's scan alone and says which one it found.
+  const scanAnswer = nonInteractive ? undefined : await askNewProjectScanQuestion(config.projectName)
 
   const spinner = ora({ text: 'Installing the AI harness...', spinner: 'dots' }).start()
 
@@ -770,6 +797,18 @@ async function runHarnessInstall(config: Answers): Promise<void> {
       workflow: config.workflow,
       aiRules: config.aiRules,
       tools: buildManifestTools(srsTools, config)
+    }
+    if (scanAnswer) {
+      // The developer's answer: recorded, the workflows they confirmed removed, the harness's scan installed or the kept one declared
+      const result = await applyScanChoice({ projectDir: '.', manifest, choice: scanAnswer.choice, remove: scanAnswer.remove, interactive: false })
+      for (const line of describeChoiceResult(scanAnswer.choice === 'project' ? 'keep' : 'replace', result))
+        provisioning.push(line.warn ? chalk.yellow(`⚠️  ${line.text}`) : chalk.green(`✓ ${line.text}`))
+    } else {
+      // A repository that had something to scan got the scan: declare it where tools read it (a project with nothing to scan declares nothing)
+      provisioning.push(...(await declareScan(manifest)))
+      // A scan the repository already ran, and nobody chose: the harness added none beside it
+      const found = foundScanNotice(await scanGate('.', manifest))
+      if (found) provisioning.push(chalk.yellow(`⚠️  ${found}`))
     }
     await writeFile('.saasfoundry.json', JSON.stringify(manifest, null, 2))
 

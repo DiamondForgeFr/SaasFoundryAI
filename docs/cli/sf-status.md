@@ -214,6 +214,43 @@ where that list comes from: `workflow.localCi.requiredStatuses` (`2 statuses fro
 (`11 local-<job> statuses derived from .molten/project.json`), or the status the agent publishes once the project's suite is green (`AI testing / Local CI, published by ai-status…`).
 `{ "source": "manifest" | "manifest-none" | "molten" | "agent", "requiredStatuses": [...] }` in `--json`; an unreadable declaration reads `unreadable (…)`. `sf workflow set-local-ci` records the list.
 
+### Dependency scan
+
+A `dependency-scan:` line (`- dependency-scan:` in the agent-friendly report, a `dependencyScan` object in `--json`) shows the scan the project declares in `security.scan` of `.saasfoundry.json` (see
+[Dependency security](/guide/dependency-security#where-the-scan-is-declared)): its check, where its report is left, and whether the repository's `.molten/project.json` says the same.
+
+```
+dependency-scan: Dependency security / Dependency security (report dependency-security-*/report.json, moltenterm; .molten/project.json: same)
+```
+
+| Line                                                                              | Meaning                                                                                 |
+| --------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
+| `<check> (report <artifact>/<file>, <format>; <file>: same)`                      | The scan is declared and `.molten/project.json` declares the same one                   |
+| `...; .molten/project.json ci.security differs (sf security declare)`             | `.molten/project.json` declares another scan: `sf security declare` shows both and asks |
+| `...; .molten/project.json declares no ci.security (sf security declare adds it)` | The repository has the file and no declaration in it                                    |
+| `installed, not declared (run sf update)`                                         | The harness's scan is installed and nothing declares it yet                             |
+| `none declared`                                                                   | No scan is installed and none is declared                                               |
+
+A repository without a `.molten/project.json` adds nothing to the line: the CLI never creates that file. `--json` carries
+`{ "installed", "declared"?, "molten": [{ "repository", "file", "state", "message"? }], "choice"?, "found"? }` with one entry per repository (a multirepo lists each one), `state` being `same`,
+`differs`, `absent`, `no-file` or `unreadable`. The status only reads the files: it never runs `molten` or any project code, and a file it cannot read shows as `unreadable` without failing the status.
+[`sf security scan status`](./sf-security.md#sf-security-scan) and [`sf security status`](./sf-security.md) print the same with the declared checks.
+
+#### One scan per project
+
+In a project the harness installs a scan in, the line also says whose scan the project runs, and the scans the project already has besides the harness's (see
+[A project that already has a scan](/guide/dependency-security#a-project-that-already-has-a-scan)):
+
+| Addition to the line                                                                               | Meaning                                                                                                                     |
+| -------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| `; scan choice: not asked: <checks> found, ask the developer, then sf security scan keep\|replace` | The project runs a scan, nothing is recorded, and the harness installs no second one. The agent asks, then runs the command |
+| `; scan choice: project (kept: <checks>)`                                                          | The developer keeps the project's scan                                                                                      |
+| `; scan choice: harness`                                                                           | The developer uses the harness's scan                                                                                       |
+
+`--json` carries `choice` (`{ "scan", "decidedAt" }`) and `found` (`[{ "repository", "source": "workflow" | "declaration", "path", "check", "scanner" }]`). With scans found and no choice recorded, the
+`dependencyScan` precondition is a `warn` whose remediation is to ask the developer, then run `sf security scan keep` or `sf security scan replace`. It reads local files only, so it holds with
+`--no-network`, and it is absent once the developer decided, and in a project the harness does not manage.
+
 ### Personal skills
 
 Claude Code gives a **personal** skill (`~/.claude/skills/<name>`) precedence over a **project** skill (`.claude/skills/<name>`), as its [skills documentation](https://code.claude.com/docs/en/skills)
