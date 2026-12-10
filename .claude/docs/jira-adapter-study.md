@@ -1,0 +1,728 @@
+# Jira board adapter study (#1402), phase 1
+
+Contract inventory, GitHub Projects to Jira Cloud mapping, decisions D1 to D6, and the plan of the sandbox proof.
+
+Part of #431. Phase 2 (the sandbox proof) has not been run: no Jira site was called while writing this document. Every Jira statement comes from Atlassian's public documentation or from the public
+REST v3 OpenAPI document (`developer.atlassian.com/cloud/jira/platform/swagger-v3.v3.json`). Each statement the documentation leaves open is marked **[proof]** and becomes a step of the phase 2 plan
+(section 6).
+
+Paths are relative to the repository root. Line numbers are those of `develop` at the time of writing (head `63ef1df5`).
+
+## Developer decisions (2026-12-10)
+
+The developer accepted the recommended option of every decision (section 4):
+
+- **D1** Guards stay in the SaaSFoundry CLI; Jira only stores the state. Open workflow transitions, plus a drift check.
+- **D2** A declared mapping in the manifest, checked by a `verify` command; nothing is created in a team's Jira.
+- **D3** In a project SaaSFoundry creates (team-managed, Kanban): the five statuses and an open workflow, Jira's own Epic, Story, Task, Bug and Subtask mapped to the `sf-*` types. One Jira project is
+  one SaaSFoundry board.
+- **D4** `sf-epic` is a logical type mapped to whatever type sits at Jira's Epic level.
+- **D5** `jira-cli.sh` in bash, curl and jq, with the commands and output of `github-projects-cli.sh`; the token comes from the OS keychain or a parsed credentials file, never the manifest or the
+  command line.
+- **D6** The full key everywhere (`feature/PROJ-123-…`, `feat(PROJ-123): …`, `Resolves PROJ-123`), driven by one ticket-key setting.
+
+Delivery order in v1.6.0: the adapter contract first (pull request commands moved to their own GitHub layer, the guards held by `github-projects-cli.sh` moved up into `workflow-cli.sh`, a generic
+ticket key), then the Jira adapter on top of it.
+
+---
+
+## 1. Summary
+
+1. **The contract is wider than #431 says.** `workflow-cli.sh` reaches the board CLI through 25 commands and subcommands, and three TypeScript callers (`src/srs/bin/spawn.ts`,
+   `src/srs/bin/apply-srs-update.ts`, `src/harness/ticket-labels.ts`) parse its output. Some parsing reads human output: `spawn.ts:201` reads the new ticket number out of `✓ Subtask #N linked`, and
+   `spawn.ts:209` reads it out of `Epic #N created`.
+2. **The contract mixes two systems.** `create-pr`, `ready-pr`, `draft-pr` and `local-ci-gate` are routed to the _board_ adapter (`workflow-cli.sh:2793-2803`), but they are operations on the code host
+   (GitHub). With Jira, the board is Jira and the pull requests stay on GitHub, so these commands must leave the board contract.
+3. **The ticket is assumed to be a positive integer almost everywhere.** About twenty regular expressions (`[1-9][0-9]*`, `^[0-9]+$`, `#(\d+)`), a JSON contract (`get-parent` must return `.number` as
+   a number, `workflow-cli.sh:681`), the delegation ledger (`ticket: number`) and the generated commitlint configuration (`headerPattern: /^(\w*)\(#(\d+)\): (.*)$/`) all assume it. D6 is not a
+   configuration choice: it is a refactor across the workflow layer, the SRS spawner, the harness and the scaffolds.
+4. **Jira cannot hold two of our records as they are.** Labels cannot contain spaces, so `complexity: low` is not a valid Jira label. And REST v3 bodies are ADF, so the UI validation record cannot
+   start with an HTML comment marker (`<!-- sf-ui-validation:v1 -->`, `github-projects-cli.sh:1335`). Recommendation: keep the logical label in the adapter's output and store `complexity:low` in Jira.
+   Store machine-read records as **issue properties** (JSON, up to 32,768 characters, `PUT /rest/api/3/issue/{key}/properties/{propertyKey}`), with a readable ADF comment next to them.
+5. **The Epic level cannot be created through REST, and on most plans it cannot be extended either.** `POST /rest/api/3/issuetype` only accepts `hierarchyLevel` -1 or 0. Team-managed spaces cannot
+   create custom parent types. Adding a type to the Epic level is a Premium or Enterprise feature of company-managed spaces. So `sf-epic` must be a **logical type**, mapped to whatever type sits at
+   hierarchy level 1 in the project and verified through `hierarchyLevel`. It cannot be a literal Jira type name.
+6. **Jira stores the state, and three of its features can move a ticket without our guards:** UI drag and drop, Jira automation rules (including the GitHub for Jira "PR merged, then transition"
+   recipes), and Smart Commit `#<transition>` commands. GitHub Projects has the same exposure today (the built-in "PR linked, then In progress" workflow). Recommendation: make every SaaSFoundry move
+   legal in Jira (global transitions) and keep every guard in the CLI. Detect drift through an issue property that the CLI writes after each guarded transition.
+7. **The existing `scaffolds/skills-templates/tools/jira/jira-cli.sh` is a sketch, not a base.** It calls `GET /rest/api/3/search`, which the OpenAPI document marks deprecated and "currently being
+   removed". It builds JSON by interpolating strings into a heredoc (quoting breaks, and the summary can inject fields). It `source`s a credentials file. It never checks the transition result, and it
+   exposes 5 of the 25 commands.
+
+---
+
+## 2. Contract inventory
+
+### 2.1 How the workflow layer reaches the board
+
+- `route_to_tool` (`workflow-cli.sh:64-85`) runs `.claude/skills/sf-tool-<tool>/<tool>-cli.sh <command> ...`. When that file is missing it falls back to `~/.claude/skills/tool-<tool>/<tool>-cli.sh`.
+  The tool name comes from `.saasfoundry.json` → `workflow.tool`, typed `'github-projects' | 'jira' | 'notion' | 'linear' | 'none'` (`src/types.ts:215`).
+- `get_current_status` (`workflow-cli.sh:115-139`) already lists `jira` among the tools it routes. It reads `status <t> --json` → `.status`, and falls back to a `Status: <x>` line.
+- Capability allow-lists hardcode GitHub: `milestone_supported` (`:93-98`) and `ui_supported` (`:103-108`). Three checks refuse any other tool outright: `check_local_ci_guard` (`:1822`), `ai_status`
+  (`:1954`) and `sync_pr_review` (`:2140`).
+- Other consumers outside `workflow-cli.sh`:
+  - `scripts/detect-complexity.sh:45-68` calls `get-ticket` and parses the `Title:` and `Description:` lines.
+  - `src/srs/bin/spawn.ts:196-256` calls, through `workflow-cli.sh`, `create-subtask`, `create-epic`, `inspect-srs-tickets`, `link-subtask`, `add-to-project --json`, `retag` (→ `set-complexity`),
+    `milestone show|create|assign|associate`.
+  - `src/srs/bin/apply-srs-update.ts:71` calls `inspect-srs-tickets --no-parent`.
+  - `src/harness/ticket-labels.ts:72-85` runs `bash <board cli> get-labels <n>` for `sf agents route --record`.
+  - `src/harness/harness-settings.ts:37` hardcodes `BOARD_CLI` to the GitHub CLI path for the permission allow-list.
+  - `src/harness/tool-call-guard.ts:242` (`SCRIPTS = workflow-cli.sh, github-projects-cli.sh`) and `:363-447` (nature label written by `gh issue edit` or `gh api`) only recognise GitHub forms.
+
+### 2.2 Board commands, what each caller assumes
+
+Exit codes follow `.claude/docs/exit-codes.md` (0 success, 1 error, 2 rule refusal). "Fail-open" means that a guard lets the move through when the read fails. "Fail-closed" means that it refuses the
+move.
+
+| #   | Command (adapter)                                                                           | Called from                                                                                                                                                                                        | Input                                                                                                | Output the caller parses                                                                                                                       | Failure semantics relied upon                                                                                                                             | Idempotent                                               | Guard / behaviour that relies on it                                                                          |
+| --- | ------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| 1   | `status <t> --json` (`gh-p:1045`)                                                           | `get_current_status` `wf:115`, so `status`, `next`, the nature guard `wf:509`, the Epic rollup `wf:1254`, the drafting checks `wf:2854`, the review and merge sync `wf:2113,2365`                  | ticket number                                                                                        | `{ticket:<number>, title, state, status, labels[]}`; only `.status` is read                                                                    | exit 1 and `error:"not-found"` when missing; legacy `Status:` line fallback                                                                               | read                                                     | the nature guard (current status = AI testing), the transition-drafting state checks, the sync of a PR event |
+| 2   | `update-status <t> <status>` (`gh-p:1206`)                                                  | `wf:2670` after every guard; the rollup `wf:1264-1294`; `transition-drafting done` `wf:3007`                                                                                                       | ticket, status name (case-insensitive match on the board's options)                                  | the `✓` line (not parsed)                                                                                                                      | non-zero = no move; **Done also closes the issue** (`gh-p:1241-1253`)                                                                                     | yes (same status twice is a no-op write)                 | the end of the guarded transition; Done = closed (#920)                                                      |
+| 3   | `get-labels <t>` (`gh-p:1313`)                                                              | the SRS guard `wf:294`, complexity `wf:435`, nature `wf:497`, UI `wf:619`, merge and review sync `wf:2106,2382`, `ticket-labels.ts:75`                                                             | ticket                                                                                               | one label per line, exact strings `complexity: <level>`, `nature:<n>`, `srs:<x>`, `ui`                                                         | **non-zero = fetch failed; exit 0 + empty = no labels** (comment at `gh-p:1319-1321`); fail-open in the interactive guards, fail-closed in the sync paths | read                                                     | the SRS, complexity, nature, UI-mockup, bundled-PR guards, the review and merge sync                         |
+| 4   | `get-issue-type <t>` (`gh-p:1900`)                                                          | `get_ticket_issue_type` `wf:684`, so the complexity exemption `wf:445`, the Epic derived-status guard `wf:700`, the bundled-parent guard `wf:729`, the rollup `wf:1247`, the PR commands `wf:2797` | ticket                                                                                               | JSON object with `.name` string; compared with the literal `sf-epic`                                                                           | non-zero = unknown; only a positive `sf-epic` grants an exemption                                                                                         | read                                                     | the Epic exemptions and refusals                                                                             |
+| 5   | `get-parent <t>` (`gh-p:1871`)                                                              | `get_native_parent_number` `wf:678`, so the bundled-parent guard `wf:722` and the rollup `wf:1246`                                                                                                 | ticket                                                                                               | JSON object whose **`.number` is a JSON number** (`wf:681`)                                                                                    | GitHub 404 (no parent) = exit 1; the rollup reads that as "no parent", the bundled guard as a refusal                                                     | read                                                     | the bundled-PR guard, the Epic rollup                                                                        |
+| 6   | `list-incomplete-children <t>` (`gh-p:1524`)                                                | the children guard `wf:660`, the rollup `wf:1287`, docs `statuses/5-done.md:23`, `2c-spawning.md:24`, `SKILL.md:85`                                                                                | parent                                                                                               | JSON array `[{number, title, status\|null}]` of children not Done on the board                                                                 | **fail-closed**: any read or JSON error = exit 1                                                                                                          | read                                                     | the children guard (Done), the Epic → Done rollup                                                            |
+| 7   | `comment <t> <file\|->` (`gh-p:1025`)                                                       | `announce_bypasses` `wf:319`, the local CI skip record `wf:1836`, `bootstrap` `wf:2606`                                                                                                            | ticket, Markdown body                                                                                | the `✓` line                                                                                                                                   | best effort, a failure is reported only                                                                                                                   | no (duplicates)                                          | the audit trail of escape hatches                                                                            |
+| 8   | `get-ui-validation <t>` (`gh-p:1467`)                                                       | the UI guard `wf:623`                                                                                                                                                                              | ticket                                                                                               | one JSON line `{kind, mockup\|supplied, approvedBy?, date}` or nothing                                                                         | exit 1 = unreadable → **fail-closed**                                                                                                                     | read                                                     | the UI-mockup guard                                                                                          |
+| 9   | `set-ui`, `clear-ui`, `record-ui-validation` (`gh-p:1345-1462`)                             | `wf:2813-2821` passthrough                                                                                                                                                                         | ticket (validated `^[1-9][0-9]*$`), options                                                          | `✓` lines                                                                                                                                      | 0/1                                                                                                                                                       | set/clear yes; record no (appends a comment)             | feeds the UI guard                                                                                           |
+| 10  | `create-ticket <story\|task\|issue> <title> ...` (`gh-p:848`)                               | `wf:2805` passthrough, the agents                                                                                                                                                                  | type, title, `--body-file`, `--complexity`, `--nature`, `--milestone`, `--ui`, `--bypass-srs`        | `✓ Ticket #N created`, `Issue URL: <url>` (read by agents)                                                                                     | **2 = rule 8 refusal (SRS gate inside the adapter)**; 1 with a "finish with" list when a later step failed                                                | no                                                       | Rule 8, `nature:bundled-pr` refused at creation                                                              |
+| 11  | `create-subtask <parent> <title> [body] ...` (`gh-p:520`)                                   | `spawn.ts:197` (via `wf:2805`)                                                                                                                                                                     | parent number, title, body, `--type epic\|story\|task\|issue`, `--milestone`, `--ui`, `--bypass-srs` | **regex `#(\d+)\s+linked`** (`spawn.ts:201`)                                                                                                   | 2 = rule 8; 1 = not created or not linked                                                                                                                 | no                                                       | Rule 8; the child inherits the parent's milestone (#617)                                                     |
+| 12  | `create-epic <title> [body]` (`gh-p:761`)                                                   | `spawn.ts:205`                                                                                                                                                                                     | title, body, `--bypass-srs`                                                                          | **regex `Epic #(\d+) created`** (`spawn.ts:209`)                                                                                               | 2 = rule 8                                                                                                                                                | no                                                       | Rule 8                                                                                                       |
+| 13  | `add-to-project <t> [--status S] --json` (`gh-p:1120`)                                      | `spawn.ts:226`, `create-ticket`                                                                                                                                                                    | ticket, start status                                                                                 | last line JSON `{ticket, action: added\|status-set\|kept, status}`                                                                             | 1 on unknown status                                                                                                                                       | yes (`kept` keeps an existing status)                    | spawned tickets always reach the board (#836, #1118)                                                         |
+| 14  | `link-subtask <p> <c>` / `unlink-subtask <p> <c>` (`gh-p:1792,1836`)                        | `spawn.ts:223`, agents                                                                                                                                                                             | parent, child                                                                                        | `✓` lines                                                                                                                                      | refuses to reparent (exit 1); a no-op when already linked or unlinked                                                                                     | yes                                                      | duplicate clean-up (#1037)                                                                                   |
+| 15  | `inspect-srs-tickets <p\|--no-parent> --fr ID=url ...` (`gh-p:1593`)                        | `spawn.ts:213`, `apply-srs-update.ts:71`                                                                                                                                                           | parent, FR ids and page URLs                                                                         | JSON array `[{number:"<string>", title, state: OPEN\|CLOSED, stateReason, boardStatus, parentNumber, issueType, url, srsLinks[], frIds[]}]`    | 1 on any read error                                                                                                                                       | read                                                     | spawn reconciliation (no duplicates, #1037)                                                                  |
+| 16  | `set-complexity <t> <level>` (`gh-p:1260`)                                                  | `retag` `wf:2491`, `spawn.ts:237`, `create-ticket`                                                                                                                                                 | ticket, level                                                                                        | `✓`                                                                                                                                            | 1                                                                                                                                                         | yes (removes the other `complexity:` labels first)       | the complexity guard's input                                                                                 |
+| 17  | `get-ticket <t>` (`gh-p:1933`)                                                              | `detect-complexity.sh:68`                                                                                                                                                                          | ticket                                                                                               | `Title: …`, `Description:` then the body as text                                                                                               | 1 when missing                                                                                                                                            | read                                                     | complexity suggestion                                                                                        |
+| 18  | `milestone create\|list\|show\|scope\|assign\|associate\|readiness\|progress` (`gh-p:3037`) | `wf:2712-2791` (behind `milestone_supported`), `wf:2686` after Done, `spawn.ts:242-256`                                                                                                            | name, ticket, version page                                                                           | text; `show` **exit status** used as "exists" (`spawn.ts:243-249`); `create` exit 2 on a duplicate name; `readiness` exit 2 while work is open | see left                                                                                                                                                  | create no (refuses duplicates); assign and associate yes | the release report (never blocks)                                                                            |
+| 19  | `list [status]` (`gh-p:2692`)                                                               | `wf:2805` passthrough, agents                                                                                                                                                                      | optional status                                                                                      | `#N [status] title` lines                                                                                                                      | 1                                                                                                                                                         | read                                                     | none                                                                                                         |
+| 20  | `ensure-issue-types`, `assign-type`, `delete-issue-type` (`gh-p:2820-3006`)                 | `create-ticket`, `create-subtask` (best effort), setup                                                                                                                                             | type names from `workflow.issueTypes`                                                                | `✓` lines                                                                                                                                      | assign failures are non-fatal                                                                                                                             | ensure yes                                               | the `sf-*` chips                                                                                             |
+| 21  | `get-complexity`, `cache-clear`                                                             | humans                                                                                                                                                                                             |                                                                                                      |                                                                                                                                                |                                                                                                                                                           |                                                          | none                                                                                                         |
+| 22  | `create-pr`, `ready-pr`, `draft-pr`, `local-ci-gate` (`gh-p:2495-2661`)                     | `wf:2793-2803`, the local CI guard `wf:1829`                                                                                                                                                       | ticket, `--draft`, `--head`, `--pr`, `--skip-local-ci`                                               | PR URL; exit status                                                                                                                            | ready-pr gated on green local CI                                                                                                                          | create-pr yes (reuses the open PR)                       | **code host, not board**                                                                                     |
+
+`wf` is `.claude/skills/sf-workflow/workflow-cli.sh`. `gh-p` is `.claude/skills/sf-tool-github-projects/github-projects-cli.sh`.
+
+### 2.3 Direct `gh` and `git` use in the workflow layer (stays on the code host)
+
+These calls do not go through the board adapter, and a Jira project keeps them, because the code still lives on GitHub:
+
+- **The PR guards:** `get_pr_for_ticket` `wf:1327-1408` (`gh pr list` with `closingIssuesReferences`), `check_pr_existence_guard` `wf:1717`, `check_pr_merged_guard` `wf:1550`, `resolving_pr_owner`
+  `wf:919`, `release_branch_tickets` `wf:847`, the release checks `wf:1459-1540` (`gh api repos/.../git/commits`, `compare`).
+- **The AI testing statuses:** `ai_status` `wf:1946-1990` (PR comment, commit status).
+- **The event sync** (GitHub Actions): `sync_pr_review` `wf:2129`, `sync_pr_merge` `wf:2015`. They read the PR, then call the _guarded_ `update-status` (`wf:2125`, `wf:2398`). With Jira, these Actions
+  need Jira credentials as repository secrets.
+- **The pushed-commits guard** `wf:937` (git only, plus `gh pr list` for RC branches).
+
+With Jira, the ticket-to-PR association these guards use loses GitHub's native half (`closingIssuesReferences` only knows GitHub issues). It falls back to the branch name and the `Resolves <ticket>`
+body line, both of which need D6.
+
+### 2.4 Guards and rules implemented _inside_ the GitHub adapter (to move up or to duplicate)
+
+- **Rule 8, the SRS ticket gate:** `srs_gate_refuses` and the refusal tail (`gh-p:474-514`), called by `create-ticket`, `create-subtask` and `create-epic`.
+- **Nature refusals at creation:** `create-ticket` refuses `--nature bundled-pr` and `--type epic` (`gh-p:891-919`).
+- **Done means closed** (`gh-p:1238-1253`).
+- **Milestone inheritance** by a child (`gh-p:719-734`).
+- **The local CI gate** (`gh-p:2322-2467`), which is code host.
+
+Under D1 these belong to the workflow layer, so that every adapter gets them. Rule 8 is the costly one to duplicate.
+
+### 2.5 Where the other adapters diverge
+
+- **Notion** (`scaffolds/skills-templates/tools/notion/notion-cli.sh`) exposes only generic page and database commands: `search`, `page`, `page-content`, `create-page`, `update-page`, `archive-page`,
+  `database`, `query-database`, `create-database`, `comments`, `add-comment`, `users`, `me` (`:155-252`). It implements none of rows 1 to 22. Consequences:
+
+  - `status` falls back to an empty status.
+  - `get-labels` fails, so the complexity, SRS, nature and UI guards **fail open** (`wf:379,435,518,619`).
+  - `list-incomplete-children`, `get-parent` and `get-issue-type` fail, so the children guard refuses Done.
+  - `update-status` is an unknown command.
+
+  `src/tools/notion/` is the **SRS** adapter (`srs.adapter.ts`, `page-content.renderer.ts`), not a board adapter.
+
+- **Linear** (`.../tools/linear/linear-cli.sh:338-350`) names its commands differently (`create-issue`, `create-sub-issue`) and has `update-status`, `status` and `list` only.
+- **Jira (current template)** has `create-subtask`, `update-status` (by transition, see section 1, point 7), `transition`, `status` (text only, no `--json`) and `list`. Its credentials resolution
+  (`skillsAccounts.jira` → a per-account `.env` that is `source`d) and the `sf workflow` prompt (`src/prompts/workflow.prompts.ts:1128-1143`: `projectUrl = https://<domain>/browse/<KEY>`, key regex
+  `^[A-Z]+$`) are the only Jira wiring that exists today. The key regex is too strict: Jira keys accept digits and underscores after the first letter.
+
+### 2.6 Proposed shape of the contract (input to the SRS)
+
+1. **A required core**, without which a tool cannot be selected:
+   - `status --json`, `update-status`, `get-labels`, `get-issue-type`, `get-parent`, `list-incomplete-children`, `comment`
+   - `create-ticket`, `create-subtask`, `create-epic`, `add-to-project`, `link-subtask`, `unlink-subtask`
+   - `set-complexity`, `get-ticket`, `inspect-srs-tickets`
+2. **Optional capabilities**, declared by the adapter (a `capabilities` command printing JSON) instead of the hardcoded `milestone_supported` and `ui_supported` lists: `milestone`, `ui`,
+   `issue-types`.
+3. **Machine output for every write:** `--json` on every create command, returning `{ticket, url}`, so that `spawn.ts` stops parsing `✓` lines.
+4. **The ticket becomes an opaque string everywhere.** Its JSON fields are strings (`ticket`, `parent.ticket`), with `number` kept for GitHub compatibility during a deprecation window.
+5. **A `snapshot <t> --json` read** (status, labels, logical type, parent, fix versions in one call). One `update-status` today makes up to seven board reads (`get-labels` five times,
+   `get-issue-type`, `status`). On Jira each is a REST call. One `GET /rest/api/3/issue/{key}?fields=status,labels,issuetype,parent,fixVersions` serves all of them.
+6. **The PR commands move out of the board contract** into a code-host layer: the GitHub PR functions extracted from `github-projects-cli.sh`, called by `workflow-cli.sh` directly whatever the board.
+
+---
+
+## 3. Mapping, command by command, onto Jira Cloud REST v3
+
+Base: `https://<site>/rest/api/3/...` with a classic API token. With a scoped token or OAuth, the same paths go through `https://api.atlassian.com/ex/jira/<cloudId>/rest/api/3/...` (see 3.10). `<K>`
+is the issue key and `<P>` the project key.
+
+### 3.1 Command mapping
+
+| Command                                           | Jira REST v3                                                                                                                                                                                                                                                               | Hard cases                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| ------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `status --json`                                   | `GET /issue/<K>?fields=summary,status,labels,issuetype,parent,resolution`                                                                                                                                                                                                  | Map `fields.status.id` (stable) to the logical status through the declared mapping (D2); never compare names directly. `state` (OPEN/CLOSED) = `status.statusCategory.key == "done"`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `update-status <K> <S>`                           | `GET /issue/<K>/transitions?expand=transitions.fields`, pick the transition whose `to.id` is the mapped status, then `POST /issue/<K>/transitions {"transition":{"id":…}}` (204)                                                                                           | **No direct status write exists.** An empty list means no transition from the current status, or no _Transition issues_ permission (the doc says the list is then empty, so the two cannot be told apart without `GET /mypermissions`). A transition with a screen can require fields, a validator can refuse it, and a condition can hide it. **Global any-to-any transitions in the SaaSFoundry workflow remove all three** (D1). When several transitions lead to the same status, pick the one without required fields. After the POST, read the status back and compare (the doc returns 204 with no body). Done: `resolution` is set by the workflow (company-managed: transition screen or post-function; team-managed: **[proof]**). GitHub's "close on Done" becomes "status category Done". |
+| `get-labels <K>`                                  | `GET /issue/<K>?fields=labels`                                                                                                                                                                                                                                             | **Jira labels cannot contain spaces.** Store `complexity:low`, and the adapter prints `complexity: low`, so that every consumer (`wf:423,436`, `ticket-labels.ts:79-81`) is unchanged. `nature:*`, `srs:*` and `ui` are valid as they are. Keep the exit semantics: non-zero on a read error, 0 and empty when there are no labels.                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `set-complexity`                                  | `PUT /issue/<K> {"update":{"labels":[{"remove":"complexity:bug"},…,{"add":"complexity:low"}]}}`                                                                                                                                                                            | One atomic edit (GitHub needs several calls). Needs _Edit issues_. In company-managed spaces, the Labels field must be on the edit screen **[proof]**.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| `get-issue-type`                                  | `GET /issue/<K>?fields=issuetype` → `{id, name, hierarchyLevel}`                                                                                                                                                                                                           | Return the **logical** name (`sf-epic`, `sf-story`, …) from the mapping. `hierarchyLevel == 1` is the check for `sf-epic` (D4). The logical type of a sub-task is kept in an issue property `sf` (`{"type":"story"}`), because the Jira type is "Subtask".                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `get-parent`                                      | `GET /issue/<K>?fields=parent`                                                                                                                                                                                                                                             | The unified `parent` field replaces Epic Link and Parent Link in both project kinds (the deprecation of the Epic Link and Parent Link fields). No parent = field absent, which is not a failure: the contract must return a distinct "none" (exit 0, `null`) instead of GitHub's 404-as-exit-1. Output `{ticket:"<K>"}` (string).                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `list-incomplete-children`                        | `POST /search/jql {"jql":"parent = <K> AND statusCategory != Done", "fields":["summary","status"], "maxResults":100}`, then follow `nextPageToken`                                                                                                                         | Use `/search/jql` (the enhanced search). `/search` is deprecated and "currently being removed". No total count is returned, so paginate until there is no `nextPageToken`. JQL `parent =` covers the Epic's children and a Story's sub-tasks. Compare against the **mapped** Done status, not the category, if a team maps "Done" to a non-final status (D2 verification refuses that). Search is eventually consistent: a child created seconds earlier may be missing **[proof]**, so union with the children read from `GET /issue/<K>?fields=subtasks` for sub-tasks.                                                                                                                                                                                                                             |
+| `comment <K> <file>`                              | `POST /issue/<K>/comment {"body": <ADF doc>}`                                                                                                                                                                                                                              | Markdown to ADF conversion is needed (3.6).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `create-ticket <type> <title>`                    | `POST /issue {"fields":{"project":{"key":"<P>"},"issuetype":{"id":<mapped>},"summary":…,"description":<ADF>,"labels":[…],"fixVersions":[{"id":…}]}}`                                                                                                                       | One call instead of GitHub's four or five (type, labels and milestone travel in the create). Required fields per type and project: `GET /issue/createmeta/<P>/issuetypes/<id>`. Read it at setup (D2) and refuse a mapping whose type requires fields we do not send. The initial status is the workflow's initial status, which must map to Backlog (verified). Rule 8 runs before the call (moved up, 2.4).                                                                                                                                                                                                                                                                                                                                                                                         |
+| `create-subtask <parent> <title> --type t`        | Same `POST /issue` with `"parent":{"key":"<parent>"}`                                                                                                                                                                                                                      | **The hierarchy constrains the type.** Under the Epic-level type, a child is level 0 (Story, Task, Bug). Under a level 0 issue, a child **must** be the level -1 sub-task type. Under a sub-task, nothing. `--type epic` under anything has no equivalent below Premium (custom levels above Epic only). The adapter picks the Jira type from the parent's level and records the logical type in the `sf` issue property. GitHub's free nesting (Story under Story, used by `nature:bundled-pr` children) becomes Story → Subtask.                                                                                                                                                                                                                                                                    |
+| `create-epic <title>`                             | `POST /issue` with the level 1 type, no parent                                                                                                                                                                                                                             | —                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `add-to-project <K> --status Backlog --json`      | Usually a no-op: every Jira issue of the project has a status. Read the status: if it maps to Backlog → `kept`; if the issue is in another project → refuse                                                                                                                | The `added` and `status-set` actions do not happen on Jira. Keep the JSON shape. A company-managed **board** can filter issues out (board filter), but the board is not the source of truth (D2).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `link-subtask <p> <c>`                            | Read `fields.parent`; when it is absent, `PUT /issue/<c> {"fields":{"parent":{"key":"<p>"}}}`                                                                                                                                                                              | Refuse to reparent, as today. Changing a level 0 issue into a sub-task (to hang it under a Story) is a _move/convert_, not a field edit. Refuse it and say so. Whether parent can be set by `PUT` on every level is **[proof]**.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `unlink-subtask <p> <c>`                          | `PUT /issue/<c> {"fields":{"parent":null}}`                                                                                                                                                                                                                                | A sub-task cannot exist without a parent, so refuse for level -1.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `inspect-srs-tickets`                             | `POST /search/jql` with `jql: project = <P> AND (text ~ "\"FR-X-001\"" OR …)`, plus the native children of the parent                                                                                                                                                      | `text ~` searches summary, description, comments and environment with Jira's tokenizer. FR ids with dashes need phrase quoting, and URLs inside ADF descriptions may not be tokenized **[proof]**. More robust: on create, store the FR ids and page URLs in an issue property `sf.srs` (`{"frIds":[…],"pages":[…]}`), which is searchable in JQL once indexed (`issue.property[sf.srs].frIds = "FR-X-001"`, **[proof]**: an app-free property index needs a Connect or Forge descriptor, so it may not be queryable). Fallback: extract text from the ADF and scan it locally, as today. `stateReason not_planned` maps to `resolution` ∈ {Won't Do, Duplicate}.                                                                                                                                     |
+| `get-ticket`                                      | `GET /issue/<K>?fields=summary,description`                                                                                                                                                                                                                                | ADF to text (3.6) so that `detect-complexity.sh` keeps grepping plain text.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `milestone create <name> [--due] [--description]` | `POST /version {"projectId":…,"name":…,"releaseDate":"YYYY-MM-DD","description":…}`                                                                                                                                                                                        | Needs _Administer projects_ (classic scope `manage:jira-project`). In a team-managed space the **Releases** feature must be on (`GET/PUT /project/<P>/features`). Names are unique per project. Refuse a duplicate first (`GET /project/<P>/versions`), as today (exit 2).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `milestone list\|show`                            | `GET /project/<P>/versions` (`released`, `archived`, `releaseDate`), `GET /version/<id>/relatedIssueCounts`                                                                                                                                                                | GitHub's open and closed counts become a JQL count: `fixVersion = <id> AND statusCategory = Done` against `fixVersion = <id>`. `unresolvedIssueCount` depends on `resolution`, which may stay empty on Done **[proof]**.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `milestone scope`                                 | `POST /search/jql {"jql":"fixVersion = <id>"}`                                                                                                                                                                                                                             | —                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `milestone assign <K> <name>`                     | `PUT /issue/<K> {"fields":{"fixVersions":[{"id":…}]}}`                                                                                                                                                                                                                     | `fixVersions` is **multi-valued**. `set` replaces, which matches GitHub's single milestone. Read back and compare, as today. Fix version on sub-tasks **[proof]**.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `milestone associate <name> <page>`               | GitHub stores the pages in the milestone description behind a marker. Jira versions have no entity properties (none in the REST v3 OpenAPI). Use a **project property** `sf.milestones` = `{ "<versionId>": ["<page>", …] }` (`PUT /project/<P>/properties/sf.milestones`) | The version description length limit is undocumented in the pages read **[proof]**. The property avoids it and the marker parsing.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `milestone readiness\|progress`                   | JQL counts as above                                                                                                                                                                                                                                                        | —                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `set-ui`, `clear-ui`                              | `PUT /issue/<K> {"update":{"labels":[{"add":"ui"}]}}`                                                                                                                                                                                                                      | —                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `record-ui-validation`                            | `PUT /issue/<K>/properties/sf.ui-validation` with the JSON record, plus an ADF comment for humans                                                                                                                                                                          | **The HTML comment marker cannot survive ADF.** The property is the record and the comment is the explanation. The property holds the latest record. Keep a history array if the audit trail matters.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `get-ui-validation`                               | `GET /issue/<K>/properties/sf.ui-validation`                                                                                                                                                                                                                               | 404 = no record (exit 0, empty); any other error = exit 1 (fail-closed, as today).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `list [status]`                                   | `POST /search/jql {"jql":"project = <P> [AND status = <id>] ORDER BY key"}`                                                                                                                                                                                                | Print the key instead of `#N`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `ensure-issue-types`                              | `GET /issuetype/project?projectId=…` (verify only); creating types: see D3/D4                                                                                                                                                                                              | —                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `create-pr` and the rest of row 22                | unchanged (GitHub)                                                                                                                                                                                                                                                         | The PR title and body use the key (D6).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+
+### 3.2 Transitions against a direct status write
+
+GitHub Projects writes a single-select field, so any value can follow any value, and the guards are the only rules. In Jira a status is reached through a workflow transition available _from the
+current status_. The consequences:
+
+- **The SaaSFoundry moves must all exist in the Jira workflow.** The Solo moves are Backlog → In progress → AI testing → In review → Done, plus the backward moves the workflow uses:
+
+  - In review → AI testing (`draft-pr`)
+  - AI testing → In progress (a failed test plan)
+  - any → Backlog (the complexity guard allows it, `wf:432`)
+  - In progress → Done (`transition-drafting done`, `wf:3007`)
+  - AI testing → Done (`nature:bundled-pr`)
+  - the Epic rollup Backlog → In progress → Done (`wf:1238-1299`)
+
+  A team's own workflow rarely has all of them. D2 verification must enumerate them. Jira only lists transitions available from the issue's _current_ status, so the full graph is read through
+  `GET /rest/api/3/workflows/search` (or `POST /workflows` with the workflow ids), not through `/issue/{key}/transitions`.
+
+- **Global transitions** ("all statuses can transition to this status") make the graph complete. They are the default of team-managed workflows and can be declared through `POST /workflows/create`. A
+  project SaaSFoundry provisions uses them for all five statuses (D3).
+- **Each transition is one call more** (GET the transitions, then POST), plus a read-back.
+
+### 3.3 Board columns against statuses
+
+- In a team-managed space each board column is a status. In company-managed spaces a column holds one or more statuses, configured on the board, apart from the workflow, and a status mapped to no
+  column is invisible on the board. A board's filter can also hide issues.
+- The adapter reads and writes **statuses only** and never reasons about columns. Setup verification reads the board configuration (`GET /rest/agile/1.0/board?projectKeyOrId=<P>`, then
+  `GET /rest/agile/1.0/board/<id>/configuration`) and **warns** when a mapped status sits in no column or two logical statuses share a column. These are display problems, not contract violations.
+- Prefer a **Kanban** template. In a Scrum board "backlog" means "in no sprint", which is not a status. A Scrum board makes SaaSFoundry's Backlog status ambiguous.
+
+### 3.4 Issue types and the Epic level
+
+- REST can create types at **level 0 or -1 only** (`IssueTypeCreateBean.hierarchyLevel`: "-1 for Subtask, 0 for Base"). It needs _Administer Jira_ (classic scope `manage:jira-configuration`) and
+  creates **global** types, so company-managed spaces only. They reach a project through an issue type scheme (`POST /issuetypescheme`, `PUT /issuetypescheme/project`). That is a Jira-admin operation,
+  and a shared scheme affects every project that uses it.
+- **Team-managed spaces:** "You can add up to 30 work types." "You can't create custom 'parent' or 'subtask' work types." "You must use the suggested Epic work type" for roadmaps and reports. The
+  permission is _Administer spaces_ (Atlassian support, "Set up work types in team-managed spaces"). The REST v3 document has no operation that creates a project-scoped type (no `scope` on
+  `IssueTypeCreateBean`), so in a team-managed space a custom type is a UI step **[proof: confirm no REST path]**.
+- **Company-managed hierarchy:** adding work types to the Epic level, and adding levels above Epic, are "only available as part of Jira Cloud Premium and Enterprise". Changes "apply to all
+  company-managed spaces in your site" and "cannot be undone". Levels can be renamed (Atlassian support, "Configure the work type hierarchy").
+- `GET /rest/api/3/project/{projectId}/hierarchy` returns Epic (1), the base types (0) and Subtask (-1) of a team-managed project. `GET /issuetype/project?projectId=` returns each type with its
+  `hierarchyLevel` for both kinds. These two reads are the D4 verification.
+
+### 3.5 Parent links
+
+The `parent` field is the one parent-child model for both project kinds (the deprecation of Epic Link and Parent Link in REST and webhooks). Set it on create or by `PUT /issue`. JQL `parent = <K>`
+lists the children. The constraints are the hierarchy levels (3.4): a child is one level below its parent, so GitHub's any-issue-under-any-issue becomes Epic → standard → sub-task.
+
+### 3.6 ADF bodies and comments
+
+- REST v3 `description` and comment `body` are Atlassian Document Format (JSON). REST v2 still takes wiki markup strings, but mixing versions doubles the test surface. Recommendation: v3 only.
+- **Markdown to ADF** is needed for:
+
+  - ticket bodies (the type skeletons of `render_skeleton_body`, `gh-p:309-461`)
+  - `--body-file`
+  - the bypass and srs-exempt comments
+  - the test report the agent posts
+
+  A minimal converter covers what the harness writes: headings, paragraphs, bullet and ordered lists, fenced code (`codeBlock` with a language), inline code, bold, links. It can be pure `jq`, or a
+  TypeScript helper of the `sf` CLI (D5). Tables are the hard case: ADF `table` exists, but the cost is high. Render them as a code block in v1.
+
+- **ADF to text** is needed for `get-ticket` (`detect-complexity.sh`) and `inspect-srs-tickets` (URLs live in `link` marks or `inlineCard` nodes, not in the text).
+- **Machine-read data never lives in a comment** on Jira: issue properties (32,768 characters of JSON, _Edit issues_) and project properties.
+
+### 3.7 `PROJ-123` against `#123` (branch naming, commit format, commitlint)
+
+| Place                           | Today                                          | What reads it                                                                                                                                                                                                                                                                        |
+| ------------------------------- | ---------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `workflow.branchNaming`         | `feature/{N}-{description}`                    | `DELIVERY_BRANCH_JQ_DEFS` `wf:759-779`: `{N}` becomes `[1-9][0-9]*` or `(?<ticket>[1-9][0-9]*)`; `sync_pr_merge` `wf:2058-2065` (same pattern, again)                                                                                                                                |
+| `workflow.commitFormat.pattern` | `<type>(#<ticket>): <description>`             | the generated commitlint `headerPattern: /^(\w*)\(#(\d+)\): (.*)$/` and the `ticket-reference` rule `/^#\d+$/` (`scaffolds/overlays/monorepo/root/commitlint.config.mjs:8-15,47`, same in `multirepo/api` and `multirepo/web`); RC tie `wf:878` `^[[:alnum:]_.-]+\(#([1-9][0-9]*)\)` |
+| PR title                        | `[#N] <title>` (`gh-p:2563`)                   | `RELEASE_TIE_JQ_DEFS` `wf:810-816`, `release_branch_tickets` `wf:861`                                                                                                                                                                                                                |
+| PR body                         | `Resolves #N` / `Closes #N` (`gh-p:2560-2561`) | `PR_RESOLVES_JQ_DEFS` `wf:784-789`, `sync_pr_merge` `wf:2079,2093-2097`                                                                                                                                                                                                              |
+| Ticket arguments                | number                                         | `bootstrap` `wf:2539`, `record_status_event` `wf:226`, `set-ui` and the other UI commands `gh-p:1346,1382,1468`, `milestone assign` `gh-p:3139`                                                                                                                                      |
+| Ledger and routing              | `ticket: number`                               | `src/harness/delegation-ledger.ts:103,129,145,170,516`, `src/commands/agents.ts:395` (`--ticket <number>`)                                                                                                                                                                           |
+| SRS spawner                     | `#(\d+)`                                       | `spawn.ts:201,209,745`                                                                                                                                                                                                                                                               |
+| `sf workflow` prompt            | key `^[A-Z]+$`                                 | `src/prompts/workflow.prompts.ts:1140`                                                                                                                                                                                                                                               |
+
+The GitHub for Jira app links a branch, commit or PR to an issue when the **key** appears in the branch name, the commit message or the PR title. A key in square brackets (`[ABC-123]`) in a GitHub
+comment becomes a link. Smart Commits only accept the default key format ("two or more uppercase letters, followed by a hyphen and the work item number"), and run `#comment`, `#time` and
+`#<transition>` commands (Atlassian support, "Reference work items in your development work", "Process work items with smart commits"). A bare `#123` in a GitHub PR title autolinks to GitHub issue or
+PR 123 of the repository, which is wrong for a Jira project.
+
+### 3.8 Pull request linking
+
+- The GitHub for Jira app (installed by a Jira admin, connected to the GitHub organisation) shows branches, commits, PRs, builds and deployments in the issue's Development panel. It needs the key in
+  the branch, commit or PR title. It is display only for our purposes. The guards keep reading GitHub directly (2.3).
+- **Risk:** the app and Jira automation offer "PR merged, then transition issue" rules, and Smart Commits can run `#<transition>` from a commit message. Both move a Jira status **without the guards**.
+  Recommendation: document that Smart Commit transitions and PR-driven transition automations are disabled on a SaaSFoundry project. The drift check (D1) reports any move it did not make.
+- `sync-pr-review` and `sync-pr-merge` (GitHub Actions) become the only automatic movers. They need `JIRA_SITE`, `JIRA_EMAIL` and `JIRA_API_TOKEN` (or a scoped token and cloud id) as **repository
+  secrets**, and the `if [[ $WORKFLOW_TOOL == github-projects ]]` refusal at `wf:2140` has to go.
+
+### 3.9 Labels against custom fields for `complexity:` and `nature:`
+
+|                     | Labels                          | Custom select field                                                                                          |
+| ------------------- | ------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| Creation            | none (free text)                | company-managed: a Jira admin creates the field and its contexts; team-managed: project admin, project-local |
+| Values enforced     | no (the adapter validates)      | yes                                                                                                          |
+| Both project kinds  | yes                             | different APIs per kind                                                                                      |
+| JQL                 | `labels = "complexity:low"`     | `cf[123] = low` (needs the id)                                                                               |
+| Consumers unchanged | yes, with the space translation | the adapter prints synthetic `complexity: <v>` lines                                                         |
+
+Recommendation: **labels by default**, with the space removed (`complexity:low`) and translated back by the adapter. D2 lets a team declare a custom field per axis
+(`{"complexity": {"field": "customfield_10050"}}`) instead. `get-labels` keeps its line contract either way. The nature labels stay developer-only: the tool-call guard must learn the Jira forms
+(`jira-cli.sh … --nature`, `curl …/rest/api/3/issue … "nature:internal"`, `acli … --labels nature:internal`).
+
+### 3.10 Authentication
+
+| Method                                | How it is called                                                                                                                                          | Fit                                                                                                                                                                                                                           |
+| ------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Classic API token** (email + token) | HTTP Basic on `https://<site>/rest/api/3`                                                                                                                 | Simplest. Acts with **all** the user's permissions. Expiry 1 to 365 days.                                                                                                                                                     |
+| **Scoped API token**                  | HTTP Basic (email + token) on `https://api.atlassian.com/ex/jira/<cloudId>/rest/api/3`; the cloud id is read once from `https://<site>/_edge/tenant_info` | Least privilege. Scopes are chosen at creation and cannot be changed afterwards. Service accounts can only use scoped tokens. A recent community report describes 401s on project endpoints with granular scopes **[proof]**. |
+| **OAuth 2.0 (3LO)**                   | an app registered in the developer console, authorization code flow, refresh tokens, the same gateway URL                                                 | Built for multi-user apps. A browser flow and a client secret per installation are too heavy for a repository CLI.                                                                                                            |
+
+Recommendation (D5): support both token kinds, prefer the scoped token, never 3LO in v1. Resolve the base URL from the token kind.
+
+### 3.11 Rate limits
+
+The Jira Cloud rate-limiting page describes:
+
+- an hourly **points** quota (core object reads and writes cost 1 point, identity and access 2), with per-endpoint **burst** limits;
+- HTTP 429 with `Retry-After`, and `RateLimit-*` headers (the `Beta-` prefix dropped at enforcement, March 2026).
+
+The points model targets apps. How it applies to user API-token traffic is not spelled out in the pages read **[proof: record the headers]**. Our volume is small (one `update-status` ≈ 3 to 4 calls
+with `snapshot`). The heaviest path is `sf srs spawn` of a large version: use `POST /issue/bulk` (up to 50 issues a call, **[proof]**) and honour `Retry-After`, as `inspect-srs-tickets` already does
+for GitHub search (`gh-p:1676-1692`).
+
+### 3.12 The Atlassian remote MCP server and `acli`, evaluated against `jira-cli.sh`
+
+|                                             | `jira-cli.sh` (REST via curl and jq)        | Atlassian Rovo MCP server                                                                                                                            | `acli`                                                                                                                 |
+| ------------------------------------------- | ------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| Callable from `workflow-cli.sh` and TS bins | yes                                         | **no**: MCP tools are called by the agent, not by shell scripts, so guards would become prose                                                        | yes (a binary)                                                                                                         |
+| Guards enforceable                          | yes                                         | no                                                                                                                                                   | yes, but everything outside its commands needs REST anyway                                                             |
+| Auth                                        | token from the keychain or credential store | OAuth 2.1 (recommended); API token only "if your organization admin has enabled it"                                                                  | API token piped to `acli jira auth login`, or `--web` OAuth; the storage location is undocumented in the page read     |
+| Coverage                                    | everything in section 3.1                   | read and transition work items, search, comments; the tool set "may vary" (dynamic); issue properties, versions and workflow provisioning not listed | work items (create, transition, edit), projects; properties and workflows: not documented                              |
+| Cost and lifecycle                          | none                                        | Rovo credits per call                                                                                                                                | "Teamwork Graph CLI is now Atlassian's recommended CLI"; acli "remains supported for now, but we plan to deprecate it" |
+| Machine output                              | our own JSON contract                       | tool JSON                                                                                                                                            | `--from-json` input documented; JSON output not confirmed                                                              |
+| Extra dependency                            | `curl`, `jq` (already required)             | an MCP client config per host                                                                                                                        | a binary per platform                                                                                                  |
+
+Verdict:
+
+- `jira-cli.sh` is the adapter.
+- The MCP server is an optional _read_ aid for agents (looking up a ticket in conversation), never on the guarded path. AGENTS.md's provider-agnostic rule is better served by a shell contract than by
+  a host feature.
+- `acli` brings a dependency Atlassian already plans to deprecate.
+
+---
+
+## 4. Decisions to submit to the developer
+
+Each decision lists the options, the recommended one and why. "Developer's leaning" repeats the brief. The developer's answer is to be recorded on #1402 (acceptance).
+
+### D1. Where the guards live
+
+- **A.** Guards in our CLI; Jira only stores the state. _(developer's leaning)_
+- **B.** Guards as Jira workflow conditions and validators. These exist in company-managed workflows only, need a Jira admin, and cannot see git, the PR, the local CI or the SRS.
+- **C.** Hybrid: CLI guards, plus a Jira workflow that restricts transitions to a service account.
+
+**Recommended: A, plus two additions.**
+
+- (a) The SaaSFoundry workflow uses global transitions, so Jira never refuses a move the guards allowed. This removes Jira-side failure modes (screens, validators) from the guarded path.
+- (b) A **drift check**: after each guarded transition the CLI writes an issue property `sf.workflow = {status, at, by:"workflow-cli"}`. `status` and `update-status` warn (and the sync paths refuse)
+  when Jira's status differs from it, which reveals a UI drag, an automation or a Smart Commit.
+
+Why: B cannot express most guards (pushed commits, PR merged, local CI). C locks the developer out of their own board and needs a service account. Consequence: Rule 8, the Done-closes behaviour and
+the creation-time nature refusals move from `github-projects-cli.sh` to `workflow-cli.sh` (2.4), so that every adapter inherits them.
+
+### D2. A declared and verified mapping onto a team's existing Jira
+
+- **A.** Require exact names (statuses `Backlog`, …, types `sf-*`).
+- **B.** Declare a mapping in the manifest, verify it at setup and on demand, and create nothing in a Jira the team owns. _(developer's leaning)_
+- **C.** Guess by status category and type names at run time.
+
+**Recommended: B.**
+
+What the mapping holds:
+
+- logical status → Jira status **id** (with the name for display)
+- logical type → Jira type id (`sf-epic` must resolve to `hierarchyLevel 1`, plus a level -1 type for sub-tasks)
+- the `complexity` and `nature` storage (labels by default, or a declared field)
+- the project key
+- the account name for credentials (D5)
+
+What `jira-cli.sh verify` checks, refusing setup on any failure:
+
+1. Each mapped status belongs to the workflow of each mapped type.
+2. Every SaaSFoundry move of 3.2 has a transition, read from the workflow graph.
+3. No mapped type requires a field we do not send (`createmeta`).
+4. Fix versions are enabled, when milestones are used.
+5. Labels are editable.
+6. The token reads and writes what the commands need (one read, plus a property write on a dry-run issue, or `GET /mypermissions`).
+
+Board columns are a warning only (3.3).
+
+Why: ids survive renames, and setup-time refusal replaces run-time surprises.
+
+Manifest impact: a new optional `workflow.jira` block (additive). Read `.claude/docs/migration-framework.md` before touching `src/types.ts` and the schema. An additive optional block needs a schema
+delta, and a numbered migration only if an existing field is renamed or reshaped (D6 may do that to `commitFormat`).
+
+### D3. What SaaSFoundry creates
+
+- **A.** Nothing, ever. Always map (D2) onto what exists.
+- **B.** In a project SaaSFoundry provisions (team-managed): its own `sf-*` issue types and the five-status workflow; one Jira project is one board. _(developer's leaning)_
+- **C.** The same in a company-managed project, with schemes.
+
+**Recommended: B, amended by what REST allows.**
+
+What can be provisioned:
+
+- **The project:** `POST /rest/api/3/project` needs _Administer Jira_. With a non-admin token the developer creates the team-managed Kanban space in the UI, and `sf` takes over from there.
+- **The five statuses and the global-transition workflow:** project-scoped. `POST /rest/api/3/statuses` with `scope.type = PROJECT` and `POST /rest/api/3/workflows/create` both accept _Administer
+  projects_ for project-scoped objects. How a project-scoped workflow attaches to a team-managed space's work types is **[proof]**.
+- **The types:** REST cannot create team-managed types, and no REST path creates a type at the Epic level (3.4). **Use the native types (Epic, Story, Task, Bug, Subtask) mapped to the logical `sf-*`
+  types.** The `sf-` prefix existed on GitHub to avoid organisation-wide collisions and GitHub's reserved "Issue" name. A dedicated Jira project has neither problem. If the developer wants the `sf-*`
+  names visible, it is a documented UI rename step that `verify` checks (whether the Epic type can be renamed is **[proof]**).
+
+After provisioning, the project goes through the same `verify` as D2. One Jira project = one SaaSFoundry board: agreed. The adapter ignores boards beyond the column warning.
+
+Why not C: shared schemes need a Jira admin and affect other projects.
+
+### D4. The Epic level
+
+| Project kind    | Plan                                      | Can a type named `sf-epic` sit at the Epic level?                                                                                                                                                                        |
+| --------------- | ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Team-managed    | all (Free, Standard, Premium, Enterprise) | **No new type.** Custom parent types are refused ("You can't create custom 'parent' … work types"), and "you must use the suggested Epic work type". Renaming the suggested Epic type: undocumented **[proof]**.         |
+| Company-managed | Free, Standard                            | **No.** Adding types to the Epic level is Premium/Enterprise only. Renaming the global Epic type, or renaming the Epic _level_: the level rename is documented, the type rename is **[proof]**, and either is site-wide. |
+| Company-managed | Premium, Enterprise                       | **Yes**: create a standard `sf-epic` type (REST, level 0) and add it to the Epic level (UI, site-wide, irreversible, breaks existing parent links when levels move).                                                     |
+
+**Recommended: a logical `sf-epic`**, resolved through the mapping to the project's level 1 type and verified by `hierarchyLevel == 1`, on every plan and both kinds. `get-issue-type` returns the
+logical name, so `wf:445,701,735,1251` are unchanged.
+
+Also note: `create-subtask --type epic` (an Epic under an Epic) has no Jira equivalent below a Premium custom level. `sf srs spawn` only creates top-level version Epics (`spawn.ts:636`), so the
+adapter can refuse `--type epic` with a parent (exit 2) without breaking the spawner.
+
+### D5. The connection
+
+- **A.** `sf-tool-jira` skill plus `jira-cli.sh` in bash, `curl` and `jq`, with the same command names and output contract as `github-projects-cli.sh`. _(developer's leaning)_
+- **B.** A TypeScript adapter inside the `sf` CLI, with `jira-cli.sh` as a thin dispatcher.
+- **C.** The Atlassian MCP server.
+- **D.** `acli`.
+
+**Recommended: A, with the ADF conversion as the one place where B is weighed.**
+
+Why A:
+
+- It matches the GitHub adapter ("kept inline, no TS dependency, so the CLI stays pure-bash", `gh-p:617-618`).
+- It is testable with the same stubbed-binary Jest specs (`src/__tests__/unit/skill/*`).
+- It runs in projects without the `sf` CLI on the PATH.
+
+Markdown↔ADF in `jq` is feasible for the subset in 3.6. If it proves fragile in phase 2, move only the converter into the `sf` CLI (`saasfoundryai adf to|from`), resolved the way
+`record_status_event` resolves the CLI (`wf:224-241`). C and D are rejected (3.12).
+
+Credentials:
+
+- **Storage.** The manifest stores the project key, the mapping and the **account name** (`skillsAccounts.jira`, already read by the current template). The **site, email and token** stay out of the
+  repository. They are resolved in this order:
+
+  1. the OS keychain (macOS `security find-generic-password -s saasfoundry-jira -a <account>`, Linux `secret-tool lookup`)
+  2. the per-account credentials file that `sf tools add` already writes, **parsed as `KEY=VALUE`, never `source`d**, refused unless its mode is 0600
+  3. a git-ignored `.env` at the project root
+
+  Keeping the site with the token also keeps client hostnames out of repositories.
+
+- **Never printed.** The token never appears on stderr or stdout, in `set -x` traces, or in `argv`. Pass it to `curl` through `-K -` (a config on stdin) or a temporary 0600 netrc file, never
+  `-u user:token` on the command line, where `ps` shows it.
+- **Token kinds.** Accept a scoped token (gateway URL, cloud id cached in the credentials entry) and a classic token.
+- **Expiry.** A 401 is reported as "token expired or lacks scope X". Following AGENTS.md ("an unreachable tool"), the agent stops and asks the developer, and never works around it.
+
+### D6. The ticket key format
+
+- **A.** Keep `#<n>` by using the issue number alone (`PROJ-123` → `123`). This is ambiguous across projects, invisible to GitHub for Jira, and `#123` autolinks to the GitHub issue or PR 123.
+- **B.** The full key everywhere: branch `feature/PROJ-123-{description}`, commit `feat(PROJ-123): …`, PR title `[PROJ-123] …`, PR body `Resolves PROJ-123`.
+- **C.** A hash-prefixed key: `feat(#PROJ-123): …`, `Resolves #PROJ-123`.
+
+**Recommended: B.**
+
+Why: it is the form GitHub for Jira reads, it avoids GitHub's `#n` autolink, and it keeps `#` out of commit messages (the Smart Commit command prefix).
+
+Implementation (input to the SRS):
+
+- **One ticket grammar**, read from the manifest: an additive `workflow.ticketKey`, for example `{"style":"jira","projectKey":"PROJ"}`, with GitHub's `#n` as the default. It yields three things from
+  one source:
+  - the bare regex (`[1-9][0-9]*` or `PROJ-[1-9][0-9]*`)
+  - the capture regex
+  - the reference form (`#123` or `PROJ-123`)
+- **Every literal in 3.7 reads it.**
+  - Shell: `DELIVERY_BRANCH_JQ_DEFS`, `PR_RESOLVES_JQ_DEFS`, `RELEASE_TIE_JQ_DEFS`, `sync_pr_merge`, `release_branch_tickets`, the argument checks.
+  - TS: `spawn.ts`, the delegation ledger (ticket becomes a `string`), `agents --ticket`.
+  - Scaffolds: the commitlint configurations (`headerPattern` and the `ticket-reference` rule) are generated from it instead of hardcoding `#(\d+)`.
+- **`commitFormat.pattern`** for a Jira project becomes `<type>(<ticket>): <description>`. The existing field keeps its meaning, so a numbered migration is only needed if the default of existing
+  manifests changes (migration framework playbook).
+- **One project key per repository.** A repository fed by two Jira projects is out of scope for v1.
+- The `sf workflow` key validation becomes `^[A-Z][A-Z0-9_]+$`.
+
+---
+
+## 5. Open risks
+
+1. **Team-managed provisioning through REST is partly undocumented.** Attaching a project-scoped workflow to a team-managed space's work types, renaming the Epic type, and creating team-managed types
+   all need phase 2. If any fails, D3 degrades to "the developer follows a UI checklist, then `verify`".
+2. **Resolution on Done.** If a team-managed or SaaSFoundry workflow reaches Done without a resolution, Jira reports the issue as "unresolved" (version progress, `resolution = Unresolved` filters).
+   The adapter must count by status category, and the provisioned workflow should set the resolution.
+3. **Moves outside the guards** (UI, automation, Smart Commits, the GitHub for Jira transition rules). They are detected by the drift check, not prevented. The same is true of GitHub Projects today.
+4. **D6 is a cross-cutting refactor** (shell, TS, scaffolds, commitlint, ledger). It is the largest work item of the adapter and touches GitHub projects too. Its regression risk on the GitHub path
+   needs the existing guard specs to run against both grammars.
+5. **ADF fidelity.** Bodies written by agents in Markdown may lose tables and nested structures. Test reports are the longest bodies.
+6. **Search consistency.** `/search/jql` is eventually consistent and returns no total. A child created seconds before `list-incomplete-children` may be missed, so the children guard's fail-closed
+   promise depends on the union with `fields.subtasks` and on retries **[proof]**.
+7. **Scoped tokens.** A community thread reports 401s with correct granular scopes. If it reproduces, v1 ships with classic tokens and the least-privilege story becomes "a dedicated user with
+   project-only permissions".
+8. **Rate limits for token traffic** are not stated for basic-auth clients. A large `spawn` is the exposure.
+9. **The PR commands leave the board contract.** Moving `create-pr`, `ready-pr`, `draft-pr`, `local-ci-gate` and their tests out of `github-projects-cli.sh` is a refactor of the GitHub adapter. It is
+   a prerequisite of the Jira adapter, not part of it.
+10. **The GitHub Actions sync needs Jira secrets** in the repository. The repository admin must store them, and a fork PR never sees them.
+
+---
+
+## 6. Phase 2: proof plan on the sandbox site
+
+Preconditions:
+
+- A Jira Cloud site **owned by the developer**, never a client's. Ignore any starter project already on it.
+- The developer creates the token and stores it outside the repository.
+- No site host, account, email or token is written in the repository, the ticket or the pull request. The proof report quotes HTTP status codes, response _shapes_ and error messages with identifiers
+  replaced by `<site>`, `<id>`, `<account>`.
+
+Calls are written for `curl` with the credentials in a 0600 config file passed by `-K`. `$BASE` is `https://<site>/rest/api/3` (classic token) or
+`https://api.atlassian.com/ex/jira/<cloudId>/rest/api/3` (scoped token). The agile board API is under `.../rest/agile/1.0`. Each step names its expected outcome. A different outcome is a finding.
+
+### 6.1 Token
+
+Two variants, to answer risk 7. Run the whole plan with variant 1, then rerun the runtime steps (6.6 to 6.11) with variant 2.
+
+1. **A scoped API token** of the developer's account, 30-day expiry. Scopes:
+
+   - _Runtime (what the adapter needs):_ `read:jira-work`, `write:jira-work`, `read:jira-user` (for `myself`), `manage:jira-project` (versions, the releases feature, project properties).
+   - _Setup only (this proof and D3 provisioning):_ `manage:jira-configuration` (create a project, statuses, workflows, issue types, schemes), `read:board-scope:jira-software` (board configuration).
+
+   Revoke it after the proof.
+
+2. **A classic API token**, for the comparison.
+
+The scopes are taken from the REST v3 OpenAPI document (`x-atlassian-oauth2-scopes`, state "Current"):
+
+| Operation                                                                                 | Classic scope               |
+| ----------------------------------------------------------------------------------------- | --------------------------- |
+| `POST /issue`, `PUT /issue`, `POST …/transitions`, `POST …/comment`, `PUT …/properties/*` | `write:jira-work`           |
+| `GET /issue`, `GET …/transitions`, `POST /search/jql`, `GET /project/*/versions`          | `read:jira-work`            |
+| `POST /version`                                                                           | `manage:jira-project`       |
+| `POST /project`, `POST /statuses`, `POST /workflows/create`, `POST /issuetype`            | `manage:jira-configuration` |
+| `GET /myself`                                                                             | `read:jira-user`            |
+
+The token also needs the project permissions behind them: _Browse projects_, _Create issues_, _Edit issues_, _Transition issues_, _Add comments_, _Administer projects_ (versions), and _Administer
+Jira_ for project creation and global types.
+
+### 6.2 Preflight
+
+```
+GET  https://<site>/_edge/tenant_info                      → cloudId (scoped token only)
+GET  $BASE/myself                                          → 200, accountId
+GET  $BASE/serverInfo                                      → deploymentType "Cloud"
+```
+
+### 6.3 Two projects (ignore any starter project)
+
+```
+POST $BASE/project
+{"key":"SFTM","name":"SF proof team-managed","projectTypeKey":"software",
+ "projectTemplateKey":"com.pyxis.greenhopper.jira:gh-simplified-agility-kanban","leadAccountId":"<accountId>"}
+POST $BASE/project
+{"key":"SFCM","name":"SF proof company-managed","projectTypeKey":"software",
+ "projectTemplateKey":"com.pyxis.greenhopper.jira:gh-simplified-kanban-classic","leadAccountId":"<accountId>"}
+GET  $BASE/project/SFTM          → expect "style":"next-gen"   (team-managed)
+GET  $BASE/project/SFCM          → expect "style":"classic"    (company-managed)
+```
+
+Finding to record: whether `POST /project` with only `manage:jira-configuration` and site-admin rights succeeds, and the exact error without _Administer Jira_.
+
+### 6.4 Hierarchy and types (D4)
+
+```
+GET  $BASE/project/<SFTM id>/hierarchy                     → levels 1 / 0 / -1 and their types
+GET  $BASE/issuetype/project?projectId=<id>                (both projects) → name, hierarchyLevel
+```
+
+Then three attempts:
+
+```
+# Attempt (company-managed, global): create a base type and a scheme
+POST $BASE/issuetype {"name":"sf-story","description":"proof","hierarchyLevel":0}
+POST $BASE/issuetype {"name":"sf-epic","description":"proof","hierarchyLevel":1}     → expect 400 (only -1/0)
+POST $BASE/issuetypescheme {"name":"SF proof scheme","issueTypeIds":[…Epic,sf-story,Subtask…],"defaultIssueTypeId":…}
+PUT  $BASE/issuetypescheme/project {"issueTypeSchemeId":"<id>","projectId":"<SFCM id>"}
+
+# Attempt: rename the Epic type (company-managed, site-wide; sandbox only)
+PUT  $BASE/issuetype/<epicTypeId> {"name":"sf-epic"}                                → record 200 or the refusal; rename back
+
+# Attempt: team-managed type through REST (expected impossible: no scope on IssueTypeCreateBean)
+```
+
+Then in the UI of SFTM: create a work type `sf-story`, try to rename the suggested Epic to `sf-epic`, and record both outcomes.
+
+### 6.5 Statuses and workflow (D3, D1)
+
+```
+GET  $BASE/project/SFTM/statuses                           → per-type statuses and ids
+GET  $BASE/workflows/search?projectId=<SFTM id>             (or the documented query parameters) → the workflow(s)
+POST $BASE/statuses
+{"scope":{"type":"PROJECT","project":{"id":"<SFTM id>"}},
+ "statuses":[{"name":"AI testing","statusCategory":"IN_PROGRESS","description":"SaaSFoundry"},
+             {"name":"In review","statusCategory":"IN_PROGRESS","description":"SaaSFoundry"}]}
+POST $BASE/workflows/update/validation   then   POST $BASE/workflows/update
+     add the five statuses, each with a GLOBAL transition ("any status" → it), initial = Backlog
+```
+
+For SFCM, run `POST $BASE/workflows/create/validation`, then `POST $BASE/workflows/create` with `scope.type = GLOBAL` and the same five statuses and global transitions. Then
+`POST $BASE/workflowscheme {"name":…,"defaultWorkflow":…}` and `PUT $BASE/workflowscheme/project {"projectId":"<SFCM id>","workflowSchemeId":"<id>"}` while the project is still empty.
+
+Record:
+
+- the exact payload that validated
+- whether team-managed accepted a project-scoped update
+- whether a resolution can be set on the Done transition
+- the board columns afterwards:
+
+```
+GET  …/rest/agile/1.0/board?projectKeyOrId=SFTM   →   GET …/rest/agile/1.0/board/<id>/configuration
+```
+
+### 6.6 Release (Fix version)
+
+```
+GET  $BASE/project/SFTM/features                           → is the releases feature on? if off:
+PUT  $BASE/project/SFTM/features/<releasesFeatureKey> {"state":"ENABLED"}
+POST $BASE/version {"projectId":"<id>","name":"v0.0.1-proof","releaseDate":"<YYYY-MM-DD>","description":"proof"}
+POST $BASE/version {…same name…}                           → expect 400 duplicate (milestone create exit 2)
+PUT  $BASE/project/SFTM/properties/sf.milestones {"<versionId>":["<srs-page-placeholder>"]}   (associate)
+```
+
+### 6.7 Tickets: create, parent, labels, version, ADF
+
+```
+POST $BASE/issue {"fields":{"project":{"key":"SFTM"},"issuetype":{"id":"<level 1>"},"summary":"Proof epic",
+     "description":{"type":"doc","version":1,"content":[{"type":"paragraph","content":[{"type":"text","text":"Epic body"}]}]}}}
+POST $BASE/issue {"fields":{"project":{"key":"SFTM"},"issuetype":{"id":"<Story>"},"summary":"Proof story",
+     "parent":{"key":"<EPIC>"},"fixVersions":[{"id":"<versionId>"}],
+     "labels":["complexity:low","nature:internal","ui"],"description":<ADF with heading, bulletList, codeBlock, link>}}
+POST $BASE/issue {… "labels":["complexity: low"] …}         → expect 400 (space in a label): evidence for 3.9
+POST $BASE/issue {… "issuetype":{"id":"<Subtask>"},"parent":{"key":"<STORY>"},"fixVersions":[{"id":"<versionId>"}] …}
+POST $BASE/issue {… "issuetype":{"id":"<Story>"},"parent":{"key":"<STORY>"} …}       → expect 400 (Story under Story)
+PUT  $BASE/issue/<ORPHAN> {"fields":{"parent":{"key":"<EPIC>"}}}                     (link-subtask)
+PUT  $BASE/issue/<ORPHAN> {"fields":{"parent":null}}                                (unlink-subtask)
+PUT  $BASE/issue/<STORY> {"update":{"labels":[{"remove":"complexity:low"},{"add":"complexity:medium"}]}}
+PUT  $BASE/issue/<STORY>/properties/sf {"type":"story","frIds":["FR-PROOF-001"]}
+GET  $BASE/issue/<STORY>?fields=status,labels,issuetype,parent,fixVersions,resolution,subtasks   (snapshot)
+```
+
+Repeat in SFCM.
+
+### 6.8 Walk the five statuses by transitions
+
+For each target in `In progress`, `AI testing`, `In review`, `Done`:
+
+```
+GET  $BASE/issue/<STORY>/transitions?expand=transitions.fields   → pick the transition whose to.id is the target
+POST $BASE/issue/<STORY>/transitions {"transition":{"id":"<id>"}}  → expect 204
+GET  $BASE/issue/<STORY>?fields=status,resolution                → status = target; resolution after Done = ?
+PUT  $BASE/issue/<STORY>/properties/sf.workflow {"status":"<target>","at":"<iso>","by":"workflow-cli"}
+```
+
+Then:
+
+- **Backward moves:** In review → AI testing, AI testing → In progress, any → Backlog. Record the outcome of each.
+- **Jira does not guard:** Backlog → Done directly must succeed with global transitions. The CLI is the only gate.
+- **A transition that is not available:** POST a stale transition id and record the error body (the error mapping of `update-status`).
+- **Drift check:** move the story in the UI, then compare the status with the `sf.workflow` property.
+
+### 6.9 Comments and the UI record
+
+```
+POST $BASE/issue/<STORY>/comment {"body":<ADF: heading, paragraph, bulletList, codeBlock language bash, link mark>}
+GET  $BASE/issue/<STORY>/comment                           → body round-trips as ADF
+PUT  $BASE/issue/<STORY>/properties/sf.ui-validation {"kind":"mockup","mockup":"<link>","approvedBy":"<name>","date":"<date>"}
+GET  $BASE/issue/<STORY>/properties/sf.ui-validation       → 200;   GET on an issue without it → 404
+```
+
+### 6.10 Searches the guards depend on
+
+```
+POST $BASE/search/jql {"jql":"parent = <EPIC> AND statusCategory != Done","fields":["summary","status"],"maxResults":100}
+     → immediately after creating a child, then again after 5 s and 30 s (consistency, risk 6)
+POST $BASE/search/jql {"jql":"fixVersion = <versionId> AND statusCategory = Done","fields":["key"]}
+POST $BASE/search/jql {"jql":"project = SFTM AND text ~ \"\\\"FR-PROOF-001\\\"\""}     (inspect-srs-tickets)
+POST $BASE/search/jql {"jql":"issue.property[sf].frIds = \"FR-PROOF-001\""}            (expected to need an index: record)
+GET  $BASE/search?jql=project=SFTM                         → record whether the deprecated endpoint still answers
+GET  $BASE/version/<versionId>/relatedIssueCounts ; GET $BASE/version/<versionId>/unresolvedIssueCount
+```
+
+### 6.11 Limits and headers
+
+- Record every `RateLimit*`, `X-RateLimit*` and `Retry-After` header seen.
+- Run one `POST $BASE/issue/bulk` with 20 issues, and record the time and the headers.
+
+### 6.12 Clean-up
+
+```
+DELETE $BASE/project/SFTM?enableUndo=true ; DELETE $BASE/project/SFCM?enableUndo=true
+```
+
+Revert the Epic type rename and delete the proof types and schemes. Revoke the token.
+
+### 6.13 Report to post on #1402
+
+For every step: the call (with placeholders), the HTTP status and the observed shape or error, and the effect on the decision it tests (each **[proof]** marker above). Identifiers are replaced by
+placeholders: no site, account, email or token.
+
+---
+
+## 7. Sources
+
+- Jira Cloud REST v3 OpenAPI document (operations, permissions, OAuth scopes, `IssueTypeCreateBean`, project templates): `https://developer.atlassian.com/cloud/jira/platform/swagger-v3.v3.json`
+- Issue search (the `/search` deprecation, `/search/jql`): `https://developer.atlassian.com/cloud/jira/platform/rest/v3/api-group-issue-search/`
+- Rate limiting: `https://developer.atlassian.com/cloud/jira/platform/rate-limiting/`
+- Epic Link and Parent Link deprecation: `https://community.developer.atlassian.com/t/deprecation-of-the-epic-link-parent-link-and-other-related-fields-in-rest-apis-and-webhooks/54048`
+- Configure the work type hierarchy: `https://support.atlassian.com/jira-cloud-administration/docs/configure-the-issue-type-hierarchy/`
+- Set up work types in team-managed spaces: `https://support.atlassian.com/jira-software-cloud/docs/set-up-issue-types-in-team-managed-projects/`
+- Manage API tokens (scoped tokens, expiry): `https://support.atlassian.com/atlassian-account/docs/manage-api-tokens-for-your-atlassian-account/`
+- OAuth 2.0 (3LO): `https://developer.atlassian.com/cloud/jira/platform/oauth-2-3lo-apps/`
+- Reference work items in development work, Smart Commits, the GitHub for Jira app: `https://support.atlassian.com/jira-software-cloud/docs/reference-issues-in-your-development-work/`,
+  `https://support.atlassian.com/jira-software-cloud/docs/process-issues-with-smart-commits/`, `https://support.atlassian.com/jira-cloud-administration/docs/use-the-github-for-jira-app/`
+- Rovo MCP server: `https://developer.atlassian.com/cloud/rovo-mcp/guides/getting-started/`, `https://developer.atlassian.com/cloud/rovo-mcp/guides/supported-tools/`
+- Atlassian CLI: `https://developer.atlassian.com/cloud/acli/guides/how-to-get-started/`
