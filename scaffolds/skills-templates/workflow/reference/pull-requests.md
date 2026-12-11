@@ -13,9 +13,15 @@ closing references into the default branch, the `Resolves` lines elsewhere) and 
 ## A stacked pull request
 
 A ticket's own pull request is found by its head branch (`feature/<N>-…`, `fix/<N>-…`), whatever it targets: one stacked on another ticket's branch, or into a work stream, is the ticket's pull request
-for `ai-status`, `ready-pr`, `draft-pr`, `local-ci-gate`, the PR-state guard and the PR-merged guard's open-PR check. It must come from this repository and must not target the release branch. Several
-open pull requests for one ticket are refused as ambiguous, `ai-status` included. The PR-merged guard still asks for a merge into the delivery branch, where the work has to arrive, and a pull request
-that only resolves the ticket from another ticket's branch still has to target it.
+for `ai-status`, `ready-pr`, `draft-pr`, `local-ci-gate`, the PR-state guard and the PR-merged guard's open-PR check. It must come from this repository and must not target the release branch. The
+PR-merged guard still asks for a merge into the delivery branch, where the work has to arrive, and a pull request that only resolves the ticket from another ticket's branch still has to target it.
+
+## Several open pull requests for one ticket
+
+A ticket's work split into stacked pull requests, or a follow-up pull request, leaves it with several open at once. `update-status` checks every one of them: In review needs each one out of draft,
+Human testing needs each one a draft and runs the local CI gate on each head (`local-ci-gate <ticket> --pr <number>`, once per pull request). A refusal names each pull request that fails and the
+condition it fails. The commands that act on one pull request, `ready-pr`, `draft-pr`, `local-ci-gate` and `ai-status`, refuse to guess: `--pr <number>` picks one for the first three, and `ai-status`
+refuses until one is left. Two open RC pull requests of one release ticket stay refused as ambiguous.
 
 ## A release ticket
 

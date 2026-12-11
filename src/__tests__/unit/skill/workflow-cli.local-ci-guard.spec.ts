@@ -59,6 +59,7 @@ case "$1" in
   get-parent) printf '%s' '{"number":7}' ;;
   get-issue-type) printf '%s' '{"name":"sf-task"}' ;;
   local-ci-gate)
+    if [ -n "$RED_PR" ] && [ "$4" != "$RED_PR" ]; then echo "tool: local CI green"; exit 0; fi
     if [ "$GATE_EXIT" != 0 ] && [ -n "$GATE_EXIT" ]; then echo "tool: local CI is not green on abc" >&2; exit "$GATE_EXIT"; fi
     echo "tool: local CI green"
     ;;
@@ -127,6 +128,38 @@ describe('sf-workflow CLI — local CI guard (→ Human testing)', () => {
     expect(res.code).toBe(0)
     expect(gateCalls()).toEqual(['local-ci-gate 42 --pr 556'])
     expect(statusCalls()).toEqual(['update-status 42 Human testing'])
+  })
+
+  // #1403 — a ticket with several open pull requests: each head is gated, and the refusal names the red ones
+  describe('a ticket with several open pull requests (#1403)', () => {
+    const TWO_DRAFTS = JSON.stringify([
+      { number: 555, isDraft: true, isCrossRepository: false, headRefName: 'feature/42-part-one', baseRefName: 'develop' },
+      { number: 556, isDraft: true, isCrossRepository: false, headRefName: 'feature/42-part-two', baseRefName: 'feature/42-part-one' }
+    ])
+
+    it('checks the local CI on the head of every one of them, then routes the transition', async () => {
+      sandbox = await buildSandbox(TWO_DRAFTS)
+      const res = await runCli(['update-status', '42', 'Human testing'], sandbox, { GATE_EXIT: '0' })
+      expect(res.code).toBe(0)
+      expect(gateCalls()).toEqual(['local-ci-gate 42 --pr 555', 'local-ci-gate 42 --pr 556'])
+      expect(statusCalls()).toEqual(['update-status 42 Human testing'])
+    })
+
+    it('refuses when the gate of one of them is red, and names it', async () => {
+      sandbox = await buildSandbox(TWO_DRAFTS)
+      const res = await runCli(['update-status', '42', 'Human testing'], sandbox, { GATE_EXIT: '1', RED_PR: '556' })
+      expect(res.code).toBe(2)
+      expect(gateCalls()).toEqual(['local-ci-gate 42 --pr 555', 'local-ci-gate 42 --pr 556'])
+      expect(res.stderr).toContain('not green on the head of pull request #556.')
+      expect(statusCalls()).toEqual([])
+    })
+
+    it('passes the skip to the gate of every one of them', async () => {
+      sandbox = await buildSandbox(TWO_DRAFTS)
+      const res = await runCli(['update-status', '42', 'Human testing', '--skip-local-ci', 'runner offline'], sandbox, { GATE_EXIT: '0' })
+      expect(res.code).toBe(0)
+      expect(gateCalls()).toEqual(['local-ci-gate 42 --pr 555 --skip-local-ci runner offline', 'local-ci-gate 42 --pr 556 --skip-local-ci runner offline'])
+    })
   })
 
   it('refuses with exit 2 when the gate is not green, moves nothing and sends the agent to the developer', async () => {

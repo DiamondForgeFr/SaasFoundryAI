@@ -1704,19 +1704,22 @@ report_unusable_delivery_patterns() {
 }
 
 # PR-state guard — Human Testing requires draft; In Review requires ready.
-# Unknown, malformed or ambiguous remote state fails closed. Aggregate Epics
-# are rejected earlier by check_epic_derived_status_guard and never reach this
-# PR lifecycle. Escape hatch: SF_WORKFLOW_BYPASS_PR_EXISTENCE_GUARD=1.
+# A ticket with several open pull requests (stacked, a follow-up) passes when
+# every one of them is in that state, and the refusal names each one that is
+# not (#1403). Unknown or malformed remote state, and two open release pull
+# requests of one release ticket, fail closed. Aggregate Epics are rejected
+# earlier by check_epic_derived_status_guard and never reach this PR lifecycle.
+# Escape hatch: SF_WORKFLOW_BYPASS_PR_EXISTENCE_GUARD=1.
 
-# The one pull request this guard matched, for the guards that follow (the local CI guard reads its
-# head): empty when the guard did not run to a match, bypass included.
-GUARD_PR_NUMBER=""
+# The numbers of the pull requests this guard matched, space-separated, for the guards that follow (the
+# local CI guard reads each head): empty when the guard did not run to a match, bypass included.
+GUARD_PR_NUMBERS=""
 # `update-status … --skip-local-ci "<reason>"`: the explicit hatch of the local CI guard
 LOCAL_CI_SKIP_REASON=""
 
 check_pr_existence_guard() {
   local ticket=$1 target=$2 normalized
-  GUARD_PR_NUMBER=""
+  GUARD_PR_NUMBERS=""
   [[ "${SF_WORKFLOW_BYPASS_PR_EXISTENCE_GUARD:-}" == "1" ]] && return 0
   normalized=$(echo "$target" | tr '[:upper:]' '[:lower:]' | awk '{$1=$1;print}')
   [[ "$normalized" == "in review" || "$normalized" == "human testing" ]] || return 0
@@ -1762,7 +1765,7 @@ check_pr_existence_guard() {
               and (.headRefName | test($release_pattern))
               and .baseRefName == $release_branch
               and [.body // "" | scan("(?im)^\\s*closes\\s+#([1-9][0-9]*)\\s*$") | .[0]] == [$t])
-            | {pr: .}] | prefer_titled_release($t) | map(.pr))) as $own
+            | {pr: .}] | prefer_titled_release($t) | map(.pr + {sf_release: true}))) as $own
         | if ($own | length) > 0 then $own
           else [$payload[] | select(.baseRefName == $delivery_branch and .isCrossRepository == false
               and (.headRefName | type) == "string" and (.headRefName | test($release_pattern) | not) and resolves_ticket($t))] end
@@ -1784,21 +1787,36 @@ check_pr_existence_guard() {
     report_unusable_delivery_patterns
     return 1
   fi
-  if [[ "$count" -ne 1 ]] || ! echo "$matches" | jq -e '.[0].isDraft | type == "boolean"' >/dev/null; then
-    echo "Error: ambiguous or unknown PR draft state; no status transition was made." >&2
+  # A release ticket ships one RC: two open release pull requests that close it stay ambiguous (#1347)
+  local releases
+  releases=$(echo "$matches" | jq -r '[.[] | select(.sf_release == true)] | if length > 1
+    then map("#\(.number) (\(.headRefName))") | join(", ") else empty end')
+  if [[ -n "$releases" ]]; then
+    echo "Error: ambiguous release pull requests: ${releases} all close ticket #${ticket}, and a release ticket ships one; no status transition was made." >&2
     return 1
   fi
-  local draft
-  draft=$(echo "$matches" | jq -r '.[0].isDraft')
-  if [[ "$normalized" == "human testing" && "$draft" != true ]]; then
-    echo "Error: Human Testing requires an open draft PR. Convert the PR to draft before continuing." >&2
+  # Several open pull requests of one ticket are a legitimate shape (#1403): stacked pull requests, a follow-up.
+  # Each must be in the state the transition asks for, and the refusal names every one that is not.
+  local unknown
+  unknown=$(echo "$matches" | jq -r '[.[] | select((.number | type) != "number" or (.isDraft | type) != "boolean")
+    | "#\(.number // "?") (\(.headRefName // "?"))"] | join(", ")')
+  if [[ -n "$unknown" ]]; then
+    echo "Error: unknown PR draft state for ${unknown}; no status transition was made." >&2
     return 1
   fi
-  if [[ "$normalized" == "in review" && "$draft" != false ]]; then
-    echo "Error: In Review requires a non-draft PR. The developer takes it out of draft after Human Testing (Ready for review); on a route without Human Testing the session runs workflow-cli.sh ready-pr ${ticket}." >&2
+  local want_draft wrong every="" pick=""
+  if [[ "$normalized" == "human testing" ]]; then want_draft=true; else want_draft=false; fi
+  wrong=$(echo "$matches" | jq -r --argjson draft "$want_draft" '[.[] | select(.isDraft != $draft) | "#\(.number) (\(.headRefName // "?"))"] | join(", ")')
+  if [[ "$count" -gt 1 ]]; then every=" (every open PR of ticket #${ticket})"; pick=" --pr <number>"; fi
+  if [[ "$normalized" == "human testing" && -n "$wrong" ]]; then
+    echo "Error: Human Testing requires an open draft PR${every}. Not a draft: ${wrong}. Convert it to draft (workflow-cli.sh draft-pr ${ticket}${pick}) before continuing." >&2
     return 1
   fi
-  GUARD_PR_NUMBER=$(echo "$matches" | jq -r '.[0].number | select(type == "number")')
+  if [[ "$normalized" == "in review" && -n "$wrong" ]]; then
+    echo "Error: In Review requires a non-draft PR${every}. Still a draft: ${wrong}. The developer takes it out of draft after Human Testing (Ready for review); on a route without Human Testing the session runs workflow-cli.sh ready-pr ${ticket}${pick}." >&2
+    return 1
+  fi
+  GUARD_PR_NUMBERS=$(echo "$matches" | jq -r '[.[].number] | map(tostring) | join(" ")')
   return 0
 }
 
@@ -1806,7 +1824,8 @@ check_pr_existence_guard() {
 # must be green on the exact head commit of the ticket's draft pull request before it. Which statuses
 # are required, and where that list comes from, is the tool's `local-ci-gate` command (the manifest list,
 # the jobs of the Molten pipeline, or the status the agent publishes after the project's suite ran): the
-# same gate `ready-pr` applies, run on its own. Fires on `→ Human testing` from any status, so a PR
+# same gate `ready-pr` applies, run on its own, once per open pull request of the ticket (`--pr <number>`,
+# #1403). Fires on `→ Human testing` from any status, so a PR
 # returned to draft with `draft-pr` is gated again. The one hatch is `--skip-local-ci "<reason>"` on
 # `update-status`, recorded on the pull request. A pull request that cannot be read, or statuses that
 # cannot be read, refuse: an unverified gate is not a green one.
@@ -1823,21 +1842,34 @@ check_local_ci_guard() {
     echo -e "${ERR_YELLOW}⚠ The local CI gate is not available for ${WORKFLOW_TOOL} (it reads the pull request of github-projects): run the project's heavy validation as statuses/4-ai-testing.md says.${ERR_NC}" >&2
     return 0
   fi
-  local -a args=("$ticket") skip_args=()
-  [[ -n "$GUARD_PR_NUMBER" ]] && args+=(--pr "$GUARD_PR_NUMBER")
+  local -a skip_args=() prs=() failed=()
+  local pr
   [[ -n "$LOCAL_CI_SKIP_REASON" ]] && skip_args=(--skip-local-ci "$LOCAL_CI_SKIP_REASON")
-  if route_to_tool "$WORKFLOW_TOOL" local-ci-gate "${args[@]}" ${skip_args[@]+"${skip_args[@]}"}; then
+  read -r -a prs <<< "$GUARD_PR_NUMBERS"
+  if [[ ${#prs[@]} -gt 0 ]]; then
+    # Every open pull request of the ticket is gated on its own head (#1403); the refusal names each red one
+    for pr in "${prs[@]}"; do
+      route_to_tool "$WORKFLOW_TOOL" local-ci-gate "$ticket" --pr "$pr" ${skip_args[@]+"${skip_args[@]}"} || failed+=("#${pr}")
+    done
+    [[ ${#failed[@]} -eq 0 ]] && return 0
+  elif route_to_tool "$WORKFLOW_TOOL" local-ci-gate "$ticket" ${skip_args[@]+"${skip_args[@]}"}; then
     return 0
   fi
   # The PR existence guard was bypassed, so no pull request is known to carry the skip: record it on the ticket
-  if [[ -n "$LOCAL_CI_SKIP_REASON" && -z "$GUARD_PR_NUMBER" ]]; then
+  if [[ -n "$LOCAL_CI_SKIP_REASON" && ${#prs[@]} -eq 0 ]]; then
     echo -e "${ERR_YELLOW}⚠ No pull request could be resolved for #${ticket}; the skip is recorded on the ticket.${ERR_NC}" >&2
     printf 'Local CI gate skipped: %s\n\nThe move to Human testing could not read a pull request head (the PR existence guard was bypassed).\n' "$LOCAL_CI_SKIP_REASON" |
       route_to_tool "$WORKFLOW_TOOL" comment "$ticket" - >/dev/null 2>&1 ||
       echo -e "${ERR_YELLOW}  The skip could not be recorded on #${ticket}; record it by hand.${ERR_NC}" >&2
     return 0
   fi
-  echo -e "${ERR_RED}✗ Ticket #${ticket} cannot enter 'Human testing': its local CI is not green on the pull request head.${ERR_NC}" >&2
+  if [[ ${#prs[@]} -gt 1 ]]; then
+    local red
+    red=$(printf '%s, ' "${failed[@]}")
+    echo -e "${ERR_RED}✗ Ticket #${ticket} cannot enter 'Human testing': its local CI is not green on the head of pull request ${red%, }.${ERR_NC}" >&2
+  else
+    echo -e "${ERR_RED}✗ Ticket #${ticket} cannot enter 'Human testing': its local CI is not green on the pull request head.${ERR_NC}" >&2
+  fi
   if [[ -z "$LOCAL_CI_SKIP_REASON" ]]; then
     echo "  Make the statuses green (the gate above names the command), then retry." >&2
     developer_hatch_line "Local CI guard"
