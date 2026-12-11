@@ -258,18 +258,51 @@ jobs:
       - name: Wait for this run's validation verdict
         uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
         with:
-          retries: 2
+          # No `retries` input: the script owns the retry policy, so it is applied once and every retry is logged.
           script: |
             const attempt = Number(process.env.GITHUB_RUN_ATTEMPT);
             if (!Number.isSafeInteger(attempt) || attempt < 1) {
               core.setFailed('Missing or invalid workflow run attempt.');
               return;
             }
+            // The GitHub API answers 5xx for a few seconds now and then. A 5xx or a network error is
+            // retried with a doubling backoff and logged; any other error, a 4xx included, fails at once.
+            const maxTries = 5;
+            const baseDelayMs = 5000;
+            const networkCodes = ['ECONNRESET', 'ECONNREFUSED', 'ECONNABORTED', 'ETIMEDOUT', 'ENOTFOUND', 'EAI_AGAIN', 'EPIPE', 'UND_ERR_SOCKET', 'UND_ERR_CONNECT_TIMEOUT'];
+            const transientReason = error => {
+              if (typeof error?.status === 'number') return error.status >= 500 && error.status <= 599 ? `HTTP ${error.status}` : null;
+              const code = error?.code ?? error?.cause?.code;
+              if (networkCodes.includes(code)) return `network error ${code}`;
+              return /fetch failed|socket hang up/i.test(String(error?.message)) ? 'network error' : null;
+            };
+            const readWithRetry = async read => {
+              for (let tries = 1; ; tries++) {
+                try {
+                  return await read();
+                } catch (error) {
+                  const reason = transientReason(error);
+                  const detail = String(error?.message).split('\n')[0].slice(0, 200);
+                  if (!reason) {
+                    const status = typeof error?.status === 'number' ? `HTTP ${error.status}` : 'no HTTP status';
+                    throw new Error(`GitHub API call failed with ${status}, not retried: ${detail}`, { cause: error });
+                  }
+                  if (tries >= maxTries) {
+                    throw new Error(`GitHub API call still failing with ${reason} after ${tries} tries: ${detail}`, { cause: error });
+                  }
+                  const delayMs = baseDelayMs * 2 ** (tries - 1);
+                  core.warning(`GitHub API call failed with ${reason} (try ${tries} of ${maxTries}), retrying in ${delayMs / 1000}s: ${detail}`);
+                  await new Promise(resolve => setTimeout(resolve, delayMs));
+                }
+              }
+            };
             const deadline = Date.now() + 80 * 60 * 1000;
             while (Date.now() < deadline) {
-              const jobs = await github.paginate(
-                'GET /repos/{owner}/{repo}/actions/runs/{run_id}/attempts/{attempt_number}/jobs',
-                { ...context.repo, run_id: context.runId, attempt_number: attempt, per_page: 100 }
+              const jobs = await readWithRetry(() =>
+                github.paginate(
+                  'GET /repos/{owner}/{repo}/actions/runs/{run_id}/attempts/{attempt_number}/jobs',
+                  { ...context.repo, run_id: context.runId, attempt_number: attempt, per_page: 100 }
+                )
               );
               const verdicts = jobs.filter(job => job.name === 'CI / Validation result');
               if (verdicts.length > 1) {

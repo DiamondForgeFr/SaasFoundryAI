@@ -136,6 +136,10 @@ The required gate starts without job dependencies and stays pending while `CI / 
 success cannot authorize a newly promoted PR. Cancelled, skipped, ambiguous, unavailable or timed-out verdicts never become success. If the polling job alone is retried without its verdict, rerun the
 full workflow. The polling deadline is 80 minutes (90-minute job budget); unusually long custom pipelines must adjust this bound. The gate needs only `actions: read` and checks out no repository code.
 
+A transient GitHub API error does not fail the gate. A read that fails with a 5xx (502, 503, 504) or a network error is tried up to five times, waiting 5, 10, 20 and 40 seconds between the tries, and
+each retry is logged as a warning with its reason. The gate fails when the error persists after the last try, with its status code in the log, and at once on a 4xx (403, 404): a rejected request is
+not retried. The script owns this policy, so the `retries` input of `actions/github-script` stays off.
+
 ## How the savings are proved
 
 The repository tests assert the selection itself, not a marketing percentage:
