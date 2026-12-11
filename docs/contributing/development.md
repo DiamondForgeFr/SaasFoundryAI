@@ -268,6 +268,10 @@ a notice, on the click as on the merge, and the ticket does not move. Configure 
 default Actions token cannot access Projects; see
 [GitHub's Projects automation documentation](https://docs.github.com/en/issues/planning-and-tracking-with-projects/automating-your-project/automating-projects-using-actions).
 
-The listener must first be merged into the repository default branch. It never runs code from the PR head. It supports same-repository PRs, requires the native closing-issue link to agree with the
-configured branch ticket, and preserves all status guards. Missing credentials or linkage fails visibly; rerun after correcting configuration. Use the CLI manually for fork PRs or clicks made before
-installation. Existing custom listeners are preserved during skill installation.
+The listener must first be merged into the repository default branch. It runs on `pull_request`, not `pull_request_target`: since 2026-12-02 GitHub blocks `pull_request_target` in public repositories
+unless an Actions policy allows it, and every run of the earlier listener failed at startup ([#1409](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1409)). It runs the workflow and the CLI of
+the PR branch merged into its target (once merged, the commit the target received), for branches of this repository only: write access is the trust boundary, and no Actions policy is needed. A PR with
+a merge conflict runs no listener until the conflict is resolved. It requires the native closing-issue link to agree with the configured branch ticket, and preserves all status guards. Missing
+credentials or linkage fails visibly; rerun after correcting configuration. Use the CLI manually for fork PRs or clicks made before installation; Dependabot PRs are skipped, since they get no
+`SF_PROJECTS_TOKEN` and name no ticket. Existing custom listeners are preserved during skill installation; `sf update` moves an unedited earlier listener to `pull_request` and proposes the new one
+beside an edited one as `pr-review-sync.yml.saasfoundry.new`.

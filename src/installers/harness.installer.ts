@@ -20,7 +20,7 @@ import { computeFileHashes, fileExists, hashFileContent } from '../utils'
 
 export const harnessInstallerMeta: ModuleInstaller = {
   name: 'harness',
-  currentVersion: 6,
+  currentVersion: 7,
   migrations: harnessMigrations
 }
 
