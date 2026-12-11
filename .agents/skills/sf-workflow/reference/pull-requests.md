@@ -14,8 +14,8 @@ closing references into the default branch, the `Resolves` lines elsewhere) and 
 
 A ticket's own pull request is found by its head branch (`feature/<N>-…`, `fix/<N>-…`), whatever it targets: one stacked on another ticket's branch, or into a work stream, is the ticket's pull request
 for `ai-status`, `ready-pr`, `draft-pr`, `local-ci-gate`, the PR-state guard and the PR-merged guard's open-PR check. It must come from this repository and must not target the release branch. Several
-open pull requests for one ticket are refused as ambiguous, `ai-status` included. The PR-merged guard still asks for a merge into the delivery branch, where the work has to arrive, and a pull request
-that only resolves the ticket from another ticket's branch still has to target it.
+open: `update-status` checks each and names those that fail; `ready-pr`, `draft-pr`, `local-ci-gate` take `--pr <number>`. The PR-merged guard still asks for a merge into the delivery branch, where
+the work has to arrive, and a pull request that only resolves the ticket from another ticket's branch still has to target it.
 
 ## A release ticket
 

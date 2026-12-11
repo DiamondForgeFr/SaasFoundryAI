@@ -113,7 +113,7 @@ Resolves #170 Resolves #171 Resolves #172
 A ticket with no pull request of its own finds that one: an open pull request of this repository, from another ticket's branch, into the PR target, whose body names the ticket on such a line or that
 GitHub links to it as a closing reference. The ticket's own branch always wins. This holds for `ai-status`, `ready-pr`, `draft-pr` and `local-ci-gate`, for the PR-state guard of Human testing and In
 review, for the PR-merged guard of Done, and for the pushed-commits guard of AI testing, which then checks the branch of that pull request. A line that only mentions the ticket (`See #171`), a fork,
-or a pull request into another branch does not count, and two pull requests that both resolve the ticket are refused as ambiguous.
+or a pull request into another branch does not count. Two pull requests that both resolve the ticket are two open pull requests of that ticket (see "Several open pull requests for one ticket" below).
 
 `sync-pr-review` moves every ticket the pull request resolves: the closing references GitHub verified on a pull request into the default branch, the `Resolves` lines on any other target. When it
 cannot move one of them, it still moves the others and ends with one line per ticket that names the cause; the check then fails. The same ticket on two `Resolves` lines is refused.
@@ -124,9 +124,20 @@ A ticket's own pull request is found by its head branch (`feature/{N}-…` or `f
 targets that branch rather than the PR target, and it is still the ticket's one pull request: `ai-status`, `ready-pr`, `draft-pr`, `local-ci-gate`, `create-pr` (which reuses it instead of opening a
 second one), the PR-state guard of Human testing and In review, and the open-PR check of the Done guard all find it.
 
-Two things stay refused: a pull request from another repository, and a delivery branch's pull request into the release branch. Several open pull requests for one ticket are refused as ambiguous
-(`ai-status` included, which publishes on the head of the ticket's one pull request). The PR-merged guard still asks for a merge into the PR target, where the work has to arrive, and a pull request
-that only resolves the ticket from another ticket's branch (see above) still has to target the PR target.
+Two things stay refused: a pull request from another repository, and a delivery branch's pull request into the release branch. The PR-merged guard still asks for a merge into the PR target, where the
+work has to arrive, and a pull request that only resolves the ticket from another ticket's branch (see above) still has to target the PR target.
+
+### Several open pull requests for one ticket
+
+A ticket whose work is split into stacked pull requests, or that has a follow-up pull request, has several open at once. `update-status` checks every one of them:
+
+- **In review** needs each one out of draft. A refusal names the drafts: `Still a draft: #124 (feature/42-part-two)`.
+- **Human testing** needs each one a draft, and runs the local CI gate on each head (`local-ci-gate <ticket> --pr <number>`, once per pull request). A refusal names each pull request whose gate is not
+  green.
+- A pull request whose draft state cannot be read refuses the move and is named.
+
+The commands that act on one pull request do not guess: `ready-pr`, `draft-pr` and `local-ci-gate` take `--pr <number>` to pick one, and `ai-status`, which publishes on the head of one pull request,
+refuses until one is left. Two open RC pull requests that close one release ticket stay refused as ambiguous.
 
 ### A release ticket
 

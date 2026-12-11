@@ -479,7 +479,8 @@ describe('sf-workflow CLI — a release ticket whose RC branch is merged and del
       sandbox.answer('open', [openRc(811, 'rc-1.0.2'), openRc(810, 'rc-1.0.1')])
       const res = await move('In review')
       expect(res.code).toBe(2)
-      expect(res.stderr).toContain('ambiguous or unknown PR draft state')
+      // #1403 lets several delivery pull requests through, never two RCs of one release ticket
+      expect(res.stderr).toContain('ambiguous release pull requests: #811 (rc-1.0.2), #810 (rc-1.0.1) all close ticket #42')
       expect(moves()).toEqual([])
     })
 
