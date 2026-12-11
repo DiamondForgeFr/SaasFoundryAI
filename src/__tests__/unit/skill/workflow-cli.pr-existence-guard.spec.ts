@@ -261,12 +261,22 @@ describe('sf-workflow CLI — PR-existence guard (→ In Review)', () => {
       expect(res.stderr).toContain("reads exactly 'Resolves #42'")
     })
 
-    it('refuses as ambiguous two pull requests that both resolve it', async () => {
+    // #1403 — several open pull requests are a legitimate shape: each one is checked
+    it('accepts two pull requests that both resolve it when both are in the state the move asks for', async () => {
       const prs = JSON.parse(bundle()) as object[]
       sandbox = await buildSandbox(JSON.stringify([...prs, { ...(prs[0] as object), number: 179, headRefName: 'feature/171-more' }]))
       const res = await runCli(['update-status', '42', 'Human testing'], sandbox)
+      expect(res.code).toBe(0)
+      expect(readLog(sandbox.toolLogPath)).toContain('update-status 42 Human testing')
+    })
+
+    it('refuses two pull requests that both resolve it when one is not in that state, naming it', async () => {
+      const prs = JSON.parse(bundle()) as object[]
+      sandbox = await buildSandbox(JSON.stringify([...prs, { ...(prs[0] as object), number: 179, isDraft: false, headRefName: 'feature/171-more' }]))
+      const res = await runCli(['update-status', '42', 'Human testing'], sandbox)
       expect(res.code).toBe(2)
-      expect(res.stderr).toContain('ambiguous')
+      expect(res.stderr).toContain('Not a draft: #179 (feature/171-more)')
+      expect(res.stderr).not.toContain('#178')
     })
   })
 
@@ -317,14 +327,26 @@ describe('sf-workflow CLI — PR-existence guard (→ In Review)', () => {
       expect(readLog(sandbox.toolLogPath).filter((l) => l.startsWith('update-status'))).toEqual([])
     })
 
-    it('refuses as ambiguous a stacked pull request and a pull request into the delivery branch for the same ticket', async () => {
+    // #1403 — the stacked pull requests of one ticket: both are its own, and both are checked
+    it('accepts a stacked pull request and a pull request into the delivery branch for the same ticket when both are ready', async () => {
       const prs = JSON.parse(stacked()) as object[]
       sandbox = await buildSandbox(JSON.stringify([...prs, { number: 556, isDraft: false, isCrossRepository: false, headRefName: 'fix/42-other-try', baseRefName: 'develop' }]), {
         natureLabel: 'internal'
       })
       const res = await runCli(['update-status', '42', 'In review'], sandbox)
+      expect(res.code).toBe(0)
+      expect(readLog(sandbox.toolLogPath).filter((l) => l.startsWith('update-status'))).toEqual(['update-status 42 In review'])
+    })
+
+    it('refuses the stacked pair for In review while the stacked one is still a draft, naming it', async () => {
+      const prs = JSON.parse(stacked({ isDraft: true })) as object[]
+      sandbox = await buildSandbox(JSON.stringify([...prs, { number: 556, isDraft: false, isCrossRepository: false, headRefName: 'fix/42-other-try', baseRefName: 'develop' }]), {
+        natureLabel: 'internal'
+      })
+      const res = await runCli(['update-status', '42', 'In review'], sandbox)
       expect(res.code).toBe(2)
-      expect(res.stderr).toContain('ambiguous')
+      expect(res.stderr).toContain('Still a draft: #555 (feature/42-add-stuff)')
+      expect(res.stderr).not.toContain('#556')
       expect(readLog(sandbox.toolLogPath).filter((l) => l.startsWith('update-status'))).toEqual([])
     })
 
@@ -431,13 +453,97 @@ describe('sf-workflow CLI — PR-existence guard (→ In Review)', () => {
 
   it.each([
     '[{"number":555,"headRefName":"feature/42-work","baseRefName":"develop"}]',
-    '[{"number":555,"headRefName":"feature/42-work","baseRefName":"develop","isDraft":false},{"number":556,"headRefName":"fix/42-work","baseRefName":"develop","isDraft":false}]',
+    '[{"number":555,"headRefName":"feature/42-work","baseRefName":"develop","isDraft":false},{"number":556,"headRefName":"fix/42-work","baseRefName":"develop"}]',
     '{}'
-  ])('rejects unknown or ambiguous PR state: %s', async (payload) => {
+  ])('rejects unknown PR state: %s', async (payload) => {
     sandbox = await buildSandbox(payload, { currentStatus: 'Human testing' })
     const res = await runCli(['update-status', '42', 'In review'], sandbox)
     expect(res.code).toBe(2)
     expect(readLog(sandbox.toolLogPath).filter((l) => l.startsWith('update-status'))).toEqual([])
+  })
+
+  it('names the pull request whose draft state is unknown among several', async () => {
+    sandbox = await buildSandbox('[{"number":555,"headRefName":"feature/42-work","baseRefName":"develop","isDraft":false},{"number":556,"headRefName":"fix/42-work","baseRefName":"develop"}]', {
+      currentStatus: 'Human testing'
+    })
+    const res = await runCli(['update-status', '42', 'In review'], sandbox)
+    expect(res.stderr).toContain('unknown PR draft state for #556 (fix/42-work)')
+  })
+
+  // #1403 — a ticket whose work is split into several open pull requests (stacked, a follow-up)
+  describe('a ticket with several open pull requests (#1403)', () => {
+    const pr = (number: number, headRefName: string, isDraft: boolean, baseRefName = 'develop') => ({ number, headRefName, baseRefName, isDraft, isCrossRepository: false })
+    const moves = () => readLog(sandbox.toolLogPath).filter((l) => l.startsWith('update-status'))
+
+    it('moves to In review when every open pull request is ready', async () => {
+      sandbox = await buildSandbox(JSON.stringify([pr(555, 'feature/42-part-one', false), pr(556, 'feature/42-part-two', false, 'feature/42-part-one')]), {
+        natureLabel: 'internal'
+      })
+      const res = await runCli(['update-status', '42', 'In review'], sandbox)
+      expect(res.code).toBe(0)
+      expect(res.stderr).not.toContain('ambiguous')
+      expect(moves()).toEqual(['update-status 42 In review'])
+    })
+
+    it('refuses In review while one of them is a draft, and names that one only', async () => {
+      sandbox = await buildSandbox(JSON.stringify([pr(555, 'feature/42-part-one', false), pr(556, 'feature/42-part-two', true, 'feature/42-part-one')]), {
+        natureLabel: 'internal'
+      })
+      const res = await runCli(['update-status', '42', 'In review'], sandbox)
+      expect(res.code).toBe(2)
+      expect(res.stderr).toContain('every open PR of ticket #42')
+      expect(res.stderr).toContain('Still a draft: #556 (feature/42-part-two)')
+      expect(res.stderr).not.toContain('#555')
+      expect(res.stderr).toContain('ready-pr 42 --pr <number>')
+      expect(moves()).toEqual([])
+    })
+
+    it('names every draft when several are drafts', async () => {
+      sandbox = await buildSandbox(JSON.stringify([pr(555, 'feature/42-part-one', true), pr(556, 'fix/42-part-two', true), pr(557, 'feature/42-part-three', false)]), {
+        natureLabel: 'internal'
+      })
+      const res = await runCli(['update-status', '42', 'In review'], sandbox)
+      expect(res.code).toBe(2)
+      expect(res.stderr).toContain('Still a draft: #555 (feature/42-part-one), #556 (fix/42-part-two)')
+      expect(res.stderr).not.toContain('#557')
+    })
+
+    it('moves to Human testing when every open pull request is a draft, and refuses naming the ready one otherwise', async () => {
+      sandbox = await buildSandbox(JSON.stringify([pr(555, 'feature/42-part-one', true), pr(556, 'feature/42-part-two', true)]), { currentStatus: 'AI testing' })
+      expect((await runCli(['update-status', '42', 'Human testing'], sandbox)).code).toBe(0)
+      await sandbox.cleanup()
+      sandbox = await buildSandbox(JSON.stringify([pr(555, 'feature/42-part-one', true), pr(556, 'feature/42-part-two', false)]), { currentStatus: 'AI testing' })
+      const res = await runCli(['update-status', '42', 'Human testing'], sandbox)
+      expect(res.code).toBe(2)
+      expect(res.stderr).toContain('Not a draft: #556 (feature/42-part-two)')
+      expect(res.stderr).toContain('draft-pr 42 --pr <number>')
+    })
+
+    it('keeps the single pull request message unchanged: no list of every PR, no --pr hint', async () => {
+      sandbox = await buildSandbox(JSON.stringify([pr(555, 'feature/42-part-one', true)]), { natureLabel: 'internal' })
+      const res = await runCli(['update-status', '42', 'In review'], sandbox)
+      expect(res.code).toBe(2)
+      expect(res.stderr).toContain('In Review requires a non-draft PR. Still a draft: #555 (feature/42-part-one)')
+      expect(res.stderr).not.toContain('every open PR')
+      expect(res.stderr).toContain('ready-pr 42.')
+    })
+
+    it('still refuses with no open pull request at all', async () => {
+      sandbox = await buildSandbox('[]', { natureLabel: 'internal' })
+      const res = await runCli(['update-status', '42', 'In review'], sandbox)
+      expect(res.code).toBe(2)
+      expect(res.stderr).toContain('has no open PR')
+      expect(moves()).toEqual([])
+    })
+
+    it('ignores the open pull requests of other tickets', async () => {
+      sandbox = await buildSandbox(JSON.stringify([pr(555, 'feature/42-part-one', false), pr(600, 'feature/43-other', true), pr(601, 'feature/420-other', true)]), {
+        natureLabel: 'internal'
+      })
+      const res = await runCli(['update-status', '42', 'In review'], sandbox)
+      expect(res.code).toBe(0)
+      expect(moves()).toEqual(['update-status 42 In review'])
+    })
   })
 
   it('keeps PR-less native Epic groupers in their derived lifecycle', async () => {

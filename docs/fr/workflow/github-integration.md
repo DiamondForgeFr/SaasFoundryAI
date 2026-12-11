@@ -105,8 +105,8 @@ Resolves #170 Resolves #171 Resolves #172
 Un ticket sans pull request à lui trouve celle-ci : une pull request ouverte de ce dépôt, depuis la branche d'un autre ticket, vers la cible des PR, dont le corps nomme le ticket sur une telle ligne
 ou que GitHub lui relie comme référence de fermeture. La branche propre du ticket l'emporte toujours. C'est vrai pour `ai-status`, `ready-pr`, `draft-pr` et `local-ci-gate`, pour le garde-fou d'état
 de PR de Human testing et In review, pour le garde-fou de PR fusionnée de Done, et pour le garde-fou des commits poussés d'AI testing, qui vérifie alors la branche de cette pull request. Une ligne qui
-ne fait que mentionner le ticket (`See #171`), un fork ou une pull request vers une autre branche ne comptent pas, et deux pull requests qui résolvent toutes deux le ticket sont refusées comme
-ambiguës.
+ne fait que mentionner le ticket (`See #171`), un fork ou une pull request vers une autre branche ne comptent pas. Deux pull requests qui résolvent toutes deux le ticket sont deux pull requests
+ouvertes de ce ticket (voir « Plusieurs pull requests ouvertes pour un même ticket » plus bas).
 
 `sync-pr-review` fait avancer chaque ticket que la pull request résout : les références de fermeture vérifiées par GitHub sur une pull request vers la branche par défaut, les lignes `Resolves` vers
 toute autre cible. Quand il ne peut pas faire avancer l'un d'eux, il fait quand même avancer les autres et termine par une ligne par ticket qui en donne la cause ; la vérification échoue alors. Le
@@ -118,9 +118,20 @@ La pull request propre d'un ticket se retrouve par sa branche de tête (`feature
 ticket, ou vers un flux de travail, vise cette branche plutôt que la cible des PR, et reste l'unique pull request du ticket : `ai-status`, `ready-pr`, `draft-pr`, `local-ci-gate`, `create-pr` (qui la
 réutilise au lieu d'en ouvrir une seconde), le garde-fou d'état de PR de Human testing et d'In review, et la vérification de PR ouverte du garde-fou de Done la trouvent toutes.
 
-Deux choses restent refusées : une pull request d'un autre dépôt, et la pull request d'une branche de livraison vers la branche de release. Plusieurs pull requests ouvertes pour un même ticket sont
-refusées comme ambiguës (`ai-status` compris, qui publie sur la tête de l'unique pull request du ticket). Le garde-fou de PR fusionnée exige toujours une fusion dans la cible des PR, là où le travail
-doit arriver, et une pull request qui ne fait que résoudre le ticket depuis la branche d'un autre ticket (voir plus haut) doit toujours viser la cible des PR.
+Deux choses restent refusées : une pull request d'un autre dépôt, et la pull request d'une branche de livraison vers la branche de release. Le garde-fou de PR fusionnée exige toujours une fusion dans
+la cible des PR, là où le travail doit arriver, et une pull request qui ne fait que résoudre le ticket depuis la branche d'un autre ticket (voir plus haut) doit toujours viser la cible des PR.
+
+### Plusieurs pull requests ouvertes pour un même ticket
+
+Un ticket dont le travail est découpé en pull requests empilées, ou qui a une pull request de suite, en a plusieurs ouvertes à la fois. `update-status` les vérifie toutes :
+
+- **In review** exige que chacune soit sortie du brouillon. Un refus nomme les brouillons : `Still a draft: #124 (feature/42-part-two)`.
+- **Human testing** exige que chacune soit un brouillon, et lance la porte de CI locale sur chaque tête (`local-ci-gate <ticket> --pr <numéro>`, une fois par pull request). Un refus nomme chaque pull
+  request dont la porte n'est pas verte.
+- Une pull request dont l'état de brouillon ne peut pas être lu refuse le passage et est nommée.
+
+Les commandes qui agissent sur une pull request ne devinent pas : `ready-pr`, `draft-pr` et `local-ci-gate` prennent `--pr <numéro>` pour en choisir une, et `ai-status`, qui publie sur la tête d'une
+seule pull request, refuse tant qu'il en reste plusieurs. Deux pull requests RC ouvertes qui ferment un même ticket de release restent refusées comme ambiguës.
 
 ### Un ticket de release
 
