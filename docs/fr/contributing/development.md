@@ -281,8 +281,13 @@ place, avec le ticket de sa branche : le job réussit avec une notice, au clic c
 
 Configurez le secret Actions `SF_PROJECTS_TOKEN` avec l'accès au dépôt et l'écriture sur le Project de l'organisation. Le token Actions par défaut n'accède pas à Projects.
 
-Le listener doit être fusionné sur la branche par défaut et n'exécute jamais le code de la branche de PR. Il prend en charge les PR du même dépôt, exige que le lien de fermeture natif corresponde au
-numéro présent dans la branche et conserve tous les garde-fous. Après une erreur de secret ou de liaison, corrigez puis relancez. Utilisez le CLI manuellement pour les forks.
+Le listener doit être fusionné sur la branche par défaut. Il s'exécute sur `pull_request`, et non sur `pull_request_target` : depuis le 2 décembre 2026, GitHub bloque `pull_request_target` dans les
+dépôts publics sauf si une politique Actions l'autorise, et chaque exécution de l'ancien listener échouait au démarrage ([#1409](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1409)). Il
+exécute le workflow et le CLI de la branche de PR fusionnée dans sa cible (après la fusion, le commit reçu par la cible), uniquement pour les branches de ce dépôt : l'accès en écriture au dépôt est la
+frontière de confiance, et aucune politique Actions n'est nécessaire. Une PR en conflit ne déclenche aucun listener tant que le conflit n'est pas résolu. Il exige que le lien de fermeture natif
+corresponde au numéro présent dans la branche et conserve tous les garde-fous. Après une erreur de secret ou de liaison, corrigez puis relancez. Utilisez le CLI manuellement pour les forks ; les PR de
+Dependabot sont ignorées, car elles ne reçoivent pas `SF_PROJECTS_TOKEN` et ne désignent aucun ticket. `sf update` passe sur `pull_request` un listener resté tel qu'une version précédente l'a déposé,
+et propose le nouveau à côté d'un listener modifié, sous le nom `pr-review-sync.yml.saasfoundry.new`.
 
 ## Voir aussi
 

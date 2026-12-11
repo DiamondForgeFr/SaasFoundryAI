@@ -38,12 +38,11 @@ For GitHub Projects, `.github/workflows/pr-review-sync.yml` listens to `ready_fo
 
 - A click that comes before the ticket awaits review (still in AI testing with Human testing required, or earlier) moves nothing and leaves a notice, not a failing check.
 - A pull request merged into the PR target moves its ticket to Done the same way, through the guards, which closes the issue and rolls an Epic up; a ticket that is not yet In Review stays where it is.
-- The PR must close the ticket named by its configured feature/fix branch convention, and closes the other tickets it resolves the same way. Same-repository PRs are supported; fork PRs take the manual
-  CLI transition.
+- The PR must close the ticket named by its configured feature/fix branch convention, and closes the other tickets it resolves the same way. Same-repository PRs only: fork and Dependabot PRs are
+  skipped.
 - Set the Actions secret `SF_PROJECTS_TOKEN` with access to the repository and write access to the configured organization Project (a dedicated token with `repo` and `project` scopes): the default
   `GITHUB_TOKEN` cannot reach Projects. Never put credentials in the manifest or a PR.
-- The listener runs only trusted default-branch code, never PR code. Commit it to the default branch before expecting automatic updates; it does not process clicks made before installation. A run that
-  failed for missing credentials can be rerun after configuration.
-- `installWorkflowSkill` deposits the listener and keeps an existing file of the same name. In an existing project, compare the checked-in listener with
-  `scaffolds/skills-templates/workflow/github/pr-review-sync.yml` in the CLI package: a skill refresh does not replace a customized Actions file. A skill refresh does not update external CI
-  configuration or remove custom push hooks either: draft PRs skip test and build CI, and the ready PR runs full CI.
+- It runs on `pull_request` (GitHub blocks `pull_request_target` in public repositories) with the PR merged into its target: write access is the trust boundary, and a conflicting PR runs nothing.
+  Commit it to the default branch before expecting automatic updates; it does not process clicks made before installation. A run that failed for missing credentials can be rerun after configuration.
+- `installWorkflowSkill` keeps an existing listener; `sf update` replaces one an earlier release left unedited, or writes `pr-review-sync.yml.saasfoundry.new`. A skill refresh does not update external
+  CI configuration or remove custom push hooks either: draft PRs skip test and build CI, and the ready PR runs full CI.

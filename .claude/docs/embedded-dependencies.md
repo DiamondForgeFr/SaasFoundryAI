@@ -188,8 +188,8 @@ The reasons, so that nobody has to rediscover them:
 - **A Dependabot pull request on a scaffold surface is a signal, not a change to merge as it stands.** A pin moves in all four overlays and in the installers together, the three scaffold locks are
   refreshed with the targeted update (not rewritten by the bot), and `scaffold-lockfiles.spec.ts` asserts the floors. An advisory whose only fix crosses a deliberate hold (`chalk` 6, `prisma` 8,
   `prettier` 3.9, the Playwright image, `@types/node` 25 and later) stays an alert with a recorded decision; close the pull request with `@dependabot ignore this major version`.
-- **Expect noise from the review listener.** `pr-review-sync.yml` runs on every non-draft pull request of this repository, and a Dependabot branch names no ticket, so its check is expected to fail on
-  those pull requests. Changing the listener is a decision about `.github/workflows/`, which `CODEOWNERS` reserves to the owner.
+- **The review listener skips Dependabot.** Since #1409 `pr-review-sync.yml` runs on `pull_request`, where a Dependabot pull request gets only the Dependabot secrets and no `SF_PROJECTS_TOKEN`; its
+  branch names no ticket either, so the job is skipped on a pull request Dependabot opened. Changing the listener is a decision about `.github/workflows/`, which `CODEOWNERS` reserves to the owner.
 
 Generated projects do not get this file yet. Shipping it is a scaffold and installer decision of its own: which surfaces the generated project has, whether its owner wants the bot, and what the
 Dependabot pull requests do to a project that pins exactly.
