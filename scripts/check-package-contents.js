@@ -53,9 +53,11 @@ const forbiddenFixtureArtifacts = [...files].filter(
 // These ceilings deliberately leave substantial room above the current package.
 // They catch an accidentally published project fixture or build tree while keeping
 // ordinary documentation and scaffold growth reviewable instead of brittle.
+// #1405 raised the unpacked ceiling from 24 to 28 MiB: the monorepo lock it ships (1.2 MB, about
+// 0.1 MB packed) took the package from 24.0 to 25.3 MB unpacked.
 const packageBudgets = {
   size: 8 * 1024 * 1024,
-  unpackedSize: 24 * 1024 * 1024,
+  unpackedSize: 28 * 1024 * 1024,
   entryCount: 2000
 }
 const invalidReportFields = Object.keys(packageBudgets).filter((field) => !Number.isSafeInteger(packageReport?.[field]) || packageReport[field] < 0)

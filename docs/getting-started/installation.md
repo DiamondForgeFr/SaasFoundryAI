@@ -41,7 +41,8 @@ required. Installing the assistant-facing meta-skill and configuring the project
 - **Docker**, when you choose Docker-managed database or storage services
 - At least one coding-agent runtime if you want AI-assisted development
 
-Generated projects use npm workspaces and a `package-lock.json`. yarn and pnpm are not validated against the generated dependency graph.
+Generated projects use npm workspaces and a `package-lock.json`. yarn and pnpm are not validated against the generated dependency graph. `sf new` writes that lockfile from one shipped with the CLI and
+tested with it, on both topologies, so the first install gets the dependency versions the release was validated with, not the newest ones published that day.
 
 You can execute the CLI without a global install:
 

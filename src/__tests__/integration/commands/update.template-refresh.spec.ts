@@ -129,7 +129,9 @@ describe('sf update template refresh', () => {
       const pinned = current.dependencies['@nestjs/common']
       const older = `${JSON.stringify({ ...current, dependencies: { ...current.dependencies, '@nestjs/common': '11.2.1' } }, null, 2)}\n`
       await writeFile(join(project, apiPackage), older)
+      // A generated monorepo ships its lock (#1405): the project without one is made by removing it.
       if (withLockfile) await writeFile(join(project, 'package-lock.json'), '{"lockfileVersion":3,"packages":{}}\n')
+      else await rm(join(project, 'package-lock.json'), { force: true })
       await writeFile(join(project, '.saasfoundry.json'), JSON.stringify({ ...manifest, fileHashes: { ...recorded, [apiPackage]: hashFileContent(older) } }, null, 2))
       process.chdir(project)
       return { pinned }

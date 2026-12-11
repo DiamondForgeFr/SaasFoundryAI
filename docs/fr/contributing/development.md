@@ -212,6 +212,20 @@ suivent toutes les compétences, tous les documents de statut et toutes les inst
 tailles en octets. Une modification de l'un d'eux met à jour son registre de règles et passe `npm run skill:check` ; le rejeu d'agent en lecture seule, qui compare le comportement d'un agent avant et
 après, est décrit dans [`tests/skill-check/README.md`](https://github.com/DiamondForgeFr/SaasFoundryAI/blob/develop/tests/skill-check/README.md).
 
+### Lockfiles des scaffolds
+
+`sf new` installe chaque projet généré à partir d'un lockfile livré dans `scaffolds/overlays/` : `multirepo/api/` et `multirepo/web/` pour un multirepo, `monorepo/root/package-lock.json` pour un
+monorepo. Une modification qui déplace une dépendance dans un `package.json` de template rafraîchit le lock correspondant dans le même commit, sous Node 24.19.0 et npm 11 (l'environnement des projets
+générés) :
+
+- **multirepo** : dans le répertoire de l'overlay, `npm install --package-lock-only`, puis `npm ci --dry-run` ;
+- **monorepo** : `npm run locks:monorepo`. Ses workspaces sont répartis sur trois overlays et nommés avec `{{PROJECT_NAME}}` : le script rend un monorepo avec tous les modules qui ajoutent une
+  dépendance, y résout le lock et le réécrit. `-- --update <paquet>...` est la mise à jour ciblée d'un avis de sécurité, `-- --regenerate` la résolution complète d'un ticket de montée de dépendances.
+
+`src/__tests__/unit/scaffold-lockfiles.spec.ts` et `src/__tests__/integration/builders/monorepo-lockfile.spec.ts` échouent quand un lock ne correspond plus aux `package.json` générés. Les versions
+épinglées, les overrides et les planchers de sécurité sont décrits dans
+[`.claude/docs/embedded-dependencies.md`](https://github.com/DiamondForgeFr/SaasFoundryAI/blob/develop/.claude/docs/embedded-dependencies.md).
+
 ## Publier une release
 
 Les releases partent de `master`. Les hooks RC valident l'état mais ne créent ni commit ni tag :
