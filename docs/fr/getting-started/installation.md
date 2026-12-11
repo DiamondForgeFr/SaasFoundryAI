@@ -43,7 +43,8 @@ ci-dessus ; aucun skill propre à Claude n'est requis. Installer la méta-skill 
 - **Docker** si vous choisissez des services de base ou de stockage gérés par Docker
 - au moins un runtime d'agent de code pour le développement assisté
 
-Les projets générés utilisent les workspaces npm et un `package-lock.json`. yarn et pnpm ne sont pas validés avec le graphe de dépendances généré.
+Les projets générés utilisent les workspaces npm et un `package-lock.json`. yarn et pnpm ne sont pas validés avec le graphe de dépendances généré. `sf new` écrit ce lockfile à partir de celui que la
+CLI livre et avec lequel elle a été testée, sur les deux topologies : la première installation obtient les versions de dépendances validées avec la release, pas les plus récentes publiées ce jour-là.
 
 Vous pouvez exécuter le CLI sans installation globale :
 

@@ -69,6 +69,7 @@
     "test:impact-contract": "jest --selectProjects unit --runInBand src/__tests__/unit/ci/impact-classifier.spec.ts src/__tests__/unit/ci/impact-workflow.spec.ts src/__tests__/unit/ci/commit-validation.spec.ts src/__tests__/unit/ci/required-gate.spec.ts",
     "test:docs-integrity": "jest --selectProjects unit --runInBand src/__tests__/unit/docs",
     "test:jq-compat": "tsx scripts/jq-compat.ts",
+    "locks:monorepo": "tsx scripts/refresh-monorepo-lock.ts",
     "test:release-contract": "jest --selectProjects unit --runInBand src/__tests__/unit/release/release-contract.spec.ts",
     "test:impact:guards": "npm run format:check && npm run test:impact-contract",
     "test:impact:docs": "npm run docs:build && npm run test:docs-integrity",

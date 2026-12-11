@@ -74,20 +74,38 @@ command to run instead.
 The js-yaml override is scoped to swagger on purpose: the API lock holds three js-yaml majors (3.x under the Jest coverage tooling, 4.x for the lint and commit tooling, 5.x for swagger), and a global
 override would force every consumer onto a major it was not written for.
 
-Do not broaden these overrides to unrelated dependency trees. Before removing one, regenerate both multirepo lockfiles from an empty npm 11 resolution and run the generated production audit. The
-committed lock guard (`src/__tests__/unit/scaffold-lockfiles.spec.ts`) must still resolve:
+Do not broaden these overrides to unrelated dependency trees. Before removing one, regenerate the three scaffold lockfiles (both multirepo locks and the monorepo lock) from an empty npm 11 resolution
+and run the generated production audit. The committed lock guard (`src/__tests__/unit/scaffold-lockfiles.spec.ts`) must still resolve:
 
 - on the API: `cross-spawn >= 7.1.0`, `fast-uri >= 3.1.9`, `handlebars >= 4.7.10`, `qs >= 6.16.0`, the js-yaml copy that `@nestjs/swagger` loads at `5.5.0`, and every exact override target above;
 - on the web app: `cross-spawn >= 7.1.0`, `fast-uri >= 3.1.9`, `source-map-js >= 1.2.2`, and the pinned `vite` (`>= 8.2.4`, the first release without the 8.2.0 to 8.2.3 advisories), the same in both
-  web overlays.
+  web overlays;
+- on the monorepo: all of the above in its one lock, plus `@vitest/mocker >= 4.1.12` and the js-yaml copy `orval` loads at `4.3.2`.
 
-Refresh a lock for an advisory with a targeted update, not a full regeneration, so the diff stays reviewable: under Node 24.19.0 and npm 11 (the generated projects' runtime),
-`npm install --package-lock-only`, then `npm update <package> --package-lock-only`, then `npm ci --dry-run`. A full regeneration from an empty resolution is a dependency-upgrade ticket's job.
+### Scaffold lockfiles and their refresh
+
+`sf new` installs every generated project from a shipped lock: `scaffolds/overlays/multirepo/{api,web}/package-lock.json`, and `scaffolds/overlays/monorepo/root/package-lock.json` since #1405 (before
+it, a monorepo resolved every range against the registry of the day, and a release published minutes before a lane ran broke `npm install` with `E404`). The monorepo lock names its workspaces with
+`{{PROJECT_NAME}}`, which `renderMonorepoRoot` substitutes, and is resolved with every dependency-adding module on (storage, PWA, email, analytics): the install keeps each locked version and prunes
+what the project's modules do not use, so it resolves nothing at install time. The multirepo locks are resolved without the optional modules, so a multirepo with storage or the PWA still resolves
+those modules' subtrees when it is generated.
+
+Refresh a lock for an advisory with a targeted update, not a full regeneration, so the diff stays reviewable, under Node 24.19.0 and npm 11 (the generated projects' runtime):
+
+- multirepo: in the overlay directory, `npm install --package-lock-only`, then `npm update <package> --package-lock-only`, then `npm ci --dry-run`;
+- monorepo: `npm run locks:monorepo -- --update <package>` (`scripts/refresh-monorepo-lock.ts` renders the monorepo, runs the same three npm commands there and writes the lock back with the
+  placeholder). Without arguments it only brings the lock in step with the templates after a pin moves.
+
+A full regeneration from an empty resolution (`npm run locks:monorepo -- --regenerate` for the monorepo) is a dependency-upgrade ticket's job. The lock guard fails when a lock no longer matches the
+generated `package.json` files: `scaffold-lockfiles.spec.ts` for the multirepo locks, `src/__tests__/integration/builders/monorepo-lockfile.spec.ts` for the monorepo one, which renders a monorepo
+exactly as `sf new` does. The monorepo lifecycle lanes also assert that the generated project's lock holds no release outside the shipped one (`tests/docker/lifecycle/shipped-lock.ts`).
+
+A lock is used only by `sf new`: the template hashes and `sf update`'s template refresh ignore `package-lock.json`, so a refreshed lock needs no migration; an existing project keeps its own.
 
 An advisory whose patched release sits inside every parent's range needs that refresh and no override. `cross-spawn` (GHSA-ghv9-86vm-4v8m, critical, `>= 7.0.0 < 7.1.0`, fixed in 7.1.0, #1377) is one:
 the API reaches it in production through `prisma` → `@prisma/dev` → `foreground-child` (`^7.0.6`), the web app only through `eslint`, and every parent declares `^7.0.3` or `^7.0.6`. Both multirepo
-locks moved from 7.0.6 to 7.1.2; the monorepo, with no committed lock, resolves 7.1.x on a fresh install. A project generated before the refresh keeps its own lock at 7.0.6 and fixes it with
-`npm audit fix` (no `--force`), or with the lockfile resolve `sf update` offers when the template refresh moves a pin.
+locks moved from 7.0.6 to 7.1.2, and the monorepo lock shipped by #1405 resolves 7.1.2 too. A project generated before the refresh keeps its own lock at 7.0.6 and fixes it with `npm audit fix` (no
+`--force`), or with the lockfile resolve `sf update` offers when the template refresh moves a pin.
 
 ## Known residual advisories
 
@@ -99,10 +117,9 @@ purpose, none of them has a Dependabot alert (only `npm audit` reports them), `m
 Recheck this list whenever a lock is regenerated: on 2026-11-08, on a monorepo and a multirepo generated from the final templates of #1110, `npm audit --omit=dev` listed only `deepmerge` (API and
 monorepo; the web app of a multirepo reported nothing), and `npm audit` with the development tree listed only `deepmerge`, `glob` and `minimatch`.
 
-The monorepo has no committed lock, so a fresh install resolves whatever the pinned parents allow. Its development tree can therefore report advisories that the multirepo locks do not, because a
-parent is pinned exactly (`vitest` pins `@vitest/mocker`, `orval` pins its own `js-yaml`). Those are in-major bumps for a dependency-upgrade ticket, not overrides: #1110 cleared both with `vitest`
-4.1.12 (`@vitest/mocker` 4.1.12) and `orval` 8.47.0 (`js-yaml` 4.3.2), and the lock guard asserts those two versions as floors on the monorepo templates, so a later downgrade cannot bring the
-advisories back unnoticed.
+The monorepo's development tree carries packages the multirepo locks do not, and a parent pinned exactly brings its own (`vitest` pins `@vitest/mocker`, `orval` pins its own `js-yaml`). Those are
+in-major bumps for a dependency-upgrade ticket, not overrides: #1110 cleared both with `vitest` 4.1.12 (`@vitest/mocker` 4.1.12) and `orval` 8.47.0 (`js-yaml` 4.3.2). The lock guard asserts those two
+versions as floors on the monorepo templates and their resolutions in the monorepo lock (#1405), so neither a downgrade nor a lock refresh can bring the advisories back unnoticed.
 
 ## Dependabot
 
@@ -168,14 +185,14 @@ The reasons, so that nobody has to rediscover them:
 - **The switch is not in the file.** Dependabot security updates are **disabled in the repository settings** (checked 2026-11-09: `automated-security-fixes` is off), so alerts are raised but no pull
   request is opened. The file shapes the pull requests once the maintainer turns the setting on (Settings, Advanced Security, Dependabot security updates). It is the maintainer's decision, not a
   change to make from a ticket.
-- **A Dependabot pull request on a scaffold surface is a signal, not a change to merge as it stands.** A pin moves in all four overlays and in the installers together, the multirepo locks are
+- **A Dependabot pull request on a scaffold surface is a signal, not a change to merge as it stands.** A pin moves in all four overlays and in the installers together, the three scaffold locks are
   refreshed with the targeted update (not rewritten by the bot), and `scaffold-lockfiles.spec.ts` asserts the floors. An advisory whose only fix crosses a deliberate hold (`chalk` 6, `prisma` 8,
   `prettier` 3.9, the Playwright image, `@types/node` 25 and later) stays an alert with a recorded decision; close the pull request with `@dependabot ignore this major version`.
 - **Expect noise from the review listener.** `pr-review-sync.yml` runs on every non-draft pull request of this repository, and a Dependabot branch names no ticket, so its check is expected to fail on
   those pull requests. Changing the listener is a decision about `.github/workflows/`, which `CODEOWNERS` reserves to the owner.
 
 Generated projects do not get this file yet. Shipping it is a scaffold and installer decision of its own: which surfaces the generated project has, whether its owner wants the bot, and what the
-Dependabot pull requests do to a project that pins exactly and commits no monorepo lock.
+Dependabot pull requests do to a project that pins exactly.
 
 ## Pins
 
@@ -205,17 +222,18 @@ slow a loop for a framework major that will break things, and they miss dev-serv
 
 1. generate a project with **every module on**, or the installer-held pins are never exercised: a monorepo and a multirepo, with storage on (`--s3-setup credentials`), mailersend, analytics and PWA
 2. bump, install, `build` + `type-check` + `lint` + `format:check` + `test:unit` there, and run the web app's generated Playwright specs (`npm run test:e2e`, a mocked API: it covers forms, dialogs,
-   menus and selects, and caught a real regression in #1110). Install the monorepo **from scratch** (no lock): an incremental install over an older lock can leave two copies of a package and fail the
-   type-check, which a new project never sees
-3. only then port to the four overlays **and the installers**, and refresh the multirepo locks
+   menus and selects, and caught a real regression in #1110). Install the monorepo **from scratch** (lock removed): an incremental install over an older lock can leave two copies of a package and fail
+   the type-check, which a new project never sees
+3. only then port to the four overlays **and the installers**, and regenerate the three scaffold locks (`npm run locks:monorepo -- --regenerate` for the monorepo)
 4. run the lifecycle lane twice, as two different passes: the local pipeline (`molten ci run <branch>`, whose `docker-normal` step runs `new-monorepo-full`, `new-multirepo-full` and
    `update-previous-release-smoke`), then `npm run test:docker:full` (adds `update-previous-release-full` and `update-current-monorepo-full`), then `npm run test:docker:images` once, because the
    lifecycle never builds the generated Dockerfiles. Give the second run a private image tag (`SF_DOCKER_IMAGE_NAME=sf-build-test-<ticket>`) and never run two lifecycles at once. The old
    `npm run test:docker -- --count 2` does not exist since #790
 5. one commit per coherent block
 
-Regenerate the multirepo locks under Node 24.19.0 and npm 11, the generated projects' runtime: the lock a CLI user installs from is the lock npm 11 would write. A dependency-upgrade ticket regenerates
-them from an empty resolution (delete the lock, `npm install --package-lock-only --ignore-scripts`, then `npm ci --dry-run --ignore-scripts`); an advisory fix uses the targeted update above.
+Regenerate the scaffold locks under Node 24.19.0 and npm 11, the generated projects' runtime: the lock a CLI user installs from is the lock npm 11 would write. A dependency-upgrade ticket regenerates
+them from an empty resolution (a multirepo lock: delete it, `npm install --package-lock-only --ignore-scripts`, then `npm ci --dry-run --ignore-scripts`; the monorepo lock:
+`npm run locks:monorepo -- --regenerate`); an advisory fix uses the targeted update above.
 
 ### Upgrading an existing project
 

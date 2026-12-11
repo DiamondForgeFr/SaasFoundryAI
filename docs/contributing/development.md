@@ -203,6 +203,18 @@ These flows are documented in dedicated reference docs because they have their o
   `npm run skill:check`; the plan-only agent replay that compares an agent's behaviour before and after is described in
   [`tests/skill-check/README.md`](https://github.com/DiamondForgeFr/SaasFoundryAI/blob/develop/tests/skill-check/README.md).
 
+### Scaffold lockfiles
+
+`sf new` installs every generated project from a lockfile shipped in `scaffolds/overlays/`: `multirepo/api/` and `multirepo/web/` for a multirepo, `monorepo/root/package-lock.json` for a monorepo. A
+change that moves a dependency in a template `package.json` refreshes the matching lock in the same commit, under Node 24.19.0 and npm 11 (the generated projects' runtime):
+
+- **multirepo**: in the overlay directory, `npm install --package-lock-only`, then `npm ci --dry-run`;
+- **monorepo**: `npm run locks:monorepo`. Its workspaces are spread over three overlays and named with `{{PROJECT_NAME}}`, so the script renders a monorepo with every dependency-adding module on,
+  resolves the lock there and writes it back. `-- --update <package>...` is the targeted update for an advisory, `-- --regenerate` the full resolution of a dependency-upgrade ticket.
+
+`src/__tests__/unit/scaffold-lockfiles.spec.ts` and `src/__tests__/integration/builders/monorepo-lockfile.spec.ts` fail when a lock no longer matches the generated `package.json` files. The pins, the
+overrides and the advisory floors are described in [`.claude/docs/embedded-dependencies.md`](https://github.com/DiamondForgeFr/SaasFoundryAI/blob/develop/.claude/docs/embedded-dependencies.md).
+
 ## Releasing
 
 Releases run from `master`. RC Git hooks validate state but never mutate commits or create tags:

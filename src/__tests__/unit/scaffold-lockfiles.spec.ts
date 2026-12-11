@@ -37,11 +37,12 @@ const MULTIREPO = join(ROOT, 'scaffolds', 'overlays', 'multirepo')
 const MONOREPO_ROOT = join(ROOT, 'scaffolds', 'overlays', 'monorepo', 'root', 'package.json')
 const MONOREPO_WEB = join(ROOT, 'scaffolds', 'overlays', 'monorepo', 'web', 'package.json')
 const MONOREPO_API_CLIENT = join(ROOT, 'scaffolds', 'overlays', 'monorepo', 'root', 'packages', 'api-client', 'package.json')
+const MONOREPO_LOCK = join(ROOT, 'scaffolds', 'overlays', 'monorepo', 'root', 'package-lock.json')
 // Vite 8.2.0 to 8.2.3 carry six advisories: 8.2.4 is the first patched release, and the templates pin a later one.
 const VITE_PATCHED_FLOOR = '8.2.4'
-// The monorepo has no committed lock, so its development tree resolves whatever the pinned parents allow. vitest pins its own
-// `@vitest/mocker` (three advisories, fixed from vitest 4.1.12) and orval pins its own `js-yaml` (GHSA-2883-xcg3-v3hh: 4.3.1 from
-// orval 8.30.0 and earlier, 4.3.2 from orval 8.31.0). Without a lock, the template pins are the only guard.
+// vitest pins its own `@vitest/mocker` (three advisories, fixed from vitest 4.1.12) and orval pins its own `js-yaml`
+// (GHSA-2883-xcg3-v3hh: 4.3.1 from orval 8.30.0 and earlier, 4.3.2 from orval 8.31.0). The monorepo lock (#1405) resolves
+// both; the template pins stay floors, so a lock refresh cannot bring the advisories back either.
 const VITEST_PATCHED_FLOOR = '4.1.12'
 const ORVAL_PATCHED_FLOOR = '8.31.0'
 const SECURITY_OVERRIDES = {
@@ -285,7 +286,42 @@ describe('committed multirepo lockfiles', () => {
   })
 })
 
-describe('monorepo development tree, which has no committed lock', () => {
+/**
+ * The monorepo lock (#1405). Its exact agreement with the package.json files `sf new` writes is
+ * asserted on a rendered project (`integration/builders/monorepo-lockfile.spec.ts`); this reads the
+ * resolutions it ships.
+ */
+describe('committed monorepo lockfile', () => {
+  const lock = readJson<PackageLock>(MONOREPO_LOCK)
+
+  it('applies the root security overrides where their parents load them', () => {
+    expect(resolutionDrift(lock, { multer: '2.5.0', 'deepmerge-ts': '8.0.2', mysql2: '3.24.4' })).toEqual([])
+    expect(resolutionFrom(lock, '@prisma/config', 'effect', '3.22.1')).toEqual([])
+    expect(resolutionFrom(lock, '@nestjs/swagger', 'js-yaml', '5.5.0')).toEqual([])
+  })
+
+  it('resolves patched parsers, cross-spawn and the pinned Vite', () => {
+    const vite = readJson<PackageManifest>(MONOREPO_WEB).devDependencies!.vite
+    expect(
+      minimumResolutionDrift(lock, { 'cross-spawn': CROSS_SPAWN_PATCHED_FLOOR, 'fast-uri': '3.1.9', handlebars: '4.7.10', qs: '6.16.0', 'source-map-js': '1.2.2', vite: VITE_PATCHED_FLOOR })
+    ).toEqual([])
+    expect(resolutionDrift(lock, { vite })).toEqual([])
+  })
+
+  it('resolves the patched @vitest/mocker and the js-yaml orval loads', () => {
+    expect(minimumResolutionDrift(lock, { '@vitest/mocker': VITEST_PATCHED_FLOOR })).toEqual([])
+    expect(resolutionFrom(lock, 'orval', 'js-yaml', '4.3.2')).toEqual([])
+  })
+
+  it('names its workspaces with the placeholder the builder substitutes', () => {
+    expect(lock.name).toBe('{{PROJECT_NAME}}')
+    expect(lock.packages['apps/api'].name).toBe('{{PROJECT_NAME}}-api')
+    expect(lock.packages['apps/web'].name).toBe('{{PROJECT_NAME}}-web')
+    expect(lock.packages['node_modules/@{{PROJECT_NAME}}/api-client']).toEqual({ resolved: 'packages/api-client', link: true })
+  })
+})
+
+describe('monorepo template pins', () => {
   const monorepoWeb = readJson<PackageManifest>(MONOREPO_WEB)
   const apiClient = readJson<PackageManifest>(MONOREPO_API_CLIENT)
 

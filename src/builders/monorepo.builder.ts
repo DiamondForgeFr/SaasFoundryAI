@@ -66,7 +66,9 @@ export async function renderMonorepoRoot({
   // README.md is substituted here rather than in the skills installer, where AGENTS.md is
   // handled: a README addresses a human and belongs to the project whatever profile was
   // chosen, while the AI harness may not be installed at all (#627).
-  await substitutePlaceholdersInFiles([at('package.json'), at('README.md')], { PROJECT_NAME: projectName })
+  // The shipped lock names every workspace with the same placeholder (#1405): substituted, it
+  // describes this project's packages, and the install keeps its tested dependency tree.
+  await substitutePlaceholdersInFiles([at('package.json'), at('package-lock.json'), at('README.md')], { PROJECT_NAME: projectName })
 
   // The api-client headers name the API as its OpenAPI document does (#884)
   await applyApiClientIdentity(at('packages/api-client'), apiDocsIdentity(projectName, projectDescription))
@@ -147,6 +149,9 @@ export async function renderMonorepoRoot({
  */
 export async function provisionMonorepoRoot({ targetDir = '.', monorepoUrl, mainBranch, workflow }: CreateMonorepoRootParams): Promise<void> {
   const nvm = getNvmPrefix(targetDir)
+  // A locked install (#1405): the root carries the shipped package-lock.json, resolved with every
+  // dependency-adding module on, so npm keeps each locked version and only prunes what this
+  // project's modules do not use. `npm ci` would refuse that pruning; nothing is resolved afresh.
   runRequired('npm install (monorepo root)', `${nvm}npm install`, { cwd: targetDir })
   runRequired('prisma generate (api)', `${nvm}npx prisma generate`, { cwd: join(targetDir, 'apps/api') })
 
