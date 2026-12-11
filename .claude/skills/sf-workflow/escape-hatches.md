@@ -224,8 +224,7 @@ The hook is a guardrail against the ordinary path the refusals used to teach, no
 
 - **Protects:** Human testing needs an open draft PR and In review needs an open, ready PR whose head branch matches the ticket (`feature/<N>-...`, `fix/<N>-...` or the project's `branchNaming`) and
   targets the configured branch. Release PRs follow the RC branch pattern and an explicit `Closes #<N>`.
-- **Applies to:** `update-status` to Human testing or In review. A ticket with several open PRs (stacked, a follow-up) passes when every one is in the state the move asks for, and the refusal names
-  each one that is not. Fails closed when a PR state is unknown, or when two open RC PRs close one release ticket.
+- **Applies to:** `update-status` to Human testing or In review. Checks each open PR; fails closed when a PR state is unknown or ambiguous.
 - **Legitimate:** the PR is real but opened from a differently named branch that cannot be renamed. State the PR URL. Not a case for the hatch: a release ticket whose RC PR is already merged, which In
   review accepts when the merge is verified (Human testing does not).
 - **Illegitimate:** moving on without a PR; working around a `branchNaming` pattern that has no `{N}` placeholder. In that case realign `branchNaming` in `.saasfoundry.json`; the guard is correct.
