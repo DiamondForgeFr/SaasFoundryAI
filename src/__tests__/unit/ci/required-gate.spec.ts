@@ -9,7 +9,7 @@ interface Job {
   needs?: string[]
   permissions?: Record<string, string>
   'timeout-minutes'?: number
-  steps: Array<{ uses?: string; with?: { script?: string } }>
+  steps: Array<{ uses?: string; with?: { script?: string; retries?: number } }>
 }
 function workflow(file: string): { jobs: Record<string, Job> } {
   return load(
@@ -27,6 +27,40 @@ function script(file: string): string {
 }
 function verdict(conclusion: string | null = 'success', status = 'completed', runId = 101) {
   return { name: 'CI / Validation result', status, conclusion, run_id: runId }
+}
+/** What Octokit throws for an HTTP error: an Error carrying the response status. */
+function httpError(status: number, message = 'Bad Gateway') {
+  return Object.assign(new Error(message), { status })
+}
+
+/** One answer of the mocked GitHub API: the jobs of the run, or the error the call throws. */
+type Answer = ReturnType<typeof verdict>[] | Error
+
+/**
+ * The mocked run of the gate: `start()` runs the inline script and rejects when the script throws.
+ * The timers are fake: each wait advances the clock and is recorded in `delays`. The last answer repeats.
+ */
+function harness(responses: Answer[], apiError?: Error, attempt: string | undefined = '2') {
+  let time = 0
+  const delays: number[] = []
+  const github = {
+    paginate: jest.fn(async () => {
+      if (apiError) throw apiError
+      const next = responses.length > 1 ? responses.shift() : responses[0]
+      if (!Array.isArray(next)) throw next
+      return next
+    })
+  }
+  const core = { info: jest.fn(), warning: jest.fn(), setFailed: jest.fn() }
+  const context = { runId: 101, repo: { owner: 'test-owner', repo: 'test-repo' } }
+  const run = new Function('github', 'context', 'core', 'process', 'Date', 'setTimeout', `return (async () => {${script(FILES[0])}})()`)
+  const start = () =>
+    run(github, context, core, { env: { GITHUB_RUN_ATTEMPT: attempt } }, { now: () => time }, (callback: () => void, milliseconds: number) => {
+      delays.push(milliseconds)
+      time += milliseconds
+      callback()
+    })
+  return { github, core, delays, start }
 }
 
 describe('required gate visibility and verdict isolation', () => {
@@ -46,22 +80,16 @@ describe('required gate visibility and verdict isolation', () => {
     expect(script(FILES[0])).toBe(script(FILES[1]))
   })
 
-  async function execute(responses: ReturnType<typeof verdict>[][], apiError?: Error, attempt: string | undefined = '2') {
-    let time = 0
-    const github = {
-      paginate: jest.fn(async () => {
-        if (apiError) throw apiError
-        return responses.length > 1 ? responses.shift() : responses[0]
-      })
-    }
-    const core = { info: jest.fn(), setFailed: jest.fn() }
-    const context = { runId: 101, repo: { owner: 'test-owner', repo: 'test-repo' } }
-    const run = new Function('github', 'context', 'core', 'process', 'Date', 'setTimeout', `return (async () => {${script(FILES[0])}})()`)
-    await run(github, context, core, { env: { GITHUB_RUN_ATTEMPT: attempt } }, { now: () => time }, (callback: () => void, milliseconds: number) => {
-      time += milliseconds
-      callback()
-    })
-    return { github, core }
+  // The script owns the retry policy: the action's own `retries` would run underneath it, silently
+  // multiplying the tries of a persistent error and leaving no line in the log (#1404).
+  it.each(FILES)('%s leaves the retry policy to the script, not to the action', (file) => {
+    expect(workflow(file).jobs.required_gate.steps[0].with).not.toHaveProperty('retries')
+  })
+
+  async function execute(responses: Answer[], apiError?: Error, attempt: string | undefined = '2') {
+    const run = harness(responses, apiError, attempt)
+    await run.start()
+    return run
   }
 
   it('stays pending when the verdict is absent or running, then accepts current-attempt success', async () => {
@@ -108,5 +136,67 @@ describe('required gate visibility and verdict isolation', () => {
     const { github, core } = await execute([[verdict()]], undefined, attempt)
     expect(github.paginate).not.toHaveBeenCalled()
     expect(core.setFailed).toHaveBeenCalledWith('Missing or invalid workflow run attempt.')
+  })
+})
+
+describe('required gate retries of transient GitHub API errors (#1404)', () => {
+  it('retries a 502, logs the retry and its reason, and goes green on the success that follows', async () => {
+    const run = harness([httpError(502), [verdict()]])
+    await run.start()
+    expect(run.github.paginate).toHaveBeenCalledTimes(2)
+    expect(run.delays).toEqual([5000])
+    expect(run.core.warning).toHaveBeenCalledTimes(1)
+    expect(run.core.warning).toHaveBeenCalledWith('GitHub API call failed with HTTP 502 (try 1 of 5), retrying in 5s: Bad Gateway')
+    expect(run.core.setFailed).not.toHaveBeenCalled()
+    expect(run.core.info).toHaveBeenCalledWith('Current validation plan completed successfully.')
+  })
+
+  it.each([500, 502, 503, 504])('fails a persistent %i after the last try, with the status code in the message', async (status) => {
+    const run = harness([httpError(status, 'Service trouble')])
+    await expect(run.start()).rejects.toThrow(`GitHub API call still failing with HTTP ${status} after 5 tries: Service trouble`)
+    expect(run.github.paginate).toHaveBeenCalledTimes(5)
+    expect(run.delays).toEqual([5000, 10000, 20000, 40000])
+    expect(run.core.warning).toHaveBeenCalledTimes(4)
+    expect(run.core.setFailed).not.toHaveBeenCalled()
+    expect(run.core.info).not.toHaveBeenCalledWith('Current validation plan completed successfully.')
+  })
+
+  it.each([
+    ['a reset socket', Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' })],
+    ['a lookup failure carried by the cause', Object.assign(new TypeError('fetch failed'), { cause: { code: 'ENOTFOUND' } })],
+    ['a bare fetch failure', new TypeError('fetch failed')]
+  ])('retries a network error: %s', async (_name, error) => {
+    const run = harness([error, [verdict()]])
+    await run.start()
+    expect(run.github.paginate).toHaveBeenCalledTimes(2)
+    expect(run.core.warning).toHaveBeenCalledWith(expect.stringMatching(/^GitHub API call failed with network error.*try 1 of 5/))
+    expect(run.core.setFailed).not.toHaveBeenCalled()
+    expect(run.core.info).toHaveBeenCalledWith('Current validation plan completed successfully.')
+  })
+
+  it.each([400, 401, 403, 404, 422, 429])('fails a %i at once, without any retry', async (status) => {
+    const run = harness([httpError(status, 'Not Found'), [verdict()]])
+    await expect(run.start()).rejects.toThrow(`GitHub API call failed with HTTP ${status}, not retried: Not Found`)
+    expect(run.github.paginate).toHaveBeenCalledTimes(1)
+    expect(run.delays).toEqual([])
+    expect(run.core.warning).not.toHaveBeenCalled()
+  })
+
+  it('gives every read its own tries, so a blip after a long wait does not use up the budget', async () => {
+    const run = harness([[], httpError(503), httpError(504), [verdict(null, 'in_progress')], httpError(502), [verdict()]])
+    await run.start()
+    expect(run.github.paginate).toHaveBeenCalledTimes(6)
+    // 15 s between polls, 5 s after the first read of each failing poll.
+    expect(run.delays).toEqual([15000, 5000, 10000, 15000, 5000])
+    expect(run.core.warning).toHaveBeenCalledTimes(3)
+    expect(run.core.setFailed).not.toHaveBeenCalled()
+  })
+
+  it('logs one short line of an error whose body is a page', async () => {
+    const run = harness([httpError(502, `<html>\n<body>${'Bad Gateway '.repeat(100)}</body>\n</html>`), [verdict()]])
+    await run.start()
+    const [message] = run.core.warning.mock.calls[0]
+    expect(message).not.toContain('\n')
+    expect(message.length).toBeLessThan(300)
   })
 })

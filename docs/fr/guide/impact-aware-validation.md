@@ -140,6 +140,11 @@ succès d'un ancien run draft ne peut pas autoriser une PR nouvellement promue. 
 relancé sans son verdict, relancez le workflow complet. L'attente est bornée à 80 minutes (budget du job : 90 minutes) ; les pipelines personnalisés plus longs doivent adapter cette borne. Le contrôle
 n'a besoin que de `actions: read` et ne récupère aucun code du dépôt.
 
+Une erreur transitoire de l'API GitHub ne fait pas échouer le contrôle. Une lecture qui échoue avec une 5xx (502, 503, 504) ou une erreur réseau est tentée jusqu'à cinq fois, avec 5, 10, 20 puis 40
+secondes d'attente entre les essais, et chaque nouvel essai est journalisé comme un avertissement avec sa cause. Le contrôle échoue quand l'erreur persiste après le dernier essai, avec son code de
+statut dans le journal, et immédiatement sur une 4xx (403, 404) : une requête refusée n'est pas rejouée. Le script porte cette politique, donc l'entrée `retries` de `actions/github-script` reste
+désactivée.
+
 ## Comment les économies sont prouvées
 
 Les tests du dépôt vérifient la sélection elle-même, pas un pourcentage marketing :
