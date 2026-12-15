@@ -1,10 +1,11 @@
 import { AcChange, AcEntry, normalizeAcId, readAcEntries, withoutAcChanges } from '../builders/srs/acceptance-criteria'
 import { stripOwnIdPrefix } from '../builders/srs/fr-title-format'
-import { featureFrUpdates, VERSION_HEADINGS, versionAmendmentAdditions, versionAmendmentLine, versionFrUpdates, withTicketRef } from '../builders/srs/templates/pages/epic.tpl'
+import { featureFrUpdates, VERSION_HEADINGS, versionAmendmentLine, versionFrUpdates, withTicketRef } from '../builders/srs/templates/pages/epic.tpl'
 import { FR_FIELDS, FrField } from '../builders/srs/templates/pages/fr-fields'
-import { FR_CHANGES_HEADING, frChangeAdditions, frChangeLine, FrPageHeadings, frPageUpdates, readFrDetail } from '../builders/srs/templates/pages/fr.tpl'
-import { COMPLEXITIES, FrItem, isComplexity, Priority, RawContent, SectionUpdate, SectionUpdateOptions, SectionUpdateOutcome, SrsAdapter } from '../builders/srs/types'
-import { parseEpicPage, parseFrChanges } from './spawn/page-content'
+import { FR_CHANGES_HEADING, frChangeLine, FrPageHeadings, frPageUpdates, readFrDetail } from '../builders/srs/templates/pages/fr.tpl'
+import { COMPLEXITIES, FrItem, isComplexity, Priority, RawContent, SectionUpdate, SectionUpdateOutcome, SrsAdapter } from '../builders/srs/types'
+import { LineStatus, parseTicketNumber, plannedStatus, UpdateSections, VersionChangeLine, versionLineState, writeChangeLine, writeChangesLine } from './change-lines'
+import { parseFrChanges } from './spawn/page-content'
 import { ExistingSrsTicket, findTicketsForFr, ReconciliationRequirement } from './spawn/reconciliation'
 import { parseFrPageTitle } from './tree/fr-title'
 import { SrsTreeFr } from './tree/walk'
@@ -219,10 +220,8 @@ export function validateUpdateFrPatch(input: unknown): UpdateFrPatch {
 
   let ticket: string | undefined
   if (input.ticket !== undefined) {
-    const written = typeof input.ticket === 'number' ? String(input.ticket) : typeof input.ticket === 'string' ? input.ticket.trim() : ''
-    const match = /^#?(\d+)$/.exec(written)
-    if (!match) return fail(`\`ticket\` must be a ticket number such as "2964" (got ${JSON.stringify(input.ticket)})`)
-    ticket = match[1]
+    ticket = parseTicketNumber(input.ticket)
+    if (!ticket) return fail(`\`ticket\` must be a ticket number such as "2964" (got ${JSON.stringify(input.ticket)})`)
   }
   if (Object.keys(changes).length === 0) {
     if (!ticket) fail('has empty `changes`: name at least one field to change')
@@ -404,9 +403,6 @@ export interface ChangedCell {
   after: string
 }
 
-/** `would-add` and `would-update` are what a dry run plans; `updated` is an existing line rewritten, `not-placed` a line the page could not take. */
-type LineStatus = 'added' | 'updated' | 'present' | 'would-add' | 'would-update' | 'not-placed'
-
 export interface UpdateFrResult {
   kind: 'update-fr'
   frId: string
@@ -418,7 +414,7 @@ export interface UpdateFrResult {
   /** The fields as the FR held them: a revert patch's `changes`. */
   before: FrChanges
   /** The line the version's "What changed in this version" gains. `updated`: the same line without its `(#N)` was rewritten. */
-  changeLine?: { pageId: string; versionTitle: string; text: string; status: LineStatus }
+  changeLine?: VersionChangeLine
   /** The ticket the amendment is recorded for (#1445). */
   ticket?: string
   /** The `Changed for #N` line the FR page's Changes section gains. */
@@ -469,8 +465,6 @@ interface PlannedStep {
   step: Step
   outcome: SectionUpdateOutcome
 }
-
-type UpdateSections = (pageId: string, updates: SectionUpdate[], options?: SectionUpdateOptions) => Promise<SectionUpdateOutcome[]>
 
 function refuse(code: 2 | 5, message: string): UpdateFrOutcome {
   return { code, message: `✗ apply-srs-update: update-fr — ${message}\n` }
@@ -663,8 +657,7 @@ export async function applyUpdateFr(input: UpdateFrPatch, ctx: UpdateFrContext):
     if (frLine && result.frChangeLine?.status === 'not-placed') notPlaced.push(frLineNotPlaced())
     if (recording && line) {
       const state = await versionLineState(adapter, recording.pageId, change, line)
-      const status: LineStatus = state === 'no-section' ? 'not-placed' : state === 'present' ? 'present' : state === 'rewrite' ? 'would-update' : 'would-add'
-      result.changeLine = { pageId: recording.pageId, versionTitle: recording.title, text: line, status }
+      result.changeLine = { pageId: recording.pageId, versionTitle: recording.title, text: line, status: plannedStatus(state) }
       if (state === 'no-section') notPlaced.push(`${fr.id} on version "${recording.title}": no "${VERSION_HEADINGS.changes}" section — add the change line by hand.`)
     }
   } else {
@@ -698,7 +691,7 @@ export async function applyUpdateFr(input: UpdateFrPatch, ctx: UpdateFrContext):
     }
     if (frLine) {
       try {
-        result.frChangeLine = { pageId: fr.pageId, text: frLine, status: frRecorded ? 'present' : await writeFrChangeLine(adapter, fr.pageId, frLine) }
+        result.frChangeLine = { pageId: fr.pageId, text: frLine, status: frRecorded ? 'present' : await writeChangesLine(adapter, fr.pageId, frLine) }
         if (result.frChangeLine.status === 'not-placed') notPlaced.push(frLineNotPlaced())
       } catch (error) {
         return stop(error, 'FR Changes line')
@@ -717,44 +710,4 @@ export async function applyUpdateFr(input: UpdateFrPatch, ctx: UpdateFrContext):
   if (notPlaced.length > 0) result.notPlaced = notPlaced
   if (result.changes.length > 0) result.followUps = storyFollowUps(fr, ctx)
   return { code: 0, result }
-}
-
-/**
- * What the version page holds of the line: `present`; `rewrite` when it holds the same change without
- * its `(#N)`, which the ticket then completes in place; `absent`; or `no-section` when it has no list to put it in.
- */
-async function versionLineState(adapter: SrsAdapter, versionPageId: string, change: string, line: string): Promise<'present' | 'rewrite' | 'absent' | 'no-section'> {
-  const raw = await adapter.fetchPage(versionPageId)
-  const section = VERSION_HEADINGS.changes.toLowerCase()
-  if (!raw.blocks.some((block) => block.kind === 'heading' && block.text.trim().toLowerCase() === section)) return 'no-section'
-  const listed = parseEpicPage(raw).changes.map((existing) => existing.trim())
-  if (listed.includes(line.trim())) return 'present'
-  return line.trim() !== change.trim() && listed.includes(change.trim()) ? 'rewrite' : 'absent'
-}
-
-async function writeChangeLine(
-  adapter: SrsAdapter,
-  updateSections: UpdateSections,
-  recording: { pageId: string; title: string },
-  change: string,
-  line: string
-): Promise<NonNullable<UpdateFrResult['changeLine']>> {
-  const base = { pageId: recording.pageId, versionTitle: recording.title, text: line }
-  // Read again at the write: the page may have been completed since the plan
-  const state = await versionLineState(adapter, recording.pageId, change, line)
-  if (state === 'present') return { ...base, status: 'present' }
-  if (state === 'no-section') return { ...base, status: 'not-placed' }
-  if (state === 'rewrite') {
-    const [outcome] = await updateSections(recording.pageId, [{ kind: 'list-item', heading: VERSION_HEADINGS.changes, from: change.trim(), text: line }])
-    return { ...base, status: outcome?.status === 'updated' ? 'updated' : outcome?.status === 'unchanged' ? 'present' : 'not-placed' }
-  }
-  if (!adapter.extendSections) return { ...base, status: 'not-placed' }
-  const [outcome] = await adapter.extendSections(recording.pageId, versionAmendmentAdditions(line))
-  return { ...base, status: outcome === 'extended' ? 'added' : outcome === 'unchanged' ? 'present' : 'not-placed' }
-}
-
-async function writeFrChangeLine(adapter: SrsAdapter, pageId: string, line: string): Promise<LineStatus> {
-  if (!adapter.extendSections) return 'not-placed'
-  const [outcome] = await adapter.extendSections(pageId, frChangeAdditions(line))
-  return outcome === 'extended' ? 'added' : outcome === 'unchanged' ? 'present' : 'not-placed'
 }

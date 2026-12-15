@@ -5,6 +5,7 @@ import { resolve } from 'node:path'
 import { DsItem, FrSpec, NfrItem, PageBlock, PageContent, PageRef, SrsAdapter, TcItem, UrItem } from '../../builders/srs/types'
 import { createSrsAdapter, SrsConfigError, SrsManifestSubset } from '../index'
 import { ExistingSrsTicket, ReconciliationRequirement } from '../spawn/reconciliation'
+import { applyUpdateEpic, UpdateEpicPatch, validateUpdateEpicPatch } from '../update-epic'
 import { applyUpdateFr, UpdateFrPatch, validateUpdateFrPatch } from '../update-fr'
 import { locatePage, PageLocation, placeFrInExistingVersion, placeItemInFeature, readSrsTree, RequirementItem } from '../version-extension'
 import { rejectUnknownOption, runFromCommandLine, SrsUsageError } from './args'
@@ -29,11 +30,15 @@ import { rejectUnknownOption, runFromCommandLine, SrsUsageError } from './args'
 // FR page's Changes section and a `(#N)` at the end of the version's change line. A criterion is
 // replaced in place by its id (`{ replace: [{ id: "AC-2", text }] }`), and an empty `changes`
 // with a `ticket` and a `change` records an amendment already applied.
+//
+// `update-epic` (#1445) rewords the Scope or the Business Value of a feature or a version where it
+// is written, and records one line: the version's change list, or the Changes section of a feature.
+// It needs an adapter that can amend a page, like `update-fr`, and takes `--dry-run` too.
 export type SrsAddKind = 'add-ur' | 'add-fr' | 'add-ds' | 'add-tc' | 'add-nfr'
-export type SrsUpdateKind = SrsAddKind | 'update-fr'
+export type SrsUpdateKind = SrsAddKind | 'update-fr' | 'update-epic'
 
 const ADD_KINDS: SrsAddKind[] = ['add-ur', 'add-fr', 'add-ds', 'add-tc', 'add-nfr']
-const KINDS: SrsUpdateKind[] = [...ADD_KINDS, 'update-fr']
+const KINDS: SrsUpdateKind[] = [...ADD_KINDS, 'update-fr', 'update-epic']
 
 export interface SrsAddPatch {
   kind: SrsAddKind
@@ -42,7 +47,7 @@ export interface SrsAddPatch {
   note?: string
 }
 
-export type SrsUpdatePatch = SrsAddPatch | UpdateFrPatch
+export type SrsUpdatePatch = SrsAddPatch | UpdateFrPatch | UpdateEpicPatch
 
 export interface ApplyResult {
   kind: SrsAddKind
@@ -88,7 +93,7 @@ function defaultIO(): ApplyIO {
 export interface ApplyOptions {
   patchPath: string
   manifestPath: string
-  /** `update-fr` only: print what would change and write nothing. */
+  /** `update-fr` and `update-epic` only: print what would change and write nothing. */
   dryRun?: boolean
 }
 
@@ -140,6 +145,10 @@ export function assertPatchShape(patch: SrsUpdatePatch): void {
   }
   if (patch.kind === 'update-fr') {
     validateUpdateFrPatch(patch)
+    return
+  }
+  if (patch.kind === 'update-epic') {
+    validateUpdateEpicPatch(patch)
     return
   }
   if (!patch.pageId || typeof patch.pageId !== 'string') throw new Error('apply-srs-update: patch is missing `pageId`')
@@ -194,8 +203,8 @@ export async function runApplyUpdate(options: ApplyOptions, io: ApplyIO = defaul
 
   // An option that is ignored is worse than one that is refused (#877): an add patch written
   // while the caller asked for a preview
-  if (options.dryRun && patch.kind !== 'update-fr') {
-    io.stderr(`✗ apply-srs-update: --dry-run applies to an update-fr patch only; ${patch.kind} writes at once. Nothing was written.\n`)
+  if (options.dryRun && patch.kind !== 'update-fr' && patch.kind !== 'update-epic') {
+    io.stderr(`✗ apply-srs-update: --dry-run applies to an update-fr or update-epic patch only; ${patch.kind} writes at once. Nothing was written.\n`)
     return 2
   }
 
@@ -213,18 +222,14 @@ export async function runApplyUpdate(options: ApplyOptions, io: ApplyIO = defaul
     return 5
   }
 
-  if (patch.kind === 'update-fr') {
+  if (patch.kind === 'update-fr' || patch.kind === 'update-epic') {
+    const context = { adapter, backend: manifest.tools?.srs?.backend, rootPageId: manifest.tools?.srs?.rootPage?.id, dryRun: options.dryRun === true }
     try {
-      const outcome = await applyUpdateFr(patch, {
-        adapter,
-        backend: manifest.tools?.srs?.backend,
-        rootPageId: manifest.tools?.srs?.rootPage?.id,
-        dryRun: options.dryRun === true,
-        inspectTickets: io.inspectTickets
-      })
+      const outcome = patch.kind === 'update-fr' ? await applyUpdateFr(patch, { ...context, inspectTickets: io.inspectTickets }) : await applyUpdateEpic(patch, context)
       if (outcome.code === 0) {
-        for (const entry of outcome.result.notPlaced ?? []) io.stderr(`apply-srs-update: ${entry}\n`)
-        for (const entry of outcome.result.warnings ?? []) io.stderr(`apply-srs-update: warning — ${entry}\n`)
+        const { notPlaced, warnings } = outcome.result as { notPlaced?: string[]; warnings?: string[] }
+        for (const entry of notPlaced ?? []) io.stderr(`apply-srs-update: ${entry}\n`)
+        for (const entry of warnings ?? []) io.stderr(`apply-srs-update: warning — ${entry}\n`)
         io.stdout(`${JSON.stringify(outcome.result, null, 2)}\n`)
         return 0
       }
@@ -276,7 +281,7 @@ if (require.main === module) {
   runFromCommandLine(
     'apply-srs-update',
     (argv) => runApplyUpdate(parseArgs(argv)),
-    'Usage: apply-srs-update.ts [--patch <path>] [--manifest <path>] [--dry-run]\n(Patch JSON is read from stdin when --patch is omitted. --dry-run applies to update-fr only.)'
+    'Usage: apply-srs-update.ts [--patch <path>] [--manifest <path>] [--dry-run]\n(Patch JSON is read from stdin when --patch is omitted. --dry-run applies to update-fr and update-epic only.)'
   )
 }
 

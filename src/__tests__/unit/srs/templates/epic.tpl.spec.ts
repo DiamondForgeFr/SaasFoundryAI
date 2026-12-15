@@ -1,4 +1,6 @@
 import {
+  EPIC_INTENT_HEADINGS,
+  epicIntentUpdates,
   featureFrUpdates,
   featureTableAdditions,
   renderEpicPage,
@@ -444,5 +446,25 @@ describe('the amendment of an FR in the tables of its version and its feature', 
     expect(ticketRefsOf('Amends FR-1 — wording (#2964)')).toEqual(['2964'])
     expect(ticketRefsOf('Amends FR-1 (#12) (#2964)')).toEqual(['12', '2964'])
     expect(ticketRefsOf('Amends FR-1 — see #77')).toEqual([])
+  })
+})
+
+// #1445 — the text of an Epic is reworded under the headings the page writes it under
+describe('the amendment of the intent of a feature or a version', () => {
+  it('rewords the sections the patch names, in the order the page lists them', () => {
+    expect(epicIntentUpdates({ scope: 'New scope', businessValue: 'New value' })).toEqual([
+      { kind: 'section-text', heading: 'Business Value', text: 'New value' },
+      { kind: 'section-text', heading: 'Scope', text: 'New scope' }
+    ])
+    expect(epicIntentUpdates({ scope: 'New scope' })).toEqual([{ kind: 'section-text', heading: 'Scope', text: 'New scope' }])
+    expect(epicIntentUpdates({})).toEqual([])
+  })
+
+  it('names the headings renderEpicPage writes, so a page written by `write` can be amended', () => {
+    const page = renderEpicPage({ title: 'F', parentPageId: 'root', businessValue: 'Value', scope: 'Scope text', urs: [], frs: [] })
+    const headings = page.blocks.flatMap((block) => (block.kind === 'heading' ? [block.text] : []))
+
+    for (const update of epicIntentUpdates({ scope: 'x', businessValue: 'y' })) expect(headings).toContain((update as { heading: string }).heading)
+    expect(EPIC_INTENT_HEADINGS).toEqual({ businessValue: 'Business Value', scope: 'Scope' })
   })
 })

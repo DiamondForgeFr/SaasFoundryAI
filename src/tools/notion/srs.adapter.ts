@@ -241,6 +241,9 @@ export class NotionSrsAdapter implements SrsAdapter {
 
   private async updateSection(pageId: string, update: SectionUpdate, dryRun: boolean): Promise<SectionUpdateOutcome> {
     if (update.kind === 'title') return this.updateTitle(pageId, update.text, dryRun)
+    // A kind this adapter does not know is reported as not placed, never taken for another kind's update
+    const kind: string = update.kind
+    if (!KNOWN_UPDATE_KINDS.includes(kind)) return unplaced(`this adapter cannot apply a "${kind}" update`)
 
     const blocks = await this.listAllChildren(pageId)
     const start = blocks.findIndex((block) => sameHeading(headingText(block), update.heading))
@@ -263,6 +266,8 @@ export class NotionSrsAdapter implements SrsAdapter {
       if (!dryRun) await this.client.blocks.update({ block_id: target.id, bulleted_list_item: { rich_text: renderRichText(update.text) } })
       return { status: 'updated', before: textOfBullet(target) }
     }
+
+    if (update.kind === 'section-text') return this.updateSectionText(pageId, blocks.slice(start + 1, nextHeadingIndex(blocks, start)), blocks[start], update, dryRun)
 
     const table = blocks.slice(start + 1, nextHeadingIndex(blocks, start)).find(isTableBlock)
     if (!table) return unplaced(`no table under "${update.heading}"`)
@@ -295,6 +300,46 @@ export class NotionSrsAdapter implements SrsAdapter {
     // Only the cells named are rewritten: the others are sent back as they were read
     if (changed && !dryRun) await this.client.blocks.update({ block_id: row.id, table_row: { cells: cells as never } })
     return { status: changed ? 'updated' : 'unchanged', before }
+  }
+
+  /**
+   * Rewrites the prose under a heading (#1445): the section's paragraphs take the new text, one
+   * paragraph per blank line, the first ones in place so they keep their block, and the surplus
+   * ones are removed or appended. A section that holds anything but paragraphs (a table, a list)
+   * is not prose to rewrite, and is left alone.
+   */
+  private async updateSectionText(
+    pageId: string,
+    section: BlockResult[],
+    heading: BlockResult,
+    update: Extract<SectionUpdate, { kind: 'section-text' }>,
+    dryRun: boolean
+  ): Promise<SectionUpdateOutcome> {
+    const other = section.find((block) => !isParagraphBlock(block))
+    if (other) return unplaced(`the "${update.heading}" section holds more than paragraphs (${'type' in other ? other.type : 'a block'}): only prose is rewritten`)
+    const textOfParagraph = (paragraph: ParagraphBlock): string => extractRichText(paragraph.paragraph.rich_text).trim()
+    // A blank paragraph is spacing: it stays where it is
+    const paragraphs = section.filter(isParagraphBlock).filter((paragraph) => textOfParagraph(paragraph) !== '')
+    const current = paragraphs.map(textOfParagraph)
+    const wanted = update.text
+      .split(/\n\s*\n/)
+      .map((paragraph) => paragraph.trim())
+      .filter(Boolean)
+    const before = current.join('\n\n')
+    if (current.length === wanted.length && current.every((paragraph, index) => paragraph === wanted[index])) return { status: 'unchanged', before }
+    if (dryRun) return { status: 'updated', before }
+
+    const shared = Math.min(current.length, wanted.length)
+    for (let index = 0; index < shared; index++) {
+      if (current[index] === wanted[index]) continue
+      await this.client.blocks.update({ block_id: paragraphs[index].id, paragraph: { rich_text: renderRichText(wanted[index]) } })
+    }
+    for (const surplus of paragraphs.slice(shared)) await this.client.blocks.delete({ block_id: surplus.id })
+    if (wanted.length > shared) {
+      const anchor = paragraphs[shared - 1] ?? heading
+      await this.appendAfter(pageId, blockId(anchor), renderPageContentToNotionBlocks({ blocks: wanted.slice(shared).map((text) => ({ kind: 'paragraph' as const, text })) }))
+    }
+    return { status: 'updated', before }
   }
 
   private async rewriteHeading(block: BlockResult, text: string): Promise<void> {
@@ -476,6 +521,14 @@ function blockId(block: BlockResult): string {
 
 type BulletBlock = Extract<BlockResult, { type: 'bulleted_list_item' }>
 type TableBlock = Extract<BlockResult, { type: 'table' }>
+type ParagraphBlock = Extract<BlockResult, { type: 'paragraph' }>
+
+/** The kinds of update `updateSection` places; any other is reported as not placed. */
+const KNOWN_UPDATE_KINDS: string[] = ['table-cells', 'heading', 'list-item', 'section-text']
+
+function isParagraphBlock(block: BlockResult): block is ParagraphBlock {
+  return 'type' in block && block.type === 'paragraph'
+}
 
 function isBulletBlock(block: BlockResult): block is BulletBlock {
   return 'type' in block && block.type === 'bulleted_list_item'
