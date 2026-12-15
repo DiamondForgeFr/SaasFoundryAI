@@ -3121,11 +3121,24 @@ ${MILESTONE_VERSION_MARKER} ${version}"
       local state="open" as_json=0
       while [ $# -gt 0 ]; do
         case "$1" in
-          --state) state=${2:-open}; shift 2 ;;
+          --state)
+            state=${2-}
+            shift
+            [ $# -gt 0 ] && shift
+            ;;
           --json) as_json=1; shift ;;
           *) echo -e "${ERR_RED}milestone list: unknown flag $1${ERR_NC}" >&2; exit 1 ;;
         esac
       done
+
+      # The state goes into the URL below, on both outputs: it is checked before either of them.
+      case "$state" in
+        open | closed | all) ;;
+        *)
+          echo -e "${ERR_RED}milestone list: --state must be open, closed or all, got \"${state}\".${ERR_NC}" >&2
+          exit 1
+          ;;
+      esac
 
       if [ "$as_json" = "1" ]; then
         # The adapter contract the line resolver reads (#1433): one JSON array on stdout,
@@ -3134,13 +3147,6 @@ ${MILESTONE_VERSION_MARKER} ${version}"
         # YYYY-MM-DD or null, never the timestamp GitHub stores. Every page is read, so a
         # repository with more than 100 milestones is not cut short. A failed call exits 1
         # with no stdout: an empty array would read as "no milestone", which is a different answer.
-        case "$state" in
-          open | closed | all) ;;
-          *)
-            echo -e "${ERR_RED}milestone list: --state must be open, closed or all, got \"${state}\".${ERR_NC}" >&2
-            exit 1
-            ;;
-        esac
         local lines errors
         errors=$(mktemp)
         lines=$(gh api "repos/${repo}/milestones?state=${state}&per_page=100" --paginate --jq \

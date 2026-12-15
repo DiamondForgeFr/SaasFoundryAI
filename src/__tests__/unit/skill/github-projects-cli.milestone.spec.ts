@@ -270,6 +270,41 @@ describe('github-projects-cli.sh milestone', () => {
       })
     })
 
+    describe('--state is checked before either output reaches the API', () => {
+      // the state is part of the URL of the call: the text a person reads used to send it unchecked
+      it.each([
+        ['an unknown state', ['list', '--state', 'archived']],
+        ['a state that carries a query string', ['list', '--state', 'all&per_page=1']],
+        ['a state that is empty', ['list', '--state', '']],
+        ['a --state with no value', ['list', '--state']],
+        ['an unknown state with --json after it', ['list', '--state', 'archived', '--json']],
+        ['an unknown state with --json before it', ['list', '--json', '--state', 'archived']]
+      ])('refuses %s with exit 1 and no API call', async (_name, args) => {
+        const box = await sandbox([milestone()])
+        try {
+          const res = await run(box, args)
+          expect(res.code).toBe(1)
+          expect(res.stderr).toContain('--state must be open, closed or all')
+          expect(res.stdout).toBe('')
+          expect(calls(box)).not.toContain('milestones')
+        } finally {
+          await box.cleanup()
+        }
+      })
+
+      it.each(['open', 'closed', 'all'])('still lists the milestones of state %s as text', async (state) => {
+        const box = await sandbox([milestone({ title: 'v1.6.0', closed_issues: 2, open_issues: 1 })])
+        try {
+          const res = await run(box, ['list', '--state', state])
+          expect(res.code).toBe(0)
+          expect(res.stdout).toBe('v1.6.0\topen\t2/3 closed\n')
+          expect(calls(box)).toContain(`state=${state}`)
+        } finally {
+          await box.cleanup()
+        }
+      })
+    })
+
     it('names --json in its help line', async () => {
       const box = await sandbox()
       try {
