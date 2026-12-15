@@ -5,6 +5,8 @@ import { tmpdir } from 'os'
 import path from 'path'
 import { promisify } from 'util'
 
+import { sandboxGitEnv } from '../../helpers/pushed-git-sandbox'
+
 const execFileP = promisify(execFile)
 
 const REPO_ROOT = path.resolve(__dirname, '../../../..')
@@ -204,8 +206,10 @@ exit 0
   writeFileSync(ghPath, ghShim)
   chmodSync(ghPath, 0o755)
 
+  // No GIT_* from a commit or push hook that runs this suite: the guard reads git for the content of a release (#1441),
+  // and must never reach the repository the hook runs in
   const env: NodeJS.ProcessEnv = {
-    ...process.env,
+    ...sandboxGitEnv(),
     GITHUB_REPOSITORY: fixtureRepository,
     PWD: dir,
     PATH: `${binDir}:${process.env.PATH ?? ''}`
