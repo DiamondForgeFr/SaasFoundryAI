@@ -40,14 +40,49 @@ describe('parseFrPage', () => {
       dsRefs: ['DS-1'],
       tcRefs: ['TC-1'],
       validationRules: ['A mission keeps one entry point'],
-      securityRationale: 'Only operators may publish'
+      securityRationale: 'Only operators may publish',
+      changes: []
     })
   })
 
   it('reads the empty cells as nothing, not as "—"', () => {
     const parsed = parseFrPage(asRead(renderFrPage({ parentEpicPageId: 'v', fr: { id: 'FR-2', title: 'Bare' } })))
 
-    expect(parsed).toEqual({ description: undefined, priority: undefined, acceptanceCriteria: [], urRefs: [], dsRefs: [], tcRefs: [], validationRules: [], securityRationale: undefined })
+    expect(parsed).toEqual({
+      description: undefined,
+      priority: undefined,
+      acceptanceCriteria: [],
+      urRefs: [],
+      dsRefs: [],
+      tcRefs: [],
+      validationRules: [],
+      securityRationale: undefined,
+      changes: []
+    })
+  })
+
+  // #1445 — the Changes section is where an amendment made for a ticket is recorded
+  it('reads the amendments the Changes section records, and leaves any other line out', () => {
+    const page = asRead(renderFrPage({ parentEpicPageId: 'v', fr: { id: 'FR-4', title: 'Amended' } }))
+    page.blocks.push(
+      { kind: 'heading', text: 'Changes' },
+      { kind: 'list', text: 'Changed for #2964 — Amends FR-4 — wording (acceptance criteria) [acceptance criteria: AC-2 replaced, AC-5 added]' },
+      { kind: 'list', text: 'A note somebody wrote by hand' },
+      { kind: 'list', text: 'Changed for #3001 — Amends FR-4 — priority' }
+    )
+
+    expect(parseFrPage(page).changes).toEqual([
+      {
+        ticket: '2964',
+        change: 'Amends FR-4 — wording (acceptance criteria)',
+        acChanges: [
+          { id: 'AC-2', kind: 'replaced' },
+          { id: 'AC-5', kind: 'added' }
+        ],
+        line: 'Changed for #2964 — Amends FR-4 — wording (acceptance criteria) [acceptance criteria: AC-2 replaced, AC-5 added]'
+      },
+      { ticket: '3001', change: 'Amends FR-4 — priority', acChanges: [], line: 'Changed for #3001 — Amends FR-4 — priority' }
+    ])
   })
 
   it('finds nothing on a page whose tables were not read', () => {

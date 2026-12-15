@@ -320,6 +320,8 @@ export type SectionAddition =
       /** A missing section is created right before this heading, opened by `intro`. */
       createBefore?: string
       intro?: string
+      /** A missing section is created at the end of the page, when `createBefore` is not set or not found (#1445). */
+      createAtEnd?: boolean
     }
   | {
       kind: 'table-rows'
@@ -360,6 +362,15 @@ export type SectionUpdate =
   | {
       kind: 'title'
       /** The new title of the page itself. */
+      text: string
+    }
+  | {
+      kind: 'list-item'
+      /** The section holding the list: the content under this heading, up to the next heading. */
+      heading: string
+      /** The text of the bullet to rewrite, as the section lists it. */
+      from: string
+      /** What the bullet reads afterwards; a bullet that already reads so is left alone. */
       text: string
     }
 

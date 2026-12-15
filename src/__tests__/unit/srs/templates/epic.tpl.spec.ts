@@ -2,10 +2,12 @@ import {
   featureFrUpdates,
   featureTableAdditions,
   renderEpicPage,
+  ticketRefsOf,
   versionAmendmentAdditions,
   versionAmendmentLine,
   versionFrAdditions,
-  versionFrUpdates
+  versionFrUpdates,
+  withTicketRef
 } from '../../../../builders/srs/templates/pages/epic.tpl'
 import { EpicSpec, PageBlock, TableBlock } from '../../../../builders/srs/types'
 
@@ -429,5 +431,18 @@ describe('the amendment of an FR in the tables of its version and its feature', 
 
   it('adds the change line alone: the FR keeps its row in the version table', () => {
     expect(versionAmendmentAdditions('Amends FR-1')).toEqual([{ kind: 'list-items', heading: 'What changed in this version', items: ['Amends FR-1'] }])
+  })
+
+  // #1445 — the version's line names the ticket it was made for, so a later spawn finds the version
+  it('ends the line of a change made for a ticket with (#N), once', () => {
+    expect(withTicketRef('Amends FR-1 — wording', '2964')).toBe('Amends FR-1 — wording (#2964)')
+    expect(withTicketRef(' Amends FR-1 — wording (#2964) ', '2964')).toBe('Amends FR-1 — wording (#2964)')
+    expect(withTicketRef('Amends FR-1 (#12)', '2964')).toBe('Amends FR-1 (#12) (#2964)')
+  })
+
+  it('reads the tickets a line names', () => {
+    expect(ticketRefsOf('Amends FR-1 — wording (#2964)')).toEqual(['2964'])
+    expect(ticketRefsOf('Amends FR-1 (#12) (#2964)')).toEqual(['12', '2964'])
+    expect(ticketRefsOf('Amends FR-1 — see #77')).toEqual([])
   })
 })

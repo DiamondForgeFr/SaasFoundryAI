@@ -71,7 +71,7 @@ describe('validateUpdateFrPatch', () => {
     ['a change line over two lines', patch({ priority: 'P1' }, { change: 'a\nb' }), /single line/],
     ['references', patch({ tcRefs: ['TC-1'] }), /#1056/],
     ['an empty add and remove', patch({ validationRules: { add: [], remove: [] } }), /changes nothing/],
-    ['a key besides add and remove', patch({ validationRules: { replace: ['a'] } }), /unknown key "replace"/]
+    ['a key besides replace, remove and add', patch({ validationRules: { update: ['a'] } }), /unknown key "update"/]
   ])('refuses %s', (_name, input, message) => {
     expect(() => validateUpdateFrPatch(input)).toThrow(message)
   })
@@ -79,21 +79,97 @@ describe('validateUpdateFrPatch', () => {
   it('keeps a title that is nothing but the id, which has no text to strip it down to', () => {
     expect(validateUpdateFrPatch(patch({ title: 'FR-AEX-014' })).changes.title).toBe('FR-AEX-014')
   })
+
+  // #1445
+  describe('the ticket the amendment is made for', () => {
+    it('takes a number as a string, with or without #, or as a number', () => {
+      expect(validateUpdateFrPatch(patch({ priority: 'P2' }, { ticket: '#2964' })).ticket).toBe('2964')
+      expect(validateUpdateFrPatch(patch({ priority: 'P2' }, { ticket: ' 2964 ' })).ticket).toBe('2964')
+      expect(validateUpdateFrPatch(patch({ priority: 'P2' }, { ticket: 2964 })).ticket).toBe('2964')
+      expect(validateUpdateFrPatch(patch({ priority: 'P2' })).ticket).toBeUndefined()
+    })
+
+    it.each([
+      ['words', 'MoltenTerm'],
+      ['a negative number', '-3'],
+      ['an empty string', ''],
+      ['an object', {}]
+    ])('refuses %s', (_name, ticket) => {
+      expect(() => validateUpdateFrPatch(patch({ priority: 'P2' }, { ticket }))).toThrow(/`ticket` must be a ticket number/)
+    })
+
+    it('lets `changes` be empty to record an amendment already applied, if it gives the line to record', () => {
+      expect(validateUpdateFrPatch(patch({}, { ticket: '2964', change: 'Amends FR-AEX-014 — reworded' }))).toMatchObject({ changes: {}, ticket: '2964', change: 'Amends FR-AEX-014 — reworded' })
+      expect(() => validateUpdateFrPatch(patch({}, { ticket: '2964' }))).toThrow(/needs `change`/)
+      expect(() => validateUpdateFrPatch(patch({}, { change: 'Amends it' }))).toThrow(/empty `changes`/)
+    })
+  })
+
+  describe('acceptance criteria edited entry by entry', () => {
+    const ac = (value: unknown) => patch({ acceptanceCriteria: value })
+
+    it('returns replace, remove and add normalized: ids as AC-<n>, texts trimmed', () => {
+      const valid = validateUpdateFrPatch(
+        ac({
+          replace: [
+            { id: 'ac2', text: ' new ' },
+            { index: 3, text: 'third' },
+            { match: ' by text ', text: 'x' }
+          ],
+          remove: ['gone', { id: 'AC 7' }],
+          add: [' more ']
+        })
+      )
+
+      expect(valid.changes.acceptanceCriteria).toEqual({
+        replace: [
+          { id: 'AC-2', text: 'new' },
+          { index: 3, text: 'third' },
+          { match: 'by text', text: 'x' }
+        ],
+        remove: ['gone', { id: 'AC-7' }],
+        add: ['more']
+      })
+    })
+
+    it.each([
+      ['an entry that gives no way to find it', ac({ replace: [{ text: 'x' }] }), /needs exactly one of "id", "index" or "match"/],
+      ['an entry that gives two', ac({ replace: [{ id: 'AC-1', index: 1, text: 'x' }] }), /needs exactly one of "id", "index" or "match" .*got id and index/],
+      ['an id that is not an AC id', ac({ replace: [{ id: 'FR-1', text: 'x' }] }), /must be an acceptance criterion id such as "AC-2"/],
+      ['a position that is not a position', ac({ replace: [{ index: 0, text: 'x' }] }), /index must be a position from 1/],
+      ['a replacement without text', ac({ replace: [{ id: 'AC-1' }] }), /text must be a non-empty string/],
+      ['a replacement over two lines', ac({ replace: [{ id: 'AC-1', text: 'a\nb' }] }), /text must be a single line/],
+      ['an unknown key of a replacement', ac({ replace: [{ id: 'AC-1', text: 'x', old: 'y' }] }), /unknown key "old"/],
+      ['a replacement given as text', ac({ replace: ['x'] }), /must be an object/],
+      ['replace that is not a list', ac({ replace: { id: 'AC-1', text: 'x' } }), /replace must be an array/],
+      ['a removal by anything but a text or an id', ac({ remove: [{ index: 1 }] }), /exact text of an entry, or \{ "id": "AC-<n>" \}/],
+      ['a whole list that holds an edit', ac([{ id: 'AC-1', text: 'x' }]), /whole list when it is an array, and holds texts only/],
+      ['nothing to replace, remove or add', ac({ replace: [] }), /changes nothing/]
+    ])('refuses %s', (_name, input, message) => {
+      expect(() => validateUpdateFrPatch(input)).toThrow(message)
+    })
+
+    it('addresses validation rules by position or by text only, never by id', () => {
+      expect(validateUpdateFrPatch(patch({ validationRules: { replace: [{ index: 1, text: 'x' }] } })).changes.validationRules).toEqual({ replace: [{ index: 1, text: 'x' }] })
+      expect(() => validateUpdateFrPatch(patch({ validationRules: { replace: [{ id: 'AC-1', text: 'x' }] } }))).toThrow(/only acceptance criteria are addressed by "id"/)
+      expect(() => validateUpdateFrPatch(patch({ validationRules: { remove: [{ id: 'AC-1' }] } }))).toThrow(/only acceptance criteria are addressed by "id"/)
+    })
+  })
 })
 
 describe('mergeList', () => {
   const current = ['a', 'b', 'c']
 
   it('replaces the list with an array, keeping its order', () => {
-    expect(mergeList('criteria', current, ['c', 'a'])).toEqual({ next: ['c', 'a'], warnings: [] })
+    expect(mergeList('criteria', current, ['c', 'a'])).toEqual({ next: ['c', 'a'], warnings: [], edits: [] })
   })
 
   it('removes by exact text, then adds what is not listed, at the end', () => {
-    expect(mergeList('criteria', current, { remove: ['b'], add: ['d', 'a'] })).toEqual({ next: ['a', 'c', 'd'], warnings: [] })
+    expect(mergeList('criteria', current, { remove: ['b'], add: ['d', 'a'] })).toEqual({ next: ['a', 'c', 'd'], warnings: [], edits: [] })
   })
 
   it('warns about an entry it cannot remove and leaves the list as it was', () => {
-    expect(mergeList('criteria', current, { remove: ['z'] })).toEqual({ next: current, warnings: ['criteria: "z" is not in the list, so nothing was removed'] })
+    expect(mergeList('criteria', current, { remove: ['z'] })).toEqual({ next: current, warnings: ['criteria: "z" is not in the list, so nothing was removed'], edits: [] })
   })
 
   it('re-adds an entry that is both removed and added, at the end', () => {
@@ -102,6 +178,95 @@ describe('mergeList', () => {
 
   it('does not match on a part of an entry', () => {
     expect(mergeList('criteria', ['Adjusts one step at a time'], { remove: ['Adjusts one step'] }).next).toEqual(['Adjusts one step at a time'])
+  })
+
+  // #1445 — a replaced criterion keeps its place instead of going to the end of the list
+  describe('replace, in place', () => {
+    const labelled = ['AC1: first', 'AC3: third', 'AC7 — seventh', 'AC2: second']
+
+    it('rewrites the entry that carries the label, whatever its position, and keeps the others where they are', () => {
+      const merged = mergeList('acceptance criteria', labelled, { replace: [{ id: 'AC-2', text: 'second, amended' }] }, true)
+
+      expect(merged.next).toEqual(['AC1: first', 'AC3: third', 'AC7 — seventh', 'AC2: second, amended'])
+      expect(merged.edits).toEqual([{ id: 'AC-2', kind: 'replaced' }])
+    })
+
+    it('keeps the label an entry opens with when the new text carries none, and takes the new one when it does', () => {
+      expect(mergeList('criteria', labelled, { replace: [{ id: 'AC-7', text: 'seventh, amended' }] }, true).next[2]).toBe('AC7 — seventh, amended')
+      expect(mergeList('criteria', labelled, { replace: [{ id: 'AC-7', text: 'AC7: seventh, reworded' }] }, true).next[2]).toBe('AC7: seventh, reworded')
+    })
+
+    it('names an unlabelled entry by its position, or by its text', () => {
+      const plain = ['one', 'two', 'three']
+
+      expect(mergeList('criteria', plain, { replace: [{ id: 'AC-2', text: 'TWO' }] }, true).next).toEqual(['one', 'TWO', 'three'])
+      expect(mergeList('criteria', plain, { replace: [{ index: 3, text: 'THREE' }] }).next).toEqual(['one', 'two', 'THREE'])
+      expect(mergeList('criteria', plain, { replace: [{ match: 'one', text: 'ONE' }] }).next).toEqual(['ONE', 'two', 'three'])
+    })
+
+    it('does the replacements first, then the removals, then the additions at the end', () => {
+      const merged = mergeList('acceptance criteria', ['AC1: a', 'AC2: b', 'AC3: c'], { add: ['AC4: d'], remove: [{ id: 'AC-3' }], replace: [{ id: 'AC-1', text: 'A' }] }, true)
+
+      expect(merged.next).toEqual(['AC1: A', 'AC2: b', 'AC4: d'])
+      expect(merged.edits).toEqual([
+        { id: 'AC-1', kind: 'replaced' },
+        { id: 'AC-3', kind: 'removed', was: 'c' },
+        { id: 'AC-4', kind: 'added' }
+      ])
+    })
+
+    it('gives the criterion an added entry takes, from its label or from its position in the final list', () => {
+      const merged = mergeList('acceptance criteria', ['one', 'two'], { add: ['three', 'AC9: nine'] }, true)
+
+      expect(merged.edits).toEqual([
+        { id: 'AC-3', kind: 'added' },
+        { id: 'AC-9', kind: 'added' }
+      ])
+    })
+
+    it('is the same result when the patch is applied to the list it produced', () => {
+      const patch = { replace: [{ id: 'AC-2', text: 'second, amended' }] }
+      const once = mergeList('acceptance criteria', labelled, patch, true)
+
+      expect(mergeList('acceptance criteria', once.next, patch, true).next).toEqual(once.next)
+    })
+
+    it.each([
+      ['an id no entry carries', { replace: [{ id: 'AC-9', text: 'x' }] }, /AC-9 is not in the list \(it holds AC-1, AC-3, AC-7, AC-2\)/],
+      ['a position past the end', { replace: [{ index: 5, text: 'x' }] }, /index 5 is out of range, the list has 4 entries/],
+      ['a text no entry reads', { replace: [{ match: 'nothing like it', text: 'x' }] }, /"nothing like it" is not in the list/],
+      [
+        'two edits on one entry',
+        {
+          replace: [
+            { id: 'AC-1', text: 'x' },
+            { index: 1, text: 'y' }
+          ]
+        },
+        /entry 1 is edited twice/
+      ],
+      ['a replacement and a removal of one entry', { replace: [{ id: 'AC-1', text: 'x' }], remove: ['AC1: first'] }, /entry 1 is edited twice/]
+    ])('refuses %s', (_name, change, message) => {
+      expect(() => mergeList('acceptance criteria', labelled, change, true)).toThrow(message)
+    })
+
+    it('refuses an id two entries answer to', () => {
+      expect(() => mergeList('acceptance criteria', ['AC2: labelled', 'unlabelled'], { replace: [{ id: 'AC-2', text: 'x' }] }, true)).toThrow(/AC-2 names 2 entries \(positions 1, 2\)/)
+    })
+
+    it('removes by the label an entry carries; one already gone is a warning, so a second run refuses nothing', () => {
+      const removal = { remove: [{ id: 'AC-3' }] }
+      const once = mergeList('acceptance criteria', labelled, removal, true)
+
+      expect(once.next).toEqual(['AC1: first', 'AC7 — seventh', 'AC2: second'])
+      const again = mergeList('acceptance criteria', once.next, removal, true)
+      expect(again.next).toEqual(once.next)
+      expect(again.warnings).toEqual(['acceptance criteria: AC-3 is not in the list, so nothing was removed'])
+    })
+
+    it('refuses to remove an entry by a position, which names another entry once one before it is gone', () => {
+      expect(() => mergeList('acceptance criteria', ['one', 'two', 'three'], { remove: [{ id: 'AC-2' }] }, true)).toThrow(/carries no label.*Remove it by its text/)
+    })
   })
 })
 

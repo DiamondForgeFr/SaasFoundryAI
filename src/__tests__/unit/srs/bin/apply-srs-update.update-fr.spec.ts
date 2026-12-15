@@ -522,6 +522,222 @@ describe('sf srs apply-update — update-fr', () => {
     })
   })
 
+  // #1445 — an amendment made for a ticket leaves its trace on the FR page and on the version, and replaces a criterion in place
+  describe('an amendment made for a ticket', () => {
+    const FR_LABELLED: FrItem = {
+      id: 'FR-AEX-020',
+      title: 'Lease renewal',
+      description: 'Renews a lease before it lapses.',
+      priority: 'P1',
+      acceptanceCriteria: ['AC1: Renews at half the lease', 'AC3: Drops the lease on a refusal', 'AC4: Retries once', 'AC2: Logs the renewal']
+    }
+    const CHANGE = 'Amends FR-AEX-014 — cost per delivered ticket'
+    const ticketPatch = (changes: Record<string, unknown>, extra: Record<string, unknown> = {}) => patch(changes, { ticket: '2964', change: CHANGE, ...extra })
+    const changesOf = (pageId: string) => {
+      const lines = srs.fake.linesOf(pageId)
+      const start = lines.indexOf('Changes')
+      return start === -1 ? undefined : lines.slice(start + 1)
+    }
+
+    it('writes the Changes section at the end of the FR page and ends the version line with (#N)', async () => {
+      const { code, json } = await run(ticketPatch({ description: 'Routes by the cost of delivering a ticket.' }))
+
+      expect(code).toBe(0)
+      expect(changesOf(srs.fr14)).toEqual([`Changed for #2964 — ${CHANGE}`])
+      // the section is the last thing on the page, after the table it amends
+      expect(srs.fake.linesOf(srs.fr14).at(-2)).toBe('Changes')
+      expect(srs.fake.linesOf(srs.version)).toContain(`${CHANGE} (#2964)`)
+      expect(json.ticket).toBe('2964')
+      expect(json.frChangeLine).toMatchObject({ pageId: srs.fr14, text: `Changed for #2964 — ${CHANGE}`, status: 'added' })
+      expect(json.changeLine).toMatchObject({ text: `${CHANGE} (#2964)`, status: 'added' })
+      expect(detailCell('Description')).toBe('Routes by the cost of delivering a ticket.')
+    })
+
+    it('adds one line per ticket to a Changes section the page already has, never a second section', async () => {
+      await run(ticketPatch({ priority: 'P2' }))
+      await run(ticketPatch({ priority: 'P3' }, { ticket: '3001', change: 'Amends FR-AEX-014 — priority' }))
+
+      expect(changesOf(srs.fr14)).toEqual([`Changed for #2964 — ${CHANGE}`, 'Changed for #3001 — Amends FR-AEX-014 — priority'])
+      expect(srs.fake.linesOf(srs.fr14).filter((line) => line === 'Changes')).toHaveLength(1)
+    })
+
+    it('makes no mutating call when the same patch is applied a second time', async () => {
+      const first = ticketPatch({ description: 'New text.', acceptanceCriteria: { add: ['One more'] } })
+      expect((await run(first)).code).toBe(0)
+      const afterFirst = JSON.stringify([srs.fake.linesOf(srs.fr14), srs.fake.linesOf(srs.version)])
+      srs.fake.resetCalls()
+
+      const { code, json } = await run(first)
+
+      expect(code).toBe(0)
+      expect(srs.fake.mutations).toEqual([])
+      expect(json.frChangeLine.status).toBe('present')
+      expect(json.changeLine.status).toBe('present')
+      expect(JSON.stringify([srs.fake.linesOf(srs.fr14), srs.fake.linesOf(srs.version)])).toBe(afterFirst)
+    })
+
+    it('words the line from the fields the patch names when it gives none', async () => {
+      const { json } = await run(patch({ priority: 'P2' }, { ticket: '#2964' }))
+
+      expect(json.frChangeLine.text).toBe('Changed for #2964 — Amends FR-AEX-014 — Routing adjustment (priority)')
+      expect(json.changeLine.text).toBe('Amends FR-AEX-014 — Routing adjustment (priority) (#2964)')
+    })
+
+    it('records an amendment already applied with an empty `changes`, completing the version line in place', async () => {
+      // the amendment was applied before: the version holds its line without the ticket
+      await run(patch({ priority: 'P2' }, { change: CHANGE }))
+      expect(srs.fake.linesOf(srs.version)).toContain(CHANGE)
+      srs.fake.resetCalls()
+
+      const { code, json } = await run(patch({}, { ticket: '2964', change: CHANGE }))
+
+      expect(code).toBe(0)
+      expect(json.changes).toEqual([])
+      expect(json.frChangeLine.status).toBe('added')
+      expect(json.changeLine.status).toBe('updated')
+      expect(changesOf(srs.fr14)).toEqual([`Changed for #2964 — ${CHANGE}`])
+      // the line was completed, not repeated
+      expect(srs.fake.linesOf(srs.version).filter((line) => line.startsWith('Amends FR-AEX-014'))).toEqual([`${CHANGE} (#2964)`])
+      expect(srs.fake.mutations.filter((method) => method === 'blocks.children.append')).toHaveLength(1)
+
+      srs.fake.resetCalls()
+      const again = await run(patch({}, { ticket: '2964', change: CHANGE }))
+      expect(again.code).toBe(0)
+      expect(srs.fake.mutations).toEqual([])
+    })
+
+    it('adds the version line when it holds nothing like it, for a record-only patch', async () => {
+      const { json } = await run(patch({}, { ticket: '2964', change: 'Amends FR-AEX-014 — worded elsewhere' }))
+
+      expect(json.changeLine.status).toBe('added')
+      expect(srs.fake.linesOf(srs.version)).toContain('Amends FR-AEX-014 — worded elsewhere (#2964)')
+    })
+
+    it('plans every line in a dry run, and writes none', async () => {
+      const planned = await run(ticketPatch({ priority: 'P2' }), { dryRun: true })
+
+      expect(planned.json.frChangeLine.status).toBe('would-add')
+      expect(planned.json.changeLine.status).toBe('would-add')
+      expect(srs.fake.mutations).toEqual([])
+
+      await run(ticketPatch({ priority: 'P2' }))
+      srs.fake.resetCalls()
+      const done = await run(ticketPatch({ priority: 'P2' }), { dryRun: true })
+
+      expect([done.json.frChangeLine.status, done.json.changeLine.status]).toEqual(['present', 'present'])
+      expect(srs.fake.mutations).toEqual([])
+    })
+
+    it('plans the completion of a version line a record-only patch finds without its ticket', async () => {
+      await run(patch({ priority: 'P2' }, { change: CHANGE }))
+      srs.fake.resetCalls()
+
+      const { json } = await run(patch({}, { ticket: '2964', change: CHANGE }), { dryRun: true })
+
+      expect(json.changeLine.status).toBe('would-update')
+      expect(srs.fake.mutations).toEqual([])
+    })
+
+    it('says what is left to do by hand when the backend cannot add to a page', async () => {
+      const noExtend = Object.assign(Object.create(srs.adapter), { extendSections: undefined })
+      unregisterSrsBackend(BACKEND)
+      registerSrsBackend(BACKEND, () => noExtend)
+
+      const { code, json, stderr } = await run(ticketPatch({ priority: 'P2' }))
+
+      expect(code).toBe(0)
+      expect(json.frChangeLine.status).toBe('not-placed')
+      expect(json.changeLine.status).toBe('not-placed')
+      expect(stderr).toContain('add this line to a "Changes" section of its page by hand — Changed for #2964')
+      expect(changesOf(srs.fr14)).toBeUndefined()
+    })
+
+    it('exits 6 when the Changes line cannot be written, with the tables amended and the version line pending; applying it again finishes it', async () => {
+      srs.fake.failWhen = (method, args) => (method === 'blocks.children.append' && args.block_id === srs.fr14 ? new Error('append refused') : undefined)
+      const input = ticketPatch({ priority: 'P2' })
+
+      const stopped = await run(input)
+
+      expect(stopped.code).toBe(6)
+      expect(stopped.stderr).toContain('stopped at FR Changes line: append refused')
+      expect(stopped.json.pending).toEqual(['FR Changes line', 'version change line'])
+      expect(rowOf(srs.feature, FR_TABLE)?.[3]).toBe('P2')
+      expect(srs.fake.linesOf(srs.version)).not.toContain(`${CHANGE} (#2964)`)
+
+      srs.fake.failWhen = undefined
+      const finished = await run(input)
+
+      expect(finished.code).toBe(0)
+      expect(changesOf(srs.fr14)).toEqual([`Changed for #2964 — ${CHANGE}`])
+      expect(srs.fake.linesOf(srs.version)).toContain(`${CHANGE} (#2964)`)
+    })
+
+    describe('replacing a criterion by its id', () => {
+      let fr20: string
+      const ac20 = () => detailCell('Acceptance Criteria', fr20, 'FR-AEX-020 — Lease renewal')
+
+      beforeEach(async () => {
+        fr20 = (await srs.adapter.createFrPage({ parentEpicPageId: srs.version, fr: FR_LABELLED })).id
+        srs.fake.resetCalls()
+      })
+      const patch20 = (acceptanceCriteria: unknown, extra: Record<string, unknown> = {}) =>
+        ticketPatch({ acceptanceCriteria }, { frId: 'FR-AEX-020', change: 'Amends FR-AEX-020 — lease renewal', ...extra })
+
+      it('keeps the criterion where it was, whatever the order of the list, and lists it in the Changes line', async () => {
+        const { code, json } = await run(patch20({ replace: [{ id: 'AC-2', text: 'Logs the renewal and its duration' }], add: ['AC5: Alerts after three refusals'] }))
+
+        expect(code).toBe(0)
+        expect(ac20()).toBe('• AC1: Renews at half the lease\n• AC3: Drops the lease on a refusal\n• AC4: Retries once\n• AC2: Logs the renewal and its duration\n• AC5: Alerts after three refusals')
+        expect(changesOf(fr20)).toEqual(['Changed for #2964 — Amends FR-AEX-020 — lease renewal [acceptance criteria: AC-2 replaced, AC-5 added]'])
+        expect(json.frChangeLine.text).toContain('[acceptance criteria: AC-2 replaced, AC-5 added]')
+      })
+
+      it('quotes a removed criterion in the Changes line, since no page holds it any more', async () => {
+        await run(patch20({ remove: [{ id: 'AC-4' }] }))
+
+        expect(ac20()).toBe('• AC1: Renews at half the lease\n• AC3: Drops the lease on a refusal\n• AC2: Logs the renewal')
+        expect(changesOf(fr20)).toEqual(['Changed for #2964 — Amends FR-AEX-020 — lease renewal [acceptance criteria: AC-4 removed (was: "Retries once")]'])
+      })
+
+      it('makes no mutating call the second time, though the removed criterion is gone and the line named it', async () => {
+        const input = patch20({ replace: [{ id: 'AC-2', text: 'Logs the renewal and its duration' }], remove: [{ id: 'AC-4' }] })
+        expect((await run(input)).code).toBe(0)
+        srs.fake.resetCalls()
+
+        const again = await run(input)
+
+        expect(again.code).toBe(0)
+        expect(srs.fake.mutations).toEqual([])
+        expect(again.json.frChangeLine.status).toBe('present')
+        expect(again.json.warnings).toEqual(['acceptance criteria: AC-4 is not in the list, so nothing was removed'])
+      })
+
+      it('refuses an id the list does not hold, an entry edited twice, and writes nothing', async () => {
+        const unknown = await run(patch20({ replace: [{ id: 'AC-9', text: 'x' }] }))
+        const twice = await run(
+          patch20({
+            replace: [
+              { id: 'AC-1', text: 'x' },
+              { index: 1, text: 'y' }
+            ]
+          })
+        )
+
+        expect([unknown.code, twice.code]).toEqual([2, 2])
+        expect(unknown.stderr).toContain('FR-AEX-020: acceptance criteria: AC-9 is not in the list (it holds AC-1, AC-3, AC-4, AC-2)')
+        expect(twice.stderr).toContain('entry 1 is edited twice')
+        expect(srs.fake.calls).toEqual([])
+      })
+
+      it('replaces an unlabelled criterion by its position, in place', async () => {
+        await run(ticketPatch({ acceptanceCriteria: { replace: [{ id: 'AC-1', text: 'Adjusts by one step' }] } }))
+
+        expect(detailCell('Acceptance Criteria')).toBe('• Adjusts by one step\n• Compares the expected cost of a tier')
+        expect(changesOf(srs.fr14)?.[0]).toContain('[acceptance criteria: AC-1 replaced]')
+      })
+    })
+  })
+
   it('echoes the note and writes it nowhere', async () => {
     const { json } = await run(patch({ priority: 'P2' }, { note: 'Agreed on the call' }))
 

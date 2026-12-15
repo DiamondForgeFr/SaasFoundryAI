@@ -187,7 +187,7 @@ export class NotionSrsAdapter implements SrsAdapter {
     if (addition.kind === 'list-items') {
       if (start === -1) {
         const before = addition.createBefore ? blocks.findIndex((block) => sameHeading(headingText(block), addition.createBefore!)) : -1
-        if (before <= 0) return 'unplaced'
+        if (before <= 0 && !addition.createAtEnd) return 'unplaced'
         const children = renderPageContentToNotionBlocks({
           blocks: [
             { kind: 'heading', level: 2, text: addition.heading },
@@ -195,7 +195,8 @@ export class NotionSrsAdapter implements SrsAdapter {
             { kind: 'bulleted_list', items: addition.items }
           ]
         })
-        await this.appendAfter(pageId, blockId(blocks[before - 1]), children)
+        if (before > 0) await this.appendAfter(pageId, blockId(blocks[before - 1]), children)
+        else await this.appendChildrenInChunks(pageId, children)
         return 'extended'
       }
       const listed = section.filter(isBulletBlock).map((block) => extractRichText(block.bulleted_list_item.rich_text).trim())
@@ -250,6 +251,17 @@ export class NotionSrsAdapter implements SrsAdapter {
       if (current.trim() === update.text.trim()) return { status: 'unchanged', before: current }
       if (!dryRun) await this.rewriteHeading(blocks[start], update.text)
       return { status: 'updated', before: current }
+    }
+
+    if (update.kind === 'list-item') {
+      const bullets = blocks.slice(start + 1, nextHeadingIndex(blocks, start)).filter(isBulletBlock)
+      const textOfBullet = (bullet: BulletBlock): string => extractRichText(bullet.bulleted_list_item.rich_text).trim()
+      // A list that already holds the new text is left alone: rewriting a second bullet would repeat it
+      if (bullets.some((bullet) => textOfBullet(bullet) === update.text.trim())) return { status: 'unchanged', before: update.text }
+      const target = bullets.find((bullet) => textOfBullet(bullet) === update.from.trim())
+      if (!target) return unplaced(`no "${update.from}" item under "${update.heading}"`)
+      if (!dryRun) await this.client.blocks.update({ block_id: target.id, bulleted_list_item: { rich_text: renderRichText(update.text) } })
+      return { status: 'updated', before: textOfBullet(target) }
     }
 
     const table = blocks.slice(start + 1, nextHeadingIndex(blocks, start)).find(isTableBlock)

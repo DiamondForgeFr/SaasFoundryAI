@@ -1,3 +1,4 @@
+import { FR_CHANGES_HEADING, FrChangeRecord, parseFrChangeLines } from '../../builders/srs/templates/pages/fr.tpl'
 import { Complexity, isComplexity, Priority, RawContent } from '../../builders/srs/types'
 
 /**
@@ -77,6 +78,11 @@ function tableRows(found: Section | undefined): string[][] {
   return (table?.rows ?? []).slice(1).filter((row) => row.slice(1).some((cell) => cell.trim() !== ''))
 }
 
+/** The amendments an FR page records, one `Changed for #N` line each, in the order the page lists them (#1445). */
+export function parseFrChanges(raw: RawContent): FrChangeRecord[] {
+  return parseFrChangeLines(listItems(section(raw, FR_CHANGES_HEADING)))
+}
+
 export interface FrPageContent {
   description?: string
   priority?: Priority
@@ -87,6 +93,8 @@ export interface FrPageContent {
   tcRefs: string[]
   validationRules: string[]
   securityRationale?: string
+  /** The `Changed for #N` lines of the page's Changes section: the amendments recorded for tickets (#1445). */
+  changes: FrChangeRecord[]
 }
 
 /** The FR page's Field/Value table, under the heading that names the FR. */
@@ -107,7 +115,8 @@ export function parseFrPage(raw: RawContent): FrPageContent {
     dsRefs: cellRefs(fields.get('Related DS')),
     tcRefs: cellRefs(fields.get('Related TC')),
     validationRules: cellList(fields.get('Validation Rules')),
-    securityRationale: text(fields.get('Security Rationale'))
+    securityRationale: text(fields.get('Security Rationale')),
+    changes: parseFrChanges(raw)
   }
 }
 
