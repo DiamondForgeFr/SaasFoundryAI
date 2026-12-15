@@ -211,11 +211,45 @@ export interface WorkflowIssueType {
   color?: GitHubProjectColor
 }
 
+/** How a line is kept current on the line before it (`workflow.lines.sync`, #1432). */
+export type LineSyncMode = 'rebase' | 'merge'
+
+/** How a milestone line lands on the working branch (`workflow.lines.land`, #1432). */
+export type LineLandMode = 'merge' | 'rebase'
+
+/**
+ * A work stream of `workflow.lines.streams` (#1432): `name` is the slug in the stream branch (`stream/{name}`), `label`
+ * is the name people read, `milestones` the forge milestone titles the stream owns, kept as the forge spells them.
+ */
+export interface LineStream {
+  name: string
+  label: string
+  milestones?: string[]
+}
+
+/**
+ * The stable settings of lines (#1432): never the lines themselves. Each line branch carries its own copy of the
+ * manifest, so a transient line recorded here would make the copies diverge. Every key is optional, absence means
+ * the default (`src/lines/settings.ts`), so a manifest written before them keeps validating and needs no migration.
+ */
+export interface WorkflowLines {
+  sync?: LineSyncMode
+  land?: LineLandMode
+  streams?: LineStream[]
+}
+
 export interface WorkflowConfig {
   tool: 'github-projects' | 'jira' | 'notion' | 'linear' | 'none'
   projectUrl?: string
   workingBranch?: string
   prTargetBranch?: string
+  releaseBranch?: string
+  /**
+   * The project's lines (#1432): how a line is kept current and how a milestone lands. Read with
+   * `readLineSettings` (`src/lines/settings.ts`), which applies the defaults and reports a hand-edited value it
+   * cannot use.
+   */
+  lines?: WorkflowLines
   /**
    * The project's local CI gate (#918, #1104): the commit statuses its local CI publishes, which must be green
    * on a pull request's head before it is opened for review (`create-pr` without `--draft`), marked ready
@@ -232,6 +266,10 @@ export interface WorkflowConfig {
     feature?: string
     fix?: string
     release?: string
+    /** Milestone line branch, one `{version}` (default `milestone/{version}`, #1432). */
+    milestone?: string
+    /** Stream line branch, one `{name}` (default `stream/{name}`, #1432). */
+    stream?: string
   }
   commitFormat?: {
     pattern?: string
