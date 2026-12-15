@@ -12,7 +12,8 @@ import { isSensitiveKey, redactText, REDACTED_VALUE } from './redact'
  * - kept: the derived profile and capabilities, the CLI version that wrote the manifest, `structure`,
  *   `projectName`, `mainBranch`, ports, language, every module with its version and choices, the workflow's
  *   tool, preset, branches and status names, the AI rules, and the SRS and tool flags;
- * - counted, not copied: `fileHashes`, `unmanagedPaths`, the SRS scan excludes;
+ * - counted, not copied: `fileHashes`, `unmanagedPaths`, the SRS scan excludes, the work streams of the lines
+ *   (their names, labels and milestone titles name the team's products; the settings that pick the code path stay);
  * - left out: `$schema`, the project board URL, SRS page ids and URLs, account names, hashes and every
  *   file path. They name private workspaces or are bulk, and none of them changes which path ran.
  *
@@ -131,6 +132,7 @@ function summarizeWorkflow(value: unknown): ReproValue | undefined {
   const naming = isRecord(value['branchNaming']) ? value['branchNaming'] : undefined
   const commit = isRecord(value['commitFormat']) ? value['commitFormat'] : undefined
   const localCi = isRecord(value['localCi']) ? value['localCi'] : undefined
+  const lines = isRecord(value['lines']) ? value['lines'] : undefined
   return compact([
     ['tool', text(value['tool'])],
     ['template', text(value['template'])],
@@ -146,7 +148,18 @@ function summarizeWorkflow(value: unknown): ReproValue | undefined {
         compact([
           ['feature', text(naming['feature'])],
           ['fix', text(naming['fix'])],
-          ['release', text(naming['release'])]
+          ['release', text(naming['release'])],
+          ['milestone', text(naming['milestone'])],
+          ['stream', text(naming['stream'])]
+        ])
+    ],
+    [
+      'lines',
+      lines &&
+        compact([
+          ['sync', text(lines['sync'])],
+          ['land', text(lines['land'])],
+          ['streams', count(lines['streams'])]
         ])
     ],
     [

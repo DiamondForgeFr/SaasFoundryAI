@@ -18,7 +18,7 @@ jest.mock('child_process', () => ({
   })
 }))
 
-import { workflowAfterUse, workflowCommand } from '../../../commands/workflow'
+import { workflowAfterUse, workflowCommand, workflowConfigIssues } from '../../../commands/workflow'
 
 const mockedPrompt = inquirer.prompt as unknown as jest.Mock
 
@@ -193,6 +193,91 @@ describe('sf workflow use <built-in preset> (in-place upgrade)', () => {
 
       await workflowCommand('use', 'saasfoundry')
       expect(statusNames(await manifestWorkflow())).toEqual(['Backlog', 'Ready', 'In progress', 'AI testing', 'Human Testing', 'In review', 'Done'])
+    })
+
+    // #1432 — the line settings are fields the switch must not rebuild: `lines` survives like `localCi`, and the milestone
+    // and stream patterns survive inside a `branchNaming` that a template may have recorded without them.
+    describe('the line settings (#1432)', () => {
+      const LINES = {
+        sync: 'merge',
+        land: 'rebase',
+        streams: [
+          { name: 'skylode', label: 'Skylode', milestones: ['Skylode 1'] },
+          { name: 'platform', label: 'Platform' }
+        ]
+      }
+      const NAMING = { ...TEAM_WORKFLOW.branchNaming, milestone: 'ms/{version}', stream: 's/{name}' }
+      const WITH_LINES = { ...TEAM_WORKFLOW, branchNaming: NAMING, lines: LINES }
+
+      const expectLinesKept = (workflow: Record<string, unknown>) => {
+        expect(workflow.lines).toEqual(LINES)
+        expect(workflow.branchNaming).toEqual(NAMING)
+      }
+
+      it('team → solo keeps lines and the milestone and stream patterns', async () => {
+        await writeWorkflow(WITH_LINES)
+
+        await workflowCommand('use', 'solo')
+
+        const workflow = await manifestWorkflow()
+        expect(workflow.template).toBe('SaaSFoundry Solo')
+        expectLinesKept(workflow)
+      })
+
+      it('solo → team keeps lines and the milestone and stream patterns', async () => {
+        await writeWorkflow({ ...WITH_LINES, template: 'SaaSFoundry Solo', statuses: SOLO_MANIFEST.workflow.statuses })
+
+        await workflowCommand('use', 'saasfoundry')
+
+        expectLinesKept(await manifestWorkflow())
+      })
+
+      it('a round trip team → solo → team leaves them as they were', async () => {
+        await writeWorkflow(WITH_LINES)
+
+        await workflowCommand('use', 'solo')
+        await workflowCommand('use', 'saasfoundry')
+
+        expectLinesKept(await manifestWorkflow())
+      })
+
+      it('a manifest with no line setting is not given any by the switch: absent means the default', async () => {
+        await writeWorkflow(TEAM_WORKFLOW)
+
+        await workflowCommand('use', 'solo')
+
+        const workflow = await manifestWorkflow()
+        expect(workflow).not.toHaveProperty('lines')
+        expect(workflow.branchNaming).toEqual(TEAM_WORKFLOW.branchNaming)
+      })
+
+      it('a saved template recorded before the patterns keeps the project milestone and stream patterns, and takes the ones it records', () => {
+        const apply = (branchNaming: Record<string, string>) =>
+          workflowAfterUse(
+            WITH_LINES as Parameters<typeof workflowAfterUse>[0],
+            { name: 'Mine', tool: 'github-projects', branchNaming, statuses: [{ name: 'Backlog' }, { name: 'Done' }], issueTypes: [] },
+            'mine',
+            SOLO_MANIFEST.workflow.projectUrl
+          ) as unknown as Record<string, unknown>
+
+        const older = apply({ feature: 'feat/{N}-{description}', fix: 'fix/{N}-{description}', release: 'rc-{version}' })
+        expect(older.branchNaming).toEqual({ ...NAMING, feature: 'feat/{N}-{description}' })
+        expect(older.lines).toEqual(LINES)
+
+        const newer = apply({ ...NAMING, milestone: 'line/{version}' })
+        expect(newer.branchNaming).toEqual({ ...NAMING, milestone: 'line/{version}' })
+        expect(newer.lines).toEqual(LINES)
+      })
+
+      it('a saved template on a project with no pattern of its own gets the template branch naming as it recorded it', () => {
+        const workflow = workflowAfterUse(
+          SOLO_MANIFEST.workflow as Parameters<typeof workflowAfterUse>[0],
+          { name: 'Mine', tool: 'github-projects', branchNaming: { feature: 'feat/{N}' }, statuses: [{ name: 'Backlog' }], issueTypes: [] },
+          'mine',
+          SOLO_MANIFEST.workflow.projectUrl
+        ) as unknown as Record<string, unknown>
+        expect(workflow.branchNaming).toEqual({ feature: 'feat/{N}' })
+      })
     })
 
     it('a saved template replaces only the conventions it recorded', () => {
@@ -401,5 +486,46 @@ describe('sf workflow use <built-in preset> (in-place upgrade)', () => {
         errorSpy.mockRestore()
       }
     })
+  })
+})
+
+// #1432 — `sf workflow validate` shows what the reader of the line settings cannot use: the CLI does not run the schema,
+// so a hand-edited value would otherwise fall back to its default without a word.
+describe('workflowConfigIssues: the line settings (#1432)', () => {
+  const BASE = { tool: 'github-projects', projectUrl: 'https://github.com/orgs/FakeOrg/projects/9', workingBranch: 'develop', prTargetBranch: 'develop' }
+  const issuesFor = (workflow: Record<string, unknown>) => workflowConfigIssues({ ...SOLO_MANIFEST, workflow: { ...BASE, ...workflow } } as unknown as Parameters<typeof workflowConfigIssues>[0])
+
+  it('finds nothing to say about a manifest without the keys, or with valid ones', () => {
+    expect(issuesFor({})).toEqual([])
+    expect(
+      issuesFor({
+        branchNaming: { feature: 'feature/{N}-{description}', milestone: 'ms/{version}', stream: 's/{name}' },
+        lines: { sync: 'merge', land: 'rebase', streams: [{ name: 'skylode', label: 'Skylode', milestones: ['Skylode 1'] }] }
+      })
+    ).toEqual([])
+  })
+
+  it('names a value that does not hold, with its remediation', () => {
+    const issues = issuesFor({ lines: { sync: 'squash' } })
+    expect(issues).toHaveLength(1)
+    expect(issues[0].issue).toContain('workflow.lines.sync is "squash", which is not rebase or merge')
+    expect(issues[0].issue).toContain('the default (rebase) applies')
+    expect(issues[0].remediation).toContain('Set workflow.lines.sync to rebase or merge')
+  })
+
+  it('names every one, next to the other checks of the workflow block', () => {
+    const issues = issuesFor({ workingBranch: undefined, lines: { land: 'fast-forward', streams: [{ name: 'Sky', label: 'S' }] }, branchNaming: { stream: 'stream/x' } })
+    expect(issues.map((i) => i.issue)).toEqual([
+      'Working branch not specified',
+      expect.stringContaining('workflow.lines.land is "fast-forward"'),
+      expect.stringContaining('workflow.lines.streams[0].name is "Sky"'),
+      expect.stringContaining('workflow.branchNaming.stream is "stream/x"')
+    ])
+  })
+
+  it('does not add anything to a project with no workflow block', () => {
+    expect(workflowConfigIssues({ version: '1.0.0', structure: 'cli', projectName: 'acme' } as unknown as Parameters<typeof workflowConfigIssues>[0])).toEqual([
+      expect.objectContaining({ issue: 'No workflow configuration found' })
+    ])
   })
 })

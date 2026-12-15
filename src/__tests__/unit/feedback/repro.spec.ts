@@ -105,6 +105,49 @@ describe('feedback/repro: the auto-repro excerpt of a real-sized full manifest (
   })
 })
 
+// #1432 — the settings that pick the path a line command takes are kept; the streams are counted, because their names,
+// labels and milestone titles name the team's products.
+describe('feedback/repro: the line settings (#1432)', () => {
+  const workflowOf = (workflow: unknown): Excerpt => {
+    const summary = summarizeManifest({ version: '1.6.0', structure: 'cli', projectName: 'p', workflow }) as unknown as Excerpt
+    return summary.workflow
+  }
+
+  it('keeps sync, land and the milestone and stream patterns, and counts the streams', () => {
+    const workflow = workflowOf({
+      tool: 'github-projects',
+      branchNaming: { feature: 'feature/{N}-{description}', release: 'rc-{version}', milestone: 'ms/{version}', stream: 's/{name}' },
+      lines: {
+        sync: 'merge',
+        land: 'rebase',
+        streams: [
+          { name: 'skylode', label: 'Skylode', milestones: ['Skylode 1'] },
+          { name: 'platform', label: 'Platform' }
+        ]
+      }
+    })
+    expect(workflow.lines).toEqual({ sync: 'merge', land: 'rebase', streams: 2 })
+    expect(workflow.branchNaming).toMatchObject({ milestone: 'ms/{version}', stream: 's/{name}' })
+  })
+
+  it('copies no stream name, label or milestone title', () => {
+    const summary = JSON.stringify(workflowOf({ tool: 'none', lines: { streams: [{ name: 'privatestreamcanary', label: 'PrivateLabelCanary', milestones: ['PrivateMilestoneCanary 1'] }] } }))
+    expect(summary).not.toMatch(/canary/i)
+    expect(JSON.parse(summary).lines).toEqual({ streams: 1 })
+  })
+
+  it('records nothing for a manifest that holds no line setting', () => {
+    const workflow = workflowOf({ tool: 'github-projects', branchNaming: { feature: 'feature/{N}-{description}' } })
+    expect(workflow.lines).toBeUndefined()
+    expect(workflow.branchNaming).toEqual({ feature: 'feature/{N}-{description}' })
+  })
+
+  it('does not trust the shape of a hand-edited block', () => {
+    expect(workflowOf({ tool: 'none', lines: 'rebase' }).lines).toBeUndefined()
+    expect(workflowOf({ tool: 'none', lines: { sync: { x: 1 }, streams: 'a' } }).lines).toEqual({})
+  })
+})
+
 describe('feedback/repro: nothing sensitive is included (#972)', () => {
   function manifestWithCanaries(): Record<string, unknown> {
     const manifest = fullManifestFixture()

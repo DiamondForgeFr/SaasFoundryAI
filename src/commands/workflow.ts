@@ -24,6 +24,7 @@ import { assertBoardUrl, boardRemediation, isMissingBoard } from '../utils/workf
 import { getRemoteUrl } from '../utils/git-info'
 import { LOCAL_PROBE_BOUNDS } from '../utils/local-probe-bounds'
 import { AGENT_LOCAL_CI_CONTEXT, localCiGateSummary, moltenPublishesToGithub, moltenStatusContexts, resolveLocalCiGate } from '../local-ci-gate'
+import { readLineSettings } from '../lines/settings'
 import { MOLTEN_PROJECT_FILE } from '../molten-pipeline'
 import { workflowStatusNames } from '../status/render'
 import type { AIRules, SaaSFoundryManifest, WorkflowStatus, WorkflowTemplate } from '../types'
@@ -339,13 +340,18 @@ export async function switchWorkflowSkill(targetPath: string, previous: Manifest
  * The `workflow` block `sf workflow use` writes (#1233): the project's current block, with only what the template
  * sets replaced. Every template sets its name, its status set and its issue types, and the switch resets
  * `validated`; a saved template also sets the tool and the branch, review and commit conventions it recorded. Every
- * other field the project declares (`releaseBranch`, `localCi`, and any field added later) survives by construction,
- * which a list of copied fields could not promise.
+ * other field the project declares (`releaseBranch`, `localCi`, `lines`, and any field added later) survives by
+ * construction, which a list of copied fields could not promise. The branch patterns are merged key by key: a template
+ * recorded before the milestone and stream patterns (#1432) carries no such key, and must not take the project's away.
  */
 export function workflowAfterUse(current: ManifestWorkflow | undefined, template: WorkflowTemplate, templateName: string, projectUrl: string | undefined): ManifestWorkflow {
   const conventions: Partial<ManifestWorkflow> = {}
   for (const key of ['workingBranch', 'prTargetBranch', 'requireCodeReview', 'branchNaming', 'commitFormat'] as const) {
     if (template[key] !== undefined) Object.assign(conventions, { [key]: template[key] })
+  }
+  if (template.branchNaming !== undefined) {
+    const recorded = Object.fromEntries(Object.entries(template.branchNaming).filter(([, pattern]) => pattern !== undefined))
+    conventions.branchNaming = { ...current?.branchNaming, ...recorded }
   }
   return {
     ...current,
@@ -701,6 +707,8 @@ export function workflowConfigIssues(manifest: SaaSFoundryManifest): WorkflowCon
   }
   if (!workflow.workingBranch) issues.push({ issue: 'Working branch not specified', remediation: 'Run `sf workflow set-working-branch <branch>`.' })
   if (!workflow.prTargetBranch) issues.push({ issue: 'PR target branch not specified', remediation: 'Run `sf workflow set-pr-target-branch <branch>`.' })
+  // A line setting that does not hold is read as its default (#1432): the CLI does not run the schema, so say so here.
+  for (const { issue, remediation } of readLineSettings(manifest).issues) issues.push({ issue, remediation })
   return issues
 }
 
