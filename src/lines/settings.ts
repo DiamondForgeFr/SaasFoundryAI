@@ -25,6 +25,9 @@ export const DEFAULT_LINE_SYNC: LineSyncMode = 'rebase'
 export const LINE_LAND_MODES: readonly LineLandMode[] = ['merge', 'rebase']
 export const DEFAULT_LINE_LAND: LineLandMode = 'merge'
 
+/** `workflow.branchNaming.release`, with its one placeholder: the branch of a release line, which the manifest has always carried. */
+export const DEFAULT_RELEASE_BRANCH = 'rc-{version}'
+
 /** `workflow.branchNaming.milestone`, with its one placeholder. A release line stays `rc-{version}`. */
 export const DEFAULT_MILESTONE_BRANCH = 'milestone/{version}'
 
@@ -192,6 +195,20 @@ export function readLineSettings(manifest: unknown): LineSettingsReading {
     }
   }
   return { settings, issues }
+}
+
+/**
+ * The branch pattern of a release line (`workflow.branchNaming.release`, `rc-{version}` when absent) and what is wrong with
+ * the value the manifest holds. The manifest has always carried this key and never checked it, so a value that does not hold
+ * exactly one `{version}` (and no other brace, nor a space) falls back to the default and comes back in `issues`, like the
+ * settings of `readLineSettings`. A `branchNaming` that is not an object is that function's issue, not repeated here.
+ */
+export function readReleasePattern(manifest: unknown): { pattern: string; issues: LineSettingsIssue[] } {
+  const workflow = isObject(manifest) ? manifest.workflow : undefined
+  const naming = isObject(workflow) ? workflow.branchNaming : undefined
+  const issues: LineSettingsIssue[] = []
+  const pattern = readPattern(isObject(naming) ? naming.release : undefined, MILESTONE_BRANCH_PATTERN, '{version}', DEFAULT_RELEASE_BRANCH, 'workflow.branchNaming.release', issues)
+  return { pattern, issues }
 }
 
 /**

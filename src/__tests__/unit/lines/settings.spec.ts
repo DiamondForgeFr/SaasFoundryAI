@@ -2,6 +2,7 @@ import {
   DEFAULT_LINE_LAND,
   DEFAULT_LINE_SYNC,
   DEFAULT_MILESTONE_BRANCH,
+  DEFAULT_RELEASE_BRANCH,
   DEFAULT_STREAM_BRANCH,
   LINE_LAND_MODES,
   LINE_SYNC_MODES,
@@ -11,6 +12,7 @@ import {
   isLineLandMode,
   isLineSyncMode,
   readLineSettings,
+  readReleasePattern,
   streamBranch
 } from '../../../lines/settings'
 
@@ -323,5 +325,53 @@ describe('streamBranch', () => {
     expect(() => streamBranch(DEFAULT_STREAM_BRANCH, 'Sky lode')).toThrow('Invalid stream name')
     expect(() => streamBranch(DEFAULT_STREAM_BRANCH, '')).toThrow('Invalid stream name')
     expect(() => streamBranch(DEFAULT_STREAM_BRANCH, '../x')).toThrow('Invalid stream name')
+  })
+})
+
+// #1433 (FR-LINES-002) — the release pattern is the one key of the branch naming that the manifest always carried and nothing checked
+
+describe('readReleasePattern', () => {
+  const naming = (branchNaming: unknown) => manifest({ tool: 'none', branchNaming })
+
+  it('names rc-{version} as the default, and it holds its own placeholder', () => {
+    expect(DEFAULT_RELEASE_BRANCH).toBe('rc-{version}')
+    expect(MILESTONE_BRANCH_PATTERN.test(DEFAULT_RELEASE_BRANCH)).toBe(true)
+  })
+
+  it.each([
+    ['no workflow block', manifest()],
+    ['a workflow block without a branchNaming', manifest({ tool: 'none' })],
+    ['a branchNaming without a release', naming({ feature: 'feature/{N}-{description}' })],
+    ['a branchNaming that is not an object (reported by readLineSettings)', naming('rc-{version}')],
+    ['a manifest that is not an object', 'cli'],
+    ['null', null]
+  ])('reads %s with the default and no issue', (_name, value) => {
+    expect(readReleasePattern(value)).toEqual({ pattern: 'rc-{version}', issues: [] })
+  })
+
+  it.each(['rc-{version}', 'release/{version}', '{version}-line', 'v{version}'])('keeps the pattern %s the manifest holds', (release) => {
+    expect(readReleasePattern(naming({ release }))).toEqual({ pattern: release, issues: [] })
+  })
+
+  it.each(['rc-version', 'rc-{version}/{version}', 'rc-{name}', 'rc-{version}-{N}', 'rc- {version}', '', 7, null])('falls back to the default for %p and says so', (release) => {
+    const { pattern, issues } = readReleasePattern(naming({ release }))
+    expect(pattern).toBe('rc-{version}')
+    expect(issues).toHaveLength(1)
+    expect(issues[0].path).toBe('workflow.branchNaming.release')
+    expect(issues[0].issue).toContain('exactly one {version}')
+    expect(issues[0].issue).toContain('the default (rc-{version}) applies')
+    expect(issues[0].remediation).toContain('{version}')
+  })
+
+  it('does not repeat the issue of a branchNaming that is not an object: readLineSettings reports it', () => {
+    expect(readLineSettings(naming('rc-{version}')).issues.map((i) => i.path)).toEqual(['workflow.branchNaming'])
+    expect(readReleasePattern(naming('rc-{version}')).issues).toEqual([])
+  })
+
+  it('leaves the manifest as it was', () => {
+    const value = naming({ release: 'rc-{version}' })
+    const before = JSON.stringify(value)
+    readReleasePattern(value)
+    expect(JSON.stringify(value)).toBe(before)
   })
 })
