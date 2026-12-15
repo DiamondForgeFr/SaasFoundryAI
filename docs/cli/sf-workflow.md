@@ -87,7 +87,9 @@ The workflow system is complexity-adaptive: each ticket is tagged `bug | low | m
 Team separates functional feature testing (`Human testing`) from code review (`In review`). Solo removes the separate Human testing status. Custom templates store an ordered status list, but v1 does
 not generate complete status documents or arbitrary transition guards for new names. Extend the installed skill before using one as a delivery contract.
 
-`sf workflow validate` checks local manifest fields in v1; it does not compare the configured remote board.
+`sf workflow validate` checks local manifest fields in v1; it does not compare the configured remote board. It also reports a line setting that does not hold (`workflow.lines.sync`, `land`, `streams`,
+and the milestone and stream patterns of `workflow.branchNaming`): the CLI reads such a value as its default, and says so here. The keys and their defaults are in
+[Line settings](/guide/workflow-system#line-settings).
 
 ### Switching templates (`use`)
 
@@ -97,8 +99,9 @@ not generate complete status documents or arbitrary transition guards for new na
 - `validated`, reset to `false`;
 - `projectUrl`, when `--project-url` or `--create-board` attaches another board, or when the tool changes.
 
-Every other field the project declares survives the switch, in particular `workingBranch`, `prTargetBranch`, `releaseBranch`, `localCi.requiredStatuses`, `requireCodeReview`, `branchNaming` and
-`commitFormat`. A saved template (`sf workflow save`) also replaces the tool and the branch, review and commit conventions it recorded; it never removes a field it does not carry.
+Every other field the project declares survives the switch, in particular `workingBranch`, `prTargetBranch`, `releaseBranch`, `localCi.requiredStatuses`, `requireCodeReview`, `branchNaming`, `lines`
+and `commitFormat`. A saved template (`sf workflow save`) also replaces the tool and the branch, review and commit conventions it recorded; it never removes a field it does not carry. Its
+`branchNaming` is merged key by key: a pattern it does not carry, such as the `milestone` and `stream` patterns of a template saved before them, stays as the project has it.
 
 A status the project already names with another case keeps the project's spelling: a board whose options read `In progress`, `AI testing` and `In review` keeps them, and so does the manifest, although
 the presets spell them `In Progress`, `AI Testing` and `In Review`. Status names are compared without case everywhere: the board update matches options that way, and `update-status` lower-cases the

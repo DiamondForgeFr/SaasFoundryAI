@@ -281,6 +281,45 @@ texte brut. Donnez à `NO_COLOR` une valeur non vide ([no-color.org](https://no-
 
 Le manifeste est la source de vérité. Les noms de statuts, de branches et les cibles de pull request ne sont jamais déduits des exemples de documentation.
 
+### Réglages des lignes
+
+Un projet qui travaille sur des lignes de release, de milestone ou de stream choisit une fois pour toutes leur comportement, et les outils qui agissent sur les lignes (la CLI, les agents, MoltenTerm)
+suivent ce choix. Le manifeste ne contient que les **réglages, jamais les lignes** : chaque branche de ligne porte sa propre copie du manifeste, donc une release, une milestone ou un stream qui y
+serait consigné ferait diverger les copies. Les lignes elles-mêmes se lisent dans les branches du dépôt. MoltenTerm lit ces clés et ne les écrit jamais.
+
+| Clé                               | Valeurs                                     | Défaut si la clé est absente | Ce qu’elle règle                                                                                                                                                   |
+| --------------------------------- | ------------------------------------------- | ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `workflow.lines.sync`             | `rebase`, `merge`                           | `rebase`                     | Comment une ligne est mise à jour sur la ligne qui la précède                                                                                                      |
+| `workflow.lines.land`             | `merge`, `rebase`                           | `merge`                      | Comment une ligne de milestone atterrit sur la branche de travail : un commit de merge après un dernier rebase (`merge`), ou un rebase pour un historique linéaire |
+| `workflow.lines.streams`          | une liste de `{ name, label, milestones? }` | aucun                        | Les streams de travail du projet                                                                                                                                   |
+| `workflow.branchNaming.milestone` | un motif avec un seul `{version}`           | `milestone/{version}`        | La branche d’une ligne de milestone                                                                                                                                |
+| `workflow.branchNaming.stream`    | un motif avec un seul `{name}`              | `stream/{name}`              | La branche d’une ligne de stream                                                                                                                                   |
+
+```json
+{
+  "workflow": {
+    "branchNaming": { "milestone": "milestone/{version}", "stream": "stream/{name}" },
+    "lines": {
+      "sync": "rebase",
+      "land": "merge",
+      "streams": [{ "name": "skylode", "label": "Skylode", "milestones": ["Skylode 1", "Skylode 2"] }]
+    }
+  }
+}
+```
+
+- **Une clé absente vaut son défaut.** Un manifeste sans ces clés se lit avec les défauts ci-dessus, et `sf new` comme les presets ne les écrivent pas : le tableau est le contrat que chaque outil
+  applique. Les ajouter ne demande aucune migration.
+- **`workflow.branchNaming.release` ne change pas :** une ligne de release reste `rc-{version}`. Un motif contient son unique espace réservé, aucun autre, et aucun blanc.
+- **Un stream** a un `name`, un `label` et, en option, des `milestones`. Le `name` est le `{name}` de sa branche et doit être sûr dans une référence git comme dans une étiquette : lettres minuscules
+  et chiffres, reliés par un seul `.`, `_` ou `-` (`skylode`, `platform-2`), et unique dans la liste. Le `label` est le nom que lisent les personnes. `milestones` liste les **titres** des milestones
+  de la forge que le stream possède, écrits comme la forge les orthographie : les milestones d’un stream sont des titres libres (`Skylode 1`), pas des versions.
+- **Les pull requests de ticket vers une ligne** gardent la méthode de merge du projet : `sync` et `land` régissent les lignes, pas les tickets.
+- **Une valeur invalide.** Le schéma refuse un `sync` ou un `land` inconnu, un motif sans son unique espace réservé et un stream mal formé. La CLI n’exécute pas le schéma quand elle lit le manifeste :
+  une valeur écrite à la main qui ne tient pas est lue comme son défaut, et `sf workflow validate` la signale.
+
+Les mêmes clés, avec les extraits `jq` qui les lisent, figurent dans la page du schéma du manifeste que le harness installe dans `.claude/docs/manifest-schema.md`.
+
 ## Prise en charge des outils
 
 | Adaptateur      | Contrat v1                                                                                            |

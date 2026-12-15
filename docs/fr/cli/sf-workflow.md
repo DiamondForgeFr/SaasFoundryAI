@@ -88,7 +88,9 @@ contradictoire. Consultez le [système de workflow](/fr/workflow/introduction) p
 Team sépare la validation fonctionnelle (`Human testing`) de la revue de code (`In review`). Solo retire le statut Human testing distinct. Un modèle personnalisé enregistre une liste ordonnée de
 statuts, mais la v1 ne génère ni documents complets ni garde-fous arbitraires pour de nouveaux noms. Étendez le skill installé avant d'en faire un contrat de livraison.
 
-`sf workflow validate` contrôle les champs locaux du manifeste en v1 ; il ne compare pas le board distant configuré.
+`sf workflow validate` contrôle les champs locaux du manifeste en v1 ; il ne compare pas le board distant configuré. Il signale aussi un réglage de ligne qui ne tient pas (`workflow.lines.sync`,
+`land`, `streams`, et les motifs de milestone et de stream de `workflow.branchNaming`) : la CLI lit une telle valeur comme son défaut, et le dit ici. Les clés et leurs défauts sont dans
+[Réglages des lignes](/fr/guide/workflow-system#reglages-des-lignes).
 
 ### Changer de modèle (`use`)
 
@@ -98,8 +100,9 @@ statuts, mais la v1 ne génère ni documents complets ni garde-fous arbitraires 
 - `validated`, remis à `false` ;
 - `projectUrl`, quand `--project-url` ou `--create-board` rattache un autre board, ou quand l'outil change.
 
-Tous les autres champs que le projet déclare sont conservés, en particulier `workingBranch`, `prTargetBranch`, `releaseBranch`, `localCi.requiredStatuses`, `requireCodeReview`, `branchNaming` et
-`commitFormat`. Un modèle enregistré (`sf workflow save`) remplace aussi l'outil et les conventions de branche, de revue et de commit qu'il contient ; il ne retire jamais un champ qu'il ne porte pas.
+Tous les autres champs que le projet déclare sont conservés, en particulier `workingBranch`, `prTargetBranch`, `releaseBranch`, `localCi.requiredStatuses`, `requireCodeReview`, `branchNaming`, `lines`
+et `commitFormat`. Un modèle enregistré (`sf workflow save`) remplace aussi l'outil et les conventions de branche, de revue et de commit qu'il contient ; il ne retire jamais un champ qu'il ne porte
+pas. Son `branchNaming` est fusionné clé par clé : un motif qu'il ne porte pas, comme les motifs `milestone` et `stream` d'un modèle enregistré avant eux, reste tel que le projet l'a.
 
 Un statut que le projet nomme déjà avec une autre casse garde l'orthographe du projet : un board dont les options s'écrivent `In progress`, `AI testing` et `In review` les garde, et le manifeste
 aussi, bien que les presets les écrivent `In Progress`, `AI Testing` et `In Review`. Les noms de statuts se comparent partout sans tenir compte de la casse : la mise à jour du board compare ses

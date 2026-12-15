@@ -274,6 +274,45 @@ to any non-empty value ([no-color.org](https://no-color.org)) to turn colour off
 
 The manifest is the source of truth. Status names, branch names and pull-request targets are not inferred from documentation examples.
 
+### Line settings
+
+A project that works on release, milestone or stream lines chooses once how they behave, and the tools that act on lines (the CLI, the agents, MoltenTerm) follow that choice. The manifest holds the
+**settings only, never the lines**: each line branch carries its own copy of the manifest, so a release, a milestone or a stream recorded there would make the copies diverge. The lines themselves are
+read from the branches of the repository. MoltenTerm reads these keys and never writes them.
+
+| Key                               | Values                                   | Default when absent   | What it sets                                                                                                                      |
+| --------------------------------- | ---------------------------------------- | --------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| `workflow.lines.sync`             | `rebase`, `merge`                        | `rebase`              | How a line is updated on the line before it                                                                                       |
+| `workflow.lines.land`             | `merge`, `rebase`                        | `merge`               | How a milestone line lands on the working branch: a merge commit after a final rebase (`merge`), or a rebase for a linear history |
+| `workflow.lines.streams`          | a list of `{ name, label, milestones? }` | none                  | The work streams of the project                                                                                                   |
+| `workflow.branchNaming.milestone` | a pattern with one `{version}`           | `milestone/{version}` | The branch of a milestone line                                                                                                    |
+| `workflow.branchNaming.stream`    | a pattern with one `{name}`              | `stream/{name}`       | The branch of a stream line                                                                                                       |
+
+```json
+{
+  "workflow": {
+    "branchNaming": { "milestone": "milestone/{version}", "stream": "stream/{name}" },
+    "lines": {
+      "sync": "rebase",
+      "land": "merge",
+      "streams": [{ "name": "skylode", "label": "Skylode", "milestones": ["Skylode 1", "Skylode 2"] }]
+    }
+  }
+}
+```
+
+- **Absent means the default.** A manifest without these keys reads with the defaults above, and `sf new` and the presets do not write them out: the table is the contract every tool applies. Adding
+  them needs no migration.
+- **`workflow.branchNaming.release` is unchanged:** a release line stays `rc-{version}`. A pattern holds its one placeholder and no other, and no space.
+- **A stream** has a `name`, a `label` and optionally `milestones`. The `name` is the `{name}` of its branch and must be safe in a ref and in a label: lower-case letters and digits, joined by one `.`,
+  `_` or `-` (`skylode`, `platform-2`), and unique in the list. The `label` is the name people read. `milestones` lists the forge milestone **titles** the stream owns, written as the forge spells
+  them: a stream's milestones are free titles (`Skylode 1`), not versions.
+- **Ticket pull requests into a line** keep the project's merge method: `sync` and `land` govern the lines, not the tickets.
+- **A value that does not hold.** The schema refuses an unknown `sync` or `land`, a pattern without its one placeholder and a malformed stream. The CLI does not run the schema when it reads the
+  manifest: a hand-edited value that does not hold is read as its default, and `sf workflow validate` reports it.
+
+The same keys, with the `jq` snippets that read them, are in the manifest schema page the harness installs at `.claude/docs/manifest-schema.md`.
+
 ## Tool support
 
 | Adapter         | v1 contract                                                                                |

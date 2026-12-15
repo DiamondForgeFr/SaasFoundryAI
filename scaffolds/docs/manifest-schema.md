@@ -15,6 +15,13 @@ jq -r '.workflow.projectUrl'          .saasfoundry.json   # GitHub Projects URL 
 jq -r '.workflow.branchNaming.feature' .saasfoundry.json  # e.g. "feature/{N}-{description}"
 jq -r '.workflow.commitFormat.pattern' .saasfoundry.json  # e.g. "<type>(#<ticket>): <description>"
 
+# Line settings — absent means the default shown (see "Line settings" below)
+jq -r '.workflow.lines.sync // "rebase"'                      .saasfoundry.json  # rebase | merge: how a line is updated on the line before it
+jq -r '.workflow.lines.land // "merge"'                       .saasfoundry.json  # merge | rebase: how a milestone line lands on the working branch
+jq -c '.workflow.lines.streams // []'                         .saasfoundry.json  # [{ "name", "label", "milestones"? }]
+jq -r '.workflow.branchNaming.milestone // "milestone/{version}"' .saasfoundry.json  # branch of a milestone line
+jq -r '.workflow.branchNaming.stream // "stream/{name}"'      .saasfoundry.json  # branch of a stream line
+
 # SRS wiring
 jq -r '.tools.srs.enabled'            .saasfoundry.json   # true | false
 jq -r '.tools.srs.backend'            .saasfoundry.json   # notion | atlassian | local-markdown
@@ -91,7 +98,16 @@ jq -r '.language.codeComments // "en"' .saasfoundry.json  # code comments and co
     "branchNaming": {
       "feature": "feature/{N}-{description}",
       "fix": "fix/{N}-{description}",
-      "release": "rc-{version}"
+      "release": "rc-{version}",
+      // Optional: absent means the default shown. See "Line settings".
+      "milestone": "milestone/{version}",
+      "stream": "stream/{name}"
+    },
+    // Optional, and so is every key: absent means the default shown. See "Line settings".
+    "lines": {
+      "sync": "rebase",
+      "land": "merge",
+      "streams": [{ "name": "skylode", "label": "Skylode", "milestones": ["Skylode 1", "Skylode 2"] }]
     },
     "commitFormat": {
       "pattern": "<type>(#<ticket>): <description>",
@@ -146,6 +162,30 @@ jq -r '.language.codeComments // "en"' .saasfoundry.json  # code comments and co
 >
 > `security.choice` is written only by `sf security scan keep|replace` (or the question `sf update` and `sf new` ask once, which calls the same code), never by hand, and `sf security scan clear` takes
 > it back. While it is absent and the project already runs a dependency scan, the harness installs no second one. Additive and optional, so it ships without a migration.
+
+## Line settings
+
+A project that works on release, milestone or stream lines chooses once how they behave, and the tools that act on lines (the CLI, the agents, MoltenTerm) follow that choice. The manifest holds the
+**settings only, never the lines**: each line branch carries its own copy of the manifest, so a release, a milestone or a stream recorded here would make the copies diverge. The lines themselves are
+read from the branches of the repository. MoltenTerm reads these keys and never writes them.
+
+| Key                               | Values                                   | Default when absent   | What it sets                                                                                                                      |
+| --------------------------------- | ---------------------------------------- | --------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| `workflow.lines.sync`             | `rebase`, `merge`                        | `rebase`              | How a line is updated on the line before it                                                                                       |
+| `workflow.lines.land`             | `merge`, `rebase`                        | `merge`               | How a milestone line lands on the working branch: a merge commit after a final rebase (`merge`), or a rebase for a linear history |
+| `workflow.lines.streams`          | a list of `{ name, label, milestones? }` | none                  | The work streams of the project                                                                                                   |
+| `workflow.branchNaming.milestone` | a pattern with one `{version}`           | `milestone/{version}` | The branch of a milestone line                                                                                                    |
+| `workflow.branchNaming.stream`    | a pattern with one `{name}`              | `stream/{name}`       | The branch of a stream line                                                                                                       |
+
+- **Absent means the default.** A manifest without these keys reads with the defaults above, and `sf new` and the presets do not write them out: the table is the contract every tool applies. Adding
+  them needs no migration (`manifestVersion` is unchanged).
+- **`workflow.branchNaming.release` is unchanged:** a release line stays `rc-{version}`. A pattern holds its one placeholder and no other, and no space.
+- **A stream** has a `name`, a `label` and optionally `milestones`. The `name` is the `{name}` of its branch and must be safe in a ref and in a label: lower-case letters and digits, joined by one `.`,
+  `_` or `-` (`skylode`, `platform-2`), and unique in the list. The `label` is the name people read. `milestones` lists the forge milestone **titles** the stream owns, written as the forge spells
+  them: a stream's milestones are free titles (`Skylode 1`), not versions.
+- **Ticket pull requests into a line** keep the project's merge method: `sync` and `land` govern the lines, not the tickets.
+- **A value that does not hold.** The schema refuses an unknown `sync` or `land`, a pattern without its one placeholder and a malformed stream. The CLI does not run the schema when it reads the
+  manifest: a hand-edited value that does not hold is read as its default, and `sf workflow validate` reports it.
 
 ## Contract
 
