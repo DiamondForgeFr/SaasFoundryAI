@@ -109,7 +109,10 @@ interface Issue {
   parentNumber: string | null
   state: 'OPEN' | 'CLOSED'
   stateReason: string | null
-  boardStatus: string
+  /** Null for a ticket nobody put on the project board. */
+  boardStatus: string | null
+  /** Who wrote it, as GitHub's `author_association` says. */
+  authorAssociation: string | null
 }
 
 const AMENDMENT_MARKER = /<!--\s*sf-srs-amendment:\s*#(\d+)\s*-->/
@@ -126,12 +129,16 @@ class FakeBoard {
   readonly bypassReasons: string[] = []
   /** Set to make the next Story creation write the issue and then fail, as a lost response does. */
   loseNextCreateResponse = false
+  /** Set to make the Story be created and not linked, as a create that stopped before its link does. */
+  createUnlinked = false
+  /** Set to make every link of a Story under its parent fail. */
+  failLinks = false
   writes = 0
   private next = 10
 
   add(issue: Partial<Issue> & Pick<Issue, 'title' | 'issueType'>): string {
     const number = String(this.next++)
-    this.issues.push({ number, body: '', parentNumber: null, state: 'OPEN', stateReason: null, boardStatus: 'Backlog', ...issue })
+    this.issues.push({ number, body: '', parentNumber: null, state: 'OPEN', stateReason: null, boardStatus: 'Backlog', authorAssociation: 'OWNER', ...issue })
     this.writes++
     return number
   }
@@ -162,26 +169,35 @@ class FakeBoard {
     issue.boardStatus = 'Done'
   }
 
-  inspect(parent: string | null, requirements: ReconciliationRequirement[]): ExistingSrsTicket[] {
+  /** The ticket numbers the board was asked about, one list per `inspectTickets` call, and the FRs each asked for. */
+  readonly inspections: Array<{ parent: string | null; frIds: string[] }> = []
+
+  inspect(parent: string | null, requirements: ReconciliationRequirement[], options?: { withParent?: boolean }): ExistingSrsTicket[] {
+    this.inspections.push({ parent, frIds: requirements.map((requirement) => requirement.frId) })
     const terms = requirements.flatMap((requirement) => [requirement.frId.toLowerCase(), canonicalSrsIdentity(requirement.frPageUrl)])
     const links = (text: string): string[] => [...new Set((text.match(/https?:\/\/[^\][()<>\s]+/g) ?? []).map((link) => link.replace(/[.,;]+$/, '')))]
-    return this.issues
+    const record = (issue: Issue): ExistingSrsTicket => ({
+      number: issue.number,
+      title: issue.title,
+      body: issue.body,
+      state: issue.state,
+      stateReason: issue.stateReason,
+      boardStatus: issue.boardStatus,
+      authorAssociation: issue.authorAssociation,
+      parentNumber: issue.parentNumber,
+      issueType: issue.issueType,
+      url: `https://github.test/issues/${issue.number}`,
+      srsLinks: links(issue.body),
+      // As the board CLI reads it: the marker counts on the first line of the body only
+      amends: AMENDMENT_MARKER.exec(issue.body.split('\n')[0])?.[1] ?? null,
+      frIds: [...new Set((`${issue.title}\n${issue.body}`.replace(/https?:\/\/[^\][()<>\s]+/g, '').match(/FR-(?:[A-Za-z0-9]+-)+[0-9]+/gi) ?? []).map((id) => id.toUpperCase()))]
+    })
+    const found = this.issues
       .filter((issue) => issue.number !== parent)
       .filter((issue) => (parent !== null && issue.parentNumber === parent) || terms.some((term) => `${issue.title}\n${issue.body}`.toLowerCase().includes(term)))
-      .map((issue) => ({
-        number: issue.number,
-        title: issue.title,
-        body: issue.body,
-        state: issue.state,
-        stateReason: issue.stateReason,
-        boardStatus: issue.boardStatus,
-        parentNumber: issue.parentNumber,
-        issueType: issue.issueType,
-        url: `https://github.test/issues/${issue.number}`,
-        srsLinks: links(issue.body),
-        amends: AMENDMENT_MARKER.exec(issue.body)?.[1] ?? null,
-        frIds: [...new Set((`${issue.title}\n${issue.body}`.replace(/https?:\/\/[^\][()<>\s]+/g, '').match(/FR-(?:[A-Za-z0-9]+-)+[0-9]+/gi) ?? []).map((id) => id.toUpperCase()))]
-      }))
+      .map(record)
+    const own = options?.withParent && parent ? this.issues.find((issue) => issue.number === parent) : undefined
+    return own ? [...found, { ...record(own), isParent: true }] : found
   }
 
   io(): SpawnIO {
@@ -191,15 +207,16 @@ class FakeBoard {
       createEpic: (title, body) => ({ epicNumber: this.add({ title, body, issueType: 'sf-epic' }) }),
       createSubtask: (parent, title, body, bypassReason) => {
         this.bypassReasons.push(bypassReason)
-        const childNumber = this.add({ title, body, issueType: 'sf-story', parentNumber: parent })
+        const childNumber = this.add({ title, body, issueType: 'sf-story', parentNumber: this.createUnlinked ? null : parent })
         if (this.loseNextCreateResponse) {
           this.loseNextCreateResponse = false
           throw new Error('the response of create-subtask was lost')
         }
         return { childNumber }
       },
-      inspectTickets: (parent, requirements) => this.inspect(parent, requirements),
+      inspectTickets: (parent, requirements, options) => this.inspect(parent, requirements, options),
       linkSubtask: (parent, child) => {
+        if (this.failLinks) throw new Error('GitHub refused the link')
         this.writes++
         this.find(child).parentNumber = parent
       },
@@ -642,6 +659,232 @@ describe('sf srs spawn --amendment (#1445)', () => {
       expect(board.storiesFor('FR-AEX-016')).toHaveLength(1)
       expect(board.storiesFor('FR-AEX-016')[0].parentNumber).toBe(epic)
       expect(board.drain()).toContain('created 1, reused 2, skipped 0 Story ticket(s)')
+    })
+  })
+
+  // The repository may be public and the marker is plain text: a ticket that carries it is not the Story unless the board's own
+  describe('a ticket that only carries the amendment marker', () => {
+    const marker = `<!-- sf-srs-amendment: #${TICKET} -->`
+    const crafted = (extra: Partial<Issue> = {}): string =>
+      board.add({ title: `SRS amendment #${TICKET} — FR-AEX-014`, issueType: 'sf-story', body: `${marker}\nFR-AEX-014`, authorAssociation: 'NONE', boardStatus: null, ...extra })
+
+    it('written by a stranger is ignored and named, and the real Story is created beside it', async () => {
+      const { epic } = await spawnedV1()
+      await amendRouting()
+      const stranger = crafted()
+
+      await expect(spawnAmendment()).resolves.toBe(0)
+
+      expect(board.stderr()).toBe('')
+      expect(board.drain()).toContain(`! #${stranger} carries the amendment marker of #${TICKET}`)
+      const real = board.amendmentStories().filter((story) => story.number !== stranger)
+      expect(real).toHaveLength(1)
+      expect(real[0].parentNumber).toBe(epic)
+      expect(board.find(stranger).parentNumber).toBeNull()
+    })
+
+    it('closed as completed by a stranger does not hide the real Story', async () => {
+      const { epic } = await spawnedV1()
+      await amendRouting()
+      const stranger = crafted({ state: 'CLOSED', stateReason: 'completed' })
+
+      await expect(spawnAmendment()).resolves.toBe(0)
+
+      const real = board.amendmentStories().filter((story) => story.number !== stranger)
+      expect(real).toHaveLength(1)
+      expect(real[0].parentNumber).toBe(epic)
+    })
+
+    it('written by several strangers never blocks the run', async () => {
+      await spawnedV1()
+      await amendRouting()
+      crafted()
+      crafted()
+
+      await expect(spawnAmendment()).resolves.toBe(0)
+
+      expect(board.stderr()).toBe('')
+      expect(board.amendmentStories()).toHaveLength(3)
+    })
+
+    it.each([
+      ['the project board holds it', { boardStatus: 'Backlog' }],
+      ['a collaborator wrote it', { authorAssociation: 'COLLABORATOR' }],
+      ['a member wrote it', { authorAssociation: 'MEMBER' }]
+    ])('is the Story when %s: linked under the Epic, and none is created', async (_why, extra) => {
+      const { epic } = await spawnedV1()
+      await amendRouting()
+      const held = crafted(extra as Partial<Issue>)
+      const count = board.issues.length
+
+      await expect(spawnAmendment()).resolves.toBe(0)
+
+      expect(board.issues).toHaveLength(count)
+      expect(board.find(held).parentNumber).toBe(epic)
+      expect(board.drain()).not.toContain('carries the amendment marker')
+    })
+
+    it('is the Story when it already hangs under the Epic of the version', async () => {
+      const { epic } = await spawnedV1()
+      await amendRouting()
+      const child = crafted({ parentNumber: epic })
+      const count = board.issues.length
+
+      await expect(spawnAmendment()).resolves.toBe(0)
+
+      expect(board.issues).toHaveLength(count)
+      expect(board.find(child).parentNumber).toBe(epic)
+    })
+
+    it('quoted lower in the body of an FR Story marks nothing: that Story stays the Story of its FR', async () => {
+      await spawnedV1()
+      const [story] = board.storiesFor('FR-AEX-014')
+      story.body = `${story.body}\n\nQuoted from the amendment: ${marker}`
+
+      await expect(spawnVersion(V1)).resolves.toBe(0)
+
+      expect(board.storiesFor('FR-AEX-014')).toHaveLength(1)
+      expect(board.drain()).toContain('created 0, reused 2, skipped 0 Story ticket(s)')
+    })
+
+    it('is not recovered after a lost create response: only the Story the run wrote is', async () => {
+      const { epic } = await spawnedV1()
+      await amendRouting()
+      const stranger = crafted()
+      board.loseNextCreateResponse = true
+
+      await expect(spawnAmendment()).resolves.toBe(0)
+
+      const real = board.amendmentStories().filter((story) => story.number !== stranger)
+      expect(real).toHaveLength(1)
+      expect(real[0].parentNumber).toBe(epic)
+      expect(board.drain()).toMatch(/recovered after an uncertain create response/)
+    })
+  })
+
+  describe('a Story recovered after a lost create response', () => {
+    it('that cannot be linked under the Epic ends in exit 8 with the message of the link, not a stack trace', async () => {
+      await spawnedV1()
+      await amendRouting()
+      board.loseNextCreateResponse = true
+      board.createUnlinked = true
+      board.failLinks = true
+
+      await expect(spawnAmendment()).resolves.toBe(8)
+
+      expect(board.stderr()).toMatch(/could not link #\d+ under #\d+: GitHub refused the link/)
+    })
+  })
+
+  describe('the Epic --ticket names', () => {
+    it('is never reopened: refuses (10) with the two ways out when it is Done', async () => {
+      await spawnedV1()
+      await amendRouting()
+      const other = board.add({ title: 'Agent execution - v3', issueType: 'sf-epic' })
+      board.done(other)
+      const count = board.issues.length
+
+      await expect(spawnAmendment({ ticket: other })).resolves.toBe(10)
+
+      const err = board.stderr()
+      expect(err).toContain(`Epic #${other}, the one --ticket names, is Done: spawn never reopens an Epic`)
+      expect(err).toContain('--ticket <open epic>')
+      expect(err).toContain('record the change on a later version')
+      expect(board.issues).toHaveLength(count)
+    })
+
+    it('is refused as well when the board says Done and GitHub keeps it open', async () => {
+      await spawnedV1()
+      await amendRouting()
+      const other = board.add({ title: 'Agent execution - v3', issueType: 'sf-epic', boardStatus: 'Done' })
+      const count = board.issues.length
+
+      await expect(spawnAmendment({ ticket: other })).resolves.toBe(10)
+
+      expect(board.issues).toHaveLength(count)
+    })
+
+    it('is read only by an amendment: the board is asked for the parent record with --ticket, and not without', async () => {
+      await spawnedV1()
+      await amendRouting()
+      const withTicket = board.add({ title: 'Agent execution - v3', issueType: 'sf-epic' })
+      const asked: Array<boolean | undefined> = []
+      const io = board.io()
+      const inspect = io.inspectTickets
+      io.inspectTickets = (parent, requirements, options) => {
+        asked.push(options?.withParent)
+        return inspect(parent, requirements, options)
+      }
+
+      await runSpawn({ epic: urlOf(srs.feature), dryRun: true, manifestPath, bypassReason: 'spawned-from-srs', amendment: true, draftingTicket: TICKET }, io)
+      await runSpawn({ epic: urlOf(srs.feature), dryRun: true, manifestPath, bypassReason: 'spawned-from-srs', amendment: true, draftingTicket: TICKET, ticket: withTicket }, io)
+
+      expect(asked).toEqual([false, true])
+    })
+  })
+
+  describe('the reason the Story is created with', () => {
+    it('is spawned-from-srs: the command line takes no --bypass-reason with --amendment', () => {
+      const base = ['--epic', 'https://notion.so/x', '--amendment', '--drafting-ticket', TICKET]
+      expect(() => parseArgs([...base, '--bypass-reason', 'because'])).toThrow(/--bypass-reason does not apply to --amendment/)
+      expect(parseArgs(base)).toMatchObject({ amendment: true, bypassReason: 'spawned-from-srs' })
+      // a version spawn keeps its flag
+      expect(parseArgs(['--epic', 'https://notion.so/x', '--bypass-reason', 'because']).bypassReason).toBe('because')
+    })
+
+    it('stays spawned-from-srs whatever a caller puts in the options', async () => {
+      await spawnedV1()
+      await amendRouting()
+
+      await expect(spawnAmendment({ bypassReason: 'because' })).resolves.toBe(0)
+
+      expect(board.bypassReasons.at(-1)).toBe('spawned-from-srs')
+    })
+  })
+
+  describe('what the run reads', () => {
+    const pageOf = async (version: string, frId: string): Promise<string> => (await srs.adapter.listChildren(version)).find((page) => page.title.startsWith(frId))!.id
+
+    it('is the FR pages the lines of the versions name, not every FR page of the feature', async () => {
+      await spawnedV1()
+      await amendRouting()
+      const fetchPage = jest.spyOn(srs.adapter, 'fetchPage')
+
+      await expect(spawnAmendment()).resolves.toBe(0)
+
+      const read = fetchPage.mock.calls.map((call) => call[0])
+      expect(read).toContain(await pageOf(srs.v1, 'FR-AEX-014'))
+      expect(read).not.toContain(await pageOf(srs.v1, 'FR-AEX-015'))
+      expect(read).not.toContain(await pageOf(srs.v2, 'FR-AEX-020'))
+      // both versions were read first: the Story may cover FRs recorded on either
+      expect(read).toEqual(expect.arrayContaining([srs.v1, srs.v2]))
+    })
+
+    it('asks the board about the amended FRs only', async () => {
+      await spawnedV1()
+      await amendRouting()
+
+      await expect(spawnAmendment()).resolves.toBe(0)
+
+      expect(board.inspections.at(-1)?.frIds).toEqual(['FR-AEX-014'])
+    })
+
+    it('is every FR page when a line of the ticket names no FR, since nothing says which pages to read', async () => {
+      await spawnedV1()
+      await amend('FR-AEX-014', { priority: 'P2' }, { change: 'Routing reworded' })
+      const fetchPage = jest.spyOn(srs.adapter, 'fetchPage')
+
+      await expect(spawnAmendment()).resolves.toBe(0)
+
+      const read = fetchPage.mock.calls.map((call) => call[0])
+      for (const [version, frId] of [
+        [srs.v1, 'FR-AEX-014'],
+        [srs.v1, 'FR-AEX-015'],
+        [srs.v2, 'FR-AEX-020']
+      ]) {
+        expect(read).toContain(await pageOf(version, frId))
+      }
+      expect(board.amendmentStories()[0].title).toBe(`SRS amendment #${TICKET} — FR-AEX-014`)
     })
   })
 

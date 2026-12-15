@@ -23,7 +23,7 @@ Turn the approved SRS page into the tickets that drive implementation. Start whe
 5. **Complete the lifecycle:** `.claude/skills/sf-workflow/workflow-cli.sh transition-drafting <ticket> done`. It calls `update-status <ticket> Done` with `SF_WORKFLOW_BYPASS_SRS_GUARD=1` itself and
    keeps the `srs:*` label as provenance; do not move the drafting ticket by hand.
 
-**An `srs:update` ticket** takes no plan: skip step 1 and drop `--reconciliation-plan` from step 2. It files one amendment Story (`--fr <FR-A,FR-B>` narrows it) under the Epic of the version that
-records the change; a Done Epic is never reopened (exit 10).
+**An `srs:update` ticket** takes no plan: skip step 1 and drop `--reconciliation-plan` from step 2. It files one amendment Story (`--fr <FR-A,FR-B>` narrows it) under that version's Epic; a Done Epic
+is never reopened (exit 10).
 
 Done when `srs-cli.sh spawn` exited 0, every child exists in Backlog with its title and body, and the drafting ticket's board status is `Done`.

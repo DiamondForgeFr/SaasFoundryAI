@@ -7,30 +7,32 @@ Read from `SKILL.md`, "Spawn tickets from a version", when a run goes beyond the
 `--dry-run` writes nothing and prints one line per FR:
 
 - `FR-X: new`: the run creates its Story. Only these appear in the `•` list.
-- `FR-X: exists #929, skipped`: a ticket spawn reuses. `(closed)` stays closed; `ignored #1028 (closed as not planned)` is a duplicate a cleanup closed; `(linked under the delivery parent)` is a Story
-  with no parent, which joins the Epic instead of being created again.
+- `FR-X: exists #929, skipped`: a ticket spawn reuses. `(closed)` stays closed; `ignored #1028 (closed as not planned)` is a duplicate a cleanup closed; `(linked under the delivery parent)` is a
+  parentless Story that joins the Epic instead of being created again.
 - `FR-X: blocked — …`: the run exits 10, a dry run included, before the milestone or any ticket is touched: two tickets for one page, a title that names the FR id without owning its page, or a match
-  under another parent. Spawn never reparents implicitly: read the line to the user and let them decide. An FR id a Story only cites in its body is a cross-reference, not a match.
+  under another parent. Spawn never reparents implicitly: let the user decide. An FR id a Story only cites in its body is a cross-reference, not a match.
 
 ## The Epic of a re-run
 
 Without `--ticket`, the open `sf-epic` a previous run created is adopted: spawn recognises it by the version page link in the Epic body, then by its `<feature> - <version>` title. An Epic it cannot
-recognise (made by hand) blocks the run and is named: pass `--ticket <n>` if it is the version's Epic. `transition-drafting <N> spawning` passes `--drafting-ticket <N>`, and the Epic body says
+recognise (made by hand) blocks the run and is named: pass `--ticket <n>` if it is the version's Epic. `transition-drafting <N> spawning` passes `--drafting-ticket <N>`; the Epic body says
 `Drafted in #N`. An existing Epic keeps its milestone: it may span several releases.
 
 ## The Story of an amendment
 
-An `srs:update` ticket amends FRs that already have a Story. `transition-drafting <N> spawning --epic <feature> [--version <v>] [--fr <FR-A,FR-B>] [--milestone <release>] [--ticket <open epic>]`
-(`--dry-run` first; `--reconciliation-plan` is refused) files one Story, `SRS amendment #N — FR-A, FR-B (+k)`, from the `Changed for #N` lines of the FR pages; it opens with
+An `srs:update` ticket amends FRs that already have a Story. `transition-drafting <N> spawning --epic <feature> [--version <v>] [--fr <FR-A,FR-B>] [--milestone <release>]` (`--dry-run` first;
+`--reconciliation-plan` and `--bypass-reason` are refused) files one Story, `SRS amendment #N — FR-A, FR-B (+k)`, from the `Changed for #N` lines of the FR pages, opening with
 `<!-- sf-srs-amendment: #N -->`.
 
 - **Parent:** the Epic of the version that records the change: `--version`, else the one whose "What changed" has a line ending `(#N)`, else the version of the amended FRs (several: exit 2). A Done
-  Epic is never reopened (exit 10): pass `--ticket <open epic>`, or record the change on a later version. No Epic yet: exit 10, spawn the version first.
-- **Re-run:** reuses the Story with the marker (two: exit 10) and names an FR amended after it (add it by hand, #1057). An `--fr` with no `Changed for #N` line exits 2.
+  Epic, `--ticket` one included, is never reopened (exit 10): pass `--ticket <open epic>`, or record the change on a later version. No Epic yet: exit 10, spawn the version first.
+- **Re-run:** reuses the Story with the marker (two: exit 10) if a maintainer wrote it or the board or an Epic holds it; others are named and ignored. It names an FR amended after it (by hand, #1057).
+  An `--fr` with no `Changed for #N` line: exit 2.
+- **Reads:** the version pages' `(#N)` lines name the FRs to read, else every FR page. A Scope-only `update-epic` leaves no FR: no Story.
 
 ## Cleaning up a duplicate
 
-Detach a duplicate Story from the Epic so the Epic can reach Done, then close it as not planned so that every later spawn ignores it, without a raw API call:
+Detach a duplicate Story from the Epic so the Epic can reach Done, then close it as not planned so every later spawn ignores it, without a raw API call:
 
 ```bash
 .claude/skills/sf-workflow/workflow-cli.sh unlink-subtask <epic> <duplicate>

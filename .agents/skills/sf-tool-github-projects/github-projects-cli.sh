@@ -1590,7 +1590,10 @@ cmd_list_incomplete_children() {
 # Native children are always included (open and closed); repository-wide issues
 # are added when their title/body contains a requested FR id or canonical page
 # identity. The spawner performs the final exact match and ambiguity checks. Each ticket
-# carries `amends`: the ticket number of the SRS amendment it was spawned for, or null.
+# carries `amends` (the ticket number of the SRS amendment it was spawned for, read from the
+# first line of its body, or null) and `authorAssociation` (who wrote it, as GitHub reports it).
+# With --with-parent the parent's own record is appended, flagged `isParent: true`: the parent is
+# never a candidate, and the flag lets a caller read its state.
 cmd_inspect_srs_tickets() {
   if [ "$#" -lt 3 ]; then
     echo "Usage: $0 inspect-srs-tickets <parent-ticket-number|--no-parent> --fr <FR-ID>=<page-url> [--fr ...]" >&2
@@ -1602,10 +1605,16 @@ cmd_inspect_srs_tickets() {
   local parent=$1
   if [ "$parent" = "--no-parent" ]; then parent=""; fi
   shift
-  local requests='[]' spec fr_id fr_url identity normalized_url host
+  local requests='[]' spec fr_id fr_url identity normalized_url host with_parent=0
   while [ "$#" -gt 0 ]; do
+    # --with-parent appends the parent's own record (isParent: true), so a caller can read its state
+    if [ "$1" = "--with-parent" ]; then
+      with_parent=1
+      shift
+      continue
+    fi
     if [ "$1" != "--fr" ] || [ -z "${2:-}" ] || [[ "$2" != *=* ]]; then
-      echo "Usage: $0 inspect-srs-tickets <parent-ticket-number|--no-parent> --fr <FR-ID>=<page-url> [--fr ...]" >&2
+      echo "Usage: $0 inspect-srs-tickets <parent-ticket-number|--no-parent> --fr <FR-ID>=<page-url> [--fr ...] [--with-parent]" >&2
       return 1
     fi
     spec=$2
@@ -1722,9 +1731,18 @@ cmd_inspect_srs_tickets() {
     return 1
   }
 
+  if [ "$with_parent" = 1 ] && [ -n "$parent" ]; then
+    local parent_issue
+    parent_issue=$(gh api -H "Accept: application/vnd.github+json" "repos/${repo}/issues/${parent}" 2>/dev/null) || {
+      echo "Error: could not read #${parent}." >&2
+      return 1
+    }
+    candidates=$(jq -cn --argjson list "$candidates" --argjson issue "$parent_issue" '$list + [$issue + {sfParent:true}]') || return 1
+  fi
+
   while IFS= read -r issue; do
     [ -z "$issue" ] && continue
-    local number info status parent_url parent_number title body state state_reason url issue_type srs_links fr_ids amends
+    local number info status parent_url parent_number title body state state_reason url issue_type srs_links fr_ids amends author_association is_parent
     number=$(printf '%s' "$issue" | jq -er '.number') || return 1
     info=$(query_project_item "$number") || {
       echo "Error: could not retrieve project status for SRS candidate #${number}." >&2
@@ -1750,12 +1768,16 @@ cmd_inspect_srs_tickets() {
       | [scan("FR-(?:[A-Za-z0-9]+-)+[0-9]+"; "i") | ascii_upcase]
       | unique
     ') || return 1
-    # The ticket an amendment Story was spawned for (#1445): its body carries <!-- sf-srs-amendment: #N -->.
+    # The ticket an amendment Story was spawned for (#1445): its body OPENS with <!-- sf-srs-amendment: #N -->.
     # Such a Story links the FR pages it amends without being the Story of those FRs, so the spawner reads this to leave it out of its FR matching.
-    amends=$(printf '%s' "$body" | jq -Rsc '([scan("<!--[[:space:]]*sf-srs-amendment:[[:space:]]*#([0-9]+)[[:space:]]*-->")] | .[0][0]) // null') || return 1
+    # Only the first line counts: a body that quotes the marker further down (an FR description, a quoted note) is not an amendment Story.
+    amends=$(printf '%s' "$body" | jq -Rsc '([scan("\\A<!--[[:space:]]*sf-srs-amendment:[[:space:]]*#([0-9]+)[[:space:]]*-->")] | .[0][0]) // null') || return 1
+    # Who wrote it (GitHub's author_association): the repository is public, so the spawner trusts a marked ticket only when a maintainer wrote it
+    author_association=$(printf '%s' "$issue" | jq -r '.author_association // ""') || return 1
+    is_parent=$(printf '%s' "$issue" | jq -r '.sfParent // false') || return 1
     result=$(jq -cn \
       --argjson current "$result" --arg number "$number" --arg title "$title" --arg state "$state" --arg reason "$state_reason" \
-      --arg status "$status" --arg parent "$parent_number" --arg type "${issue_type:-}" --arg url "$url" \
+      --arg status "$status" --arg parent "$parent_number" --arg type "${issue_type:-}" --arg url "$url" --arg association "$author_association" --arg isParent "$is_parent" \
       --argjson links "$srs_links" --argjson ids "$fr_ids" --argjson amends "$amends" '
         $current + [{
           number:$number,title:$title,state:$state,
@@ -1763,8 +1785,9 @@ cmd_inspect_srs_tickets() {
           boardStatus:(if $status == "" then null else $status end),
           parentNumber:(if $parent == "" then null else $parent end),
           issueType:(if $type == "" or $type == "null" then null else $type end),
+          authorAssociation:(if $association == "" then null else $association end),
           url:$url,srsLinks:$links,frIds:$ids,amends:$amends
-        }]
+        } + (if $isParent == "true" then {isParent:true} else {} end)]
       ') || return 1
   done < <(printf '%s' "$candidates" | jq -c '.[]')
 

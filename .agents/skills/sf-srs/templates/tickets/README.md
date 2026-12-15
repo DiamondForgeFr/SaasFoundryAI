@@ -95,8 +95,8 @@ Produced by `renderStoryTicketBody(spec)` in this order:
 
 ## Amendment Story sections
 
-`renderAmendmentStoryBody(spec)` renders the Story that `spawn --amendment` files for an `srs:update` ticket. Line 1 is `<!-- sf-srs-amendment: #N -->`, which `inspect-srs-tickets` reads as `amends`.
-Then `## Objective`, `## Scope (Functional Requirements)`, one `## FR-ID — Title` per FR (an `[AC | Criterion | Change]` table, removed criteria quoted) and `## Specifications`.
+`renderAmendmentStoryBody(spec)` renders the `spawn --amendment` Story of an `srs:update` ticket. Line 1 is `<!-- sf-srs-amendment: #N -->` (`inspect-srs-tickets` reads it as `amends`). Then
+`## Objective`, `## Scope (Functional Requirements)`, one `## FR-ID — Title` per FR (an `[AC | Criterion | Change]` table, removed criteria quoted) and `## Specifications`.
 
 ## Task ticket sections
 

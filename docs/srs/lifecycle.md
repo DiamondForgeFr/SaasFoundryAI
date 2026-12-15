@@ -202,8 +202,11 @@ version in the same way. Spawning then files **one** Story, `SRS amendment #<n> 
 workflow-cli.sh transition-drafting <n> spawning --epic <feature> [--version <version>] [--fr <FR-A,FR-B>] --dry-run
 ```
 
-The Story goes under the Epic of the version that records the change. A Done Epic is never reopened (exit 10: pass `--ticket <open epic>`, or record the change on a later version); a re-run reuses the
-Story, and an `--fr` that names an FR with no `Changed for #<n>` line exits 2.
+The Story goes under the Epic of the version that records the change. A Done Epic, the version's or the one `--ticket` names, is never reopened (exit 10: pass `--ticket <open epic>`, or record the
+change on a later version); a re-run reuses the Story, and an `--fr` that names an FR with no `Changed for #<n>` line exits 2. The Story is found again by the marker its body opens with, and only when
+a maintainer wrote it or the board or an Epic holds it: the repository may be public, so any other ticket carrying the marker is ignored. A Scope or Business Value reworded on its own (`update-epic`)
+leaves no FR to deliver and spawns no Story. Applying a patch of the same ticket again completes the FR's `Changed for #<n>` line and never repeats it; a criterion replaced by its position is refused
+when the same patch removes an entry before it, since the position changes with the patch.
 
 ### Scope limits (intentional)
 
