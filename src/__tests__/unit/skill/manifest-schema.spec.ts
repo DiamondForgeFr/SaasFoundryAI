@@ -7,6 +7,7 @@ import { TICKET_DELIVERY_DECISIONS } from '../../../harness/delegation'
 import { ROUTING_EFFORTS, ROUTING_PROVIDERS, TASK_KINDS, routingOverrideIssues } from '../../../harness/routing-grid'
 import { SHELL_SHAPE_MODES } from '../../../harness/shell-guard-mode'
 import { SCAN_CHOICES } from '../../../installers/dependency-security-choice'
+import { LINE_LAND_MODES, LINE_SYNC_MODES, MILESTONE_BRANCH_PATTERN, STREAM_BRANCH_PATTERN, STREAM_NAME_PATTERN, readLineSettings } from '../../../lines/settings'
 import { REPORT_FORMATS, harnessScanDeclaration } from '../../../security/scan-declaration'
 import { SRS_EXEMPT_KINDS } from '../../../srs/ticket-gate'
 
@@ -89,7 +90,21 @@ describe('saasfoundry-manifest.schema.json — canonical shapes', () => {
         prTargetBranch: 'develop',
         releaseBranch: 'master',
         requireCodeReview: true,
-        branchNaming: { feature: 'feature/{N}-{description}', fix: 'fix/{N}-{description}', release: 'rc-{version}' },
+        branchNaming: {
+          feature: 'feature/{N}-{description}',
+          fix: 'fix/{N}-{description}',
+          release: 'rc-{version}',
+          milestone: 'milestone/{version}',
+          stream: 'stream/{name}'
+        },
+        lines: {
+          sync: 'rebase',
+          land: 'merge',
+          streams: [
+            { name: 'skylode', label: 'Skylode', milestones: ['Skylode 1', 'Skylode 2'] },
+            { name: 'platform', label: 'Platform' }
+          ]
+        },
         commitFormat: { pattern: '<type>(#<ticket>): <description>', requireTicket: true, types: ['feat', 'fix'] },
         statuses: [
           { name: 'Backlog', color: 'GRAY' },
@@ -485,5 +500,139 @@ describe('saasfoundry-manifest.schema.json — the recorded scan choice (#1387)'
 
   it('names exactly the two answers the command records', () => {
     expect(schema.definitions.dependencyScanChoice.properties.scan.enum).toEqual([...SCAN_CHOICES])
+  })
+})
+
+// The line settings are optional keys with a default as their absence (#1432, FR-LINES-001): no manifest version bump
+// and no numbered migration (migration-framework.md, "When NOT to add a migration").
+describe('saasfoundry-manifest.schema.json — the line settings (#1432)', () => {
+  const workflow = (extra: Record<string, unknown>) => ({ ...baseManifest, workflow: { tool: 'github-projects', ...extra } })
+  const withLines = (lines: unknown) => workflow({ lines })
+  const withNaming = (branchNaming: unknown) => workflow({ branchNaming })
+
+  // AC-1
+  describe('what it accepts', () => {
+    it('accepts a manifest that records none of the keys — the shape every existing project is in, so no migration', () => {
+      expect(validate(workflow({}))).toBe(true)
+      expect(validate(withLines({}))).toBe(true)
+      expect(validate(withNaming({ feature: 'feature/{N}-{description}', fix: 'fix/{N}-{description}', release: 'rc-{version}' }))).toBe(true)
+    })
+
+    it.each(LINE_SYNC_MODES)('accepts the %s sync', (sync) => {
+      expect(validate(withLines({ sync }))).toBe(true)
+    })
+
+    it.each(LINE_LAND_MODES)('accepts the %s land', (land) => {
+      expect(validate(withLines({ land }))).toBe(true)
+    })
+
+    it('accepts streams with a name and a label, and with or without milestones', () => {
+      expect(
+        validate(
+          withLines({
+            streams: [
+              { name: 'skylode', label: 'Skylode', milestones: ['Skylode 1', 'v1.6.0'] },
+              { name: 'platform-2', label: 'Platform' },
+              { name: 'empty', label: 'Empty', milestones: [] }
+            ]
+          })
+        )
+      ).toBe(true)
+      expect(validate(withLines({ streams: [] }))).toBe(true)
+    })
+
+    it.each([
+      ['milestone', 'milestone/{version}'],
+      ['milestone', 'ms-{version}'],
+      ['milestone', '{version}'],
+      ['stream', 'stream/{name}'],
+      ['stream', 'line/{name}/head']
+    ])('accepts the %s branch pattern %s', (key, pattern) => {
+      expect(validate(withNaming({ [key]: pattern }))).toBe(true)
+    })
+  })
+
+  // AC-1
+  describe('what it refuses', () => {
+    it.each([
+      ['an unknown sync', { sync: 'squash' }],
+      ['a sync with another case', { sync: 'Rebase' }],
+      ['an unknown land', { land: 'fast-forward' }],
+      ['a land that is a list', { land: ['merge'] }],
+      ['a sync that is a boolean', { sync: true }],
+      ['an unknown key of lines', { cadence: 'weekly' }],
+      ['the workflow.streams proposal of #1327, under lines', { stream: [] }],
+      ['streams that are not a list', { streams: { name: 'a', label: 'A' } }],
+      ['a stream without a label', { streams: [{ name: 'a' }] }],
+      ['a stream without a name', { streams: [{ label: 'A' }] }],
+      ['a blank label', { streams: [{ name: 'a', label: '  ' }] }],
+      ['an unknown key of a stream', { streams: [{ name: 'a', label: 'A', owner: 'someone' }] }],
+      ['milestones that are a string', { streams: [{ name: 'a', label: 'A', milestones: 'Skylode 1' }] }],
+      ['a blank milestone title', { streams: [{ name: 'a', label: 'A', milestones: [' '] }] }],
+      ['a repeated milestone title', { streams: [{ name: 'a', label: 'A', milestones: ['Skylode 1', 'Skylode 1'] }] }],
+      ['a stream that is a bare string', { streams: ['skylode'] }],
+      ['lines that are a bare string', 'rebase']
+    ])('refuses %s', (_, lines) => {
+      expect(validate(withLines(lines))).toBe(false)
+    })
+
+    it.each(['Skylode', 'sky lode', 'sky/lode', 'sky--lode', '-sky', 'sky-', '.sky', 'sky..lode', '', 'é'])('refuses the stream name %p', (name) => {
+      expect(validate(withLines({ streams: [{ name, label: 'S' }] }))).toBe(false)
+    })
+
+    it.each([
+      ['milestone', 'milestone/version'],
+      ['milestone', 'milestone/{version}/{version}'],
+      ['milestone', 'milestone/{name}'],
+      ['milestone', 'milestone/{version}-{N}'],
+      ['milestone', 'milestone/ {version}'],
+      ['milestone', 'milestone/{version'],
+      ['milestone', ''],
+      ['milestone', 7],
+      ['stream', 'stream/name'],
+      ['stream', 'stream/{name}-{name}'],
+      ['stream', 'stream/{version}'],
+      ['stream', 'stream/{name}/{description}']
+    ])('refuses the %s branch pattern %p', (key, pattern) => {
+      expect(validate(withNaming({ [key]: pattern }))).toBe(false)
+    })
+
+    it('still refuses an unknown branch kind: branchNaming keeps additionalProperties false', () => {
+      expect(validate(withNaming({ line: 'line/{version}' }))).toBe(false)
+    })
+  })
+
+  describe('the schema and the reader say the same thing', () => {
+    it('names exactly the values the reader accepts', () => {
+      const lines = schema.definitions.workflowConfig.properties.lines.properties
+      expect(lines.sync.enum).toEqual([...LINE_SYNC_MODES])
+      expect(lines.land.enum).toEqual([...LINE_LAND_MODES])
+    })
+
+    it('holds the same patterns as the reader', () => {
+      const naming = schema.definitions.workflowConfig.properties.branchNaming.properties
+      expect(new RegExp(naming.milestone.pattern).source).toBe(MILESTONE_BRANCH_PATTERN.source)
+      expect(new RegExp(naming.stream.pattern).source).toBe(STREAM_BRANCH_PATTERN.source)
+      expect(new RegExp(schema.definitions.lineStream.properties.name.pattern).source).toBe(STREAM_NAME_PATTERN.source)
+    })
+
+    // A hand-edited manifest is read without the schema (the CLI does not run it): whatever the schema refuses, the
+    // reader reports, and whatever the schema accepts, the reader reads without a word.
+    it.each([
+      ['no key', workflow({})],
+      ['every key', workflow({ branchNaming: { milestone: 'm/{version}', stream: 's/{name}' }, lines: { sync: 'merge', land: 'rebase', streams: [{ name: 'a', label: 'A', milestones: ['One'] }] } })],
+      ['an unknown sync', withLines({ sync: 'squash' })],
+      ['an unknown land', withLines({ land: 'Merge' })],
+      ['a stream without a label', withLines({ streams: [{ name: 'a' }] })],
+      ['a stream with a blank label', withLines({ streams: [{ name: 'a', label: ' ' }] })],
+      ['a stream name with a capital', withLines({ streams: [{ name: 'Sky', label: 'S' }] })],
+      ['milestones that are a string', withLines({ streams: [{ name: 'a', label: 'A', milestones: 'One' }] })],
+      ['a blank milestone', withLines({ streams: [{ name: 'a', label: 'A', milestones: [' '] }] })],
+      ['streams that are not a list', withLines({ streams: 'a' })],
+      ['a milestone pattern with no placeholder', withNaming({ milestone: 'milestone/x' })],
+      ['a stream pattern with two placeholders', withNaming({ stream: '{name}/{name}' })]
+    ])('agrees on %s', (_, manifest) => {
+      expect(readLineSettings(manifest).issues.length === 0).toBe(validate(manifest))
+    })
   })
 })
