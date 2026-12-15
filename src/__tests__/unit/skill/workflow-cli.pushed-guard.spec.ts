@@ -194,6 +194,61 @@ describe('sf-workflow CLI — pushed-commits guard (→ AI testing)', () => {
       expect(res.stderr).toContain('git pull --rebase')
     })
 
+    // #1441 — a rebase gives the pushed commits new ids: integrating origin first would duplicate every one of them
+    describe('a branch that was rebased here', () => {
+      /** develop moves on at origin, and the ticket branch is replayed on it: its commit is pushed, and now has another id. */
+      const rebaseOnMovedDevelop = () => {
+        const { repo } = sandbox
+        const pushed = repo.git(['rev-parse', 'HEAD'])
+        repo.git(['checkout', 'develop'])
+        repo.commit('moved-on.txt')
+        repo.git(['push', 'origin', 'develop'])
+        repo.git(['checkout', 'feature/42-add-stuff'])
+        repo.git(['rebase', 'develop'])
+        expect(repo.git(['rev-parse', 'HEAD'])).not.toBe(pushed)
+        return pushed
+      }
+
+      it('names git push --force-with-lease, pinned to origin copy, and not an integration of origin', async () => {
+        sandbox = await buildSandbox()
+        const pushed = rebaseOnMovedDevelop()
+        const res = await toAiTesting()
+        expect(res.code).toBe(2)
+        expect(res.stderr).toContain('holds the same work under other commit ids')
+        expect(res.stderr).toContain(`git push --force-with-lease=feature/42-add-stuff:${pushed} origin HEAD:feature/42-add-stuff`)
+        expect(res.stderr).not.toContain('Integrate origin first')
+        expect(statusCalls()).toEqual([])
+      })
+
+      it('says the same when it also carries a commit of its own after the rebase', async () => {
+        sandbox = await buildSandbox()
+        rebaseOnMovedDevelop()
+        sandbox.repo.commit('after-rebase.txt')
+        const res = await toAiTesting()
+        expect(res.code).toBe(2)
+        expect(res.stderr).toContain('holds the same work under other commit ids')
+      })
+
+      it('still asks to integrate origin first when origin has a commit that this branch does not hold, whatever its ids', async () => {
+        sandbox = await buildSandbox()
+        const { repo } = sandbox
+        const pushed = repo.git(['rev-parse', 'HEAD'])
+        repo.commit('theirs.txt')
+        repo.git(['push', 'origin', 'feature/42-add-stuff'])
+        repo.git(['reset', '--hard', pushed])
+        repo.git(['checkout', 'develop'])
+        repo.commit('moved-on.txt')
+        repo.git(['push', 'origin', 'develop'])
+        repo.git(['checkout', 'feature/42-add-stuff'])
+        repo.git(['rebase', 'develop'])
+        const res = await toAiTesting()
+        expect(res.code).toBe(2)
+        expect(res.stderr).toContain('does not contain')
+        expect(res.stderr).toContain('Integrate origin first')
+        expect(res.stderr).not.toContain('--force-with-lease')
+      })
+    })
+
     it('refuses when origin cannot be read: an unverifiable push is not a push', async () => {
       sandbox = await buildSandbox()
       sandbox.repo.git(['remote', 'set-url', 'origin', path.join(sandbox.repo.dir, 'no-such-origin.git')])
