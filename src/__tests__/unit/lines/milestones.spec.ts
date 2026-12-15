@@ -49,7 +49,7 @@ describe('parseMilestones', () => {
 
 describe('offlineMilestoneSource', () => {
   it('answers offline without asking anything', async () => {
-    expect(await offlineMilestoneSource.list()).toEqual({ ok: false, reason: 'offline', detail: expect.stringContaining('no network') })
+    expect(await offlineMilestoneSource.list()).toEqual({ ok: false, reason: 'offline', detail: expect.stringContaining('--no-network') })
   })
 })
 
