@@ -142,6 +142,46 @@ describe('github-projects CLI — SRS ticket inspection and recovery', () => {
     }
   })
 
+  // #1445 — a Story spawned for an amendment links the FR pages it amends; the spawner has to be able to tell it from the FR's own
+  it('reports the ticket an amendment Story was spawned for, and null for every other ticket', async () => {
+    const amendment = {
+      number: 14,
+      title: 'SRS amendment #2964 — FR-MAH-001, FR-MAH-002',
+      body: ['<!-- sf-srs-amendment: #2964 -->', '## FR-MAH-001', 'FR page: https://www.notion.so/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'].join('\n'),
+      state: 'open',
+      state_reason: null,
+      html_url: 'https://github.test/issues/14',
+      parent_issue_url: 'https://api.github.test/issues/42',
+      type: { name: 'sf-story' },
+      labels: []
+    }
+    // A marker spelled with other spacing still counts; a body that only mentions one does not
+    const spaced = {
+      ...amendment,
+      number: 15,
+      body: ['<!--sf-srs-amendment:#77-->', 'FR page: https://www.notion.so/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'].join('\n'),
+      html_url: 'https://github.test/issues/15'
+    }
+    const mention = { ...amendment, number: 16, title: 'Mentions a marker', body: 'The marker sf-srs-amendment: #88 is explained in FR-MAH-001', html_url: 'https://github.test/issues/16' }
+    const s = await sandbox([amendment, spaced, mention])
+    try {
+      const { stdout } = await execFileP(
+        '/bin/bash',
+        [CLI, 'inspect-srs-tickets', '42', '--fr', 'FR-MAH-001=https://www.notion.so/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', '--fr', 'FR-MAH-002=https://www.notion.so/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'],
+        { cwd: s.dir, env: s.env }
+      )
+      expect(JSON.parse(stdout).map((ticket: { number: string; amends: string | null }) => [ticket.number, ticket.amends])).toEqual([
+        ['10', null],
+        ['11', null],
+        ['14', '2964'],
+        ['15', '77'],
+        ['16', null]
+      ])
+    } finally {
+      await s.cleanup()
+    }
+  })
+
   // #952 — one search per FR spent GitHub's 30-a-minute search budget on a 17-FR version
   it('searches several FRs per query, within the search syntax limits', async () => {
     const s = await sandbox()

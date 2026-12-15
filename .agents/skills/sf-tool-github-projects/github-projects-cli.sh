@@ -1589,7 +1589,8 @@ cmd_list_incomplete_children() {
 # Return every issue that can influence SRS spawning under a delivery parent.
 # Native children are always included (open and closed); repository-wide issues
 # are added when their title/body contains a requested FR id or canonical page
-# identity. The spawner performs the final exact match and ambiguity checks.
+# identity. The spawner performs the final exact match and ambiguity checks. Each ticket
+# carries `amends`: the ticket number of the SRS amendment it was spawned for, or null.
 cmd_inspect_srs_tickets() {
   if [ "$#" -lt 3 ]; then
     echo "Usage: $0 inspect-srs-tickets <parent-ticket-number|--no-parent> --fr <FR-ID>=<page-url> [--fr ...]" >&2
@@ -1723,7 +1724,7 @@ cmd_inspect_srs_tickets() {
 
   while IFS= read -r issue; do
     [ -z "$issue" ] && continue
-    local number info status parent_url parent_number title body state state_reason url issue_type srs_links fr_ids
+    local number info status parent_url parent_number title body state state_reason url issue_type srs_links fr_ids amends
     number=$(printf '%s' "$issue" | jq -er '.number') || return 1
     info=$(query_project_item "$number") || {
       echo "Error: could not retrieve project status for SRS candidate #${number}." >&2
@@ -1749,17 +1750,20 @@ cmd_inspect_srs_tickets() {
       | [scan("FR-(?:[A-Za-z0-9]+-)+[0-9]+"; "i") | ascii_upcase]
       | unique
     ') || return 1
+    # The ticket an amendment Story was spawned for (#1445): its body carries <!-- sf-srs-amendment: #N -->.
+    # Such a Story links the FR pages it amends without being the Story of those FRs, so the spawner reads this to leave it out of its FR matching.
+    amends=$(printf '%s' "$body" | jq -Rsc '([scan("<!--[[:space:]]*sf-srs-amendment:[[:space:]]*#([0-9]+)[[:space:]]*-->")] | .[0][0]) // null') || return 1
     result=$(jq -cn \
       --argjson current "$result" --arg number "$number" --arg title "$title" --arg state "$state" --arg reason "$state_reason" \
       --arg status "$status" --arg parent "$parent_number" --arg type "${issue_type:-}" --arg url "$url" \
-      --argjson links "$srs_links" --argjson ids "$fr_ids" '
+      --argjson links "$srs_links" --argjson ids "$fr_ids" --argjson amends "$amends" '
         $current + [{
           number:$number,title:$title,state:$state,
           stateReason:(if $reason == "" then null else $reason end),
           boardStatus:(if $status == "" then null else $status end),
           parentNumber:(if $parent == "" then null else $parent end),
           issueType:(if $type == "" or $type == "null" then null else $type end),
-          url:$url,srsLinks:$links,frIds:$ids
+          url:$url,srsLinks:$links,frIds:$ids,amends:$amends
         }]
       ') || return 1
   done < <(printf '%s' "$candidates" | jq -c '.[]')

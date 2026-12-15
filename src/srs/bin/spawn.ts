@@ -10,6 +10,7 @@ import { EpicPageContent, FrPageContent, parseEpicPage, parseFrPage } from '../s
 import {
   canonicalSrsIdentity,
   ExistingSrsTicket,
+  isAmendmentTicket,
   isClosedAsNotPlanned,
   loadReconciliationPlan,
   matchExistingTickets,
@@ -678,7 +679,8 @@ export async function runSpawn(options: SpawnOptions, io: SpawnIO = defaultIO())
         const requirements = planned.map((item) => ({ frId: item.frId, title: item.title, frPageUrl: item.frPageUrl }))
         const candidates = io.inspectTickets(parentTicket, requirements)
         const expected = canonicalSrsIdentity(p.frPageUrl)
-        const recovered = candidates.filter((ticket) => !isClosedAsNotPlanned(ticket) && ticket.srsLinks.some((link) => canonicalSrsIdentity(link) === expected))
+        // An amendment Story links the page too, and is not the FR's Story (#1445)
+        const recovered = candidates.filter((ticket) => !isClosedAsNotPlanned(ticket) && !isAmendmentTicket(ticket) && ticket.srsLinks.some((link) => canonicalSrsIdentity(link) === expected))
         if (recovered.length === 1 && (!recovered[0].parentNumber || recovered[0].parentNumber === parentTicket)) {
           if (!recovered[0].parentNumber) io.linkSubtask(parentTicket, recovered[0].number)
           io.stdout(`  ↻ ${p.frId} → #${recovered[0].number} recovered after an uncertain create response\n`)

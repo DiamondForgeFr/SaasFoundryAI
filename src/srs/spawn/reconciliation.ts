@@ -45,6 +45,12 @@ export interface ExistingSrsTicket {
   url: string
   srsLinks: string[]
   /**
+   * The ticket an SRS amendment Story was spawned for: its body carries `<!-- sf-srs-amendment: #N -->`
+   * (#1445). Such a Story links the pages of the FRs it amends without being the Story of any of them.
+   * Absent from tickets inspected by a CLI that predates the field, which then all count as they always did.
+   */
+  amends?: string | null
+  /**
    * Every FR id the title or the body names. A body cites other FRs as a matter of course
    * (scope, acceptance criteria, dependencies), so ownership is never read from this list:
    * see `declaredFrIds` (#1117).
@@ -196,8 +202,16 @@ function isAggregateEpic(ticket: ExistingSrsTicket): boolean {
   return ticket.issueType?.toLowerCase() === 'sf-epic'
 }
 
+/**
+ * A Story spawned for an amendment (#1445) links the FR pages it amends, as the FR's own Story does,
+ * but it is not that Story: matched as such, it would make every later spawn of the version ambiguous.
+ */
+export function isAmendmentTicket(ticket: ExistingSrsTicket): boolean {
+  return Boolean(ticket.amends)
+}
+
 function isFrDeliveryTicket(ticket: ExistingSrsTicket): boolean {
-  return !isAggregateEpic(ticket) && !isClosedAsNotPlanned(ticket)
+  return !isAggregateEpic(ticket) && !isAmendmentTicket(ticket) && !isClosedAsNotPlanned(ticket)
 }
 
 function canonicalMatches(requirement: ReconciliationRequirement, tickets: ExistingSrsTicket[]): ExistingSrsTicket[] {
@@ -214,7 +228,7 @@ export function findTicketsForFr(requirement: ReconciliationRequirement, tickets
 
 /** The tickets closed as not planned that carry this FR's page, so a preview can say it left them out. */
 function ignoredMatches(requirement: ReconciliationRequirement, tickets: ExistingSrsTicket[]): ExistingSrsTicket[] {
-  return tickets.filter((ticket) => !isAggregateEpic(ticket) && isClosedAsNotPlanned(ticket) && matchesCanonicalPage(ticket, requirement))
+  return tickets.filter((ticket) => !isAggregateEpic(ticket) && !isAmendmentTicket(ticket) && isClosedAsNotPlanned(ticket) && matchesCanonicalPage(ticket, requirement))
 }
 
 function ambiguousPageReason(frId: string, exact: ExistingSrsTicket[]): string | undefined {
