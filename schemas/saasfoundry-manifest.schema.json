@@ -432,6 +432,30 @@
         "releaseBranch": {
           "type": "string"
         },
+        "lines": {
+          "type": "object",
+          "description": "The stable settings of lines (#1432): how a line is kept current and how a milestone lands, never the lines themselves (each line branch carries its own copy of the manifest, so a transient line recorded here would make the copies diverge). Every key is optional and absence means the default, so a manifest written before them keeps validating and needs no migration.",
+          "additionalProperties": false,
+          "properties": {
+            "sync": {
+              "type": "string",
+              "enum": ["rebase", "merge"],
+              "description": "How a line is updated on the line before it. Absent means rebase."
+            },
+            "land": {
+              "type": "string",
+              "enum": ["merge", "rebase"],
+              "description": "How a milestone line lands on the working branch: a merge commit after a final rebase (merge), or a rebase for a fully linear history (rebase). Absent means merge. A ticket pull request into a line keeps the project's merge method."
+            },
+            "streams": {
+              "type": "array",
+              "description": "The work streams of the project. Absent means none. A stream name is unique in the list, which this schema cannot say: `sf workflow validate` reports a repeated one.",
+              "items": {
+                "$ref": "#/definitions/lineStream"
+              }
+            }
+          }
+        },
         "requireCodeReview": {
           "type": "boolean"
         },
@@ -449,6 +473,16 @@
             },
             "release": {
               "type": "string"
+            },
+            "milestone": {
+              "type": "string",
+              "pattern": "^[^{}\\s]*\\{version\\}[^{}\\s]*$",
+              "description": "Milestone line branch pattern: exactly one {version}, no other placeholder and no space. Absent means milestone/{version}. A release line stays release (rc-{version})."
+            },
+            "stream": {
+              "type": "string",
+              "pattern": "^[^{}\\s]*\\{name\\}[^{}\\s]*$",
+              "description": "Stream line branch pattern: exactly one {name} (the name of a workflow.lines.streams entry), no other placeholder and no space. Absent means stream/{name}."
             }
           }
         },
@@ -507,6 +541,32 @@
         "color": {
           "type": "string",
           "enum": ["GRAY", "YELLOW", "BLUE", "PURPLE", "ORANGE", "PINK", "GREEN", "RED"]
+        }
+      }
+    },
+    "lineStream": {
+      "type": "object",
+      "required": ["name", "label"],
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[a-z0-9]+([._-][a-z0-9]+)*$",
+          "description": "The slug of the stream, the {name} of its branch: lower-case letters and digits, joined by one '.', '_' or '-', so it is safe in a ref and in a label."
+        },
+        "label": {
+          "type": "string",
+          "pattern": "\\S",
+          "description": "The name people read for the stream."
+        },
+        "milestones": {
+          "type": "array",
+          "description": "The titles of the forge milestones the stream owns, as the forge spells them (a stream milestone is a free title, such as 'Skylode 1').",
+          "items": {
+            "type": "string",
+            "pattern": "\\S"
+          },
+          "uniqueItems": true
         }
       }
     },
