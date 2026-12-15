@@ -3118,13 +3118,43 @@ ${MILESTONE_VERSION_MARKER} ${version}"
       ;;
 
     list)
-      local state="open"
+      local state="open" as_json=0
       while [ $# -gt 0 ]; do
         case "$1" in
           --state) state=${2:-open}; shift 2 ;;
+          --json) as_json=1; shift ;;
           *) echo -e "${ERR_RED}milestone list: unknown flag $1${ERR_NC}" >&2; exit 1 ;;
         esac
       done
+
+      if [ "$as_json" = "1" ]; then
+        # The adapter contract the line resolver reads (#1433): one JSON array on stdout,
+        # [{"id","title","state","dueOn"}], and nothing else there. `id` is opaque (GitHub's
+        # number as a string: another adapter puts its own), `dueOn` is the UTC date
+        # YYYY-MM-DD or null, never the timestamp GitHub stores. Every page is read, so a
+        # repository with more than 100 milestones is not cut short. A failed call exits 1
+        # with no stdout: an empty array would read as "no milestone", which is a different answer.
+        case "$state" in
+          open | closed | all) ;;
+          *)
+            echo -e "${ERR_RED}milestone list: --state must be open, closed or all, got \"${state}\".${ERR_NC}" >&2
+            exit 1
+            ;;
+        esac
+        local lines errors
+        errors=$(mktemp)
+        lines=$(gh api "repos/${repo}/milestones?state=${state}&per_page=100" --paginate --jq \
+          '.[] | {id: (.number | tostring), title: .title, state: .state, dueOn: (if .due_on then (.due_on | split("T")[0]) else null end)}' 2>"$errors") || {
+          echo -e "${ERR_RED}milestone list: could not read the milestones of ${repo}.${ERR_NC}" >&2
+          cat "$errors" >&2
+          rm -f "$errors"
+          exit 1
+        }
+        rm -f "$errors"
+        printf '%s\n' "$lines" | jq -s '.'
+        exit $?
+      fi
+
       gh api "repos/${repo}/milestones?state=${state}&per_page=100" --jq \
         '.[] | "\(.title)\t\(.state)\t\(.closed_issues)/\(.open_issues + .closed_issues) closed"' 2>/dev/null
       ;;
@@ -3429,6 +3459,8 @@ print_usage() {
   echo "                                           Check the required local CI statuses on the ticket PR head (changes nothing)"
   echo "  list [status]                            List project items (optionally filtered)"
   echo "  milestone <sub> [args]                   create|list|show|scope|assign|associate|readiness"
+  echo "  milestone list [--state open|closed|all] [--json]"
+  echo "                                           --json prints [{\"id\",\"title\",\"state\",\"dueOn\"}] (dueOn: UTC YYYY-MM-DD or null)"
   echo "  cache-clear                              Drop the on-disk schema cache"
   echo "  ensure-issue-types [--dry-run]           Idempotently create missing issue types from .saasfoundry.json"
   echo "  assign-type <issue> <type>               Assign a native GitHub Issue Type (sf-epic|sf-story|sf-task|sf-issue)"

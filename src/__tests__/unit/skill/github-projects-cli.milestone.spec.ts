@@ -45,10 +45,12 @@ if [ "$1" = "api" ]; then
   target="$2"; shift 2
   jq_expr=""
   is_mutation=0
+  paginate=0
   milestone_field=""
   while [ $# -gt 0 ]; do
     case "$1" in
       --jq) jq_expr="$2"; shift 2 ;;
+      --paginate) paginate=1; shift ;;
       -X) is_mutation=1; shift 2 ;;
       -f|-F) is_mutation=1; case "$2" in milestone=*) milestone_field="\${2#milestone=}" ;; esac; shift 2 ;;
       *) shift ;;
@@ -72,11 +74,19 @@ if [ "$1" = "api" ]; then
   esac
   [ "$is_mutation" = "1" ] && exit 0
 
+  # \`gh api --paginate --jq\` runs the filter on each page and prints the results one page after the other.
+  if [ "$paginate" = "1" ] && [ -n "\${FAKE_MILESTONE_PAGES:-}" ]; then
+    printf '%s' "$FAKE_MILESTONE_PAGES" | jq -c '.[]' | while read -r page; do
+      printf '%s' "$page" | jq -c "$jq_expr"
+    done
+    exit 0
+  fi
+
   payload=""
   case "$target" in
     */issues/[0-9]*) [ -n "\${FAKE_ISSUE_FAIL:-}" ] && exit 1; payload="\${FAKE_ISSUE}" ;;
     */issues\\?*) payload="\${FAKE_ISSUES:-[]}" ;;
-    */milestones\\?*) payload="\${FAKE_MILESTONES:-[]}" ;;
+    */milestones\\?*) [ -n "\${FAKE_MILESTONES_FAIL:-}" ] && { echo "HTTP 403: rate limit exceeded" >&2; exit 1; }; payload="\${FAKE_MILESTONES:-[]}" ;;
     */milestones/*) payload=$(printf '%s' "\${FAKE_MILESTONES:-[]}" | jq -r '.[0] // {}') ;;
     *) payload="[]" ;;
   esac
@@ -103,8 +113,10 @@ exit 0
   return { dir, env, callLog, cleanup: () => rm(dir, { recursive: true, force: true }) }
 }
 
-async function run(box: Sandbox, args: string[]): Promise<Run> {
-  const child = execFile(BASH, [CLI, 'milestone', ...args], { env: box.env, cwd: box.dir })
+const run = (box: Sandbox, args: string[]): Promise<Run> => runCli(box, ['milestone', ...args])
+
+async function runCli(box: Sandbox, args: string[]): Promise<Run> {
+  const child = execFile(BASH, [CLI, ...args], { env: box.env, cwd: box.dir })
   const out: string[] = []
   const err: string[] = []
   child.stdout?.setEncoding('utf8')
@@ -145,6 +157,130 @@ describe('github-projects-cli.sh milestone', () => {
     } finally {
       await box.cleanup()
     }
+  })
+
+  // #1433 — the contract the line resolver reads: [{ id, title, state, dueOn }], whatever the tool behind the adapter is.
+  describe('list', () => {
+    it('keeps the text a person reads: title, state and how much is closed', async () => {
+      const box = await sandbox([milestone({ title: 'v1.6.0', closed_issues: 2, open_issues: 1 })])
+      try {
+        const res = await run(box, ['list'])
+        expect(res.code).toBe(0)
+        expect(res.stdout).toBe('v1.6.0\topen\t2/3 closed\n')
+        expect(calls(box)).toContain('state=open')
+        expect(calls(box)).not.toContain('--paginate')
+      } finally {
+        await box.cleanup()
+      }
+    })
+
+    describe('--json', () => {
+      it('prints one array of { id, title, state, dueOn } and nothing else on stdout', async () => {
+        const box = await sandbox([
+          milestone({ number: 15, title: 'v1.6.0', state: 'open', due_on: '2026-12-31T08:00:00Z' }),
+          milestone({ number: 12, title: 'v1.5.0', state: 'closed', due_on: '2026-11-27T00:00:00Z', description: 'ignored', open_issues: 4 })
+        ])
+        try {
+          const res = await run(box, ['list', '--state', 'all', '--json'])
+          expect(res.code).toBe(0)
+          expect(JSON.parse(res.stdout)).toEqual([
+            { id: '15', title: 'v1.6.0', state: 'open', dueOn: '2026-12-31' },
+            { id: '12', title: 'v1.5.0', state: 'closed', dueOn: '2026-11-27' }
+          ])
+          expect(res.stderr).toBe('')
+        } finally {
+          await box.cleanup()
+        }
+      })
+
+      it('gives the id as an opaque string and a milestone without a due date a null dueOn', async () => {
+        const box = await sandbox([milestone({ number: 7, title: 'next', due_on: null })])
+        try {
+          const [only] = JSON.parse((await run(box, ['list', '--json'])).stdout)
+          expect(only).toEqual({ id: '7', title: 'next', state: 'open', dueOn: null })
+          expect(typeof only.id).toBe('string')
+        } finally {
+          await box.cleanup()
+        }
+      })
+
+      it('prints an empty array when the repository has no milestone', async () => {
+        const box = await sandbox([])
+        try {
+          const res = await run(box, ['list', '--state', 'all', '--json'])
+          expect(res.code).toBe(0)
+          expect(JSON.parse(res.stdout)).toEqual([])
+        } finally {
+          await box.cleanup()
+        }
+      })
+
+      it('asks the API for the state it was given, and for every page', async () => {
+        const box = await sandbox([])
+        try {
+          await run(box, ['list', '--state', 'closed', '--json'])
+          expect(calls(box)).toContain('state=closed')
+          expect(calls(box)).toContain('--paginate')
+        } finally {
+          await box.cleanup()
+        }
+      })
+
+      it('merges the pages into one array, so a hundred and first milestone is not lost', async () => {
+        const box = await sandbox([])
+        box.env.FAKE_MILESTONE_PAGES = JSON.stringify([
+          [milestone({ number: 1, title: 'v1.0.0', due_on: '2026-01-31T08:00:00Z' }), milestone({ number: 2, title: 'v1.1.0' })],
+          [milestone({ number: 3, title: 'v1.2.0', due_on: '2026-03-31T08:00:00Z' })]
+        ])
+        try {
+          const res = await run(box, ['list', '--state', 'all', '--json'])
+          expect(res.code).toBe(0)
+          expect((JSON.parse(res.stdout) as Array<{ title: string }>).map((entry) => entry.title)).toEqual(['v1.0.0', 'v1.1.0', 'v1.2.0'])
+        } finally {
+          await box.cleanup()
+        }
+      })
+
+      it('fails with exit 1 and no stdout when the API call fails, never an empty array', async () => {
+        // "[]" would say there is no milestone: the resolver would read a rate limit as a repository with no release.
+        const box = await sandbox([milestone()])
+        box.env.FAKE_MILESTONES_FAIL = '1'
+        try {
+          const res = await run(box, ['list', '--state', 'all', '--json'])
+          expect(res.code).toBe(1)
+          expect(res.stdout).toBe('')
+          expect(res.stderr).toContain('could not read the milestones of FakeOrg/fake-repo')
+          expect(res.stderr).toContain('rate limit exceeded')
+        } finally {
+          await box.cleanup()
+        }
+      })
+
+      it('refuses a state GitHub does not know before any API call', async () => {
+        const box = await sandbox([milestone()])
+        try {
+          const res = await run(box, ['list', '--state', 'archived', '--json'])
+          expect(res.code).toBe(1)
+          expect(res.stderr).toContain('--state must be open, closed or all')
+          expect(res.stdout).toBe('')
+          expect(calls(box)).not.toContain('milestones')
+        } finally {
+          await box.cleanup()
+        }
+      })
+    })
+
+    it('names --json in its help line', async () => {
+      const box = await sandbox()
+      try {
+        const help = await runCli(box, ['help'])
+        expect(help.code).toBe(0)
+        expect(help.stdout).toContain('milestone list [--state open|closed|all] [--json]')
+        expect(help.stdout).toContain('[{"id","title","state","dueOn"}]')
+      } finally {
+        await box.cleanup()
+      }
+    })
   })
 
   describe('create', () => {
