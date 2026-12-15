@@ -742,6 +742,282 @@ check_bundled_pr_parent_guard() {
 }
 
 # ───────────────────────────────────────────────────────────────────────────
+# Content identity — work is recognised by its content, never by its commit ids (#1441)
+# ───────────────────────────────────────────────────────────────────────────
+#
+# A rebase gives the same commits new ids and a squash lands a ticket as one new commit, so "is this commit an
+# ancestor of that branch" reads rebased or squashed work as missing. Every check that asks what one branch has and
+# another lacks goes through the helpers below: the sync-back and the release checks, the tickets of an RC branch,
+# the diagnosis of the pushed-commits guard, `work-present` and `content-behind`. They read ancestry first, which is
+# exact and free, then patch identity (`git cherry`, `git rev-list --cherry-pick`), which a rebase and a cherry-pick
+# keep; and, for a ticket merged by squash, the merged content of its pull request (`ticket_work_on`).
+#
+# They answer 0 (yes), 1 (no) or 2 (cannot be told: an object this clone lacks and cannot fetch, a shallow history it
+# cannot deepen). A caller refuses on 2 as on 1 and says which: an unknown is never "present". A merge that conflicted
+# and was resolved by hand changes the patch, so it reads absent, and a squash covering several tickets matches only
+# the ticket whose number its pull request resolves.
+
+# Makes the commits behind the refs $3… available in checkout $1, as far as origin has them: a ref `origin/<branch>`
+# is fetched (it is read fresh, never from a stale remote-tracking ref), any other ref only when the clone lacks it.
+# A shallow clone is deepened back to the ISO date $2, or fully when $2 is empty. Returns 2 when a ref is still missing.
+ensure_history() {
+  local dir=$1 since=$2 ref name
+  shift 2
+  local -a branches=() objects=()
+  for ref in "$@"; do
+    if [[ "$ref" == origin/* ]]; then
+      name=${ref#origin/}
+      branches+=("+refs/heads/${name}:refs/remotes/origin/${name}")
+    elif ! git -C "$dir" cat-file -e "${ref}^{commit}" 2>/dev/null </dev/null; then
+      objects+=("$ref")
+    fi
+  done
+  # The branches first, and deepened when the clone is shallow; a commit asked for by id in the same fetch would keep
+  # git from deepening them, so the commits are fetched apart, after.
+  if [[ ${#branches[@]} -gt 0 ]]; then
+    if [[ "$(git -C "$dir" rev-parse --is-shallow-repository 2>/dev/null </dev/null)" != true ]]; then
+      GIT_TERMINAL_PROMPT=0 git -C "$dir" fetch --quiet origin "${branches[@]}" 2>/dev/null </dev/null || return 2
+    elif [[ -n "$since" ]]; then
+      GIT_TERMINAL_PROMPT=0 git -C "$dir" fetch --quiet --shallow-since="$since" origin "${branches[@]}" 2>/dev/null </dev/null || return 2
+    else
+      GIT_TERMINAL_PROMPT=0 git -C "$dir" fetch --quiet --unshallow origin "${branches[@]}" 2>/dev/null </dev/null || return 2
+    fi
+  fi
+  if [[ ${#objects[@]} -gt 0 ]]; then
+    GIT_TERMINAL_PROMPT=0 git -C "$dir" fetch --quiet origin "${objects[@]}" 2>/dev/null </dev/null || return 2
+  fi
+  for ref in "$@"; do
+    git -C "$dir" cat-file -e "${ref}^{commit}" 2>/dev/null </dev/null || return 2
+  done
+  return 0
+}
+
+# How many non-merge commits of $2 the history of $3 lacks, by content, printed. Zero when $3 contains $2, else the
+# commits of $2 that `git rev-list --cherry-pick` finds no patch-equivalent of in $3. Both are refs of checkout $1.
+# The mirror, with the two swapped, is how many commits $3 is behind $2. Returns 2, printing nothing, when it cannot be told.
+content_missing_count() {
+  local dir=$1 source=$2 target=$3 count
+  git -C "$dir" cat-file -e "${source}^{commit}" 2>/dev/null </dev/null || return 2
+  git -C "$dir" cat-file -e "${target}^{commit}" 2>/dev/null </dev/null || return 2
+  if git -C "$dir" merge-base --is-ancestor "$source" "$target" 2>/dev/null </dev/null; then
+    echo 0
+    return 0
+  fi
+  count=$(git -C "$dir" rev-list --count --right-only --cherry-pick --no-merges "${target}...${source}" 2>/dev/null </dev/null) || return 2
+  echo "$count"
+}
+
+# Whether what commit $2 brought in is on $3, both refs of checkout $1: 0 when $2 is an ancestor of $3 or when every
+# non-merge commit it adds has a patch-equivalent there, 1 when one has none, 2 when it cannot be told. A commit adds
+# itself; a merge commit adds what its second parent brought, and a merge whose parents this clone lacks is not
+# guessed at (a shallow history hides them, and an empty difference would read as "present").
+content_present() {
+  local dir=$1 commit=$2 target=$3 parents first second listing
+  git -C "$dir" cat-file -e "${commit}^{commit}" 2>/dev/null </dev/null || return 2
+  git -C "$dir" cat-file -e "${target}^{commit}" 2>/dev/null </dev/null || return 2
+  if git -C "$dir" merge-base --is-ancestor "$commit" "$target" 2>/dev/null </dev/null; then return 0; fi
+  parents=$(git -C "$dir" cat-file -p "$commit" 2>/dev/null </dev/null | sed -n 's/^parent //p')
+  first=$(printf '%s\n' "$parents" | sed -n 1p)
+  second=$(printf '%s\n' "$parents" | sed -n 2p)
+  if [[ -n "$second" ]]; then
+    git -C "$dir" cat-file -e "${second}^{commit}" 2>/dev/null </dev/null || return 2
+    git -C "$dir" cat-file -e "${first}^{commit}" 2>/dev/null </dev/null || return 2
+    listing=$(git -C "$dir" cherry "$target" "$second" "$first" 2>/dev/null </dev/null) || return 2
+  elif [[ -n "$first" ]] && git -C "$dir" cat-file -e "${first}^{commit}" 2>/dev/null </dev/null; then
+    listing=$(git -C "$dir" cherry "$target" "$commit" "$first" 2>/dev/null </dev/null) || return 2
+  else
+    # A root commit, or one whose parent a shallow clone has cut off: the commit alone
+    listing=$(git -C "$dir" cherry "$target" "$commit" 2>/dev/null </dev/null) || return 2
+  fi
+  if printf '%s\n' "$listing" | grep -q '^+'; then return 1; fi
+  return 0
+}
+
+# The subjects of the non-merge commits of $2 that none of the commits $3… has, by id or by content: one per line,
+# nothing when it has none. Returns 2 when $2 cannot be read.
+content_missing_subjects() {
+  local dir=$1 source=$2 target equal="" line
+  shift 2
+  git -C "$dir" cat-file -e "${source}^{commit}" 2>/dev/null </dev/null || return 2
+  for target in "$@"; do
+    equal+=$(git -C "$dir" cherry "$target" "$source" 2>/dev/null </dev/null | sed -n 's/^- //p')$'\n'
+  done
+  git -C "$dir" log --no-merges --format='%H %s' "$source" --not "$@" 2>/dev/null </dev/null | while read -r line; do
+    grep -qx "${line%% *}" <<<"$equal" || printf '%s\n' "${line#* }"
+  done
+}
+
+# Whether commit $2 is an ancestor of branch $3 of GitHub repository $1, as GitHub itself says it, for a commit this
+# clone does not have: 0, 1, or 2 when GitHub does not answer.
+github_ancestry() {
+  local repo=$1 commit=$2 branch=$3 status
+  [[ -n "$repo" ]] || return 2
+  status=$(gh api "repos/${repo}/compare/${commit}...${branch}" --jq .status 2>/dev/null </dev/null) || return 2
+  case "$status" in
+    identical | ahead) return 0 ;;
+    diverged | behind) return 1 ;;
+    *) return 2 ;;
+  esac
+}
+
+# The patch-id of the content a merged pull request landed ($1, from `gh pr diff`) against the non-merge commits that
+# branch $3 of checkout $2 committed at or after $4, the date it was merged: 0 when one has the same patch. A squash
+# on a line, then rebased onto the working branch, keeps its patch under another id; this finds it when the merge
+# commit itself is out of reach.
+pr_patch_on_branch() {
+  local number=$1 dir=$2 target=$3 merged_at=$4 patch_id
+  patch_id=$(gh pr diff "$number" 2>/dev/null </dev/null | git patch-id --stable 2>/dev/null | awk 'NR == 1 {print $1}')
+  [[ -n "$patch_id" ]] || return 1
+  git -C "$dir" log --no-merges -p --since="$merged_at" "$target" 2>/dev/null </dev/null \
+    | git patch-id --stable 2>/dev/null \
+    | awk -v id="$patch_id" '$1 == id {found = 1} END {exit found ? 0 : 1}'
+}
+
+# The merged pull requests that delivered ticket $1, whatever branch they went into (a line, the working branch): the
+# ones whose head branch follows the ticket's delivery naming, else the same-repository ones that resolve it (#1093).
+# One tab-separated line each: number, merge date, merge commit. Returns 2 when GitHub does not answer.
+merged_prs_of_ticket() {
+  local ticket=$1 payload
+  payload=$(gh pr list --state merged --limit 1000 \
+    --json number,headRefName,baseRefName,isCrossRepository,body,closingIssuesReferences,mergedAt,mergeCommit 2>/dev/null </dev/null) || return 2
+  printf '%s' "$payload" | jq -r --arg t "$ticket" --slurpfile manifest .saasfoundry.json \
+    "${DELIVERY_BRANCH_JQ_DEFS}${PR_RESOLVES_JQ_DEFS}${PR_OWN_BRANCH_JQ_DEFS}"'
+    . as $payload
+    | ($manifest[0].workflow.prTargetBranch // $manifest[0].workflow.workingBranch // "develop") as $delivery_branch
+    | ($manifest[0].workflow.releaseBranch // $manifest[0].mainBranch // "master") as $release_branch
+    | [$manifest[0].workflow.branchNaming.feature // "feature/{N}-{description}",
+       $manifest[0].workflow.branchNaming.fix // "fix/{N}-{description}"] as $naming
+    | [$naming[] | ticket_pattern($t)] as $patterns
+    | if ($payload | type) != "array" then error("Expected PR array") else $payload end
+    | [.[] | select((.mergedAt | type) == "string" and (.mergeCommit.oid | type) == "string" and (.mergeCommit.oid | test("^[0-9a-f]{40}$")))] as $merged
+    | [$merged[] | select(own_branch_pr($patterns; $delivery_branch; $release_branch; true))] as $own
+    | (if ($own | length) > 0 then $own
+       else [$merged[] | select(.isCrossRepository == false and .baseRefName != $release_branch and resolves_ticket($t))] end)
+    | sort_by(.mergedAt)[] | "\(.number)\t\(.mergedAt)\t\(.mergeCommit.oid)"' 2>/dev/null || return 2
+}
+
+# Whether the work of ticket $1 is on branch $2 of origin, as checkout $3 reads it (the current directory by default),
+# whatever became of its commits: each merged pull request of the ticket must be there, by ancestry, by patch identity
+# of its merge commit, by GitHub's own ancestry for a commit this clone cannot fetch, or by the patch of its merged
+# content among what the branch committed since. Prints one line per pull request and returns 0 (all there), 1 (one is
+# missing, or the ticket has no merged pull request) or 2 (none missing, one cannot be told).
+ticket_work_on() {
+  local ticket=$1 branch=$2 dir=${3:-.} target records number merged_at oid since="" repo="" verdict absent=0 undecided=0 history_ok=true
+  local -a oids=()
+  target="origin/${branch}"
+  records=$(merged_prs_of_ticket "$ticket") || {
+    echo "The merged pull requests of #${ticket} could not be read." >&2
+    return 2
+  }
+  if [[ -z "$records" ]]; then
+    echo "#${ticket} has no merged pull request, so none of its work is on ${branch}."
+    return 1
+  fi
+  while IFS=$'\t' read -r number merged_at oid; do
+    if [[ -z "$since" || "$merged_at" < "$since" ]]; then since=$merged_at; fi
+    oids+=("$oid")
+  done <<<"$records"
+  ensure_history "$dir" "$since" "$target" "${oids[@]}" || history_ok=false
+  while IFS=$'\t' read -r number merged_at oid; do
+    verdict=2
+    if [[ "$history_ok" == true ]]; then
+      content_present "$dir" "$oid" "$target"
+      verdict=$?
+    fi
+    if [[ "$verdict" -eq 2 ]]; then
+      # The commit is out of reach: GitHub knows whether it is an ancestor of the branch
+      [[ -n "$repo" ]] || repo=${GITHUB_REPOSITORY:-$(gh repo view --json nameWithOwner --jq .nameWithOwner 2>/dev/null </dev/null)}
+      github_ancestry "$repo" "$oid" "$branch"
+      verdict=$?
+    fi
+    if [[ "$verdict" -ne 0 ]] && git -C "$dir" cat-file -e "${target}^{commit}" 2>/dev/null </dev/null && pr_patch_on_branch "$number" "$dir" "$target" "$merged_at"; then
+      verdict=0
+    fi
+    case "$verdict" in
+      0) echo "  #${ticket}, pull request #${number} (merged ${merged_at}): on ${branch}" ;;
+      1)
+        echo "  #${ticket}, pull request #${number} (merged ${merged_at}): not on ${branch}, by ancestry or by content"
+        absent=$((absent + 1))
+        ;;
+      *)
+        echo "  #${ticket}, pull request #${number} (merged ${merged_at}): cannot be told (its commits or ${branch} are out of reach)"
+        undecided=$((undecided + 1))
+        ;;
+    esac
+  done <<<"$records"
+  [[ "$absent" -eq 0 ]] || return 1
+  [[ "$undecided" -eq 0 ]] || return 2
+  return 0
+}
+
+# The ref of branch $2 of checkout $1 as origin has it, read fresh (and deepened when the clone is shallow); this
+# checkout's own branch of that name, with a warning, when origin cannot give it. Fails when neither exists.
+branch_ref() {
+  local dir=$1 name=$2
+  if ensure_history "$dir" "" "origin/${name}"; then
+    echo "origin/${name}"
+    return 0
+  fi
+  if git -C "$dir" rev-parse -q --verify "refs/heads/${name}^{commit}" >/dev/null 2>&1 </dev/null; then
+    echo -e "${ERR_YELLOW}⚠ origin has no ${name} that could be read: using the branch of this checkout.${ERR_NC}" >&2
+    echo "refs/heads/${name}"
+    return 0
+  fi
+  return 1
+}
+
+# `work-present <ticket> [<branch>]`: whether the work of the ticket is on the branch (the working branch by default),
+# by content (FR-LINES-010). Read-only. Exit 0 present, 1 absent, 2 cannot be told.
+work_present_command() {
+  local ticket=${1:-} branch=${2:-} verdict
+  if [[ ! "$ticket" =~ ^[1-9][0-9]*$ ]]; then
+    echo "Usage: workflow-cli.sh work-present <ticket-number> [<branch>]" >&2
+    return 1
+  fi
+  load_config
+  [[ -n "$branch" ]] || branch=$WORKING_BRANCH
+  if ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    echo -e "${ERR_RED}Error: this directory is not a git repository, so the work of #${ticket} cannot be looked for.${ERR_NC}" >&2
+    return 2
+  fi
+  echo "Work of #${ticket} on ${branch}:"
+  ticket_work_on "$ticket" "$branch" "$(pwd)"
+  verdict=$?
+  case "$verdict" in
+    0) echo "#${ticket} is on ${branch}." ;;
+    1) echo "#${ticket} is not (fully) on ${branch}." ;;
+    *) echo "Whether #${ticket} is on ${branch} cannot be told: see above." >&2 ;;
+  esac
+  return "$verdict"
+}
+
+# `content-behind <line> <previous>`: how many commits of branch <previous> branch <line> lacks, by content, with the
+# count by commit id for comparison (FR-LINES-010). Read-only. Exit 0 when it could be told (the count is the answer),
+# 2 when it could not.
+content_behind_command() {
+  local line=${1:-} previous=${2:-} dir ref_line ref_previous behind by_id
+  if [[ -z "$line" || -z "$previous" ]]; then
+    echo "Usage: workflow-cli.sh content-behind <line> <previous>" >&2
+    return 1
+  fi
+  if ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    echo -e "${ERR_RED}Error: this directory is not a git repository.${ERR_NC}" >&2
+    return 2
+  fi
+  dir=$(pwd)
+  ref_line=$(branch_ref "$dir" "$line") && ref_previous=$(branch_ref "$dir" "$previous") || {
+    echo -e "${ERR_RED}Error: ${line} and ${previous} must both be branches of origin or of this checkout.${ERR_NC}" >&2
+    return 2
+  }
+  behind=$(content_missing_count "$dir" "$ref_previous" "$ref_line") || {
+    echo -e "${ERR_RED}Error: what ${line} lacks of ${previous} cannot be told: a commit is out of reach of this clone.${ERR_NC}" >&2
+    return 2
+  }
+  by_id=$(git -C "$dir" rev-list --count --no-merges "${ref_line}..${ref_previous}" 2>/dev/null </dev/null) || by_id=unknown
+  echo "${behind} commit(s) of ${previous} missing from ${line} by content (${by_id} by commit id)"
+}
+
+# ───────────────────────────────────────────────────────────────────────────
 # Pushed-commits guard — AI Testing starts from work that is on the remote (#1104)
 # ───────────────────────────────────────────────────────────────────────────
 #
@@ -2443,6 +2719,15 @@ case "$COMMAND" in
     ai_status "$@"
     exit $?
     ;;
+  # Read-only: where work stands by its content, whatever became of its commits (#1441)
+  work-present)
+    work_present_command "$@"
+    exit $?
+    ;;
+  content-behind)
+    content_behind_command "$@"
+    exit $?
+    ;;
   # Workflow status commands
   status)
     TICKET=$1
@@ -3058,6 +3343,10 @@ case "$COMMAND" in
     echo "  validate <ticket>            Validate exit conditions"
     echo "  help                         Display skill documentation"
     echo ""
+    echo "Content identity (read-only: work is recognised by its content, after a rebase or a squash):"
+    echo "  work-present <ticket> [<branch>]  Whether the work of the ticket is on the branch (the working branch by default)"
+    echo "  content-behind <line> <previous>  How many commits of <previous> the line lacks, by content"
+    echo ""
     echo "Complexity commands:"
     echo "  detect-complexity <ticket>   Auto-suggest complexity level"
     echo "  retag <ticket> <complexity>  Change ticket complexity"
@@ -3112,7 +3401,7 @@ case "$COMMAND" in
   *)
     echo -e "${RED}Error: Unknown command '${COMMAND}'${NC}"
     echo ""
-    echo "Available commands: status, next, validate, help, detect-complexity, retag, prepare, test, bootstrap, create-ticket, create-subtask, create-epic, add-to-project, update-status, create-pr, ready-pr, draft-pr, local-ci-gate, sync-pr-review, ai-status, list, get-labels, set-ui, clear-ui, record-ui-validation, get-ui-validation, inspect-srs-tickets, link-subtask, unlink-subtask, transition-drafting"
+    echo "Available commands: status, next, validate, help, work-present, content-behind, detect-complexity, retag, prepare, test, bootstrap, create-ticket, create-subtask, create-epic, add-to-project, update-status, create-pr, ready-pr, draft-pr, local-ci-gate, sync-pr-review, ai-status, list, get-labels, set-ui, clear-ui, record-ui-validation, get-ui-validation, inspect-srs-tickets, link-subtask, unlink-subtask, transition-drafting"
     echo "Run 'workflow-cli.sh help' for usage details"
     exit 1
     ;;
