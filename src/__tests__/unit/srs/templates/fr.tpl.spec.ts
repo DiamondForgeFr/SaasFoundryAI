@@ -1,5 +1,5 @@
 import { FR_TITLE_SEPARATOR } from '../../../../builders/srs/constants'
-import { frPageUpdates, readFrDetail, renderFrPage } from '../../../../builders/srs/templates/pages/fr.tpl'
+import { FR_CHANGES_HEADING, frChangeAdditions, frChangeLine, frPageUpdates, parseFrChangeLines, readFrDetail, renderFrPage } from '../../../../builders/srs/templates/pages/fr.tpl'
 import { FrItem, FrSpec, PageBlock, TableBlock } from '../../../../builders/srs/types'
 
 function findTableAfterHeading(blocks: PageBlock[], headingText: string): TableBlock {
@@ -220,5 +220,45 @@ describe('frPageUpdates', () => {
 
   it('updates nothing for no field', () => {
     expect(frPageUpdates(fr, [], headings)).toEqual([])
+  })
+})
+
+// #1445 — the Changes section is what the spawner reads to know an FR was amended for a ticket
+describe('the Changes section of an FR page', () => {
+  it('words the line with the ticket, the change and the acceptance criteria it touched', () => {
+    expect(frChangeLine('2964', 'Amends FR-1 — wording')).toBe('Changed for #2964 — Amends FR-1 — wording')
+    expect(
+      frChangeLine('2964', 'Amends FR-1 — wording', [
+        { id: 'AC-2', kind: 'replaced' },
+        { id: 'AC-18', kind: 'added' }
+      ])
+    ).toBe('Changed for #2964 — Amends FR-1 — wording [acceptance criteria: AC-2 replaced, AC-18 added]')
+  })
+
+  it('does not give a second bracket to a change the caller already worded with one', () => {
+    const worded = 'Amends FR-1 [acceptance criteria: AC-3 replaced]'
+
+    expect(frChangeLine('2964', worded, [{ id: 'AC-9', kind: 'added' }])).toBe(`Changed for #2964 — ${worded}`)
+  })
+
+  it('reads the lines back, whatever the dash, and leaves out a line that is not a change', () => {
+    const records = parseFrChangeLines([
+      'Changed for #2964 — Amends FR-1 — wording [acceptance criteria: AC-2 replaced]',
+      'Changed for #12 - hyphen',
+      'Changed for 77 — no hash',
+      'Something else',
+      'Changed for #5 – en dash'
+    ])
+
+    expect(records.map((record) => [record.ticket, record.change, record.acChanges.length])).toEqual([
+      ['2964', 'Amends FR-1 — wording', 1],
+      ['12', 'hyphen', 0],
+      ['5', 'en dash', 0]
+    ])
+  })
+
+  it('is created at the end of a page that has no such section', () => {
+    expect(frChangeAdditions('Changed for #1 — x')).toEqual([{ kind: 'list-items', heading: FR_CHANGES_HEADING, items: ['Changed for #1 — x'], createAtEnd: true }])
+    expect(FR_CHANGES_HEADING).toBe('Changes')
   })
 })

@@ -1,9 +1,10 @@
+import { AcChange, AcEntry, normalizeAcId, readAcEntries, withoutAcChanges } from '../builders/srs/acceptance-criteria'
 import { stripOwnIdPrefix } from '../builders/srs/fr-title-format'
-import { featureFrUpdates, VERSION_HEADINGS, versionAmendmentAdditions, versionAmendmentLine, versionFrUpdates } from '../builders/srs/templates/pages/epic.tpl'
+import { featureFrUpdates, VERSION_HEADINGS, versionAmendmentAdditions, versionAmendmentLine, versionFrUpdates, withTicketRef } from '../builders/srs/templates/pages/epic.tpl'
 import { FR_FIELDS, FrField } from '../builders/srs/templates/pages/fr-fields'
-import { FrPageHeadings, frPageUpdates, readFrDetail } from '../builders/srs/templates/pages/fr.tpl'
+import { FR_CHANGES_HEADING, frChangeAdditions, frChangeLine, FrPageHeadings, frPageUpdates, readFrDetail } from '../builders/srs/templates/pages/fr.tpl'
 import { COMPLEXITIES, FrItem, isComplexity, Priority, RawContent, SectionUpdate, SectionUpdateOptions, SectionUpdateOutcome, SrsAdapter } from '../builders/srs/types'
-import { parseEpicPage } from './spawn/page-content'
+import { parseEpicPage, parseFrChanges } from './spawn/page-content'
 import { ExistingSrsTicket, findTicketsForFr, ReconciliationRequirement } from './spawn/reconciliation'
 import { parseFrPageTitle } from './tree/fr-title'
 import { SrsTreeFr } from './tree/walk'
@@ -38,10 +39,33 @@ const FIELD_LABELS: Record<FrChangeField, string> = {
   validationRules: 'validation rules'
 }
 
-/** A list changed by what it gains and loses, each entry matched by its exact text. */
+/**
+ * Which entry of a list an edit means: `id` is `AC-<n>` (an entry's own leading label, else its
+ * position; acceptance criteria only), `index` its 1-based position, `match` its exact text.
+ */
+export interface ListSelector {
+  id?: string
+  index?: number
+  match?: string
+}
+
+/** An entry that gets another text and keeps its place in the list. */
+export interface ListReplace extends ListSelector {
+  text: string
+}
+
+/** An entry removed by its exact text, or (acceptance criteria) by the label it carries. */
+export type ListRemove = string | { id: string }
+
+/**
+ * A list changed entry by entry: replacements first, each in place, then removals, then the
+ * additions at the end. Every entry is resolved against the list as the page holds it, so an
+ * entry is edited once per patch.
+ */
 export interface ListChange {
   add?: string[]
-  remove?: string[]
+  remove?: ListRemove[]
+  replace?: ListReplace[]
 }
 
 export interface FrChanges {
@@ -69,9 +93,18 @@ export interface UpdateFrPatch {
   pageId?: string
   /** The version page that records the change, for an FR of an earlier version amended during later work. */
   versionPageId?: string
+  /**
+   * The ticket the amendment is made for (#1445). With it the FR page gains a `Changed for #N` line
+   * in its Changes section and the version's change line ends with `(#N)`; `changes` may then be
+   * empty, and `change` alone records an amendment already applied.
+   */
+  ticket?: string
 }
 
-const PATCH_KEYS = ['kind', 'frId', 'changes', 'change', 'note', 'pageId', 'versionPageId']
+const PATCH_KEYS = ['kind', 'frId', 'changes', 'change', 'note', 'pageId', 'versionPageId', 'ticket']
+
+/** What the patch asks that the list cannot give: an unknown or ambiguous entry, an entry edited twice. Refused before any write. */
+class RefusedChange extends Error {}
 
 function fail(message: string): never {
   throw new Error(`apply-srs-update: update-fr ${message}`)
@@ -95,15 +128,54 @@ function listItems(value: unknown, label: string): string[] {
   })
 }
 
-function listChange(value: unknown, label: string): string[] | ListChange {
-  if (Array.isArray(value)) return listItems(value, label)
-  if (!isRecord(value)) return fail(`${label} must be an array (the whole list) or { "add": […], "remove": […] }`)
-  const unknown = Object.keys(value).filter((key) => key !== 'add' && key !== 'remove')
-  if (unknown.length > 0) return fail(`${label} has unknown key "${unknown[0]}" (expected "add" and/or "remove")`)
+/** An `id` written by the patch, as `AC-<n>`; only the acceptance criteria are addressed by id. */
+function acIdOf(value: unknown, label: string, byId: boolean): string {
+  if (!byId) return fail(`${label}: only acceptance criteria are addressed by "id"; address this entry by "index" or by its text`)
+  const id = typeof value === 'string' ? normalizeAcId(value) : undefined
+  return id ?? fail(`${label}.id must be an acceptance criterion id such as "AC-2" (got ${JSON.stringify(value)})`)
+}
+
+function replaceEntry(value: unknown, label: string, byId: boolean): ListReplace {
+  if (!isRecord(value)) return fail(`${label} must be an object { "id" | "index" | "match", "text" }`)
+  const unknown = Object.keys(value).find((key) => !['id', 'index', 'match', 'text'].includes(key))
+  if (unknown) return fail(`${label} has unknown key "${unknown}" (expected "id", "index" or "match", and "text")`)
+  const selectors = ['id', 'index', 'match'].filter((key) => value[key] !== undefined)
+  if (selectors.length !== 1) return fail(`${label} needs exactly one of "id", "index" or "match" to say which entry it replaces (got ${selectors.length === 0 ? 'none' : selectors.join(' and ')})`)
+  const text = requiredText(value.text, `${label}.text`)
+  if (text.includes('\n')) return fail(`${label}.text must be a single line: a list entry is one bullet`)
+  if (value.id !== undefined) return { id: acIdOf(value.id, label, byId), text }
+  if (value.index !== undefined) {
+    if (typeof value.index !== 'number' || !Number.isInteger(value.index) || value.index < 1) return fail(`${label}.index must be a position from 1 (got ${JSON.stringify(value.index)})`)
+    return { index: value.index, text }
+  }
+  return { match: requiredText(value.match, `${label}.match`), text }
+}
+
+function removeEntry(value: unknown, label: string, byId: boolean): ListRemove {
+  if (typeof value === 'string') return listItems([value], label)[0]
+  if (isRecord(value) && Object.keys(value).length === 1 && value.id !== undefined) return { id: acIdOf(value.id, label, byId) }
+  return fail(`${label} must be the exact text of an entry, or { "id": "AC-<n>" }`)
+}
+
+function listChange(value: unknown, label: string, byId: boolean): string[] | ListChange {
+  if (Array.isArray(value)) {
+    if (value.some(isRecord)) return fail(`${label} is a whole list when it is an array, and holds texts only; to edit entries use { "replace": […], "remove": […], "add": […] }`)
+    return listItems(value, label)
+  }
+  if (!isRecord(value)) return fail(`${label} must be an array (the whole list) or { "replace": […], "remove": […], "add": […] }`)
+  const unknown = Object.keys(value).filter((key) => key !== 'add' && key !== 'remove' && key !== 'replace')
+  if (unknown.length > 0) return fail(`${label} has unknown key "${unknown[0]}" (expected "replace", "remove" and/or "add")`)
   const change: ListChange = {}
+  const entries = (key: 'replace' | 'remove'): unknown[] => {
+    const list = value[key]
+    return Array.isArray(list) ? list : fail(`${label}.${key} must be an array`)
+  }
+  if (value.replace !== undefined) change.replace = entries('replace').map((entry, index) => replaceEntry(entry, `${label}.replace[${index}]`, byId))
+  if (value.remove !== undefined) change.remove = entries('remove').map((entry, index) => removeEntry(entry, `${label}.remove[${index}]`, byId))
   if (value.add !== undefined) change.add = listItems(value.add, `${label}.add`)
-  if (value.remove !== undefined) change.remove = listItems(value.remove, `${label}.remove`)
-  if ((change.add?.length ?? 0) === 0 && (change.remove?.length ?? 0) === 0) return fail(`${label} changes nothing: "add" and "remove" are both empty`)
+  if ((change.add?.length ?? 0) === 0 && (change.remove?.length ?? 0) === 0 && (change.replace?.length ?? 0) === 0) {
+    return fail(`${label} changes nothing: "replace", "remove" and "add" are all empty`)
+  }
   return change
 }
 
@@ -143,10 +215,22 @@ export function validateUpdateFrPatch(input: unknown): UpdateFrPatch {
     if (!isComplexity(raw.complexity)) fail(`\`changes.complexity\` must be one of ${COMPLEXITIES.join(', ')} (got ${JSON.stringify(raw.complexity)})`)
     changes.complexity = raw.complexity
   }
-  for (const field of LIST_FIELDS) if (raw[field] !== undefined) changes[field] = listChange(raw[field], `\`changes.${field}\``)
-  if (Object.keys(changes).length === 0) fail('has empty `changes`: name at least one field to change')
+  for (const field of LIST_FIELDS) if (raw[field] !== undefined) changes[field] = listChange(raw[field], `\`changes.${field}\``, field === 'acceptanceCriteria')
+
+  let ticket: string | undefined
+  if (input.ticket !== undefined) {
+    const written = typeof input.ticket === 'number' ? String(input.ticket) : typeof input.ticket === 'string' ? input.ticket.trim() : ''
+    const match = /^#?(\d+)$/.exec(written)
+    if (!match) return fail(`\`ticket\` must be a ticket number such as "2964" (got ${JSON.stringify(input.ticket)})`)
+    ticket = match[1]
+  }
+  if (Object.keys(changes).length === 0) {
+    if (!ticket) fail('has empty `changes`: name at least one field to change')
+    if (input.change === undefined) fail('records an amendment already applied (`changes` is empty, `ticket` is set) and needs `change`: the line to record')
+  }
 
   const patch: UpdateFrPatch = { kind: 'update-fr', frId, changes }
+  if (ticket) patch.ticket = ticket
   if (input.change !== undefined) {
     patch.change = requiredText(input.change, '`change`')
     if (patch.change.includes('\n')) fail('`change` must be a single line: it is one bullet of the version')
@@ -157,27 +241,111 @@ export function validateUpdateFrPatch(input: unknown): UpdateFrPatch {
   return patch
 }
 
-/** A list after a change: the whole new list, or the old one without what `remove` names and with what `add` brings. */
-export function mergeList(label: string, current: string[], change: string[] | ListChange): { next: string[]; warnings: string[] } {
-  if (Array.isArray(change)) return { next: change, warnings: [] }
-  const warnings: string[] = []
-  let next = [...current]
-  for (const item of change.remove ?? []) {
-    if (!next.some((existing) => existing.trim() === item)) warnings.push(`${label}: "${shorten(item)}" is not in the list, so nothing was removed`)
-    next = next.filter((existing) => existing.trim() !== item)
+export interface MergedList {
+  next: string[]
+  warnings: string[]
+  /** What the patch did to each criterion, for the Changes line: replaced, then removed, then added. Acceptance criteria only. */
+  edits: AcChange[]
+}
+
+/** The entries of `entries` a selector means. Zero or several is a refusal that says so. */
+function entryFor(label: string, entries: AcEntry[], selector: ListSelector): number {
+  const named = entries.length === 0 ? 'no entries' : entries.map((entry) => entry.id).join(', ')
+  if (selector.index !== undefined) {
+    if (selector.index > entries.length) throw new RefusedChange(`${label}: index ${selector.index} is out of range, the list has ${entries.length} entr${entries.length === 1 ? 'y' : 'ies'}`)
+    return selector.index - 1
   }
-  for (const item of change.add ?? []) if (!next.some((existing) => existing.trim() === item)) next.push(item)
-  return { next, warnings }
+  const found = entries.filter((entry) => (selector.id !== undefined ? entry.id === selector.id : entry.text.trim() === selector.match))
+  const wanted = selector.id ?? `"${shorten(selector.match ?? '')}"`
+  if (found.length === 0) throw new RefusedChange(`${label}: ${wanted} is not in the list (it holds ${named})`)
+  if (found.length > 1) throw new RefusedChange(`${label}: ${wanted} names ${found.length} entries (positions ${found.map((entry) => entry.position).join(', ')}); address one by "index"`)
+  return found[0].position - 1
+}
+
+/**
+ * A list after a change: the whole new list, or the old one with its replaced entries rewritten in
+ * place, without what `remove` names and with what `add` brings at the end. An entry that is
+ * addressed twice, or that no entry answers to, is refused: nothing is written.
+ */
+export function mergeList(label: string, current: string[], change: string[] | ListChange, byId = false): MergedList {
+  if (Array.isArray(change)) return { next: change, warnings: [], edits: [] }
+  const warnings: string[] = []
+  const entries = readAcEntries(current)
+  const claimed = new Map<number, string>()
+  const claim = (index: number, by: string): void => {
+    const earlier = claimed.get(index)
+    if (earlier) throw new RefusedChange(`${label}: entry ${index + 1} is edited twice (${earlier}, then ${by}); one patch edits an entry once`)
+    claimed.set(index, by)
+  }
+
+  const replaced = new Map<number, string>()
+  for (const entry of change.replace ?? []) {
+    const index = entryFor(label, entries, entry)
+    claim(index, 'replace')
+    const old = entries[index]
+    // The label an entry opens with is how it is addressed: a replacement without one keeps it
+    const keepsLabel = old.labelled && !readAcEntries([entry.text])[0].labelled
+    replaced.set(index, keepsLabel ? `${old.prefix}${entry.text}` : entry.text)
+  }
+
+  const removed = new Set<number>()
+  const removedFor: string[] = []
+  for (const item of change.remove ?? []) {
+    if (typeof item === 'string') {
+      const matching = entries.filter((entry) => entry.text.trim() === item)
+      if (matching.length === 0) warnings.push(`${label}: "${shorten(item)}" is not in the list, so nothing was removed`)
+      for (const entry of matching) {
+        claim(entry.position - 1, 'remove')
+        removed.add(entry.position - 1)
+        removedFor.push(entry.id)
+      }
+      continue
+    }
+    // A position moves when an entry before it goes: only the label an entry carries names it for good
+    const same = entries.filter((entry) => entry.id === item.id)
+    const labelled = same.filter((entry) => entry.labelled)
+    if (same.length > 0 && labelled.length === 0) {
+      throw new RefusedChange(`${label}: ${item.id} is the position of an entry that carries no label, and a position names another entry once one before it is removed. Remove it by its text.`)
+    }
+    if (labelled.length > 1) throw new RefusedChange(`${label}: ${item.id} names ${labelled.length} entries (positions ${labelled.map((entry) => entry.position).join(', ')}); remove one by its text`)
+    if (labelled.length === 0) {
+      warnings.push(`${label}: ${item.id} is not in the list, so nothing was removed`)
+      continue
+    }
+    claim(labelled[0].position - 1, 'remove')
+    removed.add(labelled[0].position - 1)
+    removedFor.push(labelled[0].id)
+  }
+
+  const next = current.flatMap((text, index) => (removed.has(index) ? [] : [replaced.get(index) ?? text]))
+  const added: string[] = []
+  for (const item of change.add ?? []) {
+    if (!next.some((existing) => existing.trim() === item)) next.push(item)
+    added.push(item)
+  }
+
+  const edits: AcChange[] = []
+  if (byId) {
+    for (const index of [...replaced.keys()].sort((a, b) => a - b)) edits.push({ id: entries[index].id, kind: 'replaced' })
+    for (const index of [...removed].sort((a, b) => a - b)) edits.push({ id: entries[index].id, kind: 'removed', was: entries[index].text.slice(entries[index].prefix.length).trim() })
+    const after = readAcEntries(next)
+    for (const item of added) {
+      const entry = after.find((candidate) => candidate.text.trim() === item)
+      if (entry) edits.push({ id: entry.id, kind: 'added' })
+    }
+  }
+  return { next, warnings, edits }
 }
 
 function shorten(text: string): string {
   return text.length > 80 ? `${text.slice(0, 77)}…` : text
 }
 
-/** The FR as it reads once the patch is applied, and what the patch could not do. */
-export function applyChanges(before: FrItem, changes: FrChanges): { after: FrItem; warnings: string[] } {
+/** The FR as it reads once the patch is applied, what the patch could not do, and what it did to each acceptance criterion. */
+export function applyChanges(before: FrItem, changes: FrChanges): { after: FrItem; warnings: string[]; acEdits: AcChange[] } {
   const after: FrItem = { ...before }
   const warnings: string[] = []
+  let acEdits: AcChange[] = []
   if (changes.title !== undefined) after.title = changes.title
   for (const field of TEXT_FIELDS) if (changes[field] !== undefined) after[field] = changes[field]
   if (changes.priority !== undefined) after.priority = changes.priority
@@ -185,11 +353,12 @@ export function applyChanges(before: FrItem, changes: FrChanges): { after: FrIte
   for (const field of LIST_FIELDS) {
     const change = changes[field]
     if (change === undefined) continue
-    const merged = mergeList(FIELD_LABELS[field], before[field] ?? [], change)
+    const merged = mergeList(FIELD_LABELS[field], before[field] ?? [], change, field === 'acceptanceCriteria')
     after[field] = merged.next
     warnings.push(...merged.warnings)
+    if (field === 'acceptanceCriteria') acEdits = merged.edits
   }
-  return { after, warnings }
+  return { after, warnings, acEdits }
 }
 
 /** What reverts the patch: the fields it names, as the FR held them. A field the FR left empty cannot be cleared again, so it is absent. */
@@ -235,6 +404,9 @@ export interface ChangedCell {
   after: string
 }
 
+/** `would-add` and `would-update` are what a dry run plans; `updated` is an existing line rewritten, `not-placed` a line the page could not take. */
+type LineStatus = 'added' | 'updated' | 'present' | 'would-add' | 'would-update' | 'not-placed'
+
 export interface UpdateFrResult {
   kind: 'update-fr'
   frId: string
@@ -245,8 +417,12 @@ export interface UpdateFrResult {
   changes: ChangedCell[]
   /** The fields as the FR held them: a revert patch's `changes`. */
   before: FrChanges
-  /** The line the version's "What changed in this version" gains. */
-  changeLine?: { pageId: string; versionTitle: string; text: string; status: 'added' | 'present' | 'would-add' | 'not-placed' }
+  /** The line the version's "What changed in this version" gains. `updated`: the same line without its `(#N)` was rewritten. */
+  changeLine?: { pageId: string; versionTitle: string; text: string; status: LineStatus }
+  /** The ticket the amendment is recorded for (#1445). */
+  ticket?: string
+  /** The `Changed for #N` line the FR page's Changes section gains. */
+  frChangeLine?: { pageId: string; text: string; status: LineStatus }
   warnings?: string[]
   /** What the patch did not reach and is left to do by hand. */
   notPlaced?: string[]
@@ -311,6 +487,7 @@ function buildSteps(fr: SrsTreeFr, item: FrItem, fields: readonly FrChangeField[
     describe: (cell) => {
       if (update.kind === 'heading') return 'FR page › heading'
       if (update.kind === 'title') return 'FR page › page title'
+      if (update.kind !== 'table-cells') return 'FR page'
       return update.heading === headings.summary ? `FR page › summary › ${cell}` : `FR page › ${update.rowKey}`
     }
   })
@@ -425,13 +602,25 @@ export async function applyUpdateFr(input: UpdateFrPatch, ctx: UpdateFrContext):
     recording = { pageId: location.versionPageId, title: location.versionTitle ?? '' }
   }
 
-  const layout = readFrPage(await adapter.fetchPage(fr.pageId), fr)
-  if ('error' in layout) return refuse(2, `${fr.id}: ${layout.error}, so it is not amended.`)
-  const { after, warnings } = applyChanges(layout.item, patch.changes)
-  const before = revertChanges(layout.item, patch.changes)
-
+  const page = await adapter.fetchPage(fr.pageId)
   const fields = FR_CHANGE_FIELDS.filter((field) => patch.changes[field] !== undefined)
-  const steps = buildSteps(fr, after, fields, layout.headings)
+  let amended: { after: FrItem; warnings: string[]; acEdits: AcChange[] } = { after: { id: fr.id, title: fr.title }, warnings: [], acEdits: [] }
+  let before: FrChanges = {}
+  let steps: Step[] = []
+  // A patch that records an amendment already applied changes no field, so the FR page needs no table to amend
+  if (fields.length > 0) {
+    const layout = readFrPage(page, fr)
+    if ('error' in layout) return refuse(2, `${fr.id}: ${layout.error}, so it is not amended.`)
+    try {
+      amended = applyChanges(layout.item, patch.changes)
+    } catch (error) {
+      if (error instanceof RefusedChange) return refuse(2, `${fr.id}: ${error.message}. Nothing was written.`)
+      throw error
+    }
+    before = revertChanges(layout.item, patch.changes)
+    steps = buildSteps(fr, amended.after, fields, layout.headings)
+  }
+  const { after, warnings, acEdits } = amended
   const planned = await planSteps(updateSections, steps)
   const blocking = planned.filter(({ step, outcome }) => step.required && outcome.status === 'unplaced')
   if (blocking.length > 0) {
@@ -442,13 +631,14 @@ export async function applyUpdateFr(input: UpdateFrPatch, ctx: UpdateFrContext):
     .filter(({ step, outcome }) => !step.required && outcome.status === 'unplaced')
     .map(({ step, outcome }) => `${fr.id} on ${step.pageLabel}: ${outcome.reason} — change it by hand there.`)
 
-  const line = recording
-    ? versionAmendmentLine(
-        { id: fr.id, title: after.title },
-        fields.map((field) => FIELD_LABELS[field]),
-        patch.change
-      )
-    : undefined
+  // The change as worded; with a ticket the version's line ends with `(#N)` and the FR page records the amendment too (#1445)
+  const change = versionAmendmentLine(
+    { id: fr.id, title: after.title },
+    fields.map((field) => FIELD_LABELS[field]),
+    patch.change
+  )
+  const line = recording ? (patch.ticket ? withTicketRef(change, patch.ticket) : change) : undefined
+  const frLine = patch.ticket ? frChangeLine(patch.ticket, change, acEdits) : undefined
   if (!recording) notPlaced.push(`${fr.id}: no version page lists it, so no change line was recorded.`)
 
   const result: UpdateFrResult = {
@@ -458,22 +648,32 @@ export async function applyUpdateFr(input: UpdateFrPatch, ctx: UpdateFrContext):
     dryRun: ctx.dryRun,
     changes: planned.flatMap(changedCellsOf),
     before,
+    ...(patch.ticket ? { ticket: patch.ticket } : {}),
     ...(patch.note ? { note: patch.note } : {})
   }
   if (warnings.length > 0) result.warnings = warnings
 
+  // Whether the FR page already records the ticket's amendment: the ticket and the change decide, whatever
+  // acceptance criteria the line lists, so applying a patch again never adds a second line
+  const frRecorded = patch.ticket ? parseFrChanges(page).some((record) => record.ticket === patch.ticket && record.change === withoutAcChanges(change)) : true
+  const frLineNotPlaced = (): string => `${fr.id}: add this line to a "${FR_CHANGES_HEADING}" section of its page by hand — ${frLine}`
+
   if (ctx.dryRun) {
+    if (frLine && patch.ticket) result.frChangeLine = { pageId: fr.pageId, text: frLine, status: frRecorded ? 'present' : adapter.extendSections ? 'would-add' : 'not-placed' }
+    if (frLine && result.frChangeLine?.status === 'not-placed') notPlaced.push(frLineNotPlaced())
     if (recording && line) {
-      const present = await recordedLine(adapter, recording.pageId, line)
-      result.changeLine = { pageId: recording.pageId, versionTitle: recording.title, text: line, status: present === 'no-section' ? 'not-placed' : present ? 'present' : 'would-add' }
-      if (present === 'no-section') notPlaced.push(`${fr.id} on version "${recording.title}": no "${VERSION_HEADINGS.changes}" section — add the change line by hand.`)
+      const state = await versionLineState(adapter, recording.pageId, change, line)
+      const status: LineStatus = state === 'no-section' ? 'not-placed' : state === 'present' ? 'present' : state === 'rewrite' ? 'would-update' : 'would-add'
+      result.changeLine = { pageId: recording.pageId, versionTitle: recording.title, text: line, status }
+      if (state === 'no-section') notPlaced.push(`${fr.id} on version "${recording.title}": no "${VERSION_HEADINGS.changes}" section — add the change line by hand.`)
     }
   } else {
     const writes = planned.filter(({ outcome }) => outcome.status === 'updated')
     const applied: string[] = []
-    const stop = (error: unknown, at: PlannedStep | 'change line'): UpdateFrOutcome => {
+    const stop = (error: unknown, at: PlannedStep | 'FR Changes line' | 'change line'): UpdateFrOutcome => {
       const index = typeof at === 'string' ? writes.length : writes.indexOf(at)
-      const pending = [...writes.slice(index).map(describeStep), ...(recording && line ? ['version change line'] : [])].filter(Boolean)
+      const tail = [...(frLine && at !== 'change line' ? ['FR Changes line'] : []), ...(recording && line ? ['version change line'] : [])]
+      const pending = [...writes.slice(index).map(describeStep), ...tail].filter(Boolean)
       const message = messageOf(error)
       const failure: UpdateFrFailure = {
         kind: 'update-fr',
@@ -496,9 +696,17 @@ export async function applyUpdateFr(input: UpdateFrPatch, ctx: UpdateFrContext):
       }
       applied.push(describeStep(write))
     }
+    if (frLine) {
+      try {
+        result.frChangeLine = { pageId: fr.pageId, text: frLine, status: frRecorded ? 'present' : await writeFrChangeLine(adapter, fr.pageId, frLine) }
+        if (result.frChangeLine.status === 'not-placed') notPlaced.push(frLineNotPlaced())
+      } catch (error) {
+        return stop(error, 'FR Changes line')
+      }
+    }
     if (recording && line) {
       try {
-        result.changeLine = await writeChangeLine(adapter, recording, line)
+        result.changeLine = await writeChangeLine(adapter, updateSections, recording, change, line)
         if (result.changeLine.status === 'not-placed') notPlaced.push(`${fr.id} on version "${recording.title}": no "${VERSION_HEADINGS.changes}" section — add the change line by hand.`)
       } catch (error) {
         return stop(error, 'change line')
@@ -511,17 +719,42 @@ export async function applyUpdateFr(input: UpdateFrPatch, ctx: UpdateFrContext):
   return { code: 0, result }
 }
 
-/** Whether the version page already lists the line (or has no list to put it in). */
-async function recordedLine(adapter: SrsAdapter, versionPageId: string, line: string): Promise<boolean | 'no-section'> {
+/**
+ * What the version page holds of the line: `present`; `rewrite` when it holds the same change without
+ * its `(#N)`, which the ticket then completes in place; `absent`; or `no-section` when it has no list to put it in.
+ */
+async function versionLineState(adapter: SrsAdapter, versionPageId: string, change: string, line: string): Promise<'present' | 'rewrite' | 'absent' | 'no-section'> {
   const raw = await adapter.fetchPage(versionPageId)
   const section = VERSION_HEADINGS.changes.toLowerCase()
   if (!raw.blocks.some((block) => block.kind === 'heading' && block.text.trim().toLowerCase() === section)) return 'no-section'
-  return parseEpicPage(raw).changes.some((existing) => existing.trim() === line.trim())
+  const listed = parseEpicPage(raw).changes.map((existing) => existing.trim())
+  if (listed.includes(line.trim())) return 'present'
+  return line.trim() !== change.trim() && listed.includes(change.trim()) ? 'rewrite' : 'absent'
 }
 
-async function writeChangeLine(adapter: SrsAdapter, recording: { pageId: string; title: string }, line: string): Promise<NonNullable<UpdateFrResult['changeLine']>> {
+async function writeChangeLine(
+  adapter: SrsAdapter,
+  updateSections: UpdateSections,
+  recording: { pageId: string; title: string },
+  change: string,
+  line: string
+): Promise<NonNullable<UpdateFrResult['changeLine']>> {
   const base = { pageId: recording.pageId, versionTitle: recording.title, text: line }
+  // Read again at the write: the page may have been completed since the plan
+  const state = await versionLineState(adapter, recording.pageId, change, line)
+  if (state === 'present') return { ...base, status: 'present' }
+  if (state === 'no-section') return { ...base, status: 'not-placed' }
+  if (state === 'rewrite') {
+    const [outcome] = await updateSections(recording.pageId, [{ kind: 'list-item', heading: VERSION_HEADINGS.changes, from: change.trim(), text: line }])
+    return { ...base, status: outcome?.status === 'updated' ? 'updated' : outcome?.status === 'unchanged' ? 'present' : 'not-placed' }
+  }
   if (!adapter.extendSections) return { ...base, status: 'not-placed' }
   const [outcome] = await adapter.extendSections(recording.pageId, versionAmendmentAdditions(line))
   return { ...base, status: outcome === 'extended' ? 'added' : outcome === 'unchanged' ? 'present' : 'not-placed' }
+}
+
+async function writeFrChangeLine(adapter: SrsAdapter, pageId: string, line: string): Promise<LineStatus> {
+  if (!adapter.extendSections) return 'not-placed'
+  const [outcome] = await adapter.extendSections(pageId, frChangeAdditions(line))
+  return outcome === 'extended' ? 'added' : outcome === 'unchanged' ? 'present' : 'not-placed'
 }

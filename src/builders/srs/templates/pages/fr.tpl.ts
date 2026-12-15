@@ -1,8 +1,53 @@
+import { AcChange, formatAcChanges, parseAcChanges, withoutAcChanges } from '../../acceptance-criteria'
 import { composeFrTitle } from '../../fr-title-format'
-import { FrItem, FrSpec, isComplexity, PageBlock, PageContent, Priority, SectionUpdate } from '../../types'
+import { FrItem, FrSpec, isComplexity, PageBlock, PageContent, Priority, SectionAddition, SectionUpdate } from '../../types'
 import { FrField, listedCells } from './fr-fields'
 
 const EMPTY_CELL = '—'
+
+/**
+ * The section an FR page gains when a ticket amends the FR (#1445): one `Changed for #N` line per
+ * amendment. It is created at the end of the page the first time, and it is the evidence the
+ * spawner reads to know that the FR was amended for a ticket.
+ */
+export const FR_CHANGES_HEADING = 'Changes'
+
+/** `Changed for #2964 — Amends FR-X — title (priority) [acceptance criteria: AC-2 replaced]`. */
+export function frChangeLine(ticket: string, change: string, acChanges: AcChange[] = []): string {
+  const bracket = formatAcChanges(acChanges)
+  // A change the caller already worded with its own bracket is not given a second one
+  const worded = withoutAcChanges(change) !== change.trim()
+  return `Changed for #${ticket} — ${change}${bracket && !worded ? ` ${bracket}` : ''}`
+}
+
+export interface FrChangeRecord {
+  /** The ticket number, without `#`. */
+  ticket: string
+  /** The change as worded, without its acceptance-criteria bracket. */
+  change: string
+  /** The acceptance criteria the line says were replaced, added or removed. */
+  acChanges: AcChange[]
+  /** The whole line. */
+  line: string
+}
+
+const CHANGE_LINE = /^Changed for #(\d+)\s+[—–-]\s+(.+)$/s
+
+/** The `Changed for #N` lines of a page's Changes section, in their order; any other line is left out. */
+export function parseFrChangeLines(items: string[]): FrChangeRecord[] {
+  const records: FrChangeRecord[] = []
+  for (const item of items) {
+    const match = CHANGE_LINE.exec(item.trim())
+    if (!match) continue
+    records.push({ ticket: match[1], change: withoutAcChanges(match[2]), acChanges: parseAcChanges(match[2]), line: item.trim() })
+  }
+  return records
+}
+
+/** What an FR page needs to hold the line: the section at the end of the page when it has none. */
+export function frChangeAdditions(line: string): SectionAddition[] {
+  return [{ kind: 'list-items', heading: FR_CHANGES_HEADING, items: [line], createAtEnd: true }]
+}
 
 /** The heading of the first table of an FR page; the reader that amends a page finds it by this text. */
 export const FR_SUMMARY_HEADING = 'Summary'

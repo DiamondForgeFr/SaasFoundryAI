@@ -53,6 +53,20 @@ export function versionAmendmentLine(fr: Pick<FrItem, 'id' | 'title'>, fields: s
   return change?.trim() || `Amends ${fr.id} — ${fr.title}${fields.length > 0 ? ` (${fields.join(', ')})` : ''}`
 }
 
+/**
+ * The line "What changed" holds for a change made for a ticket (#1445): the line followed by `(#N)`.
+ * That suffix is how a later spawn finds the version that records the ticket's amendments.
+ */
+export function withTicketRef(line: string, ticket: string): string {
+  const text = line.trim()
+  return new RegExp(`\\(#${ticket}\\)$`).test(text) ? text : `${text} (#${ticket})`
+}
+
+/** The ticket numbers a "What changed" line names with a trailing `(#N)`. */
+export function ticketRefsOf(line: string): string[] {
+  return [...line.trim().matchAll(/\(#(\d+)\)/g)].map((match) => match[1])
+}
+
 /** The change line alone: an amended FR keeps its row in the version's FR table. */
 export function versionAmendmentAdditions(line: string): SectionAddition[] {
   return [{ kind: 'list-items', heading: VERSION_HEADINGS.changes, items: [line] }]

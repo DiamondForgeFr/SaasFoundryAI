@@ -24,6 +24,11 @@ import { rejectUnknownOption, runFromCommandLine, SrsUsageError } from './args'
 // version's FR table, its feature's FR table — and adds one line to the version's
 // change list. Nothing is appended. It needs an adapter that can amend a page; see
 // `../update-fr.ts`. `--dry-run` shows what it would change and writes nothing.
+//
+// With `"ticket": "<N>"` (#1445) the patch also leaves its trace: a `Changed for #N` line in the
+// FR page's Changes section and a `(#N)` at the end of the version's change line. A criterion is
+// replaced in place by its id (`{ replace: [{ id: "AC-2", text }] }`), and an empty `changes`
+// with a `ticket` and a `change` records an amendment already applied.
 export type SrsAddKind = 'add-ur' | 'add-fr' | 'add-ds' | 'add-tc' | 'add-nfr'
 export type SrsUpdateKind = SrsAddKind | 'update-fr'
 

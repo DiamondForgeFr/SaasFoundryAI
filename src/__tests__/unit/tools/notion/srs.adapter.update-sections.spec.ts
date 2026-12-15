@@ -265,6 +265,61 @@ describe('NotionSrsAdapter.updateSections', () => {
     })
   })
 
+  // #1445 — a change line made for a ticket completes the line the version already holds, instead of repeating it
+  describe('list-item', () => {
+    const li = (id: string, content: string) => ({ id, object: 'block', type: 'bulleted_list_item', bulleted_list_item: { rich_text: text(content) } })
+    const versionPage = [
+      h2('h-changes', 'What changed in this version'),
+      li('l-1', 'Adds FR-1 — One'),
+      li('l-2', 'Amends FR-1 — wording'),
+      h2('h-frs', 'Functional Requirements (FR)'),
+      li('l-3', 'Not in the section')
+    ]
+    const rewrite = { kind: 'list-item' as const, heading: 'What changed in this version', from: 'Amends FR-1 — wording', text: 'Amends FR-1 — wording (#2964)' }
+
+    it('rewrites the bullet in place and answers with the text it held', async () => {
+      const { adapter, blockUpdates } = fakeClient({ version: versionPage })
+
+      const [outcome] = await adapter.updateSections('version', [rewrite])
+
+      expect(outcome).toEqual({ status: 'updated', before: 'Amends FR-1 — wording' })
+      expect(blockUpdates).toEqual([{ block_id: 'l-2', bulleted_list_item: { rich_text: [{ type: 'text', text: { content: 'Amends FR-1 — wording (#2964)' } }] } }])
+    })
+
+    it('writes nothing when the section already holds the new text, even if it still holds the old one', async () => {
+      const both = [...versionPage.slice(0, 3), li('l-4', 'Amends FR-1 — wording (#2964)'), ...versionPage.slice(3)]
+      const { adapter, mutations } = fakeClient({ version: both })
+
+      const [outcome] = await adapter.updateSections('version', [rewrite])
+
+      expect(outcome.status).toBe('unchanged')
+      expect(mutations).toEqual([])
+    })
+
+    it('plans the rewrite on a dry run without making it', async () => {
+      const { adapter, mutations } = fakeClient({ version: versionPage })
+
+      const [outcome] = await adapter.updateSections('version', [rewrite], { dryRun: true })
+
+      expect(outcome.status).toBe('updated')
+      expect(mutations).toEqual([])
+    })
+
+    it('leaves unplaced a bullet the section does not hold, one under another heading, and a missing section', async () => {
+      const { adapter, mutations } = fakeClient({ version: versionPage })
+
+      const outcomes = await adapter.updateSections('version', [
+        { ...rewrite, from: 'Never written' },
+        { ...rewrite, from: 'Not in the section' },
+        { ...rewrite, heading: 'Glossary' }
+      ])
+
+      expect(outcomes.map((outcome) => outcome.status)).toEqual(['unplaced', 'unplaced', 'unplaced'])
+      expect(outcomes[0].reason).toContain('no "Never written" item under "What changed in this version"')
+      expect(mutations).toEqual([])
+    })
+  })
+
   it('answers each update in order', async () => {
     const { adapter } = fakeClient(frTables)
 
