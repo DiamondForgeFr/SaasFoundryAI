@@ -160,6 +160,43 @@ acceptent alors sa pull request RC **vérifiée fusionnée dans la branche de re
 ticket et se trouve sur la branche de release, sans autre pull request du ticket encore ouverte. Un checkout qui porte d'autres travaux, une réponse de GitHub en échec ou malformée, et toute ambiguïté
 refusent comme avant. Human testing exige toujours un brouillon ouvert : sur le parcours Team, un ticket de release en retard a donc besoin du label `nature:internal`, qu'il vous revient d'ajouter.
 
+### Le travail se reconnaît à son contenu
+
+Un rebase donne au même travail de nouveaux identifiants de commit, et un squash livre un ticket en un seul commit nouveau. Une vérification qui demande si un commit est un ancêtre d'une branche lit
+alors le travail rebasé ou squashé comme absent : une release livrée, un ticket fusionné dans une ligne puis rebasé sur la branche de travail, une ligne synchronisée avec `sync rebase`. Toute
+vérification qui compare ce qu'une branche a et ce qu'une autre n'a pas lit donc le **contenu**, l'ascendance d'abord parce qu'elle est exacte et gratuite :
+
+- **Les commits** sont comparés par identité de patch (`git cherry`, `git rev-list --cherry-pick`), que conservent un rebase et un cherry-pick.
+- **Un ticket** est sur une branche quand chacune de ses pull requests fusionnées, vers n'importe quelle base (une ligne comprise), l'est : par ascendance, par identité de patch de son merge commit,
+  par l'ascendance que donne GitHub lui-même pour un commit que ce clone ne peut pas récupérer, ou par le patch de son contenu fusionné parmi ce que la branche a commité depuis la fusion.
+
+Les vérifications qui s'en servent :
+
+| Vérification                                  | Ce qu'elle demande                                                                                                                                     |
+| --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Ticket de release, AI testing et In review    | Le merge commit de la release est sur la branche de release, ou chaque commit qu'il apporte y a un équivalent de patch (la comparaison GitHub d'abord) |
+| Ticket de release, Done (la synchronisation)  | La même chose pour la fusion de la branche de release dans la branche de travail                                                                       |
+| Le ticket d'une branche RC, sans pull request | Les commits qu'aucune base n'a, par identifiant ou par contenu, nomment le ticket                                                                      |
+| Garde-fou des commits poussés, AI testing     | La tête reste exacte (la porte de CI locale vérifie ce commit) ; le diagnostic distingue une branche réécrite d'une branche qu'origin a dépassée       |
+
+Le garde-fou des commits poussés dit `git push --force-with-lease=<branche>:<commit d'origin>` au lieu de « intégrez origin d'abord » quand chaque commit de la copie d'origin est dans le checkout sous
+d'autres identifiants : la branche a été rebasée ici, et intégrer origin dupliquerait chacun de ces commits. Le bail est épinglé au commit que le garde-fou a vu : le push de personne d'autre n'est
+perdu.
+
+Deux commandes en lecture seule montrent le résultat, et aucune permission d'agent n'est demandée pour elles :
+
+```bash
+# Le travail du ticket 42 est-il sur la branche de travail (ou sur la branche nommée) ? Sortie 0 présent, 1 absent, 2 indécidable
+.claude/skills/sf-workflow/workflow-cli.sh work-present 42
+.claude/skills/sf-workflow/workflow-cli.sh work-present 42 release/1.6
+# Combien de commits de la ligne précédente cette ligne n'a-t-elle pas, par contenu et par identifiant de commit ?
+.claude/skills/sf-workflow/workflow-cli.sh content-behind release/1.6 release/1.5
+```
+
+Une réponse est oui, non ou indécidable, et un garde-fou refuse sur les deux dernières. Un clone superficiel est approfondi (`--shallow-since` la plus ancienne fusion, sinon `--unshallow`) et refusé
+quand il ne peut pas l'être. Trois limites : un rebase dont le conflit a été résolu à la main change le patch et se lit comme absent ; un squash qui livre plusieurs tickets ne correspond qu'aux
+tickets que sa pull request résout (une ligne `Resolves #<ticket>` chacun) ; une comparaison GitHub qui ne répond pas reste un refus.
+
 ### La porte de CI locale
 
 Une pull request ouverte pour la revue (`create-pr` sans `--draft`), rendue prête (`ready-pr`) et un ticket passé en **Human testing** exigent que les statuts de CI locale du projet soient verts sur

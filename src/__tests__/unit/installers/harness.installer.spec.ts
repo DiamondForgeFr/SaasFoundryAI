@@ -113,6 +113,13 @@ describe('harness installer', () => {
       expect(again.permissions.allow).toHaveLength(1 + HARNESS_ALLOWED_COMMANDS.length)
     })
 
+    // #1441 — where work stands by its content: both only read git and the pull requests
+    it('allows the two content commands of the workflow CLI, read-only', () => {
+      expect(HARNESS_ALLOWED_COMMANDS).toEqual(
+        expect.arrayContaining(['Bash(.claude/skills/sf-workflow/workflow-cli.sh work-present *)', 'Bash(.claude/skills/sf-workflow/workflow-cli.sh content-behind *)'])
+      )
+    })
+
     it('allows only read-only harness commands, never ones that change a ticket, board or PR', () => {
       expect(HARNESS_ALLOWED_COMMANDS).toContain('Bash(.claude/skills/sf-workflow/workflow-cli.sh status *)')
       for (const mutating of ['update-status', 'create-subtask', 'create-ticket', 'create-pr', 'ready-pr', 'draft-pr', 'comment', 'milestone'])

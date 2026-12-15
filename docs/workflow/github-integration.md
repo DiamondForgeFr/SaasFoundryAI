@@ -166,6 +166,42 @@ request **verified merged into the release branch**: a pull request of this repo
 branch, with no pull request of the ticket still open. A checkout that holds other work, a GitHub answer that fails or is malformed, and any ambiguity refuse as before. Human testing keeps asking for
 an open draft, so on the Team route a late release ticket needs the `nature:internal` label, which is yours to add.
 
+### Work is recognised by its content
+
+A rebase gives the same work new commit ids, and a squash lands a ticket as one new commit. A check that asks whether a commit is an ancestor of a branch then reads rebased or squashed work as
+missing: a release shipped, a ticket merged into a line and rebased onto the working branch, a line synchronized with `sync rebase`. Every check that compares what one branch has with what another
+lacks therefore reads **content**, with ancestry first because it is exact and free:
+
+- **Commits** are compared by patch identity (`git cherry`, `git rev-list --cherry-pick`), which a rebase and a cherry-pick keep.
+- **A ticket** is on a branch when each of its merged pull requests, into any base (a line included), is: by ancestry, by patch identity of its merge commit, by GitHub's own ancestry for a commit this
+  clone cannot fetch, or by the patch of its merged content among what the branch committed since the merge.
+
+The checks that use it:
+
+| Check                                                    | What it asks                                                                                                                              |
+| -------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| Release ticket, AI testing and In review                 | The release merge commit is on the release branch, or every commit it brought in has a patch-equivalent there (GitHub's comparison first) |
+| Release ticket, Done (the synchronization)               | The same for the merge of the release branch into the working branch                                                                      |
+| The ticket an RC branch belongs to, with no pull request | The commits no base has, by id or by content, name the ticket                                                                             |
+| Pushed-commits guard, AI testing                         | The head stays exact (the local CI gate checks that commit); the diagnosis tells a rewritten branch from one origin has moved past        |
+
+The pushed-commits guard says `git push --force-with-lease=<branch>:<origin commit>` instead of "integrate origin first" when every commit of origin's copy is on the checkout under other ids: the
+branch was rebased here, and integrating origin would duplicate each of those commits. The lease is pinned to the commit the guard saw, so nobody else's push is lost.
+
+Two read-only commands show the result, and no agent permission is asked for them:
+
+```bash
+# Is the work of ticket 42 on the working branch (or on the branch named)? Exit 0 present, 1 absent, 2 cannot be told
+.claude/skills/sf-workflow/workflow-cli.sh work-present 42
+.claude/skills/sf-workflow/workflow-cli.sh work-present 42 release/1.6
+# How many commits of the line before does this line lack, by content and by commit id?
+.claude/skills/sf-workflow/workflow-cli.sh content-behind release/1.6 release/1.5
+```
+
+An answer is yes, no or cannot-tell, and a guard refuses on the last two. A shallow clone is deepened (`--shallow-since` the oldest merge, else `--unshallow`) and refused when it cannot be. Three
+limits hold: a rebase whose conflict was resolved by hand changes the patch and reads absent; a squash that delivers several tickets matches only the tickets its pull request resolves (one
+`Resolves #<ticket>` line each); and a GitHub comparison that does not answer stays a refusal.
+
 ### The local CI gate
 
 A pull request opened for review (`create-pr` without `--draft`), marked ready (`ready-pr`) and a ticket moved to **Human testing** need the project's local CI statuses green on the exact head commit
