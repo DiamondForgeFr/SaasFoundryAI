@@ -1,0 +1,424 @@
+import { AcChange, readAcEntries } from '../../builders/srs/acceptance-criteria'
+import { ticketRefsOf } from '../../builders/srs/templates/pages/epic.tpl'
+import { FrChangeRecord } from '../../builders/srs/templates/pages/fr.tpl'
+import { amendmentStoryTitle, renderAmendmentStoryBody } from '../../builders/srs/templates/tickets/story.tpl'
+import { AmendmentStoryFr, COMPLEXITIES, Complexity, PageRef, SrsAdapter } from '../../builders/srs/types'
+import type { SpawnIO, SpawnOptions } from '../bin/spawn'
+import { samePage } from '../page-key'
+import { parseFrPageTitle } from '../tree/fr-title'
+import { FrPageContent, parseEpicPage, parseFrPage } from './page-content'
+import { canonicalSrsIdentity, ExistingSrsTicket, isClosedAsNotPlanned, ReconciliationRequirement } from './reconciliation'
+
+// `spawn --amendment` (#1445): the Story of an `srs:update` ticket. The FRs amended for the ticket
+// keep the Story they were spawned with, whose body holds the text they had then; one Story, under the
+// Epic of the version that records the change, says what to deliver now. The evidence comes from the
+// SRS alone: an FR is amended for the ticket when its page holds a `Changed for #N` line, which
+// `update-fr` writes with its `ticket`. The Story is found again by the marker of its body, so a re-run
+// reuses it, and no FR matching ever mistakes it for the Story of an FR it links.
+
+/** The follow-up that will re-sync a Story from its FR; until then a body keeps the text it was spawned with. */
+const STORY_FOLLOW_UP = '#1057'
+
+export interface AmendmentRun {
+  options: SpawnOptions
+  io: SpawnIO
+  adapter: SrsAdapter
+  feature: { id: string; title: string; url?: string }
+  /** The pages under the feature: its version pages, or its FR pages when it holds them directly. */
+  children: PageRef[]
+}
+
+/** What stops the run, with the exit code the caller returns: every step that reads or checks throws it before anything is written. */
+class Refusal extends Error {
+  constructor(
+    readonly code: number,
+    readonly lines: string[]
+  ) {
+    super(lines[0])
+  }
+}
+
+interface FrSource {
+  page: PageRef
+  id: string
+  title: string
+  /** The version page the FR is listed under; absent when the feature holds its FRs directly. */
+  version?: PageRef
+}
+
+interface AmendedFr extends FrSource {
+  content: FrPageContent
+  records: FrChangeRecord[]
+}
+
+function isDone(ticket: ExistingSrsTicket): boolean {
+  return ticket.state === 'CLOSED' || (ticket.boardStatus ?? '').trim().toLowerCase() === 'done'
+}
+
+/**
+ * The Epics of a holder (a version, or a feature that holds its FRs directly), open or Done: found by the
+ * holder page link their body carries, which survives a page renamed since, then by their title. Several
+ * on the link are told apart by the title, as the spawn of a version does.
+ */
+function holderEpics(tickets: ExistingSrsTicket[], holderTitle: string, holderPageUrl: string | undefined): ExistingSrsTicket[] {
+  const epics = tickets.filter((ticket) => ticket.issueType?.toLowerCase() === 'sf-epic' && !isClosedAsNotPlanned(ticket))
+  const titled = (epic: ExistingSrsTicket): boolean => epic.title.trim() === holderTitle.trim()
+  if (holderPageUrl) {
+    const page = canonicalSrsIdentity(holderPageUrl)
+    const linked = epics.filter((epic) => epic.srsLinks.some((link) => canonicalSrsIdentity(link) === page))
+    const adopted = linked.length > 1 && linked.some(titled) ? linked.filter(titled) : linked
+    if (adopted.length > 0) return adopted
+  }
+  return epics.filter(titled)
+}
+
+function matchVersion(versions: PageRef[], requested: string): PageRef | undefined {
+  const needle = requested.trim().toLowerCase()
+  return versions.find((version) => version.title.trim().toLowerCase() === needle || version.id === requested || version.url === requested || samePage(version.id, requested))
+}
+
+function listVersions(versions: PageRef[]): string[] {
+  return versions.map((version) => `    ${version.title}${' '.repeat(Math.max(1, 36 - version.title.length))}${version.url}`)
+}
+
+function highest(levels: Array<Complexity | undefined>): Complexity | undefined {
+  const known = levels.filter((level): level is Complexity => level !== undefined)
+  return known.sort((a, b) => COMPLEXITIES.indexOf(b) - COMPLEXITIES.indexOf(a))[0]
+}
+
+function uniqueChanges(changes: AcChange[]): AcChange[] {
+  const seen = new Set<string>()
+  return changes.filter((change) => {
+    const key = `${change.id}|${change.kind}`
+    if (seen.has(key)) return false
+    seen.add(key)
+    return true
+  })
+}
+
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
+/** The FR pages the feature lists, with the version each sits under: the pool the amendments are looked for in. */
+async function listFrPages(adapter: SrsAdapter, children: PageRef[], versioned: boolean): Promise<FrSource[]> {
+  const sources: FrSource[] = []
+  const add = (page: PageRef, version?: PageRef): void => {
+    const parsed = parseFrPageTitle(page.title)
+    if (parsed) sources.push({ page, id: parsed.id, title: parsed.title, version })
+  }
+  try {
+    if (versioned) {
+      for (const version of children) for (const page of await adapter.listChildren(version.id)) add(page, version)
+    } else {
+      for (const page of children) add(page)
+    }
+  } catch (error) {
+    throw new Refusal(7, [`✗ spawn: listChildren failed — ${messageOf(error)}`])
+  }
+  return sources
+}
+
+/** The FRs named by `--fr`, each found once; every FR when none is named. */
+function narrow(sources: FrSource[], wanted: string[], featureTitle: string): FrSource[] {
+  if (wanted.length === 0) return sources
+  const chosen: FrSource[] = []
+  for (const id of wanted) {
+    const found = sources.filter((source) => source.id.toUpperCase() === id)
+    if (found.length === 0) throw new Refusal(2, [`✗ spawn: ${id} is not an FR page under « ${featureTitle} ».`])
+    if (found.length > 1) {
+      const where = found.map((source) => `« ${source.version?.title ?? 'no version'} »`).join(', ')
+      throw new Refusal(2, [`✗ spawn: ${id} is the id of ${found.length} FR pages (${where}): the amendment cannot be told apart. Nothing was created.`])
+    }
+    if (!chosen.includes(found[0])) chosen.push(found[0])
+  }
+  return chosen
+}
+
+/** Reads the candidates' pages and keeps those that record an amendment for the ticket. */
+async function readAmended(adapter: SrsAdapter, candidates: FrSource[], ticket: string, named: boolean, featureTitle: string): Promise<AmendedFr[]> {
+  const amended: AmendedFr[] = []
+  const unrecorded: string[] = []
+  try {
+    for (const source of candidates) {
+      const content = parseFrPage(await adapter.fetchPage(source.page.id))
+      const records = content.changes.filter((record) => record.ticket === ticket)
+      if (records.length > 0) amended.push({ ...source, content, records })
+      else unrecorded.push(source.id)
+    }
+  } catch (error) {
+    throw new Refusal(7, [`✗ spawn: could not read the SRS pages under « ${featureTitle} » — ${messageOf(error)}`, '  Nothing was created.'])
+  }
+  if (named && unrecorded.length > 0) {
+    throw new Refusal(2, [
+      `✗ spawn: ${unrecorded.join(', ')} ${unrecorded.length === 1 ? 'has' : 'have'} no "Changed for #${ticket}" line on ${unrecorded.length === 1 ? 'its page' : 'their pages'}.`,
+      `  An FR is spawned for an amendment once the SRS records it: apply an update-fr patch with "ticket": "${ticket}" (and "changes": {} with a "change" to record one already applied). Nothing was created.`
+    ])
+  }
+  if (amended.length === 0) {
+    throw new Refusal(2, [
+      `✗ spawn: no FR page of « ${featureTitle} » records an amendment for #${ticket} (no "Changed for #${ticket}" line).`,
+      `  Record each amendment with an update-fr patch carrying "ticket": "${ticket}", then spawn again. Nothing was created.`
+    ])
+  }
+  return amended.sort((a, b) => a.id.localeCompare(b.id))
+}
+
+/**
+ * The version whose Epic holds the Story: the one named by `--version`, else the one whose "What changed"
+ * ends a line with `(#N)`, else the version every amended FR belongs to. One run makes one Story under one
+ * Epic, so FRs amended on different versions are refused.
+ */
+async function selectVersion(adapter: SrsAdapter, versions: PageRef[], amended: AmendedFr[], ticket: string, options: SpawnOptions, featureTitle: string): Promise<PageRef> {
+  if (options.version) {
+    const match = matchVersion(versions, options.version)
+    if (!match) throw new Refusal(2, [`✗ spawn: no version "${options.version}" under « ${featureTitle} ». Available:`, '', ...listVersions(versions)])
+    return match
+  }
+  const recorded: PageRef[] = []
+  try {
+    for (const version of versions) {
+      const lines = parseEpicPage(await adapter.fetchPage(version.id)).changes
+      if (lines.some((line) => ticketRefsOf(line).includes(ticket))) recorded.push(version)
+    }
+  } catch (error) {
+    throw new Refusal(7, [`✗ spawn: could not read the version pages of « ${featureTitle} » — ${messageOf(error)}`, '  Nothing was created.'])
+  }
+  const hint = `  One run makes one Story under one Epic: pass --version <title> to choose the version whose Epic holds it.`
+  if (recorded.length === 1) return recorded[0]
+  if (recorded.length > 1) throw new Refusal(2, [`✗ spawn: the change for #${ticket} is recorded on several versions (${recorded.map((v) => `« ${v.title} »`).join(', ')}).`, hint])
+  // No version lists the ticket: the FRs' own versions decide, and must agree
+  const own = new Map(amended.flatMap((entry) => (entry.version ? [[entry.version.id, entry.version] as const] : [])))
+  if (own.size === 1) return [...own.values()][0]
+  throw new Refusal(2, [
+    `✗ spawn: the FRs amended for #${ticket} belong to ${own.size} versions (${[...own.values()].map((v) => `« ${v.title} »`).join(', ')}) and no version lists (#${ticket}).`,
+    hint
+  ])
+}
+
+function refusalOf(error: unknown): Refusal | undefined {
+  return error instanceof Refusal ? error : undefined
+}
+
+export async function runAmendmentSpawn(run: AmendmentRun): Promise<number> {
+  try {
+    return await spawnAmendment(run)
+  } catch (error) {
+    const refusal = refusalOf(error)
+    if (!refusal) throw error
+    for (const line of refusal.lines) run.io.stderr(`${line}\n`)
+    return refusal.code
+  }
+}
+
+async function spawnAmendment({ options, io, adapter, feature, children }: AmendmentRun): Promise<number> {
+  const ticket = options.draftingTicket
+  if (!ticket) throw new Refusal(2, ['✗ spawn: --amendment needs --drafting-ticket <n>, the ticket the amendments are made for.'])
+  if (options.reconciliationPlanPath) {
+    throw new Refusal(2, ['✗ spawn: --reconciliation-plan does not apply to --amendment: an amendment reconciles nothing, it follows what the FR pages record.'])
+  }
+  const versioned = children.some((child) => parseFrPageTitle(child.title) === null)
+  // As a version spawn does: loose FRs beside version pages belong to no version, so the amendment has no Epic to join
+  if (versioned && children.some((child) => parseFrPageTitle(child.title) !== null)) {
+    throw new Refusal(2, [
+      `✗ spawn: « ${feature.title} » mixes loose FR page(s) with version page(s).`,
+      "  Those FRs belong to no version. Run 'sf srs normalize --feature <url>' first, then spawn the amendment."
+    ])
+  }
+  if (!versioned && options.version) {
+    throw new Refusal(2, [`✗ spawn: « ${feature.title} » is not versioned — it holds its FR pages directly, so --version has nothing to select.`])
+  }
+
+  const sources = await listFrPages(adapter, children, versioned)
+  const wanted = (options.frIds ?? []).map((id) => id.toUpperCase())
+  const amended = await readAmended(adapter, narrow(sources, wanted, feature.title), ticket, wanted.length > 0, feature.title)
+
+  const version = versioned ? await selectVersion(adapter, children, amended, ticket, options, feature.title) : undefined
+  const holderTitle = version ? `${feature.title} - ${version.title}` : feature.title
+  const holderPageUrl = version?.url ?? feature.url
+
+  // The Epic is found as a version spawn finds it: from the FR pages its body lists
+  const requirementOf = (source: FrSource): ReconciliationRequirement => ({ frId: source.id, title: `${source.id}: ${source.title}`, frPageUrl: source.page.url })
+  const requirements = [
+    ...new Map([...sources.filter((source) => !version || source.version?.id === version.id), ...amended].map((source) => [`${source.id}|${source.page.url}`, requirementOf(source)])).values()
+  ]
+  let tickets: ExistingSrsTicket[]
+  try {
+    tickets = io.inspectTickets(options.ticket ?? null, requirements)
+  } catch (error) {
+    throw new Refusal(10, [`✗ spawn: reconciliation preflight failed — ${messageOf(error)}`, '  Nothing was created. Restore every evidence source or resolve the ambiguity, then retry.'])
+  }
+
+  const stories = tickets.filter((candidate) => candidate.amends === ticket && !isClosedAsNotPlanned(candidate))
+  if (stories.length > 1) {
+    throw new Refusal(10, [
+      `✗ spawn: reconciliation blocked — ${stories.map((story) => `#${story.number}`).join(', ')} all amend #${ticket}.`,
+      '  Keep one and close the others as not planned, then retry. Nothing was created.'
+    ])
+  }
+  const existing = stories[0]
+
+  const epics = holderEpics(tickets, holderTitle, holderPageUrl)
+  const open = epics.filter((epic) => !isDone(epic))
+  const done = epics.filter(isDone)
+  if (!options.ticket && open.length > 1) {
+    throw new Refusal(10, [`✗ spawn: « ${holderTitle} » has several open Epics (${open.map((epic) => `#${epic.number}`).join(', ')}); pass --ticket <n> to choose one`, '  Nothing was created.'])
+  }
+  let parent = options.ticket ?? open[0]?.number
+  if (existing?.parentNumber) {
+    if (parent && parent !== existing.parentNumber) {
+      throw new Refusal(10, [
+        `✗ spawn: reconciliation blocked — #${ticket} is amended by #${existing.number}, which already belongs to parent #${existing.parentNumber}; it will not be reparented implicitly.`,
+        '  Nothing was created.'
+      ])
+    }
+    // The Story already hangs where it belongs, a Done Epic included: there is nothing to create or link there
+    parent = existing.parentNumber
+  }
+  if (!parent) {
+    throw new Refusal(
+      10,
+      done.length > 0
+        ? [
+            `✗ spawn: the Epic of « ${holderTitle} » is Done (${done.map((epic) => `#${epic.number}`).join(', ')}): spawn never reopens an Epic.`,
+            `  Two ways out: pass --ticket <open epic> to hang the amendment Story under another Epic, or record the change on a later version (update-fr with "versionPageId" and "ticket": "${ticket}") and spawn that version. Nothing was created.`
+          ]
+        : [
+            `✗ spawn: « ${holderTitle} » has no Epic on the board: its FRs were never spawned, so their Stories will carry the amended text.`,
+            '  Spawn the version first, or pass --ticket <epic> to hang the amendment Story under an Epic that exists. Nothing was created.'
+          ]
+    )
+  }
+
+  const entries: AmendmentStoryFr[] = amended.map((entry) => ({
+    fr: { id: entry.id, title: entry.title, description: entry.content.description },
+    frPageUrl: entry.page.url,
+    changes: [...new Set(entry.records.map((record) => record.change))],
+    acceptanceCriteria: readAcEntries(entry.content.acceptanceCriteria).map((ac) => ({ id: ac.id, text: ac.text.slice(ac.prefix.length).trim() || ac.text })),
+    acChanges: uniqueChanges(entry.records.flatMap((record) => record.acChanges))
+  }))
+  const title = amendmentStoryTitle(
+    ticket,
+    entries.map((entry) => entry.fr.id)
+  )
+  const body = renderAmendmentStoryBody({ ticket, frs: entries, mainSpecUrl: holderPageUrl })
+  const complexity = options.complexity ?? highest(amended.map((entry) => entry.content.complexity))
+  const notCovered = existing ? amended.filter((entry) => !existing.srsLinks.some((link) => canonicalSrsIdentity(link) === canonicalSrsIdentity(entry.page.url))) : []
+
+  io.stdout(`spawn: amendment for #${ticket} — « ${holderTitle} » — ${amended.length} FR page(s) amended; planning one Story under Epic #${parent}\n`)
+  for (const entry of amended) {
+    io.stdout(`  • ${entry.id} — ${entry.records.map((record) => record.line.replace(/^Changed for #\d+\s+[—–-]\s+/, '')).join('; ')} (${entry.page.url})\n`)
+  }
+  io.stdout(
+    `  amendment Story: ${existing ? `exists #${existing.number}${existing.state === 'CLOSED' ? ' (closed)' : ''}, skipped${existing.parentNumber ? '' : ' (linked under the Epic)'}` : `new « ${title} » — ${complexity ? `complexity ${complexity}` : 'no complexity'}`}\n`
+  )
+  for (const entry of notCovered) {
+    io.stdout(
+      `  ! ${entry.id} is amended for #${ticket} but #${existing!.number} does not list its page: the body keeps the text it was spawned with (re-syncing it is tracked in ${STORY_FOLLOW_UP}), so add the FR to it by hand.\n`
+    )
+  }
+  if (options.milestone) io.stdout(`  release: « ${options.milestone} » — created or reused; the amendment Story joins it (Epic #${parent} keeps its milestone)\n`)
+  else io.stdout(`  release: none — pass --milestone <name> to declare what this Story ships in\n`)
+
+  if (options.dryRun) {
+    io.stdout(`\n[dry-run] No tickets created. Re-run without --dry-run to apply.\n`)
+    return 0
+  }
+
+  // Before anything is created, so a failure here leaves an untouched board
+  if (options.milestone) {
+    try {
+      const { created } = io.ensureMilestone(options.milestone)
+      io.stdout(`  ✓ milestone « ${options.milestone} » ${created ? 'created' : 'reused'}\n`)
+    } catch (error) {
+      io.stderr(`✗ spawn: could not create or reuse milestone "${options.milestone}" — ${messageOf(error)}\n`)
+      io.stderr(`  Nothing was created.\n`)
+      return 8
+    }
+  }
+
+  let story: string
+  let created = false
+  if (existing) {
+    story = existing.number
+    if (!existing.parentNumber) {
+      try {
+        io.linkSubtask(parent, story)
+        io.stdout(`  ↳ #${story} linked under #${parent}\n`)
+      } catch (error) {
+        io.stderr(`  ✗ could not link #${story} under #${parent}: ${messageOf(error)}\n`)
+        return 8
+      }
+    }
+  } else {
+    try {
+      const { childNumber } = io.createSubtask(parent, title, body, options.bypassReason)
+      if (!childNumber) {
+        io.stderr(`  ✗ could not determine the new ticket number from create-subtask output\n`)
+        return 8
+      }
+      story = childNumber
+      created = true
+    } catch (error) {
+      // An uncertain create response is recovered from the board: the marker finds the Story, and a second blind create never happens
+      const recovered = recoverStory(io, parent, requirements, ticket)
+      if (!recovered) {
+        io.stderr(`  ✗ failed to create the amendment Story: ${messageOf(error)}\n`)
+        return 8
+      }
+      story = recovered.number
+      io.stdout(`  ↻ #${story} recovered after an uncertain create response\n`)
+      if (!recovered.parentNumber) io.linkSubtask(parent, story)
+    }
+  }
+  io.stdout(`\nspawn: ${created ? 'created' : 'reused'} the amendment Story #${story} under #${parent}.\n`)
+
+  try {
+    const placement = io.addToProject(story)
+    io.stdout(`spawn: #${story} is on the project board in ${placement.status}.\n`)
+  } catch (error) {
+    io.stderr(`\n✗ spawn: #${story} could not join the project board — ${messageOf(error)}\n`)
+    io.stderr(
+      `  The ticket exists. Finish with: workflow-cli.sh add-to-project ${story} --status Backlog${options.milestone ? `, then workflow-cli.sh milestone assign ${story} "${options.milestone}"` : ''}\n`
+    )
+    return 9
+  }
+
+  if (created) {
+    if (complexity) {
+      try {
+        io.setComplexity(story, complexity)
+        io.stdout(`spawn: the Story carries its complexity (${complexity}).\n`)
+      } catch (error) {
+        io.stderr(`  ✗ #${story}: complexity ${complexity} not set — ${messageOf(error)}\n`)
+        io.stdout(`spawn: #${story} has no complexity — tag it before it leaves Backlog: workflow-cli.sh retag ${story} <${COMPLEXITIES.join('|')}>\n`)
+      }
+    } else {
+      io.stdout(`spawn: #${story} has no complexity — tag it before it leaves Backlog: workflow-cli.sh retag ${story} <${COMPLEXITIES.join('|')}>\n`)
+    }
+  }
+
+  // Only the Story joins the release: the Epic may span several, and keeps the milestone it has
+  if (options.milestone) {
+    try {
+      io.assignMilestone(story, options.milestone)
+      io.stdout(`spawn: #${story} joined « ${options.milestone} ». Epic #${parent} keeps its milestone.\n`)
+    } catch (error) {
+      io.stderr(`\n✗ spawn: #${story} could not join « ${options.milestone} » — ${messageOf(error)}\n`)
+      io.stderr(`  The ticket exists. Finish with: workflow-cli.sh milestone assign ${story} "${options.milestone}"\n`)
+      return 9
+    }
+  }
+  return 0
+}
+
+/** The one Story that amends the ticket, under the parent or none, when a create response was lost. */
+function recoverStory(io: SpawnIO, parent: string, requirements: ReconciliationRequirement[], ticket: string): ExistingSrsTicket | undefined {
+  try {
+    const found = io.inspectTickets(parent, requirements).filter((candidate) => candidate.amends === ticket && !isClosedAsNotPlanned(candidate))
+    return found.length === 1 && (!found[0].parentNumber || found[0].parentNumber === parent) ? found[0] : undefined
+  } catch {
+    // The original failure remains the useful diagnostic: recovery is a best-effort read, never a licence for a second blind create
+    return undefined
+  }
+}

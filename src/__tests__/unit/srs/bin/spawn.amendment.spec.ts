@@ -1,0 +1,674 @@
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+import { Complexity, FrItem, ResolvedParent, SrsAdapter } from '../../../../builders/srs/types'
+import { registerSrsBackend, unregisterSrsBackend } from '../../../../srs'
+import { ApplyIO, runApplyUpdate } from '../../../../srs/bin/apply-srs-update'
+import { parseArgs, runSpawn, SpawnIO, SpawnOptions } from '../../../../srs/bin/spawn'
+import { canonicalSrsIdentity, ExistingSrsTicket, ReconciliationRequirement } from '../../../../srs/spawn/reconciliation'
+import { NotionSrsAdapter } from '../../../../tools/notion/srs.adapter'
+import { FakeNotion } from '../../../helpers/fake-notion'
+
+/**
+ * #1445 — `spawn --amendment`: the one Story of the amendments made for an `srs:update` ticket.
+ *
+ * The SRS is the in-memory Notion fake, written by the adapter the way `sf srs write` writes it and
+ * amended through `apply-update` with a ticket, exactly as an `srs:update` ticket does. The board is a
+ * fake that keeps what spawn creates and answers `inspectTickets` the way `inspect-srs-tickets` does,
+ * `amends` included. Nothing here reaches Notion or GitHub.
+ */
+
+const BACKEND = 'spawn-amendment-backend'
+const FEATURE_TITLE = 'Agent execution'
+const V1 = 'v1 — Routing'
+const V2 = 'v2 — Ledger'
+const TICKET = '2964'
+
+const FR_14: FrItem = {
+  id: 'FR-AEX-014',
+  title: 'Routing adjustment',
+  description: 'Routes by cost per call.',
+  priority: 'P1',
+  complexity: 'complex',
+  acceptanceCriteria: ['Adjusts one step at a time', 'Compares the expected cost of a tier']
+}
+const FR_15: FrItem = {
+  id: 'FR-AEX-015',
+  title: 'Routing ledger',
+  description: 'Records every routing decision.',
+  priority: 'P2',
+  complexity: 'medium',
+  acceptanceCriteria: ['Records every decision']
+}
+const FR_16: FrItem = { id: 'FR-AEX-016', title: 'Routing report', description: 'Reports the decisions.', priority: 'P3', complexity: 'low', acceptanceCriteria: ['Lists the last ten decisions'] }
+const FR_20: FrItem = {
+  id: 'FR-AEX-020',
+  title: 'Lease renewal',
+  description: 'Renews a lease before it expires.',
+  priority: 'P1',
+  complexity: 'low',
+  acceptanceCriteria: ['AC1: Renews at half the lease', 'AC2: Logs the renewal', 'AC3: Drops the lease on a refusal']
+}
+const FR_BIL: FrItem = { id: 'FR-BIL-001', title: 'Invoice export', description: 'Exports an invoice.', priority: 'P2', complexity: 'bug', acceptanceCriteria: ['Exports as PDF'] }
+
+interface Srs {
+  fake: FakeNotion
+  adapter: NotionSrsAdapter
+  root: string
+  feature: string
+  v1: string
+  v2: string
+  billing: string
+}
+
+const urlOf = (pageId: string): string => `https://notion.so/${pageId}`
+
+async function seed(): Promise<Srs> {
+  const fake = new FakeNotion()
+  const adapter = new NotionSrsAdapter({ apiToken: 'secret', client: fake.client })
+  const root = fake.addPage('SaaSFoundryAI-srs')
+  const versionFrs = [
+    { ...FR_14, version: V1 },
+    { ...FR_15, version: V1 },
+    { ...FR_20, version: V2 }
+  ]
+  const feature = await adapter.createEpicPage({ title: FEATURE_TITLE, parentPageId: root, urs: [], frs: [], versions: [V1, V2], versionFrs })
+  const v1 = await adapter.createEpicPage({ title: V1, parentPageId: feature.id, parentId: 'AEX', urs: [], frs: [FR_14, FR_15], version: { changes: ['Routing by cost'] } })
+  const v2 = await adapter.createEpicPage({ title: V2, parentPageId: feature.id, parentId: 'AEX', urs: [], frs: [FR_20], version: { changes: ['Leases'] } })
+  for (const fr of [FR_14, FR_15]) await adapter.createFrPage({ parentEpicPageId: v1.id, fr })
+  await adapter.createFrPage({ parentEpicPageId: v2.id, fr: FR_20 })
+  // A feature that holds its FR pages directly: its own Epic is the holder of an amendment
+  const billing = await adapter.createEpicPage({ title: 'Billing', parentPageId: root, urs: [], frs: [FR_BIL] })
+  await adapter.createFrPage({ parentEpicPageId: billing.id, fr: FR_BIL })
+  fake.resetCalls()
+  return { fake, adapter, root, feature: feature.id, v1: v1.id, v2: v2.id, billing: billing.id }
+}
+
+/** Notion ids of the fake are not 32-hex: the pages are resolved by the fake, everything else is the adapter itself. */
+function resolvable(srs: Srs): SrsAdapter {
+  return new Proxy(srs.adapter, {
+    get(target, property) {
+      if (property === 'resolveParent') {
+        return async (input: string): Promise<ResolvedParent> => {
+          const id = input.replace('https://notion.so/', '')
+          return { id, name: srs.fake.titleOf(id), url: urlOf(id) }
+        }
+      }
+      const value = Reflect.get(target, property)
+      return typeof value === 'function' ? value.bind(target) : value
+    }
+  })
+}
+
+interface Issue {
+  number: string
+  title: string
+  body: string
+  issueType: 'sf-epic' | 'sf-story'
+  parentNumber: string | null
+  state: 'OPEN' | 'CLOSED'
+  stateReason: string | null
+  boardStatus: string
+}
+
+const AMENDMENT_MARKER = /<!--\s*sf-srs-amendment:\s*#(\d+)\s*-->/
+
+/** The board spawn writes to, read back the way `inspect-srs-tickets` reads GitHub. */
+class FakeBoard {
+  readonly issues: Issue[] = []
+  readonly out: string[] = []
+  readonly err: string[] = []
+  readonly complexities = new Map<string, Complexity>()
+  readonly assigned: Array<{ ticket: string; milestone: string }> = []
+  readonly associated: string[] = []
+  readonly ensured: string[] = []
+  readonly bypassReasons: string[] = []
+  /** Set to make the next Story creation write the issue and then fail, as a lost response does. */
+  loseNextCreateResponse = false
+  writes = 0
+  private next = 10
+
+  add(issue: Partial<Issue> & Pick<Issue, 'title' | 'issueType'>): string {
+    const number = String(this.next++)
+    this.issues.push({ number, body: '', parentNumber: null, state: 'OPEN', stateReason: null, boardStatus: 'Backlog', ...issue })
+    this.writes++
+    return number
+  }
+
+  find(number: string): Issue {
+    const issue = this.issues.find((candidate) => candidate.number === number)
+    if (!issue) throw new Error(`no issue #${number}`)
+    return issue
+  }
+
+  epics(): Issue[] {
+    return this.issues.filter((issue) => issue.issueType === 'sf-epic')
+  }
+
+  /** The Stories carrying the amendment marker of a ticket. */
+  amendmentStories(ticket: string = TICKET): Issue[] {
+    return this.issues.filter((issue) => issue.issueType === 'sf-story' && AMENDMENT_MARKER.exec(issue.body)?.[1] === ticket)
+  }
+
+  storiesFor(frId: string): Issue[] {
+    return this.issues.filter((issue) => issue.issueType === 'sf-story' && issue.title.startsWith(`${frId}:`))
+  }
+
+  done(number: string): void {
+    const issue = this.find(number)
+    issue.state = 'CLOSED'
+    issue.stateReason = 'completed'
+    issue.boardStatus = 'Done'
+  }
+
+  inspect(parent: string | null, requirements: ReconciliationRequirement[]): ExistingSrsTicket[] {
+    const terms = requirements.flatMap((requirement) => [requirement.frId.toLowerCase(), canonicalSrsIdentity(requirement.frPageUrl)])
+    const links = (text: string): string[] => [...new Set((text.match(/https?:\/\/[^\][()<>\s]+/g) ?? []).map((link) => link.replace(/[.,;]+$/, '')))]
+    return this.issues
+      .filter((issue) => issue.number !== parent)
+      .filter((issue) => (parent !== null && issue.parentNumber === parent) || terms.some((term) => `${issue.title}\n${issue.body}`.toLowerCase().includes(term)))
+      .map((issue) => ({
+        number: issue.number,
+        title: issue.title,
+        body: issue.body,
+        state: issue.state,
+        stateReason: issue.stateReason,
+        boardStatus: issue.boardStatus,
+        parentNumber: issue.parentNumber,
+        issueType: issue.issueType,
+        url: `https://github.test/issues/${issue.number}`,
+        srsLinks: links(issue.body),
+        amends: AMENDMENT_MARKER.exec(issue.body)?.[1] ?? null,
+        frIds: [...new Set((`${issue.title}\n${issue.body}`.replace(/https?:\/\/[^\][()<>\s]+/g, '').match(/FR-(?:[A-Za-z0-9]+-)+[0-9]+/gi) ?? []).map((id) => id.toUpperCase()))]
+      }))
+  }
+
+  io(): SpawnIO {
+    return {
+      stdout: (chunk) => void this.out.push(chunk),
+      stderr: (chunk) => void this.err.push(chunk),
+      createEpic: (title, body) => ({ epicNumber: this.add({ title, body, issueType: 'sf-epic' }) }),
+      createSubtask: (parent, title, body, bypassReason) => {
+        this.bypassReasons.push(bypassReason)
+        const childNumber = this.add({ title, body, issueType: 'sf-story', parentNumber: parent })
+        if (this.loseNextCreateResponse) {
+          this.loseNextCreateResponse = false
+          throw new Error('the response of create-subtask was lost')
+        }
+        return { childNumber }
+      },
+      inspectTickets: (parent, requirements) => this.inspect(parent, requirements),
+      linkSubtask: (parent, child) => {
+        this.writes++
+        this.find(child).parentNumber = parent
+      },
+      addToProject: () => ({ action: 'kept', status: 'Backlog' }),
+      ensureMilestone: (name) => {
+        this.ensured.push(name)
+        return { created: false }
+      },
+      assignMilestone: (ticket, milestone) => void this.assigned.push({ ticket, milestone }),
+      associateMilestone: (name) => void this.associated.push(name),
+      setComplexity: (ticket, level) => void this.complexities.set(ticket, level)
+    }
+  }
+
+  /** Output of the runs since the last call. */
+  drain(): string {
+    const text = this.out.join('')
+    this.out.length = 0
+    return text
+  }
+
+  stderr(): string {
+    return this.err.join('')
+  }
+}
+
+describe('sf srs spawn --amendment (#1445)', () => {
+  let dir: string
+  let manifestPath: string
+  let srs: Srs
+  let board: FakeBoard
+
+  beforeEach(async () => {
+    dir = mkdtempSync(join(tmpdir(), 'sf-spawn-amendment-'))
+    manifestPath = join(dir, '.saasfoundry.json')
+    srs = await seed()
+    board = new FakeBoard()
+    writeFileSync(manifestPath, JSON.stringify({ tools: { srs: { backend: BACKEND, rootPage: { id: srs.root } } } }))
+    registerSrsBackend(BACKEND, () => resolvable(srs))
+  })
+  afterEach(() => {
+    unregisterSrsBackend(BACKEND)
+    rmSync(dir, { recursive: true, force: true })
+  })
+
+  const spawn = (overrides: Partial<SpawnOptions> = {}): Promise<number> =>
+    runSpawn({ epic: urlOf(srs.feature), dryRun: false, manifestPath, bypassReason: 'spawned-from-srs', ...overrides }, board.io())
+  const spawnVersion = (version: string): Promise<number> => spawn({ version })
+  const spawnAmendment = (overrides: Partial<SpawnOptions> = {}): Promise<number> => spawn({ amendment: true, draftingTicket: TICKET, ...overrides })
+
+  /** An `srs:update` ticket amends an FR: update-fr with the ticket, which records the change on its page and on the version. */
+  async function amend(frId: string, changes: Record<string, unknown>, extra: Record<string, unknown> = {}): Promise<void> {
+    const err: string[] = []
+    const io: ApplyIO = {
+      stdout: () => undefined,
+      stderr: (chunk) => err.push(chunk),
+      readStdin: () => JSON.stringify({ kind: 'update-fr', frId, changes, ticket: TICKET, change: `Amends ${frId} — routing by delivered ticket`, ...extra })
+    }
+    const code = await runApplyUpdate({ patchPath: '', manifestPath }, io)
+    if (code !== 0) throw new Error(`amend ${frId} failed (${code}): ${err.join('')}`)
+  }
+  const amendRouting = (): Promise<void> =>
+    amend('FR-AEX-014', { acceptanceCriteria: { replace: [{ id: 'AC-2', text: 'Compares the expected cost of delivering a ticket' }], add: ['Keeps the ceiling'] } })
+
+  /** The version spawned first, as it is before anything is amended: its Epic and a Story per FR. */
+  async function spawnedV1(): Promise<{ epic: string; stories: string[] }> {
+    await expect(spawnVersion(V1)).resolves.toBe(0)
+    const epic = board.epics()[0].number
+    const stories = board.issues.filter((issue) => issue.issueType === 'sf-story').map((issue) => issue.number)
+    expect(stories).toHaveLength(2)
+    board.drain()
+    return { epic, stories }
+  }
+
+  describe('a Story for the amendments of a ticket', () => {
+    it('creates one Story under the Epic of the version, saying what changed and what to deliver now', async () => {
+      const { epic, stories } = await spawnedV1()
+      await amendRouting()
+      await amend('FR-AEX-015', { priority: 'P1' })
+
+      await expect(spawnAmendment()).resolves.toBe(0)
+
+      expect(board.stderr()).toBe('')
+      const created = board.amendmentStories()
+      expect(created).toHaveLength(1)
+      expect(created[0]).toMatchObject({ title: `SRS amendment #${TICKET} — FR-AEX-014, FR-AEX-015`, parentNumber: epic, issueType: 'sf-story' })
+      expect(created[0].body.split('\n')[0]).toBe(`<!-- sf-srs-amendment: #${TICKET} -->`)
+      expect(created[0].body).toContain('| AC-2 | Compares the expected cost of delivering a ticket | replaced |')
+      expect(created[0].body).toContain('| AC-3 | Keeps the ceiling | added |')
+      expect(created[0].body).toContain('| AC-1 | Adjusts one step at a time | — |')
+      expect(created[0].body).toContain('Routes by cost per call.')
+      // one Epic, the two Stories of the version untouched, and one more
+      expect(board.epics()).toHaveLength(1)
+      expect(board.issues.filter((issue) => issue.issueType === 'sf-story')).toHaveLength(3)
+      expect(board.storiesFor('FR-AEX-014')[0].number).toBe(stories[0])
+      expect(board.storiesFor('FR-AEX-014')[0].body).not.toContain('Keeps the ceiling')
+      // the Story needs a complexity before it leaves Backlog: the highest of the FRs it amends
+      expect(board.complexities.get(created[0].number)).toBe('complex')
+      // no plan and no hatch of the caller's: spawn files its Stories under its own reason
+      expect(board.bypassReasons.at(-1)).toBe('spawned-from-srs')
+      expect(board.drain()).toContain(`created the amendment Story #${created[0].number} under #${epic}`)
+    })
+
+    it('quotes a removed criterion, since the page no longer holds it', async () => {
+      await expect(spawnVersion(V2)).resolves.toBe(0)
+      const epic = board.epics()[0].number
+      await amend('FR-AEX-020', { acceptanceCriteria: { replace: [{ id: 'AC-2', text: 'Logs the renewal and its duration' }], remove: [{ id: 'AC-3' }] } })
+
+      await expect(spawnAmendment({ version: V2 })).resolves.toBe(0)
+
+      const [story] = board.amendmentStories()
+      expect(story.parentNumber).toBe(epic)
+      expect(story.body).toContain('| AC-2 | Logs the renewal and its duration | replaced |')
+      expect(story.body).toContain('| AC-1 | Renews at half the lease | — |')
+      expect(story.body).toContain('**Removed criteria**')
+      expect(story.body).toContain('- AC-3 — "Drops the lease on a refusal"')
+      expect(story.body).not.toContain('| AC-3 |')
+    })
+
+    it('labels the Story with --complexity when the caller gives one, over the complexity of the FR pages', async () => {
+      await spawnedV1()
+      await amend('FR-AEX-015', { priority: 'P1' })
+
+      await expect(spawnAmendment({ complexity: 'low' })).resolves.toBe(0)
+
+      expect(board.complexities.get(board.amendmentStories()[0].number)).toBe('low')
+    })
+
+    it('labels the Story with the complexity the FR pages state, the highest of them, when none is given', async () => {
+      await spawnedV1()
+      await amend('FR-AEX-015', { priority: 'P1' })
+
+      await expect(spawnAmendment()).resolves.toBe(0)
+
+      expect(board.complexities.get(board.amendmentStories()[0].number)).toBe('medium')
+    })
+
+    it('files the Story of a feature that holds its FR pages directly under the Epic of the feature', async () => {
+      await expect(spawn({ epic: urlOf(srs.billing) })).resolves.toBe(0)
+      const epic = board.epics()[0]
+      expect(epic.title).toBe('Billing')
+      await amend('FR-BIL-001', { priority: 'P1' })
+
+      await expect(spawn({ epic: urlOf(srs.billing), amendment: true, draftingTicket: TICKET })).resolves.toBe(0)
+
+      expect(board.amendmentStories()[0]).toMatchObject({ title: `SRS amendment #${TICKET} — FR-BIL-001`, parentNumber: epic.number })
+    })
+  })
+
+  describe('a re-run', () => {
+    it('reuses the Story and creates nothing', async () => {
+      await spawnedV1()
+      await amendRouting()
+      await expect(spawnAmendment()).resolves.toBe(0)
+      const count = board.issues.length
+      const writes = board.writes
+      board.drain()
+
+      await expect(spawnAmendment()).resolves.toBe(0)
+
+      expect(board.issues).toHaveLength(count)
+      expect(board.writes).toBe(writes)
+      expect(board.drain()).toMatch(/amendment Story: exists #\d+, skipped/)
+      expect(board.stderr()).toBe('')
+    })
+
+    it('names an FR amended later that the reused Story does not cover, and does not touch the Story', async () => {
+      await spawnedV1()
+      await amendRouting()
+      await expect(spawnAmendment()).resolves.toBe(0)
+      const [story] = board.amendmentStories()
+      const body = story.body
+      await amend('FR-AEX-015', { priority: 'P1' })
+      board.drain()
+
+      await expect(spawnAmendment()).resolves.toBe(0)
+
+      const out = board.drain()
+      expect(out).toContain(`! FR-AEX-015 is amended for #${TICKET} but #${story.number} does not list its page`)
+      expect(out).toContain('#1057')
+      expect(board.amendmentStories()).toHaveLength(1)
+      expect(board.find(story.number).body).toBe(body)
+    })
+
+    it('links a Story left without a parent under the Epic, instead of creating another', async () => {
+      const { epic } = await spawnedV1()
+      await amendRouting()
+      await expect(spawnAmendment()).resolves.toBe(0)
+      const [story] = board.amendmentStories()
+      story.parentNumber = null
+      const count = board.issues.length
+
+      await expect(spawnAmendment()).resolves.toBe(0)
+
+      expect(board.issues).toHaveLength(count)
+      expect(board.find(story.number).parentNumber).toBe(epic)
+    })
+
+    it('ignores a Story closed as not planned, and creates a fresh one', async () => {
+      await spawnedV1()
+      await amendRouting()
+      await expect(spawnAmendment()).resolves.toBe(0)
+      const [first] = board.amendmentStories()
+      first.state = 'CLOSED'
+      first.stateReason = 'not_planned'
+
+      await expect(spawnAmendment()).resolves.toBe(0)
+
+      expect(board.amendmentStories()).toHaveLength(2)
+    })
+
+    it('recovers the Story it created when the create response was lost, and creates no second one', async () => {
+      const { epic } = await spawnedV1()
+      await amendRouting()
+      board.loseNextCreateResponse = true
+
+      await expect(spawnAmendment()).resolves.toBe(0)
+
+      expect(board.amendmentStories()).toHaveLength(1)
+      expect(board.amendmentStories()[0].parentNumber).toBe(epic)
+      expect(board.drain()).toMatch(/recovered after an uncertain create response/)
+    })
+
+    it('blocks (10) on two Stories that amend the same ticket, and creates nothing', async () => {
+      const { epic } = await spawnedV1()
+      await amendRouting()
+      const marker = `<!-- sf-srs-amendment: #${TICKET} -->`
+      const a = board.add({ title: 'SRS amendment #2964 — FR-AEX-014', issueType: 'sf-story', body: marker, parentNumber: epic })
+      const b = board.add({ title: 'SRS amendment #2964 — FR-AEX-014 (again)', issueType: 'sf-story', body: marker, parentNumber: epic })
+      const count = board.issues.length
+
+      await expect(spawnAmendment()).resolves.toBe(10)
+
+      expect(board.stderr()).toContain(`#${a}, #${b} all amend #${TICKET}`)
+      expect(board.issues).toHaveLength(count)
+    })
+  })
+
+  describe('a dry run', () => {
+    it('shows the Story and writes nothing, neither to the board nor to the SRS', async () => {
+      await spawnedV1()
+      await amendRouting()
+      const count = board.issues.length
+      const writes = board.writes
+      srs.fake.resetCalls()
+
+      await expect(spawnAmendment({ dryRun: true })).resolves.toBe(0)
+
+      const out = board.drain()
+      expect(out).toContain(`amendment for #${TICKET}`)
+      expect(out).toContain(`new « SRS amendment #${TICKET} — FR-AEX-014 » — complexity complex`)
+      expect(out).toContain('[dry-run] No tickets created')
+      expect(board.issues).toHaveLength(count)
+      expect(board.writes).toBe(writes)
+      expect(srs.fake.mutations).toEqual([])
+    })
+  })
+
+  describe('--fr', () => {
+    it('narrows the Story to the FRs it names', async () => {
+      await spawnedV1()
+      await amendRouting()
+      await amend('FR-AEX-015', { priority: 'P1' })
+
+      await expect(spawnAmendment({ frIds: ['FR-AEX-015'] })).resolves.toBe(0)
+
+      const [story] = board.amendmentStories()
+      expect(story.title).toBe(`SRS amendment #${TICKET} — FR-AEX-015`)
+      expect(story.body).not.toContain('FR-AEX-014')
+    })
+
+    it('refuses (2) an FR whose page records no amendment for the ticket, and creates nothing', async () => {
+      await spawnedV1()
+      await amendRouting()
+      const count = board.issues.length
+
+      await expect(spawnAmendment({ frIds: ['FR-AEX-014', 'FR-AEX-015'] })).resolves.toBe(2)
+
+      expect(board.stderr()).toContain(`FR-AEX-015 has no "Changed for #${TICKET}" line on its page`)
+      expect(board.stderr()).toContain('update-fr patch with "ticket"')
+      expect(board.issues).toHaveLength(count)
+    })
+
+    it('refuses (2) an id that is not an FR page of the feature', async () => {
+      await spawnedV1()
+      await amendRouting()
+
+      await expect(spawnAmendment({ frIds: ['FR-NOPE-001'] })).resolves.toBe(2)
+
+      expect(board.stderr()).toContain('FR-NOPE-001 is not an FR page under « Agent execution ».')
+    })
+  })
+
+  describe('when nothing is recorded or no Epic exists', () => {
+    it('refuses (2) when no FR page records an amendment for the ticket', async () => {
+      await spawnedV1()
+      const count = board.issues.length
+
+      await expect(spawnAmendment()).resolves.toBe(2)
+
+      expect(board.stderr()).toContain(`no FR page of « ${FEATURE_TITLE} » records an amendment for #${TICKET}`)
+      expect(board.issues).toHaveLength(count)
+    })
+
+    it('refuses (10) when the version was never spawned: its Stories will carry the amended text', async () => {
+      await amendRouting()
+
+      await expect(spawnAmendment()).resolves.toBe(10)
+
+      expect(board.stderr()).toContain('has no Epic on the board')
+      expect(board.issues).toHaveLength(0)
+    })
+
+    it('refuses (2) --reconciliation-plan and a missing drafting ticket on the command line', () => {
+      expect(() => parseArgs(['--epic', 'x', '--amendment'])).toThrow('--amendment needs --drafting-ticket')
+      expect(() => parseArgs(['--epic', 'x', '--drafting-ticket', '1', '--amendment', '--reconciliation-plan', 'plan.json'])).toThrow('--reconciliation-plan does not apply to --amendment')
+      expect(() => parseArgs(['--epic', 'x', '--fr', 'FR-A-1'])).toThrow('--fr applies to --amendment only')
+      expect(() => parseArgs(['--epic', 'x', '--drafting-ticket', '1', '--amendment', '--fr', ' , '])).toThrow('--fr requires at least one FR id')
+    })
+
+    it('reads --fr as a comma-separated list of ids, upper-cased and without repeats', () => {
+      const options = parseArgs(['--epic', 'x', '--drafting-ticket', '1', '--amendment', '--fr', 'fr-aex-014, FR-AEX-015', '--fr', 'FR-AEX-014'])
+
+      expect(options.amendment).toBe(true)
+      expect(options.frIds).toEqual(['FR-AEX-014', 'FR-AEX-015'])
+    })
+
+    it('refuses --version on a feature that holds its FR pages directly', async () => {
+      await expect(spawn({ epic: urlOf(srs.billing), amendment: true, draftingTicket: TICKET, version: 'v1' })).resolves.toBe(2)
+
+      expect(board.stderr()).toContain('is not versioned')
+    })
+  })
+
+  describe('a Done Epic', () => {
+    it('is never reopened: refuses (10) with the two ways out, and creates nothing', async () => {
+      const { epic } = await spawnedV1()
+      await amendRouting()
+      board.done(epic)
+      const count = board.issues.length
+
+      await expect(spawnAmendment()).resolves.toBe(10)
+
+      const err = board.stderr()
+      expect(err).toContain(`the Epic of « ${FEATURE_TITLE} - ${V1} » is Done (#${epic}): spawn never reopens an Epic`)
+      expect(err).toContain('--ticket <open epic>')
+      expect(err).toContain('record the change on a later version')
+      expect(board.issues).toHaveLength(count)
+    })
+
+    it('takes the Story under the open Epic that --ticket names', async () => {
+      const { epic } = await spawnedV1()
+      await amendRouting()
+      board.done(epic)
+      const open = board.add({ title: 'Agent execution - v3', issueType: 'sf-epic' })
+
+      await expect(spawnAmendment({ ticket: open })).resolves.toBe(0)
+
+      expect(board.amendmentStories()[0].parentNumber).toBe(open)
+      expect(board.find(epic).state).toBe('CLOSED')
+    })
+
+    it('keeps a Story that already hangs under it: nothing to create, nothing to reopen', async () => {
+      const { epic } = await spawnedV1()
+      await amendRouting()
+      await expect(spawnAmendment()).resolves.toBe(0)
+      board.done(epic)
+      const count = board.issues.length
+
+      await expect(spawnAmendment()).resolves.toBe(0)
+
+      expect(board.issues).toHaveLength(count)
+      expect(board.find(epic).boardStatus).toBe('Done')
+    })
+
+    it('does not move a Story to another Epic implicitly: blocks (10)', async () => {
+      await spawnedV1()
+      await amendRouting()
+      await expect(spawnAmendment()).resolves.toBe(0)
+      const [story] = board.amendmentStories()
+      const other = board.add({ title: 'Agent execution - v3', issueType: 'sf-epic' })
+
+      await expect(spawnAmendment({ ticket: other })).resolves.toBe(10)
+
+      expect(board.stderr()).toContain(`#${story.number}, which already belongs to parent #${story.parentNumber}`)
+      expect(board.find(story.number).parentNumber).not.toBe(other)
+    })
+  })
+
+  describe('amendments recorded on several versions', () => {
+    it('refuses (2) without --version, and files one Story under the version --version names', async () => {
+      await expect(spawnVersion(V1)).resolves.toBe(0)
+      const epicV1 = board.epics()[0].number
+      await expect(spawnVersion(V2)).resolves.toBe(0)
+      await amend('FR-AEX-014', { priority: 'P2' })
+      await amend('FR-AEX-020', { priority: 'P2' })
+      const count = board.issues.length
+      board.drain()
+
+      await expect(spawnAmendment()).resolves.toBe(2)
+
+      expect(board.stderr()).toContain(`the change for #${TICKET} is recorded on several versions (« ${V1} », « ${V2} »)`)
+      expect(board.stderr()).toContain('pass --version <title>')
+      expect(board.issues).toHaveLength(count)
+
+      await expect(spawnAmendment({ version: V1 })).resolves.toBe(0)
+
+      const [story] = board.amendmentStories()
+      expect(story.parentNumber).toBe(epicV1)
+      expect(story.title).toBe(`SRS amendment #${TICKET} — FR-AEX-014, FR-AEX-020`)
+    })
+
+    it('refuses (2) a version the feature does not have, and lists the ones it has', async () => {
+      await spawnedV1()
+      await amendRouting()
+
+      await expect(spawnAmendment({ version: 'v9' })).resolves.toBe(2)
+
+      expect(board.stderr()).toContain('no version "v9" under « Agent execution ». Available:')
+      expect(board.stderr()).toContain(V1)
+      expect(board.stderr()).toContain(V2)
+    })
+  })
+
+  describe('the Stories of the version', () => {
+    it('are not confused with the amendment Story: a later spawn of the version is not blocked by it', async () => {
+      const { epic } = await spawnedV1()
+      await amendRouting()
+      await expect(spawnAmendment()).resolves.toBe(0)
+      const [story] = board.amendmentStories()
+      // The amendment Story links the page of FR-AEX-014 and names its id, as the FR's own Story does
+      expect(story.body).toContain('FR-AEX-014')
+      await srs.adapter.createFrPage({ parentEpicPageId: srs.v1, fr: FR_16 })
+      board.drain()
+
+      await expect(spawnVersion(V1)).resolves.toBe(0)
+
+      expect(board.stderr()).toBe('')
+      expect(board.storiesFor('FR-AEX-014')).toHaveLength(1)
+      expect(board.storiesFor('FR-AEX-016')).toHaveLength(1)
+      expect(board.storiesFor('FR-AEX-016')[0].parentNumber).toBe(epic)
+      expect(board.drain()).toContain('created 1, reused 2, skipped 0 Story ticket(s)')
+    })
+  })
+
+  describe('--milestone', () => {
+    it('adds the Story to the release and nothing else: the Epic keeps its own', async () => {
+      const { epic } = await spawnedV1()
+      await amendRouting()
+      board.assigned.length = 0
+      board.associated.length = 0
+
+      await expect(spawnAmendment({ milestone: 'v1.6.0' })).resolves.toBe(0)
+
+      const [story] = board.amendmentStories()
+      expect(board.ensured).toContain('v1.6.0')
+      expect(board.assigned).toEqual([{ ticket: story.number, milestone: 'v1.6.0' }])
+      expect(board.assigned.some((assignment) => assignment.ticket === epic)).toBe(false)
+      expect(board.associated).toEqual([])
+      expect(board.drain()).toContain(`Epic #${epic} keeps its milestone`)
+    })
+
+    it('says so when no release is given', async () => {
+      await spawnedV1()
+      await amendRouting()
+
+      await expect(spawnAmendment({ dryRun: true })).resolves.toBe(0)
+
+      expect(board.drain()).toContain('release: none — pass --milestone <name>')
+    })
+  })
+})
