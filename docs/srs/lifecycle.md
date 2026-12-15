@@ -190,6 +190,20 @@ update (`SrsAdapter.updateSections`) for this, implemented for Notion; a backend
 - **Safe to repeat** — a cell already at its value is left alone and the change line is not written twice. A write that stops midway exits 6 with `applied`, `pending` and `before`; applying the same
   patch again finishes it.
 - **The Story keeps its old text** — a Story already spawned from the FR is not rewritten ([#1057](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1057)); the result's `followUps` names it.
+- **A criterion by id** — `acceptanceCriteria` accepts `{ "replace": [{ "id": "AC-2", "text": "…" }] }`: the criterion is rewritten where it stands, and `AC-<n>` is its own label, else its position.
+
+### Amending under an `srs:update` ticket
+
+An `srs:update` ticket changes pages that exist, so it drafts no spec and takes no reconciliation plan. Its `update-fr` and `update-epic` patches carry `"ticket": "<n>"`: each FR page gains
+`Changed for #<n> — <change> [acceptance criteria: AC-2 replaced]` in its Changes section, and the version's line ends `(#<n>)`. `update-epic` rewords the Scope or the Business Value of a feature or a
+version in the same way. Spawning then files **one** Story, `SRS amendment #<n> — FR-A, FR-B`, from those lines:
+
+```bash
+workflow-cli.sh transition-drafting <n> spawning --epic <feature> [--version <version>] [--fr <FR-A,FR-B>] --dry-run
+```
+
+The Story goes under the Epic of the version that records the change. A Done Epic is never reopened (exit 10: pass `--ticket <open epic>`, or record the change on a later version); a re-run reuses the
+Story, and an `--fr` that names an FR with no `Changed for #<n>` line exits 2.
 
 ### Scope limits (intentional)
 

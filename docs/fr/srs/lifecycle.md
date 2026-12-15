@@ -149,6 +149,22 @@ refusé avec le code 5 et rien n'est écrit.
   `applied`, `pending` et `before` ; appliquer de nouveau le même correctif la termine.
 - **La Story garde son ancien texte** : une Story déjà générée depuis la FR n'est pas réécrite ([#1057](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1057)) ; le `followUps` du résultat la
   nomme.
+- **Un critère par son identifiant** : `acceptanceCriteria` accepte `{ "replace": [{ "id": "AC-2", "text": "…" }] }` : le critère est reformulé là où il se trouve, et `AC-<n>` est sa propre étiquette,
+  sinon sa position.
+
+### Amender sous un ticket `srs:update`
+
+Un ticket `srs:update` modifie des pages qui existent : il ne rédige aucune spécification et ne demande aucun plan de réconciliation. Ses correctifs `update-fr` et `update-epic` portent
+`"ticket": "<n>"` : chaque page FR reçoit `Changed for #<n> — <changement> [acceptance criteria: AC-2 replaced]` dans sa section Changes, et la ligne de la version se termine par `(#<n>)`.
+`update-epic` reformule de la même façon le Scope ou la Business Value d'une fonctionnalité ou d'une version. La génération crée alors **une seule** Story, `SRS amendment #<n> — FR-A, FR-B`, à partir
+de ces lignes :
+
+```bash
+workflow-cli.sh transition-drafting <n> spawning --epic <feature> [--version <version>] [--fr <FR-A,FR-B>] --dry-run
+```
+
+La Story va sous l'Epic de la version qui consigne le changement. Un Epic Done n'est jamais rouvert (code 10 : passez `--ticket <epic ouvert>`, ou consignez le changement sur une version ultérieure) ;
+une relance réutilise la Story, et un `--fr` qui nomme une FR sans ligne `Changed for #<n>` sort avec le code 2.
 
 ### Limites volontaires
 

@@ -110,7 +110,7 @@ You hand a ticket or a step to another agent (task kind, `sf agents route`, the 
 ## SRS handoff
 
 A ticket that needs requirements (US, UR, FR, DS, TC) goes to the `sf-srs` skill (`.claude/skills/sf-srs/SKILL.md`), which picks the backend from `.saasfoundry.json` → `tools.srs.backend`. Write SRS
-pages through `.claude/skills/sf-srs/scripts/srs-cli.sh` (the actions write, draft, spawn, validate and eval), never by hand; `srs-cli.sh validate` smoke-tests the backend adapter.
+pages through `.claude/skills/sf-srs/scripts/srs-cli.sh`, never by hand; `srs-cli.sh validate` smoke-tests the backend adapter.
 
 A ticket labelled `srs:drafting`, `srs:update` or `srs:new` stays in the `In progress` column and moves through its own phases with
 `workflow-cli.sh transition-drafting <ticket> <ai-draft|human-review|spawning|done>`, never `update-status`. Each phase has a document:
@@ -121,8 +121,9 @@ A ticket labelled `srs:drafting`, `srs:update` or `srs:new` stays in the `In pro
 
 Stories under an SRS Epic come from the spawner, never from hand-written tickets:
 `workflow-cli.sh transition-drafting <parent> spawning --epic <feature> [--version <version>] [--milestone <release>] --reconciliation-plan <path>`. Preview with `--dry-run`, then rerun the same
-command without it. With `tools.srs.backend` set, `create-ticket`, `create-subtask` and `create-epic` exit 2 unless the kind is exempt (`sf srs ticket-gate`; default: a bug, type `issue` or
-`--complexity bug`, and a `task --nature internal`, logged as `srs-exempt: <kind>`) or the developer passes `--bypass-srs <reason>` ([escape-hatches.md](escape-hatches.md)).
+command without it. An `srs:update` ticket takes no plan and files one amendment Story. With `tools.srs.backend` set, `create-ticket`, `create-subtask` and `create-epic` exit 2 unless the kind is
+exempt (`sf srs ticket-gate`; default: a bug, type `issue` or `--complexity bug`, and a `task --nature internal`, logged as `srs-exempt: <kind>`) or the developer passes `--bypass-srs <reason>`
+([escape-hatches.md](escape-hatches.md)).
 
 A conversation turn that looks like a new requirement, or a change to a Functional Requirement, follows `sf-srs` → "Conversational eval hook".
 

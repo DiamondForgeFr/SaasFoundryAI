@@ -26,7 +26,7 @@ Requires the [SRS module](/modules/srs) to be installed and a backend configured
 | `next-ids`     | The next version number and free requirement ids of a feature              |
 | `spawn`        | Turn an Epic page into tickets                                             |
 | `normalize`    | Enumerate an Epic's FR pages and create Story sub-tickets                  |
-| `apply-update` | Add a requirement, or change an existing FR in place, from a patch         |
+| `apply-update` | Add a requirement, or change an FR, a feature or a version in place        |
 | `eval`         | Score SRS freshness against the codebase                                   |
 | `ticket-gate`  | Read or record which tickets the board CLI creates without an SRS page     |
 
@@ -46,6 +46,8 @@ sf srs next-ids --feature <page-url-or-id> [--json] [--manifest <path>]
 
 sf srs spawn --epic <page-url-or-id> [--ticket <n>] [--version <title-url-or-id>]
              [--milestone <name>] [--complexity <level>] [--dry-run] [--manifest <path>] [--bypass-reason <text>]
+sf srs spawn --epic <page-url-or-id> --amendment --drafting-ticket <n> [--fr <FR-A,FR-B>] [--version <title-url-or-id>]
+             [--milestone <name>] [--complexity <level>] [--ticket <open epic>] [--dry-run] [--manifest <path>]
 
 sf srs normalize [--feature <url-or-id>] [--version-name <name>] [--apply]
                  [--manifest <path>] [--root-page <id>]
@@ -99,12 +101,18 @@ and an FR also in its version's FR table and change list. It appends under an "A
 whole array, which replaces it and keeps its order, or `{ "add": […], "remove": […] }`, which edits it: `remove` matches the exact text of an entry, an entry already in the list is not added again,
 and one that is not in the list only produces a warning.
 
+A criterion is also addressed by its id, `AC-<n>`: the label it opens with, else its position in the list. `{ "replace": [{ "id": "AC-2", "text": "…" }] }` rewrites it where it stands, so it keeps its
+place, `{ "remove": [{ "id": "AC-3" }] }` drops a labelled one, and `add` appends. An id the list does not hold is refused.
+
 The FR changes where it is listed, and nothing is appended as a separate item:
 
 - the FR page: its Summary table and its Field/Value table, and for a new title its heading and its page title;
 - the FR table of the version that holds the FR, and the FR table of its feature (they show the title and the priority);
 - one line in the "What changed in this version" list of the version that holds the FR: the patch's `change`, or `Amends <id> — <title> (<fields>)`. `versionPageId` records it on another version of
   the same feature instead, for an FR of an earlier version that is amended during later work.
+
+For an `srs:update` ticket, add `"ticket": "<n>"`. The FR page then gains `Changed for #<n> — <change> [acceptance criteria: AC-2 replaced, AC-5 added]` in its Changes section (made at the end of the
+page when it is missing), and the version's line ends `(#<n>)`. `changes` may be `{}` with a `change`, to record an amendment that was already applied. `spawn --amendment` reads these lines.
 
 `--dry-run` prints the old and new value of every cell, the change line and any warning, and writes nothing. Applying the patch for real prints the same document with `"dryRun": false`:
 
@@ -124,14 +132,31 @@ What it refuses, with exit `2` and nothing written: an FR id that no page carrie
 that cannot take the change (a page written before the Complexity row existed, or edited by hand), an empty patch, an unknown field, a value outside `P1`–`P3` or the complexity levels, and `id`,
 `group` and the references `urRefs`, `dsRefs` and `tcRefs` — changing a reference also means changing the tables of the UR, DS and TC that list it, which is a follow-up
 ([#1056](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1056)). A backend whose adapter cannot change a page that already exists exits `5` and writes nothing; Notion can. `--dry-run` belongs
-to `update-fr`: an `add-*` patch with `--dry-run` exits `2` rather than writing.
+to `update-fr` and `update-epic`: an `add-*` patch with `--dry-run` exits `2` rather than writing.
 
 It is safe to repeat. A cell already at its value is left alone and the change line is not written twice, so applying the same patch again makes no write. The FR page is written first, then the
 version table, the feature table and the change line, so the history never claims a change the tables lack. A write that stops midway exits `6` and prints `applied`, `pending` and `before`; applying
 the same patch again finishes it, and a patch whose `changes` is that `before` goes back.
 
-The Story already spawned from the FR keeps the text the FR had: it is not rewritten ([#1057](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1057)). The result's `followUps` names it, so you
-edit its body by hand.
+The Story already spawned from the FR keeps the text the FR had: it is not rewritten ([#1057](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1057)). The result's `followUps` names it, and for
+an `srs:update` ticket `spawn --amendment` files the Story that says what changed.
+
+### Changing a feature or a version
+
+The Scope and the Business Value of a feature or a version are reworded with an `update-epic` patch:
+
+```json
+{
+  "kind": "update-epic",
+  "pageId": "<feature or version page id>",
+  "changes": { "scope": "…", "businessValue": "…" },
+  "change": "Scope now covers duration-based routing",
+  "ticket": "<n>"
+}
+```
+
+The text is changed where it stands, and one line records it: in the version's "What changed in this version", or in the feature's Changes section. `ticket` is optional and does what it does for an
+FR. `--dry-run` previews the old and new text and writes nothing. The patch is refused, with exit `2` and nothing written, for an FR page, a page outside the SRS and a page with no such section.
 
 ### Spawning tickets
 
@@ -163,6 +188,26 @@ created, under the same Epic. A third run creates nothing.
 line: `exists #N, skipped`, `exists #N (closed), skipped`, `new`, or `blocked — <reason>` (a blocked FR makes the dry run exit `10` too). `exists #N, skipped (linked under the delivery parent)` marks
 a Story with no parent, which joins the Epic instead of being created again. A duplicate that already exists is detached from its Epic with `workflow-cli.sh unlink-subtask <epic> <duplicate>`; close
 it as not planned and every later `spawn` ignores it.
+
+#### Spawning the amendment of an `srs:update` ticket
+
+An `srs:update` ticket amends FRs that already have a Story, so it takes no reconciliation plan and files no Story per FR. `--amendment` files the one Story of the ticket:
+
+```bash
+sf srs spawn --epic <feature> --amendment --drafting-ticket <n> [--fr <FR-A,FR-B>] [--version <title-url-or-id>]
+             [--milestone <name>] [--complexity <level>] [--ticket <open epic>] [--dry-run]
+```
+
+`workflow-cli.sh transition-drafting <n> spawning --epic <feature> …` dispatches to it for an `srs:update` ticket. The Story is titled `SRS amendment #<n> — FR-A, FR-B (+k)` and is built from the
+`Changed for #<n>` lines of the FR pages; its first line is `<!-- sf-srs-amendment: #<n> -->`. For each FR it says what changed and what the page reads now: the amended criteria in a table, the
+removed ones quoted. `--fr` narrows the Story to the FRs it names.
+
+- **Parent:** the Epic of the version that records the change: `--version`, else the version whose "What changed in this version" has a line ending `(#<n>)`, else the version of the amended FRs (when
+  they belong to several, exit `2`: pass `--version`). A Done Epic is never reopened: the run exits `10`, and `--ticket <open epic>`, or recording the change on a later version, is the way out. With
+  no Epic yet it exits `10` too: spawn the version first.
+- **Re-run:** the Story that carries the marker is reused (two of them: exit `10`), and an FR amended after it was spawned is named in the output, for you to add by hand
+  ([#1057](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1057)). An `--fr` naming an FR with no `Changed for #<n>` line exits `2`.
+- **Options:** `--reconciliation-plan` is refused. `--milestone` adds the Story alone to the release; the Epic keeps its own. `--complexity` defaults to the highest among the FRs.
 
 ## Common options
 

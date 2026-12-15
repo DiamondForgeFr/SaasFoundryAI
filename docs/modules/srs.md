@@ -129,12 +129,12 @@ Natural-language requests do not waive confirmation. Drafting, previewing and ap
 
 ### The four primary flows
 
-| Flow                    | Trigger                                                                                          | Entry point                                                  |
-| ----------------------- | ------------------------------------------------------------------------------------------------ | ------------------------------------------------------------ |
-| **Draft from notes**    | `pendingIngestion` is set (one-shot) or you explicitly ask for a draft                           | `srs-cli.sh browse` → `srs-cli.sh draft --from notion-pages` |
-| **Draft from codebase** | The code already exists and you want to bootstrap SRS from the source tree                       | `srs-cli.sh draft --from codebase [--path <repo>]`           |
-| **Spawn tickets**       | An Epic page tree (Main spec + FR-001…FR-N) is ready for ticket creation                         | `srs-cli.sh spawn --ticket <parent> --epic <url-or-id>`      |
-| **Evolve the spec**     | A conversation turn looks like a new UR / FR / DS / TC, or a change to an FR → Claude interjects | `srs-cli.sh apply-update` (`add-*`, `update-fr`)             |
+| Flow                    | Trigger                                                                                          | Entry point                                                     |
+| ----------------------- | ------------------------------------------------------------------------------------------------ | --------------------------------------------------------------- |
+| **Draft from notes**    | `pendingIngestion` is set (one-shot) or you explicitly ask for a draft                           | `srs-cli.sh browse` → `srs-cli.sh draft --from notion-pages`    |
+| **Draft from codebase** | The code already exists and you want to bootstrap SRS from the source tree                       | `srs-cli.sh draft --from codebase [--path <repo>]`              |
+| **Spawn tickets**       | An Epic page tree (Main spec + FR-001…FR-N) is ready for ticket creation                         | `srs-cli.sh spawn --ticket <parent> --epic <url-or-id>`         |
+| **Evolve the spec**     | A conversation turn looks like a new UR / FR / DS / TC, or a change to an FR → Claude interjects | `srs-cli.sh apply-update` (`add-*`, `update-fr`, `update-epic`) |
 
 All three go through the `SrsAdapter` interface — the Notion vs. Confluence vs. local-markdown choice never leaks into the skill or the CLI.
 
@@ -161,10 +161,13 @@ srs-cli.sh write --spec /tmp/candidates.json
 # Spawn GitHub Stories from a drafted Epic
 srs-cli.sh spawn --ticket 57 --epic <epic-page-url>
 
-# Apply a conversational patch: add a UR / FR / DS / TC / NFR, or change an existing FR in place
+# Spawn the one Story of an srs:update ticket, from the "Changed for #N" lines of the FR pages
+srs-cli.sh spawn --epic <feature-page-url> --amendment --drafting-ticket 57 [--fr FR-A,FR-B]
+
+# Apply a conversational patch: add a UR / FR / DS / TC / NFR, or change an FR, a feature or a version in place
 srs-cli.sh apply-update < patch.json
 
-# Preview an update-fr patch first: the old → new value of every cell, nothing written
+# Preview an update-fr or update-epic patch first: the old → new value of every cell, nothing written
 srs-cli.sh apply-update --dry-run < patch.json
 
 # (Coming soon, SUB-16) compute a freshness score across the SRS
@@ -231,7 +234,7 @@ The token is created at https://www.notion.so/my-integrations ; the integration 
   requirement types, deletion, and an FR's `urRefs` / `dsRefs` / `tcRefs` (which are also listed in the UR, DS and TC tables, [#1056](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1056)) are
   not supported yet
 - **Re-syncing a spawned Story after its FR is amended** — the Story keeps the text the FR had when it was spawned, and `update-fr` names it in its `followUps`
-  ([#1057](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1057))
+  ([#1057](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1057)); an `srs:update` ticket files the Story that says what changed with `spawn --amendment`
 
 ## Troubleshooting
 
