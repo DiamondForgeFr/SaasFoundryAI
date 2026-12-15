@@ -40,8 +40,9 @@ Actions:
   apply-update [--patch <path>] [--dry-run] [--manifest]
                                          Apply a conversational eval-hook patch: add-ur | add-fr | add-ds | add-tc | add-nfr
                                          place the item in the feature and version tables; update-fr changes an
-                                         existing FR in place (FR page, version table, feature table, one change line).
-                                         --dry-run (update-fr only) prints the old to new plan and writes nothing
+                                         existing FR in place (FR page, version table, feature table, one change line);
+                                         update-epic rewords the Scope or Business Value of a feature or version.
+                                         --dry-run (update-fr and update-epic only) prints the old to new plan and writes nothing
   eval [--path <dir>] [--root-page <id>] [--threshold <pct>] [--json] [--manifest]
                                          Score SRS freshness vs. codebase (batch)
   ticket-gate [status] | exempt <bug|internal-task|task...|none> [--json]

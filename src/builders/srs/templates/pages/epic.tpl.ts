@@ -286,6 +286,26 @@ export function featureTableAdditions(spec: Pick<EpicSpec, 'versionFrs' | 'versi
     .map((table) => ({ kind: 'table-rows', heading: table.heading, layouts: table.additions }))
 }
 
+/** The two sections that state a feature's or a version's intent: written by `renderEpicPage`, amended by `update-epic` (#1445). */
+export const EPIC_INTENT_HEADINGS = {
+  businessValue: 'Business Value',
+  scope: 'Scope'
+} as const
+
+/** The prose of an Epic page that an amendment may reword: its business value and its scope. */
+export interface EpicIntent {
+  businessValue?: string
+  scope?: string
+}
+
+/** The updates that give a feature or version page the intent text `intent` names, in the order the page lists the sections. */
+export function epicIntentUpdates(intent: EpicIntent): SectionUpdate[] {
+  const updates: SectionUpdate[] = []
+  if (intent.businessValue !== undefined) updates.push({ kind: 'section-text', heading: EPIC_INTENT_HEADINGS.businessValue, text: intent.businessValue })
+  if (intent.scope !== undefined) updates.push({ kind: 'section-text', heading: EPIC_INTENT_HEADINGS.scope, text: intent.scope })
+  return updates
+}
+
 /**
  * Why the feature or version exists and what it covers, first on its page and only when
  * the spec states them. Both fields were accepted and written nowhere, so the feature's
@@ -294,9 +314,9 @@ export function featureTableAdditions(spec: Pick<EpicSpec, 'versionFrs' | 'versi
 function intentBlocks(spec: EpicSpec): PageBlock[] {
   const blocks: PageBlock[] = []
   const businessValue = spec.businessValue?.trim()
-  if (businessValue) blocks.push({ kind: 'heading', level: 2, text: 'Business Value' }, { kind: 'paragraph', text: businessValue })
+  if (businessValue) blocks.push({ kind: 'heading', level: 2, text: EPIC_INTENT_HEADINGS.businessValue }, { kind: 'paragraph', text: businessValue })
   const scope = spec.scope?.trim()
-  if (scope) blocks.push({ kind: 'heading', level: 2, text: 'Scope' }, { kind: 'paragraph', text: scope })
+  if (scope) blocks.push({ kind: 'heading', level: 2, text: EPIC_INTENT_HEADINGS.scope }, { kind: 'paragraph', text: scope })
   return blocks
 }
 

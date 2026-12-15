@@ -1,6 +1,6 @@
 import { renderEpicPage } from '../../../../builders/srs/templates/pages/epic.tpl'
 import { renderFrPage } from '../../../../builders/srs/templates/pages/fr.tpl'
-import { parseEpicPage, parseFrPage } from '../../../../srs/spawn/page-content'
+import { changesSectionItems, parseEpicPage, parseFrPage } from '../../../../srs/spawn/page-content'
 import { asRead } from '../../../helpers/srs-pages'
 
 // #837 — read back through the renderers that write the pages, so a template change that
@@ -117,5 +117,28 @@ describe('parseEpicPage', () => {
     const page = renderEpicPage({ title: 'v0', parentPageId: 'f', parentId: 'feature', businessValue: 'A first edit', version: { changes: ['Edit a mission', 'Publish it'] }, urs: [], frs: [] })
 
     expect(parseEpicPage(asRead(page))).toMatchObject({ businessValue: 'A first edit', scope: undefined, changes: ['Edit a mission', 'Publish it'] })
+  })
+})
+
+// #1445 — the lines an amendment leaves in a Changes section, on an FR page or a feature page
+describe('changesSectionItems', () => {
+  it('reads the bullets of the Changes section, and nothing from the sections around it', () => {
+    const page = {
+      pageId: 'p',
+      title: 'Feature',
+      url: '',
+      blocks: [
+        { kind: 'heading' as const, text: 'Scope' },
+        { kind: 'paragraph' as const, text: 'Not a change' },
+        { kind: 'heading' as const, text: 'Changes' },
+        { kind: 'list' as const, text: 'Changed for #2964 — First' },
+        { kind: 'list' as const, text: ' Changed for #2970 — Second ' },
+        { kind: 'heading' as const, text: 'Test Cases (TC)' },
+        { kind: 'list' as const, text: 'Not a change either' }
+      ]
+    }
+
+    expect(changesSectionItems(page)).toEqual(['Changed for #2964 — First', 'Changed for #2970 — Second'])
+    expect(changesSectionItems({ ...page, blocks: page.blocks.slice(0, 2) })).toEqual([])
   })
 })

@@ -19,6 +19,8 @@ function fakeClient(children: Record<string, unknown[]>, page: { title: string; 
   const blockUpdates: UpdateCall[] = []
   const pageUpdates: Array<Record<string, unknown>> = []
   const mutations: string[] = []
+  const deletes: string[] = []
+  const appends: Array<Record<string, unknown>> = []
   const client = {
     pages: {
       retrieve: async () => ({
@@ -35,16 +37,26 @@ function fakeClient(children: Record<string, unknown[]>, page: { title: string; 
     },
     blocks: {
       children: {
-        list: async ({ block_id }: { block_id: string }) => ({ results: children[block_id] ?? [], next_cursor: null, has_more: false })
+        list: async ({ block_id }: { block_id: string }) => ({ results: children[block_id] ?? [], next_cursor: null, has_more: false }),
+        append: async (args: Record<string, unknown>) => {
+          mutations.push('blocks.children.append')
+          appends.push(args)
+          return {}
+        }
       },
       update: async (args: UpdateCall) => {
         mutations.push('blocks.update')
         blockUpdates.push(args)
         return {}
+      },
+      delete: async ({ block_id }: { block_id: string }) => {
+        mutations.push('blocks.delete')
+        deletes.push(block_id)
+        return {}
       }
     }
   }
-  return { adapter: new NotionSrsAdapter({ apiToken: 'secret', client: client as unknown as Client }), blockUpdates, pageUpdates, mutations }
+  return { adapter: new NotionSrsAdapter({ apiToken: 'secret', client: client as unknown as Client }), blockUpdates, pageUpdates, mutations, deletes, appends }
 }
 
 /** The pages `sf srs write` produces for an FR: a Summary table, then a Field/Value table under the FR heading. */
@@ -318,6 +330,110 @@ describe('NotionSrsAdapter.updateSections', () => {
       expect(outcomes[0].reason).toContain('no "Never written" item under "What changed in this version"')
       expect(mutations).toEqual([])
     })
+  })
+
+  // #1445 — an Epic's Scope or Business Value is reworded where it is written
+  describe('section-text', () => {
+    const para = (id: string, content: string) => ({ id, object: 'block', type: 'paragraph', paragraph: { rich_text: text(content) } })
+    const li = (id: string, content: string) => ({ id, object: 'block', type: 'bulleted_list_item', bulleted_list_item: { rich_text: text(content) } })
+    const epicPage = [
+      h2('h-value', 'Business Value'),
+      para('p-value', 'Agents run where they are cheapest.'),
+      h2('h-scope', 'Scope'),
+      para('p-scope', 'Routing of agent runs.'),
+      h2('h-changes', 'What changed in this version'),
+      li('l-1', 'Routing by cost')
+    ]
+    const reword = (textOf: string) => ({ kind: 'section-text' as const, heading: 'Scope', text: textOf })
+
+    it('rewrites the paragraph in place and answers with the text it held', async () => {
+      const { adapter, blockUpdates, deletes, appends } = fakeClient({ page: epicPage })
+
+      const [outcome] = await adapter.updateSections('page', [reword('Routing of agent runs and of their retries.')])
+
+      expect(outcome).toEqual({ status: 'updated', before: 'Routing of agent runs.' })
+      expect(blockUpdates).toEqual([{ block_id: 'p-scope', paragraph: { rich_text: [{ type: 'text', text: { content: 'Routing of agent runs and of their retries.' } }] } }])
+      expect(deletes).toEqual([])
+      expect(appends).toEqual([])
+    })
+
+    it('touches only the section it is aimed at', async () => {
+      const { adapter, blockUpdates } = fakeClient({ page: epicPage })
+
+      await adapter.updateSections('page', [{ kind: 'section-text', heading: 'business value', text: 'Agents run where it is cheapest.' }])
+
+      expect(blockUpdates.map((call) => call.block_id)).toEqual(['p-value'])
+    })
+
+    it('writes nothing when the section already reads as asked, whatever the spacing around it, or on a dry run', async () => {
+      const { adapter, mutations } = fakeClient({ page: epicPage })
+
+      const [same] = await adapter.updateSections('page', [reword('  Routing of agent runs.  ')])
+      const [planned] = await adapter.updateSections('page', [reword('Another scope.')], { dryRun: true })
+
+      expect(same).toEqual({ status: 'unchanged', before: 'Routing of agent runs.' })
+      expect(planned).toEqual({ status: 'updated', before: 'Routing of agent runs.' })
+      expect(mutations).toEqual([])
+    })
+
+    it('appends the paragraphs a longer text adds after the last one, and rewrites only those that differ', async () => {
+      const { adapter, blockUpdates, appends } = fakeClient({ page: epicPage })
+
+      const [outcome] = await adapter.updateSections('page', [reword('Routing of agent runs.\n\nIt covers retries.\n\nAnd fallbacks.')])
+
+      expect(outcome.status).toBe('updated')
+      expect(blockUpdates).toEqual([])
+      expect(appends).toHaveLength(1)
+      expect(appends[0]).toMatchObject({ block_id: 'page', position: { type: 'after_block', after_block: { id: 'p-scope' } } })
+      expect((appends[0].children as Array<{ paragraph: { rich_text: Array<{ text: { content: string } }> } }>).map((child) => child.paragraph.rich_text[0].text.content)).toEqual([
+        'It covers retries.',
+        'And fallbacks.'
+      ])
+    })
+
+    it('removes the paragraphs a shorter text no longer has, and keeps a blank paragraph where it is', async () => {
+      const page = [h2('h-scope', 'Scope'), para('p-1', 'One.'), para('p-blank', ''), para('p-2', 'Two.'), para('p-3', 'Three.')]
+      const { adapter, blockUpdates, deletes } = fakeClient({ page })
+
+      const [outcome] = await adapter.updateSections('page', [reword('One.\n\nTwo, reworded.')])
+
+      expect(outcome).toEqual({ status: 'updated', before: 'One.\n\nTwo.\n\nThree.' })
+      expect(blockUpdates.map((call) => call.block_id)).toEqual(['p-2'])
+      expect(deletes).toEqual(['p-3'])
+    })
+
+    it('puts the paragraphs after the heading when the section holds none', async () => {
+      const { adapter, appends } = fakeClient({ page: [h2('h-scope', 'Scope'), h2('h-next', 'Next')] })
+
+      const [outcome] = await adapter.updateSections('page', [reword('A scope.')])
+
+      expect(outcome).toEqual({ status: 'updated', before: '' })
+      expect(appends[0]).toMatchObject({ position: { after_block: { id: 'h-scope' } } })
+    })
+
+    it('leaves unplaced a missing heading, and a section that holds a list or a table, without a write', async () => {
+      const { adapter, mutations } = fakeClient({ page: [h2('h-scope', 'Scope'), li('l-1', 'one'), h2('h-table', 'Table'), table('t-1', 2)], bare: [h2('h-other', 'Other')] })
+
+      const outcomes = await adapter.updateSections('page', [reword('A scope.'), { kind: 'section-text', heading: 'Table', text: 'A scope.' }])
+      const [missing] = await adapter.updateSections('bare', [reword('A scope.')])
+
+      expect(outcomes.map((outcome) => outcome.status)).toEqual(['unplaced', 'unplaced'])
+      expect(outcomes[0].reason).toContain('the "Scope" section holds more than paragraphs (bulleted_list_item)')
+      expect(outcomes[1].reason).toContain('(table)')
+      expect(missing).toEqual({ status: 'unplaced', reason: 'no "Scope" heading on the page' })
+      expect(mutations).toEqual([])
+    })
+  })
+
+  // A kind the adapter does not know is answered, never taken for a table update
+  it('leaves unplaced, with the kind named, an update of a kind it does not know', async () => {
+    const { adapter, mutations } = fakeClient({ page: [h2('h-scope', 'Scope')] })
+
+    const outcomes = await adapter.updateSections('page', [{ kind: 'reorder-sections', order: ['Scope'] } as never, { kind: 'section-text', heading: 'Scope', text: 'x' }])
+
+    expect(outcomes[0]).toEqual({ status: 'unplaced', reason: 'this adapter cannot apply a "reorder-sections" update' })
+    expect(outcomes[1].status).toBe('updated')
+    expect(mutations).toEqual(['blocks.children.append'])
   })
 
   it('answers each update in order', async () => {

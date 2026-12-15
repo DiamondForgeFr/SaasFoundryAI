@@ -215,7 +215,7 @@ describe('sf srs apply-update — update-fr', () => {
       const { code, stderr } = await run({ kind: 'add-ur', pageId: srs.version, item: { id: 'UR-AEX-9', narrative: 'A need' } }, { dryRun: true })
 
       expect(code).toBe(2)
-      expect(stderr).toContain('--dry-run applies to an update-fr patch only')
+      expect(stderr).toContain('--dry-run applies to an update-fr or update-epic patch only')
       expect(srs.fake.calls).toEqual([])
     })
   })

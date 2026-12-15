@@ -44,7 +44,7 @@ export function parseFrChangeLines(items: string[]): FrChangeRecord[] {
   return records
 }
 
-/** What an FR page needs to hold the line: the section at the end of the page when it has none. */
+/** What an FR page (or a feature page amended for a ticket) needs to hold the line: the section at the end of the page when it has none. */
 export function frChangeAdditions(line: string): SectionAddition[] {
   return [{ kind: 'list-items', heading: FR_CHANGES_HEADING, items: [line], createAtEnd: true }]
 }

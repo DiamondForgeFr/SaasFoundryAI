@@ -373,6 +373,13 @@ export type SectionUpdate =
       /** What the bullet reads afterwards; a bullet that already reads so is left alone. */
       text: string
     }
+  | {
+      kind: 'section-text'
+      /** The section holding the prose: the content under this heading, up to the next heading (an Epic's Scope or Business Value, #1445). */
+      heading: string
+      /** What the section's paragraphs read afterwards, one paragraph per blank line. A section that holds anything but paragraphs is left alone. */
+      text: string
+    }
 
 /**
  * What one update did, or would do with `dryRun`. `updated`: the page held other content.
