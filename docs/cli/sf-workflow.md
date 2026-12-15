@@ -10,20 +10,21 @@ sf workflow [subcommand] [args...]
 
 ## Options
 
-| Flag                            | Description                                                                                                                               | Default |
-| ------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- | ------- |
-| `show`                          | Show current workflow configuration                                                                                                       | -       |
-| `use <template>`                | Apply a workflow template, keeping the current board; `--project-url <url>` attaches one, `--create-board` creates a GitHub Projects one  | -       |
-| `set-working-branch <branch>`   | Set the working branch for git workflow; a PR target that followed it follows it again                                                    | -       |
-| `set-pr-target-branch <branch>` | Set the branch pull requests target                                                                                                       | -       |
-| `set-local-ci <context...>`     | Record the commit statuses that must be green before review (the local CI gate); `--from-molten`, `--none` or `--clear` instead of a list | -       |
-| `set-ai-rules`                  | Configure AI development rules                                                                                                            | -       |
-| `validate`                      | Validate workflow configuration                                                                                                           | -       |
-| `save <template>`               | Save current config as template                                                                                                           | -       |
-| `list`                          | List available workflow templates                                                                                                         | -       |
-| `create <template>`             | Create a new workflow template                                                                                                            | -       |
-| `delete <template>`             | Delete a workflow template                                                                                                                | -       |
-| `show-template <template>`      | Show a specific template                                                                                                                  | -       |
+| Flag                            | Description                                                                                                                                    | Default |
+| ------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- | ------- |
+| `show`                          | Show current workflow configuration                                                                                                            | -       |
+| `use <template>`                | Apply a workflow template, keeping the current board; `--project-url <url>` attaches one, `--create-board` creates a GitHub Projects one       | -       |
+| `set-working-branch <branch>`   | Set the working branch for git workflow; a PR target that followed it follows it again                                                         | -       |
+| `set-pr-target-branch <branch>` | Set the branch pull requests target                                                                                                            | -       |
+| `set-local-ci <context...>`     | Record the commit statuses that must be green before review (the local CI gate); `--from-molten`, `--none` or `--clear` instead of a list      | -       |
+| `set-ai-rules`                  | Configure AI development rules                                                                                                                 | -       |
+| `validate`                      | Validate workflow configuration                                                                                                                | -       |
+| `line list`                     | Find the release line, the working branch, the milestone lines and the streams, in the order they ship in; `--json`, `--no-network`, `--fetch` | -       |
+| `save <template>`               | Save current config as template                                                                                                                | -       |
+| `list`                          | List available workflow templates                                                                                                              | -       |
+| `create <template>`             | Create a new workflow template                                                                                                                 | -       |
+| `delete <template>`             | Delete a workflow template                                                                                                                     | -       |
+| `show-template <template>`      | Show a specific template                                                                                                                       | -       |
 
 ## Examples
 
@@ -62,6 +63,16 @@ sf workflow set-local-ci local-unit local-e2e
 ```bash
 # Record the local-<job> statuses of the jobs .molten/project.json declares
 sf workflow set-local-ci --from-molten
+```
+
+```bash
+# Find the lines of the project and the order they ship in
+sf workflow line list
+```
+
+```bash
+# The same, as the JSON that MoltenTerm and the guards read
+sf workflow line list --json
 ```
 
 ```bash
@@ -139,6 +150,29 @@ head commit. The statuses come from one of three sources, in this order, and `sf
 A recorded list is pinned: a job added to `.molten/project.json` afterwards is not required until you record the list again (`--from-molten`), or `--clear` it to follow the pipeline. While a pipeline
 that publishes to GitHub runs a job whose `local-<job>` status the list leaves out, `sf status` and `sf workflow show` end the local CI gate line with a warning naming those statuses. The command
 writes a field that already exists in the manifest: there is no manifest migration. Commit the change with your branch. The gate is applied by the GitHub Projects tool only.
+
+### Finding the lines (`line list`)
+
+```bash
+sf workflow line list [--json] [--no-network] [--fetch]
+```
+
+| Option         | Effect                                                                                                                                |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `--json`       | Print the report as JSON (`schemaVersion` 1, `schemas/lines.schema.json`) instead of a table                                          |
+| `--no-network` | Do not ask the ticket tool for the milestones: the lines are deduced from the branch names, ordered by version, and none is confirmed |
+| `--fetch`      | Run `git fetch --prune origin` first, to see the branches others pushed. Never done otherwise. Refused together with `--no-network`   |
+
+The command reads the branches of the repository (this clone and `origin`) and the milestones through the ticket tool of the project (`workflow-cli.sh milestone list --state all --json`). It changes
+nothing. A ticket tool with no milestone list leaves the lines deduced from the branch names, as `--no-network` does, and the report says so.
+
+| Exit code | Meaning                                                                                                                    |
+| --------- | -------------------------------------------------------------------------------------------------------------------------- |
+| `0`       | The lines were resolved, warnings included                                                                                 |
+| `2`       | The report holds an `error` issue (two release lines, two milestones of one version…). The report is still printed in full |
+| `1`       | The lines could not be read (not a git repository), or the command was misused. Nothing is printed on stdout               |
+
+The rules, the fields of the report, every issue code and what to do about it are in [Finding the lines](/guide/workflow-system#finding-the-lines).
 
 ## See Also
 

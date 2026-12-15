@@ -320,6 +320,79 @@ serait consigné ferait diverger les copies. Les lignes elles-mêmes se lisent d
 
 Les mêmes clés, avec les extraits `jq` qui les lisent, figurent dans la page du schéma du manifeste que le harness installe dans `.claude/docs/manifest-schema.md`.
 
+### Trouver les lignes
+
+`sf workflow line list` trouve les lignes du projet et l’ordre dans lequel elles sortent. Le manifeste contient les réglages ci-dessus ; les branches du dépôt et les milestones de l’outil de tickets
+contiennent les lignes ; l’ordre n’est jamais stocké, il est relu dans les milestones à chaque fois. Un seul résolveur répond à la CLI, aux garde-fous et à MoltenTerm : aucun ne le redéduit.
+
+| Ligne       | Sa branche                                                | C’est une ligne quand                                                                                                        |
+| ----------- | --------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `release`   | `rc-{version}` (`workflow.branchNaming.release`)          | sa version est le titre d’une milestone ouverte ; un projet n’a qu’une ligne de release à la fois                            |
+| `working`   | la branche de travail (`workflow.workingBranch`)          | toujours, même avant que la branche existe ; elle porte la milestone active, la première milestone ouverte sans ligne propre |
+| `milestone` | `milestone/{version}` (`workflow.branchNaming.milestone`) | sa version est le titre d’une milestone ouverte                                                                              |
+| `stream`    | `stream/{name}` (`workflow.branchNaming.stream`)          | le stream est déclaré dans `workflow.lines.streams` et sa branche existe                                                     |
+
+Une branche qui correspond à l’un de ces motifs sans être une ligne est **orpheline** (`stray`), et le rapport dit pourquoi au lieu de deviner.
+
+**L’ordre.** La ligne de release vient en premier, puis la branche de travail, puis les lignes de milestone, puis les streams, qui sont hors du train de releases (leur `order` vaut `null`). Les
+milestones sont ordonnées par date d’échéance, la plus proche d’abord et celles sans date en dernier, puis par version (une préversion avant sa release). Quand les échéances et les versions se
+contredisent, les lignes suivent les échéances et le rapport le dit (`order-disagreement`) : corrigez l’échéance sur la forge. Une ligne de milestone qui précède la milestone de travail mais est
+listée après elle est signalée aussi (`line-out-of-order`).
+
+**Sans les milestones.** `--no-network` n’interroge pas l’outil de tickets. Un outil sans liste de milestones, ou un appel qui échoue, ne peut pas répondre non plus. Les lignes sont alors déduites des
+noms de branches, ordonnées par version, et aucune n’est confirmée : chaque ligne porte `"confirmed": false` et `sources.milestones` dit pourquoi (`offline`, `unsupported` ou `failed`). MoltenTerm
+applique le même repli quand aucune CLI n’est installée. Deux branches de release sont alors un avertissement et non une erreur : l’une peut être une release livrée dont personne n’a supprimé la
+branche.
+
+```bash
+sf workflow line list                 # un tableau, puis les problèmes avec quoi faire pour chacun
+sf workflow line list --json          # le rapport, pour un outil : schemas/lines.schema.json
+sf workflow line list --no-network    # déduire les lignes des noms de branches, ne rien demander
+sf workflow line list --fetch         # lancer d’abord `git fetch --prune origin` (jamais fait autrement)
+```
+
+`--fetch` joint le réseau et `--no-network` l’interdit : les deux ensemble sont refusés. Pour le reste, la commande ne fait que lire : elle ne change ni branche, ni milestone, ni manifeste.
+
+**Le rapport.** `--json` imprime le rapport que décrit `schemas/lines.schema.json`, avec `schemaVersion` 1. Un champ n’est jamais renommé ni retiré sans nouveau `schemaVersion` ; un test garde le
+schéma et le code égaux. `ahead` et `behind`, les commits qu’une ligne a en plus de la ligne qui la précède et ceux qui lui manquent, valent `null` : ils ne sont pas encore calculés.
+
+| Objet            | Champs                                                                                                     | Notes                                                                                                                  |
+| ---------------- | ---------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `report`         | `schemaVersion`, `workingBranch`, `sources`, `lines`, `issues`                                             | `lines` suit l’ordre de release, `issues` met les erreurs d’abord, puis les avertissements, puis les informations      |
+| `sources`        | `branches`, `milestones`                                                                                   | `branches.remote` vaut `origin`, ou `null` si le dépôt n’en a pas ; `milestones` vaut `read` ou la raison du contraire |
+| `line`           | `kind`, `branch`, `where`, `order`, `confirmed`, `milestone`, `stream`, `ahead`, `behind`                  | `where` vaut `local`, `origin` ou les deux, et reste vide pour une branche de travail qui n’existe encore nulle part   |
+| `line.milestone` | `title`, `version`, `dueOn`                                                                                | `dueOn` est la date UTC `AAAA-MM-JJ`, ou `null` ; `version` n’a pas de `v` initial                                     |
+| `line.stream`    | `name`, `label`, `milestones`                                                                              | le stream déclaré d’une ligne de stream, `null` pour les autres lignes                                                 |
+| `issue`          | `code`, `severity`, `message`, `remediation`, `branches`, `milestones`, `byDueDate`, `byVersion`, `reason` | `remediation` dit quoi faire ; `byDueDate` et `byVersion` ne sont renseignés que par `order-disagreement`              |
+
+**Les problèmes.** Chaque problème a un code, une sévérité et une remédiation.
+
+| Code                          | Sévérité                                | Quand                                                                                                                       |
+| ----------------------------- | --------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| `milestone-duplicate-version` | `error`                                 | deux milestones portent la même version : les lignes ne savent pas laquelle est la release                                  |
+| `release-line-conflict`       | `error` (`warning` sans les milestones) | deux branches de release sont ouvertes en même temps                                                                        |
+| `pattern-overlap`             | `error`                                 | une branche correspond à deux des motifs release, milestone et stream : elle n’est aucune des deux                          |
+| `stray-branch`                | `warning`                               | une branche correspond à un motif sans être une ligne ; sa `reason` dit pourquoi                                            |
+| `order-disagreement`          | `warning`                               | les échéances et les versions ordonnent différemment les milestones ouvertes                                                |
+| `line-out-of-order`           | `warning`                               | une ligne de milestone précède la milestone de travail dans l’ordre de release, mais est listée après la branche de travail |
+| `milestones-unavailable`      | `warning`                               | les milestones n’ont pas été lues ; sa `reason` vaut `offline`, `unsupported` ou `failed`                                   |
+| `fetch-failed`                | `warning`                               | `--fetch` n’a pas pu récupérer `origin` : les branches sont celles que le clone avait déjà                                  |
+| `setting-invalid`             | `warning`                               | un réglage de lignes du manifeste ne tient pas et est lu comme son défaut ; sa `reason` est le chemin du réglage            |
+| `milestone-without-due-date`  | `info`                                  | une milestone ouverte n’a pas d’échéance : elle se classe après celles qui en ont                                           |
+| `stream-branch-missing`       | `info`                                  | un stream déclaré n’a pas encore de branche                                                                                 |
+| `no-remote`                   | `info`                                  | le dépôt n’a pas d’`origin` : seules ses branches locales sont lues                                                         |
+
+La `reason` d’un `stray-branch` vaut `milestone-missing` (aucune milestone n’a la version de la branche), `milestone-closed` (cette milestone est fermée : la release est sortie), `not-a-version` (la
+branche porte un autre nom, comme `milestone/next`) ou `stream-undeclared` (aucun stream n’est déclaré sous ce nom).
+
+**Codes de sortie.** Un appelant lit le statut avant le rapport.
+
+| Code | Sens                                                                                                                                                      |
+| ---- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `0`  | Les lignes ont été résolues, avertissements et informations compris                                                                                       |
+| `2`  | Le rapport contient un problème `error`. Il est tout de même imprimé en entier, car l’appelant a besoin des lignes pour agir sur l’erreur                 |
+| `1`  | Les lignes n’ont pas pu être lues (pas un dépôt git, un échec qui n’est aucun des problèmes ci-dessus), ou la commande est mal utilisée ; rien sur stdout |
+
 ## Prise en charge des outils
 
 | Adaptateur      | Contrat v1                                                                                            |

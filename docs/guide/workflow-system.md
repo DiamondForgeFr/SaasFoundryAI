@@ -313,6 +313,77 @@ read from the branches of the repository. MoltenTerm reads these keys and never 
 
 The same keys, with the `jq` snippets that read them, are in the manifest schema page the harness installs at `.claude/docs/manifest-schema.md`.
 
+### Finding the lines
+
+`sf workflow line list` finds the lines of the project and the order they ship in. The manifest holds the settings above; the branches of the repository and the milestones of the ticket tool hold the
+lines; the order is never stored, it is read again from the milestones every time. One resolver answers the CLI, the guards and MoltenTerm, so none of them re-derives it.
+
+| Line        | Its branch                                                | It is a line when                                                                                                           |
+| ----------- | --------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| `release`   | `rc-{version}` (`workflow.branchNaming.release`)          | its version is the title of an open milestone; a project has one release line at a time                                     |
+| `working`   | the working branch (`workflow.workingBranch`)             | always, even before the branch exists; it carries the active milestone, the earliest open milestone with no line of its own |
+| `milestone` | `milestone/{version}` (`workflow.branchNaming.milestone`) | its version is the title of an open milestone                                                                               |
+| `stream`    | `stream/{name}` (`workflow.branchNaming.stream`)          | the stream is declared in `workflow.lines.streams` and its branch exists                                                    |
+
+A branch that matches one of these patterns and is no line is **stray**, and the report says why instead of guessing.
+
+**The order.** The release line comes first, then the working branch, then the milestone lines, then the streams, which are outside the release train (their `order` is `null`). The milestones are
+ordered by due date, earliest first and those with no date last, then by version (a prerelease before its release). When the due dates and the versions disagree, the lines follow the due dates and the
+report says so (`order-disagreement`): fix the due date on the forge. A milestone line that comes before the working milestone yet is listed after it is reported too (`line-out-of-order`).
+
+**Without the milestones.** `--no-network` does not ask the ticket tool. A tool that has no milestone list, or a call that fails, cannot answer either. The lines are then deduced from the branch
+names, ordered by version, and none is confirmed: every line says `"confirmed": false` and `sources.milestones` says why (`offline`, `unsupported` or `failed`). MoltenTerm applies the same fallback
+when no CLI is installed. Two release branches are then a warning and not an error: one of them may be a release that shipped and whose branch nobody deleted.
+
+```bash
+sf workflow line list                 # a table, then the issues with what to do about each
+sf workflow line list --json          # the report, for a tool: schemas/lines.schema.json
+sf workflow line list --no-network    # deduce the lines from the branch names, ask nothing
+sf workflow line list --fetch         # run `git fetch --prune origin` first (never done otherwise)
+```
+
+`--fetch` reaches the network and `--no-network` forbids it: the two together are refused. The command otherwise only reads: it changes no branch, no milestone and no manifest.
+
+**The report.** `--json` prints the report that `schemas/lines.schema.json` describes, with `schemaVersion` 1. A field is never renamed or removed without a new `schemaVersion`; a test keeps the
+schema and the code equal. `ahead` and `behind`, the commits a line has over the line before it and lacks from it, are `null`: they are not computed yet.
+
+| Object           | Fields                                                                                                     | Notes                                                                                                           |
+| ---------------- | ---------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| `report`         | `schemaVersion`, `workingBranch`, `sources`, `lines`, `issues`                                             | `lines` are in release order, `issues` are the errors first, then the warnings, then the information            |
+| `sources`        | `branches`, `milestones`                                                                                   | `branches.remote` is `origin`, or `null` when the repository has none; `milestones` is `read` or why it was not |
+| `line`           | `kind`, `branch`, `where`, `order`, `confirmed`, `milestone`, `stream`, `ahead`, `behind`                  | `where` is `local`, `origin` or both, and empty for a working branch that exists nowhere yet                    |
+| `line.milestone` | `title`, `version`, `dueOn`                                                                                | `dueOn` is the UTC date `YYYY-MM-DD`, or `null`; `version` has no leading `v`                                   |
+| `line.stream`    | `name`, `label`, `milestones`                                                                              | the declared stream of a stream line, `null` for the other lines                                                |
+| `issue`          | `code`, `severity`, `message`, `remediation`, `branches`, `milestones`, `byDueDate`, `byVersion`, `reason` | `remediation` says what to do; `byDueDate` and `byVersion` are set by `order-disagreement` only                 |
+
+**The issues.** Every issue has a code, a severity and a remediation.
+
+| Code                          | Severity                                   | When                                                                                                             |
+| ----------------------------- | ------------------------------------------ | ---------------------------------------------------------------------------------------------------------------- |
+| `milestone-duplicate-version` | `error`                                    | two milestones name the same version, so the lines cannot tell which one is the release                          |
+| `release-line-conflict`       | `error` (`warning` without the milestones) | two release branches are open at once                                                                            |
+| `pattern-overlap`             | `error`                                    | a branch matches two of the release, milestone and stream patterns, so it is none of them                        |
+| `stray-branch`                | `warning`                                  | a branch matches a pattern and is no line; its `reason` says why                                                 |
+| `order-disagreement`          | `warning`                                  | the due dates and the versions order the open milestones differently                                             |
+| `line-out-of-order`           | `warning`                                  | a milestone line precedes the working milestone in the release order, yet it is listed after the working branch  |
+| `milestones-unavailable`      | `warning`                                  | the milestones were not read; its `reason` is `offline`, `unsupported` or `failed`                               |
+| `fetch-failed`                | `warning`                                  | `--fetch` could not fetch `origin`: the branches are what the clone already had                                  |
+| `setting-invalid`             | `warning`                                  | a line setting of the manifest does not hold and is read as its default; its `reason` is the path of the setting |
+| `milestone-without-due-date`  | `info`                                     | an open milestone has no due date, so it sorts after the dated ones                                              |
+| `stream-branch-missing`       | `info`                                     | a declared stream has no branch yet                                                                              |
+| `no-remote`                   | `info`                                     | the repository has no `origin`: only its local branches are read                                                 |
+
+The `reason` of a `stray-branch` is `milestone-missing` (no milestone has the version of the branch), `milestone-closed` (that milestone is closed: the release shipped), `not-a-version` (the branch is
+named after something else, such as `milestone/next`) or `stream-undeclared` (no stream is declared under that name).
+
+**Exit codes.** A caller reads the status before the report.
+
+| Code | Meaning                                                                                                                                                  |
+| ---- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `0`  | The lines were resolved, warnings and information included                                                                                               |
+| `2`  | The report holds an `error` issue. The report is still printed, in full, because the caller needs the lines to act on the error                          |
+| `1`  | The lines could not be read (not a git repository, a failure that is none of the issues above), or the command was misused; nothing is printed on stdout |
+
 ## Tool support
 
 | Adapter         | v1 contract                                                                                |
