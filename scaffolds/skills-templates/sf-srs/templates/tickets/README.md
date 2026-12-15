@@ -8,7 +8,7 @@ and emits a Markdown string suitable for posting to any ticketing backend that a
 The TypeScript source lives in the CLI repository:
 
 - `src/builders/srs/templates/tickets/epic.tpl.ts` — exports `renderEpicTicketBody(spec: EpicTicketBodySpec): string` and `renderEpicTicketTitle(spec): string`
-- `src/builders/srs/templates/tickets/story.tpl.ts` — exports `renderStoryTicketBody(spec: StoryTicketBodySpec): string`
+- `src/builders/srs/templates/tickets/story.tpl.ts` — exports `renderStoryTicketBody(spec: StoryTicketBodySpec): string` and `renderAmendmentStoryBody(spec: AmendmentStoryBodySpec): string`
 - `src/builders/srs/templates/tickets/task.tpl.ts` — exports `renderTaskTicketBody(spec: TaskTicketBodySpec): string`
 - `src/builders/srs/templates/tickets/issue.tpl.ts` — exports `renderIssueTicketBody(spec: IssueTicketBodySpec): string`
 
@@ -92,6 +92,12 @@ Produced by `renderStoryTicketBody(spec)` in this order:
 6. `## Dependencies` — bulleted list (placeholder when empty)
 7. `## Constraints` — bulleted list (placeholder when empty)
 8. `## Design References` — `DS-XXX` bulleted list (placeholder when empty)
+
+## Amendment Story sections
+
+`sf srs spawn --amendment` files the one Story of an `srs:update` ticket, titled `SRS amendment #N — FR-A, FR-B (+k)`, from an `AmendmentStoryBodySpec` (the `ticket`, and per FR its page link,
+description, criteria and `acChanges`). Line 1 is the marker `<!-- sf-srs-amendment: #N -->`, which `inspect-srs-tickets` reads as `amends`. Then `## Objective`, `## Scope (Functional Requirements)`,
+one `## FR-ID — Title` per FR (an `[AC | Criterion | Change]` table, the removed criteria quoted) and `## Specifications`.
 
 ## Task ticket sections
 

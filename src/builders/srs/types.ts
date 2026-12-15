@@ -1,3 +1,5 @@
+import type { AcChange } from './acceptance-criteria'
+
 export interface PageRef {
   id: string
   url: string
@@ -223,6 +225,27 @@ export interface StoryTicketBodySpec {
   dsRefs?: DsRef[]
   dependencies?: string[]
   constraints?: string[]
+}
+
+/** One FR of an amendment Story (#1445): the FR as its page reads now, and what the amendment changed in it. */
+export interface AmendmentStoryFr {
+  fr: FrItem
+  frPageUrl: string
+  /** The change lines the FR page records for the ticket (`Changed for #N — <change>`), without their prefix. */
+  changes: string[]
+  /** The criteria the FR page lists now, by id. */
+  acceptanceCriteria: AcceptanceCriterion[]
+  /** What the amendment did to the criteria; a removed one is quoted, since no page holds it any more. */
+  acChanges: AcChange[]
+}
+
+/** The body of the Story spawned for the amendments made for one ticket (#1445). */
+export interface AmendmentStoryBodySpec {
+  /** The ticket the amendments are made for: the Story's identity. */
+  ticket: string
+  frs: AmendmentStoryFr[]
+  /** The page of the version that records the change. */
+  mainSpecUrl?: string
 }
 
 export interface CompletionCriterion {

@@ -6,6 +6,7 @@ import { renderEpicTicketBody } from '../../builders/srs/templates/tickets/epic.
 import { renderStoryTicketBody } from '../../builders/srs/templates/tickets/story.tpl'
 import { COMPLEXITIES, Complexity, FrItem, isComplexity, PageRef, StoryTicketBodySpec } from '../../builders/srs/types'
 import { createSrsAdapter, SrsConfigError, SrsManifestSubset } from '../index'
+import { runAmendmentSpawn } from '../spawn/amendment'
 import { EpicPageContent, FrPageContent, parseEpicPage, parseFrPage } from '../spawn/page-content'
 import {
   canonicalSrsIdentity,
@@ -68,6 +69,15 @@ export interface SpawnOptions {
   draftingTicket?: string
   /** Complexity for every Story whose FR page states none (#901). */
   complexity?: Complexity
+  /**
+   * Spawn the one Story of the amendments made for `--drafting-ticket` (#1445) instead of the
+   * Stories of a version: the FRs amended for that ticket keep the Story they were spawned with,
+   * so this one says what changed. It follows what the FR pages record, so it takes no
+   * reconciliation plan.
+   */
+  amendment?: boolean
+  /** With `--amendment`, the FRs to cover; every FR whose page records an amendment for the ticket when omitted. */
+  frIds?: string[]
 }
 
 export interface PlannedCreation {
@@ -167,11 +177,26 @@ export function parseArgs(argv: string[]): SpawnOptions {
       if (!isComplexity(level)) throw new SrsUsageError(`spawn: --complexity must be one of ${COMPLEXITIES.join(', ')} (got "${level}")`)
       opts.complexity = level
       i++
+    } else if (a === '--amendment') {
+      opts.amendment = true
+    } else if (a === '--fr') {
+      const ids = takeValue(argv, i, '--fr')
+        .split(',')
+        .map((id) => id.trim().toUpperCase())
+        .filter(Boolean)
+      if (ids.length === 0) throw new SrsUsageError('spawn: --fr requires at least one FR id (FR-A,FR-B)')
+      opts.frIds = [...new Set([...(opts.frIds ?? []), ...ids])]
+      i++
     } else {
       rejectUnknownOption('spawn', a)
     }
   }
   if (!opts.epic) throw new SrsUsageError('spawn: missing --epic <page-url-or-id>')
+  if (opts.frIds && !opts.amendment) throw new SrsUsageError('spawn: --fr applies to --amendment only: a version spawn covers every FR of the version')
+  if (opts.amendment && !opts.draftingTicket) throw new SrsUsageError('spawn: --amendment needs --drafting-ticket <n>, the ticket the amendments are made for')
+  if (opts.amendment && opts.reconciliationPlanPath) {
+    throw new SrsUsageError('spawn: --reconciliation-plan does not apply to --amendment: an amendment reconciles nothing, it follows what the FR pages record')
+  }
   return opts
 }
 
@@ -413,6 +438,12 @@ export async function runSpawn(options: SpawnOptions, io: SpawnIO = defaultIO())
     const message = error instanceof Error ? error.message : String(error)
     io.stderr(`✗ spawn: listChildren failed — ${message}\n`)
     return 7
+  }
+
+  // The Story of the amendments made for a ticket (#1445): its own flow, which reads the FR pages
+  // for the amendments they record and never touches the Stories of the version
+  if (options.amendment) {
+    return runAmendmentSpawn({ options, io, adapter, feature: { id: epicPageId, title: epicTitle, url: mainSpecUrl }, children })
   }
 
   if (children.length === 0) {
