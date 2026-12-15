@@ -48,11 +48,17 @@ describe('sf workflow line list through the compiled CLI', () => {
     }
   }
 
+  /**
+   * The environment of the compiled CLI: no colour, whatever the runner sets. The local CI sets FORCE_COLOR, which chalk honours
+   * (escape codes inside the text the specs read) and beside which Node warns on stderr when NO_COLOR is set too.
+   */
+  const cliEnv = (): NodeJS.ProcessEnv => ({ ...fixture.env, SF_SKILL_NO_WARN: '1', FORCE_COLOR: '0', NO_COLOR: undefined })
+
   const sf = (...args: string[]) =>
     spawnSync(process.execPath, [join(CLI_ROOT, 'bin/sf.js'), 'workflow', 'line', ...args], {
       cwd: fixture.dir,
       encoding: 'utf8',
-      env: { ...fixture.env, SF_SKILL_NO_WARN: '1', NO_COLOR: '1' }
+      env: cliEnv()
     })
   const json = (stdout: string): LinesReport => JSON.parse(stdout) as LinesReport
   const shape = (report: LinesReport) => report.lines.map((line) => `${line.order ?? '-'} ${line.kind} ${line.branch}${line.milestone === null ? '' : ` ${line.milestone.version}`}`)
@@ -288,7 +294,7 @@ describe('sf workflow line list through the compiled CLI', () => {
         const run = spawnSync(process.execPath, [join(CLI_ROOT, 'bin/sf.js'), 'workflow', 'line', 'list', '--json'], {
           cwd: elsewhere,
           encoding: 'utf8',
-          env: { ...fixture.env, SF_SKILL_NO_WARN: '1', NO_COLOR: '1' }
+          env: cliEnv()
         })
 
         expect(run.status).toBe(1)
@@ -322,7 +328,7 @@ describe('sf workflow line list through the compiled CLI', () => {
     })
 
     it('is listed in `sf workflow help`', () => {
-      const run = spawnSync(process.execPath, [join(CLI_ROOT, 'bin/sf.js'), 'workflow', 'help'], { cwd: fixture.dir, encoding: 'utf8', env: { ...fixture.env, SF_SKILL_NO_WARN: '1', NO_COLOR: '1' } })
+      const run = spawnSync(process.execPath, [join(CLI_ROOT, 'bin/sf.js'), 'workflow', 'help'], { cwd: fixture.dir, encoding: 'utf8', env: cliEnv() })
 
       expect(run.stdout).toContain('line list')
     })
