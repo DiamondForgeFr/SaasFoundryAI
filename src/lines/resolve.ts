@@ -1,5 +1,5 @@
 import { captureFromBranch, readBranches, type BranchPlace, type BranchesRead } from './branches'
-import { offlineMilestoneSource, workflowCliMilestoneSource, type Milestone, type MilestoneRead, type MilestoneSource, type MilestoneUnavailable } from './milestones'
+import { MILESTONE_UNAVAILABLE, offlineMilestoneSource, workflowCliMilestoneSource, type Milestone, type MilestoneRead, type MilestoneSource, type MilestoneUnavailable } from './milestones'
 import { readLineSettings, readReleasePattern, streamBranch, type LineSettings, type LineSettingsIssue } from './settings'
 import { compareVersions, parseVersionTitle, type Version } from './version'
 
@@ -27,12 +27,13 @@ import { compareVersions, parseVersionTitle, type Version } from './version'
 
 export const LINES_SCHEMA_VERSION = 1
 
-export type LineKind = 'release' | 'working' | 'milestone' | 'stream'
-export const LINE_KINDS: readonly LineKind[] = ['release', 'working', 'milestone', 'stream']
+// The lists below are the source of their types, so that the schema spec compares the schema with what the types are.
+export const LINE_KINDS = ['release', 'working', 'milestone', 'stream'] as const
+export type LineKind = (typeof LINE_KINDS)[number]
 
 /** `read` when the forge was asked and answered; otherwise why it was not (`offline`, `unsupported`, `failed`). */
-export type LinesMilestonesSource = 'read' | MilestoneUnavailable
-export const LINES_MILESTONES_SOURCES: readonly LinesMilestonesSource[] = ['read', 'offline', 'unsupported', 'failed']
+export const LINES_MILESTONES_SOURCES = ['read', ...MILESTONE_UNAVAILABLE] as const
+export type LinesMilestonesSource = (typeof LINES_MILESTONES_SOURCES)[number]
 
 export interface LineMilestone {
   /** The title as the forge spells it. */
@@ -70,7 +71,8 @@ export interface Line {
   behind: number | null
 }
 
-export type LineIssueSeverity = 'error' | 'warning' | 'info'
+export const LINE_ISSUE_SEVERITIES = ['error', 'warning', 'info'] as const
+export type LineIssueSeverity = (typeof LINE_ISSUE_SEVERITIES)[number]
 
 /**
  * Every code an issue can carry, with its severity. `release-line-conflict` is an `error` when the milestones confirm that
@@ -222,7 +224,7 @@ export function resolveLines(input: ResolveInput): LinesReport {
     issues.push(
       issue(
         'milestones-unavailable',
-        `The milestones could not be read (${milestones.detail}): the lines are deduced from the branch names, ordered by version, and none is confirmed.`,
+        `The milestones were not read (${milestones.detail}): the lines are deduced from the branch names, ordered by version, and none is confirmed.`,
         how[milestones.reason],
         {
           reason: milestones.reason

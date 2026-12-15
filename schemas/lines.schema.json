@@ -1,0 +1,173 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://raw.githubusercontent.com/DiamondForgeFr/SaasFoundryAI/master/schemas/lines.schema.json",
+  "title": "sf workflow line list --json",
+  "description": "The lines of a project (release, working, milestone, stream) and the order they ship in, as printed by `sf workflow line list --json`. Mirrors the LinesReport TypeScript type in src/lines/resolve.ts, which a test keeps equal to this file. MoltenTerm reads it: a field is never renamed or removed without a new schemaVersion.",
+  "type": "object",
+  "required": ["schemaVersion", "workingBranch", "sources", "lines", "issues"],
+  "additionalProperties": false,
+  "properties": {
+    "schemaVersion": {
+      "type": "integer",
+      "const": 1,
+      "description": "Bumped when a field is renamed, removed or changes meaning. Adding an optional field is not a bump."
+    },
+    "workingBranch": {
+      "type": "string",
+      "minLength": 1,
+      "description": "workflow.workingBranch of the manifest (develop when it names none)."
+    },
+    "sources": {
+      "type": "object",
+      "required": ["branches", "milestones"],
+      "additionalProperties": false,
+      "properties": {
+        "branches": {
+          "type": "object",
+          "required": ["remote"],
+          "additionalProperties": false,
+          "properties": {
+            "remote": {
+              "type": ["string", "null"],
+              "enum": ["origin", null],
+              "description": "The remote the branches were read from, or null when the repository has no origin (only its local branches are read)."
+            }
+          }
+        },
+        "milestones": {
+          "type": "string",
+          "enum": ["read", "offline", "unsupported", "failed"],
+          "description": "read: the ticket tool answered. offline: not asked (--no-network). unsupported: the tool has no milestone list. failed: the call failed. Unless it is read, the lines are deduced from branch names and none is confirmed."
+        }
+      }
+    },
+    "lines": {
+      "type": "array",
+      "description": "In release order: the release line(s), the working branch, the milestone lines, then the streams.",
+      "items": { "$ref": "#/definitions/line" }
+    },
+    "issues": {
+      "type": "array",
+      "description": "The errors first, then the warnings, then the information.",
+      "items": { "$ref": "#/definitions/issue" }
+    }
+  },
+  "definitions": {
+    "line": {
+      "type": "object",
+      "required": ["kind", "branch", "where", "order", "confirmed", "milestone", "stream", "ahead", "behind"],
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": ["release", "working", "milestone", "stream"]
+        },
+        "branch": { "type": "string", "minLength": 1 },
+        "where": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "type": "string", "enum": ["local", "origin"] },
+          "description": "Where the branch is: this clone, origin, or both. Empty for a working branch that exists nowhere yet."
+        },
+        "order": {
+          "type": ["integer", "null"],
+          "minimum": 0,
+          "description": "The place of the line in the release order, 0 first. null for a stream, which is outside the release train."
+        },
+        "confirmed": {
+          "type": "boolean",
+          "description": "The line is backed by an open milestone (release, milestone), by its declaration (stream), or by a read of the milestones (working). false when the lines were deduced from branch names."
+        },
+        "milestone": {
+          "oneOf": [{ "type": "null" }, { "$ref": "#/definitions/milestone" }],
+          "description": "The open milestone of a release or milestone line, the active one for the working branch. null for a stream, for an unconfirmed line, and for a working branch with no active milestone."
+        },
+        "stream": {
+          "oneOf": [{ "type": "null" }, { "$ref": "#/definitions/stream" }],
+          "description": "The declared stream of a stream line, null for every other line."
+        },
+        "ahead": {
+          "type": ["integer", "null"],
+          "minimum": 0,
+          "description": "Commits the line has over the line before it. Not computed yet: always null."
+        },
+        "behind": {
+          "type": ["integer", "null"],
+          "minimum": 0,
+          "description": "Commits the line lacks from the line before it. Not computed yet: always null."
+        }
+      }
+    },
+    "milestone": {
+      "type": "object",
+      "required": ["title", "version", "dueOn"],
+      "additionalProperties": false,
+      "properties": {
+        "title": { "type": "string", "minLength": 1, "description": "The title as the forge spells it." },
+        "version": { "type": "string", "minLength": 1, "description": "The semver the title names, without a leading v and without build metadata." },
+        "dueOn": {
+          "type": ["string", "null"],
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+          "description": "The UTC due date, or null when the milestone has none."
+        }
+      }
+    },
+    "stream": {
+      "type": "object",
+      "required": ["name", "label", "milestones"],
+      "additionalProperties": false,
+      "properties": {
+        "name": { "type": "string", "minLength": 1 },
+        "label": { "type": "string", "minLength": 1 },
+        "milestones": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 },
+          "description": "The forge milestone titles the stream owns; empty when it owns none."
+        }
+      }
+    },
+    "issue": {
+      "type": "object",
+      "required": ["code", "severity", "message", "remediation", "branches", "milestones", "byDueDate", "byVersion", "reason"],
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "type": "string",
+          "enum": [
+            "milestone-duplicate-version",
+            "release-line-conflict",
+            "pattern-overlap",
+            "stray-branch",
+            "order-disagreement",
+            "line-out-of-order",
+            "milestones-unavailable",
+            "fetch-failed",
+            "setting-invalid",
+            "milestone-without-due-date",
+            "stream-branch-missing",
+            "no-remote"
+          ]
+        },
+        "severity": { "type": "string", "enum": ["error", "warning", "info"] },
+        "message": { "type": "string", "minLength": 1 },
+        "remediation": { "type": "string", "minLength": 1, "description": "What to do about it." },
+        "branches": { "type": "array", "items": { "type": "string" }, "description": "The branches the issue is about." },
+        "milestones": { "type": "array", "items": { "type": "string" }, "description": "The milestone titles the issue is about." },
+        "byDueDate": {
+          "type": ["array", "null"],
+          "items": { "type": "string" },
+          "description": "order-disagreement only: the versions of the dated open milestones in due date order."
+        },
+        "byVersion": {
+          "type": ["array", "null"],
+          "items": { "type": "string" },
+          "description": "order-disagreement only: the same versions in version order."
+        },
+        "reason": {
+          "type": ["string", "null"],
+          "description": "stray-branch: milestone-missing, milestone-closed, not-a-version or stream-undeclared. milestones-unavailable: offline, unsupported or failed. setting-invalid: the path of the setting in .saasfoundry.json. null for every other code."
+        }
+      }
+    }
+  }
+}

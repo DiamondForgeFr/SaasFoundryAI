@@ -21,7 +21,8 @@ export interface Milestone {
 }
 
 /** Why the milestones could not be read: not asked for (`offline`), not offered by the ticket tool (`unsupported`), or tried and failed (`failed`). */
-export type MilestoneUnavailable = 'offline' | 'unsupported' | 'failed'
+export const MILESTONE_UNAVAILABLE = ['offline', 'unsupported', 'failed'] as const
+export type MilestoneUnavailable = (typeof MILESTONE_UNAVAILABLE)[number]
 
 export type MilestoneRead = { ok: true; milestones: Milestone[] } | { ok: false; reason: MilestoneUnavailable; detail: string }
 
@@ -31,7 +32,7 @@ export interface MilestoneSource {
 
 /** A source that answers `offline` without asking anything: what `--no-network` reads. */
 export const offlineMilestoneSource: MilestoneSource = {
-  list: async () => ({ ok: false, reason: 'offline', detail: 'the milestones were not asked for (no network)' })
+  list: async () => ({ ok: false, reason: 'offline', detail: '--no-network was given' })
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value)

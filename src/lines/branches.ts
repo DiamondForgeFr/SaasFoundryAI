@@ -14,7 +14,8 @@ import { LOCAL_PROBE_BOUNDS } from '../utils/local-probe-bounds'
 export const LINES_REMOTE = 'origin'
 
 /** Where a branch is: in this clone, or on `origin` (as of the last fetch). */
-export type BranchPlace = 'local' | typeof LINES_REMOTE
+export const BRANCH_PLACES = ['local', LINES_REMOTE] as const
+export type BranchPlace = (typeof BRANCH_PLACES)[number]
 
 export interface BranchRef {
   name: string
@@ -75,9 +76,7 @@ export function readBranches(cwd: string, options: ReadBranchesOptions = {}): Br
     else if (ref.startsWith(remotePrefix) && ref !== `${remotePrefix}HEAD`) add(ref.slice(remotePrefix.length), LINES_REMOTE)
   }
 
-  const refs = [...places.entries()]
-    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-    .map(([name, set]): BranchRef => ({ name, where: (['local', LINES_REMOTE] as const).filter((place) => set.has(place)) }))
+  const refs = [...places.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([name, set]): BranchRef => ({ name, where: BRANCH_PLACES.filter((place) => set.has(place)) }))
   return { ok: true, read: { remote, refs, ...(fetchError === undefined ? {} : { fetchError }) } }
 }
 

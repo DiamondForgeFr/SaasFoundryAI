@@ -25,6 +25,7 @@ import { getRemoteUrl } from '../utils/git-info'
 import { LOCAL_PROBE_BOUNDS } from '../utils/local-probe-bounds'
 import { AGENT_LOCAL_CI_CONTEXT, localCiGateSummary, moltenPublishesToGithub, moltenStatusContexts, resolveLocalCiGate } from '../local-ci-gate'
 import { readLineSettings } from '../lines/settings'
+import { workflowLine } from './workflow-line'
 import { MOLTEN_PROJECT_FILE } from '../molten-pipeline'
 import { workflowStatusNames } from '../status/render'
 import type { AIRules, SaaSFoundryManifest, WorkflowStatus, WorkflowTemplate } from '../types'
@@ -44,8 +45,8 @@ export async function workflowCommand(subcommand?: string, ...args: string[]) {
     return
   }
 
-  // Options reach the subcommands as arguments; only `use` and `set-local-ci` take any (#821, #1104)
-  const stray = subcommand === 'use' || subcommand === 'set-local-ci' ? undefined : args.find((arg) => arg.startsWith('-'))
+  // Options reach the subcommands as arguments; only `use`, `set-local-ci` and `line` take any (#821, #1104, #1433)
+  const stray = subcommand === 'use' || subcommand === 'set-local-ci' || subcommand === 'line' ? undefined : args.find((arg) => arg.startsWith('-'))
   if (stray) {
     console.error(chalk.red(`\n❌ Unknown option for \`sf workflow ${subcommand}\`: ${stray}\n`))
     showUsage()
@@ -87,6 +88,9 @@ export async function workflowCommand(subcommand?: string, ...args: string[]) {
     case 'validate':
       await validateWorkflowConfig(manifest!)
       break
+    case 'line':
+      await workflowLine(manifest!, args)
+      break
     case 'save':
       await saveAsTemplate(manifest!, args[0])
       break
@@ -124,6 +128,8 @@ function showUsage() {
   console.log('      [--from-molten | --none | --clear]  From the jobs of .molten/project.json, "no local CI", or back to the derived list')
   console.log('  set-ai-rules                Modify AI development rules')
   console.log('  validate                    Validate workflow configuration')
+  console.log('  line list                   List the release line, the working branch, the milestone lines and the streams, in release order')
+  console.log('      [--json] [--no-network] [--fetch]  As JSON, without asking the ticket tool, or after fetching origin')
   console.log('  save <name>                 Save as global template')
   console.log()
   console.log(chalk.bold('Global template commands:'))
