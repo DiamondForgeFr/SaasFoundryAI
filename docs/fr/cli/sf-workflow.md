@@ -20,6 +20,7 @@ sf workflow [subcommand] [args...]
 | `set-local-ci <context...>`     | Enregistrer les statuts de commit qui doivent être verts avant la revue (garde-fou de CI locale) ; `--from-molten`, `--none` ou `--clear` à la place d'une liste | -                 |
 | `set-ai-rules`                  | Configurer les règles de développement des agents                                                                                                                | -                 |
 | `validate`                      | Valider la configuration du workflow                                                                                                                             | -                 |
+| `line list`                     | Trouver la ligne de release, la branche de travail, les lignes de milestone et les streams, dans l'ordre où ils sortent ; `--json`, `--no-network`, `--fetch`    | -                 |
 | `save <template>`               | Enregistrer la configuration comme modèle                                                                                                                        | -                 |
 | `list`                          | Lister les modèles disponibles                                                                                                                                   | -                 |
 | `create <template>`             | Créer un modèle de workflow                                                                                                                                      | -                 |
@@ -63,6 +64,16 @@ sf workflow set-local-ci local-unit local-e2e
 ```bash
 # Enregistrer les statuts local-<job> des jobs que .molten/project.json déclare
 sf workflow set-local-ci --from-molten
+```
+
+```bash
+# Trouver les lignes du projet et l'ordre dans lequel elles sortent
+sf workflow line list
+```
+
+```bash
+# La même chose, en JSON, tel que le lisent MoltenTerm et les garde-fous
+sf workflow line list --json
 ```
 
 ```bash
@@ -142,6 +153,29 @@ Une liste enregistrée est figée : un job ajouté ensuite à `.molten/project.j
 Tant qu'un pipeline qui publie vers GitHub exécute un job dont la liste omet le statut `local-<job>`, `sf status` et `sf workflow show` terminent la ligne du garde-fou de CI locale par un
 avertissement qui nomme ces statuts. La commande écrit un champ qui existe déjà dans le manifeste : aucune migration de manifeste. Versionnez la modification avec votre branche. Seul l'outil GitHub
 Projects applique le garde-fou.
+
+### Trouver les lignes (`line list`)
+
+```bash
+sf workflow line list [--json] [--no-network] [--fetch]
+```
+
+| Option         | Effet                                                                                                                                                 |
+| -------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--json`       | Imprimer le rapport en JSON (`schemaVersion` 1, `schemas/lines.schema.json`) au lieu d'un tableau                                                     |
+| `--no-network` | Ne pas demander les milestones à l'outil de tickets : les lignes sont déduites des noms de branches, ordonnées par version, et aucune n'est confirmée |
+| `--fetch`      | Lancer d'abord `git fetch --prune origin`, pour voir les branches poussées par d'autres. Jamais fait autrement. Refusé avec `--no-network`            |
+
+La commande lit les branches du dépôt (ce clone et `origin`) et les milestones par l'outil de tickets du projet (`workflow-cli.sh milestone list --state all --json`). Elle ne modifie rien. Un outil de
+tickets sans liste de milestones laisse les lignes déduites des noms de branches, comme `--no-network`, et le rapport le dit.
+
+| Code de sortie | Sens                                                                                                                                         |
+| -------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `0`            | Les lignes ont été résolues, avertissements compris                                                                                          |
+| `2`            | Le rapport contient un problème `error` (deux lignes de release, deux milestones d'une même version…). Il est tout de même imprimé en entier |
+| `1`            | Les lignes n'ont pas pu être lues (pas un dépôt git), ou la commande est mal utilisée. Rien n'est imprimé sur stdout                         |
+
+Les règles, les champs du rapport, chaque code de problème et quoi faire sont dans [Trouver les lignes](/fr/guide/workflow-system#trouver-les-lignes).
 
 GitHub Projects fournit le workflow V1 complet. Les adaptateurs Jira et Linear restent expérimentaux ; Notion est le backend SRS V1 complet, et non un gestionnaire de workflow complet.
 
