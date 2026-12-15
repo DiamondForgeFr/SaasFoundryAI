@@ -1,12 +1,12 @@
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs'
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import path from 'path'
 
 import { WORKFLOW_SKILL_DIR } from '../../../installers/workflow-skill.installer'
-import { offlineMilestoneSource, parseMilestones, workflowCliMilestoneSource } from '../../../lines/milestones'
+import { DEFAULT_MILESTONE_TIMEOUT_MS, MILESTONE_STATES, offlineMilestoneSource, parseMilestones, workflowCliMilestoneSource } from '../../../lines/milestones'
 
 // #1433 (FR-LINES-002) — the resolver reads the milestones through the adapter contract of the ticket tool
-// (`workflow-cli.sh milestone list --state all --json`), never from GitHub. Every way that call can answer has a name.
+// (`workflow-cli.sh milestone list --state <open|closed|all> --json`), never from GitHub. Every way that call can answer has a name.
 
 const MILESTONES = [
   { id: '15', title: 'v1.6.0', state: 'open', dueOn: '2026-12-31' },
@@ -49,7 +49,9 @@ describe('parseMilestones', () => {
 
 describe('offlineMilestoneSource', () => {
   it('answers offline without asking anything', async () => {
-    expect(await offlineMilestoneSource.list()).toEqual({ ok: false, reason: 'offline', detail: expect.stringContaining('--no-network') })
+    for (const state of MILESTONE_STATES) {
+      expect(await offlineMilestoneSource.list(state)).toEqual({ ok: false, reason: 'offline', detail: expect.stringContaining('--no-network') })
+    }
   })
 })
 
@@ -69,23 +71,23 @@ describe('workflowCliMilestoneSource', () => {
     chmodSync(file, 0o755)
   }
 
-  it('asks for every milestone, as JSON, from the project root', async () => {
-    withCli(`[ "$*" = "milestone list --state all --json" ] || { echo "unexpected arguments: $*" >&2; exit 9; }
+  it.each(MILESTONE_STATES)('asks for the milestones of the state %s, as JSON, from the project root', async (state) => {
+    withCli(`[ "$*" = "milestone list --state ${state} --json" ] || { echo "unexpected arguments: $*" >&2; exit 9; }
 [ "$(pwd -P)" = "$(cd '${root}' && pwd -P)" ] || { echo "wrong directory: $(pwd -P)" >&2; exit 9; }
 printf '%s' '${JSON.stringify(MILESTONES)}'`)
 
-    expect(await workflowCliMilestoneSource(root).list()).toEqual({ ok: true, milestones: MILESTONES })
+    expect(await workflowCliMilestoneSource(root).list(state)).toEqual({ ok: true, milestones: MILESTONES })
   })
 
   it('is unsupported when the project has no workflow skill', async () => {
-    expect(await workflowCliMilestoneSource(root).list()).toEqual({ ok: false, reason: 'unsupported', detail: expect.stringContaining('no workflow skill in this project') })
+    expect(await workflowCliMilestoneSource(root).list('open')).toEqual({ ok: false, reason: 'unsupported', detail: expect.stringContaining('no workflow skill in this project') })
   })
 
   it('is unsupported when the ticket tool has no milestones: the CLI refuses with exit 2', async () => {
     withCli(`echo "The 'jira' adapter does not implement milestones yet." >&2
 exit 2`)
 
-    expect(await workflowCliMilestoneSource(root).list()).toEqual({ ok: false, reason: 'unsupported', detail: "The 'jira' adapter does not implement milestones yet." })
+    expect(await workflowCliMilestoneSource(root).list('open')).toEqual({ ok: false, reason: 'unsupported', detail: "The 'jira' adapter does not implement milestones yet." })
   })
 
   it('has failed when the call fails, with the first line of what it said', async () => {
@@ -93,27 +95,89 @@ exit 2`)
 echo "HTTP 403: rate limit exceeded" >&2
 exit 1`)
 
-    expect(await workflowCliMilestoneSource(root).list()).toEqual({ ok: false, reason: 'failed', detail: 'milestone list: could not read the milestones of Org/repo.' })
+    expect(await workflowCliMilestoneSource(root).list('open')).toEqual({ ok: false, reason: 'failed', detail: 'milestone list: could not read the milestones of Org/repo.' })
   })
 
   it('has failed, and does not read an empty list, when the adapter answers something that is not the contract', async () => {
     withCli(`echo "v1.6.0	open	0/0 closed"`)
 
-    expect(await workflowCliMilestoneSource(root).list()).toEqual({ ok: false, reason: 'failed', detail: 'the milestone list is not JSON' })
+    expect(await workflowCliMilestoneSource(root).list('open')).toEqual({ ok: false, reason: 'failed', detail: 'the milestone list is not JSON' })
   })
 
-  it('has failed when the call outlasts its bound', async () => {
-    withCli('exec sleep 30')
+  describe('an adapter that predates `milestone list --json`', () => {
+    // what github-projects-cli.sh of an older project says to a flag it does not know
+    it.each([
+      ['milestone list: unknown flag --json', 1],
+      ['milestone list: unknown option --json', 1],
+      ['Unknown flag: --json', 2]
+    ])('is unsupported, with `sf update` as the way out, when it says "%s" (exit %i)', async (message, code) => {
+      withCli(`echo "${message}" >&2
+exit ${code}`)
 
-    const result = await workflowCliMilestoneSource(root, { timeoutMs: 200 }).list()
+      const result = await workflowCliMilestoneSource(root).list('open')
 
-    expect(result).toEqual({ ok: false, reason: 'failed', detail: 'the call timed out' })
+      expect(result).toEqual({ ok: false, reason: 'unsupported', detail: expect.stringContaining('does not know "milestone list --json"'), remediation: expect.stringContaining('sf update') })
+      expect(result.ok ? '' : result.detail).toContain(message)
+    })
+
+    it('is told apart from a failure that merely mentions --json, or an unknown flag that is another one', async () => {
+      withCli(`echo "milestone list: unknown flag --state" >&2
+exit 1`)
+      expect(await workflowCliMilestoneSource(root).list('open')).toEqual({ ok: false, reason: 'failed', detail: 'milestone list: unknown flag --state' })
+
+      withCli(`echo "could not print --json: broken pipe" >&2
+exit 1`)
+      expect(await workflowCliMilestoneSource(root).list('open')).toEqual({ ok: false, reason: 'failed', detail: 'could not print --json: broken pipe' })
+    })
+  })
+
+  describe('a call that does not answer', () => {
+    it('has failed when the call outlasts its bound, and says how long it waited and how to wait longer', async () => {
+      withCli('exec sleep 30')
+
+      const result = await workflowCliMilestoneSource(root, { timeoutMs: 200 }).list('open')
+
+      expect(result).toEqual({ ok: false, reason: 'failed', detail: 'the call did not answer within 0.2 s', remediation: expect.stringContaining('--timeout <seconds>') })
+    })
+
+    it('waits 15 seconds by default', () => {
+      expect(DEFAULT_MILESTONE_TIMEOUT_MS).toBe(15_000)
+    })
+
+    it('does not leave what the adapter started behind: the whole process group is killed', async () => {
+      const pidFile = path.join(root, 'child.pid')
+      withCli(`sleep 30 &
+echo $! > '${pidFile}'
+wait`)
+
+      const result = await workflowCliMilestoneSource(root, { timeoutMs: 300 }).list('open')
+      expect(result.ok).toBe(false)
+
+      const pid = Number(readFileSync(pidFile, 'utf8').trim())
+      expect(pid).toBeGreaterThan(1)
+      const alive = (): boolean => {
+        try {
+          process.kill(pid, 0)
+          return true
+        } catch {
+          return false
+        }
+      }
+      for (let waited = 0; alive() && waited < 2000; waited += 50) await new Promise((resolve) => setTimeout(resolve, 50))
+      expect(alive()).toBe(false)
+    })
+
+    it('reads an answer that arrives within its bound', async () => {
+      withCli(`printf '%s' '${JSON.stringify(MILESTONES)}'`)
+
+      expect(await workflowCliMilestoneSource(root, { timeoutMs: 5000 }).list('all')).toEqual({ ok: true, milestones: MILESTONES })
+    })
   })
 
   it('reads the process environment unless one is given', async () => {
     withCli(`printf '[{"id":"1","title":"%s","state":"open","dueOn":null}]' "$LINES_SPEC_TITLE"`)
 
-    const result = await workflowCliMilestoneSource(root, { env: { ...process.env, LINES_SPEC_TITLE: 'v2.0.0' } }).list()
+    const result = await workflowCliMilestoneSource(root, { env: { ...process.env, LINES_SPEC_TITLE: 'v2.0.0' } }).list('open')
 
     expect(result).toEqual({ ok: true, milestones: [{ id: '1', title: 'v2.0.0', state: 'open', dueOn: null }] })
   })

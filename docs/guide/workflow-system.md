@@ -322,27 +322,45 @@ lines; the order is never stored, it is read again from the milestones every tim
 | ----------- | --------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
 | `release`   | `rc-{version}` (`workflow.branchNaming.release`)          | its version is the title of an open milestone; a project has one release line at a time                                     |
 | `working`   | the working branch (`workflow.workingBranch`)             | always, even before the branch exists; it carries the active milestone, the earliest open milestone with no line of its own |
-| `milestone` | `milestone/{version}` (`workflow.branchNaming.milestone`) | its version is the title of an open milestone                                                                               |
+| `milestone` | `milestone/{version}` (`workflow.branchNaming.milestone`) | its version is the title of an open milestone, and no other branch is the line of that version                              |
 | `stream`    | `stream/{name}` (`workflow.branchNaming.stream`)          | the stream is declared in `workflow.lines.streams` and its branch exists                                                    |
 
 A branch that matches one of these patterns and is no line is **stray**, and the report says why instead of guessing.
 
+**One line per version.** A version has one line, and when the repository says two things the report names them and picks neither:
+
+- The release branch of a version wins over its milestone branch: `milestone/1.6.0` next to `rc-1.6.0` is stray (`version-taken`).
+- Two release branches, or two milestone branches that name one version (`milestone/1.7.0` and `milestone/v1.7.0`), are no line at all: `release-line-conflict` and `milestone-line-conflict` name both,
+  and they get no place in the order.
+- Two open milestones of one version stand for nothing: the version has no line, it is never the working milestone, and the branches that name it are stray (`milestone-duplicate`). One open milestone
+  and a closed one is a warning: the open one stands for the version.
+- A milestone that a stream owns is outside the release train: a release or milestone branch that names it is stray (`stream-milestone`), and the milestone is never the working one.
+
 **The order.** The release line comes first, then the working branch, then the milestone lines, then the streams, which are outside the release train (their `order` is `null`). The milestones are
 ordered by due date, earliest first and those with no date last, then by version (a prerelease before its release). When the due dates and the versions disagree, the lines follow the due dates and the
-report says so (`order-disagreement`): fix the due date on the forge. A milestone line that comes before the working milestone yet is listed after it is reported too (`line-out-of-order`).
+report says so (`order-disagreement`): fix the due date on the forge. A line on the wrong side of the working branch is reported too (`line-out-of-order`): a milestone line whose milestone comes
+before the working milestone yet is listed after it, or the release line whose milestone comes after it yet is listed before it.
 
 **Without the milestones.** `--no-network` does not ask the ticket tool. A tool that has no milestone list, or a call that fails, cannot answer either. The lines are then deduced from the branch
 names, ordered by version, and none is confirmed: every line says `"confirmed": false` and `sources.milestones` says why (`offline`, `unsupported` or `failed`). MoltenTerm applies the same fallback
 when no CLI is installed. Two release branches are then a warning and not an error: one of them may be a release that shipped and whose branch nobody deleted.
+
+**What it asks the ticket tool.** The open milestones first, and the closed ones only when a branch names a version that has no open milestone: that is how a release that shipped is told from a branch
+with no milestone at all, and the closed list of a long-lived repository is the long one. It follows that an open milestone and a closed one of one version are only reported when a branch needed the
+closed ones. Each call is bounded by `--timeout` (15 seconds by default, at most 600): a call that is not done is `failed`, with the time it was given and the option that gives it more. A tool that
+polls does it with `--no-network` and confirms with the network when a person asks.
 
 ```bash
 sf workflow line list                 # a table, then the issues with what to do about each
 sf workflow line list --json          # the report, for a tool: schemas/lines.schema.json
 sf workflow line list --no-network    # deduce the lines from the branch names, ask nothing
 sf workflow line list --fetch         # run `git fetch --prune origin` first (never done otherwise)
+sf workflow line list --timeout 60    # give each call to the ticket tool 60 seconds instead of 15
 ```
 
-`--fetch` reaches the network and `--no-network` forbids it: the two together are refused. The command otherwise only reads: it changes no branch, no milestone and no manifest.
+`--fetch` reaches the network and `--no-network` forbids it: the two together are refused. The command otherwise only reads: it changes no branch, no milestone and no manifest. The table replaces
+every control character of a branch, a title or a message (escape sequences, line breaks, the characters that reorder text) with `?`, so that a name from the repository cannot rewrite the terminal;
+the JSON carries the names as they are.
 
 **The report.** `--json` prints the report that `schemas/lines.schema.json` describes, with `schemaVersion` 1. A field is never renamed or removed without a new `schemaVersion`; a test keeps the
 schema and the code equal. `ahead` and `behind`, the commits a line has over the line before it and lacks from it, are `null`: they are not computed yet.
@@ -358,23 +376,25 @@ schema and the code equal. `ahead` and `behind`, the commits a line has over the
 
 **The issues.** Every issue has a code, a severity and a remediation.
 
-| Code                          | Severity                                   | When                                                                                                             |
-| ----------------------------- | ------------------------------------------ | ---------------------------------------------------------------------------------------------------------------- |
-| `milestone-duplicate-version` | `error`                                    | two milestones name the same version, so the lines cannot tell which one is the release                          |
-| `release-line-conflict`       | `error` (`warning` without the milestones) | two release branches are open at once                                                                            |
-| `pattern-overlap`             | `error`                                    | a branch matches two of the release, milestone and stream patterns, so it is none of them                        |
-| `stray-branch`                | `warning`                                  | a branch matches a pattern and is no line; its `reason` says why                                                 |
-| `order-disagreement`          | `warning`                                  | the due dates and the versions order the open milestones differently                                             |
-| `line-out-of-order`           | `warning`                                  | a milestone line precedes the working milestone in the release order, yet it is listed after the working branch  |
-| `milestones-unavailable`      | `warning`                                  | the milestones were not read; its `reason` is `offline`, `unsupported` or `failed`                               |
-| `fetch-failed`                | `warning`                                  | `--fetch` could not fetch `origin`: the branches are what the clone already had                                  |
-| `setting-invalid`             | `warning`                                  | a line setting of the manifest does not hold and is read as its default; its `reason` is the path of the setting |
-| `milestone-without-due-date`  | `info`                                     | an open milestone has no due date, so it sorts after the dated ones                                              |
-| `stream-branch-missing`       | `info`                                     | a declared stream has no branch yet                                                                              |
-| `no-remote`                   | `info`                                     | the repository has no `origin`: only its local branches are read                                                 |
+| Code                          | Severity                                       | When                                                                                                                               |
+| ----------------------------- | ---------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| `milestone-duplicate-version` | `error` (`warning` when the others are closed) | two open milestones name the same version, so neither stands for it and the version has no line; a closed twin leaves the open one |
+| `release-line-conflict`       | `error` (`warning` without the milestones)     | two release branches are open at once, so neither is the release line                                                              |
+| `pattern-overlap`             | `error`                                        | a branch matches two of the release, milestone and stream patterns, so it is none of them                                          |
+| `milestone-line-conflict`     | `warning`                                      | two milestone branches name one version (`milestone/1.7.0` and `milestone/v1.7.0`), so neither is a line                           |
+| `stray-branch`                | `warning`                                      | a branch matches a pattern and is no line; its `reason` says why                                                                   |
+| `order-disagreement`          | `warning`                                      | the due dates and the versions order the open milestones differently                                                               |
+| `line-out-of-order`           | `warning`                                      | a line is on the wrong side of the working branch: a milestone line before the working milestone, or the release line after it     |
+| `milestones-unavailable`      | `warning`                                      | the milestones were not read; its `reason` is `offline`, `unsupported` or `failed`                                                 |
+| `fetch-failed`                | `warning`                                      | `--fetch` could not fetch `origin`: the branches are what the clone already had                                                    |
+| `setting-invalid`             | `warning`                                      | a line setting of the manifest does not hold and is read as its default; its `reason` is the path of the setting                   |
+| `milestone-without-due-date`  | `info`                                         | an open milestone has no due date, so it sorts after the dated ones (said for a single one too)                                    |
+| `stream-branch-missing`       | `info`                                         | a declared stream has no branch yet                                                                                                |
+| `no-remote`                   | `info`                                         | the repository has no `origin`: only its local branches are read                                                                   |
 
-The `reason` of a `stray-branch` is `milestone-missing` (no milestone has the version of the branch), `milestone-closed` (that milestone is closed: the release shipped), `not-a-version` (the branch is
-named after something else, such as `milestone/next`) or `stream-undeclared` (no stream is declared under that name).
+The `reason` of a `stray-branch` is `milestone-missing` (no milestone has the version of the branch), `milestone-closed` (that milestone is closed: the release shipped), `milestone-duplicate` (two
+open milestones have that version), `not-a-version` (the branch is named after something else, such as `milestone/next`), `stream-milestone` (a stream owns that milestone), `stream-undeclared` (no
+stream is declared under that name) or `version-taken` (the release branch of that version is its line).
 
 **Exit codes.** A caller reads the status before the report.
 

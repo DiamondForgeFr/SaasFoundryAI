@@ -129,7 +129,7 @@ function showUsage() {
   console.log('  set-ai-rules                Modify AI development rules')
   console.log('  validate                    Validate workflow configuration')
   console.log('  line list                   List the release line, the working branch, the milestone lines and the streams, in release order')
-  console.log('      [--json] [--no-network] [--fetch]  As JSON, without asking the ticket tool, or after fetching origin')
+  console.log('      [--json] [--no-network] [--fetch] [--timeout <s>]  As JSON, without asking the ticket tool, after fetching origin, or with a time limit per call')
   console.log('  save <name>                 Save as global template')
   console.log()
   console.log(chalk.bold('Global template commands:'))
