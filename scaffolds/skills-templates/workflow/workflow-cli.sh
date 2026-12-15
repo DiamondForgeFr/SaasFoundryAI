@@ -3169,6 +3169,7 @@ case "$COMMAND" in
       echo "Phases: ai-draft | human-review | spawning | done" >&2
       echo "AI draft: no option prints the procedure; --spec <file> writes it; --from notion-pages|codebase drafts from existing material" >&2
       echo "Spawning: --epic <feature-url-or-id> [--version <title-url-or-id>] [--milestone <name>] --reconciliation-plan <path> [--ticket <existing-epic>] [--dry-run]" >&2
+      echo "  srs:update ticket: the one amendment Story, no --reconciliation-plan; [--fr <FR-A,FR-B>] narrows it" >&2
       exit 1
     fi
 
@@ -3285,15 +3286,30 @@ case "$COMMAND" in
         SPAWN_ARGS=()
         SPAWN_EPIC_SEEN=0
         SPAWN_PLAN_SEEN=0
+        # An srs:update ticket amends FRs that already have a Story: one amendment Story says what
+        # changed, from what the FR pages record, so there is no plan to reconcile (#1445)
+        SPAWN_AMENDMENT=0
+        if [[ "$SRS_LABEL" == "srs:update" ]]; then
+          SPAWN_AMENDMENT=1
+          SPAWN_ARGS=(--amendment)
+        fi
         SPAWN_INDEX=0
         while [[ "$SPAWN_INDEX" -lt "${#DRAFTING_ARGS[@]}" ]]; do
           SPAWN_ARG="${DRAFTING_ARGS[$SPAWN_INDEX]}"
           case "$SPAWN_ARG" in
-            --epic|--version|--milestone|--complexity|--reconciliation-plan|--manifest|--bypass-reason|--ticket)
+            --epic|--version|--milestone|--complexity|--reconciliation-plan|--manifest|--bypass-reason|--ticket|--fr)
               SPAWN_VALUE_INDEX=$((SPAWN_INDEX + 1))
               SPAWN_VALUE="${DRAFTING_ARGS[$SPAWN_VALUE_INDEX]:-}"
               if [[ -z "$SPAWN_VALUE" || "$SPAWN_VALUE" == --* ]]; then
                 echo -e "${ERR_RED}✗ ${SPAWN_ARG} requires a value.${ERR_NC}" >&2
+                exit 2
+              fi
+              if [[ "$SPAWN_ARG" == "--fr" && "$SPAWN_AMENDMENT" -ne 1 ]]; then
+                echo -e "${ERR_RED}✗ --fr names the FRs an srs:update ticket amended: #${TICKET} carries ${SRS_LABEL}, and a version spawn covers every FR of the version.${ERR_NC}" >&2
+                exit 2
+              fi
+              if [[ "$SPAWN_ARG" == "--reconciliation-plan" && "$SPAWN_AMENDMENT" -eq 1 ]]; then
+                echo -e "${ERR_RED}✗ #${TICKET} is an srs:update ticket: its amendment Story follows what the FR pages record, so spawning takes no --reconciliation-plan.${ERR_NC}" >&2
                 exit 2
               fi
               if [[ "$SPAWN_ARG" == "--ticket" && "$SPAWN_VALUE" == "$TICKET" ]]; then
@@ -3327,7 +3343,13 @@ case "$COMMAND" in
               ;;
           esac
         done
-        if [[ "$SPAWN_EPIC_SEEN" -ne 1 || "$SPAWN_PLAN_SEEN" -ne 1 ]]; then
+        if [[ "$SPAWN_AMENDMENT" -eq 1 ]]; then
+          if [[ "$SPAWN_EPIC_SEEN" -ne 1 ]]; then
+            echo -e "${ERR_RED}✗ Spawning requires --epic: the feature whose FRs #${TICKET} amended.${ERR_NC}" >&2
+            echo "  Usage: workflow-cli.sh transition-drafting ${TICKET} spawning --epic <feature-url-or-id> [--version <title-url-or-id>] [--fr <FR-A,FR-B>] [--milestone <name>] [--ticket <open-epic>] [--dry-run]" >&2
+            exit 2
+          fi
+        elif [[ "$SPAWN_EPIC_SEEN" -ne 1 || "$SPAWN_PLAN_SEEN" -ne 1 ]]; then
           echo -e "${ERR_RED}✗ Spawning requires --epic and --reconciliation-plan so the approved scope is reconciled before mutation.${ERR_NC}" >&2
           echo "  Usage: workflow-cli.sh transition-drafting ${TICKET} spawning --epic <feature-url-or-id> [--version <title-url-or-id>] [--milestone <name>] --reconciliation-plan <path> [--dry-run]" >&2
           exit 2
@@ -3381,6 +3403,7 @@ case "$COMMAND" in
     echo "      no option prints the drafting procedure; --spec writes a drafted DraftCandidate[] file"
     echo "    spawning: --epic <feature> [--version <version>] [--milestone <name>] [--complexity <level>] --reconciliation-plan <path> [--ticket <existing-epic>] [--dry-run]"
     echo "      the version Epic owns the Stories (created, or adopted on a re-run); the drafting ticket is only referenced"
+    echo "      srs:update: spawns the one amendment Story under the Epic of the amended version, with no --reconciliation-plan; --fr <FR-A,FR-B> narrows it"
     echo "    Dispatches to the sf-srs wrapper (srs-cli.sh) for write/draft/spawn."
     echo ""
     echo "Tool commands (delegated to tool-specific CLI):"
