@@ -3,7 +3,7 @@ import { tmpdir } from 'os'
 import path from 'path'
 
 import type { BranchPlace, BranchesRead } from '../../lines/branches'
-import type { Milestone, MilestoneRead, MilestoneSource } from '../../lines/milestones'
+import type { Milestone, MilestoneRead, MilestoneSource, MilestoneState } from '../../lines/milestones'
 import { initPushedRepo, sandboxGitEnv, type PushedRepo } from './pushed-git-sandbox'
 
 /**
@@ -68,5 +68,17 @@ export const milestone = (title: string, dueOn: string | null = null, state: Mil
 
 export const milestonesRead = (...milestones: Milestone[]): MilestoneRead => ({ ok: true, milestones })
 
-/** A source that answers `read`, as the adapter behind the ticket tool would. */
-export const milestoneSource = (read: MilestoneRead): MilestoneSource => ({ list: async () => read })
+/**
+ * A source that answers `read`, as the adapter behind the ticket tool would: a list is cut to the state that was asked
+ * (`all` keeps both), a failure is the answer of every call. Each call is recorded in `asked`, in order.
+ */
+export const milestoneSource = (read: MilestoneRead): MilestoneSource & { asked: MilestoneState[] } => {
+  const asked: MilestoneState[] = []
+  return {
+    asked,
+    list: async (state) => {
+      asked.push(state)
+      return read.ok ? { ok: true, milestones: read.milestones.filter((entry) => state === 'all' || entry.state === state) } : read
+    }
+  }
+}

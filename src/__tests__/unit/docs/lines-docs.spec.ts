@@ -1,8 +1,8 @@
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 
-import { LINE_USAGE } from '../../../commands/workflow-line'
-import { MILESTONE_UNAVAILABLE } from '../../../lines/milestones'
+import { LINE_USAGE, MAX_TIMEOUT_SECONDS } from '../../../commands/workflow-line'
+import { DEFAULT_MILESTONE_TIMEOUT_MS, MILESTONE_UNAVAILABLE } from '../../../lines/milestones'
 import { LINES_MILESTONES_SOURCES, LINES_SCHEMA_VERSION, LINE_ISSUES, LINE_KINDS, STRAY_REASONS } from '../../../lines/resolve'
 
 // #1433 (FR-LINES-002) — `sf workflow line list` is documented in the workflow system guide and in the CLI reference, in
@@ -41,6 +41,9 @@ function rowOf(text: string, first: string): string[] {
   if (found === undefined) throw new Error(`no table row for ${first}`)
   return found
 }
+
+/** The options of `sf workflow line list`, the first line of its usage in this order. */
+const OPTIONS = ['--json', '--no-network', '--fetch', '--timeout']
 
 /** What a cell puts between backticks, in order. */
 const tokens = (cell: string): string[] => [...cell.matchAll(/`([^`]+)`/g)].map((match) => match[1])
@@ -108,10 +111,25 @@ describe.each(GUIDES)('the lines in $name', ({ file, heading, after }) => {
     expect(tokens(rowOf(text, `\`${object}\``)[1])).toEqual(Object.keys(properties))
   })
 
-  it('names the schema, its version, and the three options', () => {
+  it('names the schema, its version, and the four options', () => {
     expect(text).toContain('`schemas/lines.schema.json`')
     expect(text).toContain(`\`schemaVersion\` ${LINES_SCHEMA_VERSION}`)
-    for (const option of ['--json', '--no-network', '--fetch']) expect(text).toContain(`\`${option}\``)
+    for (const option of OPTIONS) expect(text).toContain(`\`${option}\``)
+  })
+
+  it('gives the time each call may take, as the command does', () => {
+    expect(text).toContain(`\`--timeout\` (${DEFAULT_MILESTONE_TIMEOUT_MS / 1000}`)
+    expect(text).toContain(`${MAX_TIMEOUT_SECONDS}`)
+    expect(text).toContain('sf workflow line list --timeout 60')
+  })
+
+  it('says what the table does with a control character, and that it never does it to the JSON', () => {
+    expect(text).toContain('`?`')
+    expect(text).toContain('`--no-network`')
+  })
+
+  it('says the duplicate milestone is an error with two open milestones and a warning with a closed one', () => {
+    expect(tokens(rowOf(text, '`milestone-duplicate-version`')[1])).toEqual(['error', 'warning'])
   })
 
   it('gives the three exit codes, and says the report is still printed for 2', () => {
@@ -126,7 +144,7 @@ describe.each(REFERENCES)('the line list command in $name', ({ file, heading, li
 
   it('is listed among the subcommands, with its options', () => {
     const [, description] = rowOf(page, '`line list`')
-    for (const option of ['--json', '--no-network', '--fetch']) expect(description).toContain(`\`${option}\``)
+    for (const option of OPTIONS) expect(description).toContain(`\`${option}\``)
   })
 
   it('gives the usage the command prints', () => {
@@ -134,8 +152,20 @@ describe.each(REFERENCES)('the line list command in $name', ({ file, heading, li
   })
 
   it('documents each option and each exit code', () => {
-    for (const option of ['--json', '--no-network', '--fetch']) expect(tokens(rowOf(text, `\`${option}\``)[0])).toEqual([option])
+    for (const option of OPTIONS) expect(tokens(rowOf(text, `\`${option}\``)[0])).toEqual([option])
     for (const code of ['0', '1', '2']) expect(rowOf(text, `\`${code}\``)).toHaveLength(2)
+  })
+
+  it('gives the bounds of --timeout as the command has them', () => {
+    expect(rowOf(text, '`--timeout`')[1]).toContain(`${DEFAULT_MILESTONE_TIMEOUT_MS / 1000}`)
+    expect(rowOf(text, '`--timeout`')[1]).toContain(`${MAX_TIMEOUT_SECONDS}`)
+  })
+
+  it('names the two calls it makes to the ticket tool, and what MoltenTerm does with --no-network', () => {
+    expect(text).toContain('milestone list --state open --json')
+    expect(text).toContain('`--state closed`')
+    expect(text).toContain('MoltenTerm')
+    expect(text).toContain('`--no-network`')
   })
 
   it('points to the guide for the rules, the fields and the codes', () => {

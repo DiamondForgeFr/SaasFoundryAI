@@ -163,6 +163,29 @@ describe('what the resolver prints validates against the schema', () => {
         branches: branchesRead(['develop', 'rc-1.6.0']),
         milestones: milestonesRead(milestone('v1.6.0', '2026-12-31'), milestone('1.6.0', '2027-01-15'))
       })
+    ],
+    [
+      'a version with two lines, two milestones, and the milestone of a stream',
+      resolveLines({
+        ...base,
+        settings: readLineSettings({ workflow: { lines: { streams: [{ name: 'platform', label: 'Platform', milestones: ['v2.0.0'] }] } } }).settings,
+        branches: branchesRead(['develop', 'rc-1.6.0', 'milestone/1.6.0', 'milestone/1.7.0', 'milestone/v1.7.0', 'milestone/1.9.0', 'milestone/2.0.0', 'stream/platform']),
+        milestones: milestonesRead(
+          milestone('v1.6.0', '2026-12-31'),
+          milestone('v1.7.0', '2027-01-31'),
+          milestone('v1.9.0', '2027-03-31'),
+          milestone('1.9.0', '2027-04-30'),
+          milestone('v2.0.0', '2027-05-31')
+        )
+      })
+    ],
+    [
+      'a release line that comes after the working milestone',
+      resolveLines({ ...base, branches: branchesRead(['develop', 'rc-1.8.0']), milestones: milestonesRead(milestone('v1.7.0', '2026-12-31'), milestone('v1.8.0', '2027-01-31')) })
+    ],
+    [
+      'two milestones of one version, one of them closed',
+      resolveLines({ ...base, branches: branchesRead(['develop', 'rc-1.6.0']), milestones: milestonesRead(milestone('v1.6.0', '2026-12-31'), milestone('1.6.0', '2026-10-01', 'closed')) })
     ]
   ]
 

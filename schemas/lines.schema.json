@@ -43,7 +43,7 @@
     },
     "lines": {
       "type": "array",
-      "description": "In release order: the release line(s), the working branch, the milestone lines, then the streams.",
+      "description": "In release order: the release line (at most one), the working branch, the milestone lines, then the streams.",
       "items": { "$ref": "#/definitions/line" }
     },
     "issues": {
@@ -137,6 +137,7 @@
             "milestone-duplicate-version",
             "release-line-conflict",
             "pattern-overlap",
+            "milestone-line-conflict",
             "stray-branch",
             "order-disagreement",
             "line-out-of-order",
@@ -165,7 +166,7 @@
         },
         "reason": {
           "type": ["string", "null"],
-          "description": "stray-branch: milestone-missing, milestone-closed, not-a-version or stream-undeclared. milestones-unavailable: offline, unsupported or failed. setting-invalid: the path of the setting in .saasfoundry.json. null for every other code."
+          "description": "stray-branch: milestone-missing, milestone-closed, milestone-duplicate, not-a-version, stream-milestone, stream-undeclared or version-taken. milestones-unavailable: offline, unsupported or failed. setting-invalid: the path of the setting in .saasfoundry.json. null for every other code."
         }
       }
     }

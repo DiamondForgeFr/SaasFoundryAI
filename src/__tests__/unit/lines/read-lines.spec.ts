@@ -1,4 +1,4 @@
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs'
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import path from 'path'
 
@@ -164,6 +164,31 @@ describe('readLines and the milestones', () => {
     expect(report.issues.map((entry) => entry.code)).toEqual(['milestones-unavailable'])
   })
 
+  it('asks for the open milestones first, and for the closed ones only when a branch names a version that has no open milestone', async () => {
+    const milestones = milestonesRead(milestone('v1.5.0', '2026-11-27', 'closed'), milestone('v1.6.0', '2026-12-31'))
+
+    fixture.pushed('rc-1.6.0')
+    const quiet = milestoneSource(milestones)
+    await read({ milestoneSource: quiet })
+    expect(quiet.asked).toEqual(['open'])
+
+    fixture.pushed('rc-1.5.0')
+    const curious = milestoneSource(milestones)
+    const report = await read({ milestoneSource: curious })
+    expect(curious.asked).toEqual(['open', 'closed'])
+    expect(report.issues.map((entry) => [entry.reason, entry.branches[0]])).toEqual([['milestone-closed', 'rc-1.5.0']])
+  })
+
+  it('does not ask for the closed milestones for a branch that is no release or milestone line: the working branch, a ticket branch', async () => {
+    fixture.pushed('feature/1433-something', 'rc-feature')
+    const source = milestoneSource(TRAIN)
+
+    await read({ milestoneSource: source })
+
+    // rc-feature is no version: nothing a closed milestone could explain
+    expect(source.asked).toEqual(['open'])
+  })
+
   it('reads a source that fails as a warning, never as an error of the command', async () => {
     fixture.pushed('rc-1.6.0')
     const source = milestoneSource({ ok: false, reason: 'failed', detail: 'HTTP 403: rate limit exceeded' })
@@ -188,15 +213,89 @@ describe('readLines and the milestones', () => {
       return result.report
     }
 
-    it('asks it for the milestones and resolves them', async () => {
+    const TRAIN_JSON = JSON.stringify(TRAIN.ok ? TRAIN.milestones.map(({ title, dueOn }) => ({ id: title, title, state: 'open', dueOn })) : [])
+    const CLOSED_JSON = JSON.stringify([{ id: 'v1.5.0', title: 'v1.5.0', state: 'closed', dueOn: '2026-11-27' }])
+
+    it('asks it for the open milestones and resolves them', async () => {
       fixture.pushed('rc-1.6.0', 'milestone/1.7.0')
-      withCli(`[ "$*" = "milestone list --state all --json" ] || exit 9
-printf '%s' '${JSON.stringify(TRAIN.ok ? TRAIN.milestones : [])}'`)
+      withCli(`[ "$*" = "milestone list --state open --json" ] || exit 9
+printf '%s' '${TRAIN_JSON}'`)
 
       const report = await readWithCli()
 
       expect(shape(report)).toEqual(['0 release rc-1.6.0 1.6.0', '1 working develop 1.8.0', '2 milestone milestone/1.7.0 1.7.0'])
       expect(report.sources.milestones).toBe('read')
+    })
+
+    it('asks for the closed milestones only when a branch names a version no open milestone has', async () => {
+      fixture.pushed('rc-1.5.0', 'rc-1.6.0')
+      const log = path.join(fixture.dir, 'asked.log')
+      withCli(`echo "$*" >> '${log}'
+case "$*" in
+  "milestone list --state open --json") printf '%s' '${TRAIN_JSON}' ;;
+  "milestone list --state closed --json") printf '%s' '${CLOSED_JSON}' ;;
+  *) exit 9 ;;
+esac`)
+
+      const report = await readWithCli()
+
+      expect(readFileSync(log, 'utf8').trim().split('\n')).toEqual(['milestone list --state open --json', 'milestone list --state closed --json'])
+      // rc-1.5.0 is a release that shipped: its milestone is closed, so the branch is stray for that reason and not for a missing milestone
+      expect(report.issues.map((entry) => [entry.code, entry.reason, entry.branches[0]])).toEqual([['stray-branch', 'milestone-closed', 'rc-1.5.0']])
+    })
+
+    it('does not ask for the closed milestones when every branch version has an open one', async () => {
+      fixture.pushed('rc-1.6.0', 'milestone/1.7.0')
+      const log = path.join(fixture.dir, 'asked.log')
+      withCli(`echo "$*" >> '${log}'
+[ "$*" = "milestone list --state open --json" ] || exit 9
+printf '%s' '${TRAIN_JSON}'`)
+
+      await readWithCli()
+
+      expect(readFileSync(log, 'utf8').trim().split('\n')).toEqual(['milestone list --state open --json'])
+    })
+
+    it('does not ask for the closed milestones when there is no branch to explain', async () => {
+      const log = path.join(fixture.dir, 'asked.log')
+      withCli(`echo "$*" >> '${log}'
+[ "$*" = "milestone list --state open --json" ] || exit 9
+printf '%s' '${TRAIN_JSON}'`)
+
+      await readWithCli()
+
+      expect(readFileSync(log, 'utf8').trim().split('\n')).toEqual(['milestone list --state open --json'])
+    })
+
+    it('fails the whole read when the call for the closed milestones fails: half of the milestones would be confirmed on a guess', async () => {
+      fixture.pushed('rc-1.5.0')
+      withCli(`case "$*" in
+  "milestone list --state open --json") printf '%s' '${TRAIN_JSON}' ;;
+  *) echo "HTTP 403: rate limit exceeded" >&2; exit 1 ;;
+esac`)
+
+      const report = await readWithCli()
+
+      expect(report.sources.milestones).toBe('failed')
+      // the open milestones that were read are not used: the lines are the ones the branch names give, unconfirmed
+      expect(shape(report)).toEqual(['0 release rc-1.5.0', '1 working develop'])
+      expect(report.lines.every((line) => !line.confirmed)).toBe(true)
+      expect(report.issues.map((entry) => [entry.code, entry.reason])).toContainEqual(['milestones-unavailable', 'failed'])
+    })
+
+    it('bounds each call of the default source by milestoneTimeoutMs, and says so', async () => {
+      fixture.pushed('rc-1.6.0')
+      withCli('exec sleep 30')
+
+      const started = Date.now()
+      const result = await readLines({ projectRoot: fixture.dir, manifest: MANIFEST, env: fixture.env, milestoneTimeoutMs: 300 })
+      if (!result.ok) throw new Error(result.error)
+
+      expect(Date.now() - started).toBeLessThan(10_000)
+      expect(result.report.sources.milestones).toBe('failed')
+      const issue = result.report.issues.find((entry) => entry.code === 'milestones-unavailable')
+      expect(issue?.message).toContain('the call did not answer within 0.3 s')
+      expect(issue?.remediation).toContain('--timeout <seconds>')
     })
 
     it('reads a ticket tool with no milestones (the CLI refuses with exit 2) as unsupported', async () => {

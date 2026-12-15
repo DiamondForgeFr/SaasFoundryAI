@@ -8,11 +8,17 @@ import { compareVersions, parseVersionTitle, type Version } from './version'
  * reads, so that none of them re-derives it.
  *
  * - A **release line** is a branch matching `workflow.branchNaming.release` (`rc-{version}`) whose version is the title of an
- *   open milestone. At most one exists: a second is an error naming both.
+ *   open milestone. At most one exists: when there are two, neither is a line, and the error names both.
  * - A **milestone line** is a branch matching `workflow.branchNaming.milestone` (`milestone/{version}`) whose version is an
  *   open milestone.
- * - The **working branch** is the active milestone: the earliest open milestone that has no line of its own, or none.
- * - A **stream** is a `workflow.lines.streams` entry whose branch exists.
+ * - A version has one line. The release branch of a version wins over its milestone branch, which is then stray
+ *   (`version-taken`); two milestone branches of one version are none of them a line.
+ * - A version with two open milestones has no line, is never the working milestone and its branches are stray
+ *   (`milestone-duplicate`): neither milestone stands for it. One open and one closed milestone of a version: the open one
+ *   stands for it, and a warning says there is a duplicate.
+ * - The **working branch** is the active milestone: the earliest open milestone that no branch names, or none.
+ * - A **stream** is a `workflow.lines.streams` entry whose branch exists. The milestones a stream owns are outside the release
+ *   order: a `milestone/{version}` branch named after one is stray (`stream-milestone`).
  * - A branch that matches a pattern and is no line is **stray**, and says why.
  *
  * The order is never stored. The milestones are ordered by due date (no date last), then by version, and when the two
@@ -76,13 +82,16 @@ export type LineIssueSeverity = (typeof LINE_ISSUE_SEVERITIES)[number]
 
 /**
  * Every code an issue can carry, with its severity. `release-line-conflict` is an `error` when the milestones confirm that
- * both release lines are open, and a `warning` when they could not be read: two `rc-*` branches may then be a release that
- * shipped and whose branch nobody deleted.
+ * both release branches are open, and a `warning` when they could not be read: two `rc-*` branches may then be a release that
+ * shipped and whose branch nobody deleted. Either way none of them is a line. `milestone-duplicate-version` is an `error` when
+ * two milestones of one version are open (neither stands for the version), and a `warning` when the others are closed: the open
+ * one then stands for the version.
  */
 export const LINE_ISSUES = {
   'milestone-duplicate-version': 'error',
   'release-line-conflict': 'error',
   'pattern-overlap': 'error',
+  'milestone-line-conflict': 'warning',
   'stray-branch': 'warning',
   'order-disagreement': 'warning',
   'line-out-of-order': 'warning',
@@ -97,7 +106,7 @@ export const LINE_ISSUES = {
 export type LineIssueCode = keyof typeof LINE_ISSUES
 
 /** Why a branch that matches a pattern is no line: the `reason` of a `stray-branch` issue. */
-export const STRAY_REASONS = ['milestone-missing', 'milestone-closed', 'not-a-version', 'stream-undeclared'] as const
+export const STRAY_REASONS = ['milestone-missing', 'milestone-closed', 'milestone-duplicate', 'not-a-version', 'stream-milestone', 'stream-undeclared', 'version-taken'] as const
 export type StrayReason = (typeof STRAY_REASONS)[number]
 
 export interface LineIssue {
@@ -128,7 +137,7 @@ export interface LinesReport {
     branches: { remote: 'origin' | null }
     milestones: LinesMilestonesSource
   }
-  /** In release order: the release line(s), the working branch, the milestone lines, then the streams. */
+  /** In release order: the release line (at most one), the working branch, the milestone lines, then the streams. */
   lines: Line[]
   /** The errors first, then the warnings, then the information. */
   issues: LineIssue[]
@@ -225,7 +234,7 @@ export function resolveLines(input: ResolveInput): LinesReport {
       issue(
         'milestones-unavailable',
         `The milestones were not read (${milestones.detail}): the lines are deduced from the branch names, ordered by version, and none is confirmed.`,
-        how[milestones.reason],
+        milestones.remediation ?? how[milestones.reason],
         {
           reason: milestones.reason
         }
@@ -236,9 +245,13 @@ export function resolveLines(input: ResolveInput): LinesReport {
   // ---- the open milestones, by version ---------------------------------------------------------------------------------
   const openByVersion = new Map<string, Release>()
   const closedVersions = new Set<string>()
+  /** The versions with two open milestones: neither stands for the version. */
+  const duplicateVersions = new Set<string>()
+  /** The open milestones a stream owns, by version: outside the release order, so a branch named after one is stray. */
+  const streamOwned = new Map<string, { release: Release; stream: string }>()
   const train: Release[] = []
   if (milestones.ok) {
-    const owned = new Set(settings.streams.flatMap((stream) => stream.milestones ?? []))
+    const owner = new Map(settings.streams.flatMap((stream) => (stream.milestones ?? []).map((title) => [title, stream.name] as const)))
     const groups = new Map<string, Release[]>()
     for (const milestone of milestones.milestones) {
       const version = parseVersionTitle(milestone.title)
@@ -247,21 +260,41 @@ export function resolveLines(input: ResolveInput): LinesReport {
     }
     for (const [version, group] of [...groups.entries()].sort(([a], [b]) => compareText(a, b))) {
       const open = group.filter((release) => release.milestone.state === 'open').sort(compareReleases)
-      if (group.length > 1 && open.length > 0) {
-        const titles = group.map((release) => release.milestone.title)
+      const titles = group.map((release) => release.milestone.title)
+      if (open.length > 1) {
+        // neither can be told from the other, so neither stands for the version: it has no line and is never the working milestone
+        duplicateVersions.add(version)
         issues.push(
           issue(
             'milestone-duplicate-version',
-            `Milestones ${titles.map((title) => `"${title}"`).join(' and ')} are the same version, ${version}: the lines cannot tell which one is the release.`,
-            'Keep one milestone per version: move the tickets of the duplicate to the other one and close or delete it on the forge.',
+            `Version ${version} has ${open.length} open milestones, ${list(open.map((release) => `"${release.milestone.title}"`))}: neither stands for the version, so it has no line, it is not the working milestone and its branches are reported as stray.`,
+            'Keep one open milestone per version: move the tickets of the duplicate to the other one and close or delete it on the forge.',
             { milestones: titles }
           )
         )
+        continue
       }
-      if (open.length > 0) {
+      if (open.length === 0) {
+        closedVersions.add(version)
+        continue
+      }
+      if (group.length > 1) {
+        issues.push(
+          issue(
+            'milestone-duplicate-version',
+            `Version ${version} has an open milestone, "${open[0].milestone.title}", and ${group.length === 2 ? 'a closed one' : `${group.length - 1} closed ones`}, ${list(group.filter((release) => release !== open[0]).map((release) => `"${release.milestone.title}"`))}: the open one stands for the version.`,
+            'Delete the closed duplicate on the forge, or rename it after the version it is for, so that a version has one milestone.',
+            { milestones: titles },
+            'warning'
+          )
+        )
+      }
+      const stream = owner.get(open[0].milestone.title)
+      if (stream !== undefined) streamOwned.set(version, { release: open[0], stream })
+      else {
         openByVersion.set(version, open[0])
-        if (!owned.has(open[0].milestone.title)) train.push(open[0])
-      } else closedVersions.add(version)
+        train.push(open[0])
+      }
     }
     train.sort(compareReleases)
   }
@@ -273,7 +306,8 @@ export function resolveLines(input: ResolveInput): LinesReport {
     { kind: 'stream' as const, label: 'stream', pattern: settings.branchNaming.stream, placeholder: '{name}' as const }
   ]
   const releases: Candidate[] = []
-  const milestoneLines: Candidate[] = []
+  /** The branches that name an open milestone's version: lines once a version has only one (see below). */
+  const milestoneCandidates: Candidate[] = []
   const overlapping = new Set<string>()
 
   const stray = (name: string, reason: StrayReason, message: string, remediation: string, titles: string[] = []) =>
@@ -323,13 +357,29 @@ export function resolveLines(input: ResolveInput): LinesReport {
       )
       continue
     }
-    const target = entry.kind === 'release' ? releases : milestoneLines
+    const target = entry.kind === 'release' ? releases : milestoneCandidates
     if (!milestones.ok) {
       target.push({ branch: ref.name, where: ref.where, version })
       continue
     }
     const open = openByVersion.get(version.text)
-    if (open !== undefined) {
+    const owned = streamOwned.get(version.text)
+    if (duplicateVersions.has(version.text)) {
+      stray(
+        ref.name,
+        'milestone-duplicate',
+        `Branch "${ref.name}" matches the ${entry.label} pattern (${entry.pattern}) but version ${version.text} has two open milestones, so no line stands for it.`,
+        `Keep one open milestone for version ${version.text} on the forge (see milestone-duplicate-version): the branch is a line again once there is one.`
+      )
+    } else if (owned !== undefined) {
+      stray(
+        ref.name,
+        'stream-milestone',
+        `Branch "${ref.name}" matches the ${entry.label} pattern (${entry.pattern}) but the milestone "${owned.release.milestone.title}" belongs to the stream "${owned.stream}", which is outside the release order.`,
+        `Work on it in the stream branch of "${owned.stream}", or take the milestone out of workflow.lines.streams in .saasfoundry.json if it is a release.`,
+        [owned.release.milestone.title]
+      )
+    } else if (open !== undefined) {
       target.push({ branch: ref.name, where: ref.where, release: open, version })
     } else if (closedVersions.has(version.text)) {
       stray(
@@ -351,12 +401,13 @@ export function resolveLines(input: ResolveInput): LinesReport {
   // ---- the release line: one at a time -----------------------------------------------------------------------------------
   const byRelease = (a: Candidate, b: Candidate) => compareVersions(a.version!, b.version!) || compareText(a.branch, b.branch)
   releases.sort(byRelease)
+  // with two release branches, nothing says which one is the release: neither is a line, and both are named
   if (releases.length > 1) {
     const names = releases.map((line) => line.branch)
     issues.push(
       issue(
         'release-line-conflict',
-        `${names.length} release lines are open at once: ${list(names.map((name) => `"${name}"`))}. A project has one release line at a time.`,
+        `${names.length} release branches are open at once: ${list(names.map((name) => `"${name}"`))}. A project has one release line at a time, so none of them is a line.`,
         confirmed
           ? 'Ship or abandon one of them: close the milestone of the release that shipped and delete its branch.'
           : 'Delete the branch of the release that shipped, or run the command with the network to read the milestones and confirm which release is open.',
@@ -365,12 +416,49 @@ export function resolveLines(input: ResolveInput): LinesReport {
       )
     )
   }
+  const releaseLine = releases.length === 1 ? releases[0] : undefined
 
-  // ---- the working branch: the earliest open milestone without a line ---------------------------------------------------
-  const inLine = new Set([...releases, ...milestoneLines].flatMap((line) => (line.version === undefined ? [] : [line.version.text])))
-  const working = train.find((release) => !inLine.has(release.version.text))
+  // ---- one line per version ------------------------------------------------------------------------------------------------
+  // The release branch of a version wins over its milestone branch; two milestone branches of one version are none of them a line.
+  const releaseOf = new Map(releases.map((line) => [line.version!.text, line] as const))
+  const byVersion = new Map<string, Candidate[]>()
+  for (const candidate of milestoneCandidates) {
+    const taken = releaseOf.get(candidate.version!.text)
+    if (taken !== undefined) {
+      stray(
+        candidate.branch,
+        'version-taken',
+        `Branch "${candidate.branch}" matches the milestone pattern (${settings.branchNaming.milestone}) but version ${candidate.version!.text} already has the release branch "${taken.branch}": a version has one line, and the release branch is it.`,
+        `Delete "${candidate.branch}", or merge it into "${taken.branch}": the version has its release branch until it ships.`,
+        candidate.release === undefined ? [] : [candidate.release.milestone.title]
+      )
+      continue
+    }
+    byVersion.set(candidate.version!.text, [...(byVersion.get(candidate.version!.text) ?? []), candidate])
+  }
+  const milestoneLines: Candidate[] = []
+  for (const [version, group] of byVersion) {
+    if (group.length === 1) {
+      milestoneLines.push(group[0])
+      continue
+    }
+    const names = group.map((line) => line.branch).sort(compareText)
+    issues.push(
+      issue(
+        'milestone-line-conflict',
+        `Branches ${list(names.map((name) => `"${name}"`))} all name version ${version}: a version has one line, so none of them is.`,
+        `Keep one branch for version ${version}: merge the others into it and delete them.`,
+        { branches: names, milestones: group[0].release === undefined ? [] : [group[0].release.milestone.title] }
+      )
+    )
+  }
 
-  // ---- the milestone lines, in release order ----------------------------------------------------------------------------
+  // ---- the working branch: the earliest open milestone that no branch names ---------------------------------------------
+  // a version that has a branch is never the working milestone, whether or not that branch is a line
+  const named = new Set([...releases, ...milestoneCandidates].map((line) => line.version!.text))
+  const working = train.find((release) => !named.has(release.version.text))
+
+  // ---- the lines that come before the working milestone in the release order, yet are listed after it ------------------
   milestoneLines.sort((a, b) => (confirmed ? compareReleases(a.release!, b.release!) : compareVersions(a.version!, b.version!)) || compareText(a.branch, b.branch))
   if (working !== undefined) {
     for (const line of milestoneLines) {
@@ -381,6 +469,17 @@ export function resolveLines(input: ResolveInput): LinesReport {
           `Milestone line "${line.branch}" (${line.release!.milestone.title}) comes before the milestone of the working branch (${working.milestone.title}) in the release order, yet it is listed after "${workingBranch}".`,
           `Land "${line.branch}" on "${workingBranch}" if it is done, or fix the due date of ${line.release!.milestone.title} or ${working.milestone.title} on the forge so that the order is the one you ship in.`,
           { branches: [line.branch], milestones: [line.release!.milestone.title, working.milestone.title] }
+        )
+      )
+    }
+    // ...and the release line, which is listed first, comes after it
+    if (releaseLine?.release !== undefined && compareReleases(releaseLine.release, working) > 0) {
+      issues.push(
+        issue(
+          'line-out-of-order',
+          `Release line "${releaseLine.branch}" (${releaseLine.release.milestone.title}) comes after the milestone of the working branch (${working.milestone.title}) in the release order, yet it is listed before "${workingBranch}".`,
+          `Ship "${releaseLine.branch}" first if it is the release in flight, or fix the due date of ${releaseLine.release.milestone.title} or ${working.milestone.title} on the forge so that the order is the one you ship in.`,
+          { branches: [releaseLine.branch], milestones: [releaseLine.release.milestone.title, working.milestone.title] }
         )
       )
     }
@@ -402,11 +501,13 @@ export function resolveLines(input: ResolveInput): LinesReport {
       )
     }
     const undated = train.filter((release) => release.milestone.dueOn === null)
-    if (train.length > 1 && undated.length > 0) {
+    if (undated.length > 0) {
+      // alone it is not out of place yet, but the day another milestone opens it sorts after it: say so now
+      const sorts = train.length > 1 ? `${undated.length === 1 ? 'it sorts' : 'they sort'} after the dated ones, by version` : 'it sorts after any milestone that gets a due date'
       issues.push(
         issue(
           'milestone-without-due-date',
-          `${undated.length === 1 ? 'The open milestone' : 'The open milestones'} ${list(undated.map((release) => release.milestone.title))} ${undated.length === 1 ? 'has' : 'have'} no due date: ${undated.length === 1 ? 'it sorts' : 'they sort'} after the dated ones, by version.`,
+          `${undated.length === 1 ? 'The open milestone' : 'The open milestones'} ${list(undated.map((release) => release.milestone.title))} ${undated.length === 1 ? 'has' : 'have'} no due date: ${sorts}.`,
           'Give the milestone a due date on the forge to place it among the others.',
           { milestones: undated.map((release) => release.milestone.title) }
         )
@@ -451,7 +552,7 @@ export function resolveLines(input: ResolveInput): LinesReport {
   // the fields in the order of the contract, which is the order a person reads them in the JSON
   const push = (kind: LineKind, branch: string, where: BranchPlace[], release: Release | undefined) =>
     lines.push({ kind, branch, where, order: lines.length, confirmed, milestone: release === undefined ? null : lineMilestone(release), stream: null, ahead: null, behind: null })
-  for (const line of releases) push('release', line.branch, line.where, line.release)
+  if (releaseLine !== undefined) push('release', releaseLine.branch, releaseLine.where, releaseLine.release)
   push('working', workingBranch, refs.get(workingBranch)?.where ?? [], working)
   for (const line of milestoneLines) push('milestone', line.branch, line.where, line.release)
   lines.push(...streamLines)
@@ -476,6 +577,8 @@ export interface ReadLinesOptions {
   fetch?: boolean
   /** Where the milestones come from; the project's workflow CLI by default. */
   milestoneSource?: MilestoneSource
+  /** How long each call of the default source may take; `DEFAULT_MILESTONE_TIMEOUT_MS` when absent. Not used by another `milestoneSource`. */
+  milestoneTimeoutMs?: number
   /** The environment of git and of the workflow CLI; the process's own by default. */
   env?: NodeJS.ProcessEnv
 }
@@ -495,6 +598,38 @@ export function workingBranchOf(manifest: unknown): string {
 }
 
 /**
+ * The versions the branches name as a release or a milestone line: the ones a milestone has to exist for. A branch that matches
+ * another pattern too is counted as well, which is more than the resolver makes of it and harmless: it can only cost one more
+ * call.
+ */
+export function branchVersions(refs: BranchesRead['refs'], workingBranch: string, patterns: string[]): Set<string> {
+  const versions = new Set<string>()
+  for (const ref of refs) {
+    if (ref.name === workingBranch) continue
+    for (const pattern of patterns) {
+      const capture = captureFromBranch(pattern, '{version}', ref.name)
+      const version = capture === null ? null : parseVersionTitle(capture)
+      if (version !== null) versions.add(version.text)
+    }
+  }
+  return versions
+}
+
+/**
+ * The milestones of the project, asked as little as the answer needs: the open ones first, and the closed ones only when a
+ * branch names a version that has no open milestone (to tell a release that shipped from a branch with no milestone at all).
+ * A call that fails fails the read: lines resolved from half of the milestones would be confirmed on a guess.
+ */
+async function readMilestones(source: MilestoneSource, versions: Set<string>): Promise<MilestoneRead> {
+  const open = await source.list('open')
+  if (!open.ok) return open
+  const known = new Set(open.milestones.flatMap((milestone) => parseVersionTitle(milestone.title)?.text ?? []))
+  if ([...versions].every((version) => known.has(version))) return open
+  const closed = await source.list('closed')
+  return closed.ok ? { ok: true, milestones: [...open.milestones, ...closed.milestones] } : closed
+}
+
+/**
  * The lines of the project at `projectRoot`: its settings from the manifest, its branches from git and its milestones
  * from the ticket tool (unless `network` is `false`), resolved by `resolveLines`. It fails only when git cannot be read:
  * a ticket tool that cannot answer is a report with a warning, never an error.
@@ -505,17 +640,20 @@ export async function readLines(options: ReadLinesOptions): Promise<ReadLinesRes
 
   const { settings, issues } = readLineSettings(options.manifest)
   const release = readReleasePattern(options.manifest)
-  const source = options.network === false ? offlineMilestoneSource : (options.milestoneSource ?? workflowCliMilestoneSource(options.projectRoot, { env: options.env }))
+  const workingBranch = workingBranchOf(options.manifest)
+  const source =
+    options.network === false ? offlineMilestoneSource : (options.milestoneSource ?? workflowCliMilestoneSource(options.projectRoot, { env: options.env, timeoutMs: options.milestoneTimeoutMs }))
+  const versions = branchVersions(branches.read.refs, workingBranch, [release.pattern, settings.branchNaming.milestone])
 
   return {
     ok: true,
     report: resolveLines({
-      workingBranch: workingBranchOf(options.manifest),
+      workingBranch,
       settings,
       releasePattern: release.pattern,
       settingIssues: [...issues, ...release.issues],
       branches: branches.read,
-      milestones: await source.list()
+      milestones: await readMilestones(source, versions)
     })
   }
 }

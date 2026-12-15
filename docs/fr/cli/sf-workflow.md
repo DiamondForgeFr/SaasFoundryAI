@@ -11,21 +11,21 @@ sf workflow [subcommand] [args...]
 
 ## Options
 
-| Option                          | Description                                                                                                                                                      | Valeur par défaut |
-| ------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------- |
-| `show`                          | Afficher la configuration courante                                                                                                                               | -                 |
-| `use <template>`                | Appliquer un modèle de workflow en gardant le board actuel ; `--project-url <url>` en rattache un, `--create-board` en crée un sur GitHub Projects               | -                 |
-| `set-working-branch <branch>`   | Définir la branche de travail Git ; une cible de PR qui la suivait la suit encore                                                                                | -                 |
-| `set-pr-target-branch <branch>` | Définir la branche visée par les pull requests                                                                                                                   | -                 |
-| `set-local-ci <context...>`     | Enregistrer les statuts de commit qui doivent être verts avant la revue (garde-fou de CI locale) ; `--from-molten`, `--none` ou `--clear` à la place d'une liste | -                 |
-| `set-ai-rules`                  | Configurer les règles de développement des agents                                                                                                                | -                 |
-| `validate`                      | Valider la configuration du workflow                                                                                                                             | -                 |
-| `line list`                     | Trouver la ligne de release, la branche de travail, les lignes de milestone et les streams, dans l'ordre où ils sortent ; `--json`, `--no-network`, `--fetch`    | -                 |
-| `save <template>`               | Enregistrer la configuration comme modèle                                                                                                                        | -                 |
-| `list`                          | Lister les modèles disponibles                                                                                                                                   | -                 |
-| `create <template>`             | Créer un modèle de workflow                                                                                                                                      | -                 |
-| `delete <template>`             | Supprimer un modèle                                                                                                                                              | -                 |
-| `show-template <template>`      | Afficher un modèle précis                                                                                                                                        | -                 |
+| Option                          | Description                                                                                                                                                                | Valeur par défaut |
+| ------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------- |
+| `show`                          | Afficher la configuration courante                                                                                                                                         | -                 |
+| `use <template>`                | Appliquer un modèle de workflow en gardant le board actuel ; `--project-url <url>` en rattache un, `--create-board` en crée un sur GitHub Projects                         | -                 |
+| `set-working-branch <branch>`   | Définir la branche de travail Git ; une cible de PR qui la suivait la suit encore                                                                                          | -                 |
+| `set-pr-target-branch <branch>` | Définir la branche visée par les pull requests                                                                                                                             | -                 |
+| `set-local-ci <context...>`     | Enregistrer les statuts de commit qui doivent être verts avant la revue (garde-fou de CI locale) ; `--from-molten`, `--none` ou `--clear` à la place d'une liste           | -                 |
+| `set-ai-rules`                  | Configurer les règles de développement des agents                                                                                                                          | -                 |
+| `validate`                      | Valider la configuration du workflow                                                                                                                                       | -                 |
+| `line list`                     | Trouver la ligne de release, la branche de travail, les lignes de milestone et les streams, dans l'ordre où ils sortent ; `--json`, `--no-network`, `--fetch`, `--timeout` | -                 |
+| `save <template>`               | Enregistrer la configuration comme modèle                                                                                                                                  | -                 |
+| `list`                          | Lister les modèles disponibles                                                                                                                                             | -                 |
+| `create <template>`             | Créer un modèle de workflow                                                                                                                                                | -                 |
+| `delete <template>`             | Supprimer un modèle                                                                                                                                                        | -                 |
+| `show-template <template>`      | Afficher un modèle précis                                                                                                                                                  | -                 |
 
 ## Exemples
 
@@ -157,17 +157,20 @@ Projects applique le garde-fou.
 ### Trouver les lignes (`line list`)
 
 ```bash
-sf workflow line list [--json] [--no-network] [--fetch]
+sf workflow line list [--json] [--no-network] [--fetch] [--timeout <s>]
 ```
 
-| Option         | Effet                                                                                                                                                 |
-| -------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `--json`       | Imprimer le rapport en JSON (`schemaVersion` 1, `schemas/lines.schema.json`) au lieu d'un tableau                                                     |
-| `--no-network` | Ne pas demander les milestones à l'outil de tickets : les lignes sont déduites des noms de branches, ordonnées par version, et aucune n'est confirmée |
-| `--fetch`      | Lancer d'abord `git fetch --prune origin`, pour voir les branches poussées par d'autres. Jamais fait autrement. Refusé avec `--no-network`            |
+| Option         | Effet                                                                                                                                                                                      |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `--json`       | Imprimer le rapport en JSON (`schemaVersion` 1, `schemas/lines.schema.json`) au lieu d'un tableau                                                                                          |
+| `--no-network` | Ne pas demander les milestones à l'outil de tickets : les lignes sont déduites des noms de branches, ordonnées par version, et aucune n'est confirmée                                      |
+| `--fetch`      | Lancer d'abord `git fetch --prune origin`, pour voir les branches poussées par d'autres. Jamais fait autrement. Refusé avec `--no-network`                                                 |
+| `--timeout`    | Secondes dont chaque appel à l'outil de tickets dispose, un entier de 1 à 600 (15 par défaut). Un appel qui n'a pas fini est rapporté `failed` avec un avertissement, sans qu'on l'attende |
 
-La commande lit les branches du dépôt (ce clone et `origin`) et les milestones par l'outil de tickets du projet (`workflow-cli.sh milestone list --state all --json`). Elle ne modifie rien. Un outil de
-tickets sans liste de milestones laisse les lignes déduites des noms de branches, comme `--no-network`, et le rapport le dit.
+La commande lit les branches du dépôt (ce clone et `origin`) et les milestones par l'outil de tickets du projet (`workflow-cli.sh milestone list --state open --json`, puis `--state closed` seulement
+quand une branche nomme une version qui n'a pas de milestone ouverte). Elle ne modifie rien. Un outil de tickets sans liste de milestones laisse les lignes déduites des noms de branches, comme
+`--no-network`, et le rapport le dit. MoltenTerm interroge avec `--no-network` et confirme avec le réseau à la demande, pour qu'un outil de tickets lent ou injoignable ne retienne jamais une
+interrogation. Le tableau imprime chaque branche, titre et message avec ses caractères de contrôle remplacés par `?`.
 
 | Code de sortie | Sens                                                                                                                                         |
 | -------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |

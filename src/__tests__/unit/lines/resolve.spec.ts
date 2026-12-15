@@ -197,8 +197,23 @@ describe('AC-3 — two release lines open at once is an error naming both', () =
     expect(issueOf(report, 'release-line-conflict').message).toContain('"rc-1.6.0", "rc-1.7.0"')
   })
 
-  it('still lists both as release lines, the earlier version first, ahead of the working branch', () => {
-    expect(shape(resolve({ branches: both, milestones: RELEASE_TRAIN }))).toEqual(['0 release rc-1.6.0 1.6.0', '1 release rc-1.7.0 1.7.0', '2 working develop 1.8.0'])
+  it('makes neither a release line: nothing says which one is the release, so neither gets a place in the order', () => {
+    const report = resolve({ branches: both, milestones: RELEASE_TRAIN })
+
+    expect(report.lines.map((line) => line.kind)).toEqual(['working'])
+    // the versions the two branches name are not the working milestone either
+    expect(shape(report)).toEqual(['0 working develop 1.8.0'])
+  })
+
+  it('makes neither a release line without the milestones either', () => {
+    const report = resolve({ branches: both, milestones: { ok: false, reason: 'offline', detail: 'x' } })
+
+    expect(shape(report)).toEqual(['0 working develop'])
+  })
+
+  it('does not report the release line out of order when there is none', () => {
+    // 1.8.0 is the working milestone and the release branches are the two earlier ones: nothing to compare
+    expect(codes(resolve({ branches: both, milestones: RELEASE_TRAIN }))).toEqual(['release-line-conflict'])
   })
 
   it('is no conflict for a second release branch whose milestone is closed: that one is stray', () => {
@@ -218,6 +233,146 @@ describe('AC-3 — two release lines open at once is an error naming both', () =
     const report = resolve({ branches: [...both, 'rc-1.8.0'], milestones: RELEASE_TRAIN })
 
     expect(issueOf(report, 'release-line-conflict').branches).toEqual(['rc-1.6.0', 'rc-1.7.0', 'rc-1.8.0'])
+  })
+})
+
+describe('a version has one line', () => {
+  it('gives the version to its release branch: the milestone branch of the same version is stray', () => {
+    const report = resolve({ branches: ['develop', 'rc-1.6.0', 'milestone/1.6.0'], milestones: RELEASE_TRAIN })
+
+    expect(shape(report)).toEqual(['0 release rc-1.6.0 1.6.0', '1 working develop 1.7.0'])
+    expect(report.issues).toEqual([expect.objectContaining({ code: 'stray-branch', severity: 'warning', reason: 'version-taken', branches: ['milestone/1.6.0'], milestones: ['v1.6.0'] })])
+    expect(report.issues[0].message).toContain('already has the release branch "rc-1.6.0"')
+  })
+
+  it('does so whatever the spelling of the version in either branch', () => {
+    const report = resolve({ branches: ['develop', 'rc-v1.6.0', 'milestone/1.6.0'], milestones: RELEASE_TRAIN })
+
+    expect(shape(report)).toEqual(['0 release rc-v1.6.0 1.6.0', '1 working develop 1.7.0'])
+    expect(issueOf(report, 'stray-branch').reason).toBe('version-taken')
+  })
+
+  it('does so without the milestones too', () => {
+    const report = resolve({ branches: ['develop', 'rc-1.6.0', 'milestone/1.6.0'], milestones: { ok: false, reason: 'offline', detail: 'x' } })
+
+    expect(shape(report)).toEqual(['0 release rc-1.6.0', '1 working develop'])
+    expect(report.issues.map((entry) => [entry.code, entry.reason])).toEqual([
+      ['milestones-unavailable', 'offline'],
+      ['stray-branch', 'version-taken']
+    ])
+  })
+
+  it('does so for a release branch that is itself in conflict: the version is taken all the same', () => {
+    const report = resolve({ branches: ['develop', 'rc-1.6.0', 'rc-1.7.0', 'milestone/1.7.0'], milestones: RELEASE_TRAIN })
+
+    expect(shape(report)).toEqual(['0 working develop 1.8.0'])
+    expect(report.issues.map((entry) => [entry.code, entry.branches.join(' ')])).toEqual([
+      ['release-line-conflict', 'rc-1.6.0 rc-1.7.0'],
+      ['stray-branch', 'milestone/1.7.0']
+    ])
+  })
+
+  it('makes none of two milestone branches of one version a line, and names both', () => {
+    const report = resolve({ branches: ['develop', 'milestone/v1.7.0', 'milestone/1.7.0'], milestones: RELEASE_TRAIN })
+
+    expect(shape(report)).toEqual(['0 working develop 1.6.0'])
+    expect(report.issues).toEqual([expect.objectContaining({ code: 'milestone-line-conflict', severity: 'warning', branches: ['milestone/1.7.0', 'milestone/v1.7.0'], milestones: ['v1.7.0'] })])
+    expect(report.issues[0].message).toContain('"milestone/1.7.0", "milestone/v1.7.0" all name version 1.7.0')
+  })
+
+  it('does not make a version that has two such branches the working milestone', () => {
+    // 1.6.0 is the earliest open milestone, and it has two branches: the working branch takes the next one
+    const report = resolve({ branches: ['develop', 'milestone/1.6.0', 'milestone/v1.6.0'], milestones: RELEASE_TRAIN })
+
+    expect(shape(report)).toEqual(['0 working develop 1.7.0'])
+  })
+
+  it('names three branches of one version, in alphabetical order', () => {
+    const report = resolve({ branches: ['develop', 'milestone/v1.7.0', 'milestone/1.7.0', 'milestone/V1.7.0'], milestones: RELEASE_TRAIN })
+
+    expect(issueOf(report, 'milestone-line-conflict').branches).toEqual(['milestone/1.7.0', 'milestone/V1.7.0', 'milestone/v1.7.0'])
+  })
+
+  it('does so without the milestones too: the branches are what is known', () => {
+    const report = resolve({ branches: ['develop', 'milestone/v1.7.0', 'milestone/1.7.0'], milestones: { ok: false, reason: 'failed', detail: 'x' } })
+
+    expect(shape(report)).toEqual(['0 working develop'])
+    expect(issueOf(report, 'milestone-line-conflict')).toMatchObject({ branches: ['milestone/1.7.0', 'milestone/v1.7.0'], milestones: [] })
+  })
+
+  it('leaves the other versions their lines', () => {
+    const report = resolve({ branches: ['develop', 'milestone/1.7.0', 'milestone/v1.7.0', 'milestone/1.8.0'], milestones: RELEASE_TRAIN })
+
+    expect(shape(report)).toEqual(['0 working develop 1.6.0', '1 milestone milestone/1.8.0 1.8.0'])
+  })
+})
+
+describe('the release line is compared with the working milestone too', () => {
+  // 1.7.0 is the earliest milestone no branch names; the release branch is for 1.8.0, which comes after it
+  const milestones = milestonesRead(milestone('v1.7.0', '2026-12-31'), milestone('v1.8.0', '2027-01-31'))
+
+  it('reports a release line whose milestone comes after the working milestone, listed before it', () => {
+    const report = resolve({ branches: ['develop', 'rc-1.8.0'], milestones })
+
+    expect(shape(report)).toEqual(['0 release rc-1.8.0 1.8.0', '1 working develop 1.7.0'])
+    expect(issueOf(report, 'line-out-of-order')).toMatchObject({ severity: 'warning', branches: ['rc-1.8.0'], milestones: ['v1.8.0', 'v1.7.0'] })
+    expect(issueOf(report, 'line-out-of-order').message).toBe(
+      'Release line "rc-1.8.0" (v1.8.0) comes after the milestone of the working branch (v1.7.0) in the release order, yet it is listed before "develop".'
+    )
+  })
+
+  it('is not reported when the release comes first, which is the normal case', () => {
+    expect(codes(resolve({ branches: ['develop', 'rc-1.7.0'], milestones }))).toEqual([])
+  })
+
+  it('is not reported when the working branch has no milestone to compare with', () => {
+    expect(codes(resolve({ branches: ['develop', 'rc-1.7.0', 'milestone/1.8.0'], milestones }))).toEqual([])
+  })
+
+  it('is not reported when the milestones were not read: there is no order to disagree with', () => {
+    expect(codes(resolve({ branches: ['develop', 'rc-1.8.0'], milestones: { ok: false, reason: 'offline', detail: 'x' } }))).toEqual(['milestones-unavailable'])
+  })
+
+  it('reports the milestone lines and the release line in one report when both are out of place', () => {
+    const train = milestonesRead(milestone('v1.6.0', '2026-12-31'), milestone('v1.7.0', '2027-01-31'), milestone('v1.8.0', '2027-02-28'), milestone('v1.9.0', '2027-03-31'))
+    const report = resolve({ branches: ['develop', 'rc-1.8.0', 'milestone/1.7.0'], milestones: train })
+
+    // 1.6.0 is the working milestone: both 1.7.0 and 1.8.0 are after it, and only a milestone line before it would be out of order
+    expect(shape(report)).toEqual(['0 release rc-1.8.0 1.8.0', '1 working develop 1.6.0', '2 milestone milestone/1.7.0 1.7.0'])
+    expect(report.issues.filter((entry) => entry.code === 'line-out-of-order').map((entry) => entry.branches[0])).toEqual(['rc-1.8.0'])
+  })
+})
+
+describe('the milestones of a stream are outside the release order', () => {
+  const settings = readLineSettings({ workflow: { lines: { streams: [{ name: 'skylode', label: 'Skylode', milestones: ['v2.0.0'] }] } } }).settings
+  const milestones = milestonesRead(milestone('v1.6.0', '2026-12-31'), milestone('v2.0.0', '2026-11-01'))
+
+  it('makes a milestone branch named after one stray, with its own reason, and no line', () => {
+    const report = resolve({ settings, branches: ['develop', 'stream/skylode', 'milestone/2.0.0'], milestones })
+
+    expect(shape(report)).toEqual(['0 working develop 1.6.0', '- stream stream/skylode'])
+    expect(report.issues).toEqual([expect.objectContaining({ code: 'stray-branch', severity: 'warning', reason: 'stream-milestone', branches: ['milestone/2.0.0'], milestones: ['v2.0.0'] })])
+    expect(report.issues[0].message).toContain('belongs to the stream "skylode"')
+  })
+
+  it('does so for a release branch too', () => {
+    const report = resolve({ settings, branches: ['develop', 'stream/skylode', 'rc-2.0.0'], milestones })
+
+    expect(shape(report)).toEqual(['0 working develop 1.6.0', '- stream stream/skylode'])
+    expect(issueOf(report, 'stray-branch')).toMatchObject({ reason: 'stream-milestone', branches: ['rc-2.0.0'] })
+  })
+
+  it('does not order the milestone, whatever its due date: 2026-11-01 comes before 1.6.0 and changes nothing', () => {
+    const report = resolve({ settings, branches: ['develop', 'stream/skylode', 'rc-1.6.0'], milestones })
+
+    expect(shape(report)).toEqual(['0 release rc-1.6.0 1.6.0', '1 working develop', '- stream stream/skylode'])
+    expect(report.issues).toEqual([])
+  })
+
+  it('leaves the branch of the stream itself a line', () => {
+    const report = resolve({ settings, branches: ['develop', 'stream/skylode'], milestones })
+
+    expect(shape(report)).toEqual(['0 working develop 1.6.0', '- stream stream/skylode'])
   })
 })
 
@@ -285,20 +440,73 @@ describe('the milestones', () => {
     expect(shape(report)).toEqual(['0 working develop 1.6.0'])
   })
 
-  it('reports two open milestones of one version as an error, whatever their titles', () => {
-    const report = resolve({ branches: ['develop', 'rc-1.6.0'], milestones: milestonesRead(milestone('v1.6.0', '2026-12-31'), milestone('1.6.0', '2027-01-15')) })
+  describe('two open milestones of one version: neither stands for it', () => {
+    const duplicated = milestonesRead(milestone('v1.6.0', '2026-12-31'), milestone('1.6.0', '2027-01-15'), milestone('v1.7.0', '2027-01-31'))
 
-    expect(issueOf(report, 'milestone-duplicate-version')).toMatchObject({ severity: 'error', milestones: ['v1.6.0', '1.6.0'] })
-    expect(issueOf(report, 'milestone-duplicate-version').message).toContain('"v1.6.0" and "1.6.0"')
-    // the earlier of the two stands for the version, so that the lines are still found
-    expect(report.lines[0].milestone).toEqual({ title: 'v1.6.0', version: '1.6.0', dueOn: '2026-12-31' })
+    it('is an error naming both, whatever their titles, and the message says what the lines do about it', () => {
+      const report = resolve({ branches: ['develop'], milestones: duplicated })
+
+      expect(issueOf(report, 'milestone-duplicate-version')).toMatchObject({ severity: 'error', milestones: ['v1.6.0', '1.6.0'] })
+      const message = issueOf(report, 'milestone-duplicate-version').message
+      expect(message).toContain('"v1.6.0", "1.6.0"')
+      expect(message).toContain('neither stands for the version')
+      expect(message).toContain('not the working milestone')
+    })
+
+    it('gives the version no line and never makes it the working milestone', () => {
+      const report = resolve({ branches: ['develop'], milestones: duplicated })
+
+      // 1.6.0 is the earliest open milestone by date, and the working branch passes it by
+      expect(shape(report)).toEqual(['0 working develop 1.7.0'])
+    })
+
+    it('reports the release and the milestone branches of the version as stray, with their own reason', () => {
+      const report = resolve({ branches: ['develop', 'rc-1.6.0', 'milestone/1.6.0'], milestones: duplicated })
+
+      expect(shape(report)).toEqual(['0 working develop 1.7.0'])
+      expect(report.issues.filter((entry) => entry.code === 'stray-branch').map((entry) => [entry.branches[0], entry.reason])).toEqual([
+        ['milestone/1.6.0', 'milestone-duplicate'],
+        ['rc-1.6.0', 'milestone-duplicate']
+      ])
+      expect(codes(report)[0]).toBe('milestone-duplicate-version')
+    })
+
+    it('still finds the lines of the other versions', () => {
+      const report = resolve({ branches: ['develop', 'rc-1.6.0', 'milestone/1.7.0'], milestones: duplicated })
+
+      expect(shape(report)).toEqual(['0 working develop', '1 milestone milestone/1.7.0 1.7.0'])
+    })
+
+    it('counts three open milestones of one version', () => {
+      const report = resolve({ branches: ['develop'], milestones: milestonesRead(milestone('v1.6.0'), milestone('1.6.0'), milestone('V1.6.0')) })
+
+      expect(issueOf(report, 'milestone-duplicate-version').message).toContain('has 3 open milestones')
+    })
   })
 
-  it('reports an open milestone and a closed one of one version too, and uses the open one', () => {
-    const report = resolve({ branches: ['develop', 'rc-1.6.0'], milestones: milestonesRead(milestone('v1.6.0', '2026-12-31'), milestone('1.6.0', '2026-10-01', 'closed')) })
+  describe('an open milestone and a closed one of one version: the open one stands for it', () => {
+    const mixed = milestonesRead(milestone('v1.6.0', '2026-12-31'), milestone('1.6.0', '2026-10-01', 'closed'))
 
-    expect(issueOf(report, 'milestone-duplicate-version').milestones).toEqual(['v1.6.0', '1.6.0'])
-    expect(report.lines[0].milestone?.title).toBe('v1.6.0')
+    it('is a warning, not an error, naming both', () => {
+      const report = resolve({ branches: ['develop', 'rc-1.6.0'], milestones: mixed })
+
+      expect(issueOf(report, 'milestone-duplicate-version')).toMatchObject({ severity: 'warning', milestones: ['v1.6.0', '1.6.0'] })
+      expect(issueOf(report, 'milestone-duplicate-version').message).toContain('the open one stands for the version')
+      expect(report.issues.some((entry) => entry.severity === 'error')).toBe(false)
+    })
+
+    it('finds the line with the open milestone', () => {
+      const report = resolve({ branches: ['develop', 'rc-1.6.0'], milestones: mixed })
+
+      expect(shape(report)).toEqual(['0 release rc-1.6.0 1.6.0', '1 working develop'])
+      expect(report.lines[0].milestone).toEqual({ title: 'v1.6.0', version: '1.6.0', dueOn: '2026-12-31' })
+    })
+
+    it('counts the closed ones', () => {
+      const report = resolve({ branches: ['develop'], milestones: milestonesRead(milestone('v1.6.0'), milestone('1.6.0', null, 'closed'), milestone('V1.6.0', null, 'closed')) })
+
+      expect(issueOf(report, 'milestone-duplicate-version').message).toContain('2 closed ones')
+    })
   })
 
   it('does not report two closed milestones of one version: that is history', () => {
@@ -323,8 +531,18 @@ describe('the milestones', () => {
     expect(issueOf(report, 'milestone-without-due-date')).toMatchObject({ severity: 'info', milestones: ['v1.8.0', 'v1.9.0'] })
   })
 
-  it('is silent about a single milestone without a due date, since nothing is ordered against it', () => {
-    expect(codes(resolve({ branches: ['develop'], milestones: milestonesRead(milestone('v1.6.0')) }))).toEqual([])
+  it('says so for a single milestone without a due date too, with what it means for the day another one opens', () => {
+    const report = resolve({ branches: ['develop'], milestones: milestonesRead(milestone('v1.6.0')) })
+
+    expect(codes(report)).toEqual(['milestone-without-due-date'])
+    expect(issueOf(report, 'milestone-without-due-date')).toMatchObject({ severity: 'info', milestones: ['v1.6.0'] })
+    expect(issueOf(report, 'milestone-without-due-date').message).toBe('The open milestone v1.6.0 has no due date: it sorts after any milestone that gets a due date.')
+  })
+
+  it('says nothing of a milestone without a due date that a stream owns: it is outside the order', () => {
+    const settings = readLineSettings({ workflow: { lines: { streams: [{ name: 'skylode', label: 'Skylode', milestones: ['v2.0.0'] }] } } }).settings
+
+    expect(codes(resolve({ settings, branches: ['develop', 'stream/skylode'], milestones: milestonesRead(milestone('v1.6.0', '2026-12-31'), milestone('v2.0.0')) }))).toEqual([])
   })
 
   it('keeps the dates as the UTC day the adapter gave', () => {
