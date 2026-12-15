@@ -44,6 +44,9 @@ const BOARD_CLI = '.claude/skills/sf-tool-github-projects/github-projects-cli.sh
 export const HARNESS_ALLOWED_COMMANDS: readonly string[] = [
   `Bash(${WORKFLOW_CLI} status *)`,
   `Bash(${WORKFLOW_CLI} next *)`,
+  // Where work stands by its content, whatever became of its commits (#1441): both only read git and the pull requests.
+  `Bash(${WORKFLOW_CLI} work-present *)`,
+  `Bash(${WORKFLOW_CLI} content-behind *)`,
   `Bash(${WORKFLOW_CLI} help)`,
   `Bash(${BOARD_CLI} help)`,
   ...['status', 'get-ticket', 'get-labels', 'get-complexity', 'get-parent', 'get-issue-type', 'list', 'list-incomplete-children'].map((command) => `Bash(${BOARD_CLI} ${command} *)`),

@@ -62,6 +62,8 @@
     "allow": [
       "Bash(.claude/skills/sf-workflow/workflow-cli.sh status *)",
       "Bash(.claude/skills/sf-workflow/workflow-cli.sh next *)",
+      "Bash(.claude/skills/sf-workflow/workflow-cli.sh work-present *)",
+      "Bash(.claude/skills/sf-workflow/workflow-cli.sh content-behind *)",
       "Bash(.claude/skills/sf-workflow/workflow-cli.sh help)",
       "Bash(.claude/skills/sf-tool-github-projects/github-projects-cli.sh status *)",
       "Bash(.claude/skills/sf-tool-github-projects/github-projects-cli.sh get-ticket *)",

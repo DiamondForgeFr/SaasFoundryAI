@@ -31,6 +31,26 @@ reads exactly `Closes #<ticket>`. Move the ticket while both exist, whatever too
   release branch (merge commit, RC head and tree, ticket in the merge title, no open pull request of the ticket). Anything GitHub does not answer, and any ambiguity, still refuses.
 - Human testing keeps asking for an open draft: on a workflow that has it, a late release ticket takes the `nature:internal` route, and that label is the developer's.
 
+## Content identity
+
+A rebase gives work new commit ids and a squash lands a ticket as one new commit, so a check that asks "is this commit an ancestor of that branch" reads rebased or squashed work as missing. The checks
+that compare what one branch has with what another lacks read **content**, ancestry first because it is exact and free:
+
+- **Commits:** patch identity (`git cherry`, `git rev-list --cherry-pick`), which a rebase and a cherry-pick keep.
+- **A ticket:** each of its merged pull requests, into any base (a line included), is on the branch by ancestry, by patch identity of its merge commit, by GitHub's own ancestry for a commit this clone
+  cannot fetch, or by the patch of its merged content among what the branch committed since the merge.
+
+The checks that use it: the release checks of AI testing and In review (the release merge commit on the release branch), the sync-back of Done (the synchronization merge on the working branch), both
+with GitHub's comparison as the fast path; the tickets an RC branch is tied to by its own commits; and the pushed-commits guard, which stays exact on the head (the local CI gate checks that commit)
+and names `git push --force-with-lease=<branch>:<origin commit>` instead of "integrate origin first" when every commit of origin's copy is on the checkout under other ids.
+
+Two read-only commands show the result: `workflow-cli.sh work-present <ticket> [<branch>]` (the working branch by default; exit 0 present, 1 absent, 2 cannot be told) and
+`workflow-cli.sh content-behind <line> <previous>` (how many commits of `<previous>` the line lacks by content, next to the count by commit id).
+
+An answer is yes, no or cannot-tell, and a guard refuses on the last two. A shallow clone is deepened (`--shallow-since` the oldest merge, else `--unshallow`) and refused when it cannot be. A rebase
+whose conflict was resolved by hand changes the patch and reads absent; a squash that delivers several tickets matches only the tickets its pull request resolves (one `Resolves #<ticket>` line each);
+a GitHub comparison that does not answer stays a refusal.
+
 ## The review listener
 
 For GitHub Projects, `.github/workflows/pr-review-sync.yml` listens to `ready_for_review` (and to `opened` / `reopened` for a pull request that is not a draft) and calls
