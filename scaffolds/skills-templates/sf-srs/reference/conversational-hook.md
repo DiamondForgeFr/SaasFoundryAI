@@ -1,33 +1,39 @@
 # Conversational hook: details
 
-Read from `SKILL.md`, "Conversational eval hook", when an `update-fr` patch is refused or stops midway, or when the user wants the reminders silenced.
+Read from `SKILL.md`, "Conversational eval hook", when an `update-fr` or `update-epic` patch is refused or stops midway, or when the user wants the reminders silenced.
 
 ## The `update-fr` patch
 
 The patch names the FR by its id and the fields that change; `change` words the line recorded in the version, and `versionPageId` records it on another version.
 
 - **Fields.** `title`, `description`, `priority` (`P1`, `P2` or `P3`), `complexity`, `endpoint`, `requestBody`, `securityRationale`, `acceptanceCriteria` and `validationRules`. A list takes the whole
-  array, which replaces it and keeps its order, or `{ add, remove }`, which edits it by exact text (an entry already listed is not repeated; one that is not listed only warns). `id`, `group` and the
-  references `urRefs`, `dsRefs` and `tcRefs` are refused with exit 2 (the references are also listed in the tables of the UR, DS and TC: follow-up #1056); an empty patch and an unknown field are
-  refused too. `pageId` names the FR page when two pages carry the same id.
-- **Where it lands.** The FR page (its Summary and Field / Value tables and, for a new title, its heading and page title), the FR table of its version and the FR table of its feature (the title and
-  the priority are the fields they show), then one line in the "What changed in this version" of the version that holds the FR. `versionPageId` records the line on another version of the same feature,
-  for an FR of an earlier version amended during later work; `change` words the line, `Amends <id> — <title> (<fields>)` otherwise. Nothing is appended as a separate item.
-- **Refused before any write** (exit 2): an unknown or duplicated FR id, a `pageId` or `versionPageId` that does not fit, and an FR page that cannot take the change (a page written before the
-  Complexity row existed, or edited by hand). A backend whose adapter cannot amend a page exits 5 and writes nothing.
-- **Safe to repeat.** A cell already at its value is left alone and the change line is not written twice, so a second run makes no write. A write that stops midway exits 6 with `applied`, `pending`
-  and `before`: apply the same patch again to finish it, or apply a patch whose `changes` is that `before` to go back.
-- **The spawned Story keeps its old text.** Its body is not rewritten (re-syncing is follow-up #1057): the result's `followUps` names the Story spawned from the FR, and the user edits it by hand.
+  array, which replaces it and keeps its order, or `{ add, remove, replace }`, which edits it entry by entry (`remove` by exact text; an entry already listed is not repeated; one that is not listed
+  only warns). `id`, `group` and the references `urRefs`, `dsRefs` and `tcRefs` are refused with exit 2 (follow-up #1056), as are an empty patch and an unknown field. `pageId` names the FR page when
+  two pages carry the same id.
+- **Criteria by id.** A criterion is `AC-<n>`: the label it opens with, else its position. `replace: [{ "id": "AC-2", "text": "…" }]` rewrites it where it stands, `remove: [{ "id": "AC-3" }]` drops a
+  labelled one, `add` appends. An id the list does not hold is refused.
+- **For a ticket.** An `srs:update` ticket adds `"ticket": "<n>"`: the FR page gains `Changed for #N — <change> [acceptance criteria: AC-2 replaced, AC-5 added]` in its Changes section (made when
+  missing), and the version's line ends `(#N)`. `changes` may be `{}` with a `change`, to record an amendment already applied. `spawn --amendment` reads these lines.
+- **Where it lands.** The FR page (its tables, and its heading and page title for a new title), the FR table of its version and of its feature, then one line in the version's "What changed in this
+  version"; nothing is appended.
+- **Refused before any write** (exit 2): an unknown or duplicated FR id, a `pageId` or `versionPageId` that does not fit, an FR page that cannot take the change (written before the Complexity row
+  existed, or edited by hand). A backend that cannot amend a page exits 5 and writes nothing.
+- **Safe to repeat.** A cell already at its value is left alone and the change line is not written twice. A write that stops midway exits 6 with `applied`, `pending` and `before`: apply the same patch
+  again to finish it, or a patch whose `changes` is that `before` to go back.
+- **The spawned Story keeps its old text** (follow-up #1057): `followUps` names it, and `spawn --amendment` files the Story that says what changed.
+
+## The `update-epic` patch
+
+`{ "kind": "update-epic", "pageId": "<feature or version page>", "changes": { "scope": "…", "businessValue": "…" }, "change": "…", "ticket": "<n>" }` rewords the Scope or Business Value where it
+stands and records one line (the version's "What changed", or the feature's Changes section). `--dry-run` previews it. Exit 2, nothing written: an FR page, a page outside the SRS, a missing section.
 
 ## Silencing the intent hook
 
-The `UserPromptSubmit` hook `scripts/srs-intent-hook.sh` runs on every prompt of Claude Code. It pipes the prompt through `detect-eval-signals.sh --classify` and adds a `<system-reminder>` only when
-the classifier returns a `signal` in `ur`, `fr`, `ds`, `tc` or `revision` with a `confidence` other than `low`. The reminder points the agent at the skill; it acts on nothing. Three ways to silence
-it, in priority order:
+The `UserPromptSubmit` hook `scripts/srs-intent-hook.sh` pipes each prompt through `detect-eval-signals.sh --classify` and adds a `<system-reminder>` only for a `signal` in `ur`, `fr`, `ds`, `tc` or
+`revision` with a `confidence` other than `low`; it acts on nothing. To silence it, in priority order:
 
-1. Per shell, until it exits: `export SF_DISABLE_SRS_HOOK=1`, for a long exploration or debugging session.
-2. Per project, persistent: set `tools.srs.intentDetectorEnabled = false` in `.saasfoundry.json`. The classifier still runs; the auto-fire is suppressed.
-3. Per project, full kill-switch: set `tools.srs.enabled = false`. It disables the auto-fire and the conversational flow of the skill.
+1. Per shell: `export SF_DISABLE_SRS_HOOK=1`.
+2. Per project: `tools.srs.intentDetectorEnabled = false` in `.saasfoundry.json` (the classifier still runs; the auto-fire is suppressed).
+3. Full kill-switch: `tools.srs.enabled = false` (the skill's conversational flow too).
 
-A malformed manifest, a missing manifest, or a manifest with `tools.srs.backend` set but no `enabled` flag all **fail open**: the hook fires. The only way to silence it is an explicit opt-out, so a
-botched configuration never leaves the user wondering why the SRS guidance disappeared.
+A malformed or missing manifest, or a backend with no `enabled` flag, all **fail open**: the hook fires.

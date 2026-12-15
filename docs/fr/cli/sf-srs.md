@@ -26,7 +26,7 @@ Le [module SRS](/fr/modules/srs) doit être installé et un backend doit être c
 | `next-ids`     | Prochain numéro de version et prochains identifiants libres d’une fonctionnalité           |
 | `spawn`        | Transformer une page Epic en tickets                                                       |
 | `normalize`    | Énumérer les pages FR d'un Epic et créer les sous-tickets Story                            |
-| `apply-update` | Ajouter une exigence, ou modifier une FR existante sur place, à partir d'un correctif      |
+| `apply-update` | Ajouter une exigence, ou modifier une FR, une fonctionnalité ou une version sur place      |
 | `eval`         | Mesurer l'actualité du SRS par rapport au code                                             |
 | `ticket-gate`  | Lire ou enregistrer les tickets que le CLI du board crée sans page SRS                     |
 
@@ -46,6 +46,8 @@ sf srs next-ids --feature <page-url-or-id> [--json] [--manifest <path>]
 
 sf srs spawn --epic <page-url-or-id> [--ticket <n>] [--version <title-url-or-id>]
              [--milestone <name>] [--complexity <level>] [--dry-run] [--manifest <path>] [--bypass-reason <text>]
+sf srs spawn --epic <page-url-or-id> --amendment --drafting-ticket <n> [--fr <FR-A,FR-B>] [--version <title-url-or-id>]
+             [--milestone <name>] [--complexity <level>] [--ticket <open epic>] [--dry-run] [--manifest <path>]
 
 sf srs normalize [--feature <url-or-id>] [--version-name <name>] [--apply]
                  [--manifest <path>] [--root-page <id>]
@@ -102,12 +104,19 @@ le tableau manque, et le signale.
 prend le tableau entier, qui la remplace en gardant son ordre, ou `{ "add": […], "remove": […] }`, qui la modifie : `remove` désigne le texte exact d’une entrée, une entrée déjà présente n’est pas
 ajoutée une seconde fois, et une entrée absente de la liste produit seulement un avertissement.
 
+Un critère s’adresse aussi par son identifiant, `AC-<n>` : l’étiquette qui l’ouvre, sinon sa position dans la liste. `{ "replace": [{ "id": "AC-2", "text": "…" }] }` le reformule là où il se trouve,
+il garde donc sa place, `{ "remove": [{ "id": "AC-3" }] }` retire un critère étiqueté, et `add` ajoute à la fin. Un identifiant que la liste ne contient pas est refusé.
+
 La FR change là où elle est listée, et rien n’est ajouté comme élément séparé :
 
 - la page de la FR : son tableau Summary et son tableau Field/Value, et pour un nouveau titre son titre de section et le titre de la page ;
 - le tableau des FR de la version qui contient la FR, et celui de sa fonctionnalité (ils affichent le titre et la priorité) ;
 - une ligne dans la liste « What changed in this version » de la version qui contient la FR : le `change` du correctif, ou `Amends <id> — <titre> (<champs>)`. `versionPageId` l’inscrit à la place sur
   une autre version de la même fonctionnalité, pour une FR d’une version antérieure modifiée pendant des travaux ultérieurs.
+
+Pour un ticket `srs:update`, ajoutez `"ticket": "<n>"`. La page de la FR reçoit alors `Changed for #<n> — <changement> [acceptance criteria: AC-2 replaced, AC-5 added]` dans sa section Changes (créée
+à la fin de la page si elle manque), et la ligne de la version se termine par `(#<n>)`. `changes` peut valoir `{}` avec un `change`, pour consigner un amendement déjà appliqué. `spawn --amendment` lit
+ces lignes.
 
 `--dry-run` affiche l’ancienne et la nouvelle valeur de chaque cellule, la ligne de changement et les avertissements, et n’écrit rien. Appliquer le correctif pour de bon affiche le même document avec
 `"dryRun": false` :
@@ -128,7 +137,7 @@ Ce qu’il refuse, avec le code `2` et sans rien écrire : un identifiant de FR 
 `versionPageId` qui ne convient pas, une page de FR qui ne peut pas recevoir le changement (page écrite avant l’existence de la ligne Complexity, ou modifiée à la main), un correctif vide, un champ
 inconnu, une valeur hors de `P1`–`P3` ou des niveaux de complexité, et `id`, `group` ainsi que les références `urRefs`, `dsRefs` et `tcRefs` — changer une référence suppose aussi de changer les
 tableaux des UR, DS et TC qui la listent, ce qui est un suivi ([#1056](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1056)). Un backend dont l’adaptateur ne sait pas modifier une page
-existante sort avec le code `5` et n’écrit rien ; Notion le sait. `--dry-run` appartient à `update-fr` : un correctif `add-*` avec `--dry-run` sort avec le code `2` au lieu d’écrire.
+existante sort avec le code `5` et n’écrit rien ; Notion le sait. `--dry-run` appartient à `update-fr` et `update-epic` : un correctif `add-*` avec `--dry-run` sort avec le code `2` au lieu d’écrire.
 
 On peut le rejouer sans risque. Une cellule déjà à sa valeur est laissée telle quelle et la ligne de changement n’est pas écrite deux fois : appliquer deux fois le même correctif n’écrit rien la
 seconde fois. La page de la FR est écrite en premier, puis le tableau de la version, celui de la fonctionnalité et la ligne de changement, de sorte que l’historique ne déclare jamais un changement que
@@ -136,7 +145,25 @@ les tableaux n’ont pas. Une écriture qui s’arrête en cours de route sort a
 correctif dont les `changes` sont ce `before` revient en arrière.
 
 La Story déjà générée depuis la FR garde le texte qu’avait la FR : elle n’est pas réécrite ([#1057](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1057)). Le `followUps` du résultat la nomme,
-pour que vous mettiez son corps à jour à la main.
+et pour un ticket `srs:update`, `spawn --amendment` crée la Story qui dit ce qui a changé.
+
+### Modifier une fonctionnalité ou une version
+
+Le Scope et la Business Value d’une fonctionnalité ou d’une version se reformulent avec un correctif `update-epic` :
+
+```json
+{
+  "kind": "update-epic",
+  "pageId": "<feature or version page id>",
+  "changes": { "scope": "…", "businessValue": "…" },
+  "change": "Scope now covers duration-based routing",
+  "ticket": "<n>"
+}
+```
+
+Le texte change là où il se trouve, et une ligne le consigne : dans « What changed in this version » de la version, ou dans la section Changes de la fonctionnalité. `ticket` est facultatif et fait ce
+qu’il fait pour une FR. `--dry-run` affiche l’ancien et le nouveau texte et n’écrit rien. Le correctif est refusé, avec le code `2` et sans rien écrire, pour une page FR, une page extérieure au SRS et
+une page sans cette section.
 
 ### Générer des tickets
 
@@ -170,6 +197,26 @@ de la nouvelle FR est créée, sous le même Epic. Une troisième exécution ne 
 ligne : `exists #N, skipped`, `exists #N (closed), skipped`, `new`, ou `blocked — <raison>` (une FR bloquée fait aussi sortir le dry run avec le code `10`).
 `exists #N, skipped (linked under the delivery parent)` signale une Story sans parent, qui rejoint l’Epic au lieu d’être recréée. Un doublon déjà créé se détache de son Epic avec
 `workflow-cli.sh unlink-subtask <epic> <doublon>` ; fermez-le comme « not planned » et chaque `spawn` suivant l’ignore.
+
+#### Générer l’amendement d’un ticket `srs:update`
+
+Un ticket `srs:update` amende des FR qui ont déjà une Story : il ne demande aucun plan de réconciliation et ne crée pas une Story par FR. `--amendment` crée l’unique Story du ticket :
+
+```bash
+sf srs spawn --epic <feature> --amendment --drafting-ticket <n> [--fr <FR-A,FR-B>] [--version <title-url-or-id>]
+             [--milestone <name>] [--complexity <level>] [--ticket <open epic>] [--dry-run]
+```
+
+`workflow-cli.sh transition-drafting <n> spawning --epic <feature> …` y aboutit pour un ticket `srs:update`. La Story s’intitule `SRS amendment #<n> — FR-A, FR-B (+k)` et se construit à partir des
+lignes `Changed for #<n>` des pages FR ; sa première ligne est `<!-- sf-srs-amendment: #<n> -->`. Pour chaque FR, elle dit ce qui a changé et ce que la page dit maintenant : les critères amendés dans
+un tableau, les critères retirés cités. `--fr` restreint la Story aux FR qu’il nomme.
+
+- **Parent :** l’Epic de la version qui consigne le changement : `--version`, sinon la version dont « What changed in this version » a une ligne qui se termine par `(#<n>)`, sinon la version des FR
+  amendées (si elles dépendent de plusieurs versions, code `2` : passez `--version`). Un Epic Done n’est jamais rouvert : l’exécution sort avec le code `10`, et `--ticket <epic ouvert>`, ou consigner
+  le changement sur une version ultérieure, est l’issue. Sans Epic, elle sort aussi avec le code `10` : générez d’abord la version.
+- **Relance :** la Story qui porte le marqueur est réutilisée (deux Stories : code `10`), et une FR amendée après sa création est nommée dans la sortie, pour que vous l’ajoutiez à la main
+  ([#1057](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1057)). Un `--fr` qui nomme une FR sans ligne `Changed for #<n>` sort avec le code `2`.
+- **Options :** `--reconciliation-plan` est refusé. `--milestone` ajoute la Story seule à la release ; l’Epic garde la sienne. `--complexity` vaut par défaut la plus haute des FR.
 
 ## Options communes
 

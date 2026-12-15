@@ -93,7 +93,7 @@ Une formulation naturelle ne supprime jamais les confirmations. Proposition, pr�
 | Rédiger depuis des notes | `browse` puis `draft --from notion-pages`                        |
 | Rédiger depuis le code   | `draft --from codebase [--path <repo>]`                          |
 | Créer les tickets        | réconciliation puis `spawn --ticket <parent> --epic <url-or-id>` |
-| Faire évoluer la spec    | `apply-update` (`add-*`, `update-fr`)                            |
+| Faire évoluer la spec    | `apply-update` (`add-*`, `update-fr`, `update-epic`)             |
 
 ### Référence `srs-cli.sh`
 
@@ -109,8 +109,9 @@ srs-cli.sh apply-update --dry-run < patch.json
 srs-cli.sh eval
 ```
 
-`apply-update` ajoute un UR, FR, DS, TC ou NFR, ou modifie une FR existante sur place (`update-fr`). `--dry-run` prévisualise un correctif `update-fr` : l'ancienne et la nouvelle valeur de chaque
-cellule, sans rien écrire.
+`apply-update` ajoute un UR, FR, DS, TC ou NFR, ou modifie sur place une FR existante (`update-fr`), ou le Scope et la Business Value d'une fonctionnalité ou d'une version (`update-epic`). `--dry-run`
+prévisualise un correctif `update-fr` ou `update-epic` : l'ancienne et la nouvelle valeur de chaque cellule, sans rien écrire. `spawn --amendment --drafting-ticket <n>` crée l'unique Story d'un ticket
+`srs:update`, à partir des lignes `Changed for #<n>` des pages FR (`--fr` la restreint).
 
 Codes communs : `0` succès, `2` entrée invalide, `3` backend absent, `4` backend inconnu, `5` exécution (ou backend qui ne sait pas modifier une page), `6` écriture partielle, `7` suppression de
 `pendingIngestion` échouée.
@@ -162,7 +163,7 @@ Le token se crée dans les intégrations Notion. Partagez explicitement l'intég
 - modification sur place d'un UR, DS, TC ou NFR, et des références d'une FR (`urRefs`, `dsRefs`, `tcRefs`, [#1056](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1056)), et suppression : une
   FR existante se modifie sur place avec `update-fr` ;
 - mise à jour d'une Story déjà générée quand sa FR est modifiée ([#1057](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1057)) : elle garde le texte de la FR à sa génération, et `update-fr` la
-  nomme dans `followUps`.
+  nomme dans `followUps` ; un ticket `srs:update` crée la Story qui dit ce qui a changé avec `spawn --amendment`.
 
 ## Dépannage
 

@@ -13,13 +13,13 @@ Every action is `sf srs <action> [args]`; `sf srs help` lists the actions, their
 ## Before any action
 
 1. **Read `.saasfoundry.json`.** `tools.srs` holds the backend and the root page. When it is absent the user is asking to install the module, not to draft: route them to `sf update --add-modules srs`
-   and stop here (the word "bootstrap" is used for both, #244).
+   and stop here (#244).
 2. **Write pages in `language.srs`** (`jq -r '.language.srs // "en"' .saasfoundry.json`), never in the language of the conversation: a French chat still produces an English SRS unless the project
    opted that surface out.
 3. **Go through the adapter.** `sf srs` calls `createSrsAdapter()`, which reads `tools.srs.backend`. Never hardcode backend branches (`if backend === 'notion'`), import a concrete adapter, or call a
    backend's SDK, `gh` or CLI for SRS pages.
 4. **Run `sf srs <action>`**, which resolves the same way in a checkout, a generated project and CI. `.claude/skills/sf-srs/scripts/srs-cli.sh <action>` takes the same actions for a session where `sf`
-   is not on the `PATH` (#525: its resolver once looked only for paths of the CLI's own checkout, and every command failed in generated projects).
+   is not on the `PATH` (#525).
 
 Done when `tools.srs.backend` is read and the first `sf srs` call answers.
 
@@ -31,8 +31,7 @@ An SRS page is a **feature**, a **version** of a feature, or an **FR** of a vers
 all versions when they sit under a feature.
 
 1. Take the ids from the SRS, not from your last reading. `sf srs next-ids --feature <page-url-or-id>` right before you write the spec gives the next version number and the free UR / FR / DS / TC /
-   NFR ids. `write` re-reads the feature and refuses a batch that repeats one (exit 2, nothing written): two sessions extending one feature a minute apart once wrote the same `v3` and the same ids
-   (#919).
+   NFR ids. `write` re-reads the feature and refuses a batch that repeats one (exit 2, nothing written, #919).
 2. Write the spec as a `DraftCandidate[]` file, shaped like `templates/examples/example-three-levels.spec.json`.
    - `epic.parentId` is the logical id of the feature a page sits under, resolved within the batch; its presence is what makes the page a version. `epic.version.changes` lists what the version adds or
      changes. A page references only a logical id declared **earlier** in the batch.
@@ -89,12 +88,13 @@ Trigger: a version is approved and its FRs need Stories, or an FR was added to a
   ticket: `transition-drafting <N> spawning` passes it as `--drafting-ticket`). Aiming `--epic` at a versioned feature is an error that lists its versions: pick one and pass `--version`. A feature
   that holds its FRs directly still spawns from `--epic` alone; `sf srs normalize` moves it onto the model.
 - **`--milestone <release>` declares the release, in the run that creates the tickets.** The name is the release (`v1.0.0`), not the version page (`v1 — MVP`): a release may carry several features'
-  versions, so the CLI never derives it. Ask the user for it, since a version number is a decision (an Epic that already exists keeps its milestone, #1119). Without the flag spawn says
-  `release: none — pass --milestone <name> to declare what these tickets ship in` (#542). Never assign the tickets to the milestone one by one afterwards (#562).
+  versions, so the CLI never derives it. Ask the user for it, since a version number is a decision (an Epic that already exists keeps its milestone, #1119). Without the flag spawn says `release: none`
+  (#542). Never assign the tickets to the milestone one by one afterwards (#562).
 - **Existing tickets are reused, with or without a plan (#1037).** `spawn` reads the board before it writes. Each FR is matched on its canonical page link among the open and closed tickets that are
-  native children of the Epic or have no parent: a match is reused (a closed one stays closed), a ticket closed as **not planned** is ignored, an FR with no match gets a new Story. Re-running after an
-  FR is added is the everyday case: spawn the same version again and only the new FR's Story is created. Two matches for one page, a title that names the FR id without owning its page, or a match
-  under another parent stop the run with exit 10 before anything is touched; nothing is reparented implicitly. Create no Story by hand.
+  native children of the Epic or have no parent: a match is reused (a closed one stays closed), a ticket closed as **not planned** is ignored, an FR with no match gets a new Story, so spawning again
+  after an FR is added creates only its Story. Two matches for one page, a title that names the FR id without owning its page, or a match under another parent stop the run with exit 10 before anything
+  is touched; nothing is reparented implicitly. Create no Story by hand.
+- **An `srs:update` ticket spawns one amendment Story and takes no plan:** `transition-drafting <N> spawning --epic <feature> [--fr <FR-A,FR-B>]`, then `reference/spawning.md`.
 - **Every Story needs a `complexity:` label before it leaves Backlog.** An FR candidate may carry `"complexity": "bug" | "low" | "medium" | "complex"`, and spawn labels the Story with it;
   `--complexity <level>` labels the Stories whose FR page states none. The summary names any Story left without one: tag it with `workflow-cli.sh retag <ticket> <level>`.
 
@@ -147,7 +147,8 @@ nothing.
    }
    ```
 
-   Run `sf srs apply-update --dry-run` first, with the patch from `--patch <path>` or stdin: it prints the old → new plan and writes nothing. Show it to the user and apply only on accept.
+   Run `sf srs apply-update --dry-run` first, with the patch from `--patch <path>` or stdin: it prints the old → new plan and writes nothing. Show it to the user and apply only on accept. Under an
+   `srs:update` ticket the patch carries `"ticket": "<n>"`; the Scope or Business Value of a feature or version is an `update-epic` patch (`reference/conversational-hook.md`).
 
 Done when `apply-update` exits 0 and `placed` says where the change landed.
 

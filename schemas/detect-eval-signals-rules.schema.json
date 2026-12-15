@@ -66,14 +66,15 @@
     },
     "patch_shape": {
       "type": "object",
-      "required": ["kind", "pageId", "item", "note", "update_fr"],
+      "required": ["kind", "pageId", "item", "note", "update_fr", "update_epic"],
       "additionalProperties": false,
       "properties": {
         "kind": { "type": "string", "minLength": 1 },
         "pageId": { "type": "string", "minLength": 1 },
         "item": { "type": "string", "minLength": 1 },
         "note": { "type": "string", "minLength": 1 },
-        "update_fr": { "type": "string", "minLength": 1, "description": "The shape of an update-fr patch, which names its FR by id instead of a page and an item (#945)." }
+        "update_fr": { "type": "string", "minLength": 1, "description": "The shape of an update-fr patch, which names its FR by id instead of a page and an item (#945)." },
+        "update_epic": { "type": "string", "minLength": 1, "description": "The shape of an update-epic patch, which rewords the Scope or Business Value of a feature or a version page (#1445)." }
       }
     },
     "scope_limits_v1": {

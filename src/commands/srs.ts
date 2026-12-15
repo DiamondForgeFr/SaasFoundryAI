@@ -35,6 +35,9 @@ Actions:
                                          --reconciliation-plan requires verified board, SRS, and implementation
                                          evidence, reuses exact canonical FR tickets, and blocks ambiguity;
                                          without --ticket the version Epic is created, or adopted on a re-run
+                                         --amendment --drafting-ticket <n> [--fr <FR-A,FR-B>] files the one Story of an
+                                         srs:update ticket, from the "Changed for #N" lines of the FR pages, under the Epic
+                                         of the version that records the change; no plan, and a Done Epic is never reopened
   normalize [--feature <url-or-id>] [--version-name <name>] [--apply] [--manifest] [--root-page <id>]
                                          Enumerate FR page children of an Epic and create Story sub-tickets
   apply-update [--patch <path>] [--dry-run] [--manifest]

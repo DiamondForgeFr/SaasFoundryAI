@@ -7,9 +7,8 @@ next_status: Human review (see `statuses/2b-human-review.md`)
 
 # STATUS (drafting lifecycle): AI Drafting
 
-The agent produces the first draft of the SRS pages in the configured backend (Notion, Confluence, local markdown, …). No CLI drafts a new feature from a ticket: you write the `DraftCandidate[]` spec,
-and the CLI writes it. Start when the ticket is `In progress`, carries exactly one `srs:*` label and its brainstorm is sharp enough to draft. The board column stays `In progress` until
-`transition-drafting done`.
+The agent produces the first draft of the SRS pages in the configured backend. No CLI drafts a new feature from a ticket: you write the `DraftCandidate[]` spec, and the CLI writes it. Start when the
+ticket is `In progress`, carries exactly one `srs:*` label and its brainstorm is sharp enough to draft. The board column stays `In progress` until `transition-drafting done`.
 
 ## Steps
 
@@ -19,7 +18,9 @@ and the CLI writes it. Start when the ticket is `In progress`, carries exactly o
    `ai-draft --from codebase [--path <dir>]` prints it as JSON.
 3. **Check it offline:** `.claude/skills/sf-srs/scripts/srs-cli.sh validate --spec <file>` (no backend call).
 4. **Write it:** `transition-drafting <ticket> ai-draft --spec <file>` dispatches to `srs-cli.sh write --spec <file>`, which resolves the `SrsAdapter` from `tools.srs.backend` and writes every page.
-   The backend adapter is the single integration point: go through the skill CLI, never a backend SDK. Done when the command exits 0.
-5. **Post the page URL** as a ticket comment so the reviewer can jump without leaving the board.
+   Go through the skill CLI, never a backend SDK. Done when the command exits 0.
+5. **Post the page URL** as a ticket comment for the reviewer.
+
+An `srs:update` ticket drafts no spec: it amends existing pages with `apply-update` patches that carry `"ticket": "<n>"` (`sf-srs`, `reference/conversational-hook.md`).
 
 Keep the `srs:*` label until spawning succeeds: it holds the ticket in the drafting lifecycle.

@@ -31,6 +31,7 @@ Actions:
                                     FR pages through the adapter and clears the
                                     `tools.srs.pendingIngestion` flag on success.
   spawn  --epic <page-url-or-id> [--ticket <n>] [--version <title-url-or-id>] [--milestone <name>] [--reconciliation-plan <path>] [--dry-run] [--manifest] [--bypass-reason <text>]
+         --epic <page-url-or-id> --amendment --drafting-ticket <n> [--fr <FR-A,FR-B>] [--version <title-url-or-id>] [--milestone <name>] [--ticket <open epic>] [--dry-run]
   normalize [--feature <url-or-id>] [--version-name <name>] [--apply] [--manifest] [--root-page <id>]
                                     Give an unversioned feature a version page and
                                     MOVE its FR pages under it (ids and URLs survive).
@@ -44,15 +45,23 @@ Actions:
                                     and implementation evidence before mutation,
                                     then reuses exact canonical FR tickets.
                                     `--dry-run` previews without writing.
+                                    `--amendment` (with --drafting-ticket) files the
+                                    ONE Story of an srs:update ticket, under the Epic
+                                    of the version that records the change, from the
+                                    `Changed for #N` lines of the FR pages; `--fr`
+                                    narrows it. No plan; a Done Epic is never reopened.
   apply-update [--patch <path>] [--dry-run] [--manifest]
                                     Apply a conversational eval-hook patch to the
                                     configured backend: add-ur / add-fr / add-ds /
                                     add-tc / add-nfr add an item where `write` would
                                     have put it; update-fr changes an existing FR in
                                     place (its page, its row in the version and
-                                    feature FR tables, one change line). --dry-run
-                                    (update-fr only) prints the old → new plan and
-                                    writes nothing. Reads patch JSON from stdin when
+                                    feature FR tables, one change line); update-epic
+                                    rewords the Scope / Business Value of a feature
+                                    or version. Both take `ticket` (an srs:update
+                                    ticket: the change is recorded for it). --dry-run
+                                    (update-fr, update-epic) prints the old → new plan
+                                    and writes nothing. Reads patch JSON from stdin when
                                     --patch is omitted. Used by the `sf-srs` eval
                                     hook after user accepts the proposed diff — see
                                     SKILL.md.

@@ -130,6 +130,13 @@ describe('detect-eval-signals-rules.schema.json — rejection cases', () => {
     expect(validate(noLimit)).toBe(false)
   })
 
+  it('rejects rules that no longer document the update-epic patch', () => {
+    const noEpicShape = structuredClone(minimal)
+    delete noEpicShape.patch_shape.update_epic
+    expect(validate(minimal)).toBe(true)
+    expect(validate(noEpicShape)).toBe(false)
+  })
+
   it('rejects a missing throttle.max_proposals_per_turn', () => {
     const broken = structuredClone(minimal)
     delete broken.throttle.max_proposals_per_turn
