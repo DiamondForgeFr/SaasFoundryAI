@@ -267,6 +267,82 @@ describe('mergeList', () => {
     it('refuses to remove an entry by a position, which names another entry once one before it is gone', () => {
       expect(() => mergeList('acceptance criteria', ['one', 'two', 'three'], { remove: [{ id: 'AC-2' }] }, true)).toThrow(/carries no label.*Remove it by its text/)
     })
+
+    // #1445 — a position moves when an entry before it goes, so a patch applied again would rewrite the entry that moved there
+    describe('a replacement by position, and a removal before it', () => {
+      const five = ['a', 'b', 'c', 'd', 'e']
+
+      it.each([
+        ['an id', { replace: [{ id: 'AC-4', text: 'D2' }], remove: ['b'] }],
+        ['an index', { replace: [{ index: 4, text: 'D2' }], remove: ['b'] }]
+      ])('is refused when the entry is addressed by %s', (_how, change) => {
+        expect(() => mergeList('acceptance criteria', five, change, true)).toThrow(
+          /entry 4 is replaced by its position while an entry before it is removed.*applying it again would replace another entry/
+        )
+      })
+
+      it('is refused whatever the removal names: its text or its label', () => {
+        expect(() => mergeList('acceptance criteria', ['AC1: a', 'b', 'c'], { replace: [{ id: 'AC-3', text: 'C2' }], remove: [{ id: 'AC-1' }] }, true)).toThrow(/entry 3 is replaced by its position/)
+      })
+
+      it('is allowed when the entry is addressed by its text, by its label, or when the removal comes after it', () => {
+        expect(mergeList('acceptance criteria', five, { replace: [{ match: 'd', text: 'D2' }], remove: ['b'] }, true).next).toEqual(['a', 'c', 'D2', 'e'])
+        expect(mergeList('acceptance criteria', five, { replace: [{ id: 'AC-2', text: 'B2' }], remove: ['d'] }, true).next).toEqual(['a', 'B2', 'c', 'e'])
+        expect(mergeList('acceptance criteria', ['AC1: a', 'AC2: b', 'AC3: c'], { replace: [{ id: 'AC-3', text: 'C2' }], remove: [{ id: 'AC-1' }] }, true).next).toEqual(['AC2: b', 'AC3: C2'])
+      })
+
+      it('gives the same list when the patch is applied twice: the replacement is not made again, and the removal is a warning', () => {
+        const patch = { replace: [{ match: 'd', text: 'D2' }], remove: ['b'] }
+        const once = mergeList('acceptance criteria', five, patch, true)
+        const twice = mergeList('acceptance criteria', once.next, patch, true)
+
+        expect(once.next).toEqual(['a', 'c', 'D2', 'e'])
+        expect(twice.next).toEqual(once.next)
+        expect(twice.edits).toEqual([])
+        expect(twice.warnings).toEqual(['acceptance criteria: "d" is already replaced by "D2", so it is left as it is', 'acceptance criteria: "b" is not in the list, so nothing was removed'])
+      })
+
+      it('keeps the label of a labelled entry in the replacement it finds already applied', () => {
+        const patch = { replace: [{ match: 'AC2: b', text: 'b, amended' }] }
+        const once = mergeList('acceptance criteria', ['AC1: a', 'AC2: b'], patch, true)
+
+        expect(once.next).toEqual(['AC1: a', 'AC2: b, amended'])
+        expect(mergeList('acceptance criteria', once.next, patch, true).next).toEqual(once.next)
+      })
+    })
+
+    it('records a replaced entry under the id it has in the list the patch produces', () => {
+      const merged = mergeList('acceptance criteria', ['a', 'b', 'c'], { replace: [{ match: 'c', text: 'C2' }], remove: ['a'] }, true)
+
+      expect(merged.next).toEqual(['b', 'C2'])
+      expect(merged.edits).toEqual([
+        { id: 'AC-2', kind: 'replaced' },
+        { id: 'AC-1', kind: 'removed', was: 'a' }
+      ])
+    })
+
+    it('refuses a replacement that opens with another label than the entry it replaces', () => {
+      expect(() => mergeList('acceptance criteria', ['AC1: a', 'AC2: b'], { replace: [{ id: 'AC-2', text: 'AC5: b2' }] }, true)).toThrow(/replacement of AC-2 opens with the label AC-5/)
+      expect(() => mergeList('acceptance criteria', ['one', 'two'], { replace: [{ id: 'AC-2', text: 'AC7: two' }] }, true)).toThrow(/replacement of AC-2 opens with the label AC-7/)
+      expect(mergeList('acceptance criteria', ['AC1: a', 'AC2: b'], { replace: [{ id: 'AC-2', text: 'AC2: b2' }] }, true).next).toEqual(['AC1: a', 'AC2: b2'])
+      // a list without ids has no label to confuse
+      expect(mergeList('validation rules', ['AC1: a'], { replace: [{ index: 1, text: 'AC5: a2' }] }).next).toEqual(['AC5: a2'])
+    })
+
+    it('removes an entry once however many times the patch names it', () => {
+      expect(mergeList('rules', ['a', 'b'], { remove: ['a', 'a'] }).next).toEqual(['b'])
+      const merged = mergeList('acceptance criteria', ['AC1: x', 'AC2: y'], { remove: ['AC1: x', { id: 'AC-1' }, { id: 'AC-1' }] }, true)
+      expect(merged.next).toEqual(['AC2: y'])
+      expect(merged.edits).toEqual([{ id: 'AC-1', kind: 'removed', was: 'x' }])
+    })
+
+    it('records as added only what it appended, not an entry the list already held', () => {
+      const merged = mergeList('acceptance criteria', ['one'], { add: ['one', 'two', 'two'] }, true)
+
+      expect(merged.next).toEqual(['one', 'two'])
+      expect(merged.edits).toEqual([{ id: 'AC-2', kind: 'added' }])
+      expect(mergeList('acceptance criteria', ['one', 'two'], { add: ['one', 'two'] }, true).edits).toEqual([])
+    })
   })
 })
 

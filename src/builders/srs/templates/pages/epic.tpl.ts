@@ -62,9 +62,10 @@ export function withTicketRef(line: string, ticket: string): string {
   return new RegExp(`\\(#${ticket}\\)$`).test(text) ? text : `${text} (#${ticket})`
 }
 
-/** The ticket numbers a "What changed" line names with a trailing `(#N)`. */
+/** The ticket numbers a "What changed" line names with the `(#N)` it ends with; a `(#N)` inside the text is part of what the line says. */
 export function ticketRefsOf(line: string): string[] {
-  return [...line.trim().matchAll(/\(#(\d+)\)/g)].map((match) => match[1])
+  const trailing = /((?:\s*\(#\d+\))+)$/.exec(line.trim())
+  return trailing ? [...trailing[1].matchAll(/\(#(\d+)\)/g)].map((match) => match[1]) : []
 }
 
 /** The change line alone: an amended FR keeps its row in the version's FR table. */

@@ -77,6 +77,18 @@ export function parseAcChanges(line: string): AcChange[] {
   return changes
 }
 
+/**
+ * What a line says once a later patch of the same ticket is recorded on it: the changes it held, then those of the
+ * patch it did not hold. A change is the same when its criterion and its kind are, so a patch applied again adds nothing.
+ */
+export function mergeAcChanges(recorded: AcChange[], incoming: AcChange[]): AcChange[] {
+  const merged = [...recorded]
+  for (const change of incoming) {
+    if (!merged.some((held) => held.id === change.id && held.kind === change.kind)) merged.push(change)
+  }
+  return merged
+}
+
 /** The line without its closing acceptance-criteria bracket. */
 export function withoutAcChanges(line: string): string {
   return line.replace(new RegExp(`\\s*\\[${BRACKET_LABEL}.*\\]\\s*$`, 'i'), '').trim()

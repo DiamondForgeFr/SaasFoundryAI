@@ -447,6 +447,12 @@ describe('the amendment of an FR in the tables of its version and its feature', 
     expect(ticketRefsOf('Amends FR-1 (#12) (#2964)')).toEqual(['12', '2964'])
     expect(ticketRefsOf('Amends FR-1 — see #77')).toEqual([])
   })
+
+  it('reads only the trailing (#N) of a line, not one the text quotes', () => {
+    expect(ticketRefsOf('Replaces the rule of (#44) with a limit (#2964)')).toEqual(['2964'])
+    expect(ticketRefsOf('Reworked the (#44) rule')).toEqual([])
+    expect(ticketRefsOf('Amends FR-1 (#44) wording')).toEqual([])
+  })
 })
 
 // #1445 — the text of an Epic is reworded under the headings the page writes it under

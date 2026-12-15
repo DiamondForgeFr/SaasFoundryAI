@@ -1,5 +1,5 @@
 import { VERSION_HEADINGS, versionAmendmentAdditions } from '../builders/srs/templates/pages/epic.tpl'
-import { frChangeAdditions } from '../builders/srs/templates/pages/fr.tpl'
+import { FR_CHANGES_HEADING, frChangeAdditions } from '../builders/srs/templates/pages/fr.tpl'
 import { SectionUpdate, SectionUpdateOptions, SectionUpdateOutcome, SrsAdapter } from '../builders/srs/types'
 import { changesSectionItems, parseEpicPage } from './spawn/page-content'
 
@@ -64,6 +64,12 @@ export async function writeChangeLine(adapter: SrsAdapter, updateSections: Updat
 /** Whether the page's Changes section already lists the line. */
 export async function changesLineIsPresent(adapter: SrsAdapter, pageId: string, line: string): Promise<boolean> {
   return changesSectionItems(await adapter.fetchPage(pageId)).includes(line.trim())
+}
+
+/** Rewrites a line of the page's Changes section in place: the amendment of a ticket gains the criteria a later patch of the same ticket changed. */
+export async function rewriteChangesLine(updateSections: UpdateSections, pageId: string, from: string, line: string): Promise<LineStatus> {
+  const [outcome] = await updateSections(pageId, [{ kind: 'list-item', heading: FR_CHANGES_HEADING, from, text: line }])
+  return outcome?.status === 'updated' ? 'updated' : outcome?.status === 'unchanged' ? 'present' : 'not-placed'
 }
 
 /** Adds the line to the page's Changes section, created at the end of the page when it has none. */

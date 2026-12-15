@@ -1,10 +1,10 @@
-import { AcChange, AcEntry, normalizeAcId, readAcEntries, withoutAcChanges } from '../builders/srs/acceptance-criteria'
+import { AcChange, AcEntry, mergeAcChanges, normalizeAcId, parseAcChanges, readAcEntries, withoutAcChanges } from '../builders/srs/acceptance-criteria'
 import { stripOwnIdPrefix } from '../builders/srs/fr-title-format'
 import { featureFrUpdates, VERSION_HEADINGS, versionAmendmentLine, versionFrUpdates, withTicketRef } from '../builders/srs/templates/pages/epic.tpl'
 import { FR_FIELDS, FrField } from '../builders/srs/templates/pages/fr-fields'
 import { FR_CHANGES_HEADING, frChangeLine, FrPageHeadings, frPageUpdates, readFrDetail } from '../builders/srs/templates/pages/fr.tpl'
 import { COMPLEXITIES, FrItem, isComplexity, Priority, RawContent, SectionUpdate, SectionUpdateOutcome, SrsAdapter } from '../builders/srs/types'
-import { LineStatus, parseTicketNumber, plannedStatus, UpdateSections, VersionChangeLine, versionLineState, writeChangeLine, writeChangesLine } from './change-lines'
+import { LineStatus, parseTicketNumber, plannedStatus, rewriteChangesLine, UpdateSections, VersionChangeLine, versionLineState, writeChangeLine, writeChangesLine } from './change-lines'
 import { parseFrChanges } from './spawn/page-content'
 import { ExistingSrsTicket, findTicketsForFr, ReconciliationRequirement } from './spawn/reconciliation'
 import { parseFrPageTitle } from './tree/fr-title'
@@ -273,33 +273,56 @@ export function mergeList(label: string, current: string[], change: string[] | L
   const claimed = new Map<number, string>()
   const claim = (index: number, by: string): void => {
     const earlier = claimed.get(index)
+    // An entry removed twice (by its text, then by its label) is removed once
+    if (earlier === 'remove' && by === 'remove') return
     if (earlier) throw new RefusedChange(`${label}: entry ${index + 1} is edited twice (${earlier}, then ${by}); one patch edits an entry once`)
     claimed.set(index, by)
   }
 
   const replaced = new Map<number, string>()
+  // An entry addressed by its position (an `index`, or the `AC-<n>` of an entry that carries no label) is the entry that sits there now
+  const positional = new Set<number>()
   for (const entry of change.replace ?? []) {
+    // The text this entry is asked to hold is already in the list and the old one is gone: the patch was applied before, and applying it again changes nothing
+    if (entry.match !== undefined && !entries.some((candidate) => candidate.text.trim() === entry.match)) {
+      const done = entries.find((candidate) => candidate.text.trim() === entry.text || (candidate.labelled && `${candidate.prefix}${entry.text}`.trim() === candidate.text.trim()))
+      if (done) {
+        warnings.push(`${label}: "${shorten(entry.match)}" is already replaced by "${shorten(entry.text)}", so it is left as it is`)
+        continue
+      }
+    }
     const index = entryFor(label, entries, entry)
     claim(index, 'replace')
     const old = entries[index]
+    if (entry.index !== undefined || (entry.id !== undefined && !old.labelled)) positional.add(index)
+    // Another label would make the entry another criterion: what the patch records about it would name the wrong one
+    const own = readAcEntries([entry.text])[0]
+    if (byId && own.labelled && own.id !== old.id) {
+      throw new RefusedChange(`${label}: the replacement of ${old.id} opens with the label ${own.id}, which would make it another criterion; drop the label, or keep ${old.id}`)
+    }
     // The label an entry opens with is how it is addressed: a replacement without one keeps it
-    const keepsLabel = old.labelled && !readAcEntries([entry.text])[0].labelled
+    const keepsLabel = old.labelled && !own.labelled
     replaced.set(index, keepsLabel ? `${old.prefix}${entry.text}` : entry.text)
   }
 
   const removed = new Set<number>()
-  const removedFor: string[] = []
+  const removedTexts = new Set<string>()
+  const removedIds = new Set<string>()
   for (const item of change.remove ?? []) {
     if (typeof item === 'string') {
+      // The same text named twice is one removal
+      if (removedTexts.has(item)) continue
+      removedTexts.add(item)
       const matching = entries.filter((entry) => entry.text.trim() === item)
       if (matching.length === 0) warnings.push(`${label}: "${shorten(item)}" is not in the list, so nothing was removed`)
       for (const entry of matching) {
         claim(entry.position - 1, 'remove')
         removed.add(entry.position - 1)
-        removedFor.push(entry.id)
       }
       continue
     }
+    if (removedIds.has(item.id)) continue
+    removedIds.add(item.id)
     // A position moves when an entry before it goes: only the label an entry carries names it for good
     const same = entries.filter((entry) => entry.id === item.id)
     const labelled = same.filter((entry) => entry.labelled)
@@ -313,21 +336,33 @@ export function mergeList(label: string, current: string[], change: string[] | L
     }
     claim(labelled[0].position - 1, 'remove')
     removed.add(labelled[0].position - 1)
-    removedFor.push(labelled[0].id)
+  }
+
+  // A position names another entry once one before it goes, so applying the patch again would edit that one instead
+  for (const index of positional) {
+    if ([...removed].some((gone) => gone < index)) {
+      throw new RefusedChange(
+        `${label}: entry ${index + 1} is replaced by its position while an entry before it is removed, so its position changes with the patch and applying it again would replace another entry. Replace it by its text ("match"), or in a patch of its own`
+      )
+    }
   }
 
   const next = current.flatMap((text, index) => (removed.has(index) ? [] : [replaced.get(index) ?? text]))
   const added: string[] = []
   for (const item of change.add ?? []) {
-    if (!next.some((existing) => existing.trim() === item)) next.push(item)
+    // An entry the list already holds is not appended again, and is not recorded as added
+    if (next.some((existing) => existing.trim() === item)) continue
+    next.push(item)
     added.push(item)
   }
 
   const edits: AcChange[] = []
   if (byId) {
-    for (const index of [...replaced.keys()].sort((a, b) => a - b)) edits.push({ id: entries[index].id, kind: 'replaced' })
-    for (const index of [...removed].sort((a, b) => a - b)) edits.push({ id: entries[index].id, kind: 'removed', was: entries[index].text.slice(entries[index].prefix.length).trim() })
     const after = readAcEntries(next)
+    // Named as the list reads after the patch: an entry takes the position it holds in the new list
+    const newIndexOf = (index: number): number => index - [...removed].filter((gone) => gone < index).length
+    for (const index of [...replaced.keys()].sort((a, b) => a - b)) edits.push({ id: after[newIndexOf(index)]?.id ?? entries[index].id, kind: 'replaced' })
+    for (const index of [...removed].sort((a, b) => a - b)) edits.push({ id: entries[index].id, kind: 'removed', was: entries[index].text.slice(entries[index].prefix.length).trim() })
     for (const item of added) {
       const entry = after.find((candidate) => candidate.text.trim() === item)
       if (entry) edits.push({ id: entry.id, kind: 'added' })
@@ -632,7 +667,13 @@ export async function applyUpdateFr(input: UpdateFrPatch, ctx: UpdateFrContext):
     patch.change
   )
   const line = recording ? (patch.ticket ? withTicketRef(change, patch.ticket) : change) : undefined
-  const frLine = patch.ticket ? frChangeLine(patch.ticket, change, acEdits) : undefined
+  // The ticket's amendment as the FR page already records it, worded the same: a patch of the same ticket completes that line
+  // instead of adding a second one, and the same patch applied again changes nothing
+  const wording = withoutAcChanges(change)
+  const recorded = patch.ticket ? parseFrChanges(page).find((record) => record.ticket === patch.ticket && record.change === wording) : undefined
+  const recordedChanges = recorded?.acChanges ?? []
+  const lineChanges = mergeAcChanges(recordedChanges, mergeAcChanges(parseAcChanges(change), acEdits))
+  const frLine = patch.ticket ? frChangeLine(patch.ticket, wording, lineChanges) : undefined
   if (!recording) notPlaced.push(`${fr.id}: no version page lists it, so no change line was recorded.`)
 
   const result: UpdateFrResult = {
@@ -647,13 +688,15 @@ export async function applyUpdateFr(input: UpdateFrPatch, ctx: UpdateFrContext):
   }
   if (warnings.length > 0) result.warnings = warnings
 
-  // Whether the FR page already records the ticket's amendment: the ticket and the change decide, whatever
-  // acceptance criteria the line lists, so applying a patch again never adds a second line
-  const frRecorded = patch.ticket ? parseFrChanges(page).some((record) => record.ticket === patch.ticket && record.change === withoutAcChanges(change)) : true
+  // `present`: the line already lists every change of this patch; `rewrite`: it lists others, and the patch's are added to it
+  const frState: 'present' | 'rewrite' | 'absent' = !recorded ? 'absent' : lineChanges.length > recordedChanges.length ? 'rewrite' : 'present'
   const frLineNotPlaced = (): string => `${fr.id}: add this line to a "${FR_CHANGES_HEADING}" section of its page by hand — ${frLine}`
 
   if (ctx.dryRun) {
-    if (frLine && patch.ticket) result.frChangeLine = { pageId: fr.pageId, text: frLine, status: frRecorded ? 'present' : adapter.extendSections ? 'would-add' : 'not-placed' }
+    if (frLine && patch.ticket) {
+      const planned: LineStatus = frState === 'present' ? 'present' : frState === 'rewrite' ? 'would-update' : adapter.extendSections ? 'would-add' : 'not-placed'
+      result.frChangeLine = { pageId: fr.pageId, text: frLine, status: planned }
+    }
     if (frLine && result.frChangeLine?.status === 'not-placed') notPlaced.push(frLineNotPlaced())
     if (recording && line) {
       const state = await versionLineState(adapter, recording.pageId, change, line)
@@ -691,7 +734,13 @@ export async function applyUpdateFr(input: UpdateFrPatch, ctx: UpdateFrContext):
     }
     if (frLine) {
       try {
-        result.frChangeLine = { pageId: fr.pageId, text: frLine, status: frRecorded ? 'present' : await writeChangesLine(adapter, fr.pageId, frLine) }
+        const status =
+          frState === 'present'
+            ? 'present'
+            : frState === 'rewrite' && recorded
+              ? await rewriteChangesLine(updateSections, fr.pageId, recorded.line, frLine)
+              : await writeChangesLine(adapter, fr.pageId, frLine)
+        result.frChangeLine = { pageId: fr.pageId, text: frLine, status }
         if (result.frChangeLine.status === 'not-placed') notPlaced.push(frLineNotPlaced())
       } catch (error) {
         return stop(error, 'FR Changes line')
