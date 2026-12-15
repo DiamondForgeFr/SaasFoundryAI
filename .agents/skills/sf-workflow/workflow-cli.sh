@@ -1116,8 +1116,8 @@ branch_follows() {
 # the release ticket it belongs to, never for any ticket. The tie is read, in this order, from:
 #   - its pull requests into the release branch, open or merged, from this repository: the ticket of each
 #     `Closes #N` line and the ticket its title names (`type(#N): …` or `[#N] …`);
-#   - when it has none, its commits that neither the working nor the release branch of origin has (as checkout $3
-#     knows them, $4 holds their ids): the ticket of each `type(#N): …` or `[#N] …` subject.
+#   - when it has none, its commits that neither the working nor the release branch of origin has, by id or by
+#     content (as checkout $3 knows them, $4 holds their ids): the ticket of each `type(#N): …` or `[#N] …` subject.
 # $1 is the branch, $2 its commit. Prints the tickets, sorted and separated by spaces (nothing when it names none),
 # or `?` when its pull requests could not be read: an unknown tie is never this ticket's, nor proof that it is not.
 release_branch_tickets() {
@@ -1149,7 +1149,8 @@ release_branch_tickets() {
     git -C "$dir" cat-file -e "${base}^{commit}" 2>/dev/null </dev/null && known+=("$base")
   done
   [[ ${#known[@]} -gt 0 ]] || return 0
-  subjects=$(git -C "$dir" log --no-merges --format=%s "$sha" --not "${known[@]}" 2>/dev/null </dev/null) || return 0
+  # Its own commits are those no base has by id or by content: a base that took them by rebase holds copies (#1441)
+  subjects=$(content_missing_subjects "$dir" "$sha" "${known[@]}") || return 0
   printf '%s\n' "$subjects" \
     | sed -nE -e 's/^\[#([1-9][0-9]*)\]([[:space:]].*)?$/\1/p' -e 's/^[[:alnum:]_.-]+\(#([1-9][0-9]*)\)!?:.*/\1/p' \
     | sort -un | paste -sd ' ' -
@@ -1430,7 +1431,7 @@ check_pushed_commits_guard() {
   fi
 
   # What to run to publish the work, by checkout: a branch of this checkout, a worktree, or a host-named branch
-  local head remote git_dir_arg="" push_cmd push_new_cmd pull_cmd
+  local head remote git_dir_arg="" push_cmd push_new_cmd pull_cmd origin_missing
   [[ "$mode" == worktree ]] && git_dir_arg="-C ${dir} "
   case "$mode" in
     host)
@@ -1491,6 +1492,11 @@ check_pushed_commits_guard() {
     if git -C "$dir" merge-base --is-ancestor "$remote" "$head" 2>/dev/null; then
       echo -e "${ERR_RED}${refusal}: $(git -C "$dir" rev-list --count "${remote}..${head}" 2>/dev/null || echo some) commit(s) of ${branch} (${head:0:8}) are not on origin (${remote:0:8}).${ERR_NC}" >&2
       echo "  Push them: ${push_cmd}" >&2
+    elif origin_missing=$(content_missing_count "$dir" "$remote" "$head") && [[ "$origin_missing" == 0 ]]; then
+      # Every commit of origin's copy is here under another id: the branch was rewritten in this checkout (a rebase,
+      # `rebase --update-refs`). Integrating origin first would duplicate each of those commits (#1441).
+      echo -e "${ERR_RED}${refusal}: origin/${branch} is at ${remote:0:8}, and ${branch} (${head:0:8}) holds the same work under other commit ids: it was rewritten here.${ERR_NC}" >&2
+      echo "  Replace origin's copy, pinned to the commit seen above (nobody else's push is lost): git ${git_dir_arg}push --force-with-lease=${branch}:${remote} origin HEAD:${branch}" >&2
     else
       echo -e "${ERR_RED}${refusal}: origin/${branch} is at ${remote:0:8}, which this checkout (${head:0:8}) does not contain.${ERR_NC}" >&2
       echo "  Integrate origin first, then push: ${pull_cmd} && ${push_cmd}" >&2

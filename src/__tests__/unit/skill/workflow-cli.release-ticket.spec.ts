@@ -454,6 +454,20 @@ describe('sf-workflow CLI — a release ticket whose RC branch is merged and del
       expect(res.stderr).toContain('rc-1.0.1 (#42, #43) cannot be told apart')
     })
 
+    // #1441 — the working branch took the late fix of #43 by rebase or cherry-pick: it holds the work under another id
+    it('ties an RC branch to the ticket alone when the working branch already holds the other tickets work as copies', async () => {
+      sandbox = await buildSandbox()
+      pushRc('rc-1.0.1', 'chore(#42): release v1.0.1', 'fix(#43): late fix')
+      const lateFix = sandbox.repo.git(['rev-parse', 'origin/rc-1.0.1'])
+      sandbox.repo.git(['cherry-pick', lateFix])
+      sandbox.repo.git(['push', 'origin', 'develop'])
+      expect(sandbox.repo.git(['rev-parse', 'HEAD'])).not.toBe(lateFix)
+      const res = await move('AI testing')
+      expect(res.stderr).toContain('origin has rc-1.0.1')
+      expect(res.code).toBe(0)
+      expect(moves()).toEqual(['update-status 42 AI testing'])
+    })
+
     it('refuses when the pull requests of an RC branch cannot be read', async () => {
       sandbox = await buildSandbox()
       pushRc('rc-1.0.1', 'chore(#42): release v1.0.1')
