@@ -1806,19 +1806,24 @@ release_ticket_shipped() {
   release_branch=$(jq -r '.workflow.releaseBranch // .mainBranch // "master"' .saasfoundry.json)
   ancestry=$(gh api "repos/${RELEASE_REPO}/compare/${RELEASE_MERGE_SHA}...${release_branch}" --jq .status 2>/dev/null) || ancestry=""
   if [[ "$ancestry" != "identical" && "$ancestry" != "ahead" ]]; then
-    echo -e "${ERR_RED}✗ The merge commit of release PR #${RELEASE_PR} is not verified on ${release_branch} — ${outcome}.${ERR_NC}" >&2
+    # GitHub answered that it is not an ancestor: a rebased release branch holds the release's commits under other
+    # ids, and what counts is that their content is there (#1441). No answer from GitHub stays a refusal.
+    if [[ -n "$ancestry" ]] && ensure_history . "" "origin/${release_branch}" "$RELEASE_MERGE_SHA" && content_present . "$RELEASE_MERGE_SHA" "origin/${release_branch}"; then
+      return 0
+    fi
+    echo -e "${ERR_RED}✗ The merge commit of release PR #${RELEASE_PR} is not verified on ${release_branch}, by ancestry or by the content of its commits — ${outcome}.${ERR_NC}" >&2
     return 1
   fi
   return 0
 }
 
-# Whether commit $2, as checkout $1 knows it, is contained in one of the commits that follow. A commit this
-# clone does not have proves nothing.
+# Whether everything commit $2 holds, as checkout $1 knows it, is contained in one of the commits that follow, by
+# ancestry or by content (#1441): a rebased copy of its commits counts. A commit this clone does not have proves nothing.
 commit_contained_in() {
-  local dir=$1 commit=$2 tip
+  local dir=$1 commit=$2 tip missing
   shift 2
   for tip in "$@"; do
-    if [[ -n "$tip" ]] && git -C "$dir" merge-base --is-ancestor "$commit" "$tip" 2>/dev/null; then return 0; fi
+    if [[ -n "$tip" ]] && missing=$(content_missing_count "$dir" "$commit" "$tip") && [[ "$missing" == 0 ]]; then return 0; fi
   done
   return 1
 }
@@ -1953,12 +1958,20 @@ check_pr_merged_guard() {
       echo -e "${ERR_RED}✗ Release synchronization merge commit embeds a closing directive — cannot transition to 'Done'.${ERR_NC}" >&2
       return 1
     fi
-    sync_status=$(gh api "repos/${repo}/compare/${sync_merge_sha}...${working_branch}" --jq .status 2>/dev/null) || {
-      echo "Error: unable to verify release synchronization ancestry; no status transition was made." >&2
-      return 1
-    }
+    sync_status=$(gh api "repos/${repo}/compare/${sync_merge_sha}...${working_branch}" --jq .status 2>/dev/null) || sync_status=""
     if [[ "$sync_status" != "identical" && "$sync_status" != "ahead" ]]; then
-      echo -e "${ERR_RED}✗ Release synchronization merge is not an ancestor of ${working_branch}; merge the release branch back with a merge commit before 'Done'.${ERR_NC}" >&2
+      # GitHub answered that the merge is not an ancestor of the working branch: one that was rebased since holds the
+      # release's commits under other ids, and what counts is that their content is there (#1441). No answer from
+      # GitHub stays a refusal.
+      if [[ -n "$sync_status" ]] && ensure_history . "" "origin/${working_branch}" "$sync_merge_sha" && content_present . "$sync_merge_sha" "origin/${working_branch}"; then
+        echo "→ The release synchronization merge is not an ancestor of ${working_branch}, which holds the content of its commits." >&2
+        return 0
+      fi
+      if [[ -z "$sync_status" ]]; then
+        echo "Error: unable to verify release synchronization ancestry; no status transition was made." >&2
+      else
+        echo -e "${ERR_RED}✗ Release synchronization merge is not an ancestor of ${working_branch}, and the content of its commits is not on it either; merge the release branch back with a merge commit before 'Done'.${ERR_NC}" >&2
+      fi
       return 1
     fi
   fi
