@@ -735,6 +735,63 @@ describe('sf srs apply-update — update-fr', () => {
         expect(detailCell('Acceptance Criteria')).toBe('• Adjusts by one step\n• Compares the expected cost of a tier')
         expect(changesOf(srs.fr14)?.[0]).toContain('[acceptance criteria: AC-1 replaced]')
       })
+
+      // #1445 — a second patch of the same ticket on the same FR, worded the same, completes the line instead of losing its criteria
+      it('completes the one line of the ticket when a second patch changes other criteria, instead of dropping them', async () => {
+        const first = await run(patch20({ replace: [{ id: 'AC-2', text: 'Logs the renewal and its duration' }] }))
+        const second = await run(patch20({ add: ['AC5: Alerts after three refusals'], remove: [{ id: 'AC-4' }] }))
+
+        expect([first.code, second.code]).toEqual([0, 0])
+        expect(second.json.frChangeLine.status).toBe('updated')
+        expect(changesOf(fr20)).toEqual(['Changed for #2964 — Amends FR-AEX-020 — lease renewal [acceptance criteria: AC-2 replaced, AC-4 removed (was: "Retries once"), AC-5 added]'])
+        expect(ac20()).toContain('AC5: Alerts after three refusals')
+        expect(ac20()).not.toContain('Retries once')
+      })
+
+      it('plans the completion of the line in a dry run, and writes nothing', async () => {
+        await run(patch20({ replace: [{ id: 'AC-2', text: 'Logs the renewal and its duration' }] }))
+        srs.fake.resetCalls()
+
+        const planned = await run(patch20({ add: ['AC5: Alerts after three refusals'] }), { dryRun: true })
+
+        expect(planned.json.frChangeLine.status).toBe('would-update')
+        expect(srs.fake.mutations).toEqual([])
+      })
+
+      it('makes no mutating call when the same patch is applied again, though the second run adds nothing to the list', async () => {
+        const input = patch20({ replace: [{ id: 'AC-2', text: 'Logs the renewal and its duration' }], add: ['AC5: Alerts after three refusals'] })
+        expect((await run(input)).code).toBe(0)
+        srs.fake.resetCalls()
+
+        const again = await run(input)
+
+        expect(again.code).toBe(0)
+        expect(srs.fake.mutations).toEqual([])
+        expect(again.json.frChangeLine.status).toBe('present')
+        expect(changesOf(fr20)).toEqual(['Changed for #2964 — Amends FR-AEX-020 — lease renewal [acceptance criteria: AC-2 replaced, AC-5 added]'])
+      })
+
+      it('makes no mutating call the second time for a replacement by text, which the first run already made', async () => {
+        const input = patch20({ replace: [{ match: 'AC3: Drops the lease on a refusal', text: 'Drops the lease after two refusals' }] })
+        expect((await run(input)).code).toBe(0)
+        const once = ac20()
+        srs.fake.resetCalls()
+
+        const again = await run(input)
+
+        expect(again.code).toBe(0)
+        expect(ac20()).toBe(once)
+        expect(srs.fake.mutations).toEqual([])
+        expect(again.json.warnings).toEqual(['acceptance criteria: "AC3: Drops the lease on a refusal" is already replaced by "Drops the lease after two refusals", so it is left as it is'])
+      })
+
+      it('refuses (2) a replacement by position next to the removal of an entry before it, and writes nothing', async () => {
+        const { code, stderr } = await run(ticketPatch({ acceptanceCriteria: { replace: [{ id: 'AC-2', text: 'Compares the cost of a delivered ticket' }], remove: ['Adjusts one step at a time'] } }))
+
+        expect(code).toBe(2)
+        expect(stderr).toContain('entry 2 is replaced by its position while an entry before it is removed')
+        expect(srs.fake.calls).toEqual([])
+      })
     })
   })
 
