@@ -286,13 +286,21 @@ is_srs_blocked_target() {
   return 1
 }
 
-get_ticket_srs_label() {
-  # Prints the first srs:* label on the ticket, or empty string if none.
+ticket_srs_labels() {
+  # Prints every srs:* label on the ticket, one per line, or nothing if none.
   # Returns 0 on clean fetch (even if no label), 1 if the label fetch failed.
   local ticket=$1
   local raw
   raw=$(route_to_tool "$WORKFLOW_TOOL" get-labels "$ticket" 2>/dev/null) || return 1
-  echo "$raw" | grep -E "$SRS_DRAFTING_LABELS_REGEX" | head -n1
+  echo "$raw" | grep -E "$SRS_DRAFTING_LABELS_REGEX" || true
+}
+
+get_ticket_srs_label() {
+  # Prints the first srs:* label on the ticket, or empty string if none.
+  # Returns 0 on clean fetch (even if no label), 1 if the label fetch failed.
+  local labels
+  labels=$(ticket_srs_labels "$1") || return 1
+  echo "$labels" | head -n1
 }
 
 # A guard bypass is never silent. Every SF_WORKFLOW_BYPASS_*=1 in the
@@ -3182,6 +3190,13 @@ case "$COMMAND" in
       echo "  Apply 'srs:drafting' (or srs:update / srs:new) before running this command." >&2
       exit 2
     fi
+    # Two lifecycles at once is no lifecycle: the first label listed must not decide which one runs
+    SRS_LABELS_ALL=$(ticket_srs_labels "$TICKET" | paste -sd, - || true)
+    if [[ "$SRS_LABELS_ALL" == *,* ]]; then
+      echo -e "${ERR_RED}✗ Ticket #${TICKET} carries several srs:* labels (${SRS_LABELS_ALL}) — which drafting lifecycle applies is ambiguous.${ERR_NC}" >&2
+      echo "  Keep one of them on the ticket, then run this command again." >&2
+      exit 2
+    fi
 
     # Validate board state:
     #   - ai-draft / human-review / spawning require 'In progress'
@@ -3310,6 +3325,10 @@ case "$COMMAND" in
               fi
               if [[ "$SPAWN_ARG" == "--reconciliation-plan" && "$SPAWN_AMENDMENT" -eq 1 ]]; then
                 echo -e "${ERR_RED}✗ #${TICKET} is an srs:update ticket: its amendment Story follows what the FR pages record, so spawning takes no --reconciliation-plan.${ERR_NC}" >&2
+                exit 2
+              fi
+              if [[ "$SPAWN_ARG" == "--bypass-reason" && "$SPAWN_AMENDMENT" -eq 1 ]]; then
+                echo -e "${ERR_RED}✗ #${TICKET} is an srs:update ticket: its amendment Story is always created as spawned-from-srs, so spawning takes no --bypass-reason.${ERR_NC}" >&2
                 exit 2
               fi
               if [[ "$SPAWN_ARG" == "--ticket" && "$SPAWN_VALUE" == "$TICKET" ]]; then

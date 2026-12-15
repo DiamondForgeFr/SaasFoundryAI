@@ -163,8 +163,11 @@ de ces lignes :
 workflow-cli.sh transition-drafting <n> spawning --epic <feature> [--version <version>] [--fr <FR-A,FR-B>] --dry-run
 ```
 
-La Story va sous l'Epic de la version qui consigne le changement. Un Epic Done n'est jamais rouvert (code 10 : passez `--ticket <epic ouvert>`, ou consignez le changement sur une version ultérieure) ;
-une relance réutilise la Story, et un `--fr` qui nomme une FR sans ligne `Changed for #<n>` sort avec le code 2.
+La Story va sous l'Epic de la version qui consigne le changement. Un Epic Done, celui de la version ou celui que nomme `--ticket`, n'est jamais rouvert (code 10 : passez `--ticket <epic ouvert>`, ou
+consignez le changement sur une version ultérieure) ; une relance réutilise la Story, et un `--fr` qui nomme une FR sans ligne `Changed for #<n>` sort avec le code 2. La Story se retrouve par le
+marqueur par lequel son corps commence, et seulement si un mainteneur l'a écrite ou si le tableau ou un Epic la contient : le dépôt peut être public, donc tout autre ticket qui porte le marqueur est
+ignoré. Un Scope ou une Business Value reformulé seul (`update-epic`) ne laisse aucune FR à livrer et ne crée aucune Story. Appliquer de nouveau un correctif du même ticket complète la ligne
+`Changed for #<n>` de la FR sans la répéter ; un critère remplacé par sa position est refusé quand le même correctif retire une entrée avant lui, car la position change avec le correctif.
 
 ### Limites volontaires
 

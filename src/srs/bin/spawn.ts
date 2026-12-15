@@ -114,8 +114,11 @@ export interface SpawnIO {
   stderr: (chunk: string) => void
   createSubtask: (parent: string, title: string, body: string, bypassReason: string) => { childNumber: string }
   createEpic: (title: string, body: string, bypassReason: string) => { epicNumber: string }
-  /** Existing tickets for these FRs; `null` while the delivery parent does not exist yet. */
-  inspectTickets: (parent: string | null, requirements: ReconciliationRequirement[]) => ExistingSrsTicket[]
+  /**
+   * Existing tickets for these FRs; `null` while the delivery parent does not exist yet. With `withParent`
+   * the parent's own record (`isParent`) is appended, for a caller that has to read its state.
+   */
+  inspectTickets: (parent: string | null, requirements: ReconciliationRequirement[], options?: { withParent?: boolean }) => ExistingSrsTicket[]
   linkSubtask: (parent: string, child: string) => void
   /**
    * Put a ticket on the project board in Backlog; one already there keeps its status, and one
@@ -144,6 +147,7 @@ function takeValue(argv: string[], i: number, flag: string): string {
 
 export function parseArgs(argv: string[]): SpawnOptions {
   const opts: SpawnOptions = { epic: '', dryRun: false, manifestPath: '.saasfoundry.json', bypassReason: 'spawned-from-srs' }
+  let reasonGiven = false
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]
     if (a === '--ticket') {
@@ -165,6 +169,7 @@ export function parseArgs(argv: string[]): SpawnOptions {
       i++
     } else if (a === '--bypass-reason') {
       opts.bypassReason = takeValue(argv, i, '--bypass-reason')
+      reasonGiven = true
       i++
     } else if (a === '--reconciliation-plan') {
       opts.reconciliationPlanPath = takeValue(argv, i, '--reconciliation-plan')
@@ -196,6 +201,10 @@ export function parseArgs(argv: string[]): SpawnOptions {
   if (opts.amendment && !opts.draftingTicket) throw new SrsUsageError('spawn: --amendment needs --drafting-ticket <n>, the ticket the amendments are made for')
   if (opts.amendment && opts.reconciliationPlanPath) {
     throw new SrsUsageError('spawn: --reconciliation-plan does not apply to --amendment: an amendment reconciles nothing, it follows what the FR pages record')
+  }
+  // The Story of an amendment is created for an SRS ticket whose pages say so: it never needs another reason to skip the SRS gate
+  if (opts.amendment && reasonGiven) {
+    throw new SrsUsageError('spawn: --bypass-reason does not apply to --amendment: the Story is always created as "spawned-from-srs"')
   }
   return opts
 }
@@ -235,10 +244,15 @@ function defaultIO(): SpawnIO {
       const match = output.match(/Epic #(\d+) created/)
       return { epicNumber: match ? match[1] : '' }
     },
-    inspectTickets: (parent, requirements) => {
+    inspectTickets: (parent, requirements, options) => {
       const output = execFileSync(
         '.claude/skills/sf-workflow/workflow-cli.sh',
-        ['inspect-srs-tickets', parent ?? '--no-parent', ...requirements.flatMap((requirement) => ['--fr', `${requirement.frId}=${requirement.frPageUrl}`])],
+        [
+          'inspect-srs-tickets',
+          parent ?? '--no-parent',
+          ...requirements.flatMap((requirement) => ['--fr', `${requirement.frId}=${requirement.frPageUrl}`]),
+          ...(options?.withParent && parent ? ['--with-parent'] : [])
+        ],
         { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] }
       )
       const parsed = JSON.parse(output) as unknown

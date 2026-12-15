@@ -45,11 +45,19 @@ export interface ExistingSrsTicket {
   url: string
   srsLinks: string[]
   /**
-   * The ticket an SRS amendment Story was spawned for: its body carries `<!-- sf-srs-amendment: #N -->`
+   * The ticket an SRS amendment Story was spawned for: its body OPENS with `<!-- sf-srs-amendment: #N -->`
    * (#1445). Such a Story links the pages of the FRs it amends without being the Story of any of them.
    * Absent from tickets inspected by a CLI that predates the field, which then all count as they always did.
    */
   amends?: string | null
+  /**
+   * Who wrote the ticket, as GitHub's `author_association` says (`OWNER`, `MEMBER`, `COLLABORATOR`,
+   * `CONTRIBUTOR`, `NONE`…). The repository may be public, so a ticket that carries the amendment
+   * marker is adopted only when a maintainer wrote it, or the board or an Epic already holds it.
+   */
+  authorAssociation?: string | null
+  /** Set on the record of the delivery parent itself, which an inspection made with `withParent` appends to the candidates. */
+  isParent?: boolean
   /**
    * Every FR id the title or the body names. A body cites other FRs as a matter of course
    * (scope, acceptance criteria, dependencies), so ownership is never read from this list:

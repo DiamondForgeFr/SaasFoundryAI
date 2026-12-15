@@ -212,11 +212,17 @@ lignes `Changed for #<n>` des pages FR ; sa première ligne est `<!-- sf-srs-ame
 un tableau, les critères retirés cités. `--fr` restreint la Story aux FR qu’il nomme.
 
 - **Parent :** l’Epic de la version qui consigne le changement : `--version`, sinon la version dont « What changed in this version » a une ligne qui se termine par `(#<n>)`, sinon la version des FR
-  amendées (si elles dépendent de plusieurs versions, code `2` : passez `--version`). Un Epic Done n’est jamais rouvert : l’exécution sort avec le code `10`, et `--ticket <epic ouvert>`, ou consigner
-  le changement sur une version ultérieure, est l’issue. Sans Epic, elle sort aussi avec le code `10` : générez d’abord la version.
-- **Relance :** la Story qui porte le marqueur est réutilisée (deux Stories : code `10`), et une FR amendée après sa création est nommée dans la sortie, pour que vous l’ajoutiez à la main
-  ([#1057](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1057)). Un `--fr` qui nomme une FR sans ligne `Changed for #<n>` sort avec le code `2`.
-- **Options :** `--reconciliation-plan` est refusé. `--milestone` ajoute la Story seule à la release ; l’Epic garde la sienne. `--complexity` vaut par défaut la plus haute des FR.
+  amendées (si elles dépendent de plusieurs versions, code `2` : passez `--version`). Un Epic Done, celui de la version ou celui que nomme `--ticket`, n’est jamais rouvert : l’exécution sort avec le
+  code `10`, et `--ticket <epic ouvert>`, ou consigner le changement sur une version ultérieure, est l’issue. Sans Epic, elle sort aussi avec le code `10` : générez d’abord la version.
+- **Relance :** la Story dont le corps commence par le marqueur est réutilisée (deux Stories : code `10`), et une FR amendée après sa création est nommée dans la sortie, pour que vous l’ajoutiez à la
+  main ([#1057](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1057)). Un `--fr` qui nomme une FR sans ligne `Changed for #<n>` sort avec le code `2`. Le marqueur est du texte brut et le dépôt
+  peut être public : un ticket qui le porte n’est la Story que si un mainteneur l’a écrit, ou si le tableau de projet ou un Epic de la version le contient. Tout autre est nommé dans la sortie et
+  ignoré.
+- **Lectures :** les pages des versions d’abord ; leurs lignes `(#<n>)` nomment les FR, et seules ces pages FR sont lues. Quand aucune version ne liste le ticket, ou qu’une ligne ne nomme aucune FR,
+  toutes les pages FR sont lues.
+- **Options :** `--reconciliation-plan` et `--bypass-reason` sont refusés (la Story est toujours créée avec `spawned-from-srs`). `--milestone` ajoute la Story seule à la release ; l’Epic garde la
+  sienne. `--complexity` vaut par défaut la plus haute des FR.
+- **Scope seul :** un `update-epic` qui reformule un Scope ou une Business Value ne laisse aucune FR à livrer, donc aucune Story : le ticket qui le demande se livre à la main.
 
 ## Options communes
 

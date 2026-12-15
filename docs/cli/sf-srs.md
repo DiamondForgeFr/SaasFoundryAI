@@ -203,11 +203,15 @@ sf srs spawn --epic <feature> --amendment --drafting-ticket <n> [--fr <FR-A,FR-B
 removed ones quoted. `--fr` narrows the Story to the FRs it names.
 
 - **Parent:** the Epic of the version that records the change: `--version`, else the version whose "What changed in this version" has a line ending `(#<n>)`, else the version of the amended FRs (when
-  they belong to several, exit `2`: pass `--version`). A Done Epic is never reopened: the run exits `10`, and `--ticket <open epic>`, or recording the change on a later version, is the way out. With
-  no Epic yet it exits `10` too: spawn the version first.
-- **Re-run:** the Story that carries the marker is reused (two of them: exit `10`), and an FR amended after it was spawned is named in the output, for you to add by hand
-  ([#1057](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1057)). An `--fr` naming an FR with no `Changed for #<n>` line exits `2`.
-- **Options:** `--reconciliation-plan` is refused. `--milestone` adds the Story alone to the release; the Epic keeps its own. `--complexity` defaults to the highest among the FRs.
+  they belong to several, exit `2`: pass `--version`). A Done Epic, the version's or the one `--ticket` names, is never reopened: the run exits `10`, and `--ticket <open epic>`, or recording the
+  change on a later version, is the way out. With no Epic yet it exits `10` too: spawn the version first.
+- **Re-run:** the Story whose body opens with the marker is reused (two of them: exit `10`), and an FR amended after it was spawned is named in the output, for you to add by hand
+  ([#1057](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1057)). An `--fr` naming an FR with no `Changed for #<n>` line exits `2`. The marker is plain text and the repository may be public: a
+  ticket that carries it is the Story only when a maintainer wrote it or the project board or an Epic of the version holds it. Any other is named in the output and ignored.
+- **Reads:** the version pages come first; their `(#<n>)` lines name the FRs, and only those FR pages are read. When no version lists the ticket, or a line names no FR, every FR page is read.
+- **Options:** `--reconciliation-plan` and `--bypass-reason` are refused (the Story is always created as `spawned-from-srs`). `--milestone` adds the Story alone to the release; the Epic keeps its own.
+  `--complexity` defaults to the highest among the FRs.
+- **Scope only:** an `update-epic` that rewords a Scope or a Business Value leaves no FR to deliver, so it spawns no Story: the ticket that asks for it is delivered by hand.
 
 ## Common options
 

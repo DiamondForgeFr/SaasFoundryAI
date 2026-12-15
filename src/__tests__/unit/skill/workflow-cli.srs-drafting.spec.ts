@@ -267,6 +267,28 @@ describe('sf-workflow CLI — SRS drafting lifecycle', () => {
       expect(res.stderr).toContain('no srs:* label')
     })
 
+    // #1445 — the first label listed must not decide which lifecycle a ticket follows
+    it('rejects a ticket that carries several srs:* labels, whichever the label list starts with', async () => {
+      for (const labels of ['srs:drafting\nsrs:update', 'srs:update\nbug\nsrs:drafting', 'srs:new\nsrs:new-ish\nsrs:update']) {
+        const res = await runCli(['transition-drafting', '42', 'spawning', '--epic', 'https://example.test/feature'], sandbox, { FAKE_LABELS: labels, FAKE_BOARD_STATUS: 'In progress' })
+
+        expect(res.code).toBe(2)
+        expect(res.stderr).toMatch(/several srs:\* labels \(srs:[a-z]+,srs:[a-z]+\)/)
+        expect(res.stderr).toContain('Keep one of them')
+      }
+      expect(readLog(sandbox.srsLogPath)).toEqual([])
+    })
+
+    it('runs for a ticket that carries one srs:* label among others', async () => {
+      const res = await runCli(['transition-drafting', '42', 'spawning', '--epic', 'https://example.test/feature', '--dry-run'], sandbox, {
+        FAKE_LABELS: 'bug\nsrs:update\nui',
+        FAKE_BOARD_STATUS: 'In progress'
+      })
+
+      expect(res.code).toBe(0)
+      expect(readLog(sandbox.srsLogPath)).toEqual(['spawn --drafting-ticket 42 --amendment --epic https://example.test/feature --dry-run'])
+    })
+
     it('rejects an unknown phase', async () => {
       const res = await runCli(['transition-drafting', '42', 'wibble'], sandbox, { FAKE_LABELS: 'srs:drafting' })
       expect(res.code).toBe(1)
@@ -433,6 +455,26 @@ describe('sf-workflow CLI — SRS drafting lifecycle', () => {
         expect(res.stderr).toContain('Spawning requires --epic')
         expect(res.stderr).toContain('[--fr <FR-A,FR-B>]')
         expect(readLog(sandbox.srsLogPath)).toEqual([])
+      })
+
+      it('refuses --bypass-reason before dispatch: the Story is always created as spawned-from-srs', async () => {
+        const res = await runCli(['transition-drafting', '42', 'spawning', '--epic', 'https://example.test/feature', '--bypass-reason', 'because'], sandbox, ENV)
+
+        expect(res.code).toBe(2)
+        expect(res.stderr).toContain('#42 is an srs:update ticket')
+        expect(res.stderr).toContain('takes no --bypass-reason')
+        expect(readLog(sandbox.srsLogPath)).toEqual([])
+      })
+
+      it('keeps --bypass-reason for the other drafting tickets', async () => {
+        const res = await runCli(
+          ['transition-drafting', '42', 'spawning', '--epic', 'https://example.test/feature', '--reconciliation-plan', '/tmp/reconcile.json', '--bypass-reason', 'because'],
+          sandbox,
+          { ...ENV, FAKE_LABELS: 'srs:new' }
+        )
+
+        expect(res.code).toBe(0)
+        expect(readLog(sandbox.srsLogPath)[0]).toContain('--bypass-reason because')
       })
 
       it('refuses the drafting ticket itself as the Epic to hang the Story under', async () => {
