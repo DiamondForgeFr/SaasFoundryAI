@@ -240,20 +240,22 @@ La porte lit les statuts du commit de tête par leur nom et leur état, où que 
 publiés ici, à trois conditions :
 
 - **Un statut seulement pour un job qui a tourné.** L'exécuteur publie `local-<job>` quand ce job a tourné sur ce commit, jamais à sa place : un job qui n'a pas tourné reste `missing`, et la porte le
-  refuse.
+  refuse. Seul un statut de commit compte : un check run GitHub (le résultat d'un job de workflow) n'est pas un statut de commit, et la porte ne le lit pas.
 - **Une description qui dit où.** La description du statut commence par `ran on <où>`, puis ce que l'exécuteur ajoute (`ran on github (run 42)`). Toute autre description, ou aucune, se lit comme un
   statut publié depuis cet ordinateur.
-- **La porte l'affiche, elle ne le vérifie pas.** Après la ligne verte, une ligne par statut requis dit où il a tourné, et un refus dit la même chose d'un statut rouge ou encore en cours. La porte ne
-  compare pas cela à ce que `ci.overflow` permet : c'est le rôle de la porte qui suit le placement.
+- **La porte l'affiche, elle ne le vérifie pas.** Après la ligne verte, une ligne par statut requis dit où il a tourné, selon son éditeur (non vérifié), et un refus dit la même chose d'un statut rouge
+  ou encore en cours. La porte ne compare pas cela à ce que `ci.overflow` permet : c'est le rôle de la porte qui suit le placement.
 
 ```text
 ✓ Local CI green on 3f2a9c1e: 2 job(s) of .molten/project.json (local-<job>; workflow.localCi.requiredStatuses is not set)
+  where each ran, as its publisher states (not verified):
     local-unit: ran on github (run 42)
     local-lint: this computer (not stated)
 ```
 
-La description est un texte venu d'un processus distant : ses caractères de contrôle sont retirés avant l'affichage. `ci.overflow` n'accepte que `github` pour l'instant : un nom de machine est signalé
-par `sf workflow validate` et les jobs restent sur cet ordinateur, jusqu'à ce que les machines puissent être déclarées. Absente, rien ne déborde et chaque job reste ici.
+La description est un texte venu d'un processus distant : seul son ASCII imprimable est affiché, et les caractères de contrôle, les accents et les caractères qui réordonnent ou cachent du texte sont
+retirés. Un statut dont l'état est illisible est listé comme `unreadable`. `ci.overflow` n'accepte que `github` pour l'instant (en minuscules) : un nom de machine est signalé par
+`sf workflow validate` et les jobs restent sur cet ordinateur, jusqu'à ce que les machines puissent être déclarées. Absente, rien ne déborde et chaque job reste ici.
 
 ## Routage depuis `sf-workflow`
 

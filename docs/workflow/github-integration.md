@@ -243,19 +243,22 @@ The gate reads the statuses of the head commit by name and state, wherever the j
 written `{ "to": "github", "when": "loaded" }`) passes it with statuses published from a run of **the same commit** on that target, exactly like statuses published here, on three conditions:
 
 - **A status only for a job that ran.** The executor publishes `local-<job>` when that job ran on this commit, and never on its behalf: a job that did not run stays `missing`, and the gate refuses it.
+  It is a commit status that counts: a GitHub check run (the result of a workflow job) is not a commit status, and the gate does not read it.
 - **A description that says where.** The description of the status starts with `ran on <where>`, then whatever the executor adds (`ran on github (run 42)`). Any other description, or none, reads as a
   status published from this computer.
-- **The gate shows it and does not check it.** After the green line, one line per required status says where it ran, and a refusal says the same for a status that is red or still pending. Whether that
-  matches what `ci.overflow` allows is not compared: that belongs to the placement-aware gate.
+- **The gate shows it and does not check it.** After the green line, one line per required status says where it ran, as its publisher states it (not verified), and a refusal says the same for a status
+  that is red or still pending. Whether that matches what `ci.overflow` allows is not compared: that belongs to the placement-aware gate.
 
 ```text
 ✓ Local CI green on 3f2a9c1e: 2 job(s) of .molten/project.json (local-<job>; workflow.localCi.requiredStatuses is not set)
+  where each ran, as its publisher states (not verified):
     local-unit: ran on github (run 42)
     local-lint: this computer (not stated)
 ```
 
-The description is text from a remote process, so its control characters are removed before it is shown. `ci.overflow` accepts only `github` for now: a machine label is reported by
-`sf workflow validate` and the jobs stay on this computer, until machines can be declared. Absent, nothing overflows and every job stays here.
+The description is text from a remote process, so only its printable ASCII is shown: control characters, accents, and the characters that reorder or hide text are removed. A status whose state cannot
+be read is listed as `unreadable`. `ci.overflow` accepts only `github` for now (lowercase): a machine label is reported by `sf workflow validate` and the jobs stay on this computer, until machines can
+be declared. Absent, nothing overflows and every job stays here.
 
 ## Routing from `sf-workflow`
 

@@ -1,3 +1,4 @@
+import { plainText } from '../lines/render'
 import type { CiOverflow, CiOverflowCondition } from '../types'
 
 /**
@@ -24,10 +25,14 @@ export const CI_OVERFLOW_GITHUB = 'github'
 
 /**
  * A target is `github` or a machine label: letters and digits joined by one `.`, `_` or `-`, so that it is safe in a status
- * description and a command line. The schema carries the same expression (`schemas/saasfoundry-manifest.schema.json`), and a
- * test keeps the two equal.
+ * description and a command line, and never only digits and dots, which is how an address reads (`10.0.0.1`): a label names
+ * a machine `ci.resources` declares, it does not locate one. The schema carries the same expression
+ * (`schemas/saasfoundry-manifest.schema.json`), and a test keeps the two equal.
  */
-export const CI_OVERFLOW_TARGET_PATTERN = /^[A-Za-z0-9]+([._-][A-Za-z0-9]+)*$/
+export const CI_OVERFLOW_TARGET_PATTERN = /^(?![0-9.]+$)[A-Za-z0-9]+([._-][A-Za-z0-9]+)*$/
+
+/** The longest target, in the schema as in the reader. */
+export const CI_OVERFLOW_TARGET_MAX_LENGTH = 32
 
 /** A hand-edited value the reader could not use: where it is, what is wrong with it, and how to fix it. */
 export interface CiOverflowIssue {
@@ -44,10 +49,14 @@ export interface CiOverflowReading {
 
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value)
 
-/** A value as it appears in a message: JSON, cut so that a pasted blob does not flood the output. */
+/**
+ * A value as it appears in a message: JSON, so that no line break gets through, then `plainText`, so that no DEL, C1 control
+ * or bidirectional override does either (the value is whatever was typed in a file that other people commit), and cut so
+ * that a pasted blob does not flood the output.
+ */
 function shown(value: unknown): string {
-  const text = JSON.stringify(value) ?? String(value)
-  return text.length > 60 ? `${text.slice(0, 57)}...` : text
+  const text = Array.from(plainText(JSON.stringify(value) ?? String(value)))
+  return text.length > 60 ? `${text.slice(0, 57).join('')}...` : text.join('')
 }
 
 const STAYS_LOCAL = 'nothing overflows, every job stays on this computer'
@@ -86,10 +95,18 @@ export function readCiOverflow(manifest: unknown): CiOverflowReading {
   const { to, when } = block
   const unusable = (path: string, issue: string, remediation: string) => issues.push({ path, issue: `${issue}: ${STAYS_LOCAL}.`, remediation })
 
-  if (typeof to !== 'string' || !CI_OVERFLOW_TARGET_PATTERN.test(to)) {
+  if (typeof to !== 'string' || to.length > CI_OVERFLOW_TARGET_MAX_LENGTH || !CI_OVERFLOW_TARGET_PATTERN.test(to)) {
     unusable(
       'ci.overflow.to',
-      to === undefined ? 'ci.overflow.to is missing' : `ci.overflow.to is ${shown(to)}, which is not github or a machine label (letters and digits, joined by one ".", "_" or "-")`,
+      to === undefined
+        ? 'ci.overflow.to is missing'
+        : `ci.overflow.to is ${shown(to)}, which is not github or a machine label (at most ${CI_OVERFLOW_TARGET_MAX_LENGTH} letters and digits, joined by one ".", "_" or "-", and not only digits and dots)`,
+      `Set ci.overflow.to to ${CI_OVERFLOW_GITHUB} in .saasfoundry.json, or remove ci.overflow.`
+    )
+  } else if (to.toLowerCase() === CI_OVERFLOW_GITHUB && to !== CI_OVERFLOW_GITHUB) {
+    unusable(
+      'ci.overflow.to',
+      `ci.overflow.to is ${shown(to)}, did you mean ${CI_OVERFLOW_GITHUB} (the target is written in lowercase)`,
       `Set ci.overflow.to to ${CI_OVERFLOW_GITHUB} in .saasfoundry.json, or remove ci.overflow.`
     )
   } else if (to !== CI_OVERFLOW_GITHUB) {

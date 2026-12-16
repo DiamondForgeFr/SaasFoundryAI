@@ -2456,7 +2456,7 @@ print_local_ci_remedy() {
 # target says so in its description, which starts with `ran on `; any other description, or none, is a
 # status published from this computer. The gate shows this and does not check it: whether where it ran
 # fits `ci.overflow` is for the placement-aware gate. The description is the remote's text, so the
-# projection of local_ci_gate strips its control characters before it reaches this function.
+# projection of local_ci_gate keeps printable ASCII only before it reaches this function.
 local_ci_ran_where() {
   local stated='^ran on [^[:space:]]'
   if [[ "$1" =~ $stated ]]; then printf '%s' "$1"; else printf '%s' "this computer (not stated)"; fi
@@ -2484,17 +2484,19 @@ local_ci_gate() {
   }
   while IFS= read -r name; do
     [[ -z "$name" ]] && continue
-    # state and description, tab apart; the description loses its control characters (C0, DEL, C1: no
-    # escape sequence, no line break) because any process that can publish a status chooses its text
+    # state and description, tab apart; the description keeps printable ASCII only (U+0020 to U+007E), because any
+    # process that can publish a status chooses its text: no escape sequence, no line break, and none of the
+    # characters that reorder or hide text (bidirectional overrides, zero-width, U+2028/2029, tags) gets through
     IFS=$'\t' read -r state desc < <(jq -r --arg c "$name" '
       (map(select(.context == $c))[0]) as $s
       | [($s.state // "missing"),
-         (($s.description // "") | tostring | explode | map(select(. >= 32 and . != 127 and (. < 128 or . > 159))) | implode)]
+         (($s.description // "") | tostring | explode | map(select(. >= 32 and . < 127)) | implode)]
       | join("\t")' <<<"$statuses") || true
+    [[ -n "$state" ]] || state=unreadable
     if [[ "$state" == success ]]; then
       ran+=("${name}: $(local_ci_ran_where "$desc")")
-    elif [[ "$state" == missing ]]; then
-      failing+=("${name}: missing")
+    elif [[ "$state" == missing || "$state" == unreadable ]]; then
+      failing+=("${name}: ${state}")
     else
       failing+=("${name}: ${state}, $(local_ci_ran_where "$desc")")
     fi
@@ -2511,7 +2513,8 @@ local_ci_gate() {
     return 1
   fi
   echo -e "${GREEN}✓ Local CI green on ${head:0:8}: $(local_ci_source_label)${NC}"
-  [[ ${#ran[@]} -eq 0 ]] || printf '    %s\n' "${ran[@]}"
+  # what a status says of where it ran is its publisher's word: shown, not verified
+  [[ ${#ran[@]} -eq 0 ]] || { echo "  where each ran, as its publisher states (not verified):"; printf '    %s\n' "${ran[@]}"; }
 }
 
 # `--skip-local-ci "<reason>"`, `--head <branch>` (#1036), `--pr <number>` (#1125, ready-pr and

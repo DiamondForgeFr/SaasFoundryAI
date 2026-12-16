@@ -3,7 +3,7 @@ import { join } from 'path'
 import Ajv from 'ajv'
 import addFormats from 'ajv-formats'
 
-import { CI_OVERFLOW_CONDITIONS, CI_OVERFLOW_GITHUB, CI_OVERFLOW_TARGET_PATTERN, readCiOverflow } from '../../../ci/overflow'
+import { CI_OVERFLOW_CONDITIONS, CI_OVERFLOW_GITHUB, CI_OVERFLOW_TARGET_MAX_LENGTH, CI_OVERFLOW_TARGET_PATTERN, readCiOverflow } from '../../../ci/overflow'
 import { TICKET_DELIVERY_DECISIONS } from '../../../harness/delegation'
 import { ROUTING_EFFORTS, ROUTING_PROVIDERS, TASK_KINDS, routingOverrideIssues } from '../../../harness/routing-grid'
 import { SHELL_SHAPE_MODES } from '../../../harness/shell-guard-mode'
@@ -656,7 +656,7 @@ describe('saasfoundry-manifest.schema.json — where the CI jobs may overflow (#
 
     // the shape of a machine label is held already: ci.resources (#1415) declares the machines, and the CLI refuses a label
     // until it does (see "the schema and the reader" below)
-    it.each(['mac-mini', 'runner_2', 'build.box', 'A1'])('holds the shape of the machine label %s', (to) => {
+    it.each(['mac-mini', 'runner_2', 'build.box', 'A1', 'box.10', '10.box', 'a'.repeat(32)])('holds the shape of the machine label %s', (to) => {
       expect(validate(withOverflow({ to, when: 'loaded' }))).toBe(true)
     })
   })
@@ -676,6 +676,9 @@ describe('saasfoundry-manifest.schema.json — where the CI jobs may overflow (#
       ['a target with a doubled separator', { to: 'mac--mini', when: 'loaded' }],
       ['a target that starts with a separator', { to: '-mac', when: 'loaded' }],
       ['a target with a control character', { to: 'mac\nmini', when: 'loaded' }],
+      ['a target that is an IPv4 address', { to: '192.168.1.20', when: 'loaded' }],
+      ['a target that is only digits', { to: '12345', when: 'loaded' }],
+      ['a target of 33 characters', { to: 'a'.repeat(33), when: 'loaded' }],
       ['an unknown key of the overflow', { to: 'github', when: 'loaded', limit: 3 }],
       ['an overflow that is a bare string', 'github'],
       ['an overflow that is a list', [{ to: 'github', when: 'loaded' }]]
@@ -699,6 +702,7 @@ describe('saasfoundry-manifest.schema.json — where the CI jobs may overflow (#
       const overflow = schema.definitions.ciOverflow.properties
       expect(overflow.when.enum).toEqual([...CI_OVERFLOW_CONDITIONS])
       expect(new RegExp(overflow.to.pattern).source).toBe(CI_OVERFLOW_TARGET_PATTERN.source)
+      expect(overflow.to.maxLength).toBe(CI_OVERFLOW_TARGET_MAX_LENGTH)
       expect(schema.definitions.ciOverflow.required).toEqual(['to', 'when'])
       expect(schema.definitions.ciOverflow.additionalProperties).toBe(false)
       expect(schema.definitions.ciConfig.additionalProperties).toBe(false)
@@ -717,6 +721,8 @@ describe('saasfoundry-manifest.schema.json — where the CI jobs may overflow (#
       ['a condition with another case', withOverflow({ to: 'github', when: 'Loaded' })],
       ['a target that is a number', withOverflow({ to: 7, when: 'loaded' })],
       ['a target with a space', withOverflow({ to: 'git hub', when: 'loaded' })],
+      ['a target that is an address', withOverflow({ to: '10.0.0.1', when: 'loaded' })],
+      ['a target of 33 characters', withOverflow({ to: 'a'.repeat(33), when: 'loaded' })],
       ['an empty target', withOverflow({ to: '', when: 'loaded' })],
       ['an overflow that is a string', withOverflow('github')],
       ['an overflow that is a list', withOverflow([])],
@@ -726,8 +732,9 @@ describe('saasfoundry-manifest.schema.json — where the CI jobs may overflow (#
     })
 
     // The two differences are deliberate, and each is the reader being the stricter or the more lenient one on purpose.
-    it('differ on a machine label: the schema holds its shape, the reader refuses it until ci.resources declares machines', () => {
-      const manifest = withOverflow({ to: 'mac-mini', when: 'loaded' })
+    // "GitHub" is the other face of the same difference: it has the shape of a label, and the reader says which value it meant
+    it.each(['mac-mini', 'GitHub'])('differ on %s: the schema holds its shape, the reader refuses it until ci.resources declares machines', (to) => {
+      const manifest = withOverflow({ to, when: 'loaded' })
       expect(validate(manifest)).toBe(true)
       const reading = readCiOverflow(manifest)
       expect(reading.overflow).toBeNull()

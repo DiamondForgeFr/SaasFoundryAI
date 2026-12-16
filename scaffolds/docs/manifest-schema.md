@@ -203,12 +203,14 @@ measure load, and the executor that runs the jobs (MoltenTerm) decides when the 
 | `ci.overflow.when` | `loaded`                            | no overflow         | The condition: this computer is busy. The only one today                                                 |
 
 - **Absent means nothing overflows.** Every job stays on the computer that drives the ticket. The key is optional and additive, so it ships without a migration (`manifestVersion` is unchanged).
-- **Until `ci.resources` declares machines (#1415), the only target accepted is `github`.** A machine label has the shape the schema holds (letters and digits, joined by one `.`, `_` or `-`), but no
-  machine is declared yet, so the CLI refuses it: `sf workflow validate` reports it, and the jobs stay on this computer.
+- **Until `ci.resources` declares machines (#1415), the only target accepted is `github`, in lowercase.** A machine label has the shape the schema holds (at most 32 letters and digits, joined by one
+  `.`, `_` or `-`, never only digits and dots, which is how an address reads), but no machine is declared yet, so the CLI refuses it: `sf workflow validate` reports it, and the jobs stay on this
+  computer. `GitHub` is refused with "did you mean github".
 - **A value that does not hold.** The schema refuses a missing `to` or `when`, an unknown condition, a malformed target and any other key. The CLI does not run the schema when it reads the manifest:
-  an unusable block reads as "nothing overflows", whole (never half-read), and `sf workflow validate` reports it.
-- **Provenance, not placement.** A status published from a run on the overflow target names where it ran in its description (`ran on <where>`), and the gate of `ready-pr` prints it. The gate does not
-  check it against this key: that belongs to the placement-aware gate (#1417).
+  an unusable block reads as "nothing overflows", whole (never half-read), and `sf workflow validate` reports it. A key beside `to` and `when` is the one difference: the schema refuses it, and
+  `sf workflow validate` ignores it.
+- **Provenance, not placement.** A status published from a run on the overflow target names where it ran in its description (`ran on <where>`), and the gate of `ready-pr` prints it as its publisher
+  states it, not verified. The gate does not check it against this key: that belongs to the placement-aware gate (#1417).
 
 ## Contract
 

@@ -704,8 +704,14 @@ export interface WorkflowConfigIssue {
  */
 export function workflowConfigIssues(manifest: SaaSFoundryManifest): WorkflowConfigIssue[] {
   const workflow = manifest.workflow
+  // Where the CI jobs may overflow (#1456) lives beside the workflow block, not in it: an unusable `ci.overflow` reads as
+  // "nothing overflows" and is reported whether or not a workflow is configured.
+  const overflowIssues = readCiOverflow(manifest).issues.map(({ issue, remediation }) => ({ issue, remediation }))
   if (!workflow)
-    return [{ issue: 'No workflow configuration found', remediation: 'Create a template with `sf workflow create <name>` (it asks for the tool), then apply it with `sf workflow use <name>`.' }]
+    return [
+      { issue: 'No workflow configuration found', remediation: 'Create a template with `sf workflow create <name>` (it asks for the tool), then apply it with `sf workflow use <name>`.' },
+      ...overflowIssues
+    ]
 
   const issues: WorkflowConfigIssue[] = []
   if (!workflow.tool) issues.push({ issue: 'Tool not specified', remediation: 'Set `workflow.tool` with `sf workflow use <template>`.' })
@@ -716,8 +722,7 @@ export function workflowConfigIssues(manifest: SaaSFoundryManifest): WorkflowCon
   if (!workflow.prTargetBranch) issues.push({ issue: 'PR target branch not specified', remediation: 'Run `sf workflow set-pr-target-branch <branch>`.' })
   // A line setting that does not hold is read as its default (#1432): the CLI does not run the schema, so say so here.
   for (const { issue, remediation } of readLineSettings(manifest).issues) issues.push({ issue, remediation })
-  // The same for where the CI jobs may overflow (#1456): an unusable `ci.overflow` reads as "nothing overflows".
-  for (const { issue, remediation } of readCiOverflow(manifest).issues) issues.push({ issue, remediation })
+  issues.push(...overflowIssues)
   return issues
 }
 
