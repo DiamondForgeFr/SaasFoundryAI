@@ -44,6 +44,24 @@ describe('readLines on a repository', () => {
     ])
   })
 
+  it('reads no history for a caller that asks for no distances: ahead and behind stay null (#1436)', async () => {
+    fixture.pushed('rc-1.6.0', 'milestone/1.7.0')
+
+    const measured = await read()
+    const bare = await read({ distances: false })
+
+    expect(measured.lines.slice(1).map((line) => [line.ahead, line.behind])).toEqual([
+      [0, 0],
+      [0, 0]
+    ])
+    expect(bare.lines.map((line) => [line.ahead, line.behind])).toEqual([
+      [null, null],
+      [null, null],
+      [null, null]
+    ])
+    expect(shape(bare)).toEqual(shape(measured))
+  })
+
   it('says where each branch is: here, on origin, or both', async () => {
     fixture.pushed('rc-1.6.0')
     fixture.localOnly('milestone/1.7.0')
