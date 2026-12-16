@@ -1180,6 +1180,67 @@ line_base_args() {
   return 0
 }
 
+# For ready-pr (#1436): a release pull request leaves draft only when the milestone of its line holds no open ticket.
+# The ticket's release pull request is the open one into the release branch whose head follows the release pattern and
+# whose body has one line that reads `Closes #<ticket>`, from its own listing; --pr and --head narrow it. Nothing is
+# asked of a ticket that has no such pull request, nor of a tool without milestones. Returns 2 when the pull request must stay as it is:
+# the gate refused (exit 2) or could not tell (exit 1), or the pull requests could not be read, since not knowing
+# refuses. A project with no SaaSFoundryAI CLI to ask is warned and carries on, as `base-branch` falls back.
+release_milestone_gate() {
+  local ticket=$1 arg prev="" pr_option="" head_option="" release_branch patterns payload listing number head index status failed=0
+  local -a numbers=() heads=()
+  shift
+  milestone_supported "$WORKFLOW_TOOL" || return 0
+  [[ "$ticket" =~ ^[1-9][0-9]*$ ]] || return 0
+  patterns=$(delivery_branch_patterns release)
+  [[ -n "$patterns" ]] || return 0
+  for arg in "$@"; do
+    [[ "$prev" == --pr ]] && pr_option=$arg
+    [[ "$prev" == --head ]] && head_option=$arg
+    prev=$arg
+  done
+  release_branch=$(jq -r '.workflow.releaseBranch // .mainBranch // "master"' .saasfoundry.json 2>/dev/null) || release_branch=""
+  [[ -n "$release_branch" ]] || release_branch=master
+  # An empty answer is no list: jq would print nothing and succeed, and no pull request would be found
+  if ! payload=$(gh pr list --state open --base "$release_branch" --limit 1000 --json number,headRefName,body,isCrossRepository 2>/dev/null) || [[ -z "$payload" ]] \
+    || ! listing=$(jq -r --arg t "$ticket" '
+      if type != "array" then error("not a list") else
+        .[] | select(.isCrossRepository == false and (.number | type) == "number"
+            and (.headRefName | type) == "string" and (.headRefName | test("[\\t\\r\\n]") | not)
+            and [(.body // "") | scan("(?im)^\\s*closes\\s+#([1-9][0-9]*)\\s*$") | .[0]] == [$t])
+          | "\(.number)\t\(.headRefName)"
+      end' <<<"$payload" 2>/dev/null); then
+    echo -e "${ERR_RED}✗ Cannot tell whether #${ticket} has a release pull request: the open pull requests into ${release_branch} could not be read. Nothing was changed; run it again once GitHub answers.${ERR_NC}" >&2
+    return 2
+  fi
+  while IFS=$'\t' read -r number head; do
+    [[ -n "$number" ]] || continue
+    [[ -z "$pr_option" || "$number" == "$pr_option" ]] || continue
+    [[ -z "$head_option" || "$head" == "$head_option" ]] || continue
+    branch_follows "$head" "$patterns" || continue
+    numbers+=("$number")
+    heads+=("$head")
+  done <<<"$listing"
+  [[ ${#heads[@]} -gt 0 ]] || return 0
+  if ! resolve_sf_cli; then
+    echo -e "${ERR_YELLOW}⚠ The milestone gate was not run: no SaaSFoundryAI CLI was found (node_modules/.bin/saasfoundryai, bin/sf.js or saasfoundryai on the PATH). Run it before the release goes out: sf workflow line gate release ${heads[0]} --ticket ${ticket}${ERR_NC}" >&2
+    return 0
+  fi
+  for index in "${!heads[@]}"; do
+    status=0
+    "${SF_CLI[@]}" workflow line gate release "${heads[$index]}" --ticket "$ticket" >&2 </dev/null || status=$?
+    [[ "$status" -eq 0 ]] && continue
+    failed=1
+    if [[ "$status" -eq 2 ]]; then
+      echo -e "${ERR_RED}✗ Pull request #${numbers[$index]} (${heads[$index]}) is not marked ready: the milestone gate refused it (output above). Move, cancel or finish what it lists, then run ready-pr again.${ERR_NC}" >&2
+    else
+      echo -e "${ERR_RED}✗ Pull request #${numbers[$index]} (${heads[$index]}) is not marked ready: the milestone gate could not tell (exit ${status}, output above), and not knowing refuses. Run ready-pr again once it answers.${ERR_NC}" >&2
+    fi
+  done
+  [[ "$failed" -eq 0 ]] || return 2
+  return 0
+}
+
 # `base-branch <ticket>`: the branch the ticket branches from, and its pull request targets. Read-only.
 base_branch_command() {
   local ticket=${1:-}
@@ -3335,6 +3396,10 @@ case "$COMMAND" in
     if [[ "$COMMAND" == create-pr ]]; then
       line_base_args "$@" || exit $?
       set -- "$@" ${LINE_BASE_ARGS[@]+"${LINE_BASE_ARGS[@]}"}
+    fi
+    # A release pull request leaves draft once the milestone of its line holds no open ticket (#1436)
+    if [[ "$COMMAND" == ready-pr ]]; then
+      release_milestone_gate "$@" || exit $?
     fi
     route_to_tool "$WORKFLOW_TOOL" "$COMMAND" "$@"
     ;;
