@@ -131,6 +131,8 @@ function showUsage() {
   console.log('  validate                    Validate workflow configuration')
   console.log('  line list                   List the release line, the working branch, the milestone lines and the streams, in release order')
   console.log('      [--json] [--no-network] [--fetch] [--timeout <s>]  As JSON, without asking the ticket tool, after fetching origin, or with a time limit per call')
+  console.log('  line gate <freeze|release>  Check that the milestone of a line holds no open ticket before it is frozen or released (exit 0, 2 refused, 1 unknown)')
+  console.log('      [<version|branch>] [--ticket <id>] [--json] [--timeout <s>]  The version or branch, the release ticket to leave out, as JSON, or with a time limit per call')
   console.log('  save <name>                 Save as global template')
   console.log()
   console.log(chalk.bold('Global template commands:'))
