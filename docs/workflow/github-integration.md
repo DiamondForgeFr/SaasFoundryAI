@@ -146,8 +146,9 @@ A ticket's own pull request is found by its head branch (`feature/{N}-…` or `f
 targets that branch rather than the PR target, and it is still the ticket's one pull request: `ai-status`, `ready-pr`, `draft-pr`, `local-ci-gate`, `create-pr` (which reuses it instead of opening a
 second one), the PR-state guard of Human testing and In review, and the open-PR check of the Done guard all find it.
 
-Two things stay refused: a pull request from another repository, and a delivery branch's pull request into the release branch. The PR-merged guard still asks for a merge into the PR target, where the
-work has to arrive, and a pull request that only resolves the ticket from another ticket's branch (see above) still has to target the PR target.
+Two things stay refused: a pull request from another repository, and a delivery branch's pull request into the release branch. The PR-merged guard asks for a merge into the PR target, where the work
+has to arrive, or into the ticket's own line (see [Done and review on a line](/guide/workflow-system#done-and-review-on-a-line)), and a pull request that only resolves the ticket from another ticket's
+branch (see above) still has to target the PR target.
 
 ### Several open pull requests for one ticket
 
@@ -178,10 +179,10 @@ GitHub shows the pull request as merged. The Done guard ignores such a pull requ
 skips that pull request once it is merged, and its notice says why: its head is the release branch, which names no ticket and delivers none.
 
 An RC branch carries no ticket number, so it counts only for the ticket it is tied to: the one its pull request into the release branch names (title and `Closes` line), or, while it has no pull
-request, the one its own commits name (`chore(#42): release v1.0.0`; commits that the working or the release branch already has do not count). Several RC branches can sit on origin at once, and an RC
-branch never stands in for the branch of another ticket. An RC branch tied to the ticket among others (a title and a `Closes` line that disagree, commits of two tickets), or whose pull requests GitHub
-does not return, refuses the move when the ticket has no other branch. When several release pull requests close the ticket (two open at once, or two merged in the same second), the one whose title
-names it is used; two that both name it still refuse.
+request, the one its own commits name (`chore(#42): release v1.0.0`; commits that the working or the release branch already has do not count, nor do the tickets of the pull requests merged into the RC
+branch itself, whose late fixes belong to their own tickets). Several RC branches can sit on origin at once, and an RC branch never stands in for the branch of another ticket. An RC branch tied to the
+ticket among others (a title and a `Closes` line that disagree, commits of two tickets), or whose pull requests GitHub does not return, refuses the move when the ticket has no other branch. When
+several release pull requests close the ticket (two open at once, or two merged in the same second), the one whose title names it is used; two that both name it still refuse.
 
 When the ticket did not move in time, the RC branch is already deleted: there is nothing left to push, and no pull request can be open. The guards of AI testing and In review then accept its RC pull
 request **verified merged into the release branch**: a pull request of this repository whose merge commit has two parents, keeps the RC head and its tree, names the ticket and is on the release
@@ -204,7 +205,7 @@ The checks that use it:
 | -------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
 | Release ticket, AI testing and In review                 | The release merge commit is on the release branch, or every commit it brought in has a patch-equivalent there (GitHub's comparison first) |
 | Release ticket, Done (the synchronization)               | The same for the merge of the release branch into the working branch                                                                      |
-| The ticket an RC branch belongs to, with no pull request | The commits no base has, by id or by content, name the ticket                                                                             |
+| The ticket an RC branch belongs to, with no pull request | The commits no base has, by id or by content, name the ticket, less the tickets of the pull requests merged into the RC branch            |
 | Pushed-commits guard, AI testing                         | The head stays exact (the local CI gate checks that commit); the diagnosis tells a rewritten branch from one origin has moved past        |
 
 The pushed-commits guard says `git push --force-with-lease=<branch>:<origin commit>` instead of "integrate origin first" when every commit of origin's copy is on the checkout under other ids: the

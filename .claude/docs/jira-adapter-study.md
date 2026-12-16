@@ -152,8 +152,9 @@ Under D1 these belong to the workflow layer, so that every adapter gets them. Ru
    `issue-types`, and `label` (#1437): `label ensure <name> [--description <text>]`, which `sf workflow line create --stream` calls to make the label the tickets of a stream carry, and which prints
    `created` or `already` (the Jira adapter maps it onto a label, which Jira creates on first use, so it prints `already`). The `milestone` capability includes three reads the lines depend on (#1433,
    #1434, #1436): `milestone list [--state open|closed|all] --json`, which `sf workflow line list` reads to confirm and order the lines, `milestone of <ticket>`, which `workflow-cli.sh base-branch`
-   reads to find the line a ticket belongs to, and `milestone open-tickets <name> --json`, which `sf workflow line gate` reads to refuse the freeze or the release of a line whose milestone still holds
-   an open ticket. An adapter that implements none of them leaves every ticket on the PR target and every line free to go ahead, and the CLI says so on stderr.
+   reads to find the line a ticket belongs to, and which the Done guard reads (#1435) to accept a pull request merged into a line, and `milestone open-tickets <name> --json`, which
+   `sf workflow line gate` reads to refuse the freeze or the release of a line whose milestone still holds an open ticket. An adapter that implements none of them leaves every ticket on the PR target
+   and every line free to go ahead, and the CLI says so on stderr; one without `milestone of` cannot pass Done on a line.
 3. **Machine output for every write:** `--json` on every create command, returning `{ticket, url}`, so that `spawn.ts` stops parsing `✓` lines.
 4. **The ticket becomes an opaque string everywhere.** Its JSON fields are strings (`ticket`, `parent.ticket`), with `number` kept for GitHub compatibility during a deprecation window.
 5. **A `snapshot <t> --json` read** (status, labels, logical type, parent, fix versions in one call). One `update-status` today makes up to seven board reads (`get-labels` five times,

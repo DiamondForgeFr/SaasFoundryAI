@@ -619,8 +619,55 @@ Un projet sans lignes ne voit aucune différence : chaque ticket répond la cibl
 ligne : `rc-*`, `milestone/**` et `stream/**`, dérivés de `workflow.branchNaming` quand un projet renomme ses motifs. Le workflow de sécurité des dépendances s’exécute aussi sur une pull request vers
 elles. Une pull request vers une ligne rapporte donc les checks que le projet exige. `sf update` rafraîchit les deux fichiers, et les workflows de ce dépôt nomment les mêmes lignes.
 
-**Ce qui n’est pas encore couvert.** Les garde-fous de Done et `sync-pr-review` exigent toujours une fusion dans la cible des PR : une pull request fusionnée dans une ligne ne les satisfait donc pas
-encore, et suivre la ligne dans la synchronisation de la revue et de Done est l’étape suivante du travail sur les lignes.
+**Revue et Done.** Une pull request vers une ligne fait avancer son ticket comme une pull request vers la cible des PR : `sync-pr-review` le passe en In review puis en Done, et
+`update-status <ticket> Done` accepte la fusion. Voir [Done et revue sur une ligne](#done-et-revue-sur-une-ligne).
+
+### Done et revue sur une ligne
+
+Un ticket dont la pull request va dans une ligne est livré quand cette pull request y est fusionnée, et pas seulement quand elle atteint la cible des PR. Deux vérifications la lisent, et toutes deux
+interrogent le manifeste et le ticket, jamais le résolveur : la ligne existe (la pull request y a été fusionnée), la seule question est donc de savoir si c’est celle du ticket, et l’Action GitHub qui
+exécute `sync-pr-review` n’a pas de CLI `sf` à interroger.
+
+**`update-status <ticket> Done`.** Le garde-fou de PR fusionnée cherche d’abord une pull request du ticket fusionnée dans la cible des PR, comme il l’a toujours fait, et ne demande alors rien de plus
+à l’outil de tickets. Ce n’est que s’il n’y en a aucune qu’il regarde les pull requests propres du ticket (une branche `feature/…` ou `fix/…` de ce dépôt) fusionnées dans une ligne, et retient celle
+dont la ligne est celle du ticket :
+
+| Le ticket                                                                         | La ligne dans laquelle il peut être livré                                                                     |
+| --------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| appartient à un stream (son label, ou l’une des milestones que le stream possède) | la branche du stream (`workflow.branchNaming.stream`), et aucune autre ligne                                  |
+| n’appartient à aucun stream et est dans une milestone                             | la ligne de release ou la ligne de milestone de la version de cette milestone, comme `rc-1.6.0` pour `v1.6.0` |
+
+La version d’un titre de milestone et celle d’une branche se lisent comme le résolveur les lit : un `v` initial est retiré, les métadonnées de build (`+build`) sont ignorées, et le reste doit être une
+version sémantique stricte. Une branche que deux motifs reconnaissent, un stream qu’aucune entrée de `workflow.lines.streams` ne déclare, et une branche qui ne porte le nom d’aucune version ne sont
+pas une ligne. Le garde-fou lit la milestone avec `milestone of` : un outil de tickets qui ne sait pas y répondre ne peut pas faire passer Done sur une ligne (lancez `sf update` pour l’adaptateur).
+
+Une pull request fusionnée dans la ligne d’un autre ticket est refusée, et le refus nomme la pull request, la ligne, ce à quoi la ligne appartient et ce à quoi le ticket appartient :
+
+```text
+✗ Ticket #42 has no verified merged PR into its line — cannot transition to 'Done'. Its own pull requests merged into other lines:
+  #333 merged into milestone/1.8.0: milestone/1.8.0 is the line of version 1.8.0, and the ticket is in the milestone v1.7.0 (version 1.7.0)
+```
+
+Un label ou une milestone qui ne peut pas être lu refuse avec cette cause : une ligne n’est jamais prise pour celle du ticket sur une supposition. Le refus se termine par la ligne qui renvoie l’agent
+au développeur, seul à appliquer une échappatoire.
+
+**`sync-pr-review`.** L’écouteur prend une ligne pour une cible de livraison, comme la cible des PR. Une pull request vers une ligne qui sort du brouillon fait passer son ticket en In review, et celle
+qui est fusionnée le fait passer en Done par le `update-status` gardé ci-dessus. Les règles d’une cible qui n’est pas la branche par défaut s’appliquent sans changement : le corps porte une ligne
+`Resolves #<ticket>` par ticket (ou `Part of #<ticket>` pour une livraison partielle), et la tête nomme le ticket. Une pull request vers une branche qui n’est ni la cible des PR, ni la branche de
+release, ni une ligne est toujours rejetée, et le rejet nomme les motifs de ligne (`rc-{version}`, `milestone/{version}`, `stream/{name}`, ou ce que dit `workflow.branchNaming`).
+
+**Le ticket de release d’une ligne.** Une ligne de release (`rc-1.6.0`) reçoit des correctifs tardifs par les pull requests d’autres tickets. Leurs commits nomment leurs propres tickets : ils liaient
+donc aussi la branche RC à ces tickets et laissaient le ticket de release ambigu. Les tickets des pull requests fusionnées dans la branche RC elle-même ne comptent plus dans ce lien, qu’elles aient
+été fusionnées, squashées ou rebasées ; un commit poussé directement sur la branche compte toujours.
+
+**Limites.**
+
+- Une pull request qui résout plusieurs tickets vers une ligne ne fait avancer que le ticket de sa branche. Les autres sont refusés par leur nom dans le résumé et la vérification échoue, parce que les
+  garde-fous retrouvent la pull request propre d’un ticket par sa branche : livrez chacun avec une pull request à lui.
+- Une ligne amenée sur une autre (une ligne de release fusionnée dans la ligne de milestone suivante, une ligne de milestone qui atterrit sur la branche de travail) ne livre aucun ticket. Ces pull
+  requests relèvent de la cascade et de l’atterrissage des lignes, et ces vérifications les laissent telles qu’elles les ont trouvées.
+- L’Action exécute la CLI du workflow de la branche dans laquelle va la pull request. Une ligne créée avant cette mise à jour exécute donc sa propre CLI plus ancienne, qui refuse encore Done sur une
+  ligne : mettez la ligne à jour avec la branche de travail, ou lancez `update-status <ticket> Done` depuis un checkout qui a la nouvelle CLI.
 
 ## Prise en charge des outils
 
