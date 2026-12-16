@@ -8,6 +8,7 @@ import { isAllDefaultLanguages, resolveOutputLanguages } from '../language'
 import { localCiGateSummary } from '../local-ci-gate'
 import type { WorkflowConfig, WorkflowStatus } from '../types'
 import type { StatusCli, StatusDelegation, StatusDependencyScan, StatusLocalCi, StatusMoltenScan, StatusReport, StatusRouting, StatusRoutingState } from './collect'
+import { renderLinesAgent, renderLinesHuman } from './lines-render'
 import type { Precondition, PreconditionStatus } from './preconditions'
 
 export interface RenderPayload {
@@ -291,6 +292,8 @@ export function renderHuman(payload: RenderPayload): string {
       lines.push(`${chalk.gray('AI writes in:')} srs ${languages.srs}, tickets ${languages.tickets}, code comments ${languages.codeComments}`)
     }
   }
+  // Only a project with a line besides its working branch has the section (#1442)
+  if (report.lines) lines.push(...renderLinesHuman(report.lines))
   lines.push('')
   lines.push(chalk.bold('Preconditions'))
   for (const p of preconditions) {
@@ -345,6 +348,8 @@ export function renderJson(payload: RenderPayload): string {
     dependencyScan: report.dependencyScan ?? null,
     // Additive (#1103): the CLI that produced the report and, in the CLI's own repository, how its build stands
     cli: report.cli ?? null,
+    // Additive (#1442): the report of `sf workflow line list --json` with the open pull requests of each line, null for a project with no line besides its working branch
+    lines: report.lines ?? null,
     git: report.git,
     installedSkills: report.installedSkills,
     // Additive (#1107): the personal skills set against the project's, null without a manifest
@@ -414,6 +419,8 @@ export function renderAgentFriendly(payload: RenderPayload): string {
     lines.push(`- output language: srs ${languages.srs}, tickets ${languages.tickets}, code comments ${languages.codeComments}`)
   }
   lines.push('')
+  // Only a project with a line besides its working branch has the section (#1442)
+  if (report.lines) lines.push(...renderLinesAgent(report.lines), '')
   lines.push('## Preconditions')
   for (const p of preconditions) {
     lines.push(`- [${p.status}] ${p.description}${p.details ? ` — ${p.details}` : ''}`)
