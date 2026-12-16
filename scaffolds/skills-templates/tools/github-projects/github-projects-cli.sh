@@ -466,11 +466,14 @@ EOF
 # On a project with tools.srs.backend set, a ticket that carries a product requirement (a story, an epic) comes from
 # a drafted SRS page through the spawner. A ticket that maps to no SRS page passes when the project exempts its kind
 # (#1380): tools.srs.ticketGate.exempt, written only by `sf srs ticket-gate`, absent means bug and internal-task. The
-# kind is recorded on the ticket (srs-exempt: <kind>). Anything else needs the developer's --bypass-srs <reason>.
+# kind is recorded on the ticket (srs-exempt: <kind>). A ticket that drafts the SRS (--drafting, #1455) passes as a case
+# of its own: it carries its srs:* label from creation, so the drafting guards hold it. Neither is a hatch. Anything
+# else needs the developer's --bypass-srs <reason>.
 # ───────────────────────────────────────────────────────────────────────────
 
-# srs_ticket_kind <type> [complexity] [nature]: what the gate sees. A bug is the bug report type (issue) or a task of
-# complexity bug; an internal task is a task of nature internal. A story or an epic is never exempt.
+# srs_ticket_kind <type> [complexity] [internal]: what the gate sees. A bug is the bug report type (issue) or a task of
+# complexity bug; an internal task is a task created with --internal (or the developer's --nature internal). A story or
+# an epic is never exempt.
 srs_ticket_kind() {
   case "$1" in
     issue) echo bug ;;
@@ -501,9 +504,101 @@ srs_gate_refusal_tail() {
   exempt=$(jq -r '(.tools.srs.ticketGate.exempt // ["bug", "internal-task"]) | if length == 0 then "nothing" else join(", ") end' .saasfoundry.json 2>/dev/null) || exempt="nothing"
   echo "" >&2
   echo "  This is a $1. Without an SRS page this project creates: ${exempt} (sf srs ticket-gate status)." >&2
-  echo "  A bug is type issue or --complexity bug; an internal task is a task with --nature internal." >&2
+  echo "  A bug is type issue or --complexity bug; an internal task is a task with --internal." >&2
+  echo "  A ticket that drafts or amends the SRS is a task with --drafting <new|update>: it needs no SRS page." >&2
   developer_hatch_line "--bypass-srs <reason>"
   echo "  See .claude/skills/sf-workflow/SKILL.md → Critical rule 8." >&2
+}
+
+# ───────────────────────────────────────────────────────────────────────────
+# Drafting tickets and internal tasks (#1455)
+#
+# A ticket that drafts or amends the SRS cannot come from an SRS page: it writes it. --drafting <new|update> creates it
+# with its srs:new / srs:update label, applied by `gh issue create` itself, so no such ticket exists without the label
+# that puts it under the drafting guards (update-status refuses it every testing and review status; transition-drafting
+# drives it, and its spawning phase files the delivery tickets). --internal marks a task with the label `internal`: the
+# kind internal-task, which passes rule 8 only when the project exempts it. Neither label is a nature label: `internal`
+# skips no testing step, and nature:* stays the developer's.
+# ───────────────────────────────────────────────────────────────────────────
+
+INTERNAL_LABEL="internal"
+
+# parse_drafting <value>: the srs:* label of a --drafting value, or an error naming the two that exist.
+parse_drafting() {
+  case "$1" in
+    new | update) echo "srs:$1" ;;
+    *)
+      echo -e "${ERR_RED}Error: --drafting must be new (a new SRS page) or update (amend existing pages), got '$1'${ERR_NC}" >&2
+      return 1
+      ;;
+  esac
+}
+
+# check_marker_options <type> <drafting-label> <internal> <bypass-reason>: refuse what a drafting or an internal ticket
+# cannot be, before anything exists. Both are tasks; they are two cases, and neither needs the developer's hatch.
+check_marker_options() {
+  local type=$1 drafting=$2 internal=$3 bypass=$4 flag
+  [ -n "$drafting" ] || [ "$internal" = 1 ] || return 0
+  flag=$([ -n "$drafting" ] && echo "--drafting" || echo "--internal")
+  if [ "$type" != task ]; then
+    echo -e "${ERR_RED}Error: ${flag} makes a task (got '${type}'): use the type task${ERR_NC}" >&2
+    return 1
+  fi
+  if [ -n "$drafting" ] && [ "$internal" = 1 ]; then
+    echo -e "${ERR_RED}Error: --drafting and --internal are two kinds of ticket: give one${ERR_NC}" >&2
+    return 1
+  fi
+  if [ -n "$bypass" ]; then
+    echo -e "${ERR_RED}Error: ${flag} needs no --bypass-srs: rule 8 lets the ticket through on its own case${ERR_NC}" >&2
+    return 1
+  fi
+}
+
+# ensure_marker_label <label>: create the label on the repository when it is missing, quietly. The creation that
+# follows applies it, and fails, creating nothing, when the label still does not exist.
+ensure_marker_label() {
+  case "$1" in
+    srs:new) gh label create "srs:new" --color 3B82F6 --description "sf-srs: create a new Epic / FR spec from scratch" >/dev/null 2>&1 || true ;;
+    srs:update) gh label create "srs:update" --color F97316 --description "sf-srs: existing SRS page must be updated" >/dev/null 2>&1 || true ;;
+    "$INTERNAL_LABEL") gh label create "$INTERNAL_LABEL" --color C5DEF5 --description "Workflow: internal task, no user-visible change; not a nature label" >/dev/null 2>&1 || true ;;
+  esac
+}
+
+# drafting_note <label>: the paragraph every drafting ticket body opens with.
+drafting_note() {
+  local what="drafts a new SRS page"
+  [ "$1" = "srs:update" ] && what="amends existing SRS pages"
+  echo "> SRS drafting ticket (\`$1\`): it ${what} and delivers no code. It moves with \`workflow-cli.sh transition-drafting <ticket> <ai-draft|human-review|spawning|done>\`, never through the testing statuses, and its spawning phase files the delivery tickets."
+}
+
+# drafting_body <label> <title> [body]: the body of a drafting ticket, the note first, then the body given or a skeleton.
+drafting_body() {
+  drafting_note "$1"
+  echo ""
+  if [ -n "${3:-}" ]; then
+    printf '%s\n' "$3"
+    return 0
+  fi
+  cat <<EOF
+## Objective
+
+$([ "$1" = "srs:update" ] && echo "Amend" || echo "Draft") the SRS for ${2}.
+
+## SRS pages
+
+_List the feature, version and FR pages this ticket writes or amends._
+
+## Completion Criteria
+
+- The pages are written through \`srs-cli.sh\` and approved by the developer (human-review).
+- The delivery tickets are spawned from them (spawning).
+EOF
+}
+
+# marker_rule_line <drafting-label>: what let a drafting ticket through rule 8, said on creation.
+marker_rule_line() {
+  [ -n "$1" ] || return 0
+  echo "  (rule 8: SRS drafting ticket, $1: it writes the SRS, so it needs no SRS page; the drafting guards apply)"
 }
 
 # A ticket created as an exempt kind carries it as a comment, the audit trail of the gate. Best effort, like the bypass.
@@ -520,7 +615,7 @@ record_srs_exemption() {
 cmd_create_subtask() {
   if [ "$#" -lt 2 ]; then
     echo -e "${RED}Error: Missing arguments${NC}"
-    echo "Usage: $0 create-subtask <parent-number> <title> [body] [--type <epic|story|task|issue>] [--milestone <name>] [--ui] [--bypass-srs <reason>]"
+    echo "Usage: $0 create-subtask <parent-number> <title> [body] [--type <epic|story|task|issue>] [--milestone <name>] [--ui] [--internal] [--drafting <new|update>] [--bypass-srs <reason>]"
     exit 1
   fi
 
@@ -528,17 +623,30 @@ cmd_create_subtask() {
   # flags can appear anywhere in either --flag <value> or --flag=<value> form.
   # --type defaults to story (preserves current Story-shaped bodies).
   # --ui is a switch: it marks the subtask as a change of the user interface (#1305).
+  # --internal and --drafting <new|update> mark a task subtask for rule 8 (#1455).
   # We accept up to three positional args (parent, title, body).
   local -a POSITIONAL=()
   local BYPASS_SRS_REASON=""
   local TICKET_TYPE="story"
   local MILESTONE=""
-  local UI=0
+  local UI=0 INTERNAL=0 DRAFTING_LABEL=""
   while [ $# -gt 0 ]; do
     case "$1" in
       --ui)
         UI=1
         shift
+        ;;
+      --internal)
+        INTERNAL=1
+        shift
+        ;;
+      --drafting)
+        if [ -z "${2:-}" ] || [[ "${2}" == --* ]]; then
+          echo -e "${ERR_RED}Error: --drafting requires new or update${ERR_NC}" >&2
+          exit 1
+        fi
+        DRAFTING_LABEL=$(parse_drafting "$2") || exit 1
+        shift 2
         ;;
       --milestone=*)
         MILESTONE="${1#--milestone=}"
@@ -597,9 +705,10 @@ cmd_create_subtask() {
 
   if [ "${#POSITIONAL[@]}" -lt 2 ]; then
     echo -e "${RED}Error: Missing arguments${NC}"
-    echo "Usage: $0 create-subtask <parent-number> <title> [body] [--type <epic|story|task|issue>] [--milestone <name>] [--ui] [--bypass-srs <reason>]"
+    echo "Usage: $0 create-subtask <parent-number> <title> [body] [--type <epic|story|task|issue>] [--milestone <name>] [--ui] [--internal] [--drafting <new|update>] [--bypass-srs <reason>]"
     exit 1
   fi
+  check_marker_options "$TICKET_TYPE" "$DRAFTING_LABEL" "$INTERNAL" "$BYPASS_SRS_REASON" || exit 1
 
   PARENT_NUMBER="${POSITIONAL[0]}"
   TITLE="${POSITIONAL[1]}"
@@ -616,19 +725,24 @@ cmd_create_subtask() {
   # If no body was supplied, render a type-specific skeleton so the created
   # issue lands with the right section shape instead of an empty body.
   # Kept inline (no TS dependency) so the CLI stays pure-bash.
-  if [ -z "$BODY" ]; then
+  if [ -n "$DRAFTING_LABEL" ]; then
+    BODY=$(drafting_body "$DRAFTING_LABEL" "$TITLE" "$BODY")
+  elif [ -z "$BODY" ]; then
     BODY=$(render_skeleton_body "$TICKET_TYPE" "$TITLE")
   fi
 
   # Rule 8 — on an SRS project, a feature subtask flows through `srs-cli.sh spawn`
   # so it inherits an SRS page; a bug (--type issue) passes when the project
-  # exempts it (srs_gate_refuses). A subtask has no --nature: a task subtask is
-  # the kind `task`, exempt only when the developer widened the gate to it.
-  if srs_gate_refuses "$(srs_ticket_kind "$TICKET_TYPE")" "$BYPASS_SRS_REASON"; then
+  # exempts it (srs_gate_refuses), and so does a task created with --internal. A
+  # drafting subtask writes the SRS: it passes on its own case. Any other task
+  # subtask is the kind `task`, exempt only when the developer widened the gate to it.
+  local SRS_KIND
+  SRS_KIND=$(srs_ticket_kind "$TICKET_TYPE" "" "$([ "$INTERNAL" = 1 ] && echo internal)")
+  if [ -z "$DRAFTING_LABEL" ] && srs_gate_refuses "$SRS_KIND" "$BYPASS_SRS_REASON"; then
     echo -e "${ERR_RED}✗ Rule 8: this project has SRS enabled (tools.srs.backend=${SRS_BACKEND}).${ERR_NC}" >&2
     echo "  Feature subtasks must be spawned from a drafted SRS page via:" >&2
     echo "    .claude/skills/sf-srs/scripts/srs-cli.sh spawn --ticket <parent> --epic <page-url>" >&2
-    srs_gate_refusal_tail "$(srs_ticket_kind "$TICKET_TYPE")"
+    srs_gate_refusal_tail "$SRS_KIND"
     exit 2
   fi
 
@@ -637,6 +751,7 @@ cmd_create_subtask() {
     printf '%b  (bypassing rule 8 — reason: %s)%b\n' "${BLUE}" "${BYPASS_SRS_REASON}" "${NC}"
   fi
   [ -z "$SRS_EXEMPT_KIND" ] || echo "  (rule 8: srs-exempt: ${SRS_EXEMPT_KIND}, no SRS page needed)"
+  marker_rule_line "$DRAFTING_LABEL"
 
   PARENT_NODE_ID=$(gh issue view "$PARENT_NUMBER" --json id --jq ".id" 2>/dev/null)
   if [ -z "$PARENT_NODE_ID" ]; then
@@ -644,14 +759,23 @@ cmd_create_subtask() {
     exit 1
   fi
 
+  # The drafting or internal label is applied by the creation itself: no such subtask exists without it
+  local -a MARKER_ARGS=()
+  local MARKER_LABEL=$DRAFTING_LABEL
+  [ "$INTERNAL" = 1 ] && MARKER_LABEL=$INTERNAL_LABEL
+  if [ -n "$MARKER_LABEL" ]; then
+    ensure_marker_label "$MARKER_LABEL"
+    MARKER_ARGS=(--label "$MARKER_LABEL")
+  fi
+
   # Same rule as the push in create-pr (#603): a step whose failure changes the outcome is
   # read. `set -e` aborts on a failing substitution, but says nothing — and a create-subtask
   # that dies here leaves the operator believing a ticket exists.
   CREATE_STATUS=0
   if [ -n "$BODY" ]; then
-    ISSUE_URL=$(gh issue create --title "$FULL_TITLE" --body "$BODY") || CREATE_STATUS=$?
+    ISSUE_URL=$(gh issue create --title "$FULL_TITLE" --body "$BODY" ${MARKER_ARGS[@]+"${MARKER_ARGS[@]}"}) || CREATE_STATUS=$?
   else
-    ISSUE_URL=$(gh issue create --title "$FULL_TITLE") || CREATE_STATUS=$?
+    ISSUE_URL=$(gh issue create --title "$FULL_TITLE" ${MARKER_ARGS[@]+"${MARKER_ARGS[@]}"}) || CREATE_STATUS=$?
   fi
   if [ "$CREATE_STATUS" -ne 0 ] || [ -z "$ISSUE_URL" ]; then
     echo -e "${ERR_RED}✗ Could not create the issue (gh exit ${CREATE_STATUS}). No subtask exists.${ERR_NC}" >&2
@@ -846,16 +970,20 @@ cmd_create_epic() {
 # ───────────────────────────────────────────────────────────────────────────
 
 cmd_create_ticket() {
-  local usage="Usage: $0 create-ticket <story|task|issue> <title> [--body-file <file>] [--complexity <bug|low|medium|complex>] [--nature <user-facing|internal>] [--milestone <name>] [--ui] [--bypass-srs <reason>]"
+  local usage="Usage: $0 create-ticket <story|task|issue> <title> [--body-file <file>] [--complexity <bug|low|medium|complex>] [--nature <user-facing|internal>] [--milestone <name>] [--ui] [--internal] [--drafting <new|update>] [--bypass-srs <reason>]"
   local -a POSITIONAL=()
-  local BODY_FILE="" COMPLEXITY="" NATURE="" MILESTONE="" BYPASS_SRS_REASON="" UI=0
+  local BODY_FILE="" COMPLEXITY="" NATURE="" MILESTONE="" BYPASS_SRS_REASON="" UI=0 INTERNAL=0 DRAFTING="" DRAFTING_LABEL=""
   while [ $# -gt 0 ]; do
     case "$1" in
       --ui)
         UI=1
         shift
         ;;
-      --body-file | --complexity | --nature | --milestone | --bypass-srs)
+      --internal)
+        INTERNAL=1
+        shift
+        ;;
+      --body-file | --complexity | --nature | --milestone | --bypass-srs | --drafting)
         if [ -z "${2:-}" ] || [[ "${2}" == --* ]]; then
           echo -e "${ERR_RED}Error: $1 requires a value${ERR_NC}" >&2
           echo "$usage" >&2
@@ -867,6 +995,7 @@ cmd_create_ticket() {
           --nature) NATURE=$2 ;;
           --milestone) MILESTONE=$2 ;;
           --bypass-srs) BYPASS_SRS_REASON=$2 ;;
+          --drafting) DRAFTING=$2 ;;
         esac
         shift 2
         ;;
@@ -921,12 +1050,21 @@ cmd_create_ticket() {
     echo -e "${ERR_RED}Error: --body-file '${BODY_FILE}' does not exist${ERR_NC}" >&2
     exit 1
   fi
+  if [ -n "$DRAFTING" ]; then
+    DRAFTING_LABEL=$(parse_drafting "$DRAFTING") || exit 1
+  fi
+  check_marker_options "$TICKET_TYPE" "$DRAFTING_LABEL" "$INTERNAL" "$BYPASS_SRS_REASON" || exit 1
+  if [ "$INTERNAL" = 1 ] && [ "$NATURE" = user-facing ]; then
+    echo -e "${ERR_RED}Error: --internal marks a task with no user-visible change: it contradicts --nature user-facing${ERR_NC}" >&2
+    exit 1
+  fi
 
   # Rule 8 — same contract as create-subtask and create-epic; a bug and an
-  # internal task pass when the project exempts their kind
+  # internal task pass when the project exempts their kind, a drafting ticket
+  # on its own case (it writes the SRS)
   local SRS_KIND
-  SRS_KIND=$(srs_ticket_kind "$TICKET_TYPE" "$COMPLEXITY" "$NATURE")
-  if srs_gate_refuses "$SRS_KIND" "$BYPASS_SRS_REASON"; then
+  SRS_KIND=$(srs_ticket_kind "$TICKET_TYPE" "$COMPLEXITY" "$([ "$INTERNAL" = 1 ] && echo internal || echo "$NATURE")")
+  if [ -z "$DRAFTING_LABEL" ] && srs_gate_refuses "$SRS_KIND" "$BYPASS_SRS_REASON"; then
     echo -e "${ERR_RED}✗ Rule 8: this project has SRS enabled (tools.srs.backend=${SRS_BACKEND}).${ERR_NC}" >&2
     echo "  Feature tickets are spawned from a drafted SRS version page via:" >&2
     echo "    sf srs spawn --epic <feature-url> --version <version>" >&2
@@ -943,12 +1081,25 @@ cmd_create_ticket() {
     printf '%b  (bypassing rule 8 — reason: %s)%b\n' "${BLUE}" "${BYPASS_SRS_REASON}" "${NC}"
   fi
   [ -z "$SRS_EXEMPT_KIND" ] || echo "  (rule 8: srs-exempt: ${SRS_EXEMPT_KIND}, no SRS page needed)"
+  marker_rule_line "$DRAFTING_LABEL"
 
-  local ISSUE_URL TICKET_NUMBER CREATE_STATUS=0
-  if [ -n "$BODY_FILE" ]; then
-    ISSUE_URL=$(gh issue create --title "$TITLE" --body-file "$BODY_FILE") || CREATE_STATUS=$?
+  # The drafting or internal label is applied by the creation itself: no such ticket exists without it
+  local -a MARKER_ARGS=()
+  local MARKER_LABEL=$DRAFTING_LABEL
+  [ "$INTERNAL" = 1 ] && MARKER_LABEL=$INTERNAL_LABEL
+  if [ -n "$MARKER_LABEL" ]; then
+    ensure_marker_label "$MARKER_LABEL"
+    MARKER_ARGS=(--label "$MARKER_LABEL")
+  fi
+
+  local ISSUE_URL TICKET_NUMBER CREATE_STATUS=0 GIVEN_BODY=""
+  if [ -n "$DRAFTING_LABEL" ]; then
+    [ -z "$BODY_FILE" ] || GIVEN_BODY=$(cat "$BODY_FILE")
+    ISSUE_URL=$(gh issue create --title "$TITLE" --body "$(drafting_body "$DRAFTING_LABEL" "$TITLE" "$GIVEN_BODY")" "${MARKER_ARGS[@]}") || CREATE_STATUS=$?
+  elif [ -n "$BODY_FILE" ]; then
+    ISSUE_URL=$(gh issue create --title "$TITLE" --body-file "$BODY_FILE" ${MARKER_ARGS[@]+"${MARKER_ARGS[@]}"}) || CREATE_STATUS=$?
   else
-    ISSUE_URL=$(gh issue create --title "$TITLE" --body "$(render_skeleton_body "$TICKET_TYPE" "$TITLE")") || CREATE_STATUS=$?
+    ISSUE_URL=$(gh issue create --title "$TITLE" --body "$(render_skeleton_body "$TICKET_TYPE" "$TITLE")" ${MARKER_ARGS[@]+"${MARKER_ARGS[@]}"}) || CREATE_STATUS=$?
   fi
   if [ "$CREATE_STATUS" -ne 0 ] || [ -z "$ISSUE_URL" ]; then
     echo -e "${ERR_RED}✗ Could not create the issue (gh exit ${CREATE_STATUS}). Nothing was created.${ERR_NC}" >&2
@@ -3491,9 +3642,12 @@ print_usage() {
   echo "Available commands:"
   echo "  help | --help | -h                       Print this usage"
   echo "  create-ticket <story|task|issue> <title> [--body-file <f>] [--complexity <c>] [--nature <n>] [--milestone <m>] [--ui]"
+  echo "                [--internal | --drafting <new|update>]"
   echo "                                           Create a top-level ticket on the board in Backlog, typed and labelled"
   echo "  create-subtask <parent> <title> [body] [--type <epic|story|task|issue>] [--milestone <m>] [--ui]"
+  echo "                [--internal | --drafting <new|update>]"
   echo "                                           Create a sub-issue linked to parent (default type: story)"
+  echo "                                           --internal: an internal task; --drafting: a task that drafts the SRS"
   echo "  create-epic <title> [body]               Create a top-level Epic (no parent)"
   echo "  comment <ticket> <body-file|->           Record a note on the ticket"
   echo "  status <ticket>                          Read status from the project board"

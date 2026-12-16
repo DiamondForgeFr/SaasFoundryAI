@@ -5,10 +5,13 @@
  * kinds below, and the project decides which of them pass without the developer's `--bypass-srs` hatch:
  *
  * - `bug`: type `issue` (the bug report), or a `task` created with `--complexity bug`;
- * - `internal-task`: a `task` created with `--nature internal` (a harness or dependency upgrade, infrastructure);
+ * - `internal-task`: a `task` created with `--internal`, the `internal` label any session may set (#1455), or with the
+ *   developer's `--nature internal` (a harness or dependency upgrade, infrastructure);
  * - `task`: any `task`, whatever its nature. Not exempt by default; a team that does not label the nature widens to it.
  *
- * A story and an epic are never exempt: they hold the product requirements the SRS describes.
+ * A story and an epic are never exempt: they hold the product requirements the SRS describes. A ticket that drafts the
+ * SRS (`--drafting new|update`, #1455) is no kind of this list: it passes on its own case, whatever the list says,
+ * because it writes the SRS page instead of coming from one, and its `srs:*` label puts it under the drafting guards.
  *
  * The value lives in `tools.srs.ticketGate.exempt`, written only by `sf srs ticket-gate`; **absence means the default**
  * (`bug`, `internal-task`), so a project that already runs the harness gets the new behaviour through `sf update`

@@ -33,7 +33,7 @@ The statuses, each with its document to read before acting:
 - **SRS guard**: refuses a testing or review status for a ticket labelled `srs:*`, and fails open when labels cannot be read: `transition-drafting` ("SRS handoff").
 - **PR-merged guard**: refuses `→ Done` without a matching PR verified merged into the working branch (Epics and verified `nature:bundled-pr` children own none), and a parent or an Epic whose native children are not all `Done`.
 
-A guard refuses and the command it names does not fix it: stop, report the refusal and ask the developer. The escape hatches (the `SF_WORKFLOW_BYPASS_*` variables, `--bypass-srs`, `--bypass-reason`, `--skip-local-ci`) are the developer's to apply: an agent never sets one, and a guard hook refuses an agent's Bash call that sets one, labels the nature of its own ticket or (for a delegated agent) merges or marks a pull request ready. [escape-hatches.md](escape-hatches.md) catalogues what each switches off, when it is legitimate and the record to leave. The developer applies a hatch with `!` in Claude Code or from their own terminal, at the primary checkout.
+A guard refuses and the command it names does not fix it: stop, report the refusal and ask the developer. The escape hatches (the `SF_WORKFLOW_BYPASS_*` variables, `--bypass-srs`, `--bypass-reason`, `--skip-local-ci`) are the developer's to apply: an agent never sets one, and a guard hook refuses an agent's Bash call that sets one, labels the nature of its own ticket or (for a delegated agent) merges or marks a pull request ready. [escape-hatches.md](escape-hatches.md) catalogues what each switches off, when it is legitimate, the record to leave and how the developer applies it.
 
 ## Nature axis
 
@@ -75,7 +75,7 @@ A ticket labelled `srs:drafting`, `srs:update` or `srs:new` stays in the `In pro
 
 {{DRAFTING_STATUSES_LIST}}
 
-Stories under an SRS Epic come from the spawner, never from hand-written tickets: `workflow-cli.sh transition-drafting <parent> spawning --epic <feature> [--version <version>] [--milestone <release>] --reconciliation-plan <path>`. Preview with `--dry-run`, then rerun the same command without it. An `srs:update` ticket takes no plan and files one amendment Story. With `tools.srs.backend` set, `create-ticket`, `create-subtask` and `create-epic` exit 2 unless the kind is exempt (`sf srs ticket-gate`; default: a bug, type `issue` or `--complexity bug`, and a `task --nature internal`, logged as `srs-exempt: <kind>`) or the developer passes `--bypass-srs <reason>` ([escape-hatches.md](escape-hatches.md)).
+Stories under an SRS Epic come from the spawner, never from hand-written tickets: `workflow-cli.sh transition-drafting <parent> spawning --epic <feature> [--version <version>] [--milestone <release>] --reconciliation-plan <path>`. Preview with `--dry-run`, then rerun the same command without it. An `srs:update` ticket takes no plan and files one amendment Story. With `tools.srs.backend` set, `create-ticket`, `create-subtask` and `create-epic` exit 2 unless the ticket drafts the SRS (`task --drafting <new|update>`) or its kind is exempt (`sf srs ticket-gate`; default: a bug, type `issue` or `--complexity bug`, and a `task --internal`, logged as `srs-exempt: <kind>`), both without a hatch, or the developer passes `--bypass-srs <reason>` ([escape-hatches.md](escape-hatches.md)).
 
 A conversation turn that looks like a new requirement, or a change to a Functional Requirement, follows `sf-srs` → "Conversational eval hook".
 

@@ -17,14 +17,14 @@ Three axes on every ticket, each kept in one place:
 
 - **Status**: the Projects V2 `Status` field, the workflow phase. Never encode status in a label.
 - **Complexity**: the label `complexity: bug|low|medium|complex`, the rigor of each phase. Never on the board.
-- **Type**: the organisation-level issue type `sf-epic`/`sf-story`/`sf-task`/`sf-issue`, one set for every repository of the organisation; the `sf-` prefix keeps them apart from the organisation's own
-  types.
+- **Type**: the organisation-level issue type `sf-epic`/`sf-story`/`sf-task`/`sf-issue`; the `sf-` prefix keeps them apart from the organisation's own types.
 
 Ticket titles, bodies and comments follow `language.tickets` in `.saasfoundry.json` (English by default), never the language of the conversation.
 
 ## Commands
 
-- `create-ticket <story|task|issue> <title> [--body-file <f>] [--complexity <c>] [--nature <n>] [--milestone <m>] [--ui]`: a top-level ticket on the board in Backlog, with its issue type and labels.
+- `create-ticket <story|task|issue> <title> [--body-file <f>] [--complexity <c>] [--nature <n>] [--milestone <m>] [--ui] [--internal | --drafting <new|update>]`: a top-level ticket on the board in
+  Backlog, typed and labelled.
 - `create-epic <title> [body]`: a top-level Epic.
 - `create-subtask <parent> <title> [body] [--milestone <m>] [--ui]`: a native sub-issue of `<parent>`, typed, in the parent's milestone unless `--milestone` names another. A checkbox, a title prefix
   or a `gh issue create` makes no child: the parent's Done guard reads only the native links.
@@ -39,10 +39,10 @@ Ticket titles, bodies and comments follow `language.tickets` in `.saasfoundry.js
 
 ## Tickets on an SRS project
 
-With `tools.srs.backend` set in `.saasfoundry.json`, `create-ticket`, `create-subtask` and `create-epic` exit with code `2` unless the ticket comes from the SRS spawner (`sf-srs`), is of an exempt
-kind or carries `--bypass-srs <reason>`; a feature is drafted in the SRS first. Exempt by default (`sf srs ticket-gate`): a bug (`issue`, or `--complexity bug`) and a `task --nature internal`; the CLI
-posts `srs-exempt: <kind>` on it. The hatch is the developer's: [escape-hatches.md](../sf-workflow/escape-hatches.md) has its reasons. The CLI posts the reason, so use a grep-able token
-(`meta-srs-tooling`, `bootstrap-epic-<N>`).
+With `tools.srs.backend` set in `.saasfoundry.json`, `create-ticket`, `create-subtask` and `create-epic` exit with code `2` unless the ticket comes from the SRS spawner (`sf-srs`), drafts the SRS
+(`task --drafting <new|update>`, label `srs:*`), is of an exempt kind or carries `--bypass-srs <reason>`. Exempt by default (`sf srs ticket-gate`): a bug (`issue`, or `--complexity bug`) and a
+`task --internal` (label `internal`, no nature); the CLI posts `srs-exempt: <kind>`. No hatch for these. `--bypass-srs` is the developer's ([escape-hatches.md](../sf-workflow/escape-hatches.md)), with
+a grep-able reason (`meta-srs-tooling`, `bootstrap-epic-<N>`).
 
 ## Pull requests
 
