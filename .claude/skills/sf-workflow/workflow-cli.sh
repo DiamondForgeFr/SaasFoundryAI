@@ -3195,8 +3195,8 @@ case "$COMMAND" in
     #
     # It REPORTS. The transition has already succeeded above and nothing here can
     # undo it: no exit code is read, stderr is discarded, and a ticket carrying no
-    # milestone produces no output at all. A milestone never blocks a release, and
-    # it must not block a ticket either.
+    # milestone produces no output at all. A milestone reports: it must not block a
+    # ticket, and only the freeze or release of its line waits for it (#1436).
     if is_done_target "$TARGET" && milestone_supported "$WORKFLOW_TOOL"; then
       route_to_tool "$WORKFLOW_TOOL" milestone progress "$TICKET" 2>/dev/null || true
     fi
@@ -3272,6 +3272,13 @@ case "$COMMAND" in
           exit 1
         fi
         ;;
+      open-tickets)
+        if [[ -z "${1:-}" || "${1:-}" == --* ]]; then
+          echo "Usage: workflow-cli.sh milestone open-tickets <name> [--json]" >&2
+          echo "  The open tickets of a milestone, the ones sf workflow line gate waits for." >&2
+          exit 1
+        fi
+        ;;
       list|progress)
         : # no required arguments to validate here
         ;;
@@ -3285,11 +3292,13 @@ case "$COMMAND" in
         echo "  scope <name>                     the tickets it holds" >&2
         echo "  assign <ticket> <name>           put a ticket in a milestone" >&2
         echo "  of <ticket>                      the milestone a ticket is in (its title, or nothing)" >&2
+        echo "  open-tickets <name> [--json]     the open tickets of a milestone (what sf workflow line gate reads)" >&2
         echo "  associate <name> <version-page>  link an SRS version to a release" >&2
         echo "  readiness <name> [--acknowledge <reason>]   where the release stands" >&2
         echo "  progress <ticket>                where the release stands after that ticket closed" >&2
         echo "" >&2
-        echo "A milestone reports; it never blocks a release. See #542." >&2
+        echo "A milestone reports and blocks no ticket; only the freeze or release of its line waits for it" >&2
+        echo "(sf workflow line gate). See #542, #1436." >&2
         [[ "$SUB" == "help" ]] && exit 0
         exit 1
         ;;

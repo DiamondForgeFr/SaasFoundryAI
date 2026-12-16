@@ -75,19 +75,28 @@ if [ "$1" = "api" ]; then
   [ "$is_mutation" = "1" ] && exit 0
 
   # \`gh api --paginate --jq\` runs the filter on each page and prints the results one page after the other.
-  if [ "$paginate" = "1" ] && [ -n "\${FAKE_MILESTONE_PAGES:-}" ]; then
-    printf '%s' "$FAKE_MILESTONE_PAGES" | jq -c '.[]' | while read -r page; do
-      printf '%s' "$page" | jq -c "$jq_expr"
-    done
-    exit 0
+  if [ "$paginate" = "1" ]; then
+    pages=""
+    case "$target" in
+      */issues\\?*) [ -n "\${FAKE_ISSUES_FAIL:-}" ] && { echo "HTTP 502: bad gateway" >&2; exit 1; }; pages="\${FAKE_ISSUE_PAGES:-}" ;;
+      *) pages="\${FAKE_MILESTONE_PAGES:-}" ;;
+    esac
+    if [ -n "$pages" ]; then
+      printf '%s' "$pages" | jq -c '.[]' | while read -r page; do
+        printf '%s' "$page" | jq -c "$jq_expr"
+      done
+      exit 0
+    fi
   fi
 
   payload=""
   case "$target" in
     */issues/[0-9]*) [ -n "\${FAKE_ISSUE_FAIL:-}" ] && exit 1; payload="\${FAKE_ISSUE}" ;;
-    */issues\\?*) payload="\${FAKE_ISSUES:-[]}" ;;
+    */issues\\?*) [ -n "\${FAKE_ISSUES_FAIL:-}" ] && { echo "HTTP 502: bad gateway" >&2; exit 1; }; payload="\${FAKE_ISSUES:-[]}" ;;
     */milestones\\?*) [ -n "\${FAKE_MILESTONES_FAIL:-}" ] && { echo "HTTP 403: rate limit exceeded" >&2; exit 1; }; payload="\${FAKE_MILESTONES:-[]}" ;;
-    */milestones/*) payload=$(printf '%s' "\${FAKE_MILESTONES:-[]}" | jq -r '.[0] // {}') ;;
+    */milestones/*)
+      [ -n "\${FAKE_MILESTONE_FAIL:-}" ] && { echo "HTTP 404: not found" >&2; exit 1; }
+      payload=$(printf '%s' "\${FAKE_MILESTONES:-[]}" | jq -c --argjson n "\${target##*/}" '(map(select(.number == $n)) | .[0]) // .[0] // {}') ;;
     *) payload="[]" ;;
   esac
 
@@ -389,6 +398,261 @@ describe('github-projects-cli.sh milestone', () => {
     })
   })
 
+  // #1436 — the third read of the lines: the open tickets of a milestone, which the freeze and the release of its line wait for.
+  // The answer is exact or there is none: every failure is exit 1 with nothing on stdout, because "[]" would read as "nothing open".
+  describe('open-tickets', () => {
+    const issue = (number: number, over: Record<string, unknown> = {}) => ({
+      number,
+      title: `ticket ${number}`,
+      state: 'open',
+      html_url: `https://github.com/${REPO}/issues/${number}`,
+      ...over
+    })
+    const pullRequest = (number: number) => issue(number, { pull_request: { url: `https://api.github.com/repos/${REPO}/pulls/${number}` } })
+    const sandboxOf = (milestoneOver: Record<string, unknown>, issues: unknown[]) => sandbox([milestone({ number: 15, title: 'v1.6.0', ...milestoneOver })], issues)
+
+    it('prints one array of { ticket, title, url, parent } and nothing else on stdout', async () => {
+      const box = await sandboxOf({ open_issues: 2 }, [issue(1450, { parent_issue_url: `https://api.github.com/repos/${REPO}/issues/1431` }), issue(1451)])
+      try {
+        const res = await run(box, ['open-tickets', 'v1.6.0', '--json'])
+        expect(res.code).toBe(0)
+        expect(JSON.parse(res.stdout)).toEqual([
+          { ticket: '1450', title: 'ticket 1450', url: `https://github.com/${REPO}/issues/1450`, parent: '1431' },
+          { ticket: '1451', title: 'ticket 1451', url: `https://github.com/${REPO}/issues/1451`, parent: null }
+        ])
+        expect(res.stderr).toBe('')
+      } finally {
+        await box.cleanup()
+      }
+    })
+
+    it('gives the ticket and its parent as opaque strings: another adapter puts its own keys there', async () => {
+      const box = await sandboxOf({ open_issues: 1 }, [issue(1450, { parent_issue_url: `https://api.github.com/repos/${REPO}/issues/1431` })])
+      try {
+        const [only] = JSON.parse((await run(box, ['open-tickets', 'v1.6.0', '--json'])).stdout)
+        expect(typeof only.ticket).toBe('string')
+        expect(typeof only.parent).toBe('string')
+      } finally {
+        await box.cleanup()
+      }
+    })
+
+    it('lists issues only: a pull request that carries the milestone is not a ticket', async () => {
+      // the milestone counts both (open_issues is 3), the list holds both, and the pull request is dropped
+      const box = await sandboxOf({ open_issues: 3 }, [issue(1450), pullRequest(1460), issue(1451)])
+      try {
+        const res = await run(box, ['open-tickets', 'v1.6.0', '--json'])
+        expect(res.code).toBe(0)
+        expect((JSON.parse(res.stdout) as Array<{ ticket: string }>).map((entry) => entry.ticket)).toEqual(['1450', '1451'])
+      } finally {
+        await box.cleanup()
+      }
+    })
+
+    it('prints an empty array, exit 0, when the milestone holds no open ticket', async () => {
+      const box = await sandboxOf({ open_issues: 0 }, [])
+      try {
+        const res = await run(box, ['open-tickets', 'v1.6.0', '--json'])
+        expect(res.code).toBe(0)
+        expect(JSON.parse(res.stdout)).toEqual([])
+      } finally {
+        await box.cleanup()
+      }
+    })
+
+    it('asks for the open issues of the milestone by its number, every page of them', async () => {
+      const box = await sandboxOf({ open_issues: 0 }, [])
+      try {
+        await run(box, ['open-tickets', 'v1.6.0', '--json'])
+        expect(calls(box)).toContain('repos/FakeOrg/fake-repo/issues?milestone=15&state=open&per_page=100 --paginate')
+        expect(calls(box)).toContain('repos/FakeOrg/fake-repo/milestones/15')
+      } finally {
+        await box.cleanup()
+      }
+    })
+
+    it('reads every page of the open issues, so a hundred and first ticket is not lost', async () => {
+      const box = await sandboxOf({ open_issues: 3 }, [])
+      box.env.FAKE_ISSUE_PAGES = JSON.stringify([[issue(1), issue(2)], [issue(3)]])
+      try {
+        const res = await run(box, ['open-tickets', 'v1.6.0', '--json'])
+        expect(res.code).toBe(0)
+        expect((JSON.parse(res.stdout) as Array<{ ticket: string }>).map((entry) => entry.ticket)).toEqual(['1', '2', '3'])
+      } finally {
+        await box.cleanup()
+      }
+    })
+
+    it('finds a milestone beyond the hundredth: the lookup of its number reads every page too', async () => {
+      const box = await sandboxOf({ open_issues: 1 }, [issue(1450)])
+      box.env.FAKE_MILESTONE_PAGES = JSON.stringify([[milestone({ number: 1, title: 'v0.1.0' })], [milestone({ number: 15, title: 'v1.6.0' })]])
+      try {
+        const res = await run(box, ['open-tickets', 'v1.6.0', '--json'])
+        expect(res.code).toBe(0)
+        expect(calls(box)).toContain('milestones?state=all&per_page=100 --paginate')
+        expect((JSON.parse(res.stdout) as unknown[]).length).toBe(1)
+      } finally {
+        await box.cleanup()
+      }
+    })
+
+    it('exits 1 with nothing on stdout for a milestone that does not exist, never an empty array', async () => {
+      const box = await sandboxOf({ open_issues: 0 }, [])
+      try {
+        const res = await run(box, ['open-tickets', 'v9.9.9', '--json'])
+        expect(res.code).toBe(1)
+        expect(res.stdout).toBe('')
+        expect(res.stderr).toContain('No milestone named "v9.9.9"')
+      } finally {
+        await box.cleanup()
+      }
+    })
+
+    it('exits 1 with nothing on stdout when the milestones cannot be read', async () => {
+      const box = await sandboxOf({ open_issues: 0 }, [])
+      box.env.FAKE_MILESTONES_FAIL = '1'
+      try {
+        const res = await run(box, ['open-tickets', 'v1.6.0', '--json'])
+        expect(res.code).toBe(1)
+        expect(res.stdout).toBe('')
+        expect(res.stderr).toContain('could not read the milestones of FakeOrg/fake-repo')
+        expect(res.stderr).toContain('rate limit exceeded')
+      } finally {
+        await box.cleanup()
+      }
+    })
+
+    it('exits 1 with nothing on stdout when the milestone cannot be read', async () => {
+      const box = await sandboxOf({ open_issues: 0 }, [])
+      box.env.FAKE_MILESTONE_FAIL = '1'
+      try {
+        const res = await run(box, ['open-tickets', 'v1.6.0', '--json'])
+        expect(res.code).toBe(1)
+        expect(res.stdout).toBe('')
+        expect(res.stderr).toContain('could not read the milestone "v1.6.0"')
+      } finally {
+        await box.cleanup()
+      }
+    })
+
+    it('exits 1 with nothing on stdout when the open issues cannot be read', async () => {
+      const box = await sandboxOf({ open_issues: 2 }, [issue(1450), issue(1451)])
+      box.env.FAKE_ISSUES_FAIL = '1'
+      try {
+        const res = await run(box, ['open-tickets', 'v1.6.0', '--json'])
+        expect(res.code).toBe(1)
+        expect(res.stdout).toBe('')
+        expect(res.stderr).toContain('could not read the open tickets of "v1.6.0"')
+        expect(res.stderr).toContain('bad gateway')
+      } finally {
+        await box.cleanup()
+      }
+    })
+
+    it("exits 1 when GitHub's issue index lags: fewer issues listed than the milestone counts open, so a ticket is missing", async () => {
+      // an assignment shows in the milestone's count seconds before it shows in the list: a lag can only refuse, never pass
+      const box = await sandboxOf({ open_issues: 3 }, [issue(1450), issue(1451)])
+      try {
+        const res = await run(box, ['open-tickets', 'v1.6.0', '--json'])
+        expect(res.code).toBe(1)
+        expect(res.stdout).toBe('')
+        expect(res.stderr).toContain("GitHub's issue index has not caught up")
+        expect(res.stderr).toContain('it counts 3 open, the list holds 2')
+        expect(res.stderr).toContain('run it again in a moment')
+      } finally {
+        await box.cleanup()
+      }
+    })
+
+    it('counts the pull requests of the list against the milestone count before dropping them, so a lag cannot hide behind one', async () => {
+      // 3 open (two issues and a pull request), the list holds the pull request and one issue: an issue is missing
+      const box = await sandboxOf({ open_issues: 3 }, [issue(1450), pullRequest(1460)])
+      try {
+        const res = await run(box, ['open-tickets', 'v1.6.0', '--json'])
+        expect(res.code).toBe(1)
+        expect(res.stdout).toBe('')
+      } finally {
+        await box.cleanup()
+      }
+    })
+
+    it('prints one "#<ticket>  <title>" line per ticket without --json', async () => {
+      const box = await sandboxOf({ open_issues: 2 }, [issue(1450, { title: 'fix the gate' }), issue(1451, { title: 'document it' })])
+      try {
+        const res = await run(box, ['open-tickets', 'v1.6.0'])
+        expect(res.code).toBe(0)
+        expect(res.stdout).toBe('#1450\tfix the gate\n#1451\tdocument it\n')
+      } finally {
+        await box.cleanup()
+      }
+    })
+
+    it('prints nothing without --json when no ticket is open', async () => {
+      const box = await sandboxOf({ open_issues: 0 }, [])
+      try {
+        const res = await run(box, ['open-tickets', 'v1.6.0'])
+        expect(res.code).toBe(0)
+        expect(res.stdout).toBe('')
+      } finally {
+        await box.cleanup()
+      }
+    })
+
+    it('replaces the control characters of a title in the text a person reads, and leaves the JSON as written', async () => {
+      const title = 'red \u001b[31malert\u001b[0m'
+      const box = await sandboxOf({ open_issues: 1 }, [issue(1450, { title })])
+      try {
+        const text = await run(box, ['open-tickets', 'v1.6.0'])
+        expect(text.stdout).toBe('#1450\tred ?[31malert?[0m\n')
+        expect(text.stdout).not.toContain('\u001b')
+        expect((JSON.parse((await run(box, ['open-tickets', 'v1.6.0', '--json'])).stdout) as Array<{ title: string }>)[0].title).toBe(title)
+      } finally {
+        await box.cleanup()
+      }
+    })
+
+    it.each([
+      ['no name', ['open-tickets']],
+      ['only a flag', ['open-tickets', '--json']]
+    ])('refuses %s with its usage and no API call', async (_name, args) => {
+      const box = await sandboxOf({ open_issues: 0 }, [])
+      try {
+        const res = await run(box, args)
+        expect(res.code).toBe(1)
+        expect(res.stderr).toContain('milestone open-tickets <name> [--json]')
+        expect(res.stdout).toBe('')
+        expect(calls(box)).not.toContain('milestones')
+      } finally {
+        await box.cleanup()
+      }
+    })
+
+    it('refuses a flag it does not know, with no API call', async () => {
+      const box = await sandboxOf({ open_issues: 0 }, [])
+      try {
+        const res = await run(box, ['open-tickets', 'v1.6.0', '--yaml'])
+        expect(res.code).toBe(1)
+        expect(res.stderr).toContain('unknown flag --yaml')
+        expect(calls(box)).not.toContain('milestones')
+      } finally {
+        await box.cleanup()
+      }
+    })
+
+    it('is in the help and in the list of subcommands', async () => {
+      const box = await sandbox()
+      try {
+        const help = await runCli(box, ['help'])
+        expect(help.stdout).toContain('milestone open-tickets <name> [--json]')
+        expect(help.stdout).toContain('[{"ticket","title","url","parent"}]')
+        const unknown = await run(box, ['obliterate'])
+        expect(unknown.stderr).toContain('| open-tickets |')
+      } finally {
+        await box.cleanup()
+      }
+    })
+  })
+
   describe('create', () => {
     it('refuses a duplicate title with exit 2 and creates nothing', async () => {
       // Two releases sharing a milestone is a scope nobody can read afterwards.
@@ -595,7 +859,9 @@ describe('github-projects-cli.sh milestone', () => {
         const res = await run(box, ['readiness', 'v1.0.0'])
         expect(res.code).toBe(2)
         expect(res.stdout).toContain('9/12 closed (75%)')
-        expect(res.stderr).toContain('does not block the release')
+        // #1436: the report blocks nothing, and it says that an acknowledgement is no way past the gate of a line
+        expect(res.stderr).toContain('This blocks no ticket')
+        expect(res.stderr).toContain('an acknowledgement does not pass the gate of a line (sf workflow line gate)')
         expect(res.stderr).toContain('--acknowledge')
       } finally {
         await box.cleanup()
