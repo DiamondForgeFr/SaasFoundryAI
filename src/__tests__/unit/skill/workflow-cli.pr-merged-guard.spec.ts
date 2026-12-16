@@ -64,8 +64,16 @@ async function buildSandbox(
     syncCommitApiPayload?: string
     syncStatus?: string
     commits?: Record<string, string>
-    branchNaming?: { feature: string; fix: string; release: string }
+    branchNaming?: { feature: string; fix: string; release: string; milestone?: string; stream?: string }
     prTargetBranch?: string
+    /** The streams of the project (`workflow.lines.streams`), for the tickets that belong to a line (#1435). */
+    streams?: Array<{ name: string; label: string; milestones?: string[] }>
+    /** The labels the board answers for the ticket, besides `complexity: low`. */
+    labels?: string[]
+    /** The title of the milestone the board answers for the ticket; none when absent. */
+    milestone?: string
+    /** The board cannot say which milestone: `milestone of` fails, as an adapter older than this workflow CLI does. */
+    milestoneFails?: boolean
   } = {}
 ): Promise<{
   dir: string
@@ -95,7 +103,8 @@ async function buildSandbox(
           feature: 'feature/{N}-{description}',
           fix: 'fix/{N}-{description}',
           release: 'rc-{version}'
-        }
+        },
+        ...(options.streams === undefined ? {} : { lines: { streams: options.streams } })
       }
     })
   )
@@ -106,7 +115,12 @@ async function buildSandbox(
 printf '%s\\n' "$*" >> '${toolLogPath}'
 case "$1" in
   get-labels)
-    printf '%s\\n' "complexity: low"
+    printf '%s\\n' "complexity: low"${(options.labels ?? []).map((label) => ` '${label}'`).join('')}
+    ;;
+  milestone)
+    if [ "$2" = "of" ]; then
+${options.milestoneFails ? `      echo "Unknown milestone subcommand: of" >&2; exit 1` : `      printf '%s\\n' '${options.milestone ?? ''}'`}
+    fi
     ;;
   list-incomplete-children)
     printf '%s' '[]'
@@ -836,5 +850,244 @@ describe('sf-workflow CLI — PR-merged guard', () => {
     expect(res.code).toBe(0)
     const toolCalls = readLog(sandbox.toolLogPath).filter((l) => l.startsWith('update-status'))
     expect(toolCalls).toHaveLength(1)
+  })
+
+  // #1435 (FR-LINES-004) — a ticket of a milestone, or of a stream, is delivered when its pull request merges into the line
+  // of that milestone or stream, not only into the working branch. The line is the ticket's own, never another one's.
+  describe('a pull request merged into a line (#1435)', () => {
+    const mergedInto = (base: string, changes: Record<string, unknown> = {}) =>
+      JSON.stringify([{ number: 333, headRefName: 'feature/42-do-the-thing', baseRefName: base, isCrossRepository: false, body: '', mergedAt: '2026-09-09T10:00:00Z', ...changes }])
+    const doneMoves = () => readLog(sandbox.toolLogPath).filter((l) => l.startsWith('update-status'))
+    const SKYLODE = { name: 'skylode', label: 'stream: skylode', milestones: ['v2.0.0'] }
+
+    describe('is the ticket own line', () => {
+      it.each([
+        ['a milestone line', 'milestone/1.7.0', 'v1.7.0'],
+        ['a release line, to fix a milestone that was frozen', 'rc-1.6.0', 'v1.6.0'],
+        ['a release line named with a v', 'rc-v1.6.0', '1.6.0'],
+        ['a milestone line, whatever the build metadata of the title', 'milestone/1.7.0', 'v1.7.0+build.5']
+      ])('passes for %s (%s, milestone %s)', async (_label, base, milestone) => {
+        sandbox = await buildSandbox('[]', { mergedPrListPayload: mergedInto(base), milestone })
+        const res = await runCli(['update-status', '42', 'Done'], sandbox)
+        expect(res.code).toBe(0)
+        expect(res.stderr).toContain(`pull request #333 merged into ${base}`)
+        expect(doneMoves()).toHaveLength(1)
+      })
+
+      it('passes for the line of a stream the ticket carries the label of', async () => {
+        sandbox = await buildSandbox('[]', { mergedPrListPayload: mergedInto('stream/skylode'), streams: [SKYLODE], labels: ['stream: skylode'] })
+        const res = await runCli(['update-status', '42', 'Done'], sandbox)
+        expect(res.code).toBe(0)
+        expect(res.stderr).toContain('the line of the stream skylode')
+      })
+
+      it('passes for the line of a stream the milestone of the ticket belongs to', async () => {
+        sandbox = await buildSandbox('[]', { mergedPrListPayload: mergedInto('stream/skylode'), streams: [SKYLODE], milestone: 'v2.0.0' })
+        const res = await runCli(['update-status', '42', 'Done'], sandbox)
+        expect(res.code).toBe(0)
+        expect(doneMoves()).toHaveLength(1)
+      })
+
+      it('reads a custom milestone pattern and a custom release pattern', async () => {
+        const branchNaming = { feature: 'feature/{N}-{description}', fix: 'fix/{N}-{description}', release: 'candidate/{version}', milestone: 'train/{version}', stream: 'work/{name}' }
+        sandbox = await buildSandbox('[]', { branchNaming, mergedPrListPayload: mergedInto('train/1.7.0'), milestone: 'v1.7.0' })
+        expect((await runCli(['update-status', '42', 'Done'], sandbox)).code).toBe(0)
+        await sandbox.cleanup()
+        sandbox = await buildSandbox('[]', { branchNaming, mergedPrListPayload: mergedInto('candidate/1.7.0'), milestone: 'v1.7.0' })
+        expect((await runCli(['update-status', '42', 'Done'], sandbox)).code).toBe(0)
+        await sandbox.cleanup()
+        sandbox = await buildSandbox('[]', { branchNaming, streams: [SKYLODE], labels: ['stream: skylode'], mergedPrListPayload: mergedInto('work/skylode') })
+        expect((await runCli(['update-status', '42', 'Done'], sandbox)).code).toBe(0)
+      })
+
+      it('reads the branch of a milestone line by the pattern of the manifest, not by the default one', async () => {
+        const branchNaming = { feature: 'feature/{N}-{description}', fix: 'fix/{N}-{description}', release: 'rc-{version}', milestone: 'train/{version}' }
+        sandbox = await buildSandbox('[]', { branchNaming, mergedPrListPayload: mergedInto('milestone/1.7.0'), milestone: 'v1.7.0' })
+        const res = await runCli(['update-status', '42', 'Done'], sandbox)
+        expect(res.code).toBe(2)
+        expect(res.stderr).toContain('no verified merged PR')
+        expect(doneMoves()).toEqual([])
+      })
+
+      it('falls back to the default pattern when the manifest pattern has no {version}', async () => {
+        const branchNaming = { feature: 'feature/{N}-{description}', fix: 'fix/{N}-{description}', release: 'rc-{version}', milestone: 'train/{name}' }
+        sandbox = await buildSandbox('[]', { branchNaming, mergedPrListPayload: mergedInto('milestone/1.7.0'), milestone: 'v1.7.0' })
+        expect((await runCli(['update-status', '42', 'Done'], sandbox)).code).toBe(0)
+      })
+
+      it('counts the line when the same ticket has a pull request into the delivery branch as well, without asking the board', async () => {
+        const merged = JSON.stringify([
+          { number: 333, headRefName: 'feature/42-do-the-thing', baseRefName: 'milestone/1.8.0', isCrossRepository: false, body: '', mergedAt: '2026-09-09T10:00:00Z' },
+          { number: 334, headRefName: 'fix/42-carry', baseRefName: 'develop', isCrossRepository: false, body: '', mergedAt: '2026-09-09T11:00:00Z' }
+        ])
+        sandbox = await buildSandbox('[]', { mergedPrListPayload: merged, milestone: 'v1.7.0' })
+        expect((await runCli(['update-status', '42', 'Done'], sandbox)).code).toBe(0)
+        expect(readLog(sandbox.toolLogPath).filter((l) => l.startsWith('milestone of'))).toEqual([])
+      })
+    })
+
+    describe('is another ticket line', () => {
+      it('refuses a pull request merged into the line of another milestone, and names both', async () => {
+        sandbox = await buildSandbox('[]', { mergedPrListPayload: mergedInto('milestone/1.8.0'), milestone: 'v1.7.0' })
+        const res = await runCli(['update-status', '42', 'Done'], sandbox)
+        expect(res.code).toBe(2)
+        expect(res.stderr).toContain('no verified merged PR')
+        expect(res.stderr).toContain('#333 merged into milestone/1.8.0')
+        expect(res.stderr).toContain('version 1.8.0')
+        expect(res.stderr).toContain('the milestone v1.7.0')
+        expect(res.stderr).toContain('ask the developer')
+        expect(doneMoves()).toEqual([])
+      })
+
+      it('refuses the release line of another version', async () => {
+        sandbox = await buildSandbox('[]', { mergedPrListPayload: mergedInto('rc-1.5.1'), milestone: 'v1.6.0' })
+        const res = await runCli(['update-status', '42', 'Done'], sandbox)
+        expect(res.code).toBe(2)
+        expect(res.stderr).toContain('rc-1.5.1 is the line of version 1.5.1')
+      })
+
+      it('refuses a milestone line for a ticket of a stream, whose line is the stream branch', async () => {
+        sandbox = await buildSandbox('[]', { mergedPrListPayload: mergedInto('milestone/1.7.0'), streams: [SKYLODE], labels: ['stream: skylode'], milestone: 'v1.7.0' })
+        const res = await runCli(['update-status', '42', 'Done'], sandbox)
+        expect(res.code).toBe(2)
+        expect(res.stderr).toContain('the ticket belongs to the stream skylode')
+      })
+
+      it('refuses the line of another stream', async () => {
+        const other = { name: 'other', label: 'stream: other' }
+        sandbox = await buildSandbox('[]', { mergedPrListPayload: mergedInto('stream/other'), streams: [SKYLODE, other], labels: ['stream: skylode'] })
+        const res = await runCli(['update-status', '42', 'Done'], sandbox)
+        expect(res.code).toBe(2)
+        expect(res.stderr).toContain('stream/other is the line of the stream other')
+      })
+
+      it('refuses a stream line for a ticket that belongs to no stream', async () => {
+        sandbox = await buildSandbox('[]', { mergedPrListPayload: mergedInto('stream/skylode'), streams: [SKYLODE], milestone: 'v1.7.0' })
+        const res = await runCli(['update-status', '42', 'Done'], sandbox)
+        expect(res.code).toBe(2)
+        expect(res.stderr).toContain('the ticket belongs to the milestone v1.7.0')
+      })
+
+      it('refuses a ticket that belongs to several streams, whichever line it merged into', async () => {
+        const other = { name: 'other', label: 'stream: other' }
+        sandbox = await buildSandbox('[]', { mergedPrListPayload: mergedInto('stream/skylode'), streams: [SKYLODE, other], labels: ['stream: skylode', 'stream: other'] })
+        const res = await runCli(['update-status', '42', 'Done'], sandbox)
+        expect(res.code).toBe(2)
+        expect(res.stderr).toContain('several streams (other, skylode)')
+      })
+
+      it('refuses a line for a ticket that is in no milestone', async () => {
+        sandbox = await buildSandbox('[]', { mergedPrListPayload: mergedInto('milestone/1.7.0') })
+        const res = await runCli(['update-status', '42', 'Done'], sandbox)
+        expect(res.code).toBe(2)
+        expect(res.stderr).toContain('the ticket is in no milestone')
+      })
+
+      it('refuses a milestone that names no version', async () => {
+        sandbox = await buildSandbox('[]', { mergedPrListPayload: mergedInto('milestone/1.7.0'), milestone: 'next' })
+        const res = await runCli(['update-status', '42', 'Done'], sandbox)
+        expect(res.code).toBe(2)
+        expect(res.stderr).toContain('the milestone next of the ticket names no version')
+      })
+
+      it.each([
+        ['a branch whose capture is no version', 'milestone/next'],
+        ['a stream that the manifest does not declare', 'stream/ghost'],
+        ['a branch that no pattern names', 'integration'],
+        ['the branch another ticket was stacked on', 'feature/41-parent']
+      ])('does not take %s (%s) for a line', async (_label, base) => {
+        sandbox = await buildSandbox('[]', { mergedPrListPayload: mergedInto(base), milestone: 'v1.7.0' })
+        const res = await runCli(['update-status', '42', 'Done'], sandbox)
+        expect(res.code).toBe(2)
+        expect(res.stderr).toContain('no verified merged PR')
+        expect(res.stderr).toContain('or into its line')
+        expect(readLog(sandbox.toolLogPath).filter((l) => l.startsWith('milestone of'))).toEqual([])
+      })
+
+      it('takes a branch that matches two patterns for no line', async () => {
+        const branchNaming = { feature: 'feature/{N}-{description}', fix: 'fix/{N}-{description}', release: 'v-{version}', milestone: 'v-{version}' }
+        sandbox = await buildSandbox('[]', { branchNaming, mergedPrListPayload: mergedInto('v-1.7.0'), milestone: 'v1.7.0' })
+        const res = await runCli(['update-status', '42', 'Done'], sandbox)
+        expect(res.code).toBe(2)
+        expect(res.stderr).toContain('or into its line')
+      })
+
+      it.each([
+        ['one from another repository', { isCrossRepository: true }],
+        ['one from a branch that is not the ticket one', { headRefName: 'feature/43-other' }],
+        ['one that was never merged', { mergedAt: null }],
+        ['one that only resolves the ticket from another branch', { headRefName: 'feature/43-other', body: 'Resolves #42' }]
+      ])('does not count a pull request into a line: %s', async (_label, changes) => {
+        sandbox = await buildSandbox('[]', { mergedPrListPayload: mergedInto('milestone/1.7.0', changes), milestone: 'v1.7.0' })
+        const res = await runCli(['update-status', '42', 'Done'], sandbox)
+        expect(res.code).toBe(2)
+        expect(res.stderr).toContain('no verified merged PR')
+        expect(doneMoves()).toEqual([])
+      })
+
+      it('names every pull request that reached another line', async () => {
+        const merged = JSON.stringify([
+          { number: 333, headRefName: 'feature/42-do-the-thing', baseRefName: 'milestone/1.8.0', isCrossRepository: false, body: '', mergedAt: '2026-09-09T10:00:00Z' },
+          { number: 334, headRefName: 'fix/42-again', baseRefName: 'rc-1.9.0', isCrossRepository: false, body: '', mergedAt: '2026-09-09T11:00:00Z' }
+        ])
+        sandbox = await buildSandbox('[]', { mergedPrListPayload: merged, milestone: 'v1.7.0' })
+        const res = await runCli(['update-status', '42', 'Done'], sandbox)
+        expect(res.code).toBe(2)
+        expect(res.stderr).toContain('#333 merged into milestone/1.8.0')
+        expect(res.stderr).toContain('#334 merged into rc-1.9.0')
+      })
+
+      it('passes when one of several pull requests reached the own line', async () => {
+        const merged = JSON.stringify([
+          { number: 333, headRefName: 'feature/42-do-the-thing', baseRefName: 'milestone/1.8.0', isCrossRepository: false, body: '', mergedAt: '2026-09-09T10:00:00Z' },
+          { number: 334, headRefName: 'fix/42-again', baseRefName: 'milestone/1.7.0', isCrossRepository: false, body: '', mergedAt: '2026-09-09T11:00:00Z' }
+        ])
+        sandbox = await buildSandbox('[]', { mergedPrListPayload: merged, milestone: 'v1.7.0' })
+        const res = await runCli(['update-status', '42', 'Done'], sandbox)
+        expect(res.code).toBe(0)
+        expect(res.stderr).toContain('pull request #334 merged into milestone/1.7.0')
+      })
+    })
+
+    describe('what the board cannot say', () => {
+      it('refuses with the cause when the milestone cannot be read, and moves nothing', async () => {
+        sandbox = await buildSandbox('[]', { mergedPrListPayload: mergedInto('milestone/1.7.0'), milestoneFails: true })
+        const res = await runCli(['update-status', '42', 'Done'], sandbox)
+        expect(res.code).toBe(2)
+        expect(res.stderr).toContain('its milestone could not be read')
+        expect(res.stderr).toContain('milestone of')
+        expect(res.stderr).toContain('ask the developer')
+        expect(doneMoves()).toEqual([])
+      })
+
+      it('does not ask the board anything for a pull request merged into the delivery branch', async () => {
+        sandbox = await buildSandbox('[]', { mergedPrListPayload: mergedInto('develop'), milestoneFails: true })
+        const res = await runCli(['update-status', '42', 'Done'], sandbox)
+        expect(res.code).toBe(0)
+        expect(readLog(sandbox.toolLogPath).filter((l) => l.startsWith('milestone of'))).toEqual([])
+      })
+    })
+
+    describe('a pull request that is still open', () => {
+      it('still blocks Done, whatever line it targets', async () => {
+        sandbox = await buildSandbox('[{"number":334,"headRefName":"feature/42-do-the-thing","baseRefName":"milestone/1.7.0","isCrossRepository":false,"body":"","mergedAt":null}]', {
+          mergedPrListPayload: mergedInto('milestone/1.7.0', { number: 333 }),
+          milestone: 'v1.7.0'
+        })
+        const res = await runCli(['update-status', '42', 'Done'], sandbox)
+        expect(res.code).toBe(2)
+        expect(res.stderr).toContain('open PR (#334)')
+        expect(doneMoves()).toEqual([])
+      })
+    })
+
+    describe('the escape hatch', () => {
+      it('is left to the developer: the refusal names the guard and no variable', async () => {
+        sandbox = await buildSandbox('[]', { mergedPrListPayload: mergedInto('milestone/1.8.0'), milestone: 'v1.7.0' })
+        const res = await runCli(['update-status', '42', 'Done'], sandbox)
+        expect(res.stderr).not.toContain('SF_WORKFLOW_BYPASS_')
+        expect(res.stderr).toContain('PR merged guard')
+      })
+    })
   })
 })

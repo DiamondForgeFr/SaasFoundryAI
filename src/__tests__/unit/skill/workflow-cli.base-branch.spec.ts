@@ -66,6 +66,8 @@ interface Box {
   failing: (call: 'labels' | 'milestone of') => void
   /** The project has no SaaSFoundryAI CLI at all. */
   withoutCli: () => void
+  /** `gh` lists one merged pull request of the ticket, from `feature/<ticket>-work` into `base`, and no open one (#1435). */
+  mergedInto: (ticket: number, base: string) => void
   run: (args: string[]) => Promise<{ stdout: string; stderr: string; code: number }>
   /** What the adapter was asked, in order. */
   toolCalls: () => string[]
@@ -106,6 +108,9 @@ case "$1" in
     echo "fake create-pr: $*"
     exit 0
     ;;
+  list-incomplete-children) printf '%s' '[]' ;;
+  get-issue-type) printf '%s' '{"name":"sf-story"}' ;;
+  update-status) echo "✓ Ticket #$2 → $3" ;;
 esac
 exit 0
 `
@@ -127,6 +132,27 @@ exit "$code"
   )
   chmodSync(sfScript, 0o755)
 
+  // `gh` only answers the pull request lists the Done guard reads (none open, the merged ones from a file) and the one `ready-pr`
+  // reads to tell whether a release pull request is open into the release branch (#1436): none is open here
+  const fakeBin = path.join(dir, 'fake-bin')
+  mkdirSync(fakeBin, { recursive: true })
+  const ghScript = path.join(fakeBin, 'gh')
+  writeFileSync(
+    ghScript,
+    `#!/bin/bash
+data='${data}'
+if [ "$1 $2" = "pr list" ]; then
+  case " $* " in
+    *" --state merged "*) cat "$data/merged.json" 2>/dev/null || echo '[]' ;;
+    *) echo '[]' ;;
+  esac
+  exit 0
+fi
+exit 1
+`
+  )
+  chmodSync(ghScript, 0o755)
+
   const read = (file: string): string[] => {
     try {
       return readFileSync(path.join(data, file), 'utf8').split('\n').filter(Boolean)
@@ -134,12 +160,7 @@ exit "$code"
       return []
     }
   }
-  // #1436 — `ready-pr` lists the open pull requests into the release branch to tell whether one is a release pull request: none is open here
-  mkdirSync(path.join(dir, 'fake-bin'), { recursive: true })
-  const ghScript = path.join(dir, 'fake-bin/gh')
-  writeFileSync(ghScript, `#!/bin/sh\nif [ "$1 $2" = "pr list" ]; then printf '%s' '[]'; exit 0; fi\nexit 1\n`)
-  chmodSync(ghScript, 0o755)
-  const env: NodeJS.ProcessEnv = { ...fixture.env, PWD: dir, PATH: `${path.join(dir, 'fake-bin')}:${process.env.PATH}`, NO_COLOR: '1' }
+  const env: NodeJS.ProcessEnv = { ...fixture.env, PWD: dir, PATH: `${fakeBin}:${process.env.PATH ?? ''}`, NO_COLOR: '1' }
 
   const result: Box = {
     fixture,
@@ -167,6 +188,11 @@ exit "$code"
     },
     failing: (call) => writeFileSync(path.join(data, call === 'labels' ? 'fail-labels' : 'fail-milestone-of'), ''),
     withoutCli: () => rmSync(sfScript),
+    mergedInto: (ticket, base) =>
+      writeFileSync(
+        path.join(data, 'merged.json'),
+        JSON.stringify([{ number: 900, headRefName: `feature/${ticket}-work`, baseRefName: base, isCrossRepository: false, body: '', mergedAt: '2026-09-09T10:00:00Z' }])
+      ),
     run: async (args) => {
       try {
         const { stdout, stderr } = await execFileP(BASH, [CLI, ...args], { cwd: dir, env })
@@ -691,5 +717,77 @@ describe('workflow-cli milestone of (#1434)', () => {
     const run = await b.run(['milestone', 'help'])
 
     expect(run.stderr).toContain('of <ticket>')
+  })
+})
+
+// #1435 — the base a ticket branches from and the line its Done accepts are one answer: whatever `base-branch` prints for a
+// ticket, a pull request merged into it delivers the ticket. The two read the ticket the same way and the lines in different
+// ways (the resolver, then the manifest alone), so they are run against each other.
+describe('workflow-cli: the Done guard accepts the base-branch of the ticket (#1435)', () => {
+  let b: Box
+  beforeEach(() => {
+    b = box()
+    b.fixture.pushed('rc-1.5.1', 'milestone/1.7.0', 'stream/skylode')
+  })
+  afterEach(() => b.cleanup())
+
+  const delivered = async (): Promise<{ base: string; done: { code: number; stderr: string } }> => {
+    const base = (await b.run(['base-branch', '42'])).stdout.trim()
+    b.mergedInto(42, base)
+    return { base, done: await b.run(['update-status', '42', 'Done']) }
+  }
+
+  it.each([
+    ['a milestone line', 'v1.7.0', 'milestone/1.7.0'],
+    ['a release line', 'v1.5.1', 'rc-1.5.1']
+  ])('%s', async (_label, milestone, expected) => {
+    b.labels('complexity: low')
+    b.milestone(milestone)
+    b.report(reportOf(TRAIN))
+
+    const { base, done } = await delivered()
+
+    expect(base).toBe(expected)
+    expect(done.code).toBe(0)
+    expect(done.stderr).toContain(`merged into ${expected}`)
+  })
+
+  it.each([
+    ['its label', ['complexity: low', 'stream: skylode'], undefined],
+    ['its milestone', ['complexity: low'], 'Skylode alpha']
+  ])('a stream line, by %s', async (_label, labels, milestone) => {
+    b.manifest({ lines: { streams: [{ ...STREAM, milestones: ['Skylode alpha'] }] } })
+    b.labels(...labels)
+    if (milestone !== undefined) b.milestone(milestone)
+    b.report(reportOf(TRAIN))
+
+    const { base, done } = await delivered()
+
+    expect(base).toBe('stream/skylode')
+    expect(done.code).toBe(0)
+    expect(done.stderr).toContain('the line of the stream skylode')
+  })
+
+  it('a stream line named by a custom pattern', async () => {
+    b.fixture.pushed('streams/skylode')
+    b.manifest({ lines: { streams: [STREAM] }, branchNaming: { feature: 'feature/{N}-{description}', fix: 'fix/{N}-{description}', release: 'rc-{version}', stream: 'streams/{name}' } })
+    b.labels('complexity: low', 'stream: skylode')
+    b.report(reportOf(TRAIN))
+
+    const { base, done } = await delivered()
+
+    expect(base).toBe('streams/skylode')
+    expect(done.code).toBe(0)
+  })
+
+  it('the delivery branch, for a ticket that has no line', async () => {
+    b.labels('complexity: low')
+    b.milestone('v1.6.0')
+    b.report(reportOf(TRAIN))
+
+    const { base, done } = await delivered()
+
+    expect(base).toBe('develop')
+    expect(done.code).toBe(0)
   })
 })
