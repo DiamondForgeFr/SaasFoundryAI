@@ -167,7 +167,8 @@ sf workflow line list [--json] [--no-network] [--fetch] [--timeout <s>]
 The command reads the branches of the repository (this clone and `origin`) and the milestones through the ticket tool of the project (`workflow-cli.sh milestone list --state open --json`, then
 `--state closed` only when a branch names a version that has no open milestone). It changes nothing. A ticket tool with no milestone list leaves the lines deduced from the branch names, as
 `--no-network` does, and the report says so. MoltenTerm polls with `--no-network` and confirms with the network on demand, so that a slow or unreachable ticket tool never holds a poll. The table
-prints every branch, title and message with its control characters replaced by `?`.
+prints every branch, title and message with its control characters replaced by `?`. The JSON also counts how far each line is from the line before it, by content (`ahead` and `behind`, from the
+history of this clone, so `--no-network` has them too); the table leaves the counts to [`sf status`](./sf-status.md#lines).
 
 | Exit code | Meaning                                                                                                                    |
 | --------- | -------------------------------------------------------------------------------------------------------------------------- |

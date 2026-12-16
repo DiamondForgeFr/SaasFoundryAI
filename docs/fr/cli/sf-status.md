@@ -1,7 +1,8 @@
 # sf status
 
 Présentez l'état courant du projet SaaSFoundryAI et les préconditions du workflow : manifest, workflow, module SRS, Git, CLI qui répond, fichiers d'instructions des agents, routage, agents de palier,
-skills personnelles qui masquent celles du projet et, facultativement, CLI GitHub. Le rapport énonce des faits ; les règles pour le lire sont dans les instructions du projet.
+lignes de release, de milestone et de stream avec leurs pull requests ouvertes, skills personnelles qui masquent celles du projet et, facultativement, CLI GitHub. Le rapport énonce des faits ; les
+règles pour le lire sont dans les instructions du projet.
 
 ## Utilisation
 
@@ -261,6 +262,55 @@ Dans un projet où le harness installe un contrôle, la ligne dit aussi à qui e
 `--json` porte `choice` (`{ "scan", "decidedAt" }`) et `found` (`[{ "repository", "source": "workflow" | "declaration", "path", "check", "scanner" }]`). Avec des contrôles trouvés et aucun choix
 enregistré, la précondition `dependencyScan` est un `warn` dont la remédiation est de demander au développeur, puis de lancer `sf security scan keep` ou `sf security scan replace`. Elle ne lit que des
 fichiers locaux, donc elle tient avec `--no-network`, et elle disparaît une fois que le développeur a décidé, ainsi que dans un projet que le harness ne gère pas.
+
+### Lignes
+
+Dans un projet qui a une ligne en plus de sa branche de travail (une branche de release, de milestone ou de stream : voir [Trouver les lignes](/fr/guide/workflow-system#trouver-les-lignes)),
+`sf status` liste les lignes dans l'ordre où elles sortent : la ligne de release, la branche de travail, les lignes de milestone, puis les streams. Le rapport pour agents a une puce par ligne sous
+`## Lines`, le rapport humain les mêmes lignes sous `Lines`, et `--json` un objet `lines` :
+
+```text
+## Lines
+- release rc-1.6.0: milestone v1.6.0, due 2026-12-31; open PRs: #1450 (draft)
+- working develop: milestone v1.7.0, due 2027-01-31; 3 commits behind rc-1.6.0, 2 ahead; open PRs: #1452, #1453
+- milestone milestone/1.8.0: milestone v1.8.0, due 2027-02-28; not behind develop; open PRs: none
+- [warn] order-disagreement — The due dates order the open milestones 1.6.0, 1.8.0, 1.7.0, but their versions order them 1.6.0, 1.7.0, 1.8.0. The lines follow the due dates.
+  - remediation: Fix the due date of the milestone that is wrong on the forge (or its title, when the version is): …
+```
+
+Chaque ligne dit, dans cet ordre et seulement quand il y a quelque chose à dire :
+
+| Fait                 | Sens                                                                                                                                                                                                                                                     |
+| -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `milestone <titre>`  | Le milestone ouvert de la ligne avec son échéance (`no due date` s'il n'en a pas) ; pour la branche de travail, le milestone actif, ou `no active milestone` ; pour un stream, son libellé et les milestones qu'il possède                               |
+| `local only`         | La branche existe dans ce clone et pas sur `origin` (ou `origin only`) ; `branch not created yet` pour une branche de travail qui n'existe nulle part. Dit seulement quand elle n'est pas à la fois ici et sur `origin`                                  |
+| `3 commits behind X` | L'écart de la ligne avec la ligne qui la précède, par contenu : les commits de X dont le patch n'est pas sur la ligne, puis `, 2 ahead` pour ceux de la ligne. `not behind X` si rien ne manque ; `distance from X unknown` quand on ne peut pas le dire |
+| `open PRs: #1, #2`   | Les pull requests ouvertes dont la base est la branche de la ligne, la plus ancienne d'abord, `(draft)` quand elles le sont ; `none` ; `not read` quand la forge n'a pas été interrogée ou n'a pas répondu. Au-delà de cinq, on compte (`and 2 more`)    |
+
+**L'écart se mesure par contenu.** C'est le compte que fait `workflow-cli.sh content-behind`, avec la même primitive git (`git rev-list --left-right --count --cherry-pick --no-merges`), une fois pour
+chaque paire de lignes : un rebase donne à un commit un nouvel identifiant et un squash atterrit en un seul commit neuf, donc comparer les identifiants lirait du travail rebasé comme manquant. La
+ligne qui précède une ligne est celle au-dessus d'elle dans l'ordre ; un stream est hors du train de releases et se mesure à la branche de travail. Une ligne est lue comme `origin` l'a, à la date du
+dernier fetch, et comme ce clone l'a quand elle n'est qu'ici ; rien n'est récupéré, donc `--no-network` les compte tout de même. Une première ligne n'a pas d'écart, ni une branche qui n'existe nulle
+part, un historique que git ne sait pas lire, ou un clone superficiel, dont l'historique tronqué fausserait chaque compte : l'écart est alors `distance from X unknown`, et `null` dans `--json`.
+
+**Ce qu'il interroge.** Le résolveur une fois (les branches via git, les milestones via l'outil de tickets du projet : [`sf workflow line list`](./sf-workflow.md#trouver-les-lignes-line-list) donne le
+même rapport), et les pull requests ouvertes en un seul appel (`gh pr list --state open`, dix secondes au plus), seulement pour un projet dont le workflow est GitHub Projects et seulement quand il a
+des lignes. Une forge qui échoue, ne répond pas à temps ou répond autre chose laisse les pull requests `not read`, et une note sous les lignes dit pourquoi ; le statut n'échoue jamais pour cela.
+
+- **`--no-network`** n'interroge ni l'outil de tickets ni la forge. Les lignes sont déduites des noms de branches, dans l'ordre des versions, aucune n'est confirmée, chaque liste de pull requests dit
+  `not read`, et une note le dit. Les écarts sont toujours là : git est local. Le hook de début de session tourne avec `--no-network` : les pull requests se lisent quand vous lancez `sf status`
+  vous-même.
+- **Pas de ligne, pas de section.** Un projet dont la seule ligne est sa branche de travail n'a pas de section `Lines`, `lines` vaut `null` dans `--json`, et la forge n'est pas interrogée pour les
+  pull requests. Une branche qui correspond à un motif sans être une ligne (deux branches de release à la fois, un `milestone/next` égaré) est signalée par `sf workflow line list` ; elle ne crée pas
+  de section.
+- **Ce qui est dit.** Les erreurs (`[fail]`) et les avertissements (`[warn]`) du résolveur viennent après les lignes, chacun avec ce qu'il faut en faire, dont les avertissements d'ordre :
+  `order-disagreement` (les échéances et les versions ordonnent les milestones différemment) et `line-out-of-order` (une ligne du mauvais côté de la branche de travail). Les informations sont laissées
+  à `sf workflow line list`.
+- **Texte non fiable.** Une branche, un titre de milestone, un message et un titre de pull request sont écrits par celui qui les a poussés ou ouverts : les caractères de contrôle de chacun sont
+  remplacés par `?` et un nom est coupé à 80 caractères. Le rapport pour agents désigne une pull request par son numéro et n'en montre jamais le titre ; le rapport humain montre les deux.
+- **`--json`** porte `lines` : le rapport de `sf workflow line list --json` (voir [Trouver les lignes](/fr/guide/workflow-system#trouver-les-lignes)), dont `sources` gagne `pullRequests`
+  (`{ "source": "read" | "offline" | "unsupported" | "failed", "detail": string | null }`) et dont les lignes gagnent `pullRequests` (`[{ number, title, draft, url }]`, `null` quand elles n'ont pas
+  été lues). Une erreur qui empêche de lire les lignes s'affiche `{ "error": "…" }`, et le reste du statut continue.
 
 ### Skills personnelles
 

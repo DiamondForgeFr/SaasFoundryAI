@@ -372,7 +372,8 @@ remplace par `?` tout caractère de contrôle d’une branche, d’un titre ou d
 puisse pas réécrire le terminal ; le JSON porte les noms tels quels.
 
 **Le rapport.** `--json` imprime le rapport que décrit `schemas/lines.schema.json`, avec `schemaVersion` 1. Un champ n’est jamais renommé ni retiré sans nouveau `schemaVersion` ; un test garde le
-schéma et le code égaux. `ahead` et `behind`, les commits qu’une ligne a en plus de la ligne qui la précède et ceux qui lui manquent, valent `null` : ils ne sont pas encore calculés.
+schéma et le code égaux. `ahead` et `behind` sont les commits qu’une ligne a en plus de la ligne qui la précède et ceux qui lui manquent, comptés par contenu (ci-dessous) ; ils valent `null` quand on
+ne peut pas le dire.
 
 | Objet            | Champs                                                                                                     | Notes                                                                                                                  |
 | ---------------- | ---------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
@@ -382,6 +383,14 @@ schéma et le code égaux. `ahead` et `behind`, les commits qu’une ligne a en 
 | `line.milestone` | `title`, `version`, `dueOn`                                                                                | `dueOn` est la date UTC `AAAA-MM-JJ`, ou `null` ; `version` n’a pas de `v` initial                                     |
 | `line.stream`    | `name`, `label`, `milestones`                                                                              | le stream déclaré d’une ligne de stream, `null` pour les autres lignes                                                 |
 | `issue`          | `code`, `severity`, `message`, `remediation`, `branches`, `milestones`, `byDueDate`, `byVersion`, `reason` | `remediation` dit quoi faire ; `byDueDate` et `byVersion` ne sont renseignés que par `order-disagreement`              |
+
+**L’écart d’une ligne avec la ligne qui la précède.** `ahead` et `behind` lisent l’historique par contenu, comme le fait `workflow-cli.sh content-behind` : un rebase donne à un commit un nouvel
+identifiant et un squash atterrit en un seul commit neuf, donc comparer les identifiants lirait du travail rebasé comme manquant. `behind` est le nombre de commits hors fusion de la ligne qui précède
+dont le patch n’est pas sur la ligne, `ahead` l’inverse, comptés par un seul appel `git rev-list --left-right --count --cherry-pick --no-merges` pour chaque paire de lignes. La ligne qui précède une
+ligne est celle au-dessus d’elle dans l’ordre ; un stream, qui est hors du train de releases, se mesure à la branche de travail. Une ligne est lue comme `origin` l’a, à la date du dernier fetch
+(`--fetch` récupère d’abord ce que d’autres ont poussé), et comme ce clone l’a quand elle n’est qu’ici. Rien n’est récupéré, et `--no-network` les compte tout de même : git est local. Les deux valent
+`null` pour la première ligne, pour une branche qui n’existe encore nulle part, quand git ne peut pas répondre, et dans un clone superficiel, dont l’historique tronqué fausserait chaque compte.
+[`sf status`](/fr/cli/sf-status#lignes) montre les mêmes écarts.
 
 **Les problèmes.** Chaque problème a un code, une sévérité et une remédiation.
 

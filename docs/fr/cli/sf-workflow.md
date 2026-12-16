@@ -170,7 +170,8 @@ sf workflow line list [--json] [--no-network] [--fetch] [--timeout <s>]
 La commande lit les branches du dépôt (ce clone et `origin`) et les milestones par l'outil de tickets du projet (`workflow-cli.sh milestone list --state open --json`, puis `--state closed` seulement
 quand une branche nomme une version qui n'a pas de milestone ouverte). Elle ne modifie rien. Un outil de tickets sans liste de milestones laisse les lignes déduites des noms de branches, comme
 `--no-network`, et le rapport le dit. MoltenTerm interroge avec `--no-network` et confirme avec le réseau à la demande, pour qu'un outil de tickets lent ou injoignable ne retienne jamais une
-interrogation. Le tableau imprime chaque branche, titre et message avec ses caractères de contrôle remplacés par `?`.
+interrogation. Le tableau imprime chaque branche, titre et message avec ses caractères de contrôle remplacés par `?`. Le JSON compte aussi l'écart de chaque ligne avec la ligne qui la précède, par
+contenu (`ahead` et `behind`, lus dans l'historique de ce clone, donc présents aussi avec `--no-network`) ; le tableau laisse ces comptes à [`sf status`](./sf-status.md#lignes).
 
 | Code de sortie | Sens                                                                                                                                         |
 | -------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |

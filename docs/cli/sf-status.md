@@ -1,7 +1,8 @@
 # sf status
 
-Report the current SaaSFoundryAI project state and workflow preconditions (manifest, workflow, SRS module, git, optional GitHub CLI, the CLI that answers, agent instruction files, routing, tier agents
-and personal skills that shadow the project's). The report states facts; the rules for reading it are in the project instructions.
+Report the current SaaSFoundryAI project state and workflow preconditions (manifest, workflow, SRS module, git, optional GitHub CLI, the CLI that answers, agent instruction files, routing, tier
+agents, the release, milestone and stream lines with their open pull requests, and personal skills that shadow the project's). The report states facts; the rules for reading it are in the project
+instructions.
 
 ## Usage
 
@@ -250,6 +251,52 @@ In a project the harness installs a scan in, the line also says whose scan the p
 `--json` carries `choice` (`{ "scan", "decidedAt" }`) and `found` (`[{ "repository", "source": "workflow" | "declaration", "path", "check", "scanner" }]`). With scans found and no choice recorded, the
 `dependencyScan` precondition is a `warn` whose remediation is to ask the developer, then run `sf security scan keep` or `sf security scan replace`. It reads local files only, so it holds with
 `--no-network`, and it is absent once the developer decided, and in a project the harness does not manage.
+
+### Lines
+
+On a project that has a line besides its working branch (a release, milestone or stream branch: see [Finding the lines](/guide/workflow-system#finding-the-lines)), `sf status` lists the lines in the
+order they ship in: the release line, the working branch, the milestone lines, then the streams. The agent-friendly report has one bullet per line under `## Lines`, the human report the same lines
+under `Lines`, and `--json` a `lines` object:
+
+```text
+## Lines
+- release rc-1.6.0: milestone v1.6.0, due 2026-12-31; open PRs: #1450 (draft)
+- working develop: milestone v1.7.0, due 2027-01-31; 3 commits behind rc-1.6.0, 2 ahead; open PRs: #1452, #1453
+- milestone milestone/1.8.0: milestone v1.8.0, due 2027-02-28; not behind develop; open PRs: none
+- [warn] order-disagreement — The due dates order the open milestones 1.6.0, 1.8.0, 1.7.0, but their versions order them 1.6.0, 1.7.0, 1.8.0. The lines follow the due dates.
+  - remediation: Fix the due date of the milestone that is wrong on the forge (or its title, when the version is): …
+```
+
+Each line says, in this order and only when there is something to say:
+
+| Fact                 | Meaning                                                                                                                                                                                                                                 |
+| -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `milestone <title>`  | The open milestone of the line with its due date (`no due date` when it has none); for the working branch, the active milestone, or `no active milestone`; for a stream, its label and the milestones it owns                           |
+| `local only`         | The branch exists in this clone and not on `origin` (or `origin only`); `branch not created yet` for a working branch that exists nowhere. Said only when it is not both here and on `origin`                                           |
+| `3 commits behind X` | How far the line is from the line before it, by content: the commits of X whose patch is not on the line, then `, 2 ahead` for the line's own. `not behind X` when nothing is missing; `distance from X unknown` when it cannot be told |
+| `open PRs: #1, #2`   | The open pull requests whose base is the branch of the line, oldest first, `(draft)` when they are; `none`; `not read` when the forge was not asked or did not answer. More than five are counted (`and 2 more`)                        |
+
+**The distance is by content.** It is the count `workflow-cli.sh content-behind` makes, from the same git primitive (`git rev-list --left-right --count --cherry-pick --no-merges`), once for each pair
+of lines: a rebase gives a commit a new id and a squash lands a ticket as one new commit, so comparing ids would read rebased work as missing. The line before a line is the one above it in the order;
+a stream is outside the release train and is measured against the working branch. A line is read as `origin` has it, as of the last fetch, and as this clone has it when it is only here; nothing is
+fetched, so `--no-network` counts them all the same. A first line has no distance, and neither has a branch that exists nowhere, a history git cannot read, or a shallow clone, whose cut-off history
+would make every count wrong: the distance is then `distance from X unknown`, and `null` in `--json`.
+
+**What it asks.** The resolver once (the branches from git, the milestones through the ticket tool of the project: [`sf workflow line list`](./sf-workflow.md#finding-the-lines-line-list) is the same
+report), and the open pull requests in one call (`gh pr list --state open`, ten seconds at most), only for a project whose workflow is GitHub Projects and only when it has lines. A forge that fails,
+does not answer in time or answers something unexpected leaves the pull requests `not read`, and a note under the lines says why; the status never fails on it.
+
+- **`--no-network`** asks neither the ticket tool nor the forge. The lines are deduced from the branch names, in version order, none is confirmed, every pull request list reads `not read`, and one
+  note says so. The distances are still there: git is local. The session-start hook runs with `--no-network`, so the pull requests are read when you run `sf status` yourself.
+- **No line, no section.** A project whose only line is its working branch has no `Lines` section, `lines` is `null` in `--json`, and the forge is not asked for pull requests. A branch that matches a
+  pattern and is no line (two release branches at once, a stray `milestone/next`) is reported by `sf workflow line list`; it makes no section of its own.
+- **What is said.** The errors (`[fail]`) and the warnings (`[warn]`) of the resolver come after the lines, each with what to do about it, the order warnings among them: `order-disagreement` (the due
+  dates and the versions order the milestones differently) and `line-out-of-order` (a line on the wrong side of the working branch). The information is left to `sf workflow line list`.
+- **Untrusted text.** A branch, a milestone title, a message and a pull request title are written by whoever pushed or opened them: the control characters of each are replaced by `?` and a name is cut
+  at 80 characters. The agent-friendly report names a pull request by its number and never shows its title; the human report shows both.
+- **`--json`** carries `lines`: the report of `sf workflow line list --json` (see [Finding the lines](/guide/workflow-system#finding-the-lines)), whose `sources` gain `pullRequests`
+  (`{ "source": "read" | "offline" | "unsupported" | "failed", "detail": string | null }`) and whose lines gain `pullRequests` (`[{ number, title, draft, url }]`, `null` when they were not read). An
+  error that stops the lines from being read shows as `{ "error": "…" }`, and the rest of the status goes on.
 
 ### Personal skills
 
