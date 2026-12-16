@@ -195,10 +195,10 @@
     },
     {
       "id": "milestones",
-      "summary": "A milestone reports and never blocks a release",
+      "summary": "A milestone reports; only the freeze or release of its line waits for its open tickets",
       "owner": "SKILL.md",
       "tier": "reference",
-      "tokens": ["workflow-cli.sh milestone create|list|show|scope|assign|associate", "never blocks a release", "Epic #542"],
+      "tokens": ["workflow-cli.sh milestone create|list|show|scope|assign|associate", "blocks only its line's freeze or release", "sf workflow line gate"],
       "source": "workflow-cli.milestone.spec.ts"
     },
     {

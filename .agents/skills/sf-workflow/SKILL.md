@@ -156,8 +156,8 @@ Several tickets in one PR, a stacked PR, a release ticket or the review listener
   skill the manifest names (`.claude/skills/sf-tool-github-projects/SKILL.md` for GitHub Projects).
 - An empty repository has no branch to start from and no PR to merge: `workflow-cli.sh bootstrap <ticket>` commits the setup on the main branch, creates the working branch and closes that first
   ticket. The Done guard accepts only the ticket the repository's single root commit names.
-- A release scope is a milestone: `workflow-cli.sh milestone create|list|show|scope|assign|associate`. A version is associated to a release, never equal to it: one milestone per release, and several
-  SRS version pages may point at it. A milestone reports where the scope stands and never blocks a release (Epic #542).
+- A release scope is a milestone: `workflow-cli.sh milestone create|list|show|scope|assign|associate`. A version is associated to a release, never equal to it: one milestone per release, many SRS
+  version pages may point at it. A milestone blocks only its line's freeze or release (`sf workflow line gate`).
 - Before a command expected to take more than ~5 seconds (test suites, builds, commit and push hooks, Docker scenarios), say in one sentence what runs and for how long. Over ~60 seconds, run it in the
   background and stream its progress markers (`tail -f <log> | grep -E --line-buffered "PASS|FAIL|\[sf-progress\]"`), then report the outcome with numbers.
 
