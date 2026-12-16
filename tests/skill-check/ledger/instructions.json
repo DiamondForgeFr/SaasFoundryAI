@@ -39,7 +39,7 @@
       "owner": "AGENTS.md",
       "region": "generated",
       "tier": "reference",
-      "tokens": ["## Parallel implementation and Git worktrees", "git worktree add <path> -b <branch> origin/<workingBranch>", "workflow.workingBranch"],
+      "tokens": ["## Parallel implementation and Git worktrees", "git worktree add <path> -b <branch> origin/<base>", "workflow.workingBranch"],
       "source": "agent-instructions.spec.ts"
     },
     {

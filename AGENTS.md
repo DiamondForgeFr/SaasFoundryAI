@@ -322,10 +322,10 @@ separate worktrees. The recorded delegation authorizes ticket delivery only: for
 parallel writing stream, and for tickets when it is not `allowed` or the current request says
 otherwise, propose this execution shape and wait for the answer.
 
-Open a worktree from the configured working branch (`workflow.workingBranch` in
-`.saasfoundry.json`; never hardcode a branch name). A host with native worktrees opens it for its
-delegate; any other runs `git fetch origin`, then
-`git worktree add <path> -b <branch> origin/<workingBranch>`, and hands the delegate its path.
+Open a worktree from the base of its ticket (`workflow-cli.sh base-branch <ticket>`: its line, else
+`workflow.workingBranch`; never hardcode a branch name). A host with native worktrees opens it for
+its delegate; any other runs `git fetch origin`, then
+`git worktree add <path> -b <branch> origin/<base>`, and hands the delegate its path.
 A new worktree has no installed dependencies, so the commit hooks fail or do not run there:
 whoever builds in it installs them first (`npm ci` in an npm project).
 

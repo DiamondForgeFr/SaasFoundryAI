@@ -1,6 +1,6 @@
 # Pull requests beyond one ticket, one branch
 
-Pull requests beyond the plain one-ticket one. `SKILL.md` ("Draft PR lifecycle") holds the rule for every ticket.
+The rule for every ticket is in `SKILL.md` ("Draft PR lifecycle").
 
 ## One pull request, several tickets
 
@@ -11,9 +11,13 @@ move, naming the cause.
 
 ## A stacked pull request
 
-A ticket's own pull request is found by its head branch (`feature/<N>-…`, `fix/<N>-…`), whatever it targets: stacked on another ticket's branch, or into a work stream, it is still the ticket's pull
-request for `ai-status`, `ready-pr`, `draft-pr`, `local-ci-gate`, the PR-state guard and the PR-merged guard's open-PR check. It must come from this repository and not target the release branch. With
-several open, `update-status` checks each and names those that fail; `ready-pr`, `draft-pr`, `local-ci-gate` take `--pr <number>`. The PR-merged guard still asks for a merge into the delivery branch.
+A ticket's own pull request is found by its head branch (`feature/<N>-…`, `fix/<N>-…`), whatever it targets: stacked on another ticket's branch, or into a line or a work stream, it is still the
+ticket's pull request for `ai-status`, `ready-pr`, `draft-pr`, `local-ci-gate`, the PR-state guard and the PR-merged guard's open-PR check. It must come from this repository and not target the release
+branch. With several open, `update-status` checks each and names those that fail; `ready-pr`, `draft-pr`, `local-ci-gate` take `--pr <number>`. The PR-merged guard still asks for a merge into the
+delivery branch.
+
+`create-pr` opens a ticket of a stream or a milestone with a line against that line, which `workflow-cli.sh base-branch <ticket>` prints. Lines that cannot be told fall back to the PR target with a
+warning; a line missing from origin refuses the pull request.
 
 ## A release ticket
 

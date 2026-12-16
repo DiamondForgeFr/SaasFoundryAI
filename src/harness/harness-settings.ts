@@ -47,6 +47,10 @@ export const HARNESS_ALLOWED_COMMANDS: readonly string[] = [
   // Where work stands by its content, whatever became of its commits (#1441): both only read git and the pull requests.
   `Bash(${WORKFLOW_CLI} work-present *)`,
   `Bash(${WORKFLOW_CLI} content-behind *)`,
+  // The branch a ticket starts from and its pull request targets (#1434), read from the lines (#1433): both only read, and change nothing.
+  `Bash(${WORKFLOW_CLI} base-branch *)`,
+  'Bash(sf workflow line list)',
+  'Bash(sf workflow line list *)',
   `Bash(${WORKFLOW_CLI} help)`,
   `Bash(${BOARD_CLI} help)`,
   ...['status', 'get-ticket', 'get-labels', 'get-complexity', 'get-parent', 'get-issue-type', 'list', 'list-incomplete-children'].map((command) => `Bash(${BOARD_CLI} ${command} *)`),

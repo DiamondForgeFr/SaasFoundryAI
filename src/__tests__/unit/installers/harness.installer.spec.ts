@@ -120,6 +120,15 @@ describe('harness installer', () => {
       )
     })
 
+    // #1434 — the base of a ticket and the lines it is read from: the brief of a delegation runs them before any code
+    it('allows base-branch of the workflow CLI and the lines report, read-only', () => {
+      expect(HARNESS_ALLOWED_COMMANDS).toEqual(
+        expect.arrayContaining(['Bash(.claude/skills/sf-workflow/workflow-cli.sh base-branch *)', 'Bash(sf workflow line list)', 'Bash(sf workflow line list *)'])
+      )
+      // the commands that create or change a line are not read-only: none of them is allowed
+      expect(HARNESS_ALLOWED_COMMANDS.filter((entry) => entry.includes('workflow line')).every((entry) => entry.includes('line list'))).toBe(true)
+    })
+
     it('allows only read-only harness commands, never ones that change a ticket, board or PR', () => {
       expect(HARNESS_ALLOWED_COMMANDS).toContain('Bash(.claude/skills/sf-workflow/workflow-cli.sh status *)')
       for (const mutating of ['update-status', 'create-subtask', 'create-ticket', 'create-pr', 'ready-pr', 'draft-pr', 'comment', 'milestone'])
