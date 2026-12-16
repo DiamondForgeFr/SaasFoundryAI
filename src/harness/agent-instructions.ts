@@ -149,7 +149,7 @@ Open a worktree from the base of its ticket (\`workflow-cli.sh base-branch <tick
 its delegate; any other runs \`git fetch origin\`, then
 \`git worktree add <path> -b <branch> origin/<base>\`, and hands the delegate its path.
 A new worktree has no installed dependencies, so the commit hooks fail or do not run there:
-whoever builds in it installs them first (\`npm ci\` in an npm project).
+whoever builds in it runs \`sf worktree deps\` (a clone, else \`npm ci\`).
 
 The primary checkout is shared: agents of several hosts and the developer may work in one folder.
 Never change its branch, which stays on the working branch, and never stash, restore or discard

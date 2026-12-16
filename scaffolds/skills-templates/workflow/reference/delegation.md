@@ -19,9 +19,8 @@ Name a **task kind** from the routing grid, never a model or an agent type:
 | `review`             | Examine (security, logic, performance) and diff review                              |
 | `terminal-ci`        | Shell, build and CI work, long test runs                                            |
 
-1. **Resolve the tier.** Run `sf agents route --task <kind> --provider <current-agent>` (`claude-code`, `codex` or `kimi`) and hand the work to the `sf-<tier>` agent it names: that agent carries its
-   own model and effort. A route that prints `alias <name>` (Kimi Code binds no model in an agent file) is the one exception: pass that alias, copied from the route and never composed, as the `model`
-   of the delegation call.
+1. **Resolve the tier.** Run `sf agents route --task <kind> --provider <current-agent>` (`claude-code`, `codex` or `kimi`) and hand the work to the `sf-<tier>` agent it names. A route that prints
+   `alias <name>` (Kimi Code binds no model in an agent file) is the one exception: pass that alias, copied from the route and never composed, as the `model` of the delegation call.
 2. **Decompose before delegating.** A subtask handed to a tier below the orchestrating session states its **file set** (the files it may touch), its **expected result** and its **check** (the command
    or observation that proves it). A subtask that cannot state all three is split until it can; one that still cannot stays in the session and is never handed to a lower tier.
 3. **No route.** When the route fails or the agent cannot delegate, run the step in the session, sequentially, and report that a self-review is not an independent review. A refused or failed route is
@@ -32,7 +31,7 @@ Name a **task kind** from the routing grid, never a model or an agent type:
 
 The delivery of one ticket to one agent, from In progress to the end of AI Testing, once the `delegation:` line says `allowed` (the states and who records them are in the project instructions). A
 `native` host opens the worktree for its delegate (Claude Code's `isolation: "worktree"`); a `manual` one (`sf agents catalog --json`) opens it with git, as "Parallel implementation and Git worktrees"
-says, and hands the delegate its path.
+says, and hands the delegate its path; the delegate fills its dependencies there with `sf worktree deps`.
 
 The delivery task kind is sized to the work. The complexity profile declares it (`steps.execute.taskKind`):
 
