@@ -89,12 +89,12 @@
         "ahead": {
           "type": ["integer", "null"],
           "minimum": 0,
-          "description": "Commits the line has over the line before it. Not computed yet: always null."
+          "description": "Commits the line has over the line before it, by content: a commit whose patch is already on the other side does not count, so rebased and cherry-picked work is not ahead. The line before it is the one above it in the order; for a stream, the working branch. null for the first line, for a branch that exists nowhere, and when it cannot be told (a shallow clone, an object the clone lacks)."
         },
         "behind": {
           "type": ["integer", "null"],
           "minimum": 0,
-          "description": "Commits the line lacks from the line before it. Not computed yet: always null."
+          "description": "Commits the line lacks from the line before it, by content (see ahead). 0 means nothing of the line before it is missing. null in the same cases as ahead."
         }
       }
     },

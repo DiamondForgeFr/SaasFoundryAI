@@ -1,4 +1,5 @@
 import { captureFromBranch, readBranches, type BranchPlace, type BranchesRead } from './branches'
+import { withDistances } from './distance'
 import { MILESTONE_UNAVAILABLE, offlineMilestoneSource, workflowCliMilestoneSource, type Milestone, type MilestoneRead, type MilestoneSource, type MilestoneUnavailable } from './milestones'
 import { readLineSettings, readReleasePattern, streamBranch, type LineSettings, type LineSettingsIssue } from './settings'
 import { compareVersions, parseVersionTitle, type Version } from './version'
@@ -72,7 +73,13 @@ export interface Line {
   /** The open milestone of a release or milestone line, the active one for the working branch (`null` when there is none), `null` for a stream. */
   milestone: LineMilestone | null
   stream: LineStreamInfo | null
-  /** Commits the line has over the line before it, and the commits it lacks: not computed yet (#1442), always `null`. */
+  /**
+   * Commits the line has over the line before it, and the commits it lacks, by content (`src/lines/distance.ts`, #1442): a commit
+   * counts only when its patch is not already on the other side, so rebased work is not missing. The line before it is the one
+   * above it in the order, and for a stream the working branch. `null` for the first line, for a branch that exists nowhere and
+   * when it cannot be told (a shallow clone, an object this clone lacks). `resolveLines` reads no history and leaves both `null`:
+   * `readLines` fills them.
+   */
   ahead: number | null
   behind: number | null
 }
@@ -645,15 +652,14 @@ export async function readLines(options: ReadLinesOptions): Promise<ReadLinesRes
     options.network === false ? offlineMilestoneSource : (options.milestoneSource ?? workflowCliMilestoneSource(options.projectRoot, { env: options.env, timeoutMs: options.milestoneTimeoutMs }))
   const versions = branchVersions(branches.read.refs, workingBranch, [release.pattern, settings.branchNaming.milestone])
 
-  return {
-    ok: true,
-    report: resolveLines({
-      workingBranch,
-      settings,
-      releasePattern: release.pattern,
-      settingIssues: [...issues, ...release.issues],
-      branches: branches.read,
-      milestones: await readMilestones(source, versions)
-    })
-  }
+  const report = resolveLines({
+    workingBranch,
+    settings,
+    releasePattern: release.pattern,
+    settingIssues: [...issues, ...release.issues],
+    branches: branches.read,
+    milestones: await readMilestones(source, versions)
+  })
+  // `resolveLines` is pure: how far each line is from the line before it is read from the history, here, one git call per pair
+  return { ok: true, report: { ...report, lines: await withDistances(options.projectRoot, report.lines, options.env) } }
 }

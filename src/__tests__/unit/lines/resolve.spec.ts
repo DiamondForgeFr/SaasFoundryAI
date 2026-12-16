@@ -732,7 +732,7 @@ describe('the contract MoltenTerm reads', () => {
     for (const entry of full.issues) expect(Object.keys(entry)).toEqual(['code', 'severity', 'message', 'remediation', 'branches', 'milestones', 'byDueDate', 'byVersion', 'reason'])
   })
 
-  it('leaves ahead and behind null until the content comparison exists', () => {
+  it('leaves ahead and behind null: the resolver is pure, and readLines fills them from the history (distance.spec.ts)', () => {
     expect(full.lines.every((line) => line.ahead === null && line.behind === null)).toBe(true)
   })
 
