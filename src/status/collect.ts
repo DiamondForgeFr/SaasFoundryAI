@@ -27,6 +27,7 @@ import type { HarnessAgent, SaaSFoundryManifest } from '../types'
 import { readManifest } from '../utils'
 import { LOCAL_PROBE_BOUNDS } from '../utils/local-probe-bounds'
 import { collectInstructionDiagnostics, type InstructionDiagnostics } from './instruction-diagnostics'
+import { collectStatusLines, type CollectLinesOptions, type StatusLines } from './lines'
 import { collectPersonalSkills, type StatusPersonalSkills } from './personal-skills'
 
 export interface GitInfo {
@@ -81,6 +82,11 @@ export interface StatusReport {
   dependencyScan?: StatusDependencyScan
   /** The CLI that produced this report (#1103); absent for a caller that does not say which CLI runs. */
   cli?: StatusCli
+  /**
+   * The release line, the working branch, the milestone lines and the streams, each with its distance from the line before it and its open
+   * pull requests (#1442); absent for a project without a line besides its working branch, and outside a Git checkout.
+   */
+  lines?: StatusLines
 }
 
 /**
@@ -314,6 +320,8 @@ export interface CollectOptions {
   userHome?: string
   /** The clock the capture error window is counted from; defaults to now. Injectable for a spec. */
   now?: () => Date
+  /** The sources the lines are read from (#1442), the milestone and pull request lists, and the environment of git; the project's own by default. Injectable for a spec that spawns nothing. */
+  lines?: Omit<CollectLinesOptions, 'network'>
 }
 
 function runSafe(cmd: string, cwd: string): string | null {
@@ -608,6 +616,8 @@ export async function collectStatus(projectRoot: string, options: CollectOptions
   // The gate is applied by the github-projects tool's pull request commands only
   const localCiGate = manifest?.workflow?.tool === 'github-projects' ? resolveLocalCiGate(projectRoot, manifest) : undefined
   const cli = collectCli(projectRoot, options)
+  // Read from the branches of the repository and, with the network, the milestones and the open pull requests; `--no-network` asks neither
+  const lines = manifest && git.available ? await collectStatusLines(projectRoot, manifest, { ...options.lines, network: options.checkNetwork === true }) : undefined
 
   // Only asked when the project hosts a database and the network may be touched. On
   // `--no-network` the answer stays absent rather than becoming a guess.
@@ -635,6 +645,7 @@ export async function collectStatus(projectRoot: string, options: CollectOptions
     ...(localCiGate ? { localCiGate } : {}),
     ...(dependencyScan ? { dependencyScan } : {}),
     ...(cli ? { cli } : {}),
+    ...(lines ? { lines } : {}),
     ...(database ? { database } : {})
   }
 }
