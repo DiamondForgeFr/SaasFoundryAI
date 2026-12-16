@@ -83,6 +83,7 @@ case "$1" in
   update-status) echo "Ticket #$2 → $3";;
   get-issue-type) printf '{"name":"sf-issue"}';;
   list-incomplete-children) printf '%s' "\${CHILDREN:-[]}";;
+  milestone) [ "$2" = of ] || exit 1; [ "$MILESTONE_FAIL" = 1 ] && exit 1; printf '%s\\n' "$MILESTONE";;
   *) exit 1;;
 esac
 `
@@ -755,6 +756,238 @@ esac
       expect(result.code).toBe(0)
       expect(calls()).toContain('tool update-status 42 Done')
       expect(calls()).toContain('tool update-status 43 Done')
+    })
+  })
+
+  // #1435 (FR-LINES-004) — a pull request into a line (a release, milestone or stream branch) is a delivery like one into the PR
+  // target: it moves its ticket to In review when it leaves draft and to Done when it merges. Whose line it is stays the Done
+  // guard's to say, and a line brought onto another (the cascade) delivers no ticket.
+  describe('pull requests into a line (#1435)', () => {
+    const skylode = { name: 'skylode', label: 'stream: skylode' }
+    const useManifest = (workflow: Record<string, unknown> = {}) =>
+      writeFile(
+        path.join(dir, '.saasfoundry.json'),
+        JSON.stringify({
+          workflow: {
+            tool: 'github-projects',
+            workingBranch: 'develop',
+            prTargetBranch: 'develop',
+            releaseBranch: 'master',
+            branchNaming: { feature: 'feature/{N}-{description}', fix: 'fix/{N}-{description}', release: 'rc-{version}' },
+            lines: { streams: [skylode] },
+            ...workflow
+          }
+        })
+      )
+    const delivery = { head: 'feature/42-work', body: 'Delivery\n\nResolves #42' }
+    const ready = async (base: string, changes: { head?: string; body?: string } = {}, env: NodeJS.ProcessEnv = {}) => {
+      const { head: headRef, body } = { ...delivery, ...changes }
+      await writeFile(
+        path.join(dir, 'event.json'),
+        JSON.stringify({ ...event, pull_request: { ...event.pull_request, body, head: { ...event.pull_request.head, ref: headRef }, base: { ...event.pull_request.base, ref: base } } })
+      )
+      return run({ LIVE: JSON.stringify({ ...live, headRefName: headRef, baseRefName: base, body, closingIssuesReferences: [] }), ...env })
+    }
+    beforeEach(async () => useManifest())
+
+    describe('ready for review', () => {
+      it.each([
+        ['a milestone line', 'milestone/1.7.0'],
+        ['a release line', 'rc-1.6.0'],
+        ['a stream line', 'stream/skylode']
+      ])('moves the ticket to In review for %s (%s)', async (_label, base) => {
+        const result = await ready(base)
+        expect(result.code).toBe(0)
+        expect(calls()).toContain('tool update-status 42 In review')
+      })
+
+      it('moves a fix branch the same way', async () => {
+        const result = await ready('rc-1.6.0', { head: 'fix/42-late' })
+        expect(result.code).toBe(0)
+        expect(calls()).toContain('tool update-status 42 In review')
+      })
+
+      it('reads the line patterns of the manifest', async () => {
+        await useManifest({ branchNaming: { feature: 'feature/{N}-{description}', fix: 'fix/{N}-{description}', release: 'rc-{version}', milestone: 'train/{version}', stream: 'work/{name}' } })
+        expect((await ready('train/1.7.0')).code).toBe(0)
+        expect((await ready('work/skylode')).code).toBe(0)
+        expect((await ready('milestone/1.7.0')).code).toBe(2)
+      })
+
+      it('needs the exact Resolves line of a pull request that GitHub links to no ticket', async () => {
+        const result = await ready('milestone/1.7.0', { body: 'Delivery' })
+        expect(result.code).toBe(2)
+        expect(result.stderr).toContain('its body must contain one line per ticket that reads exactly `Resolves #<ticket>`')
+        expect(changedTicket()).toBe(false)
+      })
+
+      it('refuses the same ticket on two Resolves lines', async () => {
+        const result = await ready('milestone/1.7.0', { body: 'Resolves #42\nResolves #42' })
+        expect(result.code).toBe(2)
+        expect(result.stderr).toContain('names the same ticket on several `Resolves #<ticket>` lines')
+        expect(changedTicket()).toBe(false)
+      })
+
+      it('leaves a partial delivery open with a notice, as for the PR target', async () => {
+        const result = await ready('milestone/1.7.0', { body: 'Part of #42' })
+        expect(result.code).toBe(0)
+        expect(result.stdout).toContain('delivers part of ticket #42')
+        expect(changedTicket()).toBe(false)
+      })
+
+      it.each([
+        ['a branch that is no line', 'feature/41-parent'],
+        ['a stream that is not declared', 'stream/ghost'],
+        ['a line branch that names no version', 'milestone/next']
+      ])('still rejects %s (%s), and names the lines it would take', async (_label, base) => {
+        const result = await ready(base)
+        expect(result.code).toBe(2)
+        expect(result.stderr).toContain(`targets "${base}", which is neither the PR target "develop" nor the release branch "master" nor a line (rc-{version}, milestone/{version}, stream/{name})`)
+        expect(changedTicket()).toBe(false)
+      })
+
+      it('names the patterns of the manifest in that rejection', async () => {
+        await useManifest({ branchNaming: { feature: 'feature/{N}-{description}', fix: 'fix/{N}-{description}', release: 'candidate/{version}', milestone: 'train/{version}' } })
+        const result = await ready('experiments')
+        expect(result.stderr).toContain('nor a line (candidate/{version}, train/{version}, stream/{name})')
+      })
+
+      it('leaves a line brought onto another to the cascade, with the reason', async () => {
+        const result = await ready('milestone/1.7.0', { head: 'rc-1.6.0', body: 'Technical synchronization' })
+        expect(result.code).toBe(2)
+        expect(result.stderr).toContain('brings the line "rc-1.6.0" onto the line "milestone/1.7.0"')
+        expect(changedTicket()).toBe(false)
+      })
+
+      it('does not take the release branch for a line: a feature branch still cannot go there', async () => {
+        const result = await ready('master')
+        expect(result.code).toBe(2)
+        expect(calls()).toBe('')
+      })
+
+      it('moves the ticket of the branch only, and names the cause for the others', async () => {
+        const result = await ready('milestone/1.7.0', { body: 'Resolves #42\nResolves #43' })
+        expect(result.code).toBe(2)
+        expect(calls()).toContain('tool update-status 42 In review')
+        expect(calls()).not.toContain('update-status 43')
+        expect(result.stdout).toContain('#43: not synchronized — Error: ticket #43 is resolved by a pull request into the line milestone/1.7.0, which moves only the ticket of its branch (#42)')
+        expect(result.stderr).toContain('could not synchronize every ticket it resolves')
+      })
+
+      it('still moves a release pull request and a release synchronization as before', async () => {
+        const releaseEvent = {
+          ...event,
+          pull_request: { ...event.pull_request, body: 'Delivery\n\nCloses #42', head: { ...event.pull_request.head, ref: 'rc-1.0.0' }, base: { ...event.pull_request.base, ref: 'master' } }
+        }
+        await writeFile(path.join(dir, 'event.json'), JSON.stringify(releaseEvent))
+        const result = await run({ LIVE: JSON.stringify({ ...live, headRefName: 'rc-1.0.0', baseRefName: 'master', closingIssuesReferences: [] }) })
+        expect(result.code).toBe(0)
+        expect(calls()).toContain('tool update-status 42 In review')
+      })
+    })
+
+    describe('merged', () => {
+      const mergeSha = 'c'.repeat(40)
+      const merged = async (base: string, changes: { head?: string; body?: string } = {}, env: NodeJS.ProcessEnv = {}) => {
+        const { head: headRef, body } = { ...delivery, ...changes, body: changes.body ?? 'Resolves #42' }
+        await writeFile(
+          path.join(dir, 'event.json'),
+          JSON.stringify({
+            ...event,
+            action: 'closed',
+            pull_request: {
+              ...event.pull_request,
+              state: 'closed',
+              merged: true,
+              merge_commit_sha: mergeSha,
+              head: { ...event.pull_request.head, ref: headRef },
+              base: { ...event.pull_request.base, ref: base }
+            }
+          })
+        )
+        const list = JSON.stringify([
+          {
+            number: 100,
+            title: '[#42] Delivery',
+            headRefName: headRef,
+            headRefOid: head,
+            headRepository: { name: 'FakeRepo' },
+            headRepositoryOwner: { login: 'FakeOrg' },
+            isCrossRepository: false,
+            baseRefName: base,
+            body,
+            mergedAt: '2026-10-01T12:00:00Z',
+            mergeCommit: { oid: mergeSha }
+          }
+        ])
+        return run({
+          LIVE: JSON.stringify({ ...live, state: 'MERGED', mergeCommit: { oid: mergeSha }, headRefName: headRef, baseRefName: base, body, closingIssuesReferences: [] }),
+          MERGED_LIST: list,
+          OPEN_LIST: '[]',
+          STATUS: 'In review',
+          ...env
+        })
+      }
+
+      it.each([
+        ['a milestone line', 'milestone/1.7.0', 'v1.7.0'],
+        ['a release line', 'rc-1.6.0', 'v1.6.0']
+      ])('moves an In Review ticket to Done when it merged into %s of its milestone', async (_label, base, milestone) => {
+        const result = await merged(base, {}, { MILESTONE: milestone })
+        expect(result.code).toBe(0)
+        expect(calls()).toContain('tool update-status 42 Done')
+        expect(result.stderr).toContain(`pull request #100 merged into ${base}`)
+      })
+
+      it('moves it to Done when it merged into the line of its stream', async () => {
+        const result = await merged('stream/skylode', {}, { LABELS: 'complexity: medium\nstream: skylode' })
+        expect(result.code).toBe(0)
+        expect(calls()).toContain('tool update-status 42 Done')
+      })
+
+      it('lets the Done guard refuse a merge into the line of another milestone, and says which line and which milestone', async () => {
+        const result = await merged('milestone/1.7.0', {}, { MILESTONE: 'v1.8.0' })
+        expect(result.code).not.toBe(0)
+        expect(changedTicket()).toBe(false)
+        expect(result.stderr).toContain('milestone/1.7.0 is the line of version 1.7.0, and the ticket is in the milestone v1.8.0')
+      })
+
+      it('refuses the merge when the milestone cannot be read, and moves nothing', async () => {
+        const result = await merged('milestone/1.7.0', {}, { MILESTONE_FAIL: '1' })
+        expect(result.code).not.toBe(0)
+        expect(result.stderr).toContain('its milestone could not be read')
+        expect(changedTicket()).toBe(false)
+      })
+
+      it('does not move a ticket that was not In review: a merge does not skip review, on a line either', async () => {
+        const result = await merged('milestone/1.7.0', {}, { MILESTONE: 'v1.7.0', STATUS: 'AI testing' })
+        expect(result.code).toBe(0)
+        expect(result.stdout).toContain('a merge does not skip review')
+        expect(changedTicket()).toBe(false)
+      })
+
+      it('leaves the merge of a line brought onto another alone, as before: no ticket is delivered', async () => {
+        const result = await merged('milestone/1.7.0', { head: 'rc-1.6.0' }, { MILESTONE: 'v1.7.0' })
+        expect(result.code).toBe(0)
+        expect(result.stdout).toContain('was not a delivery merged into the configured PR target or a line')
+        expect(changedTicket()).toBe(false)
+        expect(calls()).not.toContain('gh pr view')
+      })
+
+      it('says what it did not do for a merge into a branch that is no line', async () => {
+        const result = await merged('feature/41-parent', {}, { MILESTONE: 'v1.7.0' })
+        expect(result.code).toBe(0)
+        expect(result.stdout).toContain('nothing to synchronize')
+        expect(changedTicket()).toBe(false)
+      })
+
+      it('moves the ticket of the branch to Done and names the cause for the other tickets of the pull request', async () => {
+        const result = await merged('milestone/1.7.0', { body: 'Resolves #42\nResolves #43' }, { MILESTONE: 'v1.7.0' })
+        expect(result.code).toBe(2)
+        expect(calls()).toContain('tool update-status 42 Done')
+        expect(calls()).not.toContain('update-status 43')
+        expect(result.stdout).toContain('#43: not synchronized — Error: ticket #43 is resolved by a pull request into the line milestone/1.7.0')
+      })
     })
   })
 })
