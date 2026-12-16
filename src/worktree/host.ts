@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process'
 import { constants } from 'node:fs'
 import { copyFile, lstat, realpath, rm } from 'node:fs/promises'
+import { availableParallelism } from 'node:os'
 import { join } from 'node:path'
 import { performance } from 'node:perf_hooks'
 
@@ -36,12 +37,19 @@ export interface DepsHost {
    * tree between the two instead of copying it. It must answer no where `cp` would quietly copy the bytes.
    */
   canClone(source: string, directory: string): Promise<CloneProbe>
+  /** How many `cp` programs may clone parts of one tree at the same time (at least 1). */
+  concurrency: number
   /** Milliseconds from any fixed origin: only differences are read. */
   now(): number
 }
 
 const DEFAULT_TIMEOUT_MS = 30_000
 const MAX_BUFFER = 64 * 1024 * 1024
+/**
+ * A clone is one `clonefile` or reflink per file, so cloning a `node_modules` (twenty thousand entries) one `cp` after the other is
+ * bound by one core; the entries are shared out among a few `cp` programs instead, no more than the machine has cores.
+ */
+const CLONE_CONCURRENCY = Math.max(1, Math.min(8, availableParallelism()))
 
 /** The variables a git hook (or a test run from one) sets to point at its own repository: they must not redirect this one. */
 const GIT_LOCAL_ENV = ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR', 'GIT_PREFIX', 'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_NAMESPACE']
@@ -120,6 +128,7 @@ export function createHost(platform: NodeJS.Platform = process.platform): DepsHo
   return {
     platform,
     run,
+    concurrency: CLONE_CONCURRENCY,
     now: () => performance.now(),
     canClone: (source, directory) => {
       if (platform === 'darwin') return canCloneOnMac(source, directory, run)

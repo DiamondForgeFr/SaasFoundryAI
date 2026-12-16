@@ -133,24 +133,38 @@ export interface FakeHostOptions {
   /** The answer to "can the file system clone?" (yes by default). */
   canClone?: CloneProbe
   /**
-   * What `cp` does: copy the tree (default), fail with a status, or copy it and hard-link the marker file the way `cp -l` would
-   * (a clone that shares a file with its source).
+   * What `cp` does with the entries it is given: copy them (default), fail with a status (from the call after `after` calls that
+   * copied, the first by default), or copy them and hard-link the marker file the way `cp -l` would (a clone that shares a file with
+   * its source).
    */
-  cp?: 'copy' | 'share-a-file' | { code: number; stderr: string }
+  cp?: 'copy' | 'share-a-file' | { code: number; stderr: string; after?: number }
+  /** How many `cp` the host lets the helper run at once (2 by default). */
+  concurrency?: number
+  /** How long each `cp` takes, so that several of them overlap (0 by default). */
+  cpDelayMs?: number
   /** The answer to each `npm` call; by default `npm ci` writes a `node_modules` and everything else succeeds. */
   npm?: (args: string[], cwd: string) => RunResult | Promise<RunResult>
   /** The answer to a `git` call this returns a result for; every other call is the real `git`. */
   git?: (args: string[]) => RunResult | undefined
 }
 
+/** How many simulated `cp` run now, and the most that ran together. */
+export interface CpActivity {
+  running: number
+  peak: number
+}
+
 /** A host that runs the real `git`, simulates `cp` and `npm` on real files, and records every program it was asked to run. */
-export function fakeHost(options: FakeHostOptions = {}): { host: DepsHost; calls: HostCall[] } {
+export function fakeHost(options: FakeHostOptions = {}): { host: DepsHost; calls: HostCall[]; activity: CpActivity } {
   const real = createHost()
   const calls: HostCall[] = []
+  const activity: CpActivity = { running: 0, peak: 0 }
+  let copies = 0
   let clock = 0
   const ok: RunResult = { code: 0, stdout: '', stderr: '' }
   const host: DepsHost = {
     platform: options.platform ?? 'darwin',
+    concurrency: options.concurrency ?? 2,
     now: () => (clock += 250),
     canClone: async () => options.canClone ?? { ok: true },
     run: async (file, args, { cwd }) => {
@@ -158,15 +172,27 @@ export function fakeHost(options: FakeHostOptions = {}): { host: DepsHost; calls
       if (file === 'git') return options.git?.([...args]) ?? real.run(file, args, { cwd })
       if (file === 'cp') {
         const behaviour = options.cp ?? 'copy'
-        if (typeof behaviour === 'object') return { code: behaviour.code, stdout: '', stderr: behaviour.stderr }
-        const [source, destination] = args.slice(-2)
-        await cp(source, destination, { recursive: true, verbatimSymlinks: true, errorOnExist: true })
-        if (behaviour === 'share-a-file') {
-          const marker = path.join(destination, '.package-lock.json')
-          rmSync(marker)
-          await link(path.join(source, '.package-lock.json'), marker)
+        // `cp [flags] <source>... <directory>`: the sources are absolute paths, so no flag is taken for one
+        const operands = args.filter((argument) => !argument.startsWith('-'))
+        const destination = operands[operands.length - 1]
+        const sources = operands.slice(0, -1)
+        activity.running += 1
+        activity.peak = Math.max(activity.peak, activity.running)
+        try {
+          if (options.cpDelayMs) await new Promise((resolve) => setTimeout(resolve, options.cpDelayMs))
+          if (typeof behaviour === 'object' && copies >= (behaviour.after ?? 0)) return { code: behaviour.code, stdout: '', stderr: behaviour.stderr }
+          copies += 1
+          for (const source of sources) await cp(source, path.join(destination, path.basename(source)), { recursive: true, verbatimSymlinks: true, errorOnExist: true })
+          const original = sources.find((source) => path.basename(source) === '.package-lock.json')
+          if (behaviour === 'share-a-file' && original) {
+            const marker = path.join(destination, '.package-lock.json')
+            rmSync(marker)
+            await link(original, marker)
+          }
+          return ok
+        } finally {
+          activity.running -= 1
         }
-        return ok
       }
       if (file === 'npm') {
         if (options.npm) return options.npm([...args], cwd)
@@ -178,5 +204,5 @@ export function fakeHost(options: FakeHostOptions = {}): { host: DepsHost; calls
       return ok
     }
   }
-  return { host, calls }
+  return { host, calls, activity }
 }
