@@ -161,7 +161,8 @@ export interface ResolveInput {
   milestones: MilestoneRead
 }
 
-interface Release {
+/** An open milestone and the version its title names: what the release order is made of. */
+export interface Release {
   milestone: Milestone
   version: Version
 }
@@ -177,8 +178,11 @@ const SEVERITY_RANK: Record<LineIssueSeverity, number> = { error: 0, warning: 1,
 
 const compareText = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0)
 
-/** The release order: due date ascending with the milestones that have none last, then version, then id so that it is total. */
-function compareReleases(a: Release, b: Release): number {
+/**
+ * The release order: due date ascending with the milestones that have none last, then version, then id so that it is total.
+ * Exported so that what names "the next milestone" (the gate of a line, #1436) reads the order the resolver ships in.
+ */
+export function compareReleases(a: Release, b: Release): number {
   if (a.milestone.dueOn !== b.milestone.dueOn) {
     if (a.milestone.dueOn === null) return 1
     if (b.milestone.dueOn === null) return -1
@@ -588,6 +592,8 @@ export interface ReadLinesOptions {
   milestoneTimeoutMs?: number
   /** The environment of git and of the workflow CLI; the process's own by default. */
   env?: NodeJS.ProcessEnv
+  /** `false` leaves `ahead` and `behind` null and reads no history: what a caller that only needs which line is which asks for. */
+  distances?: boolean
 }
 
 export type ReadLinesResult = { ok: true; report: LinesReport } | { ok: false; error: string }
@@ -661,5 +667,6 @@ export async function readLines(options: ReadLinesOptions): Promise<ReadLinesRes
     milestones: await readMilestones(source, versions)
   })
   // `resolveLines` is pure: how far each line is from the line before it is read from the history, here, one git call per pair
+  if (options.distances === false) return { ok: true, report }
   return { ok: true, report: { ...report, lines: await withDistances(options.projectRoot, report.lines, options.env) } }
 }

@@ -1,8 +1,10 @@
-import { spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import path from 'node:path'
 
 import { WORKFLOW_SKILL_DIR } from '../installers/workflow-skill.installer'
+import { DEFAULT_MILESTONE_TIMEOUT_MS, firstLine, runWorkflowCli, seconds } from './run-workflow-cli'
+
+export { DEFAULT_MILESTONE_TIMEOUT_MS }
 
 /**
  * The milestones of the forge, the way the line resolver reads them (#1433, FR-LINES-002).
@@ -83,75 +85,8 @@ export interface WorkflowCliSourceOptions {
   timeoutMs?: number
 }
 
-/** A call that has not answered after this long is `failed`: a command a tool polls cannot wait for a forge that does not answer. */
-export const DEFAULT_MILESTONE_TIMEOUT_MS = 15_000
-
-const MAX_OUTPUT = 16 * 1024 * 1024
-const MAX_STDERR = 64 * 1024
-
-const firstLine = (text: string): string =>
-  text
-    .trim()
-    .split('\n')
-    .find((line) => line.trim() !== '')
-    ?.trim() ?? ''
-
-type Outcome = { kind: 'exit'; code: number | null; stdout: string; stderr: string } | { kind: 'timeout' } | { kind: 'error'; message: string }
-
-/**
- * Runs the script in a process group of its own and kills the whole group on timeout. `workflow-cli.sh` runs the adapter,
- * which runs `gh`: killing the shell alone would leave them holding the pipes, and the call would wait for them all the same.
- */
-function run(script: string, args: string[], options: { cwd: string; env: NodeJS.ProcessEnv; timeoutMs: number }): Promise<Outcome> {
-  return new Promise<Outcome>((resolve) => {
-    let child: ReturnType<typeof spawn>
-    try {
-      child = spawn('bash', [script, ...args], { cwd: options.cwd, env: options.env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] })
-    } catch (error) {
-      resolve({ kind: 'error', message: error instanceof Error ? error.message : String(error) })
-      return
-    }
-    let stdout = ''
-    let stderr = ''
-    let settled = false
-    const kill = (): void => {
-      try {
-        if (child.pid !== undefined) process.kill(-child.pid, 'SIGKILL')
-      } catch {
-        child.kill('SIGKILL')
-      }
-    }
-    const finish = (outcome: Outcome): void => {
-      if (settled) return
-      settled = true
-      clearTimeout(timer)
-      resolve(outcome)
-    }
-    const timer = setTimeout(() => {
-      kill()
-      finish({ kind: 'timeout' })
-    }, options.timeoutMs)
-    child.stdout?.setEncoding('utf8')
-    child.stderr?.setEncoding('utf8')
-    child.stdout?.on('data', (chunk: string) => {
-      stdout += chunk
-      if (stdout.length > MAX_OUTPUT) {
-        kill()
-        finish({ kind: 'error', message: 'the milestone list is larger than 16 MiB' })
-      }
-    })
-    child.stderr?.on('data', (chunk: string) => {
-      if (stderr.length < MAX_STDERR) stderr += chunk
-    })
-    child.on('error', (error) => finish({ kind: 'error', message: error.message }))
-    child.on('close', (code) => finish({ kind: 'exit', code, stdout, stderr }))
-  })
-}
-
 /** What an adapter that predates `milestone list --json` says: the flag is unknown to it. */
 const isUnknownJsonFlag = (stderr: string): boolean => /unknown (?:flag|option)/i.test(stderr) && /--json\b/.test(stderr)
-
-const seconds = (ms: number): string => `${Number((ms / 1000).toFixed(1))} s`
 
 /**
  * The source of a project: `workflow-cli.sh milestone list --state <state> --json`, run from the project root and bounded by
@@ -167,7 +102,12 @@ export function workflowCliMilestoneSource(projectRoot: string, options: Workflo
       if (!existsSync(script)) {
         return { ok: false, reason: 'unsupported', detail: `no workflow skill in this project (${WORKFLOW_SKILL_DIR}/workflow-cli.sh is missing)` }
       }
-      const outcome = await run(script, ['milestone', 'list', '--state', state, '--json'], { cwd: projectRoot, env: options.env ?? process.env, timeoutMs })
+      const outcome = await runWorkflowCli(script, ['milestone', 'list', '--state', state, '--json'], {
+        cwd: projectRoot,
+        env: options.env ?? process.env,
+        timeoutMs,
+        what: 'the milestone list'
+      })
       if (outcome.kind === 'timeout') {
         return {
           ok: false,

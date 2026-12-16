@@ -1,0 +1,81 @@
+import { spawn } from 'node:child_process'
+
+/**
+ * How the lines call the workflow CLI of the project (#1433, #1436): one script run in a process group of its own, bounded in
+ * time and in size. The milestone list and the open tickets of a milestone are two reads of the same adapter, so they share it.
+ */
+
+/** A call that has not answered after this long is `failed`: a command a tool polls cannot wait for a forge that does not answer. */
+export const DEFAULT_MILESTONE_TIMEOUT_MS = 15_000
+
+const MAX_OUTPUT = 16 * 1024 * 1024
+const MAX_STDERR = 64 * 1024
+
+export const firstLine = (text: string): string =>
+  text
+    .trim()
+    .split('\n')
+    .find((line) => line.trim() !== '')
+    ?.trim() ?? ''
+
+export const seconds = (ms: number): string => `${Number((ms / 1000).toFixed(1))} s`
+
+export type Outcome = { kind: 'exit'; code: number | null; stdout: string; stderr: string } | { kind: 'timeout' } | { kind: 'error'; message: string }
+
+export interface RunOptions {
+  cwd: string
+  env: NodeJS.ProcessEnv
+  timeoutMs: number
+  /** What the call answers, for the message of an answer that is too large: "the milestone list". */
+  what: string
+}
+
+/**
+ * Runs the script in a process group of its own and kills the whole group on timeout. `workflow-cli.sh` runs the adapter,
+ * which runs `gh`: killing the shell alone would leave them holding the pipes, and the call would wait for them all the same.
+ */
+export function runWorkflowCli(script: string, args: string[], options: RunOptions): Promise<Outcome> {
+  return new Promise<Outcome>((resolve) => {
+    let child: ReturnType<typeof spawn>
+    try {
+      child = spawn('bash', [script, ...args], { cwd: options.cwd, env: options.env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] })
+    } catch (error) {
+      resolve({ kind: 'error', message: error instanceof Error ? error.message : String(error) })
+      return
+    }
+    let stdout = ''
+    let stderr = ''
+    let settled = false
+    const kill = (): void => {
+      try {
+        if (child.pid !== undefined) process.kill(-child.pid, 'SIGKILL')
+      } catch {
+        child.kill('SIGKILL')
+      }
+    }
+    const finish = (outcome: Outcome): void => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      resolve(outcome)
+    }
+    const timer = setTimeout(() => {
+      kill()
+      finish({ kind: 'timeout' })
+    }, options.timeoutMs)
+    child.stdout?.setEncoding('utf8')
+    child.stderr?.setEncoding('utf8')
+    child.stdout?.on('data', (chunk: string) => {
+      stdout += chunk
+      if (stdout.length > MAX_OUTPUT) {
+        kill()
+        finish({ kind: 'error', message: `${options.what} is larger than 16 MiB` })
+      }
+    })
+    child.stderr?.on('data', (chunk: string) => {
+      if (stderr.length < MAX_STDERR) stderr += chunk
+    })
+    child.on('error', (error) => finish({ kind: 'error', message: error.message }))
+    child.on('close', (code) => finish({ kind: 'exit', code, stdout, stderr }))
+  })
+}
