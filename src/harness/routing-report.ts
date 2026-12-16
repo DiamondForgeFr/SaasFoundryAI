@@ -1,6 +1,6 @@
 import { CAPTURE_ERROR_WINDOW_DAYS, captureErrorWindowStart, readCaptureErrors, type CaptureErrorSummary } from './capture-errors'
 import { captureState, type CaptureProbe, type CaptureState } from './delegation-hooks'
-import type { Complexity, LedgerRun, Nature, TicketStatusRecord } from './delegation-ledger'
+import { isLeftoverHandBack, type Complexity, type LedgerRun, type Nature, type TicketStatusRecord } from './delegation-ledger'
 import type { AdjustPolicy } from './routing-adjust-config'
 import { candidateId, featureCosts, formatCost, HOLD_TEXT, ladderRungs, nearestRank, runCandidateId, windowStats, type HoldReason } from './routing-adjust'
 import { resolveRoute, resolveTierCandidate, ROUTING_PROVIDERS, TASK_KINDS, tierRank, type RoutingProvider, type TaskKind } from './routing-grid'
@@ -101,8 +101,22 @@ export interface ComplexityRow extends TicketAggregate {
 export interface RoutingReport {
   reportVersion: typeof REPORT_VERSION
   generatedAt: string
-  /** `interim`: delegations whose latest stop was interim (#1241), censored until their final stop. */
-  ledger: { runs: number; stops: number; rated: number; censored: number; interim: number; manual: number; unattributed: number; skippedLines: number; unmatchedSignals: number }
+  /**
+   * `interim`: delegations whose latest stop was interim (#1241), censored until their final stop. `leftover`: those of
+   * them whose latest stop handed back `pass` or `fail` while background work the agent launched still ran (#1449).
+   */
+  ledger: {
+    runs: number
+    stops: number
+    rated: number
+    censored: number
+    interim: number
+    leftover: number
+    manual: number
+    unattributed: number
+    skippedLines: number
+    unmatchedSignals: number
+  }
   policy: Omit<AdjustPolicy, 'prices'> & { declaredPrices: string[] }
   /** Models that ran with a token count but have no price: their runs count for reliability, never for cost. Declare them in routing.adjust.prices. */
   unpricedModels: string[]
@@ -297,6 +311,7 @@ export async function buildRoutingReport(state: RoutingState, now: Date = new Da
       rated: runs.filter((run) => !run.censored).length,
       censored: runs.filter((run) => run.censored).length,
       interim: runs.filter((run) => run.interim).length,
+      leftover: runs.filter((run) => run.interim && isLeftoverHandBack(run)).length,
       manual: runs.filter((run) => run.host === 'manual').length,
       unattributed: runs.filter((run) => run.taskKind === null).length,
       skippedLines: state.ledger.skipped,
@@ -344,6 +359,10 @@ export function renderRoutingReport(report: RoutingReport): string {
   if (ledger.interim)
     lines.push(
       `${ledger.interim} delegation${ledger.interim === 1 ? ' is' : 's are'} still at an interim stop (background work of its own was running, or it wrote SF-DELEGATION: pending): censored until the final stop.`
+    )
+  if (ledger.leftover)
+    lines.push(
+      `${ledger.leftover} of them handed back pass or fail while background work of its own still ran: a delegate stops its own jobs and monitors before its verdict, and the session stops the task of an agent that did not (Claude Code: TaskStop).`
     )
   if (ledger.stops > ledger.runs) lines.push(`${ledger.stops - ledger.runs} further stop${ledger.stops - ledger.runs === 1 ? '' : 's'} of resumed agents are counted in their delegation.`)
   if (ledger.skippedLines) lines.push(`${ledger.skippedLines} ledger line${ledger.skippedLines === 1 ? ' was' : 's were'} not a valid record and skipped.`)

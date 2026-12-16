@@ -65,7 +65,7 @@ describe('sf agents routing report (#1035, AC-3)', () => {
     expect(report).toMatchObject({
       reportVersion: 2,
       generatedAt: NOW.toISOString(),
-      ledger: { runs: 0, stops: 0, rated: 0, censored: 0, manual: 0, unattributed: 0, skippedLines: 0, unmatchedSignals: 0 },
+      ledger: { runs: 0, stops: 0, rated: 0, censored: 0, interim: 0, leftover: 0, manual: 0, unattributed: 0, skippedLines: 0, unmatchedSignals: 0 },
       kinds: [],
       tickets: { byComplexity: [], perTicket: [] },
       localAdjustments: [],
@@ -218,8 +218,40 @@ describe('sf agents routing report (#1035, AC-3)', () => {
         })
       const fold = foldLedger([stop('one', 0, 10, 0, { outcome: 'fail', checks: ['type-check'] }), stop('two', 10, 20, 5, { evidenceRefs: ['interim-stop'] })])
       const report = await buildRoutingReport({ ...state(fold.runs), ledger: fold }, NOW, { probe: probe(true) })
-      expect(report.ledger).toMatchObject({ runs: 1, stops: 2, rated: 0, censored: 1, interim: 1 })
+      expect(report.ledger).toMatchObject({ runs: 1, stops: 2, rated: 0, censored: 1, interim: 1, leftover: 0 })
       expect(renderRoutingReport(report)).toContain('1 delegation is still at an interim stop')
+      expect(renderRoutingReport(report)).not.toContain('handed back pass or fail')
+    })
+
+    // #1449: a hand-back sent with a monitor still armed kept the agent alive; the report says so rather than staying silent
+    it('counts a pass or fail handed back while background work of the agent still ran, apart from the other interim stops', async () => {
+      const stop = (agent: string, evidenceRefs: string[]) =>
+        buildRunRecord({
+          host: 'claude-code',
+          provider: 'claude-code',
+          tier: 'fix',
+          taskKind: 'bug-fix',
+          model: 'claude-opus-5-5',
+          effort: 'medium',
+          eventKey: `stop-${agent}`,
+          agentId: agentToken(agent),
+          segment: { from: 0, to: 10 },
+          at: NOW.toISOString(),
+          evidenceRefs
+        })
+      const fold = foldLedger([
+        stop('left-pass', ['interim-stop', 'background-work-running', 'interim-verdict-pass']),
+        stop('left-fail', ['interim-stop', 'background-work-running', 'interim-verdict-fail']),
+        // still waiting, and said so: not a leftover
+        stop('pending', ['interim-stop', 'background-work-running']),
+        // a verdict on a host that lists no tasks cannot be judged a leftover
+        stop('no-list', ['interim-stop', 'interim-verdict-pass'])
+      ])
+      const report = await buildRoutingReport({ ...state(fold.runs), ledger: fold }, NOW, { probe: probe(true) })
+      expect(report.ledger).toMatchObject({ runs: 4, interim: 4, leftover: 2, rated: 0 })
+      const text = renderRoutingReport(report)
+      expect(text).toContain('2 of them handed back pass or fail while background work of its own still ran')
+      expect(text).toContain('the session stops the task of an agent that did not (Claude Code: TaskStop)')
     })
   })
 
