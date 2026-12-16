@@ -56,6 +56,8 @@ describe('SaaSFoundryManifest drift-guard', () => {
       // generated-file behavior.
       // `security` (#1386) is the same case: it records the scan the harness installed, an absent
       // block means "nothing declared yet", and `sf update` / `sf security declare` write it.
+      // `ci` (#1456) is the same case: an absent block, and an absent `ci.overflow`, mean "nothing
+      // overflows" (`readCiOverflow`), which is how every project written before it behaves.
       keys: [
         '$schema',
         'manifestVersion',
@@ -75,7 +77,8 @@ describe('SaaSFoundryManifest drift-guard', () => {
         'workflow',
         'aiRules',
         'tools',
-        'security'
+        'security',
+        'ci'
       ]
     })
   })

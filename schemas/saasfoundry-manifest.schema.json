@@ -302,6 +302,9 @@
     },
     "security": {
       "$ref": "#/definitions/securityConfig"
+    },
+    "ci": {
+      "$ref": "#/definitions/ciConfig"
     }
   },
   "definitions": {
@@ -616,6 +619,34 @@
         },
         "choice": {
           "$ref": "#/definitions/dependencyScanChoice"
+        }
+      }
+    },
+    "ciConfig": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Where the project's CI jobs may run. Optional: a manifest without it behaves as before (nothing overflows, every job stays on the computer that drives the ticket), so it ships without a migration.",
+      "properties": {
+        "overflow": {
+          "$ref": "#/definitions/ciOverflow"
+        }
+      }
+    },
+    "ciOverflow": {
+      "type": "object",
+      "required": ["to", "when"],
+      "additionalProperties": false,
+      "description": "Where the jobs of the local CI may run when this computer is loaded. SaaSFoundry never measures the load: the executor that runs the jobs decides when the condition holds. Absent means nothing overflows.",
+      "properties": {
+        "to": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9]+([._-][A-Za-z0-9]+)*$",
+          "description": "github (the repository's own runners) or the label of a machine that ci.resources declares. Until ci.resources exists (#1415) the CLI accepts only github and reports a machine label in sf workflow validate."
+        },
+        "when": {
+          "type": "string",
+          "enum": ["loaded"],
+          "description": "The condition under which the jobs go to the target: loaded, this computer is busy."
         }
       }
     },

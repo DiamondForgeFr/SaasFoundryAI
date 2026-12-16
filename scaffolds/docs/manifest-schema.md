@@ -22,6 +22,9 @@ jq -c '.workflow.lines.streams // []'                         .saasfoundry.json 
 jq -r '.workflow.branchNaming.milestone // "milestone/{version}"' .saasfoundry.json  # branch of a milestone line
 jq -r '.workflow.branchNaming.stream // "stream/{name}"'      .saasfoundry.json  # branch of a stream line
 
+# CI overflow — absent means nothing overflows (see "CI overflow" below)
+jq -c '.ci.overflow // null'                                  .saasfoundry.json  # { "to": "github", "when": "loaded" }: where the jobs may go when this computer is loaded
+
 # SRS wiring
 jq -r '.tools.srs.enabled'            .saasfoundry.json   # true | false
 jq -r '.tools.srs.backend'            .saasfoundry.json   # notion | atlassian | local-markdown
@@ -150,7 +153,9 @@ jq -r '.language.codeComments // "en"' .saasfoundry.json  # code comments and co
     },
     // Whose scan the project runs, once the developer said so (#1387): "harness" or "project" (it keeps its own). Absent means not asked. Optional.
     "choice": { "scan": "project", "decidedAt": "2026-12-08T09:00:00.000Z" }
-  }
+  },
+  // Where the CI jobs may run when this computer is loaded (#1456). Optional: absent means nothing overflows. See "CI overflow".
+  "ci": { "overflow": { "to": "github", "when": "loaded" } }
 }
 ```
 
@@ -186,6 +191,24 @@ read from the branches of the repository. MoltenTerm reads these keys and never 
 - **Ticket pull requests into a line** keep the project's merge method: `sync` and `land` govern the lines, not the tickets.
 - **A value that does not hold.** The schema refuses an unknown `sync` or `land`, a pattern without its one placeholder and a malformed stream. The CLI does not run the schema when it reads the
   manifest: a hand-edited value that does not hold is read as its default, and `sf workflow validate` reports it.
+
+## CI overflow
+
+A project may say where its CI jobs go when the computer that drives the ticket is loaded. The manifest says **where the work may go, never whether the computer is loaded**: SaaSFoundry does not
+measure load, and the executor that runs the jobs (MoltenTerm) decides when the condition holds. MoltenTerm reads this key and never writes it.
+
+| Key                | Values                              | Default when absent | What it sets                                                                                             |
+| ------------------ | ----------------------------------- | ------------------- | -------------------------------------------------------------------------------------------------------- |
+| `ci.overflow.to`   | `github`, or the label of a machine | no overflow         | Where the jobs may run when this computer is loaded: the repository's own runners, or a declared machine |
+| `ci.overflow.when` | `loaded`                            | no overflow         | The condition: this computer is busy. The only one today                                                 |
+
+- **Absent means nothing overflows.** Every job stays on the computer that drives the ticket. The key is optional and additive, so it ships without a migration (`manifestVersion` is unchanged).
+- **Until `ci.resources` declares machines (#1415), the only target accepted is `github`.** A machine label has the shape the schema holds (letters and digits, joined by one `.`, `_` or `-`), but no
+  machine is declared yet, so the CLI refuses it: `sf workflow validate` reports it, and the jobs stay on this computer.
+- **A value that does not hold.** The schema refuses a missing `to` or `when`, an unknown condition, a malformed target and any other key. The CLI does not run the schema when it reads the manifest:
+  an unusable block reads as "nothing overflows", whole (never half-read), and `sf workflow validate` reports it.
+- **Provenance, not placement.** A status published from a run on the overflow target names where it ran in its description (`ran on <where>`), and the gate of `ready-pr` prints it. The gate does not
+  check it against this key: that belongs to the placement-aware gate (#1417).
 
 ## Contract
 

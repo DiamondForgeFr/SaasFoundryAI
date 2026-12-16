@@ -529,3 +529,34 @@ describe('workflowConfigIssues: the line settings (#1432)', () => {
     ])
   })
 })
+
+// #1456 — the same for `ci.overflow`: an unusable value reads as "nothing overflows", and `sf workflow validate` says so.
+describe('workflowConfigIssues: where the CI jobs may overflow (#1456)', () => {
+  const BASE = { tool: 'github-projects', projectUrl: 'https://github.com/orgs/FakeOrg/projects/9', workingBranch: 'develop', prTargetBranch: 'develop' }
+  const issuesFor = (ci?: unknown, workflow: Record<string, unknown> = {}) =>
+    workflowConfigIssues({ ...SOLO_MANIFEST, workflow: { ...BASE, ...workflow }, ...(ci === undefined ? {} : { ci }) } as unknown as Parameters<typeof workflowConfigIssues>[0])
+
+  it('finds nothing to say about a manifest without the key, or with the one this release accepts', () => {
+    expect(issuesFor()).toEqual([])
+    expect(issuesFor({})).toEqual([])
+    expect(issuesFor({ overflow: { to: 'github', when: 'loaded' } })).toEqual([])
+  })
+
+  it('names a machine label, which no ci.resources declares yet, with its remediation', () => {
+    const issues = issuesFor({ overflow: { to: 'mac-mini', when: 'loaded' } })
+    expect(issues).toHaveLength(1)
+    expect(issues[0].issue).toContain('ci.overflow.to is "mac-mini", which names a machine')
+    expect(issues[0].issue).toContain('every job stays on this computer')
+    expect(issues[0].remediation).toBe('Set ci.overflow.to to github in .saasfoundry.json, or remove ci.overflow.')
+  })
+
+  it('names every one, after the other checks of the workflow block', () => {
+    const issues = issuesFor({ overflow: { when: 'always' } }, { workingBranch: undefined, lines: { sync: 'squash' } })
+    expect(issues.map((i) => i.issue)).toEqual([
+      'Working branch not specified',
+      expect.stringContaining('workflow.lines.sync is "squash"'),
+      expect.stringContaining('ci.overflow.to is missing'),
+      expect.stringContaining('ci.overflow.when is "always"')
+    ])
+  })
+})
