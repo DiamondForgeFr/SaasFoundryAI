@@ -101,7 +101,9 @@ statuts, mais la v1 ne génère ni documents complets ni garde-fous arbitraires 
 
 `sf workflow validate` contrôle les champs locaux du manifeste en v1 ; il ne compare pas le board distant configuré. Il signale aussi un réglage de ligne qui ne tient pas (`workflow.lines.sync`,
 `land`, `streams`, et les motifs de milestone et de stream de `workflow.branchNaming`) : la CLI lit une telle valeur comme son défaut, et le dit ici. Les clés et leurs défauts sont dans
-[Réglages des lignes](/fr/guide/workflow-system#reglages-des-lignes).
+[Réglages des lignes](/fr/guide/workflow-system#reglages-des-lignes). Il signale `ci.overflow` de la même façon quand il ne tient pas, un nom de machine compris tant qu'aucune machine ne peut être
+déclarée : la CLI le lit alors comme « rien ne déborde » et chaque job de CI reste sur cet ordinateur
+([statuts issus d'une exécution distante](/fr/workflow/github-integration#statuts-issus-d-une-execution-distante)).
 
 ### Changer de modèle (`use`)
 

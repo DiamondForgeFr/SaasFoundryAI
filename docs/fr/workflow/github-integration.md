@@ -233,6 +233,28 @@ pull request, un commit ou des statuts illisibles refusent. `--skip-local-ci "<r
 vous : le refus renvoie un agent vers vous, et le [hook de garde](/fr/guide/workflow-system#qui-applique-une-echappatoire) refuse l’agent qui passe le drapeau. Le passage en **AI testing** est lui
 gardé par le garde-fou des commits poussés : les modifications suivies du ticket doivent être commitées et ses commits sur `origin`, sinon le passage est refusé avec la commande à lancer.
 
+#### Statuts issus d'une exécution distante
+
+La porte lit les statuts du commit de tête par leur nom et leur état, où que le job ait tourné. Un projet qui laisse déborder ses jobs de CI quand son propre ordinateur est chargé (`ci.overflow` dans
+`.saasfoundry.json`, écrit `{ "to": "github", "when": "loaded" }`) la franchit avec des statuts publiés depuis une exécution **du même commit** sur cette cible, exactement comme avec des statuts
+publiés ici, à trois conditions :
+
+- **Un statut seulement pour un job qui a tourné.** L'exécuteur publie `local-<job>` quand ce job a tourné sur ce commit, jamais à sa place : un job qui n'a pas tourné reste `missing`, et la porte le
+  refuse.
+- **Une description qui dit où.** La description du statut commence par `ran on <où>`, puis ce que l'exécuteur ajoute (`ran on github (run 42)`). Toute autre description, ou aucune, se lit comme un
+  statut publié depuis cet ordinateur.
+- **La porte l'affiche, elle ne le vérifie pas.** Après la ligne verte, une ligne par statut requis dit où il a tourné, et un refus dit la même chose d'un statut rouge ou encore en cours. La porte ne
+  compare pas cela à ce que `ci.overflow` permet : c'est le rôle de la porte qui suit le placement.
+
+```text
+✓ Local CI green on 3f2a9c1e: 2 job(s) of .molten/project.json (local-<job>; workflow.localCi.requiredStatuses is not set)
+    local-unit: ran on github (run 42)
+    local-lint: this computer (not stated)
+```
+
+La description est un texte venu d'un processus distant : ses caractères de contrôle sont retirés avant l'affichage. `ci.overflow` n'accepte que `github` pour l'instant : un nom de machine est signalé
+par `sf workflow validate` et les jobs restent sur cet ordinateur, jusqu'à ce que les machines puissent être déclarées. Absente, rien ne déborde et chaque job reste ici.
+
 ## Routage depuis `sf-workflow`
 
 `workflow-cli.sh` est le point d'entrée indépendant de l'outil :
