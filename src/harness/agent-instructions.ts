@@ -100,11 +100,11 @@ export interface InstallAgentInstructionsParams {
 const DELEGATED_TICKET_DELIVERY = `## Session orchestration and delegated ticket delivery
 
 The conversational session is the developer's interlocutor: it drafts the SRS, creates and
-triages tickets, plans, coordinates the work in flight, answers questions and reviews the result
-(on a complex ticket, the Examine phase). Before the first ticket of a session, read the
+triages tickets, plans, coordinates the work in flight, answers questions and reviews the result.
+Before the first ticket of a session, read the
 \`delegation:\` line of \`sf status --agent-friendly --no-network\` (or run
 \`sf agents delegation status\`): it reports the effective value, the team's shared default or
-this clone's own override.
+this clone's override.
 
 - \`not-asked\`: ask the developer once whether tickets may be built by background agents, one
   worktree each, then record the answer with \`sf agents delegation allow\` or
@@ -115,7 +115,7 @@ this clone's own override.
   a background agent in its own worktree. The session builds a trivial change itself (one known
   file, about 20 lines or fewer: a typo, a configuration value, a documentation line), in a
   worktree of its own. It keeps talking with the developer and never switches to coding a ticket
-  mid-delivery; a request that arrives meanwhile becomes a ticket of its own, handed to its own
+  mid-delivery; a request arriving meanwhile becomes a ticket of its own, handed to its own
   agent.
 - \`declined\`, or the current agent cannot delegate or run in the background: the session
   delivers the tickets one after the other, and says so. A host with no worktree support
@@ -129,8 +129,9 @@ a model or an effort yourself, and when the route fails run the step in the sess
 another coding agent's CLI or a background session of another host. The brief, the delegation
 record and the hand-backs are in \`reference/delegation.md\` of the workflow skill. The agent that receives a ticket builds it itself and never hands it on again;
 it stops at the end of AI Testing with the pull request still a draft, and never merges, runs
-\`ready-pr\`, records the consent or labels the nature of a ticket (the guard hook of Claude Code
-and Codex refuses those calls).
+\`ready-pr\`, records the consent or labels the nature of a ticket (a guard hook refuses those
+calls). On its \`pass\` or \`fail\` hand-back, stop its task (Claude Code: \`TaskStop\`) and say
+so.
 `
 
 const WORKTREE_ORCHESTRATION = `## Parallel implementation and Git worktrees

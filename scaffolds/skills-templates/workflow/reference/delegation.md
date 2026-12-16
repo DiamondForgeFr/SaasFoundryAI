@@ -1,7 +1,7 @@
 # Delegating work to another agent
 
-How to route a step, hand a ticket over and record the delegation. The session rules (who builds a ticket and the consent behind it, the worktree of every ticket) are in the project instructions,
-"Session orchestration and delegated ticket delivery" and "Parallel implementation and Git worktrees", not repeated here.
+How to route a step, hand a ticket over and record the delegation. Who builds a ticket, the consent and the worktree of every ticket are in the project instructions: "Session orchestration and
+delegated ticket delivery" and "Parallel implementation and Git worktrees".
 
 ## Delegation routing
 
@@ -53,9 +53,9 @@ The delivery task kind is sized to the work. The complexity profile declares it 
 2. **The agent's line.** It follows the In progress and AI Testing status documents, which hold the test strategy (the brief does not restate it): it delivers the children, posts the test plan, runs
    the automated and heavy checks, posts the `## Test report` comment and opens the draft PR, then stops with the ticket still in AI Testing. It never merges, never runs `ready-pr` and never records
    the delegation consent. The session takes it from there: the Examine of a `complex` ticket, then the transition the AI Testing status document names. It runs `ready-pr <ticket>` and
-   `draft-pr <ticket>` from the primary checkout, on the working branch, and never enters the agent's worktree: off the ticket branch they find the ticket's one open pull request on GitHub and check
-   its head on origin (`--pr <number>` picks one of several).
-3. **One agent per ticket.** Several tickets may be in flight, each with its own agent and worktree. A request that arrives meanwhile becomes a ticket of its own, handed to its own agent.
+   `draft-pr <ticket>` from the primary checkout, on the working branch, never in the agent's worktree: they find the ticket's one open pull request and check its head on origin (`--pr <number>` picks
+   one of several).
+3. **One agent per ticket.** Several tickets may be in flight, each with its own agent and worktree. A request outside the running ticket becomes a ticket of its own, handed to its own agent.
 4. **Hand-backs.** A defect reported in review or testing, or the AI work the validation leaves (non-regression tests, follow-ups), goes back to the same ticket's agent in the same worktree, which
    returns the ticket to AI Testing when the change calls for retesting.
 
@@ -66,14 +66,17 @@ task kind, the tier, the ticket and whether the run is a trial come from a **rou
 
 - Issue it when you route the work: `sf agents route --task <kind> --provider <current-agent> --ticket <n> --record`. It prints `route=<id>` (`--json` gives `routeId`): put that id in the brief. The
   complexity and the nature of the ticket are read from its labels, so `--complexity <level>` and `--nature <nature>` are optional: pass one when the ticket has no such label, or when the command
-  warns on stderr that it could not read it (the record then carries none). Reading a route without `--record`, to display it, records nothing. An id is valid for one agent and for seven days of
-  reservation, and a trial it hands out holds its place in the share until the delegation is recorded; a run that echoes an id nobody used in those seven days is censored.
+  warns on stderr that it could not read it (the record then carries none). A route read without `--record` records nothing. An id serves one agent for seven days, and a trial it hands out holds its
+  place in the share until the delegation is recorded; a run echoing an id unused for seven days is censored.
 - The tier agent closes its final message with `SF-DELEGATION: <pass|fail> route=<id> checks=<codes>`; a hook records the cost, the active time and that verdict. A delegate that ends without the line
-  is asked for it once, while it is still running: the hook blocks its stop with the exact line to write, and its answer is the next stop of the same delegation. A run with no id, or an id nobody
-  issued for that tier, is kept and censored: it counts for nothing. A `pass` needs a real check among the codes; `self-review` alone is not one.
+  is asked for it once, while it is still running: its answer is the next stop of the same delegation. A run with no id, or one not issued for that tier, is censored. A `pass` needs a real check among
+  the codes; `self-review` alone is not one.
+- **Nothing left running.** Before a `pass` or `fail`, the agent stops every background job and monitor it started (Claude Code: `TaskStop`; elsewhere the host's equivalent), or ends with
+  `SF-DELEGATION: pending` while it waits on one. On a `pass` or `fail` from a background agent, the session stops its task (Claude Code: `TaskStop`) and says so; the routing report counts a verdict
+  sent while its work ran.
 - When a delegation fails and you retry it on a stronger tier, route the retry with `--retry-of <route id>` (with `--record`): it answers one tier above the one the failed run used and is never a
-  trial, and that link, and nothing else, says the earlier run did not do the job.
-- An agent you resume to hand a result back is one delegation: each stop is recorded, and its cost and active time are added.
+  trial; that link alone says the earlier run did not do the job.
+- A resumed agent is one delegation: the cost and active time of all its stops are added.
 - Run `sf agents outcome mark <ticket> rework` when the session had to rework what an agent delivered, and `sf agents outcome mark <ticket> human-defect` when a defect comes back from Human Testing or
   review: the delegation then counts as a failure. It marks the kind that delivered the ticket (`multi-file-feature`, `scoped-edit`, `bug-fix`, `tests`, `terminal-ci`) and never a `review`;
   `--kind <kind>` names another.

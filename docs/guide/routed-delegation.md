@@ -167,6 +167,9 @@ The harness does not trust a delegate's own account of its work. It measures thr
   delegation. A message that still has no line is an unknown outcome. A delegate waits for the background jobs it started before its final message; a turn that ends while one still runs (Claude Code
   lists the running tasks in the stop, or the delegate writes `SF-DELEGATION: pending route=<id>`) is an interim stop: it keeps its cost, records no outcome and asks nothing, and only the final stop's
   verdict reaches the routing (see [`sf agents`](../cli/sf-agents.md#interim-stops)).
+- **Nothing left running.** Before a `pass` or `fail`, a delegate stops every background job and monitor it started (on Claude Code, `TaskStop`; on another host, its equivalent). A delegate that still
+  waits on one ends its turn with `pending` instead. When the session reads a `pass` or `fail` from a background agent, it stops that agent's task and says so. A hand-back sent while the agent's own
+  work still ran is counted apart by `sf agents routing report`.
 - **The ledger.** `<git-common-dir>/saasfoundry/delegations.jsonl` is an append-only file that holds the runs (tokens, cost, active time, outcome, checks, tier and candidate), the route records, and
   the signals. On Claude Code, `SubagentStop` and `PostToolUse` hooks capture each run automatically. Other hosts, Kimi Code included, record by hand with `sf agents outcome record`. A cost is never
   guessed: a model without a published price keeps its reliability but has no cost until the project declares one. A capture that fails is not silent: it is logged next to the ledger, and `sf status`
