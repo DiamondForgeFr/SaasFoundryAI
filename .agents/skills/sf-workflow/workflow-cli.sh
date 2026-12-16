@@ -224,20 +224,27 @@ print_status_banner() {
 record_status_event() {
   local ticket=$1 status=$2
   [[ "$ticket" =~ ^[0-9]+$ && -n "$status" ]] || return 0
-  local cli=()
-  if [[ -x "./node_modules/.bin/saasfoundryai" ]]; then
-    cli=("./node_modules/.bin/saasfoundryai")
-  elif [[ -x "./node_modules/.bin/sf" ]]; then
-    cli=("./node_modules/.bin/sf")
-  elif [[ -f "./bin/sf.js" ]] && grep -q '"name": "saasfoundryai-cli"' ./package.json 2>/dev/null; then
-    cli=(node "./bin/sf.js")
-  elif command -v saasfoundryai >/dev/null 2>&1; then
-    cli=(saasfoundryai)
-  else
-    return 0
-  fi
-  ("${cli[@]}" agents outcome status-event "$ticket" "$status" >/dev/null 2>&1 &) 2>/dev/null || true
+  resolve_sf_cli || return 0
+  ("${SF_CLI[@]}" agents outcome status-event "$ticket" "$status" >/dev/null 2>&1 &) 2>/dev/null || true
   return 0
+}
+
+# The CLI the project resolves, in the order above (#1067, #1434): fills SF_CLI and returns 0, or returns 1 with it
+# empty when the project has none. `base-branch` asks it for the lines.
+SF_CLI=()
+resolve_sf_cli() {
+  SF_CLI=()
+  if [[ -x "./node_modules/.bin/saasfoundryai" ]]; then
+    SF_CLI=("./node_modules/.bin/saasfoundryai")
+  elif [[ -x "./node_modules/.bin/sf" ]]; then
+    SF_CLI=("./node_modules/.bin/sf")
+  elif [[ -f "./bin/sf.js" ]] && grep -q '"name": "saasfoundryai-cli"' ./package.json 2>/dev/null; then
+    SF_CLI=(node "./bin/sf.js")
+  elif command -v saasfoundryai >/dev/null 2>&1; then
+    SF_CLI=(saasfoundryai)
+  else
+    return 1
+  fi
 }
 
 show_status_description() {
@@ -1023,6 +1030,165 @@ content_behind_command() {
   }
   by_id=$(git -C "$dir" rev-list --count --no-merges "${ref_line}..${ref_previous}" 2>/dev/null </dev/null) || by_id=unknown
   echo "${behind} commit(s) of ${previous} missing from ${line} by content (${by_id} by commit id)"
+}
+
+# ───────────────────────────────────────────────────────────────────────────
+# The base of a ticket: the line it branches from and its pull request targets (#1434)
+# ───────────────────────────────────────────────────────────────────────────
+#
+# A ticket of a stream, or of a milestone that has a line (release or milestone), starts from that line and opens its pull
+# request against it. Any other ticket keeps `workflow.prTargetBranch // workflow.workingBranch`, as every project without
+# lines does, the active milestone included. The streams are declared in the manifest, so a ticket is a stream's by its label
+# or its milestone without asking anything; which lines exist is the resolver's to say (`sf workflow line list --json`),
+# never derived here. What cannot be answered falls back to the working branch and says so on stderr: a silent guess would
+# put the pull request on a branch nobody chose.
+
+# The stream settings of the manifest with the defaults of src/lines/settings.ts (#1432): an absent or invalid value is the
+# default. The `{name}` of a stream pattern is the name of a stream, never the {description} alias of the delivery patterns.
+LINE_SETTINGS_JQ_DEFS='
+  def stream_pattern: ((try .workflow.branchNaming.stream catch null) | if type == "string" and test("^[^{}\\s]*\\{name\\}[^{}\\s]*$") then . else "stream/{name}" end);
+  def streams: [((try .workflow.lines.streams catch null) // []) | if type == "array" then .[] else empty end
+    | select(type == "object" and (.name | type) == "string" and (.name | test("^[a-z0-9]+([._-][a-z0-9]+)*$")) and (.label | type) == "string" and (.label | test("\\S")))
+    | {name, label, milestones: ((.milestones // []) | if type == "array" and all(.[]; type == "string" and test("\\S")) then . else [] end)}];
+'
+
+# The branch a pull request goes to when no line says otherwise.
+pr_target_branch() {
+  jq -r '.workflow.prTargetBranch // .workflow.workingBranch // "develop"' .saasfoundry.json 2>/dev/null || echo develop
+}
+
+# What the resolver says of the milestone titled $1, as one JSON object: {"state":"line","kind","branch","origin"} for the release
+# or milestone line of that milestone, {"state":"working"} when it is the active one, {"state":"none"} when no line is its own,
+# and {"state":"unavailable","reason"} when the lines cannot be confirmed (no CLI, a failure, milestones not read).
+line_of_milestone() {
+  local title=$1 report status
+  if ! resolve_sf_cli; then
+    jq -nc '{state: "unavailable", reason: "no SaaSFoundryAI CLI was found (node_modules/.bin/saasfoundryai, bin/sf.js or saasfoundryai on the PATH)"}'
+    return 0
+  fi
+  report=$("${SF_CLI[@]}" workflow line list --json 2>/dev/null </dev/null)
+  status=$?
+  # 0 resolved; 2 resolved with an error issue, the report is still printed whole and its lines stand
+  if [[ "$status" -ne 0 && "$status" -ne 2 ]]; then
+    jq -nc --arg s "$status" '{state: "unavailable", reason: "sf workflow line list failed (exit \($s))"}'
+    return 0
+  fi
+  printf '%s' "$report" | jq -c --arg t "$title" '
+    if .schemaVersion != 1 or (.lines | type) != "array" then
+      {state: "unavailable", reason: "sf workflow line list answered a report this script does not read (schemaVersion \(.schemaVersion))"}
+    elif .sources.milestones != "read" then
+      {state: "unavailable", reason: "the milestones were not read (\(.sources.milestones)), so no line is confirmed"}
+    else
+      [.lines[] | select(.milestone != null and .milestone.title == $t)] as $own
+      | ([$own[] | select(.kind == "release" or .kind == "milestone")]) as $lines
+      | if ($lines | length) == 1 then
+          {state: "line", kind: $lines[0].kind, branch: $lines[0].branch, origin: (($lines[0].where | index("origin")) != null)}
+        elif ($own | any(.kind == "working")) then {state: "working"}
+        else {state: "none"} end
+    end' 2>/dev/null || jq -nc '{state: "unavailable", reason: "the report of sf workflow line list is not JSON"}'
+}
+
+# base_branch_of_ticket <ticket>: the base branch on stdout, why on stderr. Returns 2, with the base empty, when the ticket
+# belongs to a line whose branch is not there to start from: that is for the developer to settle, never worked around.
+base_branch_of_ticket() {
+  local ticket=$1 target labels="" milestone="" unread="" names count stream branch heads verdict state
+  target=$(pr_target_branch)
+
+  # What the ticket says of itself: its labels, and its milestone when the tool has milestones
+  labels=$(route_to_tool "$WORKFLOW_TOOL" get-labels "$ticket" 2>/dev/null) || unread="its labels"
+  if milestone_supported "$WORKFLOW_TOOL"; then
+    milestone=$(route_to_tool "$WORKFLOW_TOOL" milestone of "$ticket" 2>/dev/null) || unread="${unread:+${unread} and }its milestone"
+  fi
+  if [[ -n "$unread" ]]; then
+    echo -e "${ERR_YELLOW}⚠ Ticket #${ticket}: ${unread} could not be read (an adapter older than this workflow CLI may lack \`milestone of\`: run sf update), so a line it belongs to may be missed.${ERR_NC}" >&2
+  fi
+
+  # A stream, by its label or its milestone
+  names=$(jq -r --arg m "$milestone" --arg labels "$labels" "${LINE_SETTINGS_JQ_DEFS}"'
+    def squash: ascii_downcase | gsub("^\\s+|\\s+$"; "");
+    ($labels | split("\n") | map(squash) | map(select(. != ""))) as $own
+    | [streams[] | select((.label | squash | IN($own[])) or ($m != "" and ((.milestones | index($m)) != null)))]
+    | map(.name) | unique | .[]' .saasfoundry.json 2>/dev/null) || names=""
+  count=$(grep -c . <<<"$names" || true)
+  if [[ "$count" -gt 1 ]]; then
+    echo -e "${ERR_RED}✗ Ticket #${ticket} belongs to several streams ($(paste -sd ',' - <<<"$names" | sed 's/,/, /g')), by its labels or its milestone: no base can be chosen.${ERR_NC}" >&2
+    echo "  Keep one of them on the ticket (workflow.lines.streams in .saasfoundry.json), then retry." >&2
+    return 2
+  elif [[ "$count" -eq 1 ]]; then
+    stream=$names
+    branch=$(jq -r --arg n "$stream" "${LINE_SETTINGS_JQ_DEFS}"'stream_pattern | sub("\\{name\\}"; $n)' .saasfoundry.json 2>/dev/null)
+    if heads=$(git ls-remote --heads origin "refs/heads/${branch}" 2>/dev/null </dev/null); then
+      if ! awk -v ref="refs/heads/${branch}" '$2 == ref {found = 1} END {exit found ? 0 : 1}' <<<"$heads"; then
+        echo -e "${ERR_RED}✗ Ticket #${ticket} belongs to the stream ${stream}, whose branch ${branch} is not on origin: there is nothing to branch from.${ERR_NC}" >&2
+        echo "  Create and push ${branch} (the line the stream grows out of), then retry. A pull request into ${target} would deliver the stream's work to the wrong line." >&2
+        return 2
+      fi
+    else
+      echo -e "${ERR_YELLOW}⚠ Origin could not be read, so ${branch} (the stream ${stream}) was not checked to be there.${ERR_NC}" >&2
+    fi
+    echo "→ Ticket #${ticket} belongs to the stream ${stream}: it branches from ${branch} and its pull request targets it." >&2
+    echo "$branch"
+    return 0
+  fi
+
+  # The line of its milestone
+  if [[ -n "$milestone" ]]; then
+    verdict=$(line_of_milestone "$milestone")
+    state=$(jq -r '.state' <<<"$verdict")
+    case "$state" in
+      line)
+        branch=$(jq -r '.branch' <<<"$verdict")
+        if [[ "$(jq -r '.origin' <<<"$verdict")" != true ]]; then
+          echo -e "${ERR_RED}✗ Ticket #${ticket} is in the milestone ${milestone}, whose $(jq -r '.kind' <<<"$verdict") line ${branch} is only in this clone: a pull request needs it on origin.${ERR_NC}" >&2
+          echo "  Push it (git push -u origin ${branch}), then retry." >&2
+          return 2
+        fi
+        echo "→ Ticket #${ticket} is in the milestone ${milestone}, whose line is ${branch}: it branches from it and its pull request targets it." >&2
+        echo "$branch"
+        return 0
+        ;;
+      unavailable)
+        echo -e "${ERR_YELLOW}⚠ Ticket #${ticket} is in the milestone ${milestone}, but its line is unknown ($(jq -r '.reason' <<<"$verdict")): ${target} is used. If the milestone has a line, branch from it and open the pull request against it.${ERR_NC}" >&2
+        ;;
+      working) echo "→ Ticket #${ticket} is in ${milestone}, the active milestone: it branches from ${target} and its pull request targets it." >&2 ;;
+      *) echo "→ Ticket #${ticket} is in the milestone ${milestone}, which has no line: it branches from ${target} and its pull request targets it." >&2 ;;
+    esac
+  else
+    echo "→ Ticket #${ticket} belongs to no stream and to no milestone: it branches from ${target} and its pull request targets it." >&2
+  fi
+  echo "$target"
+}
+
+# For create-pr (#1434): the --base given to the adapter, in LINE_BASE_ARGS (empty when the pull request goes where the
+# adapter targets it by itself: no line, the active milestone, a base the caller chose, a release pull request).
+line_base_args() {
+  local ticket=$1 arg head="" prev="" base release
+  shift
+  LINE_BASE_ARGS=()
+  [[ "$ticket" =~ ^[1-9][0-9]*$ ]] || return 0
+  for arg in "$@"; do
+    [[ "$arg" == --base ]] && return 0
+    [[ "$prev" == --head ]] && head=$arg
+    prev=$arg
+  done
+  [[ -n "$head" ]] || head=$(git symbolic-ref --short -q HEAD 2>/dev/null) || head=""
+  # A release pull request goes to the release branch, whatever milestone the release ticket is in
+  release=$(delivery_branch_patterns release)
+  if [[ -n "$head" && -n "$release" ]] && branch_follows "$head" "$release"; then return 0; fi
+  base=$(base_branch_of_ticket "$ticket") || { echo "  No pull request was created." >&2; return 2; }
+  [[ -n "$base" && "$base" != "$(pr_target_branch)" ]] && LINE_BASE_ARGS=(--base "$base")
+  return 0
+}
+
+# `base-branch <ticket>`: the branch the ticket branches from, and its pull request targets. Read-only.
+base_branch_command() {
+  local ticket=${1:-}
+  if [[ ! "$ticket" =~ ^[1-9][0-9]*$ || $# -gt 1 ]]; then
+    echo "Usage: workflow-cli.sh base-branch <ticket-number>" >&2
+    return 1
+  fi
+  load_config
+  base_branch_of_ticket "$ticket"
 }
 
 # ───────────────────────────────────────────────────────────────────────────
@@ -2755,6 +2921,11 @@ case "$COMMAND" in
     content_behind_command "$@"
     exit $?
     ;;
+  # Read-only: the line a ticket branches from and opens its pull request against (#1434)
+  base-branch)
+    base_branch_command "$@"
+    exit $?
+    ;;
   # Workflow status commands
   status)
     TICKET=$1
@@ -3094,6 +3265,13 @@ case "$COMMAND" in
           exit 1
         fi
         ;;
+      of)
+        if [[ -z "${1:-}" ]]; then
+          echo "Usage: workflow-cli.sh milestone of <ticket>" >&2
+          echo "  Prints the title of the milestone the ticket is in, and nothing when it has none." >&2
+          exit 1
+        fi
+        ;;
       list|progress)
         : # no required arguments to validate here
         ;;
@@ -3106,6 +3284,7 @@ case "$COMMAND" in
         echo "  show <name>                      completion, and what is still open" >&2
         echo "  scope <name>                     the tickets it holds" >&2
         echo "  assign <ticket> <name>           put a ticket in a milestone" >&2
+        echo "  of <ticket>                      the milestone a ticket is in (its title, or nothing)" >&2
         echo "  associate <name> <version-page>  link an SRS version to a release" >&2
         echo "  readiness <name> [--acknowledge <reason>]   where the release stands" >&2
         echo "  progress <ticket>                where the release stands after that ticket closed" >&2
@@ -3142,6 +3321,11 @@ case "$COMMAND" in
     if [[ "$ISSUE_TYPE" == "sf-epic" ]]; then
       echo "Error: aggregate Epic #${TICKET} owns no branch or pull request; deliver work through its child tickets." >&2
       exit 2
+    fi
+    # The pull request of a ticket of a line goes to that line (#1434): the adapter is told its base
+    if [[ "$COMMAND" == create-pr ]]; then
+      line_base_args "$@" || exit $?
+      set -- "$@" ${LINE_BASE_ARGS[@]+"${LINE_BASE_ARGS[@]}"}
     fi
     route_to_tool "$WORKFLOW_TOOL" "$COMMAND" "$@"
     ;;
@@ -3407,6 +3591,10 @@ case "$COMMAND" in
     echo "  work-present <ticket> [<branch>]  Whether the work of the ticket is on the branch (the working branch by default)"
     echo "  content-behind <line> <previous>  How many commits of <previous> the line lacks, by content"
     echo ""
+    echo "Lines (read-only): where a ticket starts and where its pull request goes:"
+    echo "  base-branch <ticket>         The branch the ticket branches from and its PR targets: the line of its stream or"
+    echo "                               milestone, else the working branch (the reason is on stderr)"
+    echo ""
     echo "Complexity commands:"
     echo "  detect-complexity <ticket>   Auto-suggest complexity level"
     echo "  retag <ticket> <complexity>  Change ticket complexity"
@@ -3444,7 +3632,7 @@ case "$COMMAND" in
     echo "                               statuses green on the pull request head, --skip-local-ci being the recorded hatch"
     echo "  local-ci-gate <ticket> [--head <branch> | --pr <number>] [--skip-local-ci \"<reason>\"]"
     echo "                               Check the required local CI statuses on the ticket's pull request head (changes nothing)"
-    echo "  create-pr <ticket> [--draft] [--head <branch>]  Create pull request"
+    echo "  create-pr <ticket> [--draft] [--head <branch>]  Create pull request, against the ticket's line (base-branch)"
     echo "                               --head: the ticket branch pushed to origin, when the checkout is on another branch"
     echo "                               (a worktree agent's host branch); origin must hold it at the local HEAD"
     echo "  ready-pr <ticket> [--head <branch>] [--pr <number>]  Mark pull request ready for review"
@@ -3462,7 +3650,7 @@ case "$COMMAND" in
   *)
     echo -e "${RED}Error: Unknown command '${COMMAND}'${NC}"
     echo ""
-    echo "Available commands: status, next, validate, help, work-present, content-behind, detect-complexity, retag, prepare, test, bootstrap, create-ticket, create-subtask, create-epic, add-to-project, update-status, create-pr, ready-pr, draft-pr, local-ci-gate, sync-pr-review, ai-status, list, get-labels, set-ui, clear-ui, record-ui-validation, get-ui-validation, inspect-srs-tickets, link-subtask, unlink-subtask, transition-drafting"
+    echo "Available commands: status, next, validate, help, work-present, content-behind, base-branch, detect-complexity, retag, prepare, test, bootstrap, create-ticket, create-subtask, create-epic, add-to-project, update-status, create-pr, ready-pr, draft-pr, local-ci-gate, sync-pr-review, ai-status, list, get-labels, set-ui, clear-ui, record-ui-validation, get-ui-validation, inspect-srs-tickets, link-subtask, unlink-subtask, transition-drafting"
     echo "Run 'workflow-cli.sh help' for usage details"
     exit 1
     ;;
