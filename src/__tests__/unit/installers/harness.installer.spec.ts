@@ -125,8 +125,19 @@ describe('harness installer', () => {
       expect(HARNESS_ALLOWED_COMMANDS).toEqual(
         expect.arrayContaining(['Bash(.claude/skills/sf-workflow/workflow-cli.sh base-branch *)', 'Bash(sf workflow line list)', 'Bash(sf workflow line list *)'])
       )
-      // the commands that create or change a line are not read-only: none of them is allowed
-      expect(HARNESS_ALLOWED_COMMANDS.filter((entry) => entry.includes('workflow line')).every((entry) => entry.includes('line list'))).toBe(true)
+      // the commands that create or change a line are not read-only: the only ones allowed are the report and the gate (#1436)
+      expect(HARNESS_ALLOWED_COMMANDS.filter((entry) => entry.includes('workflow line')).every((entry) => /line (list|gate)/.test(entry))).toBe(true)
+    })
+
+    // #1436 — the milestone gate of a line only reads, and `ready-pr` runs it itself: a person or an agent may run it by hand first
+    it('allows the milestone gate of a line, read-only, and nothing else of `line`', () => {
+      expect(HARNESS_ALLOWED_COMMANDS).toEqual(expect.arrayContaining(['Bash(sf workflow line gate)', 'Bash(sf workflow line gate *)']))
+      expect(HARNESS_ALLOWED_COMMANDS.filter((entry) => entry.includes('workflow line'))).toEqual([
+        'Bash(sf workflow line list)',
+        'Bash(sf workflow line list *)',
+        'Bash(sf workflow line gate)',
+        'Bash(sf workflow line gate *)'
+      ])
     })
 
     it('allows only read-only harness commands, never ones that change a ticket, board or PR', () => {

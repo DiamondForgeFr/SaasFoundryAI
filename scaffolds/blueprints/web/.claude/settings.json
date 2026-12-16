@@ -57,6 +57,8 @@
       "Bash(.claude/skills/sf-workflow/workflow-cli.sh base-branch *)",
       "Bash(sf workflow line list)",
       "Bash(sf workflow line list *)",
+      "Bash(sf workflow line gate)",
+      "Bash(sf workflow line gate *)",
       "Bash(.claude/skills/sf-workflow/workflow-cli.sh help)",
       "Bash(.claude/skills/sf-tool-github-projects/github-projects-cli.sh help)",
       "Bash(.claude/skills/sf-tool-github-projects/github-projects-cli.sh status *)",

@@ -51,6 +51,9 @@ export const HARNESS_ALLOWED_COMMANDS: readonly string[] = [
   `Bash(${WORKFLOW_CLI} base-branch *)`,
   'Bash(sf workflow line list)',
   'Bash(sf workflow line list *)',
+  // The milestone gate of a line (#1436) only reads the milestones and their open tickets, and changes nothing: `ready-pr` runs it itself.
+  'Bash(sf workflow line gate)',
+  'Bash(sf workflow line gate *)',
   `Bash(${WORKFLOW_CLI} help)`,
   `Bash(${BOARD_CLI} help)`,
   ...['status', 'get-ticket', 'get-labels', 'get-complexity', 'get-parent', 'get-issue-type', 'list', 'list-incomplete-children'].map((command) => `Bash(${BOARD_CLI} ${command} *)`),
