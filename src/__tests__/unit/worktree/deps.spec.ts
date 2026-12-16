@@ -1,7 +1,7 @@
-import { existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, realpathSync, symlinkSync, writeFileSync } from 'fs'
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, symlinkSync, writeFileSync } from 'fs'
 import path from 'path'
 
-import { FALLBACK_TEXT, prepareWorktreeDependencies, renderDepsResult, WorktreeDepsError, type WorktreeDepsOptions, type WorktreeDepsResult } from '../../../worktree/deps'
+import { CLONE_CHUNK, FALLBACK_TEXT, prepareWorktreeDependencies, renderDepsResult, WorktreeDepsError, type WorktreeDepsOptions, type WorktreeDepsResult } from '../../../worktree/deps'
 import { depsFixture, fakeHost, hiddenLockfile, lockfile, type DepsFixture, type FakeHostOptions } from '../../helpers/worktree-deps-fixture'
 
 // #1454 — `sf worktree deps` on real worktrees: the clone path and its conditions, every way back to `npm ci`, the refusals, and what is
@@ -15,10 +15,21 @@ describe('prepareWorktreeDependencies (#1454)', () => {
   afterEach(() => fixture?.cleanup())
 
   const run = (overrides: Partial<WorktreeDepsOptions> = {}, host: FakeHostOptions = {}, start?: string) => {
-    const { host: fake, calls } = fakeHost(host)
+    const { host: fake, calls, activity } = fakeHost(host)
     const lines: string[] = []
     const result = prepareWorktreeDependencies({ path: start ?? fixture.worktree, force: false, clone: true, ...overrides }, fake, (line) => lines.push(line))
-    return { result, calls, lines }
+    return { result, calls, lines, activity }
+  }
+  /** The `cp` call that clones `names` of the primary checkout's node_modules into the worktree's. */
+  const cloneCall = (flags: string, names: string[]): string =>
+    `cp ${flags} ${[...names.map((name) => path.join(fixture.primary, 'node_modules', name)), path.join(fixture.worktree, 'node_modules')].join(' ')}`
+  /** `count` packages more in the primary checkout's node_modules, so that its entries do not fit one `cp`. */
+  const addPackages = (count: number) => {
+    for (let index = 0; index < count; index++) {
+      const directory = path.join(fixture.primary, 'node_modules', `extra-${String(index).padStart(3, '0')}`)
+      mkdirSync(directory)
+      writeFileSync(path.join(directory, 'package.json'), `{"name":"extra-${index}"}\n`)
+    }
   }
   const programs = (calls: { file: string; args: string[] }[]): string[] => calls.filter((call) => call.file !== 'git').map((call) => `${call.file} ${call.args.join(' ')}`)
   const fails = async (promise: Promise<WorktreeDepsResult>): Promise<WorktreeDepsError> => {
@@ -43,7 +54,7 @@ describe('prepareWorktreeDependencies (#1454)', () => {
 
         expect(done).toMatchObject({ path: 'clone', directories: ['node_modules'], worktree: fixture.worktree, primary: fixture.primary })
         expect(done.reason).toBeUndefined()
-        expect(programs(calls)).toEqual([`cp -c -R -P ${path.join(fixture.primary, 'node_modules')} ${path.join(fixture.worktree, 'node_modules')}`])
+        expect(programs(calls)).toEqual([cloneCall('-c -R -P', ['.bin', '.package-lock.json', 'dep-a'])])
         expect(readFileSync(path.join(fixture.worktree, 'node_modules/dep-a/package.json'), 'utf8')).toContain('"dep-a"')
         // directories: node_modules, dep-a, bin, .bin; files: package.json, cli.js, .package-lock.json; links: the shim
         expect(done.count).toEqual({ files: 3, symlinks: 1, directories: 4 })
@@ -66,7 +77,58 @@ describe('prepareWorktreeDependencies (#1454)', () => {
     it('clones with `cp -R -P --reflink=always` on Linux', async () => {
       const { result, calls } = run({}, { platform: 'linux' })
       await result
-      expect(programs(calls)).toEqual([`cp -R -P --reflink=always ${path.join(fixture.primary, 'node_modules')} ${path.join(fixture.worktree, 'node_modules')}`])
+      expect(programs(calls)).toEqual([cloneCall('-R -P --reflink=always', ['.bin', '.package-lock.json', 'dep-a'])])
+    })
+
+    describe('a node_modules with more entries than one cp clones', () => {
+      // .bin, .package-lock.json and dep-a are there already: with the packages added, two full chunks and half of another
+      const ENTRIES = 2 * CLONE_CHUNK + CLONE_CHUNK / 2
+      beforeEach(() => addPackages(ENTRIES - 3))
+
+      it('shares the entries out among several cp, each entry cloned once, no more of them at the same time than the host allows', async () => {
+        const { result, calls, activity } = run({}, { concurrency: 2, cpDelayMs: 20 })
+        const done = await result
+
+        const clones = calls.filter((call) => call.file === 'cp')
+        expect(done.path).toBe('clone')
+        // the entries are .bin, .package-lock.json, dep-a and the extra packages, CLONE_CHUNK to a cp
+        expect(clones.map((call) => call.args.length - 4)).toEqual([CLONE_CHUNK, CLONE_CHUNK, CLONE_CHUNK / 2])
+        const cloned = clones.flatMap((call) => call.args.slice(3, -1).map((source) => path.basename(source)))
+        expect(cloned.sort()).toEqual(readdirSync(path.join(fixture.primary, 'node_modules')).sort())
+        expect(clones.every((call) => call.args.at(-1) === path.join(fixture.worktree, 'node_modules'))).toBe(true)
+        expect(activity.peak).toBe(2)
+        expect(readdirSync(path.join(fixture.worktree, 'node_modules'))).toHaveLength(ENTRIES)
+        expect(done.count.files).toBe(3 + ENTRIES - 3)
+      })
+
+      it('runs one cp at a time when the host allows one', async () => {
+        const { result, activity } = run({}, { concurrency: 1, cpDelayMs: 5 })
+        expect((await result).path).toBe('clone')
+        expect(activity.peak).toBe(1)
+      })
+
+      it('starts no further cp once one failed, waits for the ones running, and installs with nothing left of the clone', async () => {
+        const outcome = run({}, { concurrency: 2, cpDelayMs: 20, cp: { code: 1, stderr: 'cp: out of space', after: 1 } })
+        const done = await outcome.result
+
+        expect(done).toMatchObject({ path: 'npm-ci', reason: 'clone-failed', detail: 'cp: out of space' })
+        // three cp were due: the first copied, the second failed while the first still ran, the third was never started
+        expect(outcome.calls.filter((call) => call.file === 'cp')).toHaveLength(2)
+        // and no cp is still writing when the helper removes the clone and goes on
+        expect(outcome.activity.running).toBe(0)
+        expect(existsSync(path.join(fixture.worktree, 'node_modules/dep-a'))).toBe(false)
+        expect(existsSync(path.join(fixture.worktree, 'node_modules/extra-000'))).toBe(false)
+      })
+    })
+
+    it("gives the clone the mode of the primary checkout's node_modules", async () => {
+      chmodSync(path.join(fixture.primary, 'node_modules'), 0o750)
+      try {
+        await run().result
+        expect(lstatSync(path.join(fixture.worktree, 'node_modules')).mode & 0o7777).toBe(0o750)
+      } finally {
+        chmodSync(path.join(fixture.primary, 'node_modules'), 0o755)
+      }
     })
 
     it('finds the worktree from any directory of it', async () => {

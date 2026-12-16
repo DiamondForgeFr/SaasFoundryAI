@@ -1,4 +1,4 @@
-import { readFile, realpath, stat } from 'node:fs/promises'
+import { chmod, lstat, mkdir, readFile, readdir, realpath, stat } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 
 import { createHost, type DepsHost } from './host'
@@ -93,11 +93,21 @@ const NPM_TIMEOUT_MS = 20 * 60 * 1000
 const CLONE_TIMEOUT_MS = 10 * 60 * 1000
 const SCRIPT_TIMEOUT_MS = 10 * 60 * 1000
 
-/** The arguments of `cp` that clone a directory tree copy-on-write, links kept as links, where the platform has one. */
-const CLONE_ARGUMENTS: Partial<Record<NodeJS.Platform, (source: string, destination: string) => string[]>> = {
-  darwin: (source, destination) => ['-c', '-R', '-P', source, destination],
-  linux: (source, destination) => ['-R', '-P', '--reflink=always', source, destination]
+type CloneArguments = (sources: string[], directory: string) => string[]
+
+/** The arguments of `cp` that clone entries into an existing directory copy-on-write, links kept as links, where the platform has one. */
+const CLONE_ARGUMENTS: Partial<Record<NodeJS.Platform, CloneArguments>> = {
+  darwin: (sources, directory) => ['-c', '-R', '-P', ...sources, directory],
+  linux: (sources, directory) => ['-R', '-P', '--reflink=always', ...sources, directory]
 }
+
+/**
+ * How many top-level entries of a `node_modules` one `cp` clones. A `cp` of the whole directory walks the tree entry by entry, so the
+ * entries are shared out. The packages are very unequal (a `node_modules` of twenty thousand entries has one of 2,400 and most of
+ * under 50), so a chunk must be small for the `cp` to end together: a few entries each, and the process each costs is a few
+ * milliseconds.
+ */
+export const CLONE_CHUNK = 4
 
 const OTHER_LOCKFILES: Record<string, string> = { 'yarn.lock': 'Yarn', 'pnpm-lock.yaml': 'pnpm', 'bun.lock': 'Bun', 'bun.lockb': 'Bun' }
 
@@ -181,6 +191,32 @@ interface Context {
 
 const skip = (reason: FallbackReason, detail?: string): Outcome => ({ ok: false, reason, detail })
 
+/**
+ * Clones the entries of `source` into a directory `destination` that it creates with the mode `source` has, a few `cp` at a time:
+ * `cp -R` of the directory itself clones one entry after the other, about twenty thousand for a `node_modules`, where a handful of
+ * `cp` working on `CLONE_CHUNK` entries each divide that time by about the number of cores. It stops starting `cp` after the first
+ * failure, waits for the ones running, and says what failed (nothing when all went well).
+ */
+async function cloneTree(host: DepsHost, clone: CloneArguments, source: string, destination: string, cwd: string): Promise<string | undefined> {
+  const mode = (await lstat(source)).mode & 0o7777
+  await mkdir(destination, { recursive: true })
+  await chmod(destination, mode)
+  const entries = (await readdir(source)).sort().map((name) => join(source, name))
+  const chunks: string[][] = []
+  for (let index = 0; index < entries.length; index += CLONE_CHUNK) chunks.push(entries.slice(index, index + CLONE_CHUNK))
+
+  let next = 0
+  let failure: string | undefined
+  const worker = async (): Promise<void> => {
+    while (failure === undefined && next < chunks.length) {
+      const result = await host.run('cp', clone(chunks[next++], destination), { cwd, timeoutMs: CLONE_TIMEOUT_MS })
+      if (result.code !== 0) failure ??= tail(result.stderr || result.stdout, 3) || `cp exited ${result.code}`
+    }
+  }
+  await Promise.all(Array.from({ length: Math.max(1, Math.min(host.concurrency, chunks.length)) }, worker))
+  return failure
+}
+
 /** Clones the primary checkout's install into the worktree when every condition holds; otherwise says which one did not, and writes nothing. */
 async function tryClone(context: Context): Promise<Outcome> {
   const { worktree, primary, options, host } = context
@@ -217,12 +253,15 @@ async function tryClone(context: Context): Promise<Outcome> {
     for (const directory of present) await removeInside(worktree, join(worktree, directory))
   }
   for (const directory of present) {
-    const source = join(primary, directory)
-    const destination = join(worktree, directory)
-    const result = await host.run('cp', clone(source, destination), { cwd: worktree, timeoutMs: CLONE_TIMEOUT_MS })
-    if (result.code !== 0) {
+    let failure: string | undefined
+    try {
+      failure = await cloneTree(host, clone, join(primary, directory), join(worktree, directory), worktree)
+    } catch (error) {
+      failure = (error as Error).message
+    }
+    if (failure !== undefined) {
       await rollback()
-      return skip('clone-failed', tail(result.stderr || result.stdout, 3) || `cp exited ${result.code}`)
+      return skip('clone-failed', failure)
     }
   }
   const unsound = await verifyClone(primary, worktree, present)

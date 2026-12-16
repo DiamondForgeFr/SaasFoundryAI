@@ -1,8 +1,8 @@
-import { existsSync, lstatSync, readFileSync, readlinkSync, realpathSync, rmSync, writeFileSync } from 'fs'
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, writeFileSync } from 'fs'
 import path from 'path'
 
 import { execFileSync } from '../../helpers/bounded-child'
-import { prepareWorktreeDependencies } from '../../../worktree/deps'
+import { CLONE_CHUNK, prepareWorktreeDependencies } from '../../../worktree/deps'
 import { createHost } from '../../../worktree/host'
 import { depsFixture, machineClones, type DepsFixture } from '../../helpers/worktree-deps-fixture'
 
@@ -44,6 +44,31 @@ describe('sf worktree deps on a real file system (#1454)', () => {
     rmSync(modules, { recursive: true, force: true })
     expect(readFileSync(path.join(fixture.primary, 'node_modules/dep-a/bin/cli.js'), 'utf8')).toContain('dep-a')
     expect(lstatSync(path.join(fixture.primary, 'node_modules/.bin/dep-a')).isSymbolicLink()).toBe(true)
+  })
+
+  itClones('AC-1: clones a node_modules of more entries than one cp takes, several cp at once, to the same tree', async () => {
+    fixture = depsFixture()
+    const packages = CLONE_CHUNK * 10
+    for (let index = 0; index < packages; index++) {
+      const directory = path.join(fixture.primary, 'node_modules', `extra-${String(index).padStart(3, '0')}`)
+      mkdirSync(path.join(directory, 'lib'), { recursive: true })
+      writeFileSync(path.join(directory, 'lib', 'index.js'), `module.exports = ${index}\n`)
+    }
+
+    const host = createHost()
+    expect(host.concurrency).toBeGreaterThan(0)
+    const result = await prepareWorktreeDependencies({ path: fixture.worktree, force: false, clone: true }, host)
+
+    expect(result.path).toBe('clone')
+    const modules = path.join(fixture.worktree, 'node_modules')
+    expect(readdirSync(modules).sort()).toEqual(readdirSync(path.join(fixture.primary, 'node_modules')).sort())
+    expect(result.count.files).toBe(3 + packages)
+    for (const index of [0, packages / 2, packages - 1]) {
+      const file = `extra-${String(index).padStart(3, '0')}/lib/index.js`
+      expect(readFileSync(path.join(modules, file), 'utf8')).toBe(`module.exports = ${index}\n`)
+      expect(lstatSync(path.join(modules, file)).ino).not.toBe(lstatSync(path.join(fixture.primary, 'node_modules', file)).ino)
+    }
+    expect(lstatSync(modules).mode & 0o7777).toBe(lstatSync(path.join(fixture.primary, 'node_modules')).mode & 0o7777)
   })
 
   describe('the way back, with the npm of the machine', () => {
