@@ -41,20 +41,30 @@ status documents and guard extensions before use.
 
 GitHub operations are implemented by `.claude/skills/sf-tool-github-projects/github-projects-cli.sh` and orchestrated through `sf-workflow`:
 
-| Command                                  | Purpose                                               |
-| ---------------------------------------- | ----------------------------------------------------- |
-| `create-subtask <parent> <title> [body]` | Create an issue and attach it as a native sub-issue   |
-| `status <ticket>`                        | Read its Projects V2 status                           |
-| `update-status <ticket> <status>`        | Move it to a configured board option                  |
-| `set-complexity <ticket> <level>`        | Replace its complexity label                          |
-| `get-complexity <ticket>`                | Read its current complexity                           |
-| `get-ticket <ticket>`                    | Read its title and body                               |
-| `create-pr <ticket> --draft`             | Open or reuse the draft PR for feature testing        |
-| `draft-pr <ticket>`                      | Return an existing ready PR to draft for retesting    |
-| `create-pr <ticket>`                     | Create or mark the PR ready for code review           |
-| `list-incomplete-children <ticket>`      | List native children whose board status is not `Done` |
+| Command                                  | Purpose                                                     |
+| ---------------------------------------- | ----------------------------------------------------------- |
+| `create-subtask <parent> <title> [body]` | Create an issue and attach it as a native sub-issue         |
+| `status <ticket>`                        | Read its Projects V2 status                                 |
+| `update-status <ticket> <status>`        | Move it to a configured board option                        |
+| `set-complexity <ticket> <level>`        | Replace its complexity label                                |
+| `get-complexity <ticket>`                | Read its current complexity                                 |
+| `get-ticket <ticket>`                    | Read its title and body                                     |
+| `create-pr <ticket> --draft`             | Open or reuse the draft PR for feature testing              |
+| `draft-pr <ticket>`                      | Return an existing ready PR to draft for retesting          |
+| `create-pr <ticket>`                     | Create or mark the PR ready for code review                 |
+| `create-pr <ticket> --base <branch>`     | Open the PR against that branch (a line), not the PR target |
+| `milestone of <ticket>`                  | Print the title of the ticket's milestone                   |
+| `list-incomplete-children <ticket>`      | List native children whose board status is not `Done`       |
 
 Status names come from the board and manifest. The orchestration layer must not invent them.
+
+### A ticket that belongs to a line
+
+`workflow-cli.sh base-branch <ticket>` names the branch a ticket starts from and its pull request targets: its stream's branch, or the line of its milestone, or else the PR target (see
+[Branching a ticket from its line](/guide/workflow-system#branching-a-ticket-from-its-line)). `create-pr` asks it, then passes the answer to this adapter as `--base`, and the adapter opens the pull
+request against that branch. The adapter does not decide lines: it opens against the branch it is given. A release pull request ignores `--base` and goes to the release branch, and a delivery pull
+request refuses the release branch as its base. `milestone of <ticket>` is the one read the workflow CLI needs from the board for it. `milestone list --json`, which `sf workflow line list` reads, is
+the other: a ticket tool that answers neither leaves every ticket on the PR target, with a warning.
 
 ### Pull request commands on a branch the host named
 

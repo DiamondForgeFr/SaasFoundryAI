@@ -78,9 +78,9 @@ See [`sf security scan`](/cli/sf-security#sf-security-scan) for the commands.
 
 ## The workflow
 
-`Dependency security / Dependency security` runs on pull requests into the working branch and the release branch, on pushes to the working branch, every week, and on demand. It installs the npm the
-policy pins, sets up Go only when the project has a `go.mod`, and runs the script with `--out`, so the run leaves [a report](#the-report). It only reads the repository (`contents: read`) and every
-action it uses is pinned to a commit. The branch names come from `.saasfoundry.json`.
+`Dependency security / Dependency security` runs on pull requests into the working branch, the release branch and every line (`rc-*`, `milestone/**` and `stream/**`, from the branch patterns of the
+manifest), on pushes to the working branch, every week, and on demand. It installs the npm the policy pins, sets up Go only when the project has a `go.mod`, and runs the script with `--out`, so the
+run leaves [a report](#the-report). It only reads the repository (`contents: read`) and every action it uses is pinned to a commit. The branch names come from `.saasfoundry.json`.
 
 After the scan, three steps run whatever the scan did, a failing run included: one writes a report if the scan wrote none, one shows `report.md` in the job summary, one uploads the report as an
 artifact.

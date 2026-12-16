@@ -125,6 +125,10 @@ Les filtres de chemins ne décident pas si le workflow existe. Le classifieur s'
 | Exécution planifiée ou manuelle                | Validation complète forcée                                                                |
 | Classifieur absent de la base de confiance     | Fallback complet de bootstrap                                                             |
 
+Le workflow s'exécute sur un push, une pull request et un merge group vers la branche de travail, la branche principale et chaque ligne : `rc-*`, `milestone/**` et `stream/**`, dérivés de
+`workflow.branchNaming`. Une pull request vers une ligne est une pull request prête comme les autres : sélective, avec un diff trois points depuis sa base, de sorte que les checks exigés par le projet
+sont rapportés dessus.
+
 Pour les pull requests et les merge groups, GitHub Actions charge le classifieur depuis le commit de base de confiance. Une PR ne peut donc pas affaiblir ses propres règles afin d'éviter des tests. Le
 premier déploiement dans un dépôt qui ne possède pas encore le classifieur exécute volontairement le plan complet.
 

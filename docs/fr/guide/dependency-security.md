@@ -81,9 +81,10 @@ Les commandes sont dans [`sf security scan`](/fr/cli/sf-security#sf-security-sca
 
 ## Le workflow
 
-`Dependency security / Dependency security` s'exécute sur les pull requests vers la branche de travail et la branche de release, sur les pushs vers la branche de travail, chaque semaine, et à la
-demande. Il installe le npm que la politique épingle, installe Go seulement si le projet a un `go.mod`, puis lance le script avec `--out`, de sorte que l'exécution laisse [un rapport](#le-rapport). Il
-ne fait que lire le dépôt (`contents: read`) et chaque action qu'il utilise est épinglée à un commit. Les noms de branches viennent de `.saasfoundry.json`.
+`Dependency security / Dependency security` s'exécute sur les pull requests vers la branche de travail, la branche de release et chaque ligne (`rc-*`, `milestone/**` et `stream/**`, d'après les motifs
+de branches du manifeste), sur les pushs vers la branche de travail, chaque semaine, et à la demande. Il installe le npm que la politique épingle, installe Go seulement si le projet a un `go.mod`,
+puis lance le script avec `--out`, de sorte que l'exécution laisse [un rapport](#le-rapport). Il ne fait que lire le dépôt (`contents: read`) et chaque action qu'il utilise est épinglée à un commit.
+Les noms de branches viennent de `.saasfoundry.json`.
 
 Après le contrôle, trois étapes s'exécutent quoi qu'il ait fait, une exécution en échec comprise : l'une écrit un rapport si le contrôle n'en a pas écrit, l'une affiche `report.md` dans le résumé du
 job, l'une téléverse le rapport comme artefact.

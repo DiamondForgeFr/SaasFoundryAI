@@ -122,6 +122,9 @@ Path filters do not decide whether the workflow exists. The classifier always ru
 | Scheduled or manual run                    | Forced full validation                                                                        |
 | Classifier unavailable on the trusted base | Full bootstrap fallback                                                                       |
 
+The workflow runs on a push, a pull request and a merge group into the working branch, the main branch and every line: `rc-*`, `milestone/**` and `stream/**`, derived from `workflow.branchNaming`. A
+pull request into a line is a ready pull request like any other: selective, with a three-dot diff from its base, so the checks the project requires are reported on it.
+
 For pull requests and merge groups, GitHub Actions loads the classifier from the trusted base commit. A pull request cannot weaken its own classification rules and then use those weaker rules to skip
 tests. The first rollout into a repository without the classifier deliberately runs full.
 

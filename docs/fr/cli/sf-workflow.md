@@ -180,6 +180,9 @@ interrogation. Le tableau imprime chaque branche, titre et message avec ses cara
 
 Les règles, les champs du rapport, chaque code de problème et quoi faire sont dans [Trouver les lignes](/fr/guide/workflow-system#trouver-les-lignes).
 
+La CLI du workflow lit ce rapport pour créer la branche d'un ticket depuis sa ligne et ouvrir sa pull request vers elle (`workflow-cli.sh base-branch <ticket>`, et `create-pr`). Ce qu'elle décide et
+quand elle refuse sont dans [Créer la branche d'un ticket depuis sa ligne](/fr/guide/workflow-system#creer-la-branche-d-un-ticket-depuis-sa-ligne).
+
 GitHub Projects fournit le workflow V1 complet. Les adaptateurs Jira et Linear restent expérimentaux ; Notion est le backend SRS V1 complet, et non un gestionnaire de workflow complet.
 
 ## Voir aussi

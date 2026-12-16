@@ -404,6 +404,41 @@ stream is declared under that name) or `version-taken` (the release branch of th
 | `2`  | The report holds an `error` issue. The report is still printed, in full, because the caller needs the lines to act on the error                          |
 | `1`  | The lines could not be read (not a git repository, a failure that is none of the issues above), or the command was misused; nothing is printed on stdout |
 
+### Branching a ticket from its line
+
+A ticket's work starts from the line it belongs to, and its pull request goes back into that line. `workflow-cli.sh base-branch <ticket>` names the branch: it prints it on stdout, says why on stderr
+and changes nothing. It reads the ticket's labels and milestone through the ticket tool, and the lines through `sf workflow line list --json`, so it never derives a line itself.
+
+| The ticket                                                                               | Its base                                                          |
+| ---------------------------------------------------------------------------------------- | ----------------------------------------------------------------- |
+| carries the label of a declared stream, or is in one of the milestones the stream owns   | the stream's branch (`workflow.branchNaming.stream`)              |
+| is in a milestone that has a release or a milestone line                                 | that line                                                         |
+| is in the active milestone, is in a milestone with no line, or is in no milestone at all | the PR target: `workflow.prTargetBranch`, else the working branch |
+
+The base is used in two places, and both name it the same way:
+
+- **The worktree.** The delegation brief names it as the branch the agent's worktree is cut from (`git worktree add <path> -b <branch> origin/<base>`), and a ticket built by the session starts from it
+  too.
+- **The pull request.** `create-pr` opens the pull request against it, by passing `--base` to the ticket tool's adapter. A release pull request keeps going to the release branch, whatever milestone
+  the release ticket is in, and a `--base` the caller gives wins.
+
+A project with no lines never sees a difference: every ticket answers the PR target, as it did before.
+
+**When the base cannot be settled.** The command never guesses a line, and says what it did.
+
+- A stream, or a line of a milestone, whose branch is not on origin (or is only in this clone) stops the command, with exit status 2 and no pull request: there is nothing to branch from, and a pull
+  request into the PR target would deliver the line's work to the wrong place. Create or push the branch, then retry.
+- A ticket that matches several streams stops it too: keep one of them on the ticket.
+- When the lines cannot be confirmed (no CLI found, `sf workflow line list` failed, the milestones were not read, or a ticket tool older than the workflow CLI that cannot answer `milestone of`), the
+  PR target is used and a warning on stderr says why. If the milestone has a line, branch from it by hand and open the pull request against it.
+
+**What the pull request runs.** The CI workflows that `sf new` generates run on a push, a pull request and a merge group into the working branch, the release branch and every line: `rc-*`,
+`milestone/**` and `stream/**`, derived from `workflow.branchNaming` when a project renames its patterns. The dependency security workflow runs on a pull request into them too. A pull request into a
+line therefore reports the checks the project requires. `sf update` refreshes the two files, and this repository's own workflows name the same lines.
+
+**What is not covered yet.** The guards of Done and `sync-pr-review` still ask for a merge into the PR target, so a pull request merged into a line does not satisfy them yet: following the line in the
+sync of review and Done is the next step of the lines work.
+
 ## Tool support
 
 | Adapter         | v1 contract                                                                                |

@@ -177,6 +177,9 @@ prints every branch, title and message with its control characters replaced by `
 
 The rules, the fields of the report, every issue code and what to do about it are in [Finding the lines](/guide/workflow-system#finding-the-lines).
 
+The workflow CLI reads this report to branch a ticket from its line and to open its pull request against it (`workflow-cli.sh base-branch <ticket>`, and `create-pr`). What it decides and when it
+refuses are in [Branching a ticket from its line](/guide/workflow-system#branching-a-ticket-from-its-line).
+
 ## See Also
 
 - [CLI Commands](/cli/sf-new)

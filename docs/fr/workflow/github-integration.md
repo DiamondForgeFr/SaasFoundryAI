@@ -31,20 +31,30 @@ parcours exige des documents et garde-fous écrits par l'équipe avant utilisati
 
 Toutes les interactions passent par `.claude/skills/sf-tool-github-projects/github-projects-cli.sh` :
 
-| Commande                                  | Rôle                                                              |
-| ----------------------------------------- | ----------------------------------------------------------------- |
-| `create-subtask <parent> <titre> [corps]` | Créer une sous-issue et établir sa relation native avec le parent |
-| `status <ticket>`                         | Lire le statut Projects V2                                        |
-| `update-status <ticket> <statut>`         | Modifier le statut selon les options du tableau                   |
-| `set-complexity <ticket> <niveau>`        | Remplacer le label de complexité                                  |
-| `get-complexity <ticket>`                 | Lire le niveau actuel                                             |
-| `get-ticket <ticket>`                     | Lire le titre et le corps                                         |
-| `create-pr <ticket> --draft`              | Ouvrir ou réutiliser la PR brouillon de validation fonctionnelle  |
-| `draft-pr <ticket>`                       | Remettre en brouillon une PR prête pour un nouveau test           |
-| `create-pr <ticket>`                      | Créer ou préparer la PR pour la revue de code                     |
-| `list-incomplete-children <ticket>`       | Lister les enfants qui ne sont pas `Done`                         |
+| Commande                                  | Rôle                                                                  |
+| ----------------------------------------- | --------------------------------------------------------------------- |
+| `create-subtask <parent> <titre> [corps]` | Créer une sous-issue et établir sa relation native avec le parent     |
+| `status <ticket>`                         | Lire le statut Projects V2                                            |
+| `update-status <ticket> <statut>`         | Modifier le statut selon les options du tableau                       |
+| `set-complexity <ticket> <niveau>`        | Remplacer le label de complexité                                      |
+| `get-complexity <ticket>`                 | Lire le niveau actuel                                                 |
+| `get-ticket <ticket>`                     | Lire le titre et le corps                                             |
+| `create-pr <ticket> --draft`              | Ouvrir ou réutiliser la PR brouillon de validation fonctionnelle      |
+| `draft-pr <ticket>`                       | Remettre en brouillon une PR prête pour un nouveau test               |
+| `create-pr <ticket>`                      | Créer ou préparer la PR pour la revue de code                         |
+| `create-pr <ticket> --base <branche>`     | Ouvrir la PR vers cette branche (une ligne), pas vers la cible des PR |
+| `milestone of <ticket>`                   | Imprimer le titre de la milestone du ticket                           |
+| `list-incomplete-children <ticket>`       | Lister les enfants qui ne sont pas `Done`                             |
 
 Les noms de statut sont résolus à partir du tableau et du manifeste ; ils ne doivent pas être codés en dur dans l'orchestration.
+
+### Un ticket qui appartient à une ligne
+
+`workflow-cli.sh base-branch <ticket>` nomme la branche d'où un ticket part et que sa pull request vise : la branche de son stream, ou la ligne de sa milestone, sinon la cible des PR (voir
+[Créer la branche d'un ticket depuis sa ligne](/fr/guide/workflow-system#creer-la-branche-d-un-ticket-depuis-sa-ligne)). `create-pr` la demande, puis passe la réponse à cet adaptateur par `--base`, et
+l'adaptateur ouvre la pull request vers cette branche. L'adaptateur ne décide pas des lignes : il ouvre vers la branche qu'on lui donne. Une pull request de release ignore `--base` et va vers la
+branche de release, et une pull request de livraison refuse la branche de release comme base. `milestone of <ticket>` est la seule lecture dont la CLI du workflow a besoin du tableau pour cela.
+`milestone list --json`, que lit `sf workflow line list`, est l'autre : un outil de tickets qui ne répond à aucune des deux laisse chaque ticket sur la cible des PR, avec un avertissement.
 
 ### Commandes PR sur une branche nommée par l'hôte
 
