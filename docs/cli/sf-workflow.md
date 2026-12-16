@@ -20,6 +20,7 @@ sf workflow [subcommand] [args...]
 | `set-ai-rules`                  | Configure AI development rules                                                                                                                              | -       |
 | `validate`                      | Validate workflow configuration                                                                                                                             | -       |
 | `line list`                     | Find the release line, the working branch, the milestone lines and the streams, in the order they ship in; `--json`, `--no-network`, `--fetch`, `--timeout` | -       |
+| `line gate <freeze\|release>`   | Check that the milestone of a line holds no open ticket before its release branch is cut or released; `--ticket`, `--json`, `--timeout`                     | -       |
 | `save <template>`               | Save current config as template                                                                                                                             | -       |
 | `list`                          | List available workflow templates                                                                                                                           | -       |
 | `create <template>`             | Create a new workflow template                                                                                                                              | -       |
@@ -181,6 +182,32 @@ The rules, the fields of the report, every issue code and what to do about it ar
 
 The workflow CLI reads this report to branch a ticket from its line and to open its pull request against it (`workflow-cli.sh base-branch <ticket>`, and `create-pr`). What it decides and when it
 refuses are in [Branching a ticket from its line](/guide/workflow-system#branching-a-ticket-from-its-line).
+
+### The milestone gate (`line gate`)
+
+```bash
+sf workflow line gate <freeze|release> [<version|branch>] [--ticket <id>] [--json] [--timeout <s>]
+```
+
+Before the release branch of a version is cut (`freeze`) or released (`release`), check that the milestone of its line holds no open ticket. It asks the ticket tool for the open milestones, then for
+the open tickets of the one milestone titled for the version (`workflow-cli.sh milestone list --state open --json`, then `milestone open-tickets <title> --json`). It changes nothing.
+
+| Option          | Effect                                                                                                                                            |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `<version>`     | `freeze`: the version to freeze, `1.6.0` or `v1.6.0`. The active milestone of the working branch when absent                                      |
+| `<branch>`      | `release`: the release branch (`rc-1.6.0`). The release line when absent                                                                          |
+| `--ticket <id>` | The release ticket: it is open while its line is released, so neither it nor the tickets that hold it (its Epic, up the parent chain) are counted |
+| `--json`        | Print the verdict as JSON (`schemaVersion` 1, `schemas/line-gate.schema.json`) instead of text                                                    |
+| `--timeout`     | Seconds each call to the ticket tool may take, a whole number from 1 to 600 (default 15). A call that is not done is reported, not waited for     |
+
+| Exit code | Meaning                                                                                                                                                |
+| --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `0`       | It may go ahead: the milestone is clear, or the line is tied to no milestone (also a ticket tool with no milestones)                                   |
+| `2`       | It is refused: the milestone holds open tickets (each listed, with three ways out: move, cancel or finish it), or two open milestones have the version |
+| `1`       | The gate could not tell (the verdict is printed, and not knowing refuses), or the command was misused. A misuse prints nothing on stdout               |
+
+`workflow-cli.sh ready-pr <ticket>` runs the `release` gate itself before it marks a release pull request ready. The `freeze` gate is run by hand until a command cuts the branch. The rules, the
+reasons, the fields of the verdict and what is not gated are in [The milestone gate](/guide/workflow-system#the-milestone-gate).
 
 ## See Also
 

@@ -21,6 +21,7 @@ sf workflow [subcommand] [args...]
 | `set-ai-rules`                  | Configurer les règles de développement des agents                                                                                                                          | -                 |
 | `validate`                      | Valider la configuration du workflow                                                                                                                                       | -                 |
 | `line list`                     | Trouver la ligne de release, la branche de travail, les lignes de milestone et les streams, dans l'ordre où ils sortent ; `--json`, `--no-network`, `--fetch`, `--timeout` | -                 |
+| `line gate <freeze\|release>`   | Vérifier que la milestone d'une ligne ne contient aucun ticket ouvert avant que sa branche de release soit coupée ou parte en release ; `--ticket`, `--json`, `--timeout`  | -                 |
 | `save <template>`               | Enregistrer la configuration comme modèle                                                                                                                                  | -                 |
 | `list`                          | Lister les modèles disponibles                                                                                                                                             | -                 |
 | `create <template>`             | Créer un modèle de workflow                                                                                                                                                | -                 |
@@ -187,6 +188,33 @@ La CLI du workflow lit ce rapport pour créer la branche d'un ticket depuis sa l
 quand elle refuse sont dans [Créer la branche d'un ticket depuis sa ligne](/fr/guide/workflow-system#creer-la-branche-d-un-ticket-depuis-sa-ligne).
 
 GitHub Projects fournit le workflow V1 complet. Les adaptateurs Jira et Linear restent expérimentaux ; Notion est le backend SRS V1 complet, et non un gestionnaire de workflow complet.
+
+### La porte de la milestone (`line gate`)
+
+```bash
+sf workflow line gate <freeze|release> [<version|branche>] [--ticket <id>] [--json] [--timeout <s>]
+```
+
+Avant que la branche de release d'une version soit coupée (`freeze`) ou parte en release (`release`), vérifier que la milestone de sa ligne ne contient aucun ticket ouvert. Elle demande à l'outil de
+tickets les milestones ouvertes, puis les tickets ouverts de l'unique milestone qui porte le titre de la version (`workflow-cli.sh milestone list --state open --json`, puis
+`milestone open-tickets <titre> --json`). Elle ne modifie rien.
+
+| Option          | Effet                                                                                                                                                                     |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `<version>`     | `freeze` : la version à geler, `1.6.0` ou `v1.6.0`. La milestone active de la branche de travail à défaut                                                                 |
+| `<branche>`     | `release` : la branche de release (`rc-1.6.0`). La ligne de release à défaut                                                                                              |
+| `--ticket <id>` | Le ticket de release : il est ouvert pendant que sa ligne part en release, donc ni lui ni les tickets qui le portent (son Epic, en remontant les parents) ne sont comptés |
+| `--json`        | Imprimer le verdict en JSON (`schemaVersion` 1, `schemas/line-gate.schema.json`) au lieu d'un texte                                                                       |
+| `--timeout`     | Secondes dont chaque appel à l'outil de tickets dispose, un entier de 1 à 600 (15 par défaut). Un appel qui n'a pas fini est rapporté, sans qu'on l'attende               |
+
+| Code de sortie | Sens                                                                                                                                                                                   |
+| -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `0`            | Elle peut continuer : la milestone est vide, ou la ligne n'est liée à aucune milestone (aussi un outil de tickets sans milestones)                                                     |
+| `2`            | Elle est refusée : la milestone contient des tickets ouverts (chacun listé, avec trois issues : le déplacer, l'annuler ou le terminer), ou deux milestones ouvertes portent la version |
+| `1`            | La porte n'a pas pu trancher (le verdict est imprimé, et ne pas savoir, c'est refuser), ou la commande est mal utilisée. Un mauvais usage n'imprime rien sur stdout                    |
+
+`workflow-cli.sh ready-pr <ticket>` lance lui-même la porte `release` avant de marquer une pull request de release prête. La porte `freeze` se lance à la main tant qu'aucune commande ne coupe la
+branche. Les règles, les raisons, les champs du verdict et ce qui n'est pas contrôlé sont dans [La porte de la milestone](/fr/guide/workflow-system#la-porte-de-la-milestone).
 
 ## Voir aussi
 
