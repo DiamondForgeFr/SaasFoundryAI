@@ -235,6 +235,11 @@ describe('evaluateToolCall', () => {
       ['viewing a PR', 'gh pr view 12'],
       ['a ticket with another nature', `${BOARD} create-ticket task "T" --nature user-facing`],
       ['a ticket without a nature', `${BOARD} create-ticket task "T" --complexity low`],
+      // #1455 — the two rule 8 cases are not hatches and set no nature: an agent creates them without the developer
+      ['an SRS drafting ticket', `${WORKFLOW} create-ticket task "Amend the export FRs" --drafting update`],
+      ['an SRS drafting subtask', `${BOARD} create-subtask 1446 "Draft the import FRs" --type task --drafting new`],
+      ['an internal task', `${BOARD} create-ticket task "Bump the harness" --internal --complexity low`],
+      ['an internal task subtask', `${WORKFLOW} create-subtask 1446 "Bump the harness" --type task --internal`],
       ['reading the merge endpoint', 'gh api repos/o/r/pulls/12'],
       ['a local merge', 'git merge origin/develop']
     ])('allows %s from a delegated agent', (_name, command) => {
@@ -340,6 +345,11 @@ describe('evaluateToolCall', () => {
       const reason = reasonOf(delegated(command))
       expect(reason).toContain('a delegated agent never')
       expect(reason).toMatch(/Stop with the ticket in AI Testing|Create the ticket without it/)
+    })
+
+    // #1455 — the refusal of a nature names the marker an agent may set instead for the SRS ticket gate
+    it('name --internal to a delegated agent refused a nature at creation', () => {
+      expect(reasonOf(delegated(`${BOARD} create-ticket task T --nature internal`))).toContain('--internal marks an internal task and skips no testing step')
     })
 
     // #1387 — whose dependency scan the project runs is the developer's choice: the reason says so, and names the read-only command to report with

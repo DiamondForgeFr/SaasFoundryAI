@@ -246,16 +246,15 @@ The hook is a guardrail against the ordinary path the refusals used to teach, no
 ### `--bypass-srs <reason>`
 
 - **Protects:** Rule 8. With `tools.srs.backend` set, a ticket comes from a drafted SRS page through the spawner unless its kind is exempt (`sf srs ticket-gate`; by default a bug and a
-  `task --nature internal`, recorded as `srs-exempt: <kind>`); the others exit with code `2`.
-- **Applies to:** `create-ticket`, `create-subtask`, `create-epic` of `github-projects-cli.sh` or `workflow-cli.sh`. Both `--bypass-srs <reason>` and `--bypass-srs=<reason>` work; the reason is
-  mandatory.
+  `task --internal`, recorded as `srs-exempt: <kind>`) or it drafts the SRS (`task --drafting <new|update>`): neither needs this hatch. The others exit with code `2`.
+- **Applies to:** `create-ticket`, `create-subtask`, `create-epic` of `github-projects-cli.sh` or `workflow-cli.sh`, as `--bypass-srs <reason>` or `--bypass-srs=<reason>`.
 - **Legitimate reasons, written so they can be grepped:**
   - `spawned-from-srs`: the SRS spawner passes it by itself on every ticket it creates. Do not type it by hand.
   - `meta-srs-tooling`: SRS tooling work (drafter, evaluation) that maps to no FR page.
   - `bootstrap-epic-<N>`: creating an Epic's own subtasks during rollout, before its page tree exists (for example `bootstrap-epic-174`).
   - Free text for a genuine one-off, kept to a short phrase.
 - **Illegitimate:** any ticket that represents a product feature or requirement. The answer is "draft it first, then spawn". Also a reason invented to get past the refusal.
-- **Record:** automatic. The reason is echoed and posted as a comment on the created ticket; a warning asks you to add it by hand when it cannot be. Reuse the same token for the same kind of work.
+- **Record:** automatic: the reason is posted on the created ticket, or a warning asks you to add it by hand. Reuse one token per kind of work.
 
 ### `--bypass-reason <text>`
 

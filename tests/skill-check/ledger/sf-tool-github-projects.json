@@ -20,11 +20,21 @@
     },
     {
       "id": "srs-gate-on-create",
-      "summary": "On an SRS project ticket creation refuses a kind the project does not exempt (default: bug, internal task) without --bypass-srs; the exempt kind or the reason is a grep-able token the CLI posts on the ticket; the hatch is the developer's",
+      "summary": "On an SRS project ticket creation refuses a kind the project does not exempt (default: bug, internal task) without --bypass-srs; a ticket that drafts the SRS (--drafting) and an internal task (--internal) need no hatch; the exempt kind or the reason is a grep-able token the CLI posts on the ticket; the hatch is the developer's",
       "owner": "SKILL.md",
       "tier": "reference",
-      "tokens": ["--bypass-srs <reason>", "tools.srs.backend", "code `2`", "meta-srs-tooling", "escape-hatches.md", "sf srs ticket-gate", "srs-exempt: <kind>", "task --nature internal"],
-      "source": "github-projects-cli.bypass-srs.spec.ts, github-projects-cli.srs-ticket-gate.spec.ts"
+      "tokens": [
+        "--bypass-srs <reason>",
+        "tools.srs.backend",
+        "code `2`",
+        "meta-srs-tooling",
+        "escape-hatches.md",
+        "sf srs ticket-gate",
+        "srs-exempt: <kind>",
+        "task --internal",
+        "--drafting <new|update>"
+      ],
+      "source": "github-projects-cli.bypass-srs.spec.ts, github-projects-cli.srs-ticket-gate.spec.ts, github-projects-cli.drafting-internal.spec.ts"
     },
     {
       "id": "local-ci-gate",
