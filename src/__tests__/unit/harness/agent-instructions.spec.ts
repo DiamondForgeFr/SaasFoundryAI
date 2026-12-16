@@ -159,9 +159,13 @@ describe('shared agent instructions', () => {
   })
 
   it('keeps the worktree orchestration contract provider-neutral in shared and adoption instructions', () => {
+    // #1434: the generated region says the base of a ticket is its line, else the working branch, read from the CLI and never named here.
+    // The two bridges keep the text of the released ones (legacy-bridge-instructions.ts), which names the working branch alone.
+    expect(GENERATED_INSTRUCTIONS).toContain('workflow-cli.sh base-branch <ticket>')
+    expect(GENERATED_INSTRUCTIONS).toContain('origin/<base>')
     for (const instructions of [COMMON_INSTRUCTIONS, ADOPTION_COMMON_INSTRUCTIONS]) {
-      expect(instructions).toContain('## Parallel implementation and Git worktrees')
       expect(instructions).toContain('configured working branch')
+      expect(instructions).toContain('## Parallel implementation and Git worktrees')
       expect(instructions).toContain('overlapping file ownership')
       expect(instructions).toContain('Read-only exploration and review may use parallel agents')
       expect(instructions).not.toMatch(/\bdevelop\b/)
@@ -300,7 +304,8 @@ describe('shared agent instructions', () => {
       expect(instructions).toMatch(/Every ticket is built in a worktree of its own, whoever builds it, a trivial change included\./)
       expect(instructions).toMatch(/The primary checkout is shared: agents of several hosts and the developer may work in one folder\./)
       expect(instructions).toMatch(/Never change its branch, which stays on the working branch, and never stash, restore or discard\s+uncommitted changes there that are not yours\./)
-      expect(instructions).toMatch(/`git worktree add <path> -b <branch> origin\/<workingBranch>`/)
+      // the base of the ticket (#1434); the two bridges keep the released text, which names the working branch
+      expect(instructions).toMatch(instructions === GENERATED_INSTRUCTIONS ? /`git worktree add <path> -b <branch> origin\/<base>`/ : /`git worktree add <path> -b <branch> origin\/<workingBranch>`/)
       expect(instructions).toMatch(/refuses `git checkout <branch>`, `git switch` and `git stash` there/)
     }
   })

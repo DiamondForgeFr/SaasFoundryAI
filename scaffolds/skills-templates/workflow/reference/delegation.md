@@ -1,7 +1,7 @@
 # Delegating work to another agent
 
-How to route a step, hand a ticket over and record the delegation. The session rules (who builds a ticket and the consent behind it, the worktree of every ticket) are not repeated here: the project
-instructions hold their single copy, "Session orchestration and delegated ticket delivery" and "Parallel implementation and Git worktrees", which every session reads at its start.
+How to route a step, hand a ticket over and record the delegation. The session rules (who builds a ticket and the consent behind it, the worktree of every ticket) are in the project instructions,
+"Session orchestration and delegated ticket delivery" and "Parallel implementation and Git worktrees", not repeated here.
 
 ## Delegation routing
 
@@ -43,20 +43,20 @@ The delivery task kind is sized to the work. The complexity profile declares it 
 | `low` (it may touch up to three files; the delivery stays a `scoped-edit`)    | `scoped-edit`                                                         |
 | `medium`, `complex`                                                           | `multi-file-feature`, once decomposed (planning stays in the session) |
 
-1. **Brief the agent** with the ticket, its approved plan, the branch name and worktree, the decomposition (file set, expected result and check per child), the consent (`delegation: allowed` and where
-   it comes from: a worktree cut from the remote working branch reads `not-asked` until the answer is committed) and the stop line below. For a ticket marked `ui` the brief carries one more clause:
-   **hold the visual part until the session relays the developer's OK, and follow the validated mockup** ([ui-gate.md](ui-gate.md), "Working a `ui` ticket"); when the developer has already approved
-   the mockup, the brief names it and there is nothing to hold. Resolve the tier with `sf agents route` and never name a model (the alias a route prints excepted). The agent that receives the ticket
-   builds it itself: it does not hand the whole ticket on again, and it creates its own branch inside its worktree (In progress status document). When the host names the worktree branch itself (Claude
-   Code's `isolation: "worktree"` gives `worktree-agent-<id>`), the brief names the ticket branch and the agent pushes to it (`git push origin HEAD:<ticket branch>`): `create-pr` accepts that branch
-   when `origin` holds it at the local `HEAD`, found on its own or passed as `--head <ticket branch>`.
+1. **Brief the agent** with the ticket, its approved plan, the branch name, its base and its worktree, the decomposition (file set, expected result and check per child), the consent
+   (`delegation: allowed` and where it comes from: a worktree cut from a remote branch reads `not-asked` until the answer is committed) and the stop line below. The base is what
+   `workflow-cli.sh base-branch <ticket>` prints (the line of its stream or milestone, else the working branch): the worktree is cut from `origin/<base>`. For a ticket marked `ui` the brief carries
+   one more clause: **hold the visual part until the session relays the developer's OK, and follow the validated mockup** ([ui-gate.md](ui-gate.md), "Working a `ui` ticket"); when the developer has
+   already approved the mockup, the brief names it and there is nothing to hold. Resolve the tier with `sf agents route` and never name a model (the alias a route prints excepted). The agent that
+   receives the ticket builds it itself: it does not hand the whole ticket on again, and it creates its own branch inside its worktree (In progress status document). When the host names the worktree
+   branch itself (Claude Code's `isolation: "worktree"` gives `worktree-agent-<id>`), the brief names the ticket branch and the agent pushes to it (`git push origin HEAD:<ticket branch>`): `create-pr`
+   accepts that branch when `origin` holds it at the local `HEAD`, found on its own or passed as `--head <ticket branch>`.
 2. **The agent's line.** It follows the In progress and AI Testing status documents, which hold the test strategy (the brief does not restate it): it delivers the children, posts the test plan, runs
    the automated and heavy checks, posts the `## Test report` comment and opens the draft PR, then stops with the ticket still in AI Testing. It never merges, never runs `ready-pr` and never records
    the delegation consent. The session takes it from there: the Examine of a `complex` ticket, then the transition the AI Testing status document names. It runs `ready-pr <ticket>` and
    `draft-pr <ticket>` from the primary checkout, on the working branch, and never enters the agent's worktree: off the ticket branch they find the ticket's one open pull request on GitHub and check
-   its head on origin (several candidates are listed: pick one with `--pr <number>`).
-3. **One agent per ticket.** Several tickets may be in flight, each with its own agent and worktree. A request that arrives meanwhile and is not part of the running ticket becomes a ticket of its own,
-   handed to its own agent.
+   its head on origin (`--pr <number>` picks one of several).
+3. **One agent per ticket.** Several tickets may be in flight, each with its own agent and worktree. A request that arrives meanwhile becomes a ticket of its own, handed to its own agent.
 4. **Hand-backs.** A defect reported in review or testing, or the AI work the validation leaves (non-regression tests, follow-ups), goes back to the same ticket's agent in the same worktree, which
    returns the ticket to AI Testing when the change calls for retesting.
 

@@ -99,7 +99,8 @@
         "the states and who records them are in the project instructions",
         "Parallel implementation and Git worktrees",
         "reads `not-asked` until the answer is committed",
-        "never runs `ready-pr`"
+        "never runs `ready-pr`",
+        "workflow-cli.sh base-branch <ticket>"
       ],
       "pointer": { "from": "SKILL.md", "match": "reference/delegation.md", "lead": "You hand a ticket or a step to another agent" },
       "source": "delegation-routing.spec.ts, delegated-worktree-refusal.spec.ts"
@@ -146,6 +147,15 @@
       "tokens": ["One pull request, several tickets", "A stacked pull request", "Resolves #170"],
       "pointer": { "from": "SKILL.md", "match": "reference/pull-requests.md", "lead": "Several tickets in one PR" },
       "source": "workflow-cli.pr-resolution.spec.ts"
+    },
+    {
+      "id": "pr-into-a-line",
+      "summary": "A ticket of a stream or of a milestone with a line opens its pull request against that line: base-branch names it, create-pr passes it",
+      "owner": "reference/pull-requests.md",
+      "tier": "disclosed",
+      "tokens": ["workflow-cli.sh base-branch <ticket>", "a line missing from origin"],
+      "pointer": { "from": "SKILL.md", "match": "reference/pull-requests.md", "lead": "Several tickets in one PR" },
+      "source": "workflow-cli.base-branch.spec.ts"
     },
     {
       "id": "review-listener",
@@ -215,8 +225,16 @@
       "summary": "The ticket exists before the code; the branch carries its number; a host-named branch is pushed to the ticket branch",
       "owner": "statuses/2-in-progress.md",
       "tier": "step",
-      "tokens": ["#TBD", "commitlint", "git checkout --no-track -b feature/<N>-<description> origin/<workingBranch>", "git push origin HEAD:feature/<N>-<description>"],
+      "tokens": ["#TBD", "commitlint", "git checkout --no-track -b feature/<N>-<description> origin/<base>", "git push origin HEAD:feature/<N>-<description>"],
       "source": "workflow-git-guard.spec.ts, husky hooks"
+    },
+    {
+      "id": "status-in-progress-base-branch",
+      "summary": "The branch starts from the base of the ticket: the line of its stream or milestone, else the working branch",
+      "owner": "statuses/2-in-progress.md",
+      "tier": "step",
+      "tokens": ["workflow-cli.sh base-branch <ticket>", "origin/<base>"],
+      "source": "workflow-cli.base-branch.spec.ts"
     },
     {
       "id": "status-in-progress-delegation",

@@ -29,22 +29,21 @@ Active development: branch, child tickets, iterative commits, validation, push.
    delegated ticket delivery" of the project instructions. A ticket handed to an agent is sized by the task kind of the profile's `steps.execute.taskKind`
    (`sf agents route --task <kind> --provider <current-agent> --ticket <n> --record`); the brief, the route and the measured record are in [Delegated ticket delivery](../reference/delegation.md). The
    agent that receives the ticket builds it itself and does not hand it on again. Done when the builder is named.
-4. **Branch**, one command per call, from `jq -r '.workflow.workingBranch' .saasfoundry.json`, named by `jq -r '.workflow.branchNaming.feature' .saasfoundry.json`. One ticket per branch.
+4. **Branch**, one command per call, from `<base>`, which `workflow-cli.sh base-branch <ticket>` prints, named by `jq -r '.workflow.branchNaming.feature' .saasfoundry.json`. One ticket per branch.
    - Built in the session, a trivial change included: in a worktree of its own, never in the primary checkout, whose branch stays `<workingBranch>` (the guard hook refuses `git checkout <branch>`,
-     `git switch` and `git stash` there): `git fetch origin`, then `git worktree add <path> -b feature/<N>-<description> origin/<workingBranch>`, then work in `<path>`.
+     `git switch` and `git stash` there): `git fetch origin`, then `git worktree add <path> -b feature/<N>-<description> origin/<base>`, then work in `<path>`.
    - Delegated, inside the agent's own worktree (the agent creates the branch, and the primary checkout stays on `<workingBranch>`): `git fetch origin`, then
-     `git checkout --no-track -b feature/<N>-<description> origin/<workingBranch>`.
+     `git checkout --no-track -b feature/<N>-<description> origin/<base>`.
    - Delegated on a branch the host named (Claude Code's `isolation: "worktree"` starts the agent on `worktree-agent-<id>`): keep that local branch and push the work to the ticket branch,
      `git push origin HEAD:feature/<N>-<description>`. `create-pr` accepts it when `origin` holds that branch at the local `HEAD` commit: it finds it on its own when it is the only such branch, or
-     takes it from `--head feature/<N>-<description>`. A branch pushed but behind `HEAD` is refused, so push again before it. `ready-pr` and `draft-pr` off the ticket branch find the ticket's open
-     pull request on GitHub instead (`--pr <number>` picks one of several) and check its head on origin: the session runs them from the primary checkout.
+     takes it from `--head feature/<N>-<description>`. The session runs `ready-pr` and `draft-pr` from the primary checkout ([delegation.md](../reference/delegation.md)).
    - Empty repository (no commit yet): there is no `workingBranch` to branch from. Run `workflow-cli.sh bootstrap <ticket>` instead: it commits the setup on the main branch, creates `workingBranch`
      and closes this first ticket.
 5. **Move the ticket:** `workflow-cli.sh update-status <ticket> "In progress"`. Done when the CLI prints the new status.
 6. **Delegate the implementation by task kind** (`scoped-edit`, `multi-file-feature`, `bug-fix`, `tests`, `prose`): state the file set, the expected result and the check in the child body. A child
    that cannot state them is split or kept in the session ([delegation.md](../reference/delegation.md), "Delegation routing").
-7. **A `ui` ticket** needs a validated mockup before it reaches the developer's review: follow "Working a `ui` ticket" in [ui-gate.md](../reference/ui-gate.md) (the UI checklist, the one-file HTML
-   mockup, the visual part held until the developer's OK). The brief of a delegated agent carries that hold.
+7. **A `ui` ticket** needs a validated mockup before it reaches the developer's review: follow "Working a `ui` ticket" in [ui-gate.md](../reference/ui-gate.md). The brief of a delegated agent carries
+   that hold.
 8. **Deliver the children.** Per normal child: branch → code → PR → verify merge → close the child. Per bundled child: one atomic commit on the parent's branch → validate → close the child.
 9. **Validate the parent and push:** `npm run build`, then `npm run lint`, then the tests the change affects (the full suites run once, at AI Testing), then commit and push. Child tickets may continue
    through their own lifecycle. Done when build and lint pass, the affected tests pass and the branch is pushed: `update-status <ticket> "AI testing"` enforces the push through its pushed-commits

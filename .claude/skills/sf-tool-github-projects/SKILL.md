@@ -46,16 +46,17 @@ posts `srs-exempt: <kind>` on it. The hatch is the developer's: [escape-hatches.
 
 ## Pull requests
 
-- `create-pr <ticket> [--draft] [--head <branch>]`: push the branch and open the ticket's PR against `workingBranch`, or reuse it with its draft state.
+- `create-pr <ticket> [--draft] [--head <branch>] [--base <branch>]`: push the branch and open the ticket's PR against `workingBranch`, or `--base` (the line `workflow-cli.sh` finds), or reuse it with
+  its draft state.
 - `ready-pr <ticket> [--head <branch> | --pr <number>]` takes the ticket's PR out of draft, through the local CI gate; `draft-pr <ticket> [--head <branch> | --pr <number>]` returns it to draft.
 - `local-ci-gate <ticket> [--head <branch> | --pr <number>]`: check that the PR's head carries every required local CI status; it changes nothing.
 - **The ticket's branch** is the current branch when it follows `workflow.branchNaming`. On a branch the host named (`worktree-agent-<id>`), push first with
   `git push origin HEAD:feature/<N>-<description>`: `create-pr` then finds the ticket's branch at `HEAD` on `origin`, or takes `--head <branch>`. A branch that is missing, behind `HEAD`, another
   ticket's or one of several is refused, and the message names `--head`.
 - **The primary checkout**, on the working branch while the ticket branch lives in an agent's worktree: `ready-pr` and `draft-pr` find the ticket's one open PR on GitHub, and `--pr <number>` picks one
-  of several. Run them there, never inside the agent's worktree.
+  of several. Run them there.
 - **`Resolves #<ticket>`** is the body line `create-pr` writes: keep it as written. Before the first `ready-pr`, read "Draft PR lifecycle" in [the workflow skill](../sf-workflow/SKILL.md): it says who
-  takes a PR out of draft on each route, and how a PR for several tickets, a stacked one, a `Part of #<ticket>` one and a release one are linked.
+  takes a PR out of draft, and how a PR for several tickets, a stacked one, a `Part of #<ticket>` one and a release one are linked.
 - **The local CI gate**: `create-pr` without `--draft`, `ready-pr` and `local-ci-gate` refuse a head on which a required status is missing or not green, and name the status, where the list comes from
   ("Local CI guard" in the workflow skill) and the command that publishes it. `--skip-local-ci "<reason>"` bypasses the gate and records the reason on the PR: it is the developer's, never an agent's.
 
