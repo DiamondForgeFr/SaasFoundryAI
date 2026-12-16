@@ -95,6 +95,8 @@ describe('tier agent rendering (#929)', () => {
     expect(BACKGROUND_WORK_LINE).toContain('Never write your final message while a background job you started')
     expect(BACKGROUND_WORK_LINE).toContain('Monitor tool with an until-loop')
     expect(BACKGROUND_WORK_LINE).toContain('never with a foreground sleep')
+    // #1449: a verdict sent with a monitor still armed kept the agent alive for hours
+    expect(BACKGROUND_WORK_LINE).toContain('Stop every job and monitor you started before a `pass` or `fail`')
     const pending = /`(SF-DELEGATION: pending [^`]+)`/.exec(BACKGROUND_WORK_LINE)![1]
     expect(parseDelegationLine(`Waiting.\n${pending.replace('<id>', '0123456789abcdef0123')}`)).toMatchObject({ verdict: 'pending', route: '0123456789abcdef0123' })
     expect(BACKGROUND_WORK_LINE).not.toContain('"""')

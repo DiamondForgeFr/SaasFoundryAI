@@ -209,11 +209,14 @@ export const DELEGATION_REPORT_LINE =
  * Waiting for one's own background work (#1241). A delegate that ended its turn while a job it started still ran was
  * stopped early, wrote `fail` about unfinished work, and the routing read it. The capture now records such a stop as
  * interim; the line keeps the delegate from producing it, and names the `pending` keyword for a turn that ends anyway.
+ * A `pass` or `fail` sent with a monitor still armed kept the agent alive for hours (#1449): before a verdict, the
+ * delegate stops every job and monitor it started.
  */
 export const BACKGROUND_WORK_LINE =
-  'Never write your final message while a background job you started (a test suite, a commit hook, `molten ci run`) still runs: ' +
-  'wait for it (on Claude Code, the Monitor tool with an until-loop), never with a foreground sleep, and stop the monitors you no longer need. ' +
-  'If a turn ends while one still runs (the host wakes you when it reports), end that turn with `SF-DELEGATION: pending route=<id>`, never with a verdict.'
+  'Never write your final message while a background job you started (a test suite, `molten ci run`) still runs: ' +
+  'wait for it (on Claude Code, the Monitor tool with an until-loop), never with a foreground sleep. ' +
+  'Stop every job and monitor you started before a `pass` or `fail` (Claude Code: TaskStop). ' +
+  'If a turn ends while one still runs, end it with `SF-DELEGATION: pending route=<id>`, never with a verdict.'
 
 /** `subtaskOnly`: the host opens no worktree for its delegate (its profile says `worktrees: none`), so the agent is handed sub-tasks and never a whole ticket. */
 function instructions(assignment: TierAssignment, subtaskOnly: boolean): string {

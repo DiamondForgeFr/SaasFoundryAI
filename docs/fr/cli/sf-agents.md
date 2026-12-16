@@ -653,6 +653,13 @@ Un arrêt intermédiaire garde son coût et sa route, porte les références de 
 censurée, y compris un verdict donné par un arrêt antérieur, et `sf agents routing report` la compte à part. Son arrêt final porte le verdict qui compte. Une CLI antérieure à ce changement lit une
 ligne `pending` comme une ligne manquante et la réclame une fois, comme avant.
 
+**Un verdict avec du travail encore en cours.** Un délégué qui rend `pass` ou `fail` pendant qu'une tâche ou un moniteur qu'il a lancé tourne encore ne se termine pas : l'hôte le garde en attente de
+son propre travail d'arrière-plan, et les outils qui lisent les processus le montrent toujours au travail. Le 2026-12-16, un agent a dit `pass` avec un moniteur encore armé sur `molten ci run`, et sa
+tâche vivait encore des heures plus tard. Chaque agent de palier a pour consigne d'arrêter chaque tâche d'arrière-plan et chaque moniteur qu'il a lancés avant un verdict (sur Claude Code, `TaskStop`),
+et la session arrête la tâche d'un agent d'arrière-plan dès qu'elle lit son `pass` ou son `fail`. Quand la liste des tâches de Claude Code montre un tel arrêt, il est intermédiaire comme les autres,
+porte à la fois `background-work-running` et `interim-verdict-<pass|fail>`, et `sf agents routing report` indique combien de délégations se sont terminées ainsi. Un hôte dont le payload d'arrêt ne
+liste aucune tâche (Codex) ne peut pas le montrer : le verdict y compte tel quel.
+
 Le rapport de routage et l'ajustement lisent le même registre replié ; le 2026-11-13, ils ne divergeaient que dans le temps. L'ajustement tourne après chaque capture, et trois délégations venaient
 d'enregistrer un `fail` à un arrêt intermédiaire : `bug-fix` est monté d'un palier sur « 3 failures in the last 10 rated runs », et le `pass` final des mêmes délégations, enregistré plus tard, n'a pas
 défait ce mouvement. Un arrêt intermédiaire n'a désormais pas de résultat : ni l'un ni l'autre n'y lit d'échec.

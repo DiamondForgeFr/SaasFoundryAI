@@ -612,6 +612,12 @@ the same, `interim-verdict-<pass|fail>`: a fact, never the outcome. It is never 
 stop gave included, and `sf agents routing report` counts it apart. Its final stop carries the verdict that counts. A CLI older than this change reads a `pending` line as a missing line and asks for
 it once, as it did before.
 
+**A verdict with work left running.** A delegate that hands back `pass` or `fail` while a job or a monitor it started still runs does not end: the host keeps it waiting on its own background work, and
+tools that read the processes show it as still working. On 2026-12-16 an agent said `pass` with a monitor on `molten ci run` still armed, and its task was alive hours later. Every tier agent is told
+to stop each background job and monitor it started before a verdict (on Claude Code, `TaskStop`), and the session stops the task of a background agent once it reads its `pass` or `fail`. When the
+Claude Code task list shows such a stop, it is interim like any other, carries both `background-work-running` and `interim-verdict-<pass|fail>`, and `sf agents routing report` names how many
+delegations ended that way. A host whose stop payload lists no tasks (Codex) cannot show it: there the verdict counts as given.
+
 The routing report and the adjustment read the same folded ledger; on 2026-11-13 they disagreed only in time. The adjustment runs after each capture, and three delegations had just recorded a `fail`
 at an interim stop: `bug-fix` was moved up on "3 failures in the last 10 rated runs", and the final `pass` of the same delegations, recorded later, did not undo the move. An interim stop now has no
 outcome, so neither reads a failure there.

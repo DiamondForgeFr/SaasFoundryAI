@@ -177,6 +177,9 @@ Le harness ne se fie pas au récit qu'un délégué fait de son travail. Il mesu
   a lancées avant son dernier message ; un tour qui se termine pendant que l'une d'elles tourne encore (Claude Code liste les tâches en cours dans l'arrêt, ou le délégué écrit
   `SF-DELEGATION: pending route=<id>`) est un arrêt intermédiaire : il garde son coût, n'enregistre aucun résultat et ne réclame rien, et seul le verdict de l'arrêt final atteint le routage (voir
   [`sf agents`](../cli/sf-agents.md#arrets-intermediaires)).
+- **Rien ne reste en cours.** Avant un `pass` ou un `fail`, un délégué arrête chaque tâche d'arrière-plan et chaque moniteur qu'il a lancés (sur Claude Code, `TaskStop` ; sur un autre hôte, son
+  équivalent). Un délégué qui en attend encore une termine son tour par `pending` à la place. Quand la session lit un `pass` ou un `fail` d'un agent d'arrière-plan, elle arrête la tâche de cet agent
+  et le dit. Un retour envoyé pendant que le travail de l'agent tournait encore est compté à part par `sf agents routing report`.
 - **Le registre.** `<git-common-dir>/saasfoundry/delegations.jsonl` est un fichier en ajout seul qui contient les exécutions (jetons, coût, temps actif, résultat, vérifications, palier et candidat),
   les enregistrements de route et les signaux. Sur Claude Code, les hooks `SubagentStop` et `PostToolUse` capturent chaque exécution automatiquement. Les autres hôtes, Kimi Code compris, enregistrent
   à la main avec `sf agents outcome record`. Un coût n'est jamais deviné : un modèle sans prix publié conserve sa fiabilité mais n'a pas de coût tant que le projet n'en déclare pas un. Une capture qui
