@@ -87,6 +87,7 @@ data='${dataDir}'
 if [ "$1 $2" = "pr list" ]; then
   case " $* " in
     *" --base develop "*) exec cat "$data/sync" ;;
+    *" --base rc-"*) exec cat "$data/rc-merged" ;;
     *" --state merged "*) exec cat "$data/merged" ;;
     *" --state all "*) exec jq -s add "$data/open" "$data/merged" ;;
     *) exec cat "$data/open" ;;
@@ -149,6 +150,7 @@ exit 1
   answer('open', [])
   answer('merged', [releasePr()])
   answer('sync', [])
+  answer('rc-merged', [])
   answer('repo', REPOSITORY)
   answer('compare-master', 'identical')
   answer(`commits/${mergeSha}`, commitJson(mergeSha))
@@ -466,6 +468,76 @@ describe('sf-workflow CLI — a release ticket whose RC branch is merged and del
       expect(res.stderr).toContain('origin has rc-1.0.1')
       expect(res.code).toBe(0)
       expect(moves()).toEqual(['update-status 42 AI testing'])
+    })
+
+    // #1435 — the late fixes of a frozen release are other tickets' pull requests merged into the RC branch itself, by a merge
+    // commit, a squash or a rebase: they name their own tickets in the commits, and they are not the release's
+    describe('with pull requests merged into the RC branch', () => {
+      const RC = 'rc-1.0.1'
+      const fixPr = (number: number, headRefName: string, changes: Record<string, unknown> = {}) => ({
+        number,
+        headRefName,
+        baseRefName: RC,
+        isCrossRepository: false,
+        body: '',
+        state: 'MERGED',
+        mergedAt: '2026-09-28T10:00:00Z',
+        ...changes
+      })
+      const threeFixes = [fixPr(901, 'fix/43-late-fix'), fixPr(902, 'fix/44-squashed'), fixPr(903, 'feature/45-rebased')]
+      const rcWithFixes = (...extra: string[]) =>
+        pushRc(RC, 'chore(#42): release v1.0.1', 'fix(#43): late fix', 'Merge pull request #901 from FakeOrg/fix/43-late-fix', 'fix(#44): squashed fix (#902)', '[#45] rebased fix', ...extra)
+
+      it('ties the RC branch to the release ticket alone after three fix pull requests merged into it', async () => {
+        sandbox = await buildSandbox()
+        rcWithFixes()
+        sandbox.answer('rc-merged', threeFixes)
+        const res = await move('AI testing')
+        expect(res.stderr).toContain('origin has rc-1.0.1')
+        expect(res.code).toBe(0)
+        expect(moves()).toEqual(['update-status 42 AI testing'])
+      })
+
+      it('refuses as before when the merged pull requests of the RC branch cannot be read', async () => {
+        sandbox = await buildSandbox()
+        rcWithFixes()
+        sandbox.answer('rc-merged', null)
+        const res = await move('AI testing')
+        expectRefused(res)
+        expect(res.stderr).toContain('rc-1.0.1 (#42, #43, #44, #45) cannot be told apart')
+      })
+
+      it('keeps a fix pushed straight onto the RC branch ambiguous: no pull request delivers it', async () => {
+        sandbox = await buildSandbox()
+        rcWithFixes('fix(#46): pushed straight')
+        sandbox.answer('rc-merged', threeFixes)
+        const res = await move('AI testing')
+        expectRefused(res)
+        expect(res.stderr).toContain('rc-1.0.1 (#42, #46) cannot be told apart')
+      })
+
+      it('subtracts the ticket of a Resolves line as well as the one of the branch', async () => {
+        sandbox = await buildSandbox()
+        pushRc(RC, 'chore(#42): release v1.0.1', 'fix(#46): resolved by a technical branch')
+        sandbox.answer('rc-merged', [fixPr(904, 'chore/late-fixes', { body: 'Late fixes\n\nResolves #46' })])
+        const res = await move('AI testing')
+        expect(res.stderr).toContain('origin has rc-1.0.1')
+        expect(res.code).toBe(0)
+      })
+
+      it.each([
+        ['a pull request into another branch', { baseRefName: 'develop' }],
+        ['a pull request from a fork', { isCrossRepository: true }],
+        ['a branch of no ticket', { headRefName: 'docs/late-fix' }],
+        ['a pull request that only mentions the ticket', { headRefName: 'docs/late-fix', body: 'See #43' }]
+      ])('does not subtract %s', async (_label, changes) => {
+        sandbox = await buildSandbox()
+        pushRc(RC, 'chore(#42): release v1.0.1', 'fix(#43): late fix')
+        sandbox.answer('rc-merged', [fixPr(901, 'fix/43-late-fix', changes)])
+        const res = await move('AI testing')
+        expectRefused(res)
+        expect(res.stderr).toContain('rc-1.0.1 (#42, #43) cannot be told apart')
+      })
     })
 
     it('refuses when the pull requests of an RC branch cannot be read', async () => {
