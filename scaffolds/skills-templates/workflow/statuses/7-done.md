@@ -33,7 +33,7 @@ Done when the ticket is `Done`, the local feature branch is deleted (where it ap
 ## Where the release now stands
 
 `update-status … Done` prints the milestone's progress by itself: you run nothing, and it makes one API call, only when the ticket belongs to a milestone. It **reports**: the transition has already
-succeeded before this runs, no exit code is read and nothing here can undo it. A milestone never blocks a release, and it must not block a ticket either.
+succeeded before this runs, no exit code is read and nothing here can undo it. A milestone must not block a ticket.
 
 You see it on a **change of state**, not on every close:
 
