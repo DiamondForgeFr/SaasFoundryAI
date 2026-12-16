@@ -7,6 +7,7 @@ import { promisify } from 'util'
 import { CHECKS } from '../../../execution/calibration'
 import {
   ASKED_FOR_LINE_REF,
+  BACKGROUND_WORK_REF,
   captureHostEvent,
   missingLineReason,
   parseDelegationLine,
@@ -18,7 +19,7 @@ import {
   summarizeCodexTranscript,
   type HookDecision
 } from '../../../harness/delegation-capture'
-import { agentToken, buildRouteRecord, readLedger, transact } from '../../../harness/delegation-ledger'
+import { agentToken, buildRouteRecord, isLeftoverHandBack, readLedger, transact } from '../../../harness/delegation-ledger'
 import { issueRoutes, loadRoutingState, runAdjustment } from '../../../harness/routing-runtime'
 
 const exec = promisify(execFile)
@@ -962,6 +963,53 @@ describe('capturing a host event (#1035)', () => {
       expect(run.evidenceRefs).toEqual(expect.arrayContaining(['interim-stop', 'background-work-running', 'interim-verdict-fail']))
       expect(run.evidenceRefs).not.toContain('no-sf-delegation-line')
       expect(run.cost).not.toBeNull()
+    })
+
+    // #1449: the #1433 agent said pass with its monitor on `molten ci run` still armed, and stayed alive for hours.
+    it('flags a pass handed back while a monitor the agent armed still runs, and asks nothing of it', async () => {
+      const route = await fixRoute()
+      const tasks = [
+        { id: 'a1b2c3', type: 'subagent', status: 'running' },
+        { id: 'bjob00001', type: 'shell', status: 'completed' },
+        { id: 'bmon00001', type: 'monitor', status: 'running' },
+        { id: 'bother001', type: 'shell', status: 'running' }
+      ]
+      const handBack = { background_tasks: tasks, last_assistant_message: `Done, PR is a draft.\n\nSF-DELEGATION: pass route=${route.id} checks=automated-tests` }
+      const result = await captureHostEvent('claude-code', await payload('claude-subagent-stop-interim.json', await backgroundTranscript(route.id), handBack, route.id), { now: NOW })
+      expect(decisionOf(result)).toBeUndefined()
+      const [run] = (await ledger()).runs
+      expect(run).toMatchObject({ interim: true, outcome: 'outcome-unknown', effectiveOutcome: 'outcome-unknown', decisive: false, route: route.id })
+      expect(run.evidenceRefs).toEqual(expect.arrayContaining([BACKGROUND_WORK_REF, 'interim-verdict-pass']))
+      expect(isLeftoverHandBack(run)).toBe(true)
+    })
+
+    it('flags no leftover when the jobs the agent started have all ended by its hand-back', async () => {
+      const route = await fixRoute()
+      const tasks = [
+        { id: 'a1b2c3', type: 'subagent', status: 'running' },
+        { id: 'bjob00001', type: 'shell', status: 'completed' },
+        { id: 'bmon00001', type: 'monitor', status: 'killed' },
+        { id: 'bother001', type: 'shell', status: 'running' }
+      ]
+      const handBack = { background_tasks: tasks, last_assistant_message: `SF-DELEGATION: pass route=${route.id} checks=automated-tests` }
+      await captureHostEvent('claude-code', await payload('claude-subagent-stop-interim.json', await backgroundTranscript(route.id), handBack, route.id), { now: NOW })
+      const [run] = (await ledger()).runs
+      expect(run).toMatchObject({ interim: false, effectiveOutcome: 'success', decisive: true })
+      expect(isLeftoverHandBack(run)).toBe(false)
+    })
+
+    it('cannot flag a leftover on a host whose stop lists no tasks: the verdict counts as given (a documented limit)', async () => {
+      const route = await issue({ provider: 'codex', taskKind: 'bug-fix', tier: 'fix' })
+      await captureHostEvent(
+        'codex',
+        await payload('codex-subagent-stop.json', undefined, { agent_type: 'sf-fix', last_assistant_message: `SF-DELEGATION: pass route=${route.id} checks=automated-tests` }),
+        {
+          now: NOW
+        }
+      )
+      const [run] = (await ledger()).runs
+      expect(run).toMatchObject({ host: 'codex', interim: false, effectiveOutcome: 'success' })
+      expect(isLeftoverHandBack(run)).toBe(false)
     })
 
     it('counts only the final stop: the interim one is folded into the delegation, its cost added', async () => {

@@ -8,11 +8,13 @@ import {
   agentToken,
   appendEntry,
   appendRun,
+  BACKGROUND_WORK_REF,
   buildDetailRecord,
   buildRunRecord,
   findAgentSegments,
   findRoute,
   INTERIM_STOP_REF,
+  interimVerdictRef,
   LEDGER_DIR,
   type AppendResult,
   type DelegationRunRecord,
@@ -223,8 +225,7 @@ export function launchedTaskIds(lines: readonly string[]): Set<string> {
   return ids
 }
 
-/** The evidence ref of an interim stop the host's task list showed: some of the agent's own background work was still running. */
-export const BACKGROUND_WORK_REF = 'background-work-running'
+export { BACKGROUND_WORK_REF }
 
 /**
  * The background tasks of the stopping agent that still run: the host's running tasks that the agent's own transcript
@@ -597,8 +598,9 @@ export async function captureHostEvent(host: CaptureHost, payload: unknown, opti
       report || interim ? undefined : 'no-sf-delegation-line',
       interim ? INTERIM_STOP_REF : undefined,
       live.length ? BACKGROUND_WORK_REF : undefined,
-      // A verdict written while its own work still ran is kept as a fact, never as the outcome.
-      interim && report && report.verdict !== 'pending' ? `interim-verdict-${report.verdict}` : undefined,
+      // A verdict written while its own work still ran is kept as a fact, never as the outcome. With the task list's
+      // ref above it is a hand-back that left background work running (#1449), which the routing report counts.
+      interim && report && report.verdict !== 'pending' ? interimVerdictRef(report.verdict) : undefined,
       ask ? ASKED_FOR_LINE_REF : undefined,
       verdict?.verdict === 'pass' && !passed ? 'pass-without-check' : undefined,
       slice?.truncated ? 'transcript-truncated' : undefined,

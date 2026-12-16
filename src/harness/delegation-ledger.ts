@@ -44,6 +44,19 @@ const LOCK_FILE = 'delegations.lock'
  * latest stop the delegation counts for nothing: only the final stop's verdict reaches the routing.
  */
 export const INTERIM_STOP_REF = 'interim-stop'
+/** The evidence ref of an interim stop the host's task list showed: some of the agent's own background work was still running. */
+export const BACKGROUND_WORK_REF = 'background-work-running'
+/** The evidence ref of an interim stop whose message carried a verdict all the same: a fact, never the outcome. */
+export const interimVerdictRef = (verdict: 'pass' | 'fail'): string => `interim-verdict-${verdict}`
+
+/**
+ * A `pass` or `fail` hand-back sent while background work the agent launched still ran (#1449): a monitor left armed
+ * on `molten ci run` kept such an agent alive for hours after its hand-back, and the session had to stop it by hand.
+ * The capture can tell only where the host lists its running tasks in the stop payload (Claude Code); a host that does
+ * not (Codex) never shows one. `sf agents routing report` counts them, so the leftover is not silent.
+ */
+export const isLeftoverHandBack = (run: Pick<DelegationRunRecord, 'evidenceRefs'>): boolean =>
+  run.evidenceRefs.includes(BACKGROUND_WORK_REF) && (run.evidenceRefs.includes(interimVerdictRef('pass')) || run.evidenceRefs.includes(interimVerdictRef('fail')))
 const LOCK_WAIT_MS = 5_000
 /** A lock older than this is broken even when its pid looks alive (the pid may have been reused). */
 const LOCK_HARD_STALE_MS = 10 * 60_000
