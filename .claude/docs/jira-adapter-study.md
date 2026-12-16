@@ -149,9 +149,10 @@ Under D1 these belong to the workflow layer, so that every adapter gets them. Ru
    - `create-ticket`, `create-subtask`, `create-epic`, `add-to-project`, `link-subtask`, `unlink-subtask`
    - `set-complexity`, `get-ticket`, `inspect-srs-tickets`
 2. **Optional capabilities**, declared by the adapter (a `capabilities` command printing JSON) instead of the hardcoded `milestone_supported` and `ui_supported` lists: `milestone`, `ui`,
-   `issue-types`. The `milestone` capability includes two reads the lines depend on (#1433, #1434): `milestone list [--state open|closed|all] --json`, which `sf workflow line list` reads to confirm
-   and order the lines, and `milestone of <ticket>`, which `workflow-cli.sh base-branch` reads to find the line a ticket belongs to. An adapter that implements neither leaves every ticket on the PR
-   target, and the CLI says so on stderr.
+   `issue-types`. The `milestone` capability includes three reads the lines depend on (#1433, #1434, #1436): `milestone list [--state open|closed|all] --json`, which `sf workflow line list` reads to
+   confirm and order the lines, `milestone of <ticket>`, which `workflow-cli.sh base-branch` reads to find the line a ticket belongs to, and `milestone open-tickets <name> --json`, which
+   `sf workflow line gate` reads to refuse the freeze or the release of a line whose milestone still holds an open ticket. An adapter that implements none of them leaves every ticket on the PR target
+   and every line free to go ahead, and the CLI says so on stderr.
 3. **Machine output for every write:** `--json` on every create command, returning `{ticket, url}`, so that `spawn.ts` stops parsing `✓` lines.
 4. **The ticket becomes an opaque string everywhere.** Its JSON fields are strings (`ticket`, `parent.ticket`), with `number` kept for GitHub compatibility during a deprecation window.
 5. **A `snapshot <t> --json` read** (status, labels, logical type, parent, fix versions in one call). One `update-status` today makes up to seven board reads (`get-labels` five times,
@@ -198,11 +199,15 @@ is the issue key and `<P>` the project key.
 | `ensure-issue-types`                              | `GET /issuetype/project?projectId=…` (verify only); creating types: see D3/D4                                                                                                                                                                                              | —                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | `create-pr` and the rest of row 22                | unchanged (GitHub)                                                                                                                                                                                                                                                         | The PR title and body use the key (D6).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 
-**The two reads of the lines (#1433, #1434).** A line is a milestone with a branch, so the adapter answers two more questions than the table above maps.
+**The three reads of the lines (#1433, #1434, #1436).** A line is a milestone with a branch, so the adapter answers three more questions than the table above maps.
 `milestone list [--state open|closed|all] --json` prints the milestones with their title, state and due date (`GET /project/<P>/versions`: `released` gives the state, `releaseDate` the due date).
 `milestone of <ticket>` prints the title of the ticket's milestone, and nothing when it has none (`GET /issue/<K>?fields=fixVersions`). `fixVersions` is multi-valued, so the adapter has to choose:
 refuse a ticket with several fix versions (like GitHub's single milestone, one ticket is in one line), or take the earliest unreleased one and say so. That choice is part of the contract, to settle
-before the adapter is written; until then a Jira project reads every ticket as one with no milestone, which keeps its pull requests on the PR target.
+before the adapter is written; until then a Jira project reads every ticket as one with no milestone, which keeps its pull requests on the PR target. `milestone open-tickets <name> --json` prints
+`[{ticket, title, url, parent}]` for the open tickets of one milestone, and exits 1 with nothing on stdout when it cannot answer whole, because the gate refuses a project that has milestones on a list
+it could not read: JQL `fixVersion = <id> AND resolution = Unresolved` (`POST /search/jql`, followed through `nextPageToken`), `parent` from `fields.parent.key`, and a list shorter than
+`issuesUnresolvedCount` (`GET /version/<id>/unresolvedIssueCount`) is the same refusal GitHub gives when its issue index lags. Until it exists, the `milestone` capability is absent and the gate passes
+(`no-milestones`): a Jira project waits for no milestone.
 
 ### 3.2 Transitions against a direct status write
 

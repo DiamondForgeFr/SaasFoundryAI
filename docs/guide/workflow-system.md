@@ -411,6 +411,76 @@ stream is declared under that name) or `version-taken` (the release branch of th
 | `2`  | The report holds an `error` issue. The report is still printed, in full, because the caller needs the lines to act on the error                          |
 | `1`  | The lines could not be read (not a git repository, a failure that is none of the issues above), or the command was misused; nothing is printed on stdout |
 
+### The milestone gate
+
+A milestone reports where a release stands and refuses nothing: that is still true of `milestone readiness`, which asks for an acknowledgement to continue on an incomplete one. One check is the
+exception, and only for a line tied to a milestone: its freeze and its release wait until the milestone holds no open ticket. `sf workflow line gate` asks it, and an acknowledgement never passes it: a
+ticket is moved, cancelled or finished.
+
+```bash
+sf workflow line gate freeze 1.6.0 --ticket 1436      # before the release branch of 1.6.0 is cut
+sf workflow line gate release rc-1.6.0 --ticket 1436  # before that release branch is released
+sf workflow line gate freeze                          # the active milestone of the working branch
+sf workflow line gate release --json                  # the release line; the verdict as JSON, for a tool
+```
+
+| Argument            | Meaning                                                                                                                                                                        |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `freeze`, `release` | What is about to happen to the line: its release branch is about to be cut, or about to be released                                                                            |
+| `<version>`         | `freeze` only: the version, with or without a leading `v`. The version of the active milestone of the working branch when absent                                               |
+| `<branch>`          | `release` only: the release branch, as `workflow.branchNaming.release` spells it. The release line when absent; the command is refused when no release line is open            |
+| `--ticket <id>`     | The release ticket. It is open while its own line is released, so neither it nor the tickets that hold it (its Epic, up the parent chain) count, when the milestone holds them |
+| `--json`            | The verdict as JSON (`schemaVersion` 1, `schemas/line-gate.schema.json`) instead of text                                                                                       |
+| `--timeout <s>`     | Seconds each call to the ticket tool may take, 1 to 600 (default 15), as for `line list`                                                                                       |
+
+**How it decides.** It asks the ticket tool for the open milestones once, takes the one that is titled for the version, and asks for the open tickets of that milestone only. It changes nothing.
+
+| Reason                    | Verdict   | When                                                                                                                                                                      |
+| ------------------------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `no-milestones`           | `pass`    | the ticket tool has no milestones, or the project has no workflow skill: nothing to wait for                                                                              |
+| `no-milestone`            | `pass`    | no open milestone is titled for the version (a release that shipped has a closed one), or the working branch has no active milestone: the line is tied to no milestone    |
+| `milestone-clear`         | `pass`    | the milestone holds no open ticket, the release ticket and what holds it left out (`excluded` names them)                                                                 |
+| `open-tickets`            | `refused` | the milestone still holds open tickets: they are listed, with what to do                                                                                                  |
+| `milestone-duplicate`     | `refused` | two open milestones are titled for the version, so it cannot be told which one ships                                                                                      |
+| `milestones-unreadable`   | `unknown` | the milestones could not be read: a failed call, a call that did not answer within `--timeout`, an answer that is not what the adapter promises                           |
+| `open-tickets-unreadable` | `unknown` | the open tickets could not be read, or the list is incomplete: GitHub's issue index lags behind a milestone, and a list shorter than the milestone's own count is refused |
+| `lines-unreadable`        | `unknown` | no version or branch was named and git cannot be read to find the line                                                                                                    |
+
+A project that has milestones and a gate that cannot tell is refused, never passed: not knowing refuses. A project with no milestone to wait for passes.
+
+**Three ways out.** Each open ticket is listed with its identifier, its title and its URL, and the gate says what can be done about it:
+
+- **Move it** to the next milestone in release order, or to another one when there is none (`workflow-cli.sh milestone assign <ticket> <milestone>`).
+- **Cancel it** in the ticket tool (on GitHub, close it as not planned): a cancelled ticket is no longer open. No command cancels a ticket.
+- **Finish it**: deliver it through the workflow until it is Done.
+
+Then run the gate again: its last line is the command to run.
+
+**Exit codes.** A caller reads the status before the report.
+
+| Code | Meaning                                                                                                                                              |
+| ---- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `0`  | The line may go ahead (`pass`), also for a project whose line is tied to no milestone                                                                |
+| `2`  | A rule refused it (`refused`): open tickets, or two open milestones of one version. The verdict is printed in full                                   |
+| `1`  | The gate could not tell (`unknown`: the verdict is printed), or the command was misused (a version that is none, no release line; nothing on stdout) |
+
+**Where it runs.** The release is checked mechanically: `workflow-cli.sh ready-pr <ticket>` finds the open pull request of the ticket into the release branch (from this repository, with a head that
+follows the release branch pattern and a body that has one `Closes #<ticket>` line, which `--pr` and `--head` narrow) and runs `sf workflow line gate release <head> --ticket <ticket>` before the
+ticket tool marks it ready. A refusal, a gate that could not tell and a list of pull requests that cannot be read all stop it with exit status 2, and the pull request stays a draft. A ticket that has
+no such pull request, a ticket tool without milestones and the other pull request commands are untouched. A project that has no SaaSFoundryAI CLI to ask is warned, with the command to run by hand, and
+`ready-pr` goes on.
+
+No command cuts a release branch yet: until `sf workflow line create --freeze` exists, run `sf workflow line gate freeze <version> --ticket <release ticket>` before the cut, and cut it only once it
+passes. The release ticket is open in its own milestone, and `--ticket` is how the gate leaves it out.
+
+**What is not gated.** `create-pr` of the release pull request (it runs after the cut, so a refusal would come too late), the GitHub "Ready for review" button, and the merge: the forge's own branch
+protection is out of the scope of the gate. A ticket that is not a release ticket is never asked.
+
+**The verdict.** `--json` prints the verdict that `schemas/line-gate.schema.json` describes, with `schemaVersion` 1: `action`, `target` (`branch`, `version`), `verdict`, `reason`, `milestone`
+(`title`, `version`, or `null`), `openTickets` (`ticket`, `title`, `url`, `parent`), `excluded`, `waysOut` (`kind`: `move`, `cancel` or `finish`, and its `instruction`), `detail` and `remediation`. A
+field is never renamed or removed without a new `schemaVersion`; a test keeps the schema and the code equal. The text prints every title, URL and branch with its control characters replaced by `?`;
+the JSON carries them as they are.
+
 ### Branching a ticket from its line
 
 A ticket's work starts from the line it belongs to, and its pull request goes back into that line. `workflow-cli.sh base-branch <ticket>` names the branch: it prints it on stdout, says why on stderr

@@ -422,6 +422,77 @@ La `reason` d’un `stray-branch` vaut `milestone-missing` (aucune milestone n�
 | `2`  | Le rapport contient un problème `error`. Il est tout de même imprimé en entier, car l’appelant a besoin des lignes pour agir sur l’erreur                 |
 | `1`  | Les lignes n’ont pas pu être lues (pas un dépôt git, un échec qui n’est aucun des problèmes ci-dessus), ou la commande est mal utilisée ; rien sur stdout |
 
+### La porte de la milestone
+
+Une milestone rapporte où en est une release et ne refuse rien : c’est toujours vrai de `milestone readiness`, qui demande un accusé de réception pour continuer sur une milestone incomplète. Un seul
+contrôle fait exception, et seulement pour une ligne liée à une milestone : son gel et sa release attendent que la milestone ne contienne plus aucun ticket ouvert. `sf workflow line gate` le pose, et
+un accusé de réception ne le franchit jamais : un ticket est déplacé, annulé ou terminé.
+
+```bash
+sf workflow line gate freeze 1.6.0 --ticket 1436      # avant de couper la branche de release de 1.6.0
+sf workflow line gate release rc-1.6.0 --ticket 1436  # avant que cette branche de release parte en release
+sf workflow line gate freeze                          # la milestone active de la branche de travail
+sf workflow line gate release --json                  # la ligne de release ; le verdict en JSON, pour un outil
+```
+
+| Argument            | Sens                                                                                                                                                                                                     |
+| ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `freeze`, `release` | Ce qui va arriver à la ligne : sa branche de release va être coupée, ou va partir en release                                                                                                             |
+| `<version>`         | `freeze` seulement : la version, avec ou sans `v` initial. La version de la milestone active de la branche de travail à défaut                                                                           |
+| `<branche>`         | `release` seulement : la branche de release, telle que `workflow.branchNaming.release` l’écrit. La ligne de release à défaut ; la commande est refusée quand aucune ligne de release n’est ouverte       |
+| `--ticket <id>`     | Le ticket de release. Il est ouvert pendant que sa propre ligne part en release : ni lui ni les tickets qui le portent (son Epic, en remontant les parents) ne comptent, quand la milestone les contient |
+| `--json`            | Le verdict en JSON (`schemaVersion` 1, `schemas/line-gate.schema.json`) au lieu d’un texte                                                                                                               |
+| `--timeout <s>`     | Secondes dont chaque appel à l’outil de tickets dispose, de 1 à 600 (15 par défaut), comme pour `line list`                                                                                              |
+
+**Comment elle décide.** Elle demande une fois à l’outil de tickets les milestones ouvertes, prend celle qui porte le titre de la version, et ne demande les tickets ouverts que de cette milestone.
+Elle ne modifie rien.
+
+| Raison                    | Verdict   | Quand                                                                                                                                                                                                |
+| ------------------------- | --------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `no-milestones`           | `pass`    | l’outil de tickets n’a pas de milestones, ou le projet n’a pas de skill de workflow : rien à attendre                                                                                                |
+| `no-milestone`            | `pass`    | aucune milestone ouverte ne porte le titre de la version (une release livrée en a une fermée), ou la branche de travail n’a pas de milestone active : la ligne n’est liée à aucune milestone         |
+| `milestone-clear`         | `pass`    | la milestone ne contient aucun ticket ouvert, le ticket de release et ce qui le porte mis à part (`excluded` les nomme)                                                                              |
+| `open-tickets`            | `refused` | la milestone contient encore des tickets ouverts : ils sont listés, avec quoi en faire                                                                                                               |
+| `milestone-duplicate`     | `refused` | deux milestones ouvertes portent le titre de la version : on ne peut pas dire laquelle part                                                                                                          |
+| `milestones-unreadable`   | `unknown` | les milestones n’ont pas pu être lues : un appel en échec, un appel sans réponse dans `--timeout`, une réponse qui n’est pas ce que l’adaptateur promet                                              |
+| `open-tickets-unreadable` | `unknown` | les tickets ouverts n’ont pas pu être lus, ou la liste est incomplète : l’index d’issues de GitHub a du retard sur une milestone, et une liste plus courte que le compte de la milestone est refusée |
+| `lines-unreadable`        | `unknown` | aucune version ni branche n’a été nommée et git ne peut pas être lu pour trouver la ligne                                                                                                            |
+
+Un projet qui a des milestones et une porte qui ne peut pas trancher est refusé, jamais accepté : ne pas savoir, c’est refuser. Un projet sans milestone à attendre passe.
+
+**Trois issues.** Chaque ticket ouvert est listé avec son identifiant, son titre et son URL, et la porte dit ce qu’on peut en faire :
+
+- **Le déplacer** vers la milestone suivante dans l’ordre des releases, ou vers une autre s’il n’y en a pas (`workflow-cli.sh milestone assign <ticket> <milestone>`).
+- **L’annuler** dans l’outil de tickets (sur GitHub, le fermer comme non planifié) : un ticket annulé n’est plus ouvert. Aucune commande n’annule un ticket.
+- **Le terminer** : le livrer par le workflow jusqu’à Done.
+
+Relancez ensuite la porte : sa dernière ligne est la commande à lancer.
+
+**Codes de sortie.** Un appelant lit le statut avant le rapport.
+
+| Code | Sens                                                                                                                                                                             |
+| ---- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `0`  | La ligne peut continuer (`pass`), aussi pour un projet dont la ligne n’est liée à aucune milestone                                                                               |
+| `2`  | Une règle l’a refusée (`refused`) : tickets ouverts, ou deux milestones ouvertes d’une même version. Le verdict est imprimé en entier                                            |
+| `1`  | La porte n’a pas pu trancher (`unknown` : le verdict est imprimé), ou la commande est mal utilisée (une version qui n’en est pas une, aucune ligne de release ; rien sur stdout) |
+
+**Où elle s’exécute.** La release est contrôlée mécaniquement : `workflow-cli.sh ready-pr <ticket>` trouve la pull request ouverte du ticket vers la branche de release (de ce dépôt, avec une tête qui
+suit le motif des branches de release et un corps qui a une ligne `Closes #<ticket>`, que `--pr` et `--head` restreignent) et lance `sf workflow line gate release <tête> --ticket <ticket>` avant que
+l’outil de tickets ne la marque prête. Un refus, une porte qui n’a pas pu trancher et une liste de pull requests illisible l’arrêtent tous avec le code de sortie 2, et la pull request reste en
+brouillon. Un ticket qui n’a pas une telle pull request, un outil de tickets sans milestones et les autres commandes de pull request ne sont pas touchés. Un projet qui n’a aucune CLI SaaSFoundryAI à
+interroger reçoit un avertissement, avec la commande à lancer à la main, et `ready-pr` continue.
+
+Aucune commande ne coupe encore une branche de release : tant que `sf workflow line create --freeze` n’existe pas, lancez `sf workflow line gate freeze <version> --ticket <ticket de release>` avant la
+coupe, et ne coupez qu’une fois qu’elle passe. Le ticket de release est ouvert dans sa propre milestone, et `--ticket` est ce qui permet à la porte de le mettre à part.
+
+**Ce qui n’est pas contrôlé.** `create-pr` de la pull request de release (il s’exécute après la coupe, un refus viendrait donc trop tard), le bouton « Ready for review » de GitHub, et la fusion : la
+protection de branche du forge est hors du périmètre de la porte. Un ticket qui n’est pas un ticket de release n’est jamais interrogé.
+
+**Le verdict.** `--json` imprime le verdict que décrit `schemas/line-gate.schema.json`, avec `schemaVersion` 1 : `action`, `target` (`branch`, `version`), `verdict`, `reason`, `milestone` (`title`,
+`version`, ou `null`), `openTickets` (`ticket`, `title`, `url`, `parent`), `excluded`, `waysOut` (`kind` : `move`, `cancel` ou `finish`, et son `instruction`), `detail` et `remediation`. Un champ
+n’est jamais renommé ni retiré sans nouveau `schemaVersion` ; un test garde le schéma et le code égaux. Le texte imprime chaque titre, URL et branche avec ses caractères de contrôle remplacés par `?`
+; le JSON les porte tels quels.
+
 ### Créer la branche d’un ticket depuis sa ligne
 
 Le travail d’un ticket part de la ligne à laquelle il appartient, et sa pull request retourne dans cette ligne. `workflow-cli.sh base-branch <ticket>` nomme la branche : elle l’imprime sur stdout, dit

@@ -31,20 +31,21 @@ parcours exige des documents et garde-fous écrits par l'équipe avant utilisati
 
 Toutes les interactions passent par `.claude/skills/sf-tool-github-projects/github-projects-cli.sh` :
 
-| Commande                                  | Rôle                                                                  |
-| ----------------------------------------- | --------------------------------------------------------------------- |
-| `create-subtask <parent> <titre> [corps]` | Créer une sous-issue et établir sa relation native avec le parent     |
-| `status <ticket>`                         | Lire le statut Projects V2                                            |
-| `update-status <ticket> <statut>`         | Modifier le statut selon les options du tableau                       |
-| `set-complexity <ticket> <niveau>`        | Remplacer le label de complexité                                      |
-| `get-complexity <ticket>`                 | Lire le niveau actuel                                                 |
-| `get-ticket <ticket>`                     | Lire le titre et le corps                                             |
-| `create-pr <ticket> --draft`              | Ouvrir ou réutiliser la PR brouillon de validation fonctionnelle      |
-| `draft-pr <ticket>`                       | Remettre en brouillon une PR prête pour un nouveau test               |
-| `create-pr <ticket>`                      | Créer ou préparer la PR pour la revue de code                         |
-| `create-pr <ticket> --base <branche>`     | Ouvrir la PR vers cette branche (une ligne), pas vers la cible des PR |
-| `milestone of <ticket>`                   | Imprimer le titre de la milestone du ticket                           |
-| `list-incomplete-children <ticket>`       | Lister les enfants qui ne sont pas `Done`                             |
+| Commande                                  | Rôle                                                                   |
+| ----------------------------------------- | ---------------------------------------------------------------------- |
+| `create-subtask <parent> <titre> [corps]` | Créer une sous-issue et établir sa relation native avec le parent      |
+| `status <ticket>`                         | Lire le statut Projects V2                                             |
+| `update-status <ticket> <statut>`         | Modifier le statut selon les options du tableau                        |
+| `set-complexity <ticket> <niveau>`        | Remplacer le label de complexité                                       |
+| `get-complexity <ticket>`                 | Lire le niveau actuel                                                  |
+| `get-ticket <ticket>`                     | Lire le titre et le corps                                              |
+| `create-pr <ticket> --draft`              | Ouvrir ou réutiliser la PR brouillon de validation fonctionnelle       |
+| `draft-pr <ticket>`                       | Remettre en brouillon une PR prête pour un nouveau test                |
+| `create-pr <ticket>`                      | Créer ou préparer la PR pour la revue de code                          |
+| `create-pr <ticket> --base <branche>`     | Ouvrir la PR vers cette branche (une ligne), pas vers la cible des PR  |
+| `milestone of <ticket>`                   | Imprimer le titre de la milestone du ticket                            |
+| `milestone open-tickets <nom> --json`     | Lister les tickets ouverts d'une milestone, pour la porte de milestone |
+| `list-incomplete-children <ticket>`       | Lister les enfants qui ne sont pas `Done`                              |
 
 Les noms de statut sont résolus à partir du tableau et du manifeste ; ils ne doivent pas être codés en dur dans l'orchestration.
 
@@ -55,6 +56,14 @@ Les noms de statut sont résolus à partir du tableau et du manifeste ; ils ne d
 l'adaptateur ouvre la pull request vers cette branche. L'adaptateur ne décide pas des lignes : il ouvre vers la branche qu'on lui donne. Une pull request de release ignore `--base` et va vers la
 branche de release, et une pull request de livraison refuse la branche de release comme base. `milestone of <ticket>` est la seule lecture dont la CLI du workflow a besoin du tableau pour cela.
 `milestone list --json`, que lit `sf workflow line list`, est l'autre : un outil de tickets qui ne répond à aucune des deux laisse chaque ticket sur la cible des PR, avec un avertissement.
+
+### Une ligne qui attend sa milestone
+
+`sf workflow line gate` pose au tableau une troisième question, `milestone open-tickets <nom> --json` : les tickets ouverts de la milestone, en tableau JSON de `{ticket, title, url, parent}` (`url` et
+`parent` valent `null` quand il n'y en a pas, et une pull request n'est jamais listée). L'adaptateur répond avec la liste entière ou pas du tout. Une milestone inconnue, un appel en échec et une liste
+plus courte que le compte de tickets ouverts de la milestone elle-même (l'index d'issues de GitHub peut avoir du retard) sortent avec le code 1 sans rien sur stdout, et la porte refuse alors : un
+projet qui a des milestones ne passe jamais sur une liste qu'il n'a pas pu lire. Un outil de tickets sans milestones répond à `milestone` par le code de sortie 2, et toutes les lignes sont libres.
+`ready-pr` d'un ticket de release lance lui-même la porte ; les règles sont dans [La porte de la milestone](/fr/guide/workflow-system#la-porte-de-la-milestone).
 
 ### Commandes PR sur une branche nommée par l'hôte
 

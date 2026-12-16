@@ -41,20 +41,21 @@ status documents and guard extensions before use.
 
 GitHub operations are implemented by `.claude/skills/sf-tool-github-projects/github-projects-cli.sh` and orchestrated through `sf-workflow`:
 
-| Command                                  | Purpose                                                     |
-| ---------------------------------------- | ----------------------------------------------------------- |
-| `create-subtask <parent> <title> [body]` | Create an issue and attach it as a native sub-issue         |
-| `status <ticket>`                        | Read its Projects V2 status                                 |
-| `update-status <ticket> <status>`        | Move it to a configured board option                        |
-| `set-complexity <ticket> <level>`        | Replace its complexity label                                |
-| `get-complexity <ticket>`                | Read its current complexity                                 |
-| `get-ticket <ticket>`                    | Read its title and body                                     |
-| `create-pr <ticket> --draft`             | Open or reuse the draft PR for feature testing              |
-| `draft-pr <ticket>`                      | Return an existing ready PR to draft for retesting          |
-| `create-pr <ticket>`                     | Create or mark the PR ready for code review                 |
-| `create-pr <ticket> --base <branch>`     | Open the PR against that branch (a line), not the PR target |
-| `milestone of <ticket>`                  | Print the title of the ticket's milestone                   |
-| `list-incomplete-children <ticket>`      | List native children whose board status is not `Done`       |
+| Command                                  | Purpose                                                      |
+| ---------------------------------------- | ------------------------------------------------------------ |
+| `create-subtask <parent> <title> [body]` | Create an issue and attach it as a native sub-issue          |
+| `status <ticket>`                        | Read its Projects V2 status                                  |
+| `update-status <ticket> <status>`        | Move it to a configured board option                         |
+| `set-complexity <ticket> <level>`        | Replace its complexity label                                 |
+| `get-complexity <ticket>`                | Read its current complexity                                  |
+| `get-ticket <ticket>`                    | Read its title and body                                      |
+| `create-pr <ticket> --draft`             | Open or reuse the draft PR for feature testing               |
+| `draft-pr <ticket>`                      | Return an existing ready PR to draft for retesting           |
+| `create-pr <ticket>`                     | Create or mark the PR ready for code review                  |
+| `create-pr <ticket> --base <branch>`     | Open the PR against that branch (a line), not the PR target  |
+| `milestone of <ticket>`                  | Print the title of the ticket's milestone                    |
+| `milestone open-tickets <name> --json`   | List the open tickets of a milestone, for the milestone gate |
+| `list-incomplete-children <ticket>`      | List native children whose board status is not `Done`        |
 
 Status names come from the board and manifest. The orchestration layer must not invent them.
 
@@ -65,6 +66,14 @@ Status names come from the board and manifest. The orchestration layer must not 
 request against that branch. The adapter does not decide lines: it opens against the branch it is given. A release pull request ignores `--base` and goes to the release branch, and a delivery pull
 request refuses the release branch as its base. `milestone of <ticket>` is the one read the workflow CLI needs from the board for it. `milestone list --json`, which `sf workflow line list` reads, is
 the other: a ticket tool that answers neither leaves every ticket on the PR target, with a warning.
+
+### A line that waits for its milestone
+
+`sf workflow line gate` asks the board a third question, `milestone open-tickets <name> --json`: the open tickets of the milestone, as a JSON array of `{ticket, title, url, parent}` (`url` and
+`parent` are `null` when there is none, and a pull request is never listed). The adapter answers from the whole list or not at all. An unknown milestone, a failed call, and a list shorter than the
+open count of the milestone itself (GitHub's issue index can lag behind) exit 1 with nothing on stdout, and the gate then refuses: a project that has milestones never passes on a list it could not
+read. A ticket tool without milestones answers `milestone` with exit status 2, and every line is free. `ready-pr` of a release ticket runs the gate itself; the rules are in
+[The milestone gate](/guide/workflow-system#the-milestone-gate).
 
 ### Pull request commands on a branch the host named
 
