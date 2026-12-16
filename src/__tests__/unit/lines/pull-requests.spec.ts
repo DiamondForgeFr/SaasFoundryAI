@@ -1,0 +1,127 @@
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs'
+import { tmpdir } from 'os'
+import path from 'path'
+
+import { ghPullRequestSource, groupByBase, offlinePullRequestSource, parsePullRequests, unsupportedPullRequestSource, type LinePullRequest } from '../../../lines/pull-requests'
+
+// #1442 (FR-LINES-011) — the open pull requests of the lines: one call to the forge for the whole repository, only with the network, and
+// a forge that does not answer leaves them unread with the reason, never an error.
+
+const pr = (number: number, base: string, draft = false): LinePullRequest => ({ number, title: `title ${number}`, base, draft, url: `https://example.test/pull/${number}` })
+const answer = (...entries: Array<Record<string, unknown>>): string => JSON.stringify(entries)
+const valid = { number: 12, title: 'Add the thing', baseRefName: 'develop', isDraft: false, url: 'https://example.test/pull/12' }
+
+describe('parsePullRequests', () => {
+  it('reads the contract of gh pr list --json number,title,baseRefName,isDraft,url', () => {
+    expect(parsePullRequests(answer(valid, { ...valid, number: 13, isDraft: true, baseRefName: 'rc-1.6.0' }))).toEqual({
+      ok: true,
+      pullRequests: [
+        { number: 12, title: 'Add the thing', base: 'develop', draft: false, url: 'https://example.test/pull/12' },
+        { number: 13, title: 'Add the thing', base: 'rc-1.6.0', draft: true, url: 'https://example.test/pull/12' }
+      ]
+    })
+  })
+
+  it('reads no pull request as an empty list, which is an answer', () => {
+    expect(parsePullRequests('[]')).toEqual({ ok: true, pullRequests: [] })
+  })
+
+  it.each([
+    ['text that is not JSON', 'not json', 'is not JSON'],
+    ['an object', '{}', 'is not a JSON array'],
+    ['an entry that is not an object', '[1]', 'pull request 1 is not an object'],
+    ['a pull request without a number', answer({ ...valid, number: undefined }), 'pull request 1 has no number'],
+    ['a number that is no whole number', answer({ ...valid, number: 1.5 }), 'pull request 1 has no number'],
+    ['a pull request without a title', answer({ ...valid, title: undefined }), 'has no title'],
+    ['a pull request without a base', answer({ ...valid, baseRefName: '' }), 'has no base branch'],
+    ['a pull request that does not say whether it is a draft', answer({ ...valid, isDraft: 'no' }), 'does not say whether it is a draft']
+  ])('refuses %s, and says what is wrong', (_name, output, detail) => {
+    const parsed = parsePullRequests(output)
+    expect(parsed.ok).toBe(false)
+    expect(!parsed.ok && parsed.detail).toContain(detail)
+  })
+
+  it('keeps a pull request whose url is missing, with an empty one', () => {
+    expect(parsePullRequests(answer({ ...valid, url: undefined }))).toMatchObject({ ok: true, pullRequests: [{ url: '' }] })
+  })
+})
+
+describe('groupByBase', () => {
+  it('groups the pull requests by the branch they go into, oldest first, and gives every branch an entry', () => {
+    const grouped = groupByBase([pr(30, 'develop'), pr(12, 'rc-1.6.0', true), pr(21, 'develop'), pr(40, 'feature/x')], ['rc-1.6.0', 'develop', 'milestone/1.7.0'])
+
+    expect([...grouped.entries()].map(([branch, list]) => [branch, list.map((entry) => entry.number)])).toEqual([
+      ['rc-1.6.0', [12]],
+      ['develop', [21, 30]],
+      ['milestone/1.7.0', []]
+    ])
+  })
+})
+
+describe('the sources that ask nothing', () => {
+  it('answers offline without a call', async () => {
+    expect(await offlinePullRequestSource.listOpen()).toEqual({ ok: false, reason: 'offline', detail: '--no-network was given' })
+  })
+
+  it('says the project has no pull request list when its ticket tool is not GitHub', async () => {
+    expect(await unsupportedPullRequestSource('no list').listOpen()).toEqual({ ok: false, reason: 'unsupported', detail: 'no list' })
+  })
+})
+
+describe('ghPullRequestSource', () => {
+  let dir: string
+  let env: NodeJS.ProcessEnv
+
+  beforeEach(() => {
+    dir = mkdtempSync(path.join(tmpdir(), 'sf-gh-prs-'))
+    env = { ...process.env, PATH: `${dir}${path.delimiter}${process.env.PATH ?? ''}` }
+  })
+  afterEach(() => rmSync(dir, { recursive: true, force: true }))
+
+  /** A `gh` that runs `body`, in a directory that comes first on the PATH; it writes its arguments to calls.log. */
+  const withGh = (body: string): void => {
+    const file = path.join(dir, 'gh')
+    writeFileSync(file, `#!/bin/sh\necho "$*" >> '${path.join(dir, 'calls.log')}'\n${body}\n`)
+    chmodSync(file, 0o755)
+  }
+  const calls = (): string[] => readFileSync(path.join(dir, 'calls.log'), 'utf8').trim().split('\n')
+
+  it('asks once for every open pull request, in one call, with no prompt', async () => {
+    withGh(`printf '%s' '${answer(valid)}'`)
+
+    const read = await ghPullRequestSource(dir, { env }).listOpen()
+
+    expect(read).toEqual({ ok: true, pullRequests: [{ number: 12, title: 'Add the thing', base: 'develop', draft: false, url: 'https://example.test/pull/12' }] })
+    expect(calls()).toEqual(['pr list --state open --limit 500 --json number,title,baseRefName,isDraft,url'])
+  })
+
+  it('reads a failure as unread with what gh said, never as an error', async () => {
+    withGh(`echo 'HTTP 401: Bad credentials' >&2
+echo 'a second line' >&2
+exit 1`)
+
+    expect(await ghPullRequestSource(dir, { env }).listOpen()).toEqual({ ok: false, reason: 'failed', detail: 'HTTP 401: Bad credentials' })
+  })
+
+  it('reads an answer that is not the contract as a failure', async () => {
+    withGh(`printf '%s' '{"nope": true}'`)
+
+    expect(await ghPullRequestSource(dir, { env }).listOpen()).toEqual({ ok: false, reason: 'failed', detail: 'the pull request list is not a JSON array' })
+  })
+
+  it('bounds the call, and says how long it was given', async () => {
+    withGh('exec sleep 30')
+
+    const started = Date.now()
+    const read = await ghPullRequestSource(dir, { env, timeoutMs: 300 }).listOpen()
+
+    expect(Date.now() - started).toBeLessThan(10_000)
+    expect(read).toEqual({ ok: false, reason: 'failed', detail: 'the call did not answer within 0.3 s' })
+  })
+
+  it('reads a machine without gh as unsupported', async () => {
+    const read = await ghPullRequestSource(dir, { env: { ...env, PATH: dir } }).listOpen()
+
+    expect(read).toEqual({ ok: false, reason: 'unsupported', detail: 'the GitHub CLI (gh) is not installed' })
+  })
+})

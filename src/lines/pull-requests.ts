@@ -1,0 +1,127 @@
+import { execFile } from 'node:child_process'
+
+/**
+ * The open pull requests of the repository, for the lines they go into (#1442, FR-LINES-011).
+ *
+ * `sf status` shows, for each line, the open pull requests whose base is its branch. They come from one call to the forge for the whole
+ * repository, never one per line, and only with the network: `--no-network` asks nothing, and a forge that is slow, unreachable or not
+ * GitHub leaves the pull requests unread, with the reason, never an error of the status. The ticket tool adapters have no pull request
+ * listing of their own yet (the workflow CLI reads a pull request only to guard a ticket), so the source of a GitHub project is `gh`.
+ */
+
+export interface LinePullRequest {
+  number: number
+  /** Written by whoever opened the pull request: it reaches a terminal or an agent only through `plainText`. */
+  title: string
+  /** The branch the pull request goes into: the branch of the line it is shown under. */
+  base: string
+  draft: boolean
+  url: string
+}
+
+/** Why the pull requests were not read: not asked for (`offline`), not offered for this project (`unsupported`), or tried and failed (`failed`). */
+export const PULL_REQUEST_UNAVAILABLE = ['offline', 'unsupported', 'failed'] as const
+export type PullRequestUnavailable = (typeof PULL_REQUEST_UNAVAILABLE)[number]
+
+export type PullRequestRead = { ok: true; pullRequests: LinePullRequest[] } | { ok: false; reason: PullRequestUnavailable; detail: string }
+
+export interface PullRequestSource {
+  listOpen(): Promise<PullRequestRead>
+}
+
+/** A source that answers `offline` without asking anything: what `--no-network` reads. */
+export const offlinePullRequestSource: PullRequestSource = {
+  listOpen: async () => ({ ok: false, reason: 'offline', detail: '--no-network was given' })
+}
+
+/** A source for a project whose ticket tool is not GitHub: it says so and asks nothing. */
+export const unsupportedPullRequestSource = (detail: string): PullRequestSource => ({
+  listOpen: async () => ({ ok: false, reason: 'unsupported', detail })
+})
+
+const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value)
+
+/**
+ * The open pull requests in the output of `gh pr list --json number,title,baseRefName,isDraft,url`, or what is wrong with it. As strict
+ * as the milestone contract: an answer that is something else is a failure, not a repository whose lines have no pull request.
+ */
+export function parsePullRequests(output: string): { ok: true; pullRequests: LinePullRequest[] } | { ok: false; detail: string } {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(output)
+  } catch {
+    return { ok: false, detail: 'the pull request list is not JSON' }
+  }
+  if (!Array.isArray(parsed)) return { ok: false, detail: 'the pull request list is not a JSON array' }
+  const pullRequests: LinePullRequest[] = []
+  for (const [index, entry] of parsed.entries()) {
+    const at = `pull request ${index + 1}`
+    if (!isRecord(entry)) return { ok: false, detail: `${at} is not an object` }
+    const { number, title, baseRefName, isDraft, url } = entry
+    if (typeof number !== 'number' || !Number.isInteger(number) || number < 1) return { ok: false, detail: `${at} has no number` }
+    if (typeof title !== 'string') return { ok: false, detail: `${at} (#${number}) has no title` }
+    if (typeof baseRefName !== 'string' || baseRefName === '') return { ok: false, detail: `${at} (#${number}) has no base branch` }
+    if (typeof isDraft !== 'boolean') return { ok: false, detail: `${at} (#${number}) does not say whether it is a draft` }
+    pullRequests.push({ number, title, base: baseRefName, draft: isDraft, url: typeof url === 'string' ? url : '' })
+  }
+  return { ok: true, pullRequests }
+}
+
+/** A call that has not answered after this long is `failed`: `sf status` is read at the start of a session and polled by tools. */
+export const DEFAULT_PULL_REQUEST_TIMEOUT_MS = 10_000
+
+/** Open pull requests asked for in one call; a repository with more has the oldest ones missing from the lines it lists. */
+const LIST_LIMIT = 500
+
+const MAX_OUTPUT = 16 * 1024 * 1024
+
+export interface GhPullRequestSourceOptions {
+  /** The environment of the call; the process's own by default. */
+  env?: NodeJS.ProcessEnv
+  timeoutMs?: number
+}
+
+const firstLine = (text: string): string =>
+  text
+    .trim()
+    .split('\n')
+    .find((line) => line.trim() !== '')
+    ?.trim() ?? ''
+
+/**
+ * The source of a GitHub project: one `gh pr list --state open` run from the project root and bounded by `timeoutMs`. `gh` that is not
+ * installed is `unsupported`; any other failure, a timeout and an answer that is not the contract are `failed`.
+ */
+export function ghPullRequestSource(projectRoot: string, options: GhPullRequestSourceOptions = {}): PullRequestSource {
+  const timeoutMs = options.timeoutMs ?? DEFAULT_PULL_REQUEST_TIMEOUT_MS
+  return {
+    listOpen: () =>
+      new Promise<PullRequestRead>((resolve) => {
+        const args = ['pr', 'list', '--state', 'open', '--limit', String(LIST_LIMIT), '--json', 'number,title,baseRefName,isDraft,url']
+        // no shell, no prompt: `gh` has a terminal to ask on only when a person runs it
+        execFile(
+          'gh',
+          args,
+          { cwd: projectRoot, env: { ...(options.env ?? process.env), GH_PROMPT_DISABLED: '1' }, encoding: 'utf8', timeout: timeoutMs, killSignal: 'SIGKILL', maxBuffer: MAX_OUTPUT },
+          (error, stdout, stderr) => {
+            if (error === null) {
+              const parsed = parsePullRequests(String(stdout))
+              resolve(parsed.ok ? parsed : { ok: false, reason: 'failed', detail: parsed.detail })
+              return
+            }
+            const failure = error as NodeJS.ErrnoException & { killed?: boolean }
+            if (failure.code === 'ENOENT') resolve({ ok: false, reason: 'unsupported', detail: 'the GitHub CLI (gh) is not installed' })
+            else if (failure.killed === true) resolve({ ok: false, reason: 'failed', detail: `the call did not answer within ${Number((timeoutMs / 1000).toFixed(1))} s` })
+            else resolve({ ok: false, reason: 'failed', detail: firstLine(String(stderr)) || firstLine(failure.message) || 'gh pr list failed' })
+          }
+        )
+      })
+  }
+}
+
+/** The open pull requests of each line, by the branch they go into; a branch no pull request goes into has an empty list. */
+export function groupByBase(pullRequests: LinePullRequest[], branches: string[]): Map<string, LinePullRequest[]> {
+  const grouped = new Map(branches.map((branch) => [branch, [] as LinePullRequest[]]))
+  for (const pullRequest of [...pullRequests].sort((a, b) => a.number - b.number)) grouped.get(pullRequest.base)?.push(pullRequest)
+  return grouped
+}
