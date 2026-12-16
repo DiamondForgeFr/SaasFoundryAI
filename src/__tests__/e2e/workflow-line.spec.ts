@@ -100,9 +100,16 @@ esac
         confirmed: true,
         milestone: { title: 'v1.6.0', version: '1.6.0', dueOn: '2026-12-31' },
         stream: null,
+        // the first line has no line before it to be measured against
         ahead: null,
         behind: null
       })
+      // the others are measured against the line before them, by content (#1442): every branch is at develop here
+      expect(report.lines.slice(1).map((line) => [line.ahead, line.behind])).toEqual([
+        [0, 0],
+        [0, 0],
+        [0, 0]
+      ])
       expect(report.issues).toEqual([])
       expect(validate(report)).toBe(true)
     })
