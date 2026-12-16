@@ -1106,6 +1106,9 @@ LINE_SETTINGS_JQ_DEFS='
       end;
   # Whether $b is a line a delivery pull request may go to: a line that is neither the PR target nor the release branch.
   def is_line_base($man; $b; $working; $target; $release): $b != $target and $b != $release and ($man | line_of_branch($b; $working)) != null;
+  # Whether a pull request from $head into $b delivers into a line: $b is one (is_line_base) and $head is none. A line brought onto
+  # another delivers no ticket: that pull request belongs to the cascade (#1438), and the checks leave it as they found it.
+  def is_line_delivery($man; $head; $b; $working; $target; $release): is_line_base($man; $b; $working; $target; $release) and ($man | line_of_branch($head; $working)) == null;
 '
 
 # The streams a ticket belongs to, one name per line: by one of its labels (case and the spaces around it ignored) or by the
@@ -2641,11 +2644,15 @@ show_next_status() {
 # `Resolves #7` (#846).
 explain_pr_event_rejection() {
   local repo=$1 number=$2 event_path=$3
-  jq -r --arg repo "$repo" --argjson n "$number" --slurpfile manifest .saasfoundry.json '
+  jq -r --arg repo "$repo" --argjson n "$number" --slurpfile manifest .saasfoundry.json "${LINE_SETTINGS_JQ_DEFS}"'
     ($manifest[0].workflow.workingBranch // "develop") as $working
     | ($manifest[0].workflow.prTargetBranch // $working) as $target
     | ($manifest[0].workflow.releaseBranch // $manifest[0].mainBranch // "master") as $release
     | .pull_request as $pr
+    # A line is a delivery target like the PR target (#1435), unless a line is brought onto another (the cascade, #1438)
+    | is_line_delivery($manifest[0]; $pr.head.ref; $pr.base.ref; $working; $target; $release) as $on_line
+    | is_line_base($manifest[0]; $pr.base.ref; $working; $target; $release) as $line_base
+    | ($manifest[0] | [release_line_pattern, milestone_line_pattern, stream_pattern] | join(", ")) as $line_patterns
     | [$pr.body // "" | scan("(?im)^\\s*resolves\\s+#([1-9][0-9]*)\\s*$") | .[0]] as $resolved
     | ($resolved | length) as $resolves
     | ([$pr.body // "" | scan("(?im)^\\s*closes\\s+#([1-9][0-9]*)\\s*$")] | length) as $closes
@@ -2656,13 +2663,15 @@ explain_pr_event_rejection() {
       elif ($pr.state // "") != "open" then "pull request #\($n) is not open"
       elif $pr.draft != false then "pull request #\($n) is a draft"
       elif $pr.head.repo.full_name != $repo or $pr.base.repo.full_name != $repo then "pull request #\($n) comes from another repository"
-      elif ($pr.base.ref | IN($target, $release, $working) | not) then
-        "pull request #\($n) targets \"\($pr.base.ref)\", which is neither the PR target \"\($target)\" nor the release branch \"\($release)\""
+      elif $line_base and ($on_line | not) then
+        "pull request #\($n) brings the line \"\($pr.head.ref)\" onto the line \"\($pr.base.ref)\": a line brought onto another delivers no ticket, and this check leaves it to the cascade"
+      elif ($pr.base.ref | IN($target, $release, $working) | not) and ($on_line | not) then
+        "pull request #\($n) targets \"\($pr.base.ref)\", which is neither the PR target \"\($target)\" nor the release branch \"\($release)\" nor a line (\($line_patterns))"
       elif $pr.base.ref == $release and $closes != 1 then
         "a release pull request body must contain exactly one line that reads `Closes #<ticket>` (found \($closes))"
-      elif $pr.base.ref != .repository.default_branch and $pr.base.ref == $target and $resolves == 0 and $parts == 0 then
+      elif $pr.base.ref != .repository.default_branch and ($pr.base.ref == $target or $on_line) and $resolves == 0 and $parts == 0 then
         "pull request #\($n) targets \"\($pr.base.ref)\", not the default branch, so GitHub links no ticket: its body must contain one line per ticket that reads exactly `Resolves #<ticket>` and nothing else (found 0); a line such as `Resolves #7 — summary` does not count. A pull request that delivers only part of the ticket, which stays open, has no `Resolves` line and a line that reads `Part of #<ticket>` instead"
-      elif $pr.base.ref != .repository.default_branch and $pr.base.ref == $target and ($resolved | unique | length) != $resolves then
+      elif $pr.base.ref != .repository.default_branch and ($pr.base.ref == $target or $on_line) and ($resolved | unique | length) != $resolves then
         "pull request #\($n) names the same ticket on several `Resolves #<ticket>` lines (\([$resolved | group_by(.)[] | select(length > 1) | "#" + .[0]] | join(", "))): keep one line per ticket"
       else "the event could not be validated (malformed or stale payload)" end
   ' "$event_path" 2>/dev/null || echo "the event payload could not be read"
@@ -2741,21 +2750,25 @@ partial_delivery_notice() {
 # to Done through the same guarded update-status — which also closes the issue
 # and rolls an Epic up. The Solo In Review banner promised "your merge triggers
 # Done" and nothing listened: a PR to the working branch rather than the default
-# one does not even close its issue on GitHub's side (#845).
+# one does not even close its issue on GitHub's side (#845). A merge into a line (a
+# release, milestone or stream branch) counts as well (#1435): which line is the
+# ticket's is the Done guard's to say, not this filter's.
 sync_pr_merge() {
   local pr_number=$1 repo=$2 event_path=$3 event live ticket status labels
-  event=$(jq -ce --arg repo "$repo" --argjson n "$pr_number" --slurpfile manifest .saasfoundry.json '
+  event=$(jq -ce --arg repo "$repo" --argjson n "$pr_number" --slurpfile manifest .saasfoundry.json "${LINE_SETTINGS_JQ_DEFS}"'
     ($manifest[0].workflow.workingBranch // "develop") as $working
     | ($manifest[0].workflow.prTargetBranch // $working) as $target
+    | ($manifest[0].workflow.releaseBranch // $manifest[0].mainBranch // "master") as $release
     | select(.action == "closed" and .number == $n and .repository.full_name == $repo)
     | (.repository.default_branch // null) as $default_branch
     | .pull_request
     | select(.number == $n and .merged == true
-      and .base.repo.full_name == $repo and .head.repo.full_name == $repo and .base.ref == $target
+      and .base.repo.full_name == $repo and .head.repo.full_name == $repo
+      and (.base.ref == $target or is_line_delivery($manifest[0]; .head.ref; .base.ref; $working; $target; $release))
       and (.head.ref | type) == "string" and ((.merge_commit_sha // "") | test("^[0-9a-f]{40}$")))
-    | {number, head: .head.ref, base: .base.ref, mergeSha: .merge_commit_sha, defaultBranch: $default_branch}
+    | {number, head: .head.ref, base: .base.ref, mergeSha: .merge_commit_sha, defaultBranch: $default_branch, onLine: (.base.ref != $target)}
   ' "$event_path" 2>/dev/null) || {
-    echo "Pull request #${pr_number} was not merged into the configured PR target; nothing to synchronize."
+    echo "Pull request #${pr_number} was not a delivery merged into the configured PR target or a line; nothing to synchronize."
     return 0
   }
   # The release branch merged back into the working branch (#1347): its head names no ticket, and it delivers
@@ -2826,13 +2839,28 @@ sync_pr_merge() {
         else [.closingIssuesReferences[] | select((.number | type) == "number" and .url == $prefix + (.number | tostring)) | .number | tostring] end))
     | reduce .[] as $x ([]; if index($x) then . else . + [$x] end) | .[]' 2>/dev/null)
   [[ ${#tickets[@]} -gt 0 ]] || tickets=("$ticket")
+  SYNC_LINE_TICKET=$ticket
+  SYNC_LINE_BASE=$(echo "$event" | jq -r 'if .onLine then .base else "" end')
   sync_pr_tickets "$repo" "$pr_number" "Done" sync_ticket_merge "${tickets[@]}"
+}
+
+# A pull request into a line moves only the ticket of its branch (#1435): the Done and review guards find the pull request of a
+# ticket by its own branch, so one that another ticket's branch resolves cannot be verified on a line. SYNC_LINE_BASE is the line
+# the pull request goes to (empty for the delivery branch) and SYNC_LINE_TICKET the ticket of its branch. Returns 0, with the
+# refusal printed, for any other ticket of such a pull request.
+SYNC_LINE_BASE="" SYNC_LINE_TICKET=""
+refuse_line_resolved_ticket() {
+  local ticket=$1
+  [[ -n "$SYNC_LINE_BASE" && "$ticket" != "$SYNC_LINE_TICKET" ]] || return 1
+  echo "Error: ticket #${ticket} is resolved by a pull request into the line ${SYNC_LINE_BASE}, which moves only the ticket of its branch (#${SYNC_LINE_TICKET}); no ticket changed. Deliver #${ticket} with a pull request of its own." >&2
+  return 0
 }
 
 # The merge sync of one ticket: an In Review delivery ticket goes to Done through the guarded update-status.
 sync_ticket_merge() {
   local repo=$1 ticket=$2 labels status GH_REPO="$1"
   export GH_REPO
+  refuse_line_resolved_ticket "$ticket" && return 2
   labels=$(route_to_tool "$WORKFLOW_TOOL" get-labels "$ticket") || {
     echo "Error: unable to verify ticket labels; no ticket changed." >&2; return 2;
   }
@@ -2873,7 +2901,7 @@ sync_pr_review() {
     return $?
   fi
   local event live
-  event=$(jq -ce --arg repo "$repo" --argjson n "$pr_number" --slurpfile manifest .saasfoundry.json '
+  event=$(jq -ce --arg repo "$repo" --argjson n "$pr_number" --slurpfile manifest .saasfoundry.json "${LINE_SETTINGS_JQ_DEFS}"'
     def literal:
       explode | map(. as $c | if [92,46,94,36,124,63,42,43,40,41,91,93,123,125] | index($c)
         then [92,$c] else [$c] end) | flatten | implode;
@@ -2895,7 +2923,8 @@ sync_pr_review() {
       and .base.repo.full_name == $repo and .head.repo.full_name == $repo
       and (.base.ref == $target_branch
         or (.base.ref == $release_branch and (.head.ref | test($release_pattern)))
-        or ($release_branch != $working_branch and .base.ref == $working_branch and .head.ref == $release_branch)))
+        or ($release_branch != $working_branch and .base.ref == $working_branch and .head.ref == $release_branch)
+        or is_line_delivery($manifest[0]; .head.ref; .base.ref; $working_branch; $target_branch; $release_branch)))
     | select((.head.ref | type) == "string" and (.head.sha | test("^[0-9a-f]{40}$"))
       and (.base.sha | test("^[0-9a-f]{40}$")))
     | (if $release_branch != $working_branch and .base.ref == $working_branch and .head.ref == $release_branch then "sync"
@@ -2906,6 +2935,7 @@ sync_pr_review() {
       else true end)
     | {number, title, kind: $kind, head: .head.ref, headSha: .head.sha, base: .base.ref, baseSha: .base.sha,
        defaultBranch: $default_branch,
+       onLine: ($kind == "delivery" and .base.ref != $target_branch),
        body: (if $kind == "sync" then (.body // "") else null end),
        # A partial delivery (#1065) has no Resolves line and a `Part of #N` one instead.
        bodyVerb: (if $kind == "release" then "closes"
@@ -3048,6 +3078,8 @@ sync_pr_review() {
       else [.closingIssuesReferences[] | select((.number | type) == "number" and .url == $prefix + (.number | tostring)) | .number | tostring] end))
     | reduce .[] as $x ([]; if index($x) then . else . + [$x] end) | .[]' 2>/dev/null)
   [[ ${#tickets[@]} -gt 0 ]] || tickets=("$ticket")
+  SYNC_LINE_TICKET=$ticket
+  SYNC_LINE_BASE=$(echo "$event" | jq -r 'if .onLine then .base else "" end')
   sync_pr_tickets "$repo" "$pr_number" "In review" sync_ticket_review "${tickets[@]}"
 }
 
@@ -3092,6 +3124,7 @@ sync_pr_tickets() {
 sync_ticket_review() {
   local repo=$1 ticket=$2 status labels nature GH_REPO="$1"
   export GH_REPO
+  refuse_line_resolved_ticket "$ticket" && return 2
   status=$(get_current_status "$ticket") || return 2
   case "$(status_slug "$status")" in
     in-review|done)
