@@ -1378,9 +1378,9 @@ base_branch_command() {
 # AI Testing with its work uncommitted, or committed and never pushed, and its test report then described
 # code that nobody else could fetch. The guard reads it from git alone, so it holds for every tool. It
 # fires on `→ AI testing` from any status, which covers the Human Testing loop "fix, commit, push, return
-# to AI Testing". It asks GitHub two things: which ticket an RC branch belongs to (release_branch_tickets, #1347),
-# and whether a release ticket with no branch left is verified merged (release_ticket_shipped, #1321). Escape
-# hatch: SF_WORKFLOW_BYPASS_PUSHED_GUARD=1.
+# to AI Testing". It asks GitHub two things: which ticket an RC branch belongs to (release_branch_tickets, #1347,
+# less the tickets of the pull requests merged into that branch, #1435), and whether a release ticket with no
+# branch left is verified merged (release_ticket_shipped, #1321). Escape hatch: SF_WORKFLOW_BYPASS_PUSHED_GUARD=1.
 
 # The jq definitions that turn workflow.branchNaming into branch regexes, as the PR guards read them: the
 # ticket placeholder is replaced by the ticket's number, `{description}` by `.+`, and everything else is
@@ -1470,11 +1470,14 @@ branch_follows() {
 #   - its pull requests into the release branch, open or merged, from this repository: the ticket of each
 #     `Closes #N` line and the ticket its title names (`type(#N): …` or `[#N] …`);
 #   - when it has none, its commits that neither the working nor the release branch of origin has, by id or by
-#     content (as checkout $3 knows them, $4 holds their ids): the ticket of each `type(#N): …` or `[#N] …` subject.
+#     content (as checkout $3 knows them, $4 holds their ids): the ticket of each `type(#N): …` or `[#N] …` subject,
+#     except the tickets of the pull requests merged into the RC branch itself (#1435): a fix that another ticket's
+#     pull request brought onto it names that ticket in its commits (merge, squash or rebase alike) and belongs to it,
+#     not to the release. A commit pushed straight onto the branch is not one of those, and keeps the tie ambiguous.
 # $1 is the branch, $2 its commit. Prints the tickets, sorted and separated by spaces (nothing when it names none),
 # or `?` when its pull requests could not be read: an unknown tie is never this ticket's, nor proof that it is not.
 release_branch_tickets() {
-  local branch=$1 sha=$2 dir=$3 bases=$4 release payload tickets base subjects
+  local branch=$1 sha=$2 dir=$3 bases=$4 release payload tickets base subjects delivered
   local -a known=()
   release=$(jq -r '.workflow.releaseBranch // .mainBranch // "master"' .saasfoundry.json 2>/dev/null)
   payload=$(gh pr list --state all --head "$branch" --limit 100 --json number,title,headRefName,baseRefName,isCrossRepository,body,state 2>/dev/null </dev/null) || {
@@ -1504,9 +1507,32 @@ release_branch_tickets() {
   [[ ${#known[@]} -gt 0 ]] || return 0
   # Its own commits are those no base has by id or by content: a base that took them by rebase holds copies (#1441)
   subjects=$(content_missing_subjects "$dir" "$sha" "${known[@]}") || return 0
-  printf '%s\n' "$subjects" \
+  tickets=$(printf '%s\n' "$subjects" \
     | sed -nE -e 's/^\[#([1-9][0-9]*)\]([[:space:]].*)?$/\1/p' -e 's/^[[:alnum:]_.-]+\(#([1-9][0-9]*)\)!?:.*/\1/p' \
-    | sort -un | paste -sd ' ' -
+    | sort -un)
+  # The tickets of the pull requests merged into this branch: their fixes are theirs. A list that cannot be read subtracts nothing.
+  delivered=$(merged_into_branch_tickets "$branch") || delivered=""
+  if [[ -n "$delivered" && -n "$tickets" ]]; then
+    tickets=$(grep -vxF -f <(printf '%s\n' "$delivered") <<<"$tickets" || true)
+  fi
+  paste -sd ' ' - <<<"$tickets"
+}
+
+# The tickets that the pull requests merged into branch $1 deliver (#1435), one per line: the ticket of the head branch of each
+# same-repository pull request (as workflow.branchNaming.feature and .fix name it) and each exact `Resolves #N` line of its body.
+# Returns 1 when the list cannot be read. The base is filtered again in jq: gh and its stubs may answer for more than one.
+merged_into_branch_tickets() {
+  local branch=$1 payload
+  payload=$(gh pr list --state merged --base "$branch" --limit 1000 \
+    --json number,headRefName,baseRefName,isCrossRepository,body 2>/dev/null </dev/null) || return 1
+  printf '%s' "$payload" | jq -r --arg b "$branch" --slurpfile manifest .saasfoundry.json "${DELIVERY_BRANCH_JQ_DEFS}${PR_RESOLVES_JQ_DEFS}"'
+    . as $prs
+    | if ($prs | type) != "array" then error("Expected PR array") else . end
+    | [$manifest[0].workflow.branchNaming.feature // "feature/{N}-{description}",
+       $manifest[0].workflow.branchNaming.fix // "fix/{N}-{description}"] | map(ticket_capture_pattern) as $captures
+    | [$prs[] | select(.baseRefName == $b and .isCrossRepository == false and (.headRefName | type) == "string")
+       | ([.headRefName as $head | $captures[] as $pattern | $head | try capture($pattern).ticket catch empty] + body_resolved_tickets)[]]
+    | unique | .[]' 2>/dev/null
 }
 
 # How the tickets of an RC branch ($1, from release_branch_tickets) stand to ticket $2: `own` when it is tied to that
