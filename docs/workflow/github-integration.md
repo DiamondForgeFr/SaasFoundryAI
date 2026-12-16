@@ -237,6 +237,26 @@ cannot be read refuse. `--skip-local-ci "<reason>"` (after the ticket, on `updat
 you, and the [guard hook](/guide/workflow-system#who-applies-a-hatch) refuses an agent that passes the flag. The same transition to **AI testing** is guarded by the pushed-commits guard: the ticket's
 tracked changes must be committed and its commits on `origin`, or the move is refused with the command to run.
 
+#### Statuses from a remote run
+
+The gate reads the statuses of the head commit by name and state, wherever the job ran. A project that lets its CI jobs overflow when its own computer is loaded (`ci.overflow` in `.saasfoundry.json`,
+written `{ "to": "github", "when": "loaded" }`) passes it with statuses published from a run of **the same commit** on that target, exactly like statuses published here, on three conditions:
+
+- **A status only for a job that ran.** The executor publishes `local-<job>` when that job ran on this commit, and never on its behalf: a job that did not run stays `missing`, and the gate refuses it.
+- **A description that says where.** The description of the status starts with `ran on <where>`, then whatever the executor adds (`ran on github (run 42)`). Any other description, or none, reads as a
+  status published from this computer.
+- **The gate shows it and does not check it.** After the green line, one line per required status says where it ran, and a refusal says the same for a status that is red or still pending. Whether that
+  matches what `ci.overflow` allows is not compared: that belongs to the placement-aware gate.
+
+```text
+✓ Local CI green on 3f2a9c1e: 2 job(s) of .molten/project.json (local-<job>; workflow.localCi.requiredStatuses is not set)
+    local-unit: ran on github (run 42)
+    local-lint: this computer (not stated)
+```
+
+The description is text from a remote process, so its control characters are removed before it is shown. `ci.overflow` accepts only `github` for now: a machine label is reported by
+`sf workflow validate` and the jobs stay on this computer, until machines can be declared. Absent, nothing overflows and every job stays here.
+
 ## Routing from `sf-workflow`
 
 `workflow-cli.sh` is the tool-independent entry point:

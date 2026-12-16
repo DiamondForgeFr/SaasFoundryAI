@@ -206,5 +206,11 @@
       },
       "dependencyfiles": ["security/dependencies.json", "scripts/saasfoundry/dependency-*.cjs"]
     }
+  },
+  "ci": {
+    "overflow": {
+      "to": "github",
+      "when": "loaded"
+    }
   }
 }

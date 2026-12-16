@@ -100,7 +100,8 @@ not generate complete status documents or arbitrary transition guards for new na
 
 `sf workflow validate` checks local manifest fields in v1; it does not compare the configured remote board. It also reports a line setting that does not hold (`workflow.lines.sync`, `land`, `streams`,
 and the milestone and stream patterns of `workflow.branchNaming`): the CLI reads such a value as its default, and says so here. The keys and their defaults are in
-[Line settings](/guide/workflow-system#line-settings).
+[Line settings](/guide/workflow-system#line-settings). It reports `ci.overflow` the same way when it does not hold, a machine label included while no machine can be declared: the CLI then reads it as
+"nothing overflows" and every CI job stays on this computer ([statuses from a remote run](/workflow/github-integration#statuses-from-a-remote-run)).
 
 ### Switching templates (`use`)
 
