@@ -2452,11 +2452,21 @@ print_local_ci_remedy() {
   developer_hatch_line "Local CI guard"
 }
 
+# Where a required status ran (#1456): a status published from a run of the same commit on the overflow
+# target says so in its description, which starts with `ran on `; any other description, or none, is a
+# status published from this computer. The gate shows this and does not check it: whether where it ran
+# fits `ci.overflow` is for the placement-aware gate. The description is the remote's text, so the
+# projection of local_ci_gate strips its control characters before it reaches this function.
+local_ci_ran_where() {
+  local stated='^ran on [^[:space:]]'
+  if [[ "$1" =~ $stated ]]; then printf '%s' "$1"; else printf '%s' "this computer (not stated)"; fi
+}
+
 # local_ci_gate <head-sha> [<ticket> <branch> [<pr-number>]]: 0 when the gate is green, skipped or
 # not applicable, 1 when it refuses. Sets LOCAL_CI_SKIPPED when --skip-local-ci bypassed a real gate.
 local_ci_gate() {
-  local head=$1 ticket=${2:-} branch=${3:-} pr=${4:-} statuses name state
-  local -a failing=()
+  local head=$1 ticket=${2:-} branch=${3:-} pr=${4:-} statuses name state desc
+  local -a failing=() ran=()
   LOCAL_CI_SKIPPED=false
   resolve_local_ci_required || return 1
   if [[ "$LOCAL_CI_SOURCE" == manifest-none ]]; then
@@ -2468,14 +2478,26 @@ local_ci_gate() {
     LOCAL_CI_SKIPPED=true
     return 0
   fi
-  statuses=$(gh api "repos/$(get_repo_owner_name)/commits/${head}/status?per_page=100" --jq '[.statuses[] | {context, state}]' 2>/dev/null) || {
+  statuses=$(gh api "repos/$(get_repo_owner_name)/commits/${head}/status?per_page=100" --jq '[.statuses[] | {context, state, description}]' 2>/dev/null) || {
     echo -e "${ERR_RED}✗ Could not read the commit statuses of ${head:0:8}, so the local CI gate cannot be checked.${ERR_NC}" >&2
     return 1
   }
   while IFS= read -r name; do
     [[ -z "$name" ]] && continue
-    state=$(echo "$statuses" | jq -r --arg c "$name" 'map(select(.context == $c))[0].state // "missing"')
-    [[ "$state" == success ]] || failing+=("${name}: ${state}")
+    # state and description, tab apart; the description loses its control characters (C0, DEL, C1: no
+    # escape sequence, no line break) because any process that can publish a status chooses its text
+    IFS=$'\t' read -r state desc < <(jq -r --arg c "$name" '
+      (map(select(.context == $c))[0]) as $s
+      | [($s.state // "missing"),
+         (($s.description // "") | tostring | explode | map(select(. >= 32 and . != 127 and (. < 128 or . > 159))) | implode)]
+      | join("\t")' <<<"$statuses") || true
+    if [[ "$state" == success ]]; then
+      ran+=("${name}: $(local_ci_ran_where "$desc")")
+    elif [[ "$state" == missing ]]; then
+      failing+=("${name}: missing")
+    else
+      failing+=("${name}: ${state}, $(local_ci_ran_where "$desc")")
+    fi
   done <<<"$LOCAL_CI_REQUIRED"
   if [[ ${#failing[@]} -gt 0 ]]; then
     local where=""
@@ -2489,6 +2511,7 @@ local_ci_gate() {
     return 1
   fi
   echo -e "${GREEN}✓ Local CI green on ${head:0:8}: $(local_ci_source_label)${NC}"
+  [[ ${#ran[@]} -eq 0 ]] || printf '    %s\n' "${ran[@]}"
 }
 
 # `--skip-local-ci "<reason>"`, `--head <branch>` (#1036), `--pr <number>` (#1125, ready-pr and
