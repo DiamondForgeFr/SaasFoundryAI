@@ -71,9 +71,9 @@ task kind, the tier, the ticket and whether the run is a trial come from a **rou
 - The tier agent closes its final message with `SF-DELEGATION: <pass|fail> route=<id> checks=<codes>`; a hook records the cost, the active time and that verdict. A delegate that ends without the line
   is asked for it once, while it is still running: its answer is the next stop of the same delegation. A run with no id, or one not issued for that tier, is censored. A `pass` needs a real check among
   the codes; `self-review` alone is not one.
-- **Nothing left running.** Before a `pass` or `fail`, the agent stops every background job and monitor it started (Claude Code: `TaskStop`; elsewhere the host's equivalent), or ends with
-  `SF-DELEGATION: pending` while it waits on one. On a `pass` or `fail` from a background agent, the session stops its task (Claude Code: `TaskStop`) and says so; the routing report counts a verdict
-  sent while its work ran.
+- **Nothing left running.** Before a `pass` or `fail`, the agent stops every background job and monitor it started (Claude Code: `TaskStop`; elsewhere the host's equivalent), or ends with a `pending`
+  line while it waits on one. On a `pass` or `fail` from a background agent, the session stops its task (Claude Code: `TaskStop`) and says so; the routing report counts a verdict sent while its work
+  ran.
 - When a delegation fails and you retry it on a stronger tier, route the retry with `--retry-of <route id>` (with `--record`): it answers one tier above the one the failed run used and is never a
   trial; that link alone says the earlier run did not do the job.
 - A resumed agent is one delegation: the cost and active time of all its stops are added.
