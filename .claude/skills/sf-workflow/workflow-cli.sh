@@ -1069,7 +1069,55 @@ LINE_SETTINGS_JQ_DEFS='
   def streams: [((try .workflow.lines.streams catch null) // []) | if type == "array" then .[] else empty end
     | select(type == "object" and (.name | type) == "string" and (.name | test("^[a-z0-9]+([._-][a-z0-9]+)*$")) and (.label | type) == "string" and (.label | test("\\S")))
     | {name, label, milestones: ((.milestones // []) | if type == "array" and all(.[]; type == "string" and test("\\S")) then . else [] end)}];
+  # The patterns of the release and the milestone lines, one `{version}` and no other brace (src/lines/settings.ts, #1435).
+  def version_pattern($key; $default): ((try .workflow.branchNaming[$key] catch null)
+    | if type == "string" and test("^[^{}\\s]*\\{version\\}[^{}\\s]*$") then . else $default end);
+  def release_line_pattern: version_pattern("release"; "rc-{version}");
+  def milestone_line_pattern: version_pattern("milestone"; "milestone/{version}");
+  # What branch $b holds in the place of the one placeholder $ph of $pattern, or null (captureFromBranch, src/lines/branches.ts).
+  def capture_of($pattern; $ph; $b): ($pattern | split($ph)) as $parts
+    | if ($parts | length) != 2 then null
+      else ($parts[0] | length) as $pre | ($parts[1] | length) as $post
+        | if ($b | startswith($parts[0])) and ($b | endswith($parts[1])) and ($b | length) > ($pre + $post)
+          then $b[$pre:(($b | length) - $post)] else null end
+      end;
+  # The version a milestone title or a branch capture names: one leading v or V dropped, strict semver, no +build; else null
+  # (parseVersionTitle, src/lines/version.ts).
+  def version_text: if type != "string" then null
+    else (if test("^[vV]") then .[1:] else . end)
+      | if test("^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-(0|[1-9][0-9]*|[0-9]*[a-zA-Z-][0-9a-zA-Z-]*)(\\.(0|[1-9][0-9]*|[0-9]*[a-zA-Z-][0-9a-zA-Z-]*))*)?(\\+[0-9a-zA-Z-]+(\\.[0-9a-zA-Z-]+)*)?$")
+        then sub("\\+.*$"; "") else null end
+    end;
+  # The line a branch is, as {kind, capture, version?} (kind release, milestone or stream), or null when it is none: the working
+  # branch, a branch of no pattern or of two (the resolver says pattern-overlap), a branch whose capture is no version, a stream
+  # that is not declared (src/lines/resolve.ts). The manifest is the input.
+  def line_of_branch($b; $working): . as $man
+    | if ($b | type) != "string" or $b == $working then null
+      else [{kind: "release", cap: capture_of(release_line_pattern; "{version}"; $b)},
+            {kind: "milestone", cap: capture_of(milestone_line_pattern; "{version}"; $b)},
+            {kind: "stream", cap: capture_of(stream_pattern; "{name}"; $b)}]
+        | map(select(.cap != null)) as $matched
+        | if ($matched | length) != 1 then null
+          else $matched[0] as $one
+            | if $one.kind == "stream" then (if ($man | streams | any(.name == $one.cap)) then {kind: "stream", capture: $one.cap} else null end)
+              elif ($one.cap | version_text) != null then {kind: $one.kind, capture: $one.cap, version: ($one.cap | version_text)}
+              else null end
+          end
+      end;
+  # Whether $b is a line a delivery pull request may go to: a line that is neither the PR target nor the release branch.
+  def is_line_base($man; $b; $working; $target; $release): $b != $target and $b != $release and ($man | line_of_branch($b; $working)) != null;
 '
+
+# The streams a ticket belongs to, one name per line: by one of its labels (case and the spaces around it ignored) or by the
+# milestone its stream lists. $1 is the milestone title, $2 the labels, one per line.
+ticket_streams() {
+  local milestone=$1 labels=$2
+  jq -r --arg m "$milestone" --arg labels "$labels" "${LINE_SETTINGS_JQ_DEFS}"'
+    def squash: ascii_downcase | gsub("^\\s+|\\s+$"; "");
+    ($labels | split("\n") | map(squash) | map(select(. != ""))) as $own
+    | [streams[] | select((.label | squash | IN($own[])) or ($m != "" and ((.milestones | index($m)) != null)))]
+    | map(.name) | unique | .[]' .saasfoundry.json 2>/dev/null
+}
 
 # The branch a pull request goes to when no line says otherwise.
 pr_target_branch() {
@@ -1123,11 +1171,7 @@ base_branch_of_ticket() {
   fi
 
   # A stream, by its label or its milestone
-  names=$(jq -r --arg m "$milestone" --arg labels "$labels" "${LINE_SETTINGS_JQ_DEFS}"'
-    def squash: ascii_downcase | gsub("^\\s+|\\s+$"; "");
-    ($labels | split("\n") | map(squash) | map(select(. != ""))) as $own
-    | [streams[] | select((.label | squash | IN($own[])) or ($m != "" and ((.milestones | index($m)) != null)))]
-    | map(.name) | unique | .[]' .saasfoundry.json 2>/dev/null) || names=""
+  names=$(ticket_streams "$milestone" "$labels") || names=""
   count=$(grep -c . <<<"$names" || true)
   if [[ "$count" -gt 1 ]]; then
     echo -e "${ERR_RED}✗ Ticket #${ticket} belongs to several streams ($(paste -sd ',' - <<<"$names" | sed 's/,/, /g')), by its labels or its milestone: no base can be chosen.${ERR_NC}" >&2
@@ -1176,6 +1220,49 @@ base_branch_of_ticket() {
     echo "→ Ticket #${ticket} belongs to no stream and to no milestone: it branches from ${target} and its pull request targets it." >&2
   fi
   echo "$target"
+}
+
+# What a ticket says of itself, for the question "is this branch its line" (#1435): its labels and, when the tool has
+# milestones, its milestone, in LINE_FACT_LABELS and LINE_FACT_MILESTONE. Returns 1, with LINE_FACT_UNREAD naming what could
+# not be read, when a read fails: a line is never taken for the ticket's on a guess. Run it in this shell, never in $(...).
+LINE_FACT_LABELS="" LINE_FACT_MILESTONE="" LINE_FACT_UNREAD=""
+read_ticket_line_facts() {
+  local ticket=$1
+  LINE_FACT_LABELS="" LINE_FACT_MILESTONE="" LINE_FACT_UNREAD=""
+  LINE_FACT_LABELS=$(route_to_tool "$WORKFLOW_TOOL" get-labels "$ticket" 2>/dev/null) || LINE_FACT_UNREAD="its labels"
+  if milestone_supported "$WORKFLOW_TOOL"; then
+    LINE_FACT_MILESTONE=$(route_to_tool "$WORKFLOW_TOOL" milestone of "$ticket" 2>/dev/null) || LINE_FACT_UNREAD="${LINE_FACT_UNREAD:+${LINE_FACT_UNREAD} and }its milestone"
+  fi
+  [[ -z "$LINE_FACT_UNREAD" ]]
+}
+
+# ticket_line_verdict <branch>: whether <branch>, a branch a pull request merged into, is the line of the ticket whose facts
+# read_ticket_line_facts holds (#1435). Prints `own` or `other`, a tab and the reason in words. A stream line is the ticket's
+# when the ticket belongs to that stream, by label or milestone; a release or milestone line is its when the ticket belongs to
+# no stream and its milestone names the version of the branch (a leading v and +build ignored, as the resolver reads them).
+# The question is whether that branch is this ticket's, never which lines exist: it exists, the pull request merged into it, and
+# the Action that syncs a merge has no SaaSFoundryAI CLI to ask the resolver.
+ticket_line_verdict() {
+  local branch=$1 names
+  names=$(ticket_streams "$LINE_FACT_MILESTONE" "$LINE_FACT_LABELS" | paste -sd ',' -)
+  jq -r --arg b "$branch" --arg m "$LINE_FACT_MILESTONE" --arg streams "$names" "${LINE_SETTINGS_JQ_DEFS}"'
+    ($streams | split(",") | map(select(. != ""))) as $own
+    | (.workflow.workingBranch // "develop") as $working
+    | (if ($own | length) > 0 then "the stream " + ($own | join(", "))
+       elif $m != "" then "the milestone " + $m
+       else "no stream and no milestone" end) as $belongs
+    | line_of_branch($b; $working) as $line
+    | if $line == null then "other\t\($b) is no line of this project"
+      elif $line.kind == "stream" then
+        if ($own | length) == 1 and $own[0] == $line.capture then "own\tthe line of the stream \($line.capture)"
+        elif ($own | length) > 1 then "other\t\($b) is the line of the stream \($line.capture), and the ticket belongs to several streams (\($own | join(", ")))"
+        else "other\t\($b) is the line of the stream \($line.capture), and the ticket belongs to \($belongs)" end
+      elif ($own | length) > 0 then "other\t\($b) is the line of version \($line.version), and the ticket belongs to \($belongs)"
+      elif $m == "" then "other\t\($b) is the line of version \($line.version), and the ticket is in no milestone"
+      elif ($m | version_text) == null then "other\t\($b) is the line of version \($line.version), and the milestone \($m) of the ticket names no version"
+      elif ($m | version_text) == $line.version then "own\tthe line of version \($line.version), the milestone \($m)"
+      else "other\t\($b) is the line of version \($line.version), and the ticket is in the milestone \($m) (version \($m | version_text))" end
+    | gsub("[\\r\\n]"; " ")' .saasfoundry.json 2>/dev/null || printf 'other\t%s cannot be compared with the manifest\n' "$branch"
 }
 
 # For create-pr (#1434): the --base given to the adapter, in LINE_BASE_ARGS (empty when the pull request goes where the
@@ -1869,13 +1956,15 @@ is_done_target() {
 # (PR_RESOLVES_JQ_DEFS): one PR that delivers several tickets (#1093). Its own branch always wins.
 #
 # Prints the number of the first match, or with $3 `all` the numbers of every match on one line, separated by spaces.
+# With $3 `lines` (merged pull requests only, #1435) it prints instead "<number><tab><base>" for each of the ticket's own pull
+# requests merged into a line (see line_of_branch) that is neither the delivery branch nor the release branch.
 get_pr_for_ticket() {
   local ticket=$1 state=$2 listing=${3:-first} payload
   payload=$(gh pr list --state "$state" --limit 1000 \
     --json number,title,headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository,baseRefName,body,mergedAt,mergeCommit,closingIssuesReferences 2>/dev/null) || return 1
   echo "$payload" | jq -r \
     --arg t "$ticket" --arg working "$WORKING_BRANCH" --arg state "$state" --arg listing "$listing" \
-    --slurpfile manifest .saasfoundry.json "${PR_RESOLVES_JQ_DEFS}${PR_OWN_BRANCH_JQ_DEFS}${RELEASE_TIE_JQ_DEFS}"'
+    --slurpfile manifest .saasfoundry.json "${PR_RESOLVES_JQ_DEFS}${PR_OWN_BRANCH_JQ_DEFS}${RELEASE_TIE_JQ_DEFS}${LINE_SETTINGS_JQ_DEFS}"'
       def literal:
         explode | map(. as $c | if [92,46,94,36,124,63,42,43,40,41,91,93,123,125] | index($c)
           then [92,$c] else [$c] end) | flatten | implode;
@@ -1898,7 +1987,17 @@ get_pr_for_ticket() {
       | ($manifest[0].workflow.prTargetBranch // $manifest[0].workflow.workingBranch // $working) as $delivery_branch
       | ($manifest[0].workflow.branchNaming.release // "rc-{version}" | release_pattern) as $release_pattern
       | ($manifest[0].workflow.releaseBranch // $manifest[0].mainBranch // "master") as $release_branch
-      | if ($payload | type) == "array" then
+      | if ($payload | type) == "array" and $listing == "lines" then
+          # The own merged pull requests of the ticket that went into a line (#1435): neither the delivery nor the release branch
+          ($manifest[0].workflow.workingBranch // $working) as $working_branch
+          | [$payload[]
+             | select(own_branch_pr($delivery_patterns; $delivery_branch; $release_branch; true)
+               and .baseRefName != $delivery_branch and (.mergedAt | type) == "string" and (.mergedAt | length) > 0)
+             | . as $pr
+             | select($manifest[0] | line_of_branch($pr.baseRefName; $working_branch) != null)
+             | "\(.number)\t\(.baseRefName)"]
+          | .[]
+        elif ($payload | type) == "array" then
           [$payload[]
            | ((.headRefName | type) == "string"
                and (.headRefName | test($release_pattern))
@@ -2097,6 +2196,42 @@ commit_contained_in() {
   return 1
 }
 
+# Whether ticket $1 was delivered into its own line (#1435): a pull request of its own merged into a line, and that line is
+# the ticket's (ticket_line_verdict). Returns 0 when one did, 1 with the refusal printed when the ones that merged into a line
+# reached another ticket's or the ticket's line cannot be told (a read failed), 2 when none merged into any line, so that the
+# caller says what it always said. Reads the ticket's labels and milestone only then: a project without lines never does.
+merged_into_own_line() {
+  local ticket=$1 merged number base verdict reason line
+  local -a refused=()
+  merged=$(get_pr_for_ticket "$ticket" merged lines) || {
+    echo "Error: unable to verify merged PR state; no status transition was made." >&2
+    return 1
+  }
+  [[ -n "$merged" ]] || return 2
+  if ! read_ticket_line_facts "$ticket"; then
+    echo -e "${ERR_RED}✗ Ticket #${ticket} has a pull request merged into a line, but ${LINE_FACT_UNREAD} could not be read, so whether it is the ticket's own line cannot be verified — cannot transition to 'Done'.${ERR_NC}" >&2
+    echo "  Retry once the ticket tool answers. An adapter older than this workflow CLI may lack \`milestone of\`: run sf update." >&2
+    developer_hatch_line "PR merged guard"
+    return 1
+  fi
+  while IFS=$'\t' read -r number base; do
+    [[ -n "$number" ]] || continue
+    line=$(ticket_line_verdict "$base")
+    verdict=${line%%$'\t'*}
+    reason=${line#*$'\t'}
+    if [[ "$verdict" == own ]]; then
+      echo "→ Ticket #${ticket}: pull request #${number} merged into ${base}, ${reason}." >&2
+      return 0
+    fi
+    refused+=("  #${number} merged into ${base}: ${reason}")
+  done <<<"$merged"
+  echo -e "${ERR_RED}✗ Ticket #${ticket} has no verified merged PR into its line — cannot transition to 'Done'. Its own pull requests merged into other lines:${ERR_NC}" >&2
+  printf '%s\n' "${refused[@]}" >&2
+  echo "  A line is the ticket's when it is the stream the ticket belongs to, or, with no stream, the release or milestone line of the version of its milestone." >&2
+  developer_hatch_line "PR merged guard"
+  return 1
+}
+
 check_pr_merged_guard() {
   # Returns 0 if the caller may proceed, 1 if blocked (message printed).
   local ticket=$1
@@ -2153,7 +2288,12 @@ check_pr_merged_guard() {
     return 1
   }
   if [[ -z "$merged_pr" ]]; then
-    echo -e "${ERR_RED}✗ Ticket #${ticket} has no verified merged PR into its configured working or release branch — cannot transition to 'Done'.${ERR_NC}" >&2
+    # Nothing reached the delivery branch: a pull request merged into the ticket's own line delivers it (#1435)
+    local line_status=0
+    merged_into_own_line "$ticket" || line_status=$?
+    [[ "$line_status" -eq 0 ]] && return 0
+    [[ "$line_status" -eq 1 ]] && return 1
+    echo -e "${ERR_RED}✗ Ticket #${ticket} has no verified merged PR into its configured working or release branch, or into its line — cannot transition to 'Done'.${ERR_NC}" >&2
     echo "  Open and merge the ticket PR before marking the ticket Done." >&2
     developer_hatch_line "PR merged guard"
     report_unusable_delivery_patterns
