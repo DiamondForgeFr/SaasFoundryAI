@@ -19,8 +19,8 @@ Name a **task kind** from the routing grid, never a model or an agent type:
 | `review`             | Examine (security, logic, performance) and diff review                              |
 | `terminal-ci`        | Shell, build and CI work, long test runs                                            |
 
-1. **Resolve the tier.** Run `sf agents route --task <kind> --provider <current-agent>` (`claude-code`, `codex` or `kimi`) and hand the work to the `sf-<tier>` agent it names. A route that prints
-   `alias <name>` (Kimi Code binds no model in an agent file) is the one exception: pass that alias, copied from the route and never composed, as the `model` of the delegation call.
+1. **Resolve the tier.** Run `sf agents route --task <kind> --provider <current-agent>` and hand the work to the `sf-<tier>` agent it names. A route that prints `alias <name>` (Kimi Code binds no
+   model in an agent file) is the one exception: pass that alias, copied from the route and never composed, as the `model` of the delegation call.
 2. **Decompose before delegating.** A subtask handed to a tier below the orchestrating session states its **file set** (the files it may touch), its **expected result** and its **check** (the command
    or observation that proves it). A subtask that cannot state all three is split until it can; one that still cannot stays in the session and is never handed to a lower tier.
 3. **No route.** When the route fails or the agent cannot delegate, run the step in the session, sequentially, and report that a self-review is not an independent review. A refused or failed route is
@@ -71,9 +71,8 @@ task kind, the tier, the ticket and whether the run is a trial come from a **rou
 - The tier agent closes its final message with `SF-DELEGATION: <pass|fail> route=<id> checks=<codes>`; a hook records the cost, the active time and that verdict. A delegate that ends without the line
   is asked for it once, while it is still running: its answer is the next stop of the same delegation. A run with no id, or one not issued for that tier, is censored. A `pass` needs a real check among
   the codes; `self-review` alone is not one.
-- **Nothing left running.** Before a `pass` or `fail`, the agent stops every background job and monitor it started (Claude Code: `TaskStop`; elsewhere the host's equivalent), or ends with a `pending`
-  line while it waits on one. On a `pass` or `fail` from a background agent, the session stops its task (Claude Code: `TaskStop`) and says so; the routing report counts a verdict sent while its work
-  ran.
+- **Nothing left running.** Before a `pass` or `fail`, the agent stops every background job and monitor it started (Claude Code: `TaskStop`), or ends with a `pending` line while it waits on one. On a
+  `pass` or `fail` from a background agent, the session stops its task (Claude Code: `TaskStop`) and says so.
 - When a delegation fails and you retry it on a stronger tier, route the retry with `--retry-of <route id>` (with `--record`): it answers one tier above the one the failed run used and is never a
   trial; that link alone says the earlier run did not do the job.
 - A resumed agent is one delegation: the cost and active time of all its stops are added.

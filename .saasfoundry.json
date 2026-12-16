@@ -187,7 +187,7 @@
     ".agents/skills/sf-srs/reference/freshness-eval.md": "c110e189690da6aed8b50d951d627f4739d3b206cc2078538f41461dfa9b1415",
     ".agents/skills/sf-srs/reference/spawning.md": "9cab2341a8a2601269d64e928d57baa9d04aaabfe7116a001af583659eb19bc8",
     ".agents/skills/sf-srs/reference/writing.md": "ac890c9cad6ed69394b3b414d6b24b64511ec59bdbca09ce921bd15eba415fe8",
-    ".agents/skills/sf-workflow/reference/delegation.md": "69e13ef171920c4f228f0d07fc6b98737721eef6deee76142252127466b7ba43",
+    ".agents/skills/sf-workflow/reference/delegation.md": "10268b6c911375d18d9e0ee79187bc376cc17b22c41526ce3d336996383e5747",
     ".agents/skills/sf-workflow/reference/pull-requests.md": "080c18255277aeb2c1de5ea8a59e0aa6fa8337c85f9856df6115dc890beabf96",
     ".agents/skills/sf-workflow/reference/ui-gate.md": "168e8bda9d280b905d8aed365f68945acdf36bbfa1a64dbfdef0432b68eca4ea",
     "scripts/saasfoundry/dependency-scan.cjs": "84c21f4bf02e2f57ed3dfa5a53766f84ecaf32a5e6e6930dbfc0a95e6d9b0b6a",
