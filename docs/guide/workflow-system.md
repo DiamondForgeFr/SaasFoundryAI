@@ -603,8 +603,53 @@ A project with no lines never sees a difference: every ticket answers the PR tar
 `milestone/**` and `stream/**`, derived from `workflow.branchNaming` when a project renames its patterns. The dependency security workflow runs on a pull request into them too. A pull request into a
 line therefore reports the checks the project requires. `sf update` refreshes the two files, and this repository's own workflows name the same lines.
 
-**What is not covered yet.** The guards of Done and `sync-pr-review` still ask for a merge into the PR target, so a pull request merged into a line does not satisfy them yet: following the line in the
-sync of review and Done is the next step of the lines work.
+**Review and Done.** A pull request into a line moves its ticket like one into the PR target: `sync-pr-review` moves it to In review and to Done, and `update-status <ticket> Done` accepts the merge.
+See [Done and review on a line](#done-and-review-on-a-line).
+
+### Done and review on a line
+
+A ticket whose pull request goes into a line is delivered when that pull request merges there, not only when it reaches the PR target. Two checks read it, and both ask the manifest and the ticket,
+never the resolver: the line exists (the pull request merged into it), so the only question is whether it is the ticket's, and the GitHub Action that runs `sync-pr-review` has no `sf` CLI to ask.
+
+**`update-status <ticket> Done`.** The PR-merged guard looks first for a pull request of the ticket merged into the PR target, as it always did, and then asks the ticket tool nothing more. Only when
+there is none does it look at the ticket's own pull requests (a `feature/…` or `fix/…` branch of this repository) that merged into a line, and keeps one whose line is the ticket's:
+
+| The ticket                                                                | The line it can be delivered into                                                                   |
+| ------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| belongs to a stream (its label, or one of the milestones the stream owns) | the stream's branch (`workflow.branchNaming.stream`), and no other line                             |
+| belongs to no stream and is in a milestone                                | the release line or the milestone line of that milestone's version, such as `rc-1.6.0` for `v1.6.0` |
+
+The version of a milestone title and of a branch are read as the resolver reads them: one leading `v` is dropped, build metadata (`+build`) is ignored, and the rest must be a strict semantic version.
+A branch that two patterns match, a stream that no `workflow.lines.streams` entry declares, and a branch named after no version are no line. The guard reads the milestone with `milestone of`, so a
+ticket tool that cannot answer it cannot pass Done on a line (run `sf update` for the adapter).
+
+A pull request merged into another ticket's line is refused, and the refusal names the pull request, the line, what the line belongs to and what the ticket belongs to:
+
+```text
+✗ Ticket #42 has no verified merged PR into its line — cannot transition to 'Done'. Its own pull requests merged into other lines:
+  #333 merged into milestone/1.8.0: milestone/1.8.0 is the line of version 1.8.0, and the ticket is in the milestone v1.7.0 (version 1.7.0)
+```
+
+A label or a milestone that cannot be read refuses with that cause: a line is never taken for the ticket's on a guess. The refusal ends with the line that sends the agent back to the developer, who
+alone applies an escape hatch.
+
+**`sync-pr-review`.** The listener takes a line as a delivery target, like the PR target. A pull request into a line that leaves draft moves its ticket to In review, and one that merges moves it to
+Done through the guarded `update-status` above. The rules of a target that is not the default branch apply unchanged: the body carries one line `Resolves #<ticket>` per ticket (or `Part of #<ticket>`
+for a partial delivery), and the head names the ticket. A pull request into a branch that is none of the PR target, the release branch or a line is still rejected, and the rejection names the line
+patterns (`rc-{version}`, `milestone/{version}`, `stream/{name}`, or what `workflow.branchNaming` says).
+
+**The release ticket of a line.** A release line (`rc-1.6.0`) takes late fixes through other tickets' pull requests. Their commits name their own tickets, so they used to tie the RC branch to those
+tickets as well and leave the release ticket ambiguous. The tickets of the pull requests merged into the RC branch itself no longer count towards that tie, whether they were merged, squashed or
+rebased; a commit pushed straight onto the branch still does.
+
+**Limits.**
+
+- A pull request that resolves several tickets into a line moves the ticket of its branch only. The others are refused by name in the summary and the check fails, because the guards find a ticket's
+  own pull request by its branch: deliver each with a pull request of its own.
+- A line brought onto another (a release line merged into the next milestone line, a milestone line landing on the working branch) delivers no ticket. Those pull requests belong to the cascade and the
+  landing of the lines, and these checks leave them as they found them.
+- The Action runs the workflow CLI of the branch the pull request goes into. A line cut before this update therefore runs its own older CLI, which still refuses Done on a line: bring the line up to
+  date with the working branch, or run `update-status <ticket> Done` from a checkout that has the new CLI.
 
 ## Tool support
 

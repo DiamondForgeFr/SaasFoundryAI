@@ -140,8 +140,9 @@ La pull request propre d'un ticket se retrouve par sa branche de tête (`feature
 ticket, ou vers un flux de travail, vise cette branche plutôt que la cible des PR, et reste l'unique pull request du ticket : `ai-status`, `ready-pr`, `draft-pr`, `local-ci-gate`, `create-pr` (qui la
 réutilise au lieu d'en ouvrir une seconde), le garde-fou d'état de PR de Human testing et d'In review, et la vérification de PR ouverte du garde-fou de Done la trouvent toutes.
 
-Deux choses restent refusées : une pull request d'un autre dépôt, et la pull request d'une branche de livraison vers la branche de release. Le garde-fou de PR fusionnée exige toujours une fusion dans
-la cible des PR, là où le travail doit arriver, et une pull request qui ne fait que résoudre le ticket depuis la branche d'un autre ticket (voir plus haut) doit toujours viser la cible des PR.
+Deux choses restent refusées : une pull request d'un autre dépôt, et la pull request d'une branche de livraison vers la branche de release. Le garde-fou de PR fusionnée exige une fusion dans la cible
+des PR, là où le travail doit arriver, ou dans la ligne propre du ticket (voir [Done et revue sur une ligne](/fr/guide/workflow-system#done-et-revue-sur-une-ligne)), et une pull request qui ne fait
+que résoudre le ticket depuis la branche d'un autre ticket (voir plus haut) doit toujours viser la cible des PR.
 
 ### Plusieurs pull requests ouvertes pour un même ticket
 
@@ -172,10 +173,11 @@ rien, alors que GitHub affiche la pull request comme fusionnée. Le garde-fou de
 release. La vérification `sync-review` ignore cette pull request une fois fusionnée, et sa notice dit pourquoi : sa tête est la branche de release, qui ne nomme aucun ticket et n'en livre aucun.
 
 Une branche RC ne porte pas de numéro de ticket : elle ne compte donc que pour le ticket auquel elle est liée, celui que nomme sa pull request vers la branche de release (titre et ligne `Closes`), ou,
-tant qu'elle n'a pas de pull request, celui que nomment ses propres commits (`chore(#42): release v1.0.0` ; les commits que la branche de travail ou de release a déjà ne comptent pas). Plusieurs
-branches RC peuvent être sur origin en même temps, et une branche RC ne tient jamais lieu de la branche d'un autre ticket. Une branche RC liée au ticket parmi d'autres (un titre et une ligne `Closes`
-qui divergent, des commits de deux tickets), ou dont GitHub ne renvoie pas les pull requests, refuse le passage quand le ticket n'a pas d'autre branche. Quand plusieurs pull requests de release
-ferment le ticket (deux ouvertes à la fois, ou deux fusionnées dans la même seconde), celle dont le titre le nomme est retenue ; deux qui le nomment toutes deux sont toujours refusées.
+tant qu'elle n'a pas de pull request, celui que nomment ses propres commits (`chore(#42): release v1.0.0` ; les commits que la branche de travail ou de release a déjà ne comptent pas, pas plus que les
+tickets des pull requests fusionnées dans la branche RC elle-même, dont les correctifs tardifs appartiennent à leurs propres tickets). Plusieurs branches RC peuvent être sur origin en même temps, et
+une branche RC ne tient jamais lieu de la branche d'un autre ticket. Une branche RC liée au ticket parmi d'autres (un titre et une ligne `Closes` qui divergent, des commits de deux tickets), ou dont
+GitHub ne renvoie pas les pull requests, refuse le passage quand le ticket n'a pas d'autre branche. Quand plusieurs pull requests de release ferment le ticket (deux ouvertes à la fois, ou deux
+fusionnées dans la même seconde), celle dont le titre le nomme est retenue ; deux qui le nomment toutes deux sont toujours refusées.
 
 Quand le ticket n'a pas été déplacé à temps, la branche RC est déjà supprimée : il n'y a plus rien à pousser, et aucune pull request ne peut être ouverte. Les garde-fous d'AI testing et d'In review
 acceptent alors sa pull request RC **vérifiée fusionnée dans la branche de release** : une pull request de ce dépôt dont le merge commit a deux parents, garde la tête de la RC et son arbre, nomme le
@@ -198,7 +200,7 @@ Les vérifications qui s'en servent :
 | --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | Ticket de release, AI testing et In review    | Le merge commit de la release est sur la branche de release, ou chaque commit qu'il apporte y a un équivalent de patch (la comparaison GitHub d'abord) |
 | Ticket de release, Done (la synchronisation)  | La même chose pour la fusion de la branche de release dans la branche de travail                                                                       |
-| Le ticket d'une branche RC, sans pull request | Les commits qu'aucune base n'a, par identifiant ou par contenu, nomment le ticket                                                                      |
+| Le ticket d'une branche RC, sans pull request | Les commits qu'aucune base n'a, par identifiant ou par contenu, nomment le ticket, moins les tickets des pull requests fusionnées dans la branche RC   |
 | Garde-fou des commits poussés, AI testing     | La tête reste exacte (la porte de CI locale vérifie ce commit) ; le diagnostic distingue une branche réécrite d'une branche qu'origin a dépassée       |
 
 Le garde-fou des commits poussés dit `git push --force-with-lease=<branche>:<commit d'origin>` au lieu de « intégrez origin d'abord » quand chaque commit de la copie d'origin est dans le checkout sous
