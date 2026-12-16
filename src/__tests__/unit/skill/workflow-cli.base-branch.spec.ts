@@ -134,7 +134,12 @@ exit "$code"
       return []
     }
   }
-  const env: NodeJS.ProcessEnv = { ...fixture.env, PWD: dir, PATH: process.env.PATH, NO_COLOR: '1' }
+  // #1436 — `ready-pr` lists the open pull requests into the release branch to tell whether one is a release pull request: none is open here
+  mkdirSync(path.join(dir, 'fake-bin'), { recursive: true })
+  const ghScript = path.join(dir, 'fake-bin/gh')
+  writeFileSync(ghScript, `#!/bin/sh\nif [ "$1 $2" = "pr list" ]; then printf '%s' '[]'; exit 0; fi\nexit 1\n`)
+  chmodSync(ghScript, 0o755)
+  const env: NodeJS.ProcessEnv = { ...fixture.env, PWD: dir, PATH: `${path.join(dir, 'fake-bin')}:${process.env.PATH}`, NO_COLOR: '1' }
 
   const result: Box = {
     fixture,

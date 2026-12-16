@@ -135,6 +135,10 @@ exit "$code"
       ghFails: () => writeFileSync(path.join(data, 'gh-fail'), ''),
       gate: (code: number, head?: string) => writeFileSync(path.join(data, head ? `gate-exit-${head}` : 'gate-exit'), String(code)),
       withoutCli: () => rm(sfScript),
+      /** The project is a git checkout on `branch` (nothing committed: the branch is all the script reads). */
+      onBranch: async (branch: string) => {
+        await execFileP('git', ['init', '-q', '-b', branch], { cwd: dir })
+      },
       run: async (args: string[]) => {
         try {
           const { stdout, stderr } = await execFileP(BASH, [CLI, ...args], { cwd: dir, env })
@@ -262,6 +266,59 @@ exit "$code"
       expect(run.code).toBe(0)
       expect(p.sfCalls()).toEqual([])
       expect(p.toolCalls()).toEqual(['ready-pr 1436'])
+    })
+
+    it('asks nothing of GitHub, even when it fails, for a head that is named and is no release branch', async () => {
+      const p = await project()
+      p.ghFails()
+      p.gate(2)
+
+      const run = await p.run(['ready-pr', '1436', '--head', 'feature/1436-the-gate'])
+
+      expect(run.code).toBe(0)
+      expect(p.ghCalls()).toEqual([])
+      expect(p.sfCalls()).toEqual([])
+      expect(p.toolCalls()).toEqual(['ready-pr 1436 --head feature/1436-the-gate'])
+    })
+
+    it('asks nothing of GitHub for a checkout that is on the delivery branch of the ticket', async () => {
+      const p = await project()
+      await p.onBranch('feature/1436-the-gate')
+      p.ghFails()
+      p.gate(2)
+
+      const run = await p.run(['ready-pr', '1436'])
+
+      expect(run.code).toBe(0)
+      expect(p.ghCalls()).toEqual([])
+      expect(p.toolCalls()).toEqual(['ready-pr 1436'])
+    })
+
+    it.each([
+      ['the working branch (the primary checkout, where the session marks a pull request ready)', 'develop'],
+      ['the delivery branch of another ticket', 'feature/1500-another']
+    ])('still asks GitHub for a checkout that is on %s', async (_name, branch) => {
+      const p = await project()
+      await p.onBranch(branch)
+      p.prs(release(7, 'rc-1.6.0'))
+      p.gate(2)
+
+      const run = await p.run(['ready-pr', '1436'])
+
+      expect(run.code).toBe(2)
+      expect(p.sfCalls()).toEqual(['workflow line gate release rc-1.6.0 --ticket 1436'])
+    })
+
+    it('still asks GitHub when --pr names the pull request, whatever the checkout is on', async () => {
+      const p = await project()
+      await p.onBranch('feature/1436-the-gate')
+      p.prs(release(7, 'rc-1.6.0'))
+      p.gate(2)
+
+      const run = await p.run(['ready-pr', '1436', '--pr', '7'])
+
+      expect(run.code).toBe(2)
+      expect(p.sfCalls()).toEqual(['workflow line gate release rc-1.6.0 --ticket 1436'])
     })
 
     it('lists the pull requests into the release branch of the project, not a fixed one', async () => {
