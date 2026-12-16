@@ -64,6 +64,13 @@ export interface GateTarget {
   version: string | null
 }
 
+export interface GateMilestone {
+  /** The title as the forge spells it. */
+  title: string
+  /** The version the title names, without a leading `v`. */
+  version: string
+}
+
 export interface MilestoneGateResult {
   schemaVersion: typeof GATE_SCHEMA_VERSION
   action: GateAction
@@ -71,7 +78,7 @@ export interface MilestoneGateResult {
   verdict: GateVerdict
   reason: GateReason
   /** The open milestone of the version; `null` when there is none, when two stand for it or when the tool has none. */
-  milestone: { title: string; version: string } | null
+  milestone: GateMilestone | null
   /** The tickets that hold the line back: empty unless the verdict is `refused` for `open-tickets`. */
   openTickets: OpenTicket[]
   /** The open tickets that were not counted: the release ticket and what holds it, inside the milestone. */
