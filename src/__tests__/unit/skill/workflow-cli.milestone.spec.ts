@@ -73,11 +73,19 @@ describe('workflow-cli.sh milestone', () => {
       expect(res.stderr).toContain('associate <name> <version-page>')
     })
 
-    it('states that a milestone reports and never blocks', async () => {
-      // The decision recorded on #542: a hard gate would contradict "the tag is a joint
-      // call", and a gate that blocks a hotfix gets disabled for good within a month.
+    it('states that a milestone reports and blocks no ticket, and that only the freeze or release of its line waits for it', async () => {
+      // The decision recorded on #542: a milestone never gates a ticket, and a gate that blocks
+      // a hotfix gets disabled for good within a month. #1436 amends it for the lines tied to a
+      // milestone only, which `sf workflow line gate` reads: the help says both.
       const res = await runIn(box.dir, ['milestone', 'help'])
-      expect(res.stderr).toContain('never blocks a release')
+      expect(res.stderr).toContain('A milestone reports and blocks no ticket')
+      expect(res.stderr).toContain('only the freeze or release of its line waits for it')
+      expect(res.stderr).toContain('sf workflow line gate')
+    })
+
+    it('lists open-tickets among its subcommands', async () => {
+      const res = await runIn(box.dir, ['milestone', 'help'])
+      expect(res.stderr).toContain('open-tickets <name> [--json]')
     })
 
     it('refuses an unknown subcommand instead of forwarding it', async () => {
@@ -103,7 +111,9 @@ describe('workflow-cli.sh milestone', () => {
       ['scope with no name', ['milestone', 'scope'], 'milestone scope <name>'],
       ['assign with no milestone', ['milestone', 'assign', '123'], 'milestone assign <ticket> <name>'],
       ['associate with no version page', ['milestone', 'associate', 'v1.0.0'], 'milestone associate <name> <version-page-url-or-id>'],
-      ['readiness with no name', ['milestone', 'readiness'], 'milestone readiness <name>']
+      ['readiness with no name', ['milestone', 'readiness'], 'milestone readiness <name>'],
+      ['open-tickets with no name', ['milestone', 'open-tickets'], 'milestone open-tickets <name> [--json]'],
+      ['open-tickets with a flag for a name', ['milestone', 'open-tickets', '--json'], 'milestone open-tickets <name> [--json]']
     ]
 
     it.each(cases)('refuses %s', async (_label, args, expected) => {
@@ -138,6 +148,12 @@ describe('workflow-cli.sh milestone', () => {
       expect(logOf(box).trim()).toBe('milestone readiness v1.0.0 --acknowledge shipping without the docs pass')
     })
 
+    it('routes `open-tickets`, the third read of the lines, name and --json intact (#1436)', async () => {
+      const res = await runIn(box.dir, ['milestone', 'open-tickets', 'v1.6.0', '--json'])
+      expect(res.code).toBe(0)
+      expect(logOf(box).trim()).toBe('milestone open-tickets v1.6.0 --json')
+    })
+
     it('says in its own usage that exit 2 is a prompt, not a refusal', async () => {
       const res = await runIn(box.dir, ['milestone', 'readiness'])
       expect(res.stderr).toContain('never a refusal')
@@ -161,6 +177,19 @@ describe('workflow-cli.sh milestone', () => {
         expect(res.code).toBe(2)
         expect(res.stderr).toContain('does not implement milestones')
         expect(res.stderr).toContain('Supported today: github-projects')
+        expect(logOf(jira)).toBe('')
+      } finally {
+        await jira.cleanup()
+      }
+    })
+
+    it('refuses `open-tickets` the same way: a tool with no milestones has no open ticket of a milestone to read (#1436)', async () => {
+      const jira = await sandbox('jira')
+      try {
+        const res = await runIn(jira.dir, ['milestone', 'open-tickets', 'v1.6.0', '--json'])
+        expect(res.code).toBe(2)
+        expect(res.stderr).toContain('does not implement milestones')
+        expect(res.stdout).toBe('')
         expect(logOf(jira)).toBe('')
       } finally {
         await jira.cleanup()

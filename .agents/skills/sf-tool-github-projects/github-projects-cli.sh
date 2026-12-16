@@ -3440,6 +3440,70 @@ Progress:  \(.closed_issues)/\(.open_issues + .closed_issues) closed" +
       }
       ;;
 
+    # open-tickets <name> [--json] — the tickets of a milestone that are still open (#1436). The freeze and the release
+    # of a line wait for them (sf workflow line gate), so the answer is exact or there is none: exit 1 with nothing on
+    # stdout for any failure, an unknown milestone and a lagging index included. An empty array would read as "nothing
+    # open", which is a different answer. Only issues are listed: a pull request carrying the milestone is not a ticket.
+    open-tickets)
+      local name=${1:-} as_json=0
+      shift || true
+      while [ $# -gt 0 ]; do
+        case "$1" in
+          --json) as_json=1; shift ;;
+          *) echo -e "${ERR_RED}milestone open-tickets: unknown flag $1${ERR_NC}" >&2; exit 1 ;;
+        esac
+      done
+      if [ -z "$name" ] || [[ "$name" == --* ]]; then
+        echo "Usage: $0 milestone open-tickets <name> [--json]" >&2
+        exit 1
+      fi
+
+      local failure titles number counted listed tickets
+      failure=$(mktemp)
+      # every page of the milestones: past the hundredth one a title is not found, which is not "no such milestone"
+      titles=$(gh api "repos/${repo}/milestones?state=all&per_page=100" --paginate --jq '.[] | {number: .number, title: .title}' 2>"$failure") || {
+        echo -e "${ERR_RED}milestone open-tickets: could not read the milestones of ${repo}.${ERR_NC}" >&2
+        cat "$failure" >&2
+        rm -f "$failure"
+        exit 1
+      }
+      number=$(printf '%s\n' "$titles" | jq -r --arg t "$name" 'select(.title == $t) | .number' 2>/dev/null | head -n 1)
+      [ -z "$number" ] && { rm -f "$failure"; milestone_not_found "$repo" "$name"; }
+
+      # The milestone counts its open issues and pull requests at once, and GitHub's issue list lags an assignment by a
+      # few seconds (see scope and readiness): a list shorter than that count is a list that is missing a ticket, and a
+      # gate that read it would pass. It is refused instead, so that a lag can only refuse, never pass.
+      counted=$(gh api "repos/${repo}/milestones/${number}" --jq '.open_issues' 2>"$failure") || {
+        echo -e "${ERR_RED}milestone open-tickets: could not read the milestone \"${name}\" of ${repo}.${ERR_NC}" >&2
+        cat "$failure" >&2
+        rm -f "$failure"
+        exit 1
+      }
+      listed=$(gh api "repos/${repo}/issues?milestone=${number}&state=open&per_page=100" --paginate --jq \
+        '.[] | {ticket: (.number | tostring), title: .title, url: (.html_url // null), parent: (if .parent_issue_url then (.parent_issue_url | split("/") | last) else null end), pullRequest: (.pull_request != null)}' 2>"$failure") || {
+        echo -e "${ERR_RED}milestone open-tickets: could not read the open tickets of \"${name}\" in ${repo}.${ERR_NC}" >&2
+        cat "$failure" >&2
+        rm -f "$failure"
+        exit 1
+      }
+      rm -f "$failure"
+      listed=$(printf '%s\n' "$listed" | jq -s '.' 2>/dev/null) || {
+        echo -e "${ERR_RED}milestone open-tickets: GitHub answered something that is not a list of issues.${ERR_NC}" >&2
+        exit 1
+      }
+      if ! [[ "$counted" =~ ^[0-9]+$ ]] || [ "$(printf '%s' "$listed" | jq 'length')" -lt "$counted" ]; then
+        echo -e "${ERR_RED}milestone open-tickets: GitHub's issue index has not caught up with \"${name}\" (it counts ${counted} open, the list holds $(printf '%s' "$listed" | jq 'length')); run it again in a moment.${ERR_NC}" >&2
+        exit 1
+      fi
+      tickets=$(printf '%s' "$listed" | jq '[.[] | select(.pullRequest | not) | {ticket, title, url, parent}]')
+      if [ "$as_json" = "1" ]; then
+        printf '%s\n' "$tickets"
+        exit 0
+      fi
+      # a title is written by whoever opened the ticket: no control character reaches a terminal through it
+      printf '%s' "$tickets" | jq -r '.[] | "#\(.ticket)\t\(.title | explode | map(if . < 32 or (. >= 127 and . <= 159) then 63 else . end) | implode)"'
+      ;;
+
     associate)
       local name=$1 page=$2
       local number
@@ -3598,11 +3662,13 @@ ${MILESTONE_FRAMED_MARKER} ${total} tickets" >/dev/null 2>&1 || true
       fi
 
       # Never a refusal. Exit 2 is a prompt for an acknowledgement, and the acknowledged
-      # path always proceeds — a gate that blocks a hotfix behind an unfinished milestone
-      # gets disabled for good, and the tag is a joint call, not a checkbox.
+      # path always proceeds — a report that blocks a hotfix behind an unfinished milestone
+      # gets disabled for good, and the tag is a joint call, not a checkbox. The one thing
+      # that waits for the open tickets is the freeze or release of a line (#1436), and it
+      # reads them itself: an acknowledgement does not pass it.
       if [ -z "$acknowledge" ]; then
         echo -e "${ERR_YELLOW}${open} ticket(s) still open in \"${name}\".${ERR_NC}" >&2
-        echo "This does not block the release. To proceed, say why:" >&2
+        echo "This blocks no ticket; an acknowledgement does not pass the gate of a line (sf workflow line gate). To proceed, say why:" >&2
         echo "  workflow-cli.sh milestone readiness \"${name}\" --acknowledge \"<reason>\"" >&2
         echo "" >&2
         exit 2
@@ -3622,7 +3688,7 @@ ${MILESTONE_ACK_MARKER} released with ${open} open — ${acknowledge}" >/dev/nul
 
     *)
       echo -e "${ERR_RED}Unknown milestone subcommand: ${sub}${ERR_NC}" >&2
-      echo "Expected: create | list | show | scope | assign | associate | of | readiness | progress" >&2
+      echo "Expected: create | list | show | scope | assign | associate | of | open-tickets | readiness | progress" >&2
       exit 1
       ;;
   esac
@@ -3684,10 +3750,12 @@ print_usage() {
   echo "  local-ci-gate <ticket> [--head <branch> | --pr <number>] [--skip-local-ci \"<reason>\"]"
   echo "                                           Check the required local CI statuses on the ticket PR head (changes nothing)"
   echo "  list [status]                            List project items (optionally filtered)"
-  echo "  milestone <sub> [args]                   create|list|show|scope|assign|associate|of|readiness"
+  echo "  milestone <sub> [args]                   create|list|show|scope|assign|associate|of|open-tickets|readiness"
   echo "  milestone list [--state open|closed|all] [--json]"
   echo "                                           --json prints [{\"id\",\"title\",\"state\",\"dueOn\"}] (dueOn: UTC YYYY-MM-DD or null)"
   echo "  milestone of <ticket>                    Print the title of the milestone the ticket is in (nothing when it has none)"
+  echo "  milestone open-tickets <name> [--json]   The open tickets of a milestone, never pull requests (what sf workflow line gate reads)"
+  echo "                                           --json prints [{\"ticket\",\"title\",\"url\",\"parent\"}]; any failure exits 1 with no stdout"
   echo "  cache-clear                              Drop the on-disk schema cache"
   echo "  ensure-issue-types [--dry-run]           Idempotently create missing issue types from .saasfoundry.json"
   echo "  assign-type <issue> <type>               Assign a native GitHub Issue Type (sf-epic|sf-story|sf-task|sf-issue)"
