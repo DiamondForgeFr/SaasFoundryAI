@@ -25,6 +25,7 @@ import { getRemoteUrl } from '../utils/git-info'
 import { LOCAL_PROBE_BOUNDS } from '../utils/local-probe-bounds'
 import { AGENT_LOCAL_CI_CONTEXT, localCiGateSummary, moltenPublishesToGithub, moltenStatusContexts, resolveLocalCiGate } from '../local-ci-gate'
 import { readLineSettings } from '../lines/settings'
+import { readCiOverflow } from '../ci/overflow'
 import { workflowLine } from './workflow-line'
 import { MOLTEN_PROJECT_FILE } from '../molten-pipeline'
 import { workflowStatusNames } from '../status/render'
@@ -715,6 +716,8 @@ export function workflowConfigIssues(manifest: SaaSFoundryManifest): WorkflowCon
   if (!workflow.prTargetBranch) issues.push({ issue: 'PR target branch not specified', remediation: 'Run `sf workflow set-pr-target-branch <branch>`.' })
   // A line setting that does not hold is read as its default (#1432): the CLI does not run the schema, so say so here.
   for (const { issue, remediation } of readLineSettings(manifest).issues) issues.push({ issue, remediation })
+  // The same for where the CI jobs may overflow (#1456): an unusable `ci.overflow` reads as "nothing overflows".
+  for (const { issue, remediation } of readCiOverflow(manifest).issues) issues.push({ issue, remediation })
   return issues
 }
 

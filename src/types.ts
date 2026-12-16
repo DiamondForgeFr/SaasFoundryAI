@@ -238,6 +238,28 @@ export interface WorkflowLines {
   streams?: LineStream[]
 }
 
+/** When the jobs of the local CI may run elsewhere than on the computer that drives the ticket (`ci.overflow.when`, #1456): the one condition today. */
+export type CiOverflowCondition = 'loaded'
+
+/**
+ * Where the jobs of the local CI go when this computer is loaded (`ci.overflow`, #1456, FR-CIP-001): `to` is `github` (the
+ * repository's own runners) or, once `ci.resources` declares machines (#1415), the label of one of them. SaaSFoundry never
+ * measures the load: the executor that runs the jobs decides when `when` holds.
+ */
+export interface CiOverflow {
+  to: string
+  when: CiOverflowCondition
+}
+
+/**
+ * The project's CI placement (#1456). Optional, and so is `overflow`: absent, nothing overflows and every job stays on the
+ * computer that drives the ticket, so a manifest written before it keeps validating and needs no migration (see
+ * .claude/docs/migration-framework.md, "When NOT to add a migration"). Read with `readCiOverflow` (`src/ci/overflow.ts`).
+ */
+export interface CiConfig {
+  overflow?: CiOverflow
+}
+
 export interface WorkflowConfig {
   tool: 'github-projects' | 'jira' | 'notion' | 'linear' | 'none'
   projectUrl?: string
@@ -501,6 +523,12 @@ export interface SaaSFoundryManifest {
    * harness then writes no second scan beside one it finds. It is optional for the same reason.
    */
   security?: SecurityConfig
+  /**
+   * Where the project's CI jobs may run when this computer is loaded (#1456, FR-CIP-001). Optional, so a manifest written before it
+   * keeps validating and behaves as before, which is why it ships without a migration (see migration-framework.md, "When NOT to add a
+   * migration"). Absent means nothing overflows.
+   */
+  ci?: CiConfig
 }
 
 /** Modules block of a project scaffolded by `sf new` (full/stack profile) — the five stack keys are guaranteed. */

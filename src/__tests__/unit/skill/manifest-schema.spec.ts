@@ -3,6 +3,7 @@ import { join } from 'path'
 import Ajv from 'ajv'
 import addFormats from 'ajv-formats'
 
+import { CI_OVERFLOW_CONDITIONS, CI_OVERFLOW_GITHUB, CI_OVERFLOW_TARGET_PATTERN, readCiOverflow } from '../../../ci/overflow'
 import { TICKET_DELIVERY_DECISIONS } from '../../../harness/delegation'
 import { ROUTING_EFFORTS, ROUTING_PROVIDERS, TASK_KINDS, routingOverrideIssues } from '../../../harness/routing-grid'
 import { SHELL_SHAPE_MODES } from '../../../harness/shell-guard-mode'
@@ -633,6 +634,110 @@ describe('saasfoundry-manifest.schema.json — the line settings (#1432)', () =>
       ['a stream pattern with two placeholders', withNaming({ stream: '{name}/{name}' })]
     ])('agrees on %s', (_, manifest) => {
       expect(readLineSettings(manifest).issues.length === 0).toBe(validate(manifest))
+    })
+  })
+})
+
+// `ci.overflow` is an optional key with "nothing overflows" as its absence (#1456, FR-CIP-001): no manifest version bump and no
+// numbered migration (migration-framework.md, "When NOT to add a migration").
+describe('saasfoundry-manifest.schema.json — where the CI jobs may overflow (#1456)', () => {
+  const withCi = (ci: unknown) => ({ ...baseManifest, ci })
+  const withOverflow = (overflow: unknown) => withCi({ overflow })
+
+  describe('what it accepts', () => {
+    it('accepts a manifest that declares no ci block — the shape every existing project is in, so no migration', () => {
+      expect(validate(baseManifest)).toBe(true)
+      expect(validate(withCi({}))).toBe(true)
+    })
+
+    it.each(CI_OVERFLOW_CONDITIONS)('accepts github when %s', (when) => {
+      expect(validate(withOverflow({ to: CI_OVERFLOW_GITHUB, when }))).toBe(true)
+    })
+
+    // the shape of a machine label is held already: ci.resources (#1415) declares the machines, and the CLI refuses a label
+    // until it does (see "the schema and the reader" below)
+    it.each(['mac-mini', 'runner_2', 'build.box', 'A1'])('holds the shape of the machine label %s', (to) => {
+      expect(validate(withOverflow({ to, when: 'loaded' }))).toBe(true)
+    })
+  })
+
+  describe('what it refuses', () => {
+    it.each([
+      ['an overflow without its target', { when: 'loaded' }],
+      ['an overflow without its condition', { to: 'github' }],
+      ['an empty overflow', {}],
+      ['a condition that is none', { to: 'github', when: 'always' }],
+      ['a condition with another case', { to: 'github', when: 'Loaded' }],
+      ['a condition that is a boolean', { to: 'github', when: true }],
+      ['a target that is a number', { to: 7, when: 'loaded' }],
+      ['an empty target', { to: '', when: 'loaded' }],
+      ['a target with a space', { to: 'mac mini', when: 'loaded' }],
+      ['a target with a slash', { to: 'org/runner', when: 'loaded' }],
+      ['a target with a doubled separator', { to: 'mac--mini', when: 'loaded' }],
+      ['a target that starts with a separator', { to: '-mac', when: 'loaded' }],
+      ['a target with a control character', { to: 'mac\nmini', when: 'loaded' }],
+      ['an unknown key of the overflow', { to: 'github', when: 'loaded', limit: 3 }],
+      ['an overflow that is a bare string', 'github'],
+      ['an overflow that is a list', [{ to: 'github', when: 'loaded' }]]
+    ])('refuses %s', (_, overflow) => {
+      expect(validate(withOverflow(overflow))).toBe(false)
+    })
+
+    it('refuses an unknown key of ci: ci.resources and the rest come with their own Story (#1415)', () => {
+      expect(validate(withCi({ resources: [] }))).toBe(false)
+      expect(validate(withCi({ overflow: { to: 'github', when: 'loaded' }, placement: 'x' }))).toBe(false)
+    })
+
+    it('refuses a ci block that is a bare string, and a ci key beside the others misspelt', () => {
+      expect(validate(withCi('github'))).toBe(false)
+      expect(validate({ ...baseManifest, cI: {} })).toBe(false)
+    })
+  })
+
+  describe('the schema and the reader', () => {
+    it('hold the same condition and the same target shape', () => {
+      const overflow = schema.definitions.ciOverflow.properties
+      expect(overflow.when.enum).toEqual([...CI_OVERFLOW_CONDITIONS])
+      expect(new RegExp(overflow.to.pattern).source).toBe(CI_OVERFLOW_TARGET_PATTERN.source)
+      expect(schema.definitions.ciOverflow.required).toEqual(['to', 'when'])
+      expect(schema.definitions.ciOverflow.additionalProperties).toBe(false)
+      expect(schema.definitions.ciConfig.additionalProperties).toBe(false)
+      expect(Object.keys(schema.definitions.ciConfig.properties)).toEqual(['overflow'])
+    })
+
+    // A hand-edited manifest is read without the schema (the CLI does not run it): whatever the schema refuses, the reader
+    // reports, and whatever the schema accepts, the reader reads without a word.
+    it.each([
+      ['no key', baseManifest],
+      ['an empty ci block', withCi({})],
+      ['github when loaded', withOverflow({ to: 'github', when: 'loaded' })],
+      ['no target', withOverflow({ when: 'loaded' })],
+      ['no condition', withOverflow({ to: 'github' })],
+      ['an unknown condition', withOverflow({ to: 'github', when: 'always' })],
+      ['a condition with another case', withOverflow({ to: 'github', when: 'Loaded' })],
+      ['a target that is a number', withOverflow({ to: 7, when: 'loaded' })],
+      ['a target with a space', withOverflow({ to: 'git hub', when: 'loaded' })],
+      ['an empty target', withOverflow({ to: '', when: 'loaded' })],
+      ['an overflow that is a string', withOverflow('github')],
+      ['an overflow that is a list', withOverflow([])],
+      ['a ci block that is a string', withCi('github')]
+    ])('agree on %s', (_, manifest) => {
+      expect(readCiOverflow(manifest).issues.length === 0).toBe(validate(manifest))
+    })
+
+    // The two differences are deliberate, and each is the reader being the stricter or the more lenient one on purpose.
+    it('differ on a machine label: the schema holds its shape, the reader refuses it until ci.resources declares machines', () => {
+      const manifest = withOverflow({ to: 'mac-mini', when: 'loaded' })
+      expect(validate(manifest)).toBe(true)
+      const reading = readCiOverflow(manifest)
+      expect(reading.overflow).toBeNull()
+      expect(reading.issues).toHaveLength(1)
+    })
+
+    it('differ on a key a later release adds: the reader ignores it, the schema refuses it', () => {
+      const manifest = withCi({ overflow: { to: 'github', when: 'loaded', limit: 3 }, resources: [] })
+      expect(validate(manifest)).toBe(false)
+      expect(readCiOverflow(manifest)).toEqual({ overflow: { to: 'github', when: 'loaded' }, issues: [] })
     })
   })
 })

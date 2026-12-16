@@ -91,4 +91,28 @@ describe('sf workflow validate through the compiled CLI', () => {
       expect(run.stdout).toContain('Set workflow.lines.sync to rebase or merge in .saasfoundry.json')
     })
   })
+
+  // #1456 — the same for where the CI jobs may overflow: an unusable `ci.overflow` reads as "nothing overflows" and is reported here.
+  describe('where the CI jobs may overflow (#1456)', () => {
+    const withCi = (ci: unknown): SaaSFoundryManifest => ({ ...harnessManifest('https://github.com/users/octo/projects/1'), ci }) as unknown as SaaSFoundryManifest
+
+    it('accepts github when loaded', async () => {
+      await writeManifest(tempDir, withCi({ overflow: { to: 'github', when: 'loaded' } }))
+
+      const run = validate()
+
+      expect(run.status).toBe(0)
+      expect(run.stdout).toContain('Workflow configuration is valid')
+    })
+
+    it('fails on a machine label, which no ci.resources declares yet, and names the fix', async () => {
+      await writeManifest(tempDir, withCi({ overflow: { to: 'mac-mini', when: 'loaded' } }))
+
+      const run = validate()
+
+      expect(run.status).toBe(1)
+      expect(run.stdout).toContain('ci.overflow.to is "mac-mini", which names a machine, and no machine is declared (ci.resources comes with #1415)')
+      expect(run.stdout).toContain('Set ci.overflow.to to github in .saasfoundry.json, or remove ci.overflow.')
+    })
+  })
 })
