@@ -422,6 +422,42 @@ La `reason` d’un `stray-branch` vaut `milestone-missing` (aucune milestone n�
 | `2`  | Le rapport contient un problème `error`. Il est tout de même imprimé en entier, car l’appelant a besoin des lignes pour agir sur l’erreur                 |
 | `1`  | Les lignes n’ont pas pu être lues (pas un dépôt git, un échec qui n’est aucun des problèmes ci-dessus), ou la commande est mal utilisée ; rien sur stdout |
 
+### Créer la branche d’un ticket depuis sa ligne
+
+Le travail d’un ticket part de la ligne à laquelle il appartient, et sa pull request retourne dans cette ligne. `workflow-cli.sh base-branch <ticket>` nomme la branche : elle l’imprime sur stdout, dit
+pourquoi sur stderr et ne modifie rien. Elle lit les labels et la milestone du ticket par l’outil de tickets, et les lignes par `sf workflow line list --json` : elle ne déduit jamais une ligne
+elle-même.
+
+| Le ticket                                                                                  | Sa base                                                                  |
+| ------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------ |
+| porte le label d’un stream déclaré, ou est dans l’une des milestones que le stream possède | la branche du stream (`workflow.branchNaming.stream`)                    |
+| est dans une milestone qui a une ligne de release ou de milestone                          | cette ligne                                                              |
+| est dans la milestone active, dans une milestone sans ligne, ou dans aucune milestone      | la cible des PR : `workflow.prTargetBranch`, sinon la branche de travail |
+
+La base sert à deux endroits, et les deux la nomment de la même façon :
+
+- **Le worktree.** Le brief de délégation la nomme comme la branche dont le worktree de l’agent est tiré (`git worktree add <chemin> -b <branche> origin/<base>`), et un ticket construit par la session
+  en part aussi.
+- **La pull request.** `create-pr` ouvre la pull request vers elle, en passant `--base` à l’adaptateur de l’outil de tickets. Une pull request de release continue d’aller vers la branche de release,
+  quelle que soit la milestone du ticket de release, et un `--base` donné par l’appelant l’emporte.
+
+Un projet sans lignes ne voit aucune différence : chaque ticket répond la cible des PR, comme avant.
+
+**Quand la base ne peut pas être tranchée.** La commande ne devine jamais une ligne, et dit ce qu’elle a fait.
+
+- Un stream, ou une ligne de milestone, dont la branche n’est pas sur origin (ou n’est que dans ce clone) arrête la commande, avec le code de sortie 2 et sans pull request : il n’y a rien d’où partir,
+  et une pull request vers la cible des PR livrerait le travail de la ligne au mauvais endroit. Créez ou poussez la branche, puis recommencez.
+- Un ticket qui correspond à plusieurs streams l’arrête aussi : gardez-en un seul sur le ticket.
+- Quand les lignes ne peuvent pas être confirmées (aucune CLI trouvée, `sf workflow line list` en échec, milestones non lues, ou un outil de tickets plus ancien que la CLI du workflow, qui ne sait pas
+  répondre à `milestone of`), la cible des PR est utilisée et un avertissement sur stderr dit pourquoi. Si la milestone a une ligne, partez-en à la main et ouvrez la pull request vers elle.
+
+**Ce que la pull request exécute.** Les workflows de CI que `sf new` génère s’exécutent sur un push, une pull request et un merge group vers la branche de travail, la branche de release et chaque
+ligne : `rc-*`, `milestone/**` et `stream/**`, dérivés de `workflow.branchNaming` quand un projet renomme ses motifs. Le workflow de sécurité des dépendances s’exécute aussi sur une pull request vers
+elles. Une pull request vers une ligne rapporte donc les checks que le projet exige. `sf update` rafraîchit les deux fichiers, et les workflows de ce dépôt nomment les mêmes lignes.
+
+**Ce qui n’est pas encore couvert.** Les garde-fous de Done et `sync-pr-review` exigent toujours une fusion dans la cible des PR : une pull request fusionnée dans une ligne ne les satisfait donc pas
+encore, et suivre la ligne dans la synchronisation de la revue et de Done est l’étape suivante du travail sur les lignes.
+
 ## Prise en charge des outils
 
 | Adaptateur      | Contrat v1                                                                                            |
