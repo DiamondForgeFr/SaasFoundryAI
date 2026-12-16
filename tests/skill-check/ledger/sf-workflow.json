@@ -264,9 +264,11 @@
         "npm run test:pre-push",
         "workflow.localCi.requiredStatuses",
         "ai-status <ticket> \"Local CI\" success",
-        "local-ci-gate <ticket>"
+        "local-ci-gate <ticket>",
+        "ci.overflow",
+        "ran on <where>"
       ],
-      "source": "molten-pipeline-rule.spec.ts, workflow-cli.local-ci-guard.spec.ts"
+      "source": "molten-pipeline-rule.spec.ts, workflow-cli.local-ci-guard.spec.ts, github-projects-cli.local-ci-provenance.spec.ts"
     },
     {
       "id": "status-ai-testing-delegated-stop",
@@ -314,9 +316,9 @@
       "summary": "Team preset: the same plan and report headings, and the Human Testing route",
       "owner": "statuses/4-ai-testing.md",
       "tier": "step",
-      "tokens": ["## Test plan", "## Test report", "ready-pr <ticket>", "nature:internal"],
+      "tokens": ["## Test plan", "## Test report", "ready-pr <ticket>", "nature:internal", "ci.overflow", "ran on <where>"],
       "views": ["template:team"],
-      "source": "test-report-heading.spec.ts, draft-pr-owner.spec.ts"
+      "source": "test-report-heading.spec.ts, draft-pr-owner.spec.ts, github-projects-cli.local-ci-provenance.spec.ts"
     },
     {
       "id": "team-human-testing",
