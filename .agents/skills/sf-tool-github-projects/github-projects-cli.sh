@@ -2492,13 +2492,20 @@ local_ci_gate() {
 }
 
 # `--skip-local-ci "<reason>"`, `--head <branch>` (#1036), `--pr <number>` (#1125, ready-pr and
-# draft-pr only) and the remaining positional arguments, for create-pr, ready-pr and draft-pr.
+# draft-pr only), `--base <branch>` (#1434, create-pr only) and the remaining positional arguments,
+# for create-pr, ready-pr and draft-pr.
 parse_local_ci_args() {
   PR_ARGS=()
   PR_HEAD_OPTION=""
   PR_NUMBER_OPTION=""
+  PR_BASE_OPTION=""
   while [[ "$#" -gt 0 ]]; do
-    if [[ "$1" == "--pr" ]]; then
+    if [[ "$1" == "--base" ]]; then
+      [[ -n "${2:-}" && "${2:-}" != --* ]] || { echo "Error: --base requires the name of the branch the pull request targets" >&2; return 1; }
+      [[ -z "$PR_BASE_OPTION" ]] || { echo "Error: --base can be given only once" >&2; return 1; }
+      PR_BASE_OPTION=$2
+      shift 2
+    elif [[ "$1" == "--pr" ]]; then
       [[ "${2:-}" =~ ^[1-9][0-9]*$ ]] || { echo "Error: --pr requires the number of the ticket's open pull request" >&2; return 1; }
       [[ -z "$PR_NUMBER_OPTION" ]] || { echo "Error: --pr can be given only once" >&2; return 1; }
       PR_NUMBER_OPTION=$2
@@ -2523,7 +2530,7 @@ cmd_create_pr() {
   parse_local_ci_args "$@" || return 1
   set -- ${PR_ARGS[@]+"${PR_ARGS[@]}"}
   if [[ "$#" -lt 1 || "$#" -gt 2 || ( "$#" -eq 2 && "$2" != "--draft" ) ]]; then
-    echo "Usage: $0 create-pr <ticket-number> [--draft] [--head <branch>] [--skip-local-ci \"<reason>\"]" >&2
+    echo "Usage: $0 create-pr <ticket-number> [--draft] [--head <branch>] [--base <branch>] [--skip-local-ci \"<reason>\"]" >&2
     return 1
   fi
   if [[ -n "$PR_NUMBER_OPTION" ]]; then
@@ -2534,6 +2541,15 @@ cmd_create_pr() {
   local draft_args=() head_args=()
   [[ "${2:-}" == "--draft" ]] && draft_args=(--draft)
   pr_branch_context "$TICKET_NUMBER" true || return 1
+  # The line a ticket belongs to, found by workflow-cli.sh (base-branch) and passed here (#1434): the pull request of a
+  # delivery branch targets it. A release pull request always goes to the release branch, and a delivery one never does.
+  if [[ -n "$PR_BASE_OPTION" && "$PR_CONTEXT_KIND" != release ]]; then
+    if [[ "$PR_BASE_OPTION" == "$RELEASE_BRANCH" ]]; then
+      echo "Error: --base ${PR_BASE_OPTION} is the release branch, which a delivery pull request never targets." >&2
+      return 1
+    fi
+    PR_TARGET_BRANCH=$PR_BASE_OPTION
+  fi
   # A checkout on a host-owned branch (`worktree-agent-<id>`) has nothing of that name to push
   # or to open the pull request from: the ticket branch is already on origin at HEAD (#1036)
   [[ "$PR_HEAD_REMOTE" == true ]] && head_args=(--head "$CURRENT_BRANCH")
@@ -2630,6 +2646,10 @@ cmd_local_ci_gate() {
     echo "Error: name the pull request with --pr <number> or its branch with --head <branch>, not both." >&2
     return 1
   fi
+  if [[ -n "$PR_BASE_OPTION" ]]; then
+    echo "Error: --base applies to create-pr; the pull request of the ticket already has its base." >&2
+    return 1
+  fi
   resolve_ticket_pr_with_head "$1" || return 1
   local pr_number
   pr_number=$(echo "$BRANCH_PRS" | jq -r '.[0].number')
@@ -2652,6 +2672,10 @@ cmd_set_pr_draft() {
   fi
   if [[ -n "$PR_NUMBER_OPTION" && -n "$PR_HEAD_OPTION" ]]; then
     echo "Error: name the pull request with --pr <number> or its branch with --head <branch>, not both." >&2
+    return 1
+  fi
+  if [[ -n "$PR_BASE_OPTION" ]]; then
+    echo "Error: --base applies to create-pr; the pull request of the ticket already has its base." >&2
     return 1
   fi
   resolve_ticket_pr_with_head "$1" || return 1
@@ -3224,6 +3248,21 @@ Progress:  \(.closed_issues)/\(.open_issues + .closed_issues) closed" +
       echo -e "${GREEN}✓ #${ticket} → milestone \"${name}\"${NC}"
       ;;
 
+    # of <ticket> — the title of the milestone the ticket is in (#1434), nothing when it has none. The line a ticket
+    # belongs to is found from it (workflow-cli.sh base-branch). Exit 1 when GitHub does not answer: "no milestone"
+    # and "could not tell" are different answers, and only the first may fall back to the working branch.
+    of)
+      local ticket=${1:-}
+      if ! [[ "$ticket" =~ ^[1-9][0-9]*$ ]]; then
+        echo "Usage: $0 milestone of <ticket>" >&2
+        exit 1
+      fi
+      gh api "repos/${repo}/issues/${ticket}" --jq '.milestone.title // empty' 2>/dev/null || {
+        echo -e "${ERR_RED}milestone of: could not read #${ticket} in ${repo}.${ERR_NC}" >&2
+        exit 1
+      }
+      ;;
+
     associate)
       local name=$1 page=$2
       local number
@@ -3406,7 +3445,7 @@ ${MILESTONE_ACK_MARKER} released with ${open} open — ${acknowledge}" >/dev/nul
 
     *)
       echo -e "${ERR_RED}Unknown milestone subcommand: ${sub}${ERR_NC}" >&2
-      echo "Expected: create | list | show | scope | assign | associate | readiness" >&2
+      echo "Expected: create | list | show | scope | assign | associate | of | readiness | progress" >&2
       exit 1
       ;;
   esac
@@ -3451,10 +3490,11 @@ print_usage() {
   echo "  get-parent <child>                      Print the native parent issue as JSON"
   echo "  get-issue-type <ticket>                 Print the native issue type as JSON"
   echo "  get-ticket <ticket>                      Print title + body (for scripting)"
-  echo "  create-pr <ticket> [--draft] [--head <branch>]"
+  echo "  create-pr <ticket> [--draft] [--head <branch>] [--base <branch>]"
   echo "                                           Open PR for the ticket branch (current branch, else the ticket branch pushed at HEAD)"
   echo "                                           --head names the ticket branch pushed to origin when the checkout is on another"
   echo "                                           branch (a worktree agent's host branch); origin must hold it at the local HEAD"
+  echo "                                           --base is the line the PR targets (workflow-cli.sh create-pr passes it); a release PR ignores it"
   echo "  ready-pr <ticket> [--head <branch> | --pr <number>]"
   echo "                                           Mark the ticket PR ready for review"
   echo "  draft-pr <ticket> [--head <branch> | --pr <number>]"
@@ -3464,9 +3504,10 @@ print_usage() {
   echo "  local-ci-gate <ticket> [--head <branch> | --pr <number>] [--skip-local-ci \"<reason>\"]"
   echo "                                           Check the required local CI statuses on the ticket PR head (changes nothing)"
   echo "  list [status]                            List project items (optionally filtered)"
-  echo "  milestone <sub> [args]                   create|list|show|scope|assign|associate|readiness"
+  echo "  milestone <sub> [args]                   create|list|show|scope|assign|associate|of|readiness"
   echo "  milestone list [--state open|closed|all] [--json]"
   echo "                                           --json prints [{\"id\",\"title\",\"state\",\"dueOn\"}] (dueOn: UTC YYYY-MM-DD or null)"
+  echo "  milestone of <ticket>                    Print the title of the milestone the ticket is in (nothing when it has none)"
   echo "  cache-clear                              Drop the on-disk schema cache"
   echo "  ensure-issue-types [--dry-run]           Idempotently create missing issue types from .saasfoundry.json"
   echo "  assign-type <issue> <type>               Assign a native GitHub Issue Type (sf-epic|sf-story|sf-task|sf-issue)"
