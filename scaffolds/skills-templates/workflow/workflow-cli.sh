@@ -1183,9 +1183,10 @@ line_base_args() {
 # For ready-pr (#1436): a release pull request leaves draft only when the milestone of its line holds no open ticket.
 # The ticket's release pull request is the open one into the release branch whose head follows the release pattern and
 # whose body has one line that reads `Closes #<ticket>`, from its own listing; --pr and --head narrow it. Nothing is
-# asked of a ticket that has no such pull request, nor of a tool without milestones. Returns 2 when the pull request must stay as it is:
-# the gate refused (exit 2) or could not tell (exit 1), or the pull requests could not be read, since not knowing
-# refuses. A project with no SaaSFoundryAI CLI to ask is warned and carries on, as `base-branch` falls back.
+# asked of a ticket that has no such pull request, of one marked ready from a head that is no release branch, nor of a tool
+# without milestones. Returns 2 when the pull request must stay as it is: the gate refused (exit 2) or could not tell
+# (exit 1), or the pull requests could not be read, since not knowing refuses. A project with no SaaSFoundryAI CLI to
+# ask is warned and carries on, as `base-branch` falls back.
 release_milestone_gate() {
   local ticket=$1 arg prev="" pr_option="" head_option="" release_branch patterns payload listing number head index status failed=0
   local -a numbers=() heads=()
@@ -1199,6 +1200,14 @@ release_milestone_gate() {
     [[ "$prev" == --head ]] && head_option=$arg
     prev=$arg
   done
+  # The pull request the adapter marks ready is known without asking GitHub when its head is named (--head) or is the
+  # ticket's own delivery branch (the checkout is on it): when that head is no release branch, there is nothing to gate
+  head=$head_option
+  if [[ -z "$head" && -z "$pr_option" ]]; then
+    head=$(git symbolic-ref --short -q HEAD 2>/dev/null) || head=""
+    [[ -z "$head" ]] || branch_follows "$head" "$(delivery_branch_patterns "$ticket")" || head=""
+  fi
+  if [[ -z "$pr_option" && -n "$head" ]] && ! branch_follows "$head" "$patterns"; then return 0; fi
   release_branch=$(jq -r '.workflow.releaseBranch // .mainBranch // "master"' .saasfoundry.json 2>/dev/null) || release_branch=""
   [[ -n "$release_branch" ]] || release_branch=master
   # An empty answer is no list: jq would print nothing and succeed, and no pull request would be found

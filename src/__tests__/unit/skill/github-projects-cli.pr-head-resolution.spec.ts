@@ -596,6 +596,10 @@ esac
 `
     writeFileSync(path.join(toolDir, 'github-projects-cli.sh'), tool)
     chmodSync(path.join(toolDir, 'github-projects-cli.sh'), 0o755)
+    // #1436 — `ready-pr --pr <n>` lists the open pull requests into the release branch, to tell whether it is a release one: none is open here
+    await mkdir(path.join(dir, 'bin'), { recursive: true })
+    writeFileSync(path.join(dir, 'bin/gh'), `#!/bin/bash\nif [ "$1 $2" = "pr list" ]; then printf '%s' '[]'; exit 0; fi\nexit 1\n`)
+    chmodSync(path.join(dir, 'bin/gh'), 0o755)
   })
   afterEach(async () => rm(dir, { recursive: true, force: true }))
 
@@ -607,7 +611,7 @@ esac
     ['ready-pr', ['42', '--pr', '123']],
     ['draft-pr', ['42', '--pr', '123']]
   ])('%s', async (command, args) => {
-    await exec('/bin/bash', [WORKFLOW_CLI, command, ...args], { cwd: dir, env: process.env })
+    await exec('/bin/bash', [WORKFLOW_CLI, command, ...args], { cwd: dir, env: { ...process.env, PATH: `${path.join(dir, 'bin')}:${process.env.PATH}` } })
     expect(readFileSync(path.join(dir, 'tool.log'), 'utf8')).toContain(`${command} ${args.join(' ')}`)
   })
 
