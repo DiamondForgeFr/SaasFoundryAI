@@ -506,9 +506,15 @@ qui active tout de même une échappatoire ([plus bas](#qui-applique-une-echappa
 | `SF_CACHE_BUST=1`                                                                           | Pas un garde-fou : recharge le schéma du board mis en cache                                      |
 | `SF_DISABLE_SRS_HOOK=1`                                                                     | Pas un garde-fou : coupe le rappel du détecteur d’intention SRS                                  |
 
-La règle 8 ne demande aucune échappatoire pour un ticket d’un type exempté : par défaut un bug (type `issue`, ou `--complexity bug`) et une tâche interne (`task --nature internal`), que le CLI inscrit
-sur le ticket sous `srs-exempt: <type>`. Le développeur fixe les types exemptés avec `sf srs ticket-gate exempt <bug|internal-task|task...|none>` ; `sf status` les affiche. Une story et un epic ne
-sont jamais exemptés.
+La règle 8 ne demande aucune échappatoire pour un ticket d’un type exempté : par défaut un bug (type `issue`, ou `--complexity bug`) et une tâche interne (`task --internal`, qui lui pose le label
+`internal`), que le CLI inscrit sur le ticket sous `srs-exempt: <type>`. Le développeur fixe les types exemptés avec `sf srs ticket-gate exempt <bug|internal-task|task...|none>` ; `sf status` les
+affiche. Une story et un epic ne sont jamais exemptés. Le label `internal` n’est pas un label de nature : toute session peut le poser, et il ne saute aucune étape de test (seul le `nature:internal` du
+développeur le fait, sur un workflow doté du Human testing).
+
+La règle 8 ne demande pas non plus d’échappatoire pour un ticket qui rédige ou amende le SRS : `create-ticket task "<titre>" --drafting <new|update>` (et
+`create-subtask … --type task --drafting <new|update>`) le crée avec son label `srs:new` ou `srs:update` et un corps qui dit qu’il rédige le SRS, quels que soient les types exemptés. Le label le place
+sous les garde-fous de rédaction dès sa création : il avance avec `transition-drafting`, `update-status` lui refuse tout statut de test et de revue, et sa phase de spawning crée les tickets de
+livraison.
 
 `--bypass-srs` et `--skip-local-ci` exigent une raison. La raison est la trace : choisissez un jeton facile à retrouver avec `grep`, comme `meta-srs-tooling`. `--bypass-srs` la publie sur le ticket
 créé et `--skip-local-ci` l’écrit sur la pull request (ou sur le ticket quand aucune pull request ne peut le porter). Les usages légitimes et illégitimes de chaque échappatoire, ainsi que la trace à

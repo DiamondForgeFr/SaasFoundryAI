@@ -186,11 +186,16 @@ a story or an epic and exit with code 2 unless the developer passes `--bypass-sr
 A ticket that maps to no SRS page passes without the hatch when the project exempts its kind. By default:
 
 - a **bug**: type `issue` (the bug report), or a `task` created with `--complexity bug`;
-- an **internal task**: a `task` created with `--nature internal` (a harness or dependency upgrade, infrastructure, tooling).
+- an **internal task**: a `task` created with `--internal` (a harness or dependency upgrade, infrastructure, tooling), which puts the `internal` label on it. Any session may set it: it is not a nature
+  label, and it skips no testing step. The developer's `--nature internal` counts too.
 
 The CLI posts the kind on the new ticket as a grep-able token (`srs-exempt: bug`, `srs-exempt: internal-task`), so the audit trail stays. A plain `task` and a subtask of type `task` stay refused,
 since nothing says they are internal. The developer narrows or widens the list with `sf srs ticket-gate exempt <bug|internal-task|task...|none>`, which records it in `tools.srs.ticketGate.exempt`
 (`task` exempts every task); `sf srs ticket-gate status` and `sf status` print the effective rule. A story and an epic are never exempt.
+
+A ticket that drafts or amends the SRS cannot come from an SRS page, since it writes one. `create-ticket task "<title>" --drafting <new|update>` (and `create-subtask … --type task --drafting …`)
+creates it with its `srs:new` or `srs:update` label and a body that says it drafts the SRS, whatever the exempt kinds are, and without a hatch. The label puts it under the drafting guards from its
+creation: it moves with `transition-drafting`, never through the testing statuses, and its spawning phase files the delivery tickets.
 
 `--bypass-srs <reason>` stays for the remaining cases. Legitimate reasons are limited to:
 

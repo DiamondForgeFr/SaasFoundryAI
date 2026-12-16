@@ -60,8 +60,9 @@ sf srs ticket-gate exempt <bug|internal-task|task...|none> [--json]
 ```
 
 `ticket-gate` reads or records the kinds of ticket that `create-ticket`, `create-subtask` and `create-epic` create without an SRS page (rule 8), in `tools.srs.ticketGate.exempt`. Absent, it exempts a
-`bug` (type `issue`, or `--complexity bug`) and an `internal-task` (`task --nature internal`); `task` exempts every task, `none` exempts nothing, and a story or an epic is never exempt. Choosing the
-kinds is the developer's decision. It exits 3 on a project without an SRS backend.
+`bug` (type `issue`, or `--complexity bug`) and an `internal-task` (`task --internal`, or the developer's `--nature internal`); `task` exempts every task, `none` exempts nothing, and a story or an
+epic is never exempt. Choosing the kinds is the developer's decision. A ticket that drafts the SRS (`task --drafting <new|update>`) is no kind of this list: it passes whatever the list says, and its
+`srs:*` label puts it under the drafting guards. It exits 3 on a project without an SRS backend.
 
 `write` re-reads a feature it adds a version to, right before the first page, and refuses the batch (exit 2, nothing written) when that feature already holds the version title or number, or any
 UR/FR/DS/TC/NFR id the batch declares — two sessions extending one feature used to write the same `v3` and the same ids. `next-ids` gives the numbers to use instead, read from the SRS itself rather
