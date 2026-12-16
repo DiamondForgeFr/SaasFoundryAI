@@ -311,9 +311,10 @@ describe('shared agent instructions', () => {
   })
 
   // #1368: a new worktree holds the tracked files only, so its commit hooks fail (or, under husky 9, do not run)
-  // until its dependencies are installed; the rule reaches every host, the frozen bridges stay as they were.
-  it('tells whoever builds in a new worktree to install its dependencies first', () => {
-    const rule = /A new worktree has no installed dependencies, so the commit hooks fail or do not run there:\s+whoever builds in it installs them first \(`npm ci` in an npm project\)\./
+  // until its dependencies are installed; the rule reaches every host, the frozen bridges stay as they were. #1454: it names the helper
+  // that clones the primary checkout's node_modules when it can, and the `npm ci` it falls back to, instead of a bare `npm ci`.
+  it('tells whoever builds in a new worktree to run sf worktree deps for its dependencies', () => {
+    const rule = /A new worktree has no installed dependencies, so the commit hooks fail or do not run there:\s+whoever builds in it runs `sf worktree deps` \(a clone, else `npm ci`\)\./
     const region = GENERATED_INSTRUCTIONS.slice(GENERATED_INSTRUCTIONS.indexOf('## Parallel implementation and Git worktrees'))
     expect(region).toMatch(rule)
     expect(region.search(rule)).toBeGreaterThan(region.indexOf('git worktree add <path>'))
