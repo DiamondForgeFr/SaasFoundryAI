@@ -318,6 +318,77 @@ describe('github-projects-cli.sh milestone', () => {
     })
   })
 
+  // #1434 — the milestone a ticket is in: the line of a ticket is found from its title (workflow-cli.sh base-branch).
+  describe('of', () => {
+    it('prints the title of the milestone the ticket is in, and nothing else', async () => {
+      const box = await sandbox([], [], { number: 1434, milestone: { number: 15, title: 'v1.7.0' } })
+      try {
+        const res = await run(box, ['of', '1434'])
+        expect(res.code).toBe(0)
+        expect(res.stdout).toBe('v1.7.0\n')
+        expect(res.stderr).toBe('')
+        expect(calls(box)).toContain('repos/FakeOrg/fake-repo/issues/1434')
+      } finally {
+        await box.cleanup()
+      }
+    })
+
+    it('prints nothing and exits 0 for a ticket that is in no milestone', async () => {
+      const box = await sandbox([], [], { number: 1434, milestone: null })
+      try {
+        const res = await run(box, ['of', '1434'])
+        expect(res.code).toBe(0)
+        expect(res.stdout).toBe('')
+      } finally {
+        await box.cleanup()
+      }
+    })
+
+    it('exits 1 when GitHub does not answer: "no milestone" and "could not tell" are different answers', async () => {
+      const box = await sandbox([], [], { number: 1434, milestone: { title: 'v1.7.0' } })
+      box.env.FAKE_ISSUE_FAIL = '1'
+      try {
+        const res = await run(box, ['of', '1434'])
+        expect(res.code).toBe(1)
+        expect(res.stdout).toBe('')
+        expect(res.stderr).toContain('could not read #1434')
+      } finally {
+        await box.cleanup()
+      }
+    })
+
+    it.each([
+      ['no ticket', ['of']],
+      ['a ticket that is not a number', ['of', 'abc']],
+      ['a ticket that reaches into the URL', ['of', '12/comments']],
+      ['a ticket of zero', ['of', '0']]
+    ])('refuses %s with its usage and no API call', async (_name, args) => {
+      const box = await sandbox([], [], { milestone: { title: 'v1.7.0' } })
+      try {
+        const res = await run(box, args)
+        expect(res.code).toBe(1)
+        expect(res.stderr).toContain('Usage:')
+        expect(res.stderr).toContain('milestone of <ticket>')
+        expect(res.stdout).toBe('')
+        expect(calls(box)).not.toContain('issues')
+      } finally {
+        await box.cleanup()
+      }
+    })
+
+    it('is in the help and in the list of subcommands', async () => {
+      const box = await sandbox()
+      try {
+        const help = await runCli(box, ['help'])
+        expect(help.stdout).toContain('milestone of <ticket>')
+        const unknown = await run(box, ['obliterate'])
+        expect(unknown.stderr).toContain('| of |')
+      } finally {
+        await box.cleanup()
+      }
+    })
+  })
+
   describe('create', () => {
     it('refuses a duplicate title with exit 2 and creates nothing', async () => {
       // Two releases sharing a milestone is a scope nobody can read afterwards.

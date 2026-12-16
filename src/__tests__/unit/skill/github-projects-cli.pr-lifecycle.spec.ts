@@ -115,6 +115,61 @@ esac
     expect((await run(['create-pr', '42'], { PRS: '[]' })).code).toBe(0)
     expect(calls()).toContain('--body Resolves #42 --base integration')
   })
+  // #1434 — the line of the ticket, found by workflow-cli.sh (base-branch) and passed as --base
+  describe('--base, the line a delivery pull request targets', () => {
+    it('opens a delivery pull request against that line instead of the working branch', async () => {
+      expect((await run(['create-pr', '42', '--draft', '--base', 'milestone/1.7.0'], { PRS: '[]' })).code).toBe(0)
+      expect(calls()).toContain('pr create --title [#42] Sample ticket --body Resolves #42 --base milestone/1.7.0 --draft')
+      expect(calls()).not.toContain('--base develop')
+    })
+    it('takes the line over prTargetBranch too', async () => {
+      await writeFile(path.join(dir, '.saasfoundry.json'), JSON.stringify({ workflow: { workingBranch: 'develop', prTargetBranch: 'integration', releaseBranch: 'master', branchNaming: {} } }))
+      expect((await run(['create-pr', '42', '--base', 'stream/skylode'], { PRS: '[]' })).code).toBe(0)
+      expect(calls()).toContain('--body Resolves #42 --base stream/skylode')
+    })
+    it('opens it with the pushed ticket branch of a host branch, as --head does', async () => {
+      expect((await run(['create-pr', '42', '--draft', '--head', 'feature/42-work', '--base', 'milestone/1.7.0'], { BRANCH: 'worktree-agent-1', PRS: '[]' })).code).toBe(0)
+      expect(calls()).toContain('--base milestone/1.7.0 --head feature/42-work --draft')
+    })
+    it('keeps the release branch for a release pull request, whatever the line says', async () => {
+      expect((await run(['create-pr', '42', '--draft', '--base', 'milestone/1.7.0'], { BRANCH: 'rc-1.0.0', PRS: '[]' })).code).toBe(0)
+      expect(calls()).toContain('pr create --title [#42] Sample ticket --body Closes #42 --base master --draft')
+      expect(calls()).not.toContain('milestone/1.7.0')
+    })
+    it('refuses the release branch as the base of a delivery pull request, and opens nothing', async () => {
+      const result = await run(['create-pr', '42', '--draft', '--base', 'master'], { PRS: '[]' })
+      expect(result.code).toBe(1)
+      expect(result.stderr).toContain('--base master is the release branch')
+      expect(calls()).not.toContain('pr create')
+    })
+    it('accepts the pull request that already exists on that line and keeps its draft state', async () => {
+      const result = await run(['create-pr', '42', '--draft', '--base', 'milestone/1.7.0'], { PRS: JSON.stringify([{ ...pr, baseRefName: 'milestone/1.7.0' }]) })
+      expect(result.code).toBe(0)
+      expect(result.stdout).toContain('Pull request already exists')
+      expect(calls()).not.toContain('pr create')
+    })
+    it.each([
+      ['no value', ['create-pr', '42', '--base']],
+      ['another option as its value', ['create-pr', '42', '--base', '--draft']],
+      ['two bases', ['create-pr', '42', '--base', 'milestone/1.7.0', '--base', 'stream/skylode']]
+    ])('refuses %s, and opens nothing', async (_name, args) => {
+      const result = await run(args, { PRS: '[]' })
+      expect(result.code).toBe(1)
+      expect(result.stderr).toContain('--base')
+      expect(calls()).not.toContain('pr create')
+    })
+    it.each(['ready-pr', 'draft-pr', 'local-ci-gate'])('is refused by %s: only create-pr chooses a base', async (command) => {
+      const result = await run([command, '42', '--base', 'milestone/1.7.0'])
+      expect(result.code).toBe(1)
+      expect(result.stderr).toContain('--base applies to create-pr')
+      expect(calls()).not.toContain('pr ready')
+    })
+    it('is in the usage of create-pr', async () => {
+      const result = await run(['create-pr'])
+      expect(result.code).toBe(1)
+      expect(result.stderr).toContain('create-pr <ticket-number> [--draft] [--head <branch>] [--base <branch>]')
+    })
+  })
   it('supports legacy ticket/name placeholders in delivery branch conventions', async () => {
     await writeFile(
       path.join(dir, '.saasfoundry.json'),
