@@ -13,8 +13,37 @@ const RUNNER = path.join(ROOT, 'scaffolds/shared/validation/run-impact-validatio
 it('serializes branch placeholders as YAML-safe JSON data instead of shell source', () => {
   const placeholders = impactValidationPlaceholders('$(echo${IFS}PWN>&2)', 'feature/[review]')
   expect(JSON.parse(placeholders.VALIDATION_MAIN_BRANCH_JSON)).toBe('$(echo${IFS}PWN>&2)')
-  expect(JSON.parse(placeholders.CI_PR_BRANCHES_JSON)).toEqual(['feature/[review]', '$(echo${IFS}PWN>&2)'])
-  expect(JSON.parse(placeholders.CI_PUSH_BRANCHES_JSON)).toEqual(['feature/[review]', '$(echo${IFS}PWN>&2)', 'rc-*'])
+  expect(JSON.parse(placeholders.CI_PR_BRANCHES_JSON)).toEqual(['feature/[review]', '$(echo${IFS}PWN>&2)', 'rc-*', 'milestone/**', 'stream/**'])
+  expect(JSON.parse(placeholders.CI_PUSH_BRANCHES_JSON)).toEqual(['feature/[review]', '$(echo${IFS}PWN>&2)', 'rc-*', 'milestone/**', 'stream/**'])
+})
+
+// #1434 (FR-LINES-003, AC-4): a pull request into a line runs the CI workflow, so its required checks report on it.
+describe('the branches of the CI workflow', () => {
+  it('are the working branch, the main branch and the release, milestone and stream lines of the default patterns', () => {
+    const placeholders = impactValidationPlaceholders('master', 'develop')
+    const expected = ['develop', 'master', 'rc-*', 'milestone/**', 'stream/**']
+    expect(JSON.parse(placeholders.CI_PR_BRANCHES_JSON)).toEqual(expected)
+    expect(JSON.parse(placeholders.CI_PUSH_BRANCHES_JSON)).toEqual(expected)
+  })
+
+  it('follow the branch patterns the manifest declares', () => {
+    const workflow = { branchNaming: { release: 'release/{version}', milestone: 'lines/{version}', stream: 'work/{name}' } }
+    const placeholders = impactValidationPlaceholders('main', 'develop', workflow)
+    expect(JSON.parse(placeholders.CI_PR_BRANCHES_JSON)).toEqual(['develop', 'main', 'release/**', 'lines/**', 'work/**'])
+    expect(JSON.parse(placeholders.CI_PUSH_BRANCHES_JSON)).toEqual(['develop', 'main', 'release/**', 'lines/**', 'work/**'])
+  })
+
+  it('name one branch once when the project has no separate working branch', () => {
+    expect(JSON.parse(impactValidationPlaceholders('main').CI_PR_BRANCHES_JSON)).toEqual(['main', 'rc-*', 'milestone/**', 'stream/**'])
+  })
+
+  it('render a workflow that runs on a pull request into each kind of line', async () => {
+    const template = await readFile(path.join(ROOT, 'scaffolds/shared/validation/test.workflow.yml'), 'utf8')
+    const placeholders = impactValidationPlaceholders('master', 'develop')
+    const rendered = Object.entries(placeholders).reduce((text, [key, value]) => text.replaceAll(`{{${key}}}`, value), template.replaceAll('{{VALIDATION_PROFILE}}', 'api'))
+    const { on } = load(rendered) as { on: { push: { branches: string[] }; pull_request: { branches: string[] }; merge_group: { branches: string[] } } }
+    for (const event of [on.push, on.pull_request, on.merge_group]) expect(event.branches).toEqual(['develop', 'master', 'rc-*', 'milestone/**', 'stream/**'])
+  })
 })
 
 describe.each<ImpactValidationProfile>(['monorepo', 'api', 'web'])('%s generated impact validation', (profile) => {

@@ -178,7 +178,7 @@ export async function renderWebApp({
   await substitutePlaceholdersInFiles([`${webPath}/.github/workflows/test.yml`, deploymentYmlPath], {
     MAIN_BRANCH: mainBranch,
     CI_PR_BRANCHES: ciPrBranches,
-    ...impactValidationPlaceholders(mainBranch, workflow?.workingBranch)
+    ...impactValidationPlaceholders(mainBranch, workflow?.workingBranch, workflow)
   })
 
   // Update storage enabled flag in .env

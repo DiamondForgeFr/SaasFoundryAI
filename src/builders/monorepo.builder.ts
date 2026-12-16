@@ -120,7 +120,7 @@ export async function renderMonorepoRoot({
   await substitutePlaceholdersInFiles([at('.github/workflows/test.yml'), deployApiPath, deployWebPath], {
     MAIN_BRANCH: mainBranch,
     CI_PR_BRANCHES: ciPrBranches,
-    ...impactValidationPlaceholders(mainBranch, workflow?.workingBranch)
+    ...impactValidationPlaceholders(mainBranch, workflow?.workingBranch, workflow)
   })
 
   // Replay shared-config / shared-types deposits for any module the API

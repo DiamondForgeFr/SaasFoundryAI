@@ -229,7 +229,7 @@ export async function renderApiApp({
   await substitutePlaceholdersInFiles([`${apiPath}/.github/workflows/test.yml`, deploymentYmlPath], {
     MAIN_BRANCH: mainBranch,
     CI_PR_BRANCHES: ciPrBranches,
-    ...impactValidationPlaceholders(mainBranch, workflow?.workingBranch)
+    ...impactValidationPlaceholders(mainBranch, workflow?.workingBranch, workflow)
   })
 
   return true
