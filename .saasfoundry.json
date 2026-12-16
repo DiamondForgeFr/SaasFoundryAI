@@ -193,7 +193,7 @@
     "scripts/saasfoundry/dependency-scan.cjs": "84c21f4bf02e2f57ed3dfa5a53766f84ecaf32a5e6e6930dbfc0a95e6d9b0b6a",
     "scripts/saasfoundry/dependency-policy.cjs": "c465e31489d531d98ddc1880f1560d46092b225131736744e91dd416d63de8b5",
     "scripts/saasfoundry/dependency-report.schema.json": "ba78fac82e65cf65ac0d8647271fca733b4d57c31853330fe159e6e7f2451fe7",
-    ".github/workflows/dependency-security.yml": "cf6d3f25f82467892eeed02e7013d75e52fc40ea8ec73364398d654bf5598589"
+    ".github/workflows/dependency-security.yml": "d898163cdbe1d045fef53d69f8f92558f7340e889502cee03f750a3f22add207"
   },
   "manifestVersion": 4,
   "security": {

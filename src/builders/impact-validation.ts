@@ -2,16 +2,22 @@ import { copy } from 'fs-extra'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 
+import { lineBranchGlobs } from '../lines/ci-branches'
 import { blueprintsPath } from '../types'
 
 export type ImpactValidationProfile = 'monorepo' | 'api' | 'web'
 
-export function impactValidationPlaceholders(mainBranch: string, workingBranch?: string): Record<string, string> {
-  const pullRequestBranches = [...new Set([workingBranch || mainBranch, mainBranch])]
+/**
+ * The branches the CI workflow runs on: the working and the main branch, and the three kinds of line the manifest's
+ * branch patterns name (release, milestone, stream), so a pull request into a line runs the project's checks (#1434).
+ * `workflow` is the `workflow` block of the manifest.
+ */
+export function impactValidationPlaceholders(mainBranch: string, workingBranch?: string, workflow?: unknown): Record<string, string> {
+  const branches = [...new Set([workingBranch || mainBranch, mainBranch, ...lineBranchGlobs(workflow)])]
   return {
     VALIDATION_MAIN_BRANCH_JSON: JSON.stringify(mainBranch),
-    CI_PR_BRANCHES_JSON: JSON.stringify(pullRequestBranches),
-    CI_PUSH_BRANCHES_JSON: JSON.stringify([...pullRequestBranches, 'rc-*'])
+    CI_PR_BRANCHES_JSON: JSON.stringify(branches),
+    CI_PUSH_BRANCHES_JSON: JSON.stringify(branches)
   }
 }
 

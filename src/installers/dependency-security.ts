@@ -1,6 +1,7 @@
 import { access, lstat, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 
+import { lineBranchGlobs } from '../lines/ci-branches'
 import { blueprintsPath } from '../types'
 
 /**
@@ -48,15 +49,22 @@ export interface RenderDependencySecurityWorkflowParams {
   mainBranch: string
   /** The branch pull requests target and the scan runs on after a push (`workflow.workingBranch`); the main branch when omitted. */
   workingBranch?: string
+  /**
+   * The globs of the release, milestone and stream lines (`lineBranchGlobs`), which a ticket's pull request can target
+   * (#1434). `resolveSecurityBranches` reads them from the manifest; absent, the default patterns of the lines.
+   */
+  lineBranches?: string[]
 }
 
 /**
- * The workflow of the scan for a project: it runs on pull requests into the working branch (and the release branch), on
- * pushes to the working branch and every week. The branch names come from the manifest, never from this template.
+ * The workflow of the scan for a project: it runs on pull requests into the working branch, the release branch and
+ * every line, on pushes to the working branch and every week. The branch names come from the manifest, never from this
+ * template. A pull request into a line must run it: the check it reports is required, and a pull request that never
+ * gets it cannot merge.
  */
-export async function renderDependencySecurityWorkflow({ mainBranch, workingBranch }: RenderDependencySecurityWorkflowParams): Promise<string> {
+export async function renderDependencySecurityWorkflow({ mainBranch, workingBranch, lineBranches }: RenderDependencySecurityWorkflowParams): Promise<string> {
   const working = workingBranch || mainBranch
-  const pullRequestBranches = [...new Set([working, mainBranch])]
+  const pullRequestBranches = [...new Set([working, mainBranch, ...(lineBranches ?? lineBranchGlobs(undefined))])]
   const template = await readFile(dependencySecurityTemplatePath('workflow'), 'utf8')
   return template.replaceAll('{{SECURITY_PR_BRANCHES_JSON}}', JSON.stringify(pullRequestBranches)).replaceAll('{{SECURITY_PUSH_BRANCHES_JSON}}', JSON.stringify([working]))
 }
@@ -64,16 +72,16 @@ export async function renderDependencySecurityWorkflow({ mainBranch, workingBran
 /** The branches a project's workflow names, as the manifest and the builders know them. */
 export interface SecurityBranchSources {
   mainBranch?: string
-  workflow?: { workingBranch?: string; releaseBranch?: string }
+  workflow?: { workingBranch?: string; releaseBranch?: string; branchNaming?: unknown }
 }
 
 /**
  * The branches the workflow runs on, resolved the one way for every deposit (a new project, a harness install, a module
  * migration), so each renders the same bytes: the release branch the workflow declares (`releaseBranch`), else the main
- * branch of the project, else `main`; and the working branch the workflow declares.
+ * branch of the project, else `main`; the working branch the workflow declares; and the lines its branch patterns name.
  */
 export function resolveSecurityBranches({ mainBranch, workflow }: SecurityBranchSources): RenderDependencySecurityWorkflowParams {
-  return { mainBranch: workflow?.releaseBranch || mainBranch || 'main', workingBranch: workflow?.workingBranch || undefined }
+  return { mainBranch: workflow?.releaseBranch || mainBranch || 'main', workingBranch: workflow?.workingBranch || undefined, lineBranches: lineBranchGlobs(workflow) }
 }
 
 /** One file of the scan as a project receives it. */
@@ -104,14 +112,14 @@ export interface DependencySecurityFilesParams extends RenderDependencySecurityW
  * The files of the scan, rendered. Every deposit builds its files here, so `sf new`, a harness install and the module
  * migration write the same bytes.
  */
-export async function renderDependencySecurityFiles({ mainBranch, workingBranch, workflow = true }: DependencySecurityFilesParams): Promise<DependencySecurityFile[]> {
+export async function renderDependencySecurityFiles({ mainBranch, workingBranch, lineBranches, workflow = true }: DependencySecurityFilesParams): Promise<DependencySecurityFile[]> {
   const read = (name: keyof typeof DEPENDENCY_SECURITY_TEMPLATES) => readFile(dependencySecurityTemplatePath(name), 'utf8')
   const files: DependencySecurityFile[] = [
     { path: DEPENDENCY_SCAN_SCRIPT, content: await read('script'), userOwned: false },
     { path: DEPENDENCY_POLICY_MODULE, content: await read('policyModule'), userOwned: false },
     { path: DEPENDENCY_REPORT_SCHEMA, content: await read('reportSchema'), userOwned: false }
   ]
-  if (workflow) files.push({ path: DEPENDENCY_WORKFLOW_FILE, content: await renderDependencySecurityWorkflow({ mainBranch, workingBranch }), userOwned: false })
+  if (workflow) files.push({ path: DEPENDENCY_WORKFLOW_FILE, content: await renderDependencySecurityWorkflow({ mainBranch, workingBranch, lineBranches }), userOwned: false })
   files.push({ path: DEPENDENCY_POLICY_FILE, content: await read('policy'), userOwned: true })
   return files
 }
