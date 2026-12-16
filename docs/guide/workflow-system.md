@@ -363,7 +363,7 @@ every control character of a branch, a title or a message (escape sequences, lin
 the JSON carries the names as they are.
 
 **The report.** `--json` prints the report that `schemas/lines.schema.json` describes, with `schemaVersion` 1. A field is never renamed or removed without a new `schemaVersion`; a test keeps the
-schema and the code equal. `ahead` and `behind`, the commits a line has over the line before it and lacks from it, are `null`: they are not computed yet.
+schema and the code equal. `ahead` and `behind` are the commits a line has over the line before it and lacks from it, counted by content (below); they are `null` when they cannot be told.
 
 | Object           | Fields                                                                                                     | Notes                                                                                                           |
 | ---------------- | ---------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
@@ -373,6 +373,13 @@ schema and the code equal. `ahead` and `behind`, the commits a line has over the
 | `line.milestone` | `title`, `version`, `dueOn`                                                                                | `dueOn` is the UTC date `YYYY-MM-DD`, or `null`; `version` has no leading `v`                                   |
 | `line.stream`    | `name`, `label`, `milestones`                                                                              | the declared stream of a stream line, `null` for the other lines                                                |
 | `issue`          | `code`, `severity`, `message`, `remediation`, `branches`, `milestones`, `byDueDate`, `byVersion`, `reason` | `remediation` says what to do; `byDueDate` and `byVersion` are set by `order-disagreement` only                 |
+
+**How far a line is from the line before it.** `ahead` and `behind` read the history by content, the way `workflow-cli.sh content-behind` does: a rebase gives a commit a new id and a squash lands a
+ticket as one new commit, so comparing ids would read rebased work as missing. `behind` is the number of non-merge commits of the line before it whose patch is not on the line, `ahead` the reverse,
+counted by one `git rev-list --left-right --count --cherry-pick --no-merges` call for each pair of lines. The line before a line is the one above it in the order; a stream, which is outside the
+release train, is measured against the working branch. A line is read as `origin` has it, as of the last fetch (`--fetch` brings what others pushed first), and as this clone has it when it is only
+here. Nothing is fetched, and `--no-network` still counts them: git is local. Both are `null` for the first line, for a branch that exists nowhere yet, when git cannot answer, and in a shallow clone,
+whose cut-off history would make every count wrong. [`sf status`](/cli/sf-status#lines) shows the same distances.
 
 **The issues.** Every issue has a code, a severity and a remediation.
 
