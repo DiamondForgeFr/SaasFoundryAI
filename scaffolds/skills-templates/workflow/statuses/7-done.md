@@ -21,7 +21,7 @@ Finalization and cleanup after the merge.
 
 1. **Check the merge:** `gh pr view <N> --json state` prints `MERGED`. Reviewer approval is not a Done signal: the ticket stays in `In Review` until the merge.
 2. **A parent or an Epic:** `github-projects-cli.sh list-incomplete-children <N>` returns `[]`: every native child's project-board Status is exactly `Done`.
-3. **Move the ticket:** `workflow-cli.sh update-status <ticket> Done`. The PR-merged guard exits non-zero unless a matching PR is verified merged into the configured working branch (the branch
+3. **Move the ticket:** `workflow-cli.sh update-status <ticket> Done`. The PR-merged guard exits non-zero unless a matching PR is verified merged into the configured working branch or its line (the branch
    convention of [6-in-review.md](6-in-review.md) applies); Epics and verified bundled children are exempt, and an escape hatch is the developer's to apply (escape-hatches.md).
 4. **Clean up locally** (a bundled child shares the parent's branch: skip it), with the working branch from `jq -r '.workflow.workingBranch' .saasfoundry.json`: `git checkout <workingBranch>`, then
    `git pull origin <workingBranch> --rebase`, then `git branch -d <feature-branch>`.

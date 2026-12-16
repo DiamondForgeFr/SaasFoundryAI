@@ -13,8 +13,8 @@ move, naming the cause.
 
 A ticket's own pull request is found by its head branch (`feature/<N>-…`, `fix/<N>-…`), whatever it targets: stacked on another ticket's branch, or into a line or a work stream, it is still the
 ticket's pull request for `ai-status`, `ready-pr`, `draft-pr`, `local-ci-gate`, the PR-state guard and the PR-merged guard's open-PR check. It must come from this repository and not target the release
-branch. With several open, `update-status` checks each and names those that fail; `ready-pr`, `draft-pr`, `local-ci-gate` take `--pr <number>`. The PR-merged guard still asks for a merge into the
-delivery branch.
+branch. With several open, `update-status` checks each and names those that fail; `ready-pr`, `draft-pr`, `local-ci-gate` take `--pr <number>`. The PR-merged guard asks for a merge into the delivery
+branch or the ticket's line.
 
 `create-pr` opens a ticket of a stream or a milestone with a line against that line, which `workflow-cli.sh base-branch <ticket>` prints. Lines that cannot be told fall back to the PR target with a
 warning; a line missing from origin refuses the pull request.
@@ -46,7 +46,7 @@ For GitHub Projects, `.github/workflows/pr-review-sync.yml` listens to `ready_fo
 `workflow-cli.sh sync-pr-review <PR>`. The button is the developer's approval to enter review; the job still enforces the workflow guards.
 
 - A click before the ticket awaits review (in AI testing with Human testing required, or earlier) moves nothing and leaves a notice, not a failing check.
-- A pull request merged into the PR target moves its ticket to Done through the guards (closing the issue, rolling an Epic up); a ticket not yet In Review stays where it is.
+- A pull request merged into the PR target or a line moves its ticket to Done through the guards (closing the issue, rolling an Epic up); a ticket not yet In Review stays where it is.
 - The PR must close the ticket named by its configured feature/fix branch convention, and closes the others it resolves the same way. Fork and Dependabot PRs are skipped.
 - Set the Actions secret `SF_PROJECTS_TOKEN` with access to the repository and write access to the organization Project (a dedicated token with `repo` and `project` scopes): the default `GITHUB_TOKEN`
   cannot reach Projects. Never put credentials in the manifest or a PR.
