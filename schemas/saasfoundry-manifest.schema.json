@@ -640,8 +640,9 @@
       "properties": {
         "to": {
           "type": "string",
-          "pattern": "^[A-Za-z0-9]+([._-][A-Za-z0-9]+)*$",
-          "description": "github (the repository's own runners) or the label of a machine that ci.resources declares. Until ci.resources exists (#1415) the CLI accepts only github and reports a machine label in sf workflow validate."
+          "maxLength": 32,
+          "pattern": "^(?![0-9.]+$)[A-Za-z0-9]+([._-][A-Za-z0-9]+)*$",
+          "description": "github (the repository's own runners, in lowercase) or the label of a machine that ci.resources declares: at most 32 letters and digits joined by one dot, underscore or hyphen, never only digits and dots (an address). Until ci.resources exists (#1415) the CLI accepts only github and reports a machine label in sf workflow validate."
         },
         "when": {
           "type": "string",

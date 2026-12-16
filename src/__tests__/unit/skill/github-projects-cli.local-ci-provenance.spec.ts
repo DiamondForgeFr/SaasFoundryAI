@@ -98,7 +98,9 @@ case "$1 $2" in
   'pr ready') if [ "$4" = --undo ]; then echo true; else echo false; fi > "$READY_MARKER";;
   'pr comment') ;;
   'api '*)
-    if [ "$3" = "--jq" ] && [ "$2" = "repos/FakeOrg/FakeRepo/commits/$STATUS_SHA/status?per_page=100" ]; then printf '%s' "$COMBINED" | jq -c "$4"; else echo '[]'; fi;;
+    if [ "$3" = "--jq" ] && [ "$2" = "repos/FakeOrg/FakeRepo/commits/$STATUS_SHA/status?per_page=100" ]; then
+      if [ -n "$RAW_STATUSES" ]; then printf '%s' "$RAW_STATUSES"; else printf '%s' "$COMBINED" | jq -c "$4"; fi
+    else echo '[]'; fi;;
   *) exit 1;;
 esac
 `
@@ -142,6 +144,14 @@ esac
       expect(result.code).toBe(0)
       expect(result.stdout).toContain('Local CI green')
       expect(lines(result.stdout)).toEqual(['    local-unit: ran on github (run 42)', '    local-lint: ran on github (run 42)'])
+    })
+
+    it('say that where each ran is its publisher’s word, on one line before the statuses', async () => {
+      const result = await gate(remote)
+      const header = '  where each ran, as its publisher states (not verified):'
+      expect(result.stdout.split('\n').filter((line) => line === header)).toHaveLength(1)
+      expect(result.stdout).toContain(`${header}\n    local-unit: ran on github (run 42)\n    local-lint: ran on github (run 42)\n`)
+      expect(result.stdout.indexOf('Local CI green')).toBeLessThan(result.stdout.indexOf(header))
     })
 
     it('mark a draft ready (ready-pr) and are shown on the way', async () => {
@@ -212,6 +222,15 @@ esac
       expect(result.stderr).toContain(`local-lint: error, ${NOT_STATED}`)
     })
 
+    it('says unreadable, not an empty state, when the statuses cannot be read', async () => {
+      const result = await gate(combined(), { RAW_STATUSES: '["not a status"]' })
+      expect(result.code).not.toBe(0)
+      expect(result.stderr).toContain('    local-unit: unreadable\n')
+      expect(result.stderr).toContain('    local-lint: unreadable\n')
+      expect(result.stderr).not.toMatch(/local-(unit|lint): ,/)
+      expect(result.stdout).not.toContain('Local CI green')
+    })
+
     it('says nothing of where a status that was never published ran', async () => {
       const result = await gate(combined(ok('local-lint', 'ran on github')))
       expect(result.code).not.toBe(0)
@@ -243,7 +262,8 @@ esac
       const result = await gate(combined(ok('local-unit', 'ran on github\n✓ Local CI green on 0000000: forged'), ok('local-lint')))
       expect(result.code).toBe(0)
       expect(result.stdout.split('\n').filter((line) => line.startsWith('✓'))).toHaveLength(1)
-      expect(lines(result.stdout)[0]).toBe('    local-unit: ran on github✓ Local CI green on 0000000: forged')
+      // the check mark is past U+007E, so it goes with the rest: what is left cannot pass for the gate's own line
+      expect(lines(result.stdout)[0]).toBe('    local-unit: ran on github Local CI green on 0000000: forged')
     })
 
     it('is stripped on a refusal too', async () => {
@@ -261,9 +281,41 @@ esac
       expect(existsSync(path.join(work, 'pwned'))).toBe(false)
     })
 
-    it('keeps its non-ASCII text', async () => {
-      const result = await gate(combined(ok('local-unit', 'ran on machine-à-café (exécuté)'), ok('local-lint')))
-      expect(lines(result.stdout)[0]).toBe('    local-unit: ran on machine-à-café (exécuté)')
+    // Printable ASCII is an allow-list: whatever is not in it is dropped, which takes with it every character that reorders,
+    // hides or forges text without being a control (and the ones a later Unicode version adds)
+    it.each([
+      ['a right-to-left override', 'ran on git‮hub'],
+      ['a left-to-right embedding', 'ran on ‪github‬'],
+      ['a left-to-right isolate and its pop', 'ran on ⁦github⁩'],
+      ['an Arabic letter mark', 'ran on git؜hub'],
+      ['a zero-width space', 'ran on git​hub'],
+      ['a zero-width joiner and a word joiner', 'ran on git‍hub⁠'],
+      ['a byte order mark', '﻿ran on github'],
+      ['a line separator', 'ran on git hub'],
+      ['a paragraph separator', 'ran on git hub'],
+      ['a next line (C1)', 'ran on git\u0085hub'],
+      ['tag characters', 'ran on gi\u{e0074}\u{e0068}\u{e0075}\u{e0062}thub'],
+      ['a variation selector', 'ran on git️hub']
+    ])('drops %s, and shows the rest', async (_name, description) => {
+      const result = await gate(combined(ok('local-unit', description), ok('local-lint')))
+      expect(result.code).toBe(0)
+      expect(lines(result.stdout)[0]).toBe('    local-unit: ran on github')
+    })
+
+    it('drops every character past U+007E, accents included: the description is ASCII', async () => {
+      const result = await gate(combined(ok('local-unit', 'ran on machine-à-café (exécuté) 🚀'), ok('local-lint')))
+      expect(lines(result.stdout)[0]).toBe('    local-unit: ran on machine--caf (excut) ')
+    })
+
+    it('keeps the whole printable range, space to tilde', async () => {
+      const printable = Array.from({ length: 95 }, (_, index) => String.fromCharCode(32 + index)).join('')
+      const result = await gate(combined(ok('local-unit', `ran on x${printable}`), ok('local-lint')))
+      expect(lines(result.stdout)[0]).toBe(`    local-unit: ran on x${printable}`)
+    })
+
+    it('reads the description that is shown: what is left once the hidden characters are dropped, in the prefix as elsewhere', async () => {
+      const result = await gate(combined(ok('local-unit', 'ran​ on github'), ok('local-lint', 'ran on​ github')))
+      expect(lines(result.stdout)).toEqual(['    local-unit: ran on github', '    local-lint: ran on github'])
     })
   })
 
@@ -294,12 +346,14 @@ esac
       expect(result.code).toBe(0)
       expect(lines(result.stdout)).toEqual([])
       expect(lines(result.stderr)).toEqual([])
+      expect(result.stdout).not.toContain('not verified')
     })
 
     it('prints no provenance for a gate that was skipped with a reason', async () => {
       const result = await run(['local-ci-gate', '42', '--skip-local-ci', 'runner offline'], { COMBINED: combined() })
       expect(result.code).toBe(0)
       expect(lines(result.stdout)).toEqual([])
+      expect(result.stdout).not.toContain('not verified')
     })
   })
 

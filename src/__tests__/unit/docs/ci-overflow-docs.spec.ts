@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 
-import { CI_OVERFLOW_CONDITIONS, CI_OVERFLOW_GITHUB, readCiOverflow } from '../../../ci/overflow'
+import { CI_OVERFLOW_CONDITIONS, CI_OVERFLOW_GITHUB, CI_OVERFLOW_TARGET_MAX_LENGTH, readCiOverflow } from '../../../ci/overflow'
 
 // #1456 (FR-CIP-001, FR-CIP-003) — `ci.overflow` and the provenance the gate prints are documented where a person looks for them:
 // the manifest schema page (the one the harness installs and the one the scaffold ships), the GitHub integration page and the CLI
@@ -15,6 +15,8 @@ const flat = (file: string) => read(file).replace(/\s+/g, ' ')
 
 const GATE = resolve(root, 'scaffolds/skills-templates/tools/github-projects/github-projects-cli.sh')
 const NOT_STATED = 'this computer (not stated)'
+const HEADER = 'where each ran, as its publisher states (not verified):'
+const gateSource = () => readFileSync(GATE, 'utf8')
 
 describe.each([
   ['the manifest schema page the harness installs', '.claude/docs/manifest-schema.md'],
@@ -50,15 +52,35 @@ describe.each([
     expect(text).toContain('SaaSFoundry does not measure load')
   })
 
+  it('says where the schema and `sf workflow validate` part: a key beside to and when, a target that is not lowercase github, the shape of a label', () => {
+    const text = flat(file)
+    expect(text).toContain('the schema refuses it, and `sf workflow validate` ignores it')
+    expect(text).toContain('`GitHub` is refused with "did you mean github"')
+    expect(text).toContain(`at most ${CI_OVERFLOW_TARGET_MAX_LENGTH} letters and digits`)
+    expect(text).toContain('never only digits and dots')
+  })
+
   it('agrees with the reader on what the example declares', () => {
     expect(readCiOverflow({ ci: { overflow: { to: 'github', when: 'loaded' } } }).overflow).toEqual({ to: 'github', when: 'loaded' })
   })
 })
 
 describe.each([
-  { name: 'the GitHub integration page', file: 'docs/workflow/github-integration.md', heading: '#### Statuses from a remote run', ran: '`ran on <where>`' },
-  { name: 'the French GitHub integration page', file: 'docs/fr/workflow/github-integration.md', heading: "#### Statuts issus d'une exécution distante", ran: '`ran on <où>`' }
-])('the provenance of a status in $name', ({ file, heading, ran }) => {
+  {
+    name: 'the GitHub integration page',
+    file: 'docs/workflow/github-integration.md',
+    heading: '#### Statuses from a remote run',
+    ran: '`ran on <where>`',
+    checkRun: 'a GitHub check run (the result of a workflow job) is not a commit status'
+  },
+  {
+    name: 'the French GitHub integration page',
+    file: 'docs/fr/workflow/github-integration.md',
+    heading: "#### Statuts issus d'une exécution distante",
+    ran: '`ran on <où>`',
+    checkRun: "un check run GitHub (le résultat d'un job de workflow) n'est pas un statut de commit"
+  }
+])('the provenance of a status in $name', ({ file, heading, ran, checkRun }) => {
   const page = read(file)
 
   it('has a section of its own under the local CI gate', () => {
@@ -72,8 +94,17 @@ describe.each([
     expect(page).toContain(`    local-lint: ${NOT_STATED}`)
   })
 
-  it('prints the words the gate prints for a status that does not say where it ran', () => {
-    expect(readFileSync(GATE, 'utf8')).toContain(`"${NOT_STATED}"`)
+  it('prints the words the gate prints for a status that does not say where it ran, and the header it prints before them', () => {
+    const gate = readFileSync(GATE, 'utf8')
+    expect(gate).toContain(`"${NOT_STATED}"`)
+    expect(gate).toContain(`echo "  ${HEADER}"`)
+    expect(page).toContain(`\n  ${HEADER}\n    local-unit:`)
+  })
+
+  it('says that only a commit status counts, and that a state it cannot read is listed as unreadable', () => {
+    expect(flat(file)).toContain(checkRun)
+    expect(page).toContain('`unreadable`')
+    expect(gateSource()).toContain('state=unreadable')
   })
 
   it('names the key, its one value for now, and the command that reports a value that does not hold', () => {

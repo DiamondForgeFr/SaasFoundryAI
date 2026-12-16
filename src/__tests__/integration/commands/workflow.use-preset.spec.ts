@@ -559,4 +559,25 @@ describe('workflowConfigIssues: where the CI jobs may overflow (#1456)', () => {
       expect.stringContaining('ci.overflow.when is "always"')
     ])
   })
+
+  // ci lives beside the workflow block: a project with no workflow configured still has its ci.overflow read, and reported
+  describe('a manifest with no workflow block', () => {
+    const withoutWorkflow = (ci?: unknown) =>
+      workflowConfigIssues({ ...SOLO_MANIFEST, workflow: undefined, ...(ci === undefined ? {} : { ci }) } as unknown as Parameters<typeof workflowConfigIssues>[0])
+
+    it('says there is no workflow, and nothing else, when ci.overflow holds or is absent', () => {
+      for (const ci of [undefined, {}, { overflow: { to: 'github', when: 'loaded' } }]) {
+        expect(withoutWorkflow(ci).map((i) => i.issue)).toEqual(['No workflow configuration found'])
+      }
+    })
+
+    it('reports an unusable ci.overflow after it, instead of leaving it unread', () => {
+      const issues = withoutWorkflow({ overflow: { to: 'GitHub', when: 'always' } })
+      expect(issues.map((i) => i.issue)).toEqual([
+        'No workflow configuration found',
+        expect.stringContaining('ci.overflow.to is "GitHub", did you mean github'),
+        expect.stringContaining('ci.overflow.when is "always"')
+      ])
+    })
+  })
 })
