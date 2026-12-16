@@ -124,11 +124,16 @@ avec le code 2, sauf si le développeur passe `--bypass-srs <raison>` pour un v�
 Un ticket qui ne correspond à aucune page SRS passe sans échappatoire quand le projet exempte son type. Par défaut :
 
 - un **bug** : type `issue` (le rapport de bug), ou une `task` créée avec `--complexity bug` ;
-- une **tâche interne** : une `task` créée avec `--nature internal` (montée de harness ou de dépendance, infrastructure, outillage).
+- une **tâche interne** : une `task` créée avec `--internal` (montée de harness ou de dépendance, infrastructure, outillage), qui lui pose le label `internal`. Toute session peut le poser : ce n'est
+  pas un label de nature, et il ne saute aucune étape de test. Le `--nature internal` du développeur compte aussi.
 
 Le CLI inscrit le type sur le nouveau ticket sous un jeton facile à retrouver avec `grep` (`srs-exempt: bug`, `srs-exempt: internal-task`), la trace d'audit reste donc. Une `task` sans nature, et une
 sous-tâche de type `task`, restent refusées. Le développeur restreint ou élargit la liste avec `sf srs ticket-gate exempt <bug|internal-task|task...|none>`, qui l'enregistre dans
 `tools.srs.ticketGate.exempt` (`task` exempte toute tâche) ; `sf srs ticket-gate status` et `sf status` affichent la règle en vigueur. Une story et un epic ne sont jamais exemptés.
+
+Un ticket qui rédige ou amende le SRS ne peut pas venir d'une page SRS, puisqu'il en écrit une. `create-ticket task "<titre>" --drafting <new|update>` (et `create-subtask … --type task --drafting …`)
+le crée avec son label `srs:new` ou `srs:update` et un corps qui dit qu'il rédige le SRS, quels que soient les types exemptés, et sans échappatoire. Le label le place sous les garde-fous de rédaction
+dès sa création : il avance avec `transition-drafting`, jamais par les statuts de test, et sa phase de spawning crée les tickets de livraison.
 
 Un besoin produit suit donc toujours : **rédiger la FR → approuver → réconcilier → spawn**.
 

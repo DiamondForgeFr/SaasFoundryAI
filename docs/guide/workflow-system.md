@@ -493,8 +493,13 @@ legitimate command and sends the agent back to you, and a hook refuses the agent
 | `SF_CACHE_BUST=1`                                                                          | Not a guard: refetches the cached board schema                               |
 | `SF_DISABLE_SRS_HOOK=1`                                                                    | Not a guard: silences the SRS intent-detector reminder                       |
 
-Rule 8 needs no hatch for a ticket of an exempt kind: by default a bug (type `issue`, or `--complexity bug`) and an internal task (`task --nature internal`), which the CLI records on the ticket as
-`srs-exempt: <kind>`. The developer sets the exempt kinds with `sf srs ticket-gate exempt <bug|internal-task|task...|none>`; `sf status` prints them. A story and an epic are never exempt.
+Rule 8 needs no hatch for a ticket of an exempt kind: by default a bug (type `issue`, or `--complexity bug`) and an internal task (`task --internal`, which puts the `internal` label on it), which the
+CLI records on the ticket as `srs-exempt: <kind>`. The developer sets the exempt kinds with `sf srs ticket-gate exempt <bug|internal-task|task...|none>`; `sf status` prints them. A story and an epic
+are never exempt. The `internal` label is not a nature label: any session may set it, and it skips no testing step (only the developer's `nature:internal` does, on a workflow with Human testing).
+
+Nor does rule 8 need a hatch for a ticket that drafts or amends the SRS: `create-ticket task "<title>" --drafting <new|update>` (and `create-subtask … --type task --drafting <new|update>`) creates it
+with its `srs:new` or `srs:update` label and a body that says it drafts the SRS, whatever the exempt kinds are. The label puts it under the drafting guards from its creation: it moves with
+`transition-drafting`, `update-status` refuses it every testing and review status, and its spawning phase files the delivery tickets.
 
 `--bypass-srs` and `--skip-local-ci` carry a mandatory reason. The reason is the record: choose a grep-able token such as `meta-srs-tooling`. `--bypass-srs` posts it on the created ticket and
 `--skip-local-ci` writes it on the pull request (or on the ticket when no pull request can carry it). The legitimate and illegitimate uses of each hatch, and the record to leave, are in

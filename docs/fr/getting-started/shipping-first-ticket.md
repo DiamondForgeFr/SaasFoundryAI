@@ -57,8 +57,9 @@ $WF create-ticket story "Add /api/version endpoint" --body-file version.md --com
 `version.md` contient la description : `Expose the current package.json version at GET /api/version. Returns { version: string }. No auth required, public endpoint.` Sans `--body-file`, le ticket
 reçoit le squelette de son type. La commande affiche `✓ Ticket #42 created` ; les étapes suivantes utilisent 42 pour ce numéro.
 
-Sur un projet doté d'un SRS, les tickets de fonctionnalité viennent de `sf srs spawn`. Un bug (type `issue`, ou `--complexity bug`) et une tâche interne (`task --nature internal`) se créent
-directement, et le CLI y inscrit `srs-exempt: <type>` (`sf srs ticket-gate` fixe les types qui passent). Tout autre ticket hors SRS demande le `--bypass-srs "<raison>"` du développeur.
+Sur un projet doté d'un SRS, les tickets de fonctionnalité viennent de `sf srs spawn`. Un bug (type `issue`, ou `--complexity bug`) et une tâche interne (`task --internal`) se créent directement, et
+le CLI y inscrit `srs-exempt: <type>` (`sf srs ticket-gate` fixe les types qui passent). Un ticket qui rédige ou amende le SRS se crée directement lui aussi, avec `task --drafting <new|update>` : il
+porte son label `srs:new` ou `srs:update` et suit le cycle de rédaction. Tout autre ticket hors SRS demande le `--bypass-srs "<raison>"` du développeur.
 
 ::: tip Laisser l'agent de code s'en charger
 
