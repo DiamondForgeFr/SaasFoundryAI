@@ -1474,6 +1474,46 @@ cmd_get_labels() {
 }
 
 # ───────────────────────────────────────────────────────────────────────────
+# Command: ensure-label (#1437)
+#
+# Make sure a label exists on the repository: the label the tickets of a stream line carry. Idempotent, and it
+# prints one word on stdout, `created` or `already`, so that a caller reads the outcome without parsing prose.
+# Any other failure (a token that cannot create labels, no network) exits 1, with gh's message on stderr.
+# ───────────────────────────────────────────────────────────────────────────
+cmd_ensure_label() {
+  local name="${1:-}" description="" out
+  if [ "$#" -lt 1 ] || [ -z "$name" ] || [[ "$name" == -* ]]; then
+    echo "Usage: $0 ensure-label <name> [--description <text>]" >&2
+    exit 1
+  fi
+  shift
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --description)
+        if [ "$#" -lt 2 ]; then
+          echo "Usage: $0 ensure-label <name> [--description <text>]" >&2
+          exit 1
+        fi
+        description=$2
+        shift 2
+        ;;
+      *)
+        echo "Usage: $0 ensure-label <name> [--description <text>]" >&2
+        exit 1
+        ;;
+    esac
+  done
+  if out=$(gh label create "$name" --color C5DEF5 --description "$description" 2>&1); then
+    echo "created"
+  elif [[ "$out" == *"already exists"* ]]; then
+    echo "already"
+  else
+    echo -e "${ERR_RED}Error: could not create the label '${name}': ${out}${ERR_NC}" >&2
+    exit 1
+  fi
+}
+
+# ───────────────────────────────────────────────────────────────────────────
 # Commands: set-ui / clear-ui / record-ui-validation / get-ui-validation (#1305)
 #
 # A ticket that changes the user interface carries the label `ui`. It is a workflow marker, not a nature
@@ -3839,7 +3879,9 @@ print_usage() {
   echo "  set-complexity <ticket> <level>          bug | low | medium | complex"
   echo "  get-complexity <ticket>                  Read current complexity label"
   echo "  get-labels <ticket>                      Print every label name (one per line)"
-  echo "  set-ui <ticket>                          Mark the ticket as a change of the user interface (label ui)"
+  echo "  ensure-label <name> [--description <text>]"
+  echo "                                           Create the label when it is missing; prints created or already"
+  echo "  set-ui <ticket>                         Mark the ticket as a change of the user interface (label ui)"
   echo "  clear-ui <ticket>                        Remove the ui marker"
   echo "  record-ui-validation <ticket> (--mockup <link-or-path> --approved-by <name> | --supplied \"<what>\") [--date <YYYY-MM-DD>]"
   echo "                                           Record the developer's mockup validation on the ticket"
@@ -3892,7 +3934,8 @@ case "$COMMAND" in
   set-complexity)     cmd_set_complexity "$@" ;;
   get-complexity)     cmd_get_complexity "$@" ;;
   get-labels)         cmd_get_labels "$@" ;;
-  set-ui)             cmd_set_ui "$@" ;;
+  ensure-label)       cmd_ensure_label "$@" ;;
+  set-ui)            cmd_set_ui "$@" ;;
   clear-ui)           cmd_clear_ui "$@" ;;
   record-ui-validation) cmd_record_ui_validation "$@" ;;
   get-ui-validation)  cmd_get_ui_validation "$@" ;;
@@ -3922,7 +3965,7 @@ case "$COMMAND" in
     ;;
   *)
     echo -e "${RED}Error: Unknown command '${COMMAND}'${NC}"
-    echo "Available: help, create-ticket, create-subtask, create-epic, comment, status, update-status, add-to-project, set-complexity, get-complexity, get-labels, set-ui, clear-ui, record-ui-validation, get-ui-validation, list-incomplete-children, inspect-srs-tickets, link-subtask, unlink-subtask, get-parent, get-issue-type, get-ticket, edit-ticket, create-pr, ready-pr, draft-pr, local-ci-gate, list, cache-clear, ensure-issue-types, assign-type, delete-issue-type, milestone"
+    echo "Available: help, create-ticket, create-subtask, create-epic, comment, status, update-status, add-to-project, set-complexity, get-complexity, get-labels, ensure-label, set-ui, clear-ui, record-ui-validation, get-ui-validation, list-incomplete-children, inspect-srs-tickets, link-subtask, unlink-subtask, get-parent, get-issue-type, get-ticket, edit-ticket, create-pr, ready-pr, draft-pr, local-ci-gate, list, cache-clear, ensure-issue-types, assign-type, delete-issue-type, milestone"
     exit 1
     ;;
 esac

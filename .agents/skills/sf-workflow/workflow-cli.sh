@@ -116,6 +116,16 @@ ticket_edit_supported() {
   esac
 }
 
+# Which adapters can create a label on demand (#1437): sf workflow line create --stream labels the tickets of a stream
+# line. An explicit list, for the reason above: an adapter that silently accepts `label` and does nothing would let a
+# stream be declared with a label that no ticket can carry.
+label_supported() {
+  case "$1" in
+    github-projects) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
 # Function to get current status of a ticket.
 #
 # Uses the tool CLI's --json flag and parses with jq — no more grep|awk on
@@ -3401,6 +3411,26 @@ case "$COMMAND" in
     route_to_tool "$WORKFLOW_TOOL" milestone "$SUB" "$@"
     ;;
 
+  # label ensure <name> [--description <text>]: make sure a label exists (#1437). Prints `created` or `already` and
+  # nothing else. Exit 2 when the configured adapter cannot create labels, so a caller can tell "this tool cannot"
+  # from "this broke".
+  label)
+    load_config
+    SUB=${1:-}
+    shift || true
+    if [[ "$SUB" != "ensure" || -z "${1:-}" || "${1:-}" == -* ]]; then
+      echo "Usage: workflow-cli.sh label ensure <name> [--description <text>]" >&2
+      echo "  Creates the label when it is missing. Prints 'created' or 'already'." >&2
+      exit 1
+    fi
+    if ! label_supported "$WORKFLOW_TOOL"; then
+      echo -e "${ERR_RED}The '${WORKFLOW_TOOL}' adapter does not implement labels yet.${ERR_NC}" >&2
+      echo "Supported today: github-projects." >&2
+      exit 2
+    fi
+    route_to_tool "$WORKFLOW_TOOL" ensure-label "$@"
+    ;;
+
   create-pr|ready-pr|draft-pr|local-ci-gate)
     load_config
     refuse_in_delegated_worktree "$COMMAND" "$@"
@@ -3753,13 +3783,14 @@ case "$COMMAND" in
     echo "  get-ticket <ticket> [--json] Print a ticket; --json: title, body, state, labels, board status and comments"
     echo "  edit-ticket <ticket> [--title <t>] [--body-file <f|->]  Rewrite the title and/or the body of a ticket"
     echo "  comment <ticket> <file|->    Record a note on a ticket"
+    echo "  label ensure <name> [--description <text>]  Create the label when it is missing (prints created or already)"
     exit 1
     ;;
 
   *)
     echo -e "${RED}Error: Unknown command '${COMMAND}'${NC}"
     echo ""
-    echo "Available commands: status, next, validate, help, work-present, content-behind, base-branch, detect-complexity, retag, prepare, test, bootstrap, create-ticket, create-subtask, create-epic, add-to-project, update-status, create-pr, ready-pr, draft-pr, local-ci-gate, sync-pr-review, ai-status, list, get-labels, set-ui, clear-ui, record-ui-validation, get-ui-validation, get-ticket, edit-ticket, comment, inspect-srs-tickets, link-subtask, unlink-subtask, transition-drafting"
+    echo "Available commands: status, next, validate, help, work-present, content-behind, base-branch, detect-complexity, retag, prepare, test, bootstrap, create-ticket, create-subtask, create-epic, add-to-project, update-status, create-pr, ready-pr, draft-pr, local-ci-gate, sync-pr-review, ai-status, list, get-labels, label, set-ui, clear-ui, record-ui-validation, get-ui-validation, get-ticket, edit-ticket, comment, inspect-srs-tickets, link-subtask, unlink-subtask, transition-drafting"
     echo "Run 'workflow-cli.sh help' for usage details"
     exit 1
     ;;
