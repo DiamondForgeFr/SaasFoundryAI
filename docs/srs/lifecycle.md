@@ -192,7 +192,9 @@ in this version". A change of references also reaches the feature's UR, DS and T
   page carries that no row lists is kept, and the result's `notPlaced` says so.
 - **Safe to repeat** — a cell already at its value is left alone and the change line is not written twice. A write that stops midway exits 6 with `applied`, `pending` and `before`; applying the same
   patch again finishes it.
-- **The Story keeps its old text** — a Story already spawned from the FR is not rewritten ([#1057](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1057)); the result's `followUps` names it.
+- **The Story is re-synced separately** — a Story already spawned from the FR keeps the old text until `sf srs resync-story --fr <id>` brings it back in line; the result's `followUps` names the Story
+  and the command. In Backlog it is rewritten where the SRS wrote it and no one has since, and what the developer wrote is held and quoted in a comment; from the next status on, a comment only. Run it
+  with `--dry-run` first. See [`sf srs`](/cli/sf-srs#re-syncing-a-story-after-its-fr-is-amended).
 - **A criterion by id** — `acceptanceCriteria` accepts `{ "replace": [{ "id": "AC-2", "text": "…" }] }`: the criterion is rewritten where it stands, and `AC-<n>` is its own label, else its position.
 
 ### Amending under an `srs:update` ticket

@@ -26,8 +26,8 @@ An `srs:update` ticket amends FRs that already have a Story. `transition-draftin
 
 - **Parent:** the Epic of the version that records the change: `--version`, else the one whose "What changed" has a line ending `(#N)`, else the version of the amended FRs (several: exit 2). A Done
   Epic, `--ticket` one included, is never reopened (exit 10): pass `--ticket <open epic>`, or record the change on a later version. No Epic yet: exit 10, spawn the version first.
-- **Re-run:** reuses the Story with the marker (two: exit 10) if a maintainer wrote it or the board or an Epic holds it; others are named and ignored. It names an FR amended after it (by hand, #1057).
-  An `--fr` with no `Changed for #N` line: exit 2.
+- **Re-run:** reuses the Story with the marker (two: exit 10) if a maintainer wrote it or the board or an Epic holds it; others are named and ignored. It names an FR amended after it (by hand). An
+  `--fr` with no `Changed for #N` line: exit 2.
 - **Reads:** the version pages' `(#N)` lines name the FRs to read, else every FR page. A Scope-only `update-epic` leaves no FR: no Story.
 
 ## Cleaning up a duplicate

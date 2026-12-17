@@ -41,21 +41,24 @@ status documents and guard extensions before use.
 
 GitHub operations are implemented by `.claude/skills/sf-tool-github-projects/github-projects-cli.sh` and orchestrated through `sf-workflow`:
 
-| Command                                  | Purpose                                                      |
-| ---------------------------------------- | ------------------------------------------------------------ |
-| `create-subtask <parent> <title> [body]` | Create an issue and attach it as a native sub-issue          |
-| `status <ticket>`                        | Read its Projects V2 status                                  |
-| `update-status <ticket> <status>`        | Move it to a configured board option                         |
-| `set-complexity <ticket> <level>`        | Replace its complexity label                                 |
-| `get-complexity <ticket>`                | Read its current complexity                                  |
-| `get-ticket <ticket>`                    | Read its title and body                                      |
-| `create-pr <ticket> --draft`             | Open or reuse the draft PR for feature testing               |
-| `draft-pr <ticket>`                      | Return an existing ready PR to draft for retesting           |
-| `create-pr <ticket>`                     | Create or mark the PR ready for code review                  |
-| `create-pr <ticket> --base <branch>`     | Open the PR against that branch (a line), not the PR target  |
-| `milestone of <ticket>`                  | Print the title of the ticket's milestone                    |
-| `milestone open-tickets <name> --json`   | List the open tickets of a milestone, for the milestone gate |
-| `list-incomplete-children <ticket>`      | List native children whose board status is not `Done`        |
+| Command                                                | Purpose                                                            |
+| ------------------------------------------------------ | ------------------------------------------------------------------ |
+| `create-subtask <parent> <title> [body]`               | Create an issue and attach it as a native sub-issue                |
+| `status <ticket>`                                      | Read its Projects V2 status                                        |
+| `update-status <ticket> <status>`                      | Move it to a configured board option                               |
+| `set-complexity <ticket> <level>`                      | Replace its complexity label                                       |
+| `get-complexity <ticket>`                              | Read its current complexity                                        |
+| `get-ticket <ticket>`                                  | Read its title and body                                            |
+| `get-ticket <ticket> --json`                           | Read it fresh as JSON: body, state, labels, board status, comments |
+| `edit-ticket <ticket> --title … --body-file <file\|->` | Rewrite its title and body (a body comes from a file or stdin)     |
+| `comment <ticket> <file\|->`                           | Post a comment from a file or stdin                                |
+| `create-pr <ticket> --draft`                           | Open or reuse the draft PR for feature testing                     |
+| `draft-pr <ticket>`                                    | Return an existing ready PR to draft for retesting                 |
+| `create-pr <ticket>`                                   | Create or mark the PR ready for code review                        |
+| `create-pr <ticket> --base <branch>`                   | Open the PR against that branch (a line), not the PR target        |
+| `milestone of <ticket>`                                | Print the title of the ticket's milestone                          |
+| `milestone open-tickets <name> --json`                 | List the open tickets of a milestone, for the milestone gate       |
+| `list-incomplete-children <ticket>`                    | List native children whose board status is not `Done`              |
 
 Status names come from the board and manifest. The orchestration layer must not invent them.
 

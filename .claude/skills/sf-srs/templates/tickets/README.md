@@ -12,8 +12,6 @@ The TypeScript source lives in the CLI repository:
 - `src/builders/srs/templates/tickets/task.tpl.ts` — exports `renderTaskTicketBody(spec: TaskTicketBodySpec): string`
 - `src/builders/srs/templates/tickets/issue.tpl.ts` — exports `renderIssueTicketBody(spec: IssueTicketBodySpec): string`
 
-The skill bundle ships this README as reference; the subtask spawner (SUB-9) loads the compiled module from `dist/` (or the TS source via `tsx` in dogfood mode).
-
 ## Spec contracts
 
 ```ts
@@ -92,6 +90,8 @@ Produced by `renderStoryTicketBody(spec)` in this order:
 6. `## Dependencies` — bulleted list (placeholder when empty)
 7. `## Constraints` — bulleted list (placeholder when empty)
 8. `## Design References` — `DS-XXX` bulleted list (placeholder when empty)
+
+Spawn ends the body with `<!-- sf-srs-story: <FR-id> … -->`, a hash per section that `sf srs resync-story` reads.
 
 ## Amendment Story sections
 
