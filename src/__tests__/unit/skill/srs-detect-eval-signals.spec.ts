@@ -88,9 +88,20 @@ describe('sf-srs detect-eval-signals --classify contract (#280)', () => {
     expect(rules.patch_shape.kind).toContain('update-fr')
     expect(rules.patch_shape.update_fr).toContain('"kind": "update-fr"')
     expect(rules.patch_shape.update_fr).toContain('--dry-run')
-    expect(rules.scope_limits_v1.update_fr).toMatch(/#1056/)
     expect(rules.scope_limits_v1.update_fr).toMatch(/#1057/)
     expect(JSON.stringify(rules)).not.toMatch(/ADD-only|Tracked in #945/)
+  })
+
+  // #1056 — the references of an FR are a field of the patch, and the rows they point to follow
+  it('--rules says update-fr accepts the references and what follows them, and refuses only the id and the group', async () => {
+    const { stdout } = await execFileP(BASH, [CLI, '--rules'])
+    const rules = JSON.parse(stdout)
+
+    expect(rules.patch_shape.update_fr).toContain('urRefs, dsRefs and tcRefs take ids (the whole array, or { add, remove })')
+    expect(rules.patch_shape.update_fr).toContain("those rows' Related FR follows; id and group are refused")
+    expect(rules.patch_shape.update_fr).not.toMatch(/references \(urRefs, dsRefs, tcRefs\) are refused/)
+    expect(rules.scope_limits_v1.update_fr).toContain("Its references also update the Related FR cells of the feature's UR, DS and TC tables (#1056)")
+    expect(rules.scope_limits_v1.update_fr).not.toMatch(/references are refused/)
   })
 
   it('--classify still marks a revision low confidence, so the auto-fire hook stays silent on it', async () => {
