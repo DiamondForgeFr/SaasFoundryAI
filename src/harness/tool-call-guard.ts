@@ -31,6 +31,7 @@ export type GuardRule =
   | 'ready-pr'
   | 'merge'
   | 'nature-at-creation'
+  | 'line-create'
   | 'primary-checkout'
   | 'shell-substitution'
   | 'shell-compound'
@@ -385,7 +386,7 @@ function writesNatureThroughApi(gh: GhCall, command: SimpleCommand): boolean {
 // Rules
 // ───────────────────────────────────────────────────────────────────────────
 
-/** The rules of the escape hatches (R1 to R7); the shell shape rules have their own reasons. */
+/** The rules of the escape hatches and of the developer's own decisions (R1 to R9); the shell shape rules have their own reasons. */
 type HatchRule = Exclude<GuardRule, `shell-${string}` | 'primary-checkout'>
 
 interface Finding {
@@ -464,8 +465,23 @@ function natureAtCreation(command: SimpleCommand): Finding | undefined {
   return flagValues(command.words, ['--nature']).some((value) => value === 'internal' || value === 'bundled-pr') ? { rule: 'nature-at-creation' } : undefined
 }
 
+/**
+ * R9: a line created on origin (#1437). `sf workflow line create` pushes a branch, writes the rulesets that protect it and, for a stream,
+ * labels it and edits the manifest: whether and when a line starts is the developer's, made in the coordinating session. `--dry-run`
+ * only reads, and prints the plan: it is the way a delegated agent finds out what the line would be.
+ */
+function lineCreate(command: SimpleCommand): Finding | undefined {
+  const { words } = command
+  for (let i = 0; i + 2 < words.length; i++) {
+    if (words[i] === 'workflow' && words[i + 1] === 'line' && words[i + 2] === 'create') {
+      return words.slice(i + 3).includes('--dry-run') ? undefined : { rule: 'line-create' }
+    }
+  }
+  return undefined
+}
+
 const EVERYWHERE = [bypassVariable, skipLocalCi, natureLabel]
-const DELEGATED_ONLY = [delegationConsent, securityChoice, readyPr, mergePr, natureAtCreation]
+const DELEGATED_ONLY = [delegationConsent, securityChoice, readyPr, mergePr, natureAtCreation, lineCreate]
 
 /** Whether a path lies in a worktree an agent was given: `.claude/worktrees/…` or `.codex/worktrees/…`. */
 const inWorktree = (path: string | undefined): boolean => path !== undefined && WORKTREE_PATH.test(`${path}/`)
@@ -515,6 +531,8 @@ function reasonFor(finding: Finding, host: GuardHost): string {
       return `${HEAD} a delegated agent never merges a pull request: that belongs to the developer. Stop with the ticket in AI Testing and report.`
     case 'nature-at-creation':
       return `${HEAD} a delegated agent never decides the nature of a ticket (--nature internal or bundled-pr skips Human Testing): that is the developer's call, made in the coordinating session. Create the ticket without it and report. For the SRS ticket gate, --internal marks an internal task and skips no testing step.`
+    case 'line-create':
+      return `${HEAD} a delegated agent never creates a line: pushing a milestone, stream or release branch to origin, writing the rulesets that protect it, and declaring a stream in the manifest are the developer's, made in the coordinating session (sf workflow line create). Stop, report which line the work needs, and ask. To read what it would do, run it with --dry-run: that prints the plan and changes nothing.`
   }
 }
 

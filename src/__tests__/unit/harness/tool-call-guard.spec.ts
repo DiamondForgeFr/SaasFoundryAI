@@ -178,7 +178,7 @@ describe('evaluateToolCall', () => {
     })
   })
 
-  describe('R4 to R7: a delegated agent only', () => {
+  describe('R4 to R9: a delegated agent only', () => {
     const cases: [GuardRule, string, string][] = [
       ['delegation-consent', 'sf', 'sf agents delegation allow'],
       ['delegation-consent', 'decline with a scope', 'sf agents delegation decline --scope local'],
@@ -207,7 +207,17 @@ describe('evaluateToolCall', () => {
       ['merge', 'the merge endpoint, method last', 'gh api repos/o/r/pulls/12/merge -X PUT'],
       ['merge', 'a GraphQL merge', `gh api graphql -f query='mutation { mergePullRequest(input:{pullRequestId:"X"}) { clientMutationId } }'`],
       ['nature-at-creation', 'create-ticket --nature internal', `${BOARD} create-ticket task "T" --nature internal`],
-      ['nature-at-creation', 'create-ticket --nature=internal', `${WORKFLOW} create-ticket task "T" --nature=internal`]
+      ['nature-at-creation', 'create-ticket --nature=internal', `${WORKFLOW} create-ticket task "T" --nature=internal`],
+      // R9 (#1437): a line is created by the developer's session, never by a delegated agent
+      ['line-create', 'a milestone line', 'sf workflow line create --milestone 1.8.0'],
+      ['line-create', 'a stream', 'sf workflow line create --stream skylode --label stream:skylode'],
+      ['line-create', 'a freeze', 'sf workflow line create --freeze --ticket 1437'],
+      ['line-create', 'a freeze of a version', 'sf workflow line create --freeze 1.6.0'],
+      ['line-create', 'options before the target', 'sf workflow line create --timeout 30 --milestone 1.8.0'],
+      ['line-create', 'npx', 'npx saasfoundryai workflow line create --milestone 1.8.0'],
+      ['line-create', 'node', 'node bin/sf.js workflow line create --stream skylode'],
+      ['line-create', 'the installed binary', './node_modules/.bin/saasfoundryai workflow line create --freeze'],
+      ['line-create', 'no target at all', 'sf workflow line create']
     ]
 
     it.each(cases)('refuses %s (%s) from a delegated agent', (expected, _name, command) => {
@@ -241,7 +251,16 @@ describe('evaluateToolCall', () => {
       ['an internal task', `${BOARD} create-ticket task "Bump the harness" --internal --complexity low`],
       ['an internal task subtask', `${WORKFLOW} create-subtask 1446 "Bump the harness" --type task --internal`],
       ['reading the merge endpoint', 'gh api repos/o/r/pulls/12'],
-      ['a local merge', 'git merge origin/develop']
+      ['a local merge', 'git merge origin/develop'],
+      // #1437 — the plan of a line reads and changes nothing, and so do the other two subcommands
+      ['the plan of a milestone line', 'sf workflow line create --milestone 1.8.0 --dry-run'],
+      ['the plan of a stream, the option first', 'sf workflow line create --dry-run --stream skylode'],
+      ['the plan of a freeze', 'sf workflow line create --freeze --ticket 1437 --dry-run'],
+      ['the plan through npx', 'npx saasfoundryai workflow line create --milestone 1.8.0 --dry-run'],
+      ['listing the lines', 'sf workflow line list --json'],
+      ['the milestone gate', 'sf workflow line gate freeze 1.6.0 --ticket 1437'],
+      ['text that mentions the command', 'git log --grep="workflow line create"'],
+      ['another create', 'sf workflow create my-template']
     ])('allows %s from a delegated agent', (_name, command) => {
       expect(rule(delegated(command))).toBeUndefined()
     })
@@ -363,6 +382,15 @@ describe('evaluateToolCall', () => {
       expect(codex).toContain('a delegated agent never chooses the project')
       expect(codex).toContain('their own terminal')
       expect(codex).not.toContain('`! <command>`')
+    })
+
+    // #1437 — a line is the developer's to start: the reason says what the agent may do instead, and sends nothing round the guard
+    it('leave the creation of a line to the developer, and name --dry-run as the way to read the plan', () => {
+      const reason = reasonOf(delegated('sf workflow line create --milestone 1.8.0'))
+      expect(reason).toContain('a delegated agent never creates a line')
+      expect(reason).toContain('Stop, report which line the work needs, and ask')
+      expect(reason).toContain('--dry-run')
+      expect(reason).not.toMatch(/--no-verify|SF_WORKFLOW_BYPASS|unset/)
     })
 
     it('never tell the agent a way around the guard', () => {

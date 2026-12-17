@@ -186,6 +186,19 @@ describe('harness installer', () => {
         expect(verdict(command)).toBe(expected)
       })
 
+      // #1437 — creating a line pushes a branch and writes rulesets: it asks, the dry run included (a pattern cannot say "not --dry-run"),
+      // while the two read-only subcommands of `line` stay allowed
+      it.each([
+        ['sf workflow line create --milestone 1.8.0', 'asks'],
+        ['sf workflow line create --stream skylode --label stream:skylode', 'asks'],
+        ['sf workflow line create --freeze --ticket 1437', 'asks'],
+        ['sf workflow line create --milestone 1.8.0 --dry-run', 'asks'],
+        ['sf workflow line list --json', 'allowed'],
+        ['sf workflow line gate freeze 1.6.0', 'allowed']
+      ])('%s: %s', (command, expected) => {
+        expect(verdict(command)).toBe(expected)
+      })
+
       it('merges the ask rules into the settings once, next to what the project already asks for', async () => {
         await mkdir(join(dir, '.claude'), { recursive: true })
         await writeFile(join(dir, '.claude', 'settings.json'), JSON.stringify({ permissions: { ask: ['Bash(git push *)'] } }))
