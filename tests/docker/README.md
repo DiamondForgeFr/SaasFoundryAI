@@ -79,6 +79,16 @@ Every lifecycle writes a versioned timing document under `timings/` with its dec
 bounded, redacted logs, events, screenshots, and traces. CI uploads timings on success or failure for 14 days and failure diagnostics for 7 days. Browser captures are failure-only and classified as
 sensitive evidence.
 
+### A product process that dies
+
+When the generated API or web process ends before the lane is done with it, the failure names the process, the signal and the last line it printed on each stream. `npm run` starts the script through
+`sh`, which reports a child killed by signal N as exit status 128 + N: `before-update api ... crashed on SIGSEGV (status=139, signal=null ...)`. The previous-release lane then keeps that phase's
+`logs/<phase>-api.log` and `logs/<phase>-web.log`, and `events/lifecycle-failure.json` records each process's end and the runtime the phase booted on (Node, OpenSSL, platform, the locked
+`@prisma/client` and its engine).
+
+A product that locks Prisma before 7 runs its Rust query engine out of process (`PRISMA_CLIENT_ENGINE_TYPE=binary`, from `npm ci` to the boot). Loaded into node, the 1.0.0-beta API's engine crashed it
+on SIGSEGV twice in about a hundred boots, in the window where it connects to PostgreSQL (#1422). Prisma 7 has no Rust engine and is left as it is.
+
 ### Memory
 
 A lifecycle container runs PostgreSQL, the generated API and web app, and Playwright's three browsers. A lifecycle prints one `[sf-memory]` line every 15 seconds, and every 5 seconds while memory is
