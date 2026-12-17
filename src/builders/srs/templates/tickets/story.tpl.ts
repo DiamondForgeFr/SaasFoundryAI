@@ -36,27 +36,47 @@ function specReferenceBlock(spec: StoryTicketBodySpec): string {
   return lines.join('\n')
 }
 
-export function renderStoryTicketBody(spec: StoryTicketBodySpec): string {
+/** The level-2 headings of a Story body, in the order the template writes them. */
+export const STORY_HEADINGS = {
+  objective: 'Objective',
+  context: 'Context (User Requirements)',
+  scope: 'Scope (Functional Requirements)',
+  criteria: 'Acceptance Criteria',
+  specs: 'Specifications',
+  dependencies: 'Dependencies',
+  constraints: 'Constraints',
+  design: 'Design References'
+} as const
+
+export type StorySectionKey = keyof typeof STORY_HEADINGS
+
+export interface StorySection {
+  key: StorySectionKey
+  heading: string
+  /** What follows the heading line. */
+  content: string
+}
+
+/** The sections of a Story body, each with its text apart from its heading: what `renderStoryTicketBody` joins, and what a re-sync compares (#1057). */
+export function storyTicketSections(spec: StoryTicketBodySpec): StorySection[] {
   const { fr } = spec
-  const sections: string[] = []
+  const content: Record<StorySectionKey, string> = {
+    objective: fr.description ?? `Implement ${fr.id} — ${fr.title}.`,
+    context: urRefsList(spec.urRefs),
+    scope: frRefsList(spec.frRefs, fr.id),
+    criteria: acceptanceCriteriaTable(spec.acceptanceCriteria),
+    specs: specReferenceBlock(spec),
+    dependencies: bulletList(spec.dependencies, 'List upstream tickets or services this Story depends on.'),
+    constraints: bulletList(spec.constraints, 'List technical or business constraints.'),
+    design: dsRefsList(spec.dsRefs)
+  }
+  return (Object.keys(STORY_HEADINGS) as StorySectionKey[]).map((key) => ({ key, heading: STORY_HEADINGS[key], content: content[key] }))
+}
 
-  sections.push(`## Objective\n\n${fr.description ?? `Implement ${fr.id} — ${fr.title}.`}`)
-
-  sections.push(`## Context (User Requirements)\n\n${urRefsList(spec.urRefs)}`)
-
-  sections.push(`## Scope (Functional Requirements)\n\n${frRefsList(spec.frRefs, fr.id)}`)
-
-  sections.push(`## Acceptance Criteria\n\n${acceptanceCriteriaTable(spec.acceptanceCriteria)}`)
-
-  sections.push(`## Specifications\n\n${specReferenceBlock(spec)}`)
-
-  sections.push(`## Dependencies\n\n${bulletList(spec.dependencies, 'List upstream tickets or services this Story depends on.')}`)
-
-  sections.push(`## Constraints\n\n${bulletList(spec.constraints, 'List technical or business constraints.')}`)
-
-  sections.push(`## Design References\n\n${dsRefsList(spec.dsRefs)}`)
-
-  return sections.join('\n\n')
+export function renderStoryTicketBody(spec: StoryTicketBodySpec): string {
+  return storyTicketSections(spec)
+    .map((section) => `## ${section.heading}\n\n${section.content}`)
+    .join('\n\n')
 }
 
 /**

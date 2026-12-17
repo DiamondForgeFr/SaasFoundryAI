@@ -1,0 +1,315 @@
+import { createHash } from 'node:crypto'
+
+import { STORY_HEADINGS, StorySection, storyTicketSections } from '../builders/srs/templates/tickets/story.tpl'
+import { Complexity, isComplexity } from '../builders/srs/types'
+import { StoryFromPages } from './spawn/story-spec'
+
+// The body of a Story, as a model (#1057). Spawn writes a Story from an FR page; once the FR is amended, `sf srs resync-story`
+// has to say which parts of the body still are what the SRS proposed and which the developer has touched since. The body is read
+// as a preamble and its level-2 sections; the sections whose text derives from the FR are the managed ones, everything else is
+// the developer's and stays where it is. A marker, the last line of the body, records the hash of what the SRS last proposed for
+// each managed part: a part whose text still hashes to it has not been touched.
+
+/** The sections whose text derives from the FR page. `Dependencies` is the developer's: spawn writes a placeholder and nothing else ever fills it. */
+export const MANAGED_KEYS = ['objective', 'context', 'scope', 'criteria', 'specs', 'constraints', 'design'] as const
+export type ManagedKey = (typeof MANAGED_KEYS)[number]
+export type FieldKey = 'title' | ManagedKey
+
+const FIELD_KEYS: FieldKey[] = ['title', ...MANAGED_KEYS]
+
+/** Line endings, trailing spaces and the blank edges are not content: GitHub's web editor writes CRLF. */
+export function canon(text: string): string {
+  return text
+    .replace(/\r\n?/g, '\n')
+    .replace(/[ \t]+$/gm, '')
+    .trim()
+}
+
+/** The first 8 hex digits of the sha256 of the canonical text. */
+export function hashOf(text: string): string {
+  return createHash('sha256').update(canon(text)).digest('hex').slice(0, 8)
+}
+
+// ── The sync marker ──────────────────────────────────────────────────────────────────────────────
+
+export interface StoryMarker {
+  frId: string
+  /** The hash of the text the SRS last proposed for each field, which is not always the text the body holds. */
+  hashes: Partial<Record<FieldKey, string>>
+  /** The complexity the SRS last proposed; absent when it proposed none. */
+  complexity?: Complexity
+}
+
+const MARKER_LINE = /^<!--\s*sf-srs-story:\s*(\S+)((?:\s+[a-z]+=\S+)*)\s*-->$/
+const HASH = /^[0-9a-f]{8}$/
+
+export function formatMarker(marker: StoryMarker): string {
+  const hashes = FIELD_KEYS.filter((key) => marker.hashes[key]).map((key) => `${key}=${marker.hashes[key]}`)
+  return `<!-- sf-srs-story: ${[marker.frId, ...hashes, `complexity=${marker.complexity ?? '-'}`].join(' ')} -->`
+}
+
+export function parseMarker(line: string): StoryMarker | undefined {
+  const match = MARKER_LINE.exec(line.trim())
+  if (!match) return undefined
+  const marker: StoryMarker = { frId: match[1].toUpperCase(), hashes: {} }
+  for (const pair of match[2].trim().split(/\s+/).filter(Boolean)) {
+    const [name, value] = pair.split('=')
+    if (name === 'complexity') {
+      if (isComplexity(value)) marker.complexity = value
+    } else if ((FIELD_KEYS as string[]).includes(name) && HASH.test(value)) {
+      marker.hashes[name as FieldKey] = value
+    }
+  }
+  return marker
+}
+
+// ── The body ─────────────────────────────────────────────────────────────────────────────────────
+
+export interface BodySection {
+  heading: string
+  /** What follows the heading line, as the ticket holds it. */
+  text: string
+}
+
+export interface ParsedBody {
+  /** What comes before the first level-2 heading. */
+  preamble: string
+  sections: BodySection[]
+  marker?: StoryMarker
+}
+
+function trimBlankLines(lines: string[]): string {
+  let start = 0
+  let end = lines.length
+  while (start < end && lines[start].trim() === '') start++
+  while (end > start && lines[end - 1].trim() === '') end--
+  return lines.slice(start, end).join('\n')
+}
+
+/**
+ * Reads a body as a preamble and its level-2 sections. A `## ` inside a code fence starts no section, and the marker line,
+ * wherever it stands outside a fence, is taken out of the text and returned apart. The ticket's own line endings are dropped.
+ */
+export function parseStoryBody(body: string): ParsedBody {
+  const preamble: string[] = []
+  const sections: Array<{ heading: string; lines: string[] }> = []
+  let marker: StoryMarker | undefined
+  let fence: { char: string; length: number } | undefined
+  for (const line of body.replace(/\r\n?/g, '\n').split('\n')) {
+    const fenced = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line)
+    if (fence) {
+      if (fenced && fenced[1][0] === fence.char && fenced[1].length >= fence.length && fenced[2].trim() === '') fence = undefined
+    } else if (fenced && !(fenced[1][0] === '`' && fenced[2].includes('`'))) {
+      fence = { char: fenced[1][0], length: fenced[1].length }
+    } else {
+      const found = parseMarker(line)
+      if (found) {
+        marker = found
+        continue
+      }
+      const heading = /^##(?!#)[ \t]+(.*\S)[ \t]*$/.exec(line)
+      if (heading) {
+        sections.push({ heading: heading[1], lines: [] })
+        continue
+      }
+    }
+    if (sections.length > 0) sections[sections.length - 1].lines.push(line)
+    else preamble.push(line)
+  }
+  return { preamble: trimBlankLines(preamble), sections: sections.map((section) => ({ heading: section.heading, text: trimBlankLines(section.lines) })), marker }
+}
+
+export function renderStoryBody(parsed: ParsedBody): string {
+  const parts: string[] = []
+  if (parsed.preamble) parts.push(parsed.preamble)
+  for (const section of parsed.sections) parts.push(section.text ? `## ${section.heading}\n\n${section.text}` : `## ${section.heading}`)
+  if (parsed.marker) parts.push(formatMarker(parsed.marker))
+  return parts.join('\n\n')
+}
+
+const sameText = (a: string, b: string): boolean => a.trim().toLowerCase() === b.trim().toLowerCase()
+
+function keyOfHeading(heading: string): ManagedKey | undefined {
+  return MANAGED_KEYS.find((key) => sameText(STORY_HEADINGS[key], heading))
+}
+
+// ── What the SRS says now ────────────────────────────────────────────────────────────────────────
+
+/** A Story as the SRS pages say it now: its title, its sections and the complexity of its FR. */
+export interface FreshStory {
+  frId: string
+  title: string
+  sections: StorySection[]
+  complexity?: Complexity
+}
+
+export function freshStory(frId: string, story: StoryFromPages): FreshStory {
+  return { frId: frId.toUpperCase(), title: story.title, sections: storyTicketSections(story.spec), complexity: story.complexity }
+}
+
+/** What the marker of a Story holds when it is written from `fresh`: the hash of each field, and the level proposed. */
+export function markerOf(fresh: FreshStory, complexity: Complexity | undefined = fresh.complexity): StoryMarker {
+  const hashes: Partial<Record<FieldKey, string>> = { title: hashOf(fresh.title) }
+  for (const section of fresh.sections) if (section.key !== 'dependencies') hashes[section.key] = hashOf(section.content)
+  return { frId: fresh.frId, hashes, ...(complexity ? { complexity } : {}) }
+}
+
+/** The body spawn files: the sections the template writes, then the marker. */
+export function appendStoryMarker(body: string, marker: StoryMarker): string {
+  return `${body}\n\n${formatMarker(marker)}`
+}
+
+// ── What a legacy Story holds ────────────────────────────────────────────────────────────────────
+
+const PLACEHOLDERS: Partial<Record<ManagedKey, string>> = {
+  context: '_No UR references yet._',
+  criteria: '_No acceptance criteria yet._',
+  design: '_No design references yet._'
+}
+
+const everyLine = (text: string, accepts: (line: string) => boolean): boolean => {
+  const lines = canon(text)
+    .split('\n')
+    .filter((line) => line.trim() !== '')
+  return lines.length > 0 && lines.every(accepts)
+}
+
+/**
+ * Whether a section reads as the template writes it. A Story spawned before the marker has no record of what the SRS proposed,
+ * so a structured section is rewritten only when nothing in it is the developer's; the free text of the Objective and of the
+ * Constraints cannot be told apart from an edit, and is rewritten (it is quoted in the comment).
+ */
+export function isTemplateShaped(key: ManagedKey, text: string): boolean {
+  if (canon(text) === PLACEHOLDERS[key]) return true
+  switch (key) {
+    case 'objective':
+    case 'constraints':
+      return true
+    case 'context':
+      return everyLine(text, (line) => /^- \*\*UR-[A-Za-z0-9-]+\*\*( — .*)?$/.test(line))
+    case 'design':
+      return everyLine(text, (line) => /^- \*\*DS-[A-Za-z0-9-]+\*\*( — .*)?$/.test(line))
+    case 'scope':
+      return everyLine(text, (line) => /^- \*\*FR-[A-Za-z0-9-]+\*\*( — .*)?$/.test(line))
+    case 'specs':
+      return everyLine(text, (line) => /^- (FR page|Epic spec): /.test(line))
+    case 'criteria': {
+      const lines = canon(text).split('\n')
+      return lines[0] === '| AC | Criterion | Source FR |' && lines[1] === '| --- | --- | --- |' && lines.slice(2).every((line) => line.startsWith('| '))
+    }
+  }
+}
+
+// ── The sync ─────────────────────────────────────────────────────────────────────────────────────
+
+export type FieldOutcome = 'unchanged' | 'rewrite' | 'held'
+
+export interface FieldResult {
+  key: FieldKey
+  heading: string
+  outcome: FieldOutcome
+  /** Why a field is held. */
+  reason?: string
+  /** What decided: the marker's hash of the last proposal, or, for a Story that has none, the shape of the text. */
+  basis?: 'marker' | 'shape'
+  /** What the ticket holds now; absent when the section is not on it. */
+  current?: string
+  /** What the FR page says now. */
+  fresh: string
+}
+
+export interface SyncOptions {
+  /** Why nothing is rewritten (the Story is past Backlog): every field that differs is held with this reason. */
+  readOnly?: string
+  /** The level to record in the marker: the caller reads the label, which is not in the body. */
+  complexity?: Complexity
+}
+
+export interface BodySync {
+  fields: FieldResult[]
+  /** The marker the ticket carries now. */
+  marker?: StoryMarker
+  /** The title after the sync: the ticket's own when nothing is rewritten. */
+  title: string
+  /** The body after the sync, in the ticket's own text when nothing is rewritten. */
+  body: string
+  titleChanged: boolean
+  bodyChanged: boolean
+}
+
+function decide(
+  key: FieldKey,
+  current: string,
+  fresh: string,
+  marker: StoryMarker | undefined,
+  options: SyncOptions,
+  legacy: () => { rewrite: boolean; reason: string }
+): Pick<FieldResult, 'outcome' | 'reason' | 'basis'> {
+  if (canon(current) === canon(fresh)) return { outcome: 'unchanged' }
+  if (options.readOnly) return { outcome: 'held', reason: options.readOnly }
+  const proposed = marker?.hashes[key]
+  if (proposed) {
+    return hashOf(current) === proposed ? { outcome: 'rewrite', basis: 'marker' } : { outcome: 'held', basis: 'marker', reason: 'edited since the last sync' }
+  }
+  const shape = legacy()
+  return shape.rewrite ? { outcome: 'rewrite', basis: 'shape' } : { outcome: 'held', basis: 'shape', reason: shape.reason }
+}
+
+/**
+ * Works out what a re-sync does to a Story: for the title and for each managed section, whether it is already what the FR says,
+ * rewritten, or held back because someone has written in it. The body it returns keeps the preamble, `Dependencies` and every
+ * section the template does not write, in place and in order; a managed section that is absent is never added.
+ */
+export function syncStoryBody(current: { title: string; body: string }, fresh: FreshStory, options: SyncOptions = {}): BodySync {
+  const parsed = parseStoryBody(current.body)
+  const marker = parsed.marker
+  const fields: FieldResult[] = []
+
+  const titleLegacy = (): { rewrite: boolean; reason: string } => ({
+    rewrite: current.title.trim().toUpperCase().startsWith(`${fresh.frId}:`),
+    reason: `it does not read "${fresh.frId}: …", the form spawn gives`
+  })
+  fields.push({ key: 'title', heading: 'Title', current: current.title, fresh: fresh.title, ...decide('title', current.title, fresh.title, marker, options, titleLegacy) })
+
+  for (const key of MANAGED_KEYS) {
+    const heading = STORY_HEADINGS[key]
+    const freshText = fresh.sections.find((section) => section.key === key)?.content ?? ''
+    const found = parsed.sections.filter((section) => sameText(section.heading, heading))
+    if (found.length === 0) {
+      // A section the ticket lacks is never added; one the FR leaves empty has nothing to say about it
+      const empty = canon(freshText) === PLACEHOLDERS[key]
+      fields.push(empty ? { key, heading, outcome: 'unchanged', fresh: freshText } : { key, heading, outcome: 'held', reason: 'the section is not on the ticket', fresh: freshText })
+    } else if (found.length > 1) {
+      fields.push({ key, heading, outcome: 'held', reason: 'the section appears more than once', current: found.map((section) => section.text).join('\n\n'), fresh: freshText })
+    } else {
+      const text = found[0].text
+      fields.push({
+        key,
+        heading,
+        current: text,
+        fresh: freshText,
+        ...decide(key, text, freshText, marker, options, () => (isTemplateShaped(key, text) ? { rewrite: true, reason: '' } : { rewrite: false, reason: 'it holds text the template does not write' }))
+      })
+    }
+  }
+
+  const rewritten = new Map(fields.filter((field) => field.key !== 'title' && field.outcome === 'rewrite').map((field) => [field.key, field.fresh]))
+  const titleRewritten = fields[0].outcome === 'rewrite'
+  const title = titleRewritten ? fresh.title : current.title
+
+  // Nothing is written past Backlog; a Story with no marker gets one only when something is rewritten in it
+  let body = current.body
+  if (!options.readOnly) {
+    const next: ParsedBody = {
+      preamble: parsed.preamble,
+      sections: parsed.sections.map((section) => {
+        const key = keyOfHeading(section.heading)
+        return key && rewritten.has(key) ? { heading: section.heading, text: rewritten.get(key)! } : section
+      }),
+      marker: marker !== undefined || rewritten.size > 0 || titleRewritten ? markerOf(fresh, options.complexity ?? marker?.complexity) : undefined
+    }
+    body = renderStoryBody(next)
+  }
+
+  return { fields, marker, title, body, titleChanged: canon(title) !== canon(current.title), bodyChanged: canon(body) !== canon(current.body) }
+}
