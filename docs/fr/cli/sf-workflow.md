@@ -22,6 +22,7 @@ sf workflow [subcommand] [args...]
 | `validate`                      | Valider la configuration du workflow                                                                                                                                       | -                 |
 | `line list`                     | Trouver la ligne de release, la branche de travail, les lignes de milestone et les streams, dans l'ordre où ils sortent ; `--json`, `--no-network`, `--fetch`, `--timeout` | -                 |
 | `line gate <freeze\|release>`   | Vérifier que la milestone d'une ligne ne contient aucun ticket ouvert avant que sa branche de release soit coupée ou parte en release ; `--ticket`, `--json`, `--timeout`  | -                 |
+| `line create`                   | Couper une ligne de milestone, de stream ou de release sur origin et la protéger ; `--milestone`, `--stream`, `--freeze`, `--ticket`, `--label`, `--dry-run`               | -                 |
 | `save <template>`               | Enregistrer la configuration comme modèle                                                                                                                                  | -                 |
 | `list`                          | Lister les modèles disponibles                                                                                                                                             | -                 |
 | `create <template>`             | Créer un modèle de workflow                                                                                                                                                | -                 |
@@ -213,8 +214,39 @@ tickets les milestones ouvertes, puis les tickets ouverts de l'unique milestone 
 | `2`            | Elle est refusée : la milestone contient des tickets ouverts (chacun listé, avec trois issues : le déplacer, l'annuler ou le terminer), ou deux milestones ouvertes portent la version |
 | `1`            | La porte n'a pas pu trancher (le verdict est imprimé, et ne pas savoir, c'est refuser), ou la commande est mal utilisée. Un mauvais usage n'imprime rien sur stdout                    |
 
-`workflow-cli.sh ready-pr <ticket>` lance lui-même la porte `release` avant de marquer une pull request de release prête. La porte `freeze` se lance à la main tant qu'aucune commande ne coupe la
-branche. Les règles, les raisons, les champs du verdict et ce qui n'est pas contrôlé sont dans [La porte de la milestone](/fr/guide/workflow-system#la-porte-de-la-milestone).
+`workflow-cli.sh ready-pr <ticket>` lance lui-même la porte `release` avant de marquer une pull request de release prête, et `line create --freeze` lance lui-même la porte `freeze` avant de couper la
+branche de release. Les règles, les raisons, les champs du verdict et ce qui n'est pas contrôlé sont dans [La porte de la milestone](/fr/guide/workflow-system#la-porte-de-la-milestone).
+
+### Créer une ligne (`line create`)
+
+```bash
+sf workflow line create --milestone <version> [--dry-run] [--timeout <s>]
+sf workflow line create --stream <nom> [--label <label>] [--dry-run] [--timeout <s>]
+sf workflow line create --freeze [<version>] [--ticket <id>] [--dry-run] [--timeout <s>]
+```
+
+Couper une ligne sur origin à partir de ce qu'origin possède, la protéger et, pour un stream, créer son label et le déclarer. Elle imprime son plan avant de modifier quoi que ce soit, et `--dry-run`
+s'arrête là.
+
+| Option            | Effet                                                                                                                                                                                                |
+| ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--milestone <v>` | Couper `milestone/<version>` depuis la ligne qui la précède dans l'ordre des releases, sinon depuis la branche de travail. La version demande une milestone ouverte et vient après la version active |
+| `--stream <nom>`  | Couper `stream/<nom>` depuis la branche de travail, créer son label dans l'outil de tickets et l'ajouter à `workflow.lines.streams` de ce checkout, sans le commiter                                 |
+| `--freeze [<v>]`  | Couper `rc-<version>` depuis la branche de travail, seulement une fois la porte de la milestone passée. La milestone active de la branche de travail si aucune version n'est donnée                  |
+| `--ticket <id>`   | `--freeze` : le ticket de release, que la porte met à part comme ce qui le porte                                                                                                                     |
+| `--label <label>` | `--stream` : le label que portent ses tickets (`stream:<nom>` par défaut)                                                                                                                            |
+| `--dry-run`       | Tout lire et imprimer le plan ; rien n'est poussé, protégé, étiqueté ni écrit                                                                                                                        |
+| `--timeout`       | Secondes dont chaque appel à l'outil de tickets dispose, un entier de 1 à 600 (15 par défaut)                                                                                                        |
+
+| Code de sortie | Sens                                                                                                                                                                                                      |
+| -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `0`            | La ligne existe sur origin avec la protection qu'il lui faut (ou c'était un essai à blanc)                                                                                                                |
+| `2`            | Une règle l'a refusée et rien n'a été modifié (version hors d'ordre, ligne déjà là, milestone manquante, porte refusée)                                                                                   |
+| `1`            | Mauvais usage, ou elle n'a pas pu trancher, ou une étape a échoué : le rapport liste ce qui est en place et la commande qu'un administrateur lance pour la protection ; la même commande termine le reste |
+
+La commande demande avant de s'exécuter dans Claude Code, et le hook de garde refuse à un agent délégué toutes ses formes sauf `--dry-run`. Le plan, la protection qu'elle écrit (rulesets
+`SaaSFoundry lines: release` et `SaaSFoundry lines: milestone and stream`), le label et l'entrée de manifeste d'un stream et ce que fait une relance sont dans
+[Créer une ligne](/fr/guide/workflow-system#creer-une-ligne).
 
 ## Voir aussi
 

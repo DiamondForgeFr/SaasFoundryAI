@@ -219,7 +219,8 @@ export type LineLandMode = 'merge' | 'rebase'
 
 /**
  * A work stream of `workflow.lines.streams` (#1432): `name` is the slug in the stream branch (`stream/{name}`), `label`
- * is the name people read, `milestones` the forge milestone titles the stream owns, kept as the forge spells them.
+ * is the label its tickets carry in the ticket tool (`stream:{name}` unless chosen otherwise, #1437), `milestones` the forge
+ * milestone titles the stream owns, kept as the forge spells them.
  */
 export interface LineStream {
   name: string

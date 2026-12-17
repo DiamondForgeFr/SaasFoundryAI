@@ -110,7 +110,7 @@ jq -r '.language.codeComments // "en"' .saasfoundry.json  # code comments and co
     "lines": {
       "sync": "rebase",
       "land": "merge",
-      "streams": [{ "name": "skylode", "label": "Skylode", "milestones": ["Skylode 1", "Skylode 2"] }]
+      "streams": [{ "name": "skylode", "label": "stream:skylode", "milestones": ["Skylode 1", "Skylode 2"] }]
     },
     "commitFormat": {
       "pattern": "<type>(#<ticket>): <description>",
@@ -186,8 +186,9 @@ read from the branches of the repository. MoltenTerm reads these keys and never 
   them needs no migration (`manifestVersion` is unchanged).
 - **`workflow.branchNaming.release` is unchanged:** a release line stays `rc-{version}`. A pattern holds its one placeholder and no other, and no space.
 - **A stream** has a `name`, a `label` and optionally `milestones`. The `name` is the `{name}` of its branch and must be safe in a ref and in a label: lower-case letters and digits, joined by one `.`,
-  `_` or `-` (`skylode`, `platform-2`), and unique in the list. The `label` is the name people read. `milestones` lists the forge milestone **titles** the stream owns, written as the forge spells
-  them: a stream's milestones are free titles (`Skylode 1`), not versions.
+  `_` or `-` (`skylode`, `platform-2`), and unique in the list. The `label` is the label that the tickets of the stream carry in the ticket tool (`stream:skylode`): `base-branch` matches it, and
+  `sf workflow line create --stream` makes it. `milestones` lists the forge milestone **titles** the stream owns, written as the forge spells them: a stream's milestones are free titles (`Skylode 1`),
+  not versions.
 - **Ticket pull requests into a line** keep the project's merge method: `sync` and `land` govern the lines, not the tickets.
 - **A value that does not hold.** The schema refuses an unknown `sync` or `land`, a pattern without its one placeholder and a malformed stream. The CLI does not run the schema when it reads the
   manifest: a hand-edited value that does not hold is read as its default, and `sf workflow validate` reports it.

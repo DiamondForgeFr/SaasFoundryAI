@@ -145,7 +145,7 @@ function readStreams(value: unknown, issues: LineSettingsIssue[]): LineStream[] 
       return
     }
     if (typeof label !== 'string' || label.trim() === '') {
-      skipped(`${path}.label is ${shown(label)}, which is not a label`, `Give ${path}.label the name people read for the stream ${shown(name)}.`, `${path}.label`)
+      skipped(`${path}.label is ${shown(label)}, which is not a label`, `Give ${path}.label the label that the tickets of the stream ${shown(name)} carry.`, `${path}.label`)
       return
     }
     names.add(name)
