@@ -56,7 +56,8 @@ Actions:
                                     add-tc / add-nfr add an item where `write` would
                                     have put it; update-fr changes an existing FR in
                                     place (its page, its row in the version and
-                                    feature FR tables, one change line); update-epic
+                                    feature FR tables, one change line and, for its
+                                    references, the feature's UR / DS / TC rows); update-epic
                                     rewords the Scope / Business Value of a feature
                                     or version. Both take `ticket` (an srs:update
                                     ticket: the change is recorded for it). --dry-run
