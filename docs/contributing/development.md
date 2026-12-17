@@ -222,14 +222,17 @@ Releases run from `master`. RC Git hooks validate state but never mutate commits
 1. From `develop`, branch `rc-X.Y.Z` (e.g. `rc-2.0.0`). Move the release ticket to **In progress** here, to **AI testing** once the branch is pushed and to **In review** once its PR is ready, all
    before the merge deletes the branch (see [A release ticket](/workflow/github-integration#a-release-ticket)).
 2. Before the first push, run `npm version X.Y.Z --no-git-tag-version`, update the changelog, and commit both with the release ticket scope.
-3. Push the RC branch and open its PR to `master`. The branch version must match `X.Y.Z`, and the full Docker matrix must pass.
+3. Push the RC branch and open its PR to `master`. The branch version must be `X.Y.Z` (a release candidate `X.Y.Z-N` is cut on the same branch, see [Release candidates](#release-candidates)), and the
+   full Docker matrix must pass.
 4. Merge with a merge commit, update the local `master`, verify its exact commit and package contents, then create and push the annotated `vX.Y.Z` tag.
 5. Pushing the tag starts **Publish stable package** (`.github/workflows/publish-stable.yml`):
 
    - The workflow waits for the tag's own Tests run (the exhaustive lane) and stops unless it succeeds.
    - It then requests the `npm-production` deployment. Approve it in the run page.
-   - It verifies the tag, the version, that the version is not on npm yet, the changelog section and the package boundary.
-   - It runs `npm publish --provenance --access public --tag latest`, then creates the GitHub Release from the `## [X.Y.Z]` section of `docs/changelog.md`.
+   - It reads the channel from the tag alone: `vX.Y.Z` publishes under `latest`, `vX.Y.Z-N` under `next`, and any other tag is refused.
+   - It verifies the tag, that the tagged commit is on the release branch (a candidate: on its `rc-X.Y.Z`), the version, that the version is not on npm yet, the changelog section and the package
+     boundary.
+   - It runs `npm publish --provenance --access public` under that dist-tag, then creates the GitHub Release from the `## [X.Y.Z]` section of `docs/changelog.md`.
 
    A failed run can be retried with `gh workflow run publish-stable.yml --ref vX.Y.Z -f tag=vX.Y.Z`.
 
@@ -246,12 +249,33 @@ npmjs.com, done once for the package:
   - environment `npm-production`.
 - Under **Publishing access**, choose **Require two-factor authentication and disallow tokens**.
 
-The `npm-production` environment requires a maintainer review and deploys only from `v*` tags. Never push a stable tag before the RC pull request is merged into `master`.
+The `npm-production` environment requires a maintainer review and deploys only from `v*` tags, which covers `vX.Y.Z-N`. Two rules for the tag you push: a **public** `vX.Y.Z` tag goes on the merge
+commit in `master`, never before the RC pull request is merged; a **candidate** `vX.Y.Z-N` tag goes on its `rc-X.Y.Z` branch, never anywhere else.
 
 The v1 release also has divergent legacy `master` history. Its RC branch must first record that history with `git merge -s ours --no-ff origin/master`; see release ticket #488 for the verified
 commands. Do not use `-X ours`, which can retain non-conflicting stale files.
 
 For the v1.0 / v2.0 acceptance rubric, see [`.claude/docs/release-objectives.md`](https://github.com/DiamondForgeFr/SaasFoundryAI/blob/develop/.claude/docs/release-objectives.md).
+
+### Release candidates
+
+A release candidate is published to npm under the `next` dist-tag, so that a project can move onto it with the usual upgrade path (see
+[Follow release candidates](/guide/updating-projects#follow-release-candidates-the-next-channel)) before the public release. `latest` never moves. The first candidate of the 1.6.0 line is `v1.6.0-1`.
+
+1. On `rc-X.Y.Z`, write the version `X.Y.Z-N` (`N` counts from 1, with no leading zero: `npm version X.Y.Z-1 --no-git-tag-version`) and the `## [X.Y.Z-N]` section of both changelogs, and commit them.
+   The pre-push hook accepts `X.Y.Z-N` on `rc-X.Y.Z`, in addition to `X.Y.Z`, and refuses a version whose tag already exists: bump `N` for each new candidate.
+2. Push the branch, then create and push the annotated `vX.Y.Z-N` tag on it. The release steps of `.molten/project.json` do both.
+3. The tag starts the same **Publish stable package** workflow, with the same wait for the tag's Tests run, the same `npm-production` approval and the same provenance. It publishes under `next`, then
+   creates a GitHub prerelease that is not the latest release.
+4. Check the result with `npm run publish:check`: `next` names the candidate and `latest` has not moved.
+
+Three layers keep a candidate off `latest`: the workflow derives the dist-tag from the tag alone, with no input to choose it; the `prepublishOnly` guard refuses a prerelease version under any dist-tag
+but `next`, and a public version under any but `latest`; and the tagged commit must be on `origin/rc-X.Y.Z` (a public tag: on the release branch). The retry of a failed run is the same command as
+above with the candidate tag, and only while `rc-X.Y.Z` still exists on `origin`: once the branch is merged and deleted, publish the next candidate instead.
+
+The trusted publisher entry stays bound to `publish-stable.yml`, so one workflow serves both channels and no second entry is needed. A candidate is not gated by the
+[milestone gate](/guide/workflow-system#the-milestone-gate), which gates the release pull request, so the public release only. After the public release, `next` stays on the last candidate:
+`npm dist-tag` cannot run from the workflow without a stored token, and `sf status` tells a project that follows `next` that the public release is out.
 
 ## Reporting bugs and proposing features
 

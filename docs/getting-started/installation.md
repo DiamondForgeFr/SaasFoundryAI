@@ -57,6 +57,19 @@ npm install -g saasfoundryai-cli
 sf --version
 ```
 
+## Try a release candidate
+
+Before a public release, its release candidates (`X.Y.Z-N`) are published to npm under the `next` dist-tag. A plain `npm install` or `npx` never picks one: ask for `@next`.
+
+```bash
+npm install -D saasfoundryai-cli@next   # in a project
+npm install -g saasfoundryai-cli@next   # or globally
+sf --version
+```
+
+Then run `sf update` in the project, as for any release. When the public release is out, leave the channel with `@latest` and run `sf update` again. A project cannot go back to a public version older
+than the one that last updated it. See [Follow release candidates](/guide/updating-projects#follow-release-candidates-the-next-channel) for what a candidate guarantees.
+
 ## Situation 1: an existing managed project
 
 A managed project contains `.saasfoundry.json`. Inspect it before changing anything:

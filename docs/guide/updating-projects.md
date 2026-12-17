@@ -298,6 +298,37 @@ The `.saasfoundry.json` manifest is rewritten at the end of every applied `sf up
 was offered as its new `base`: merging (or discarding) the `.saasfoundry.new` sidecar is the whole resolution, the next run on the same templates reports nothing, and only a later template change to
 that file raises a new conflict.
 
+## Follow release candidates (the next channel)
+
+Before a public release, its release candidates (`X.Y.Z-N`, the first of 1.6.0 being `1.6.0-1`) are published to npm under the `next` dist-tag, never under `latest`. Moving a project onto one is the
+usual upgrade path with another tag:
+
+```bash
+npm install -D saasfoundryai-cli@next    # or: npm install -g saasfoundryai-cli@next
+sf update --dry-run --json
+sf update --accept-template-updates
+```
+
+`sf update` needs no other change: it compares the version in the manifest with the version of the CLI, and records the candidate's version when it applies. `sf status` then reports the channel the
+CLI follows, on its `cli` line (`cli: 1.6.0-1 (package, next channel)`) and as `cli.release.channel` in `--json`. When the network may be used (not under `--no-network`, so not in the session-start
+report), its `cliRelease` check also reads the dist-tags of the public npm registry and says when a newer candidate is out, or when the public release of that version is. It installs nothing: moving
+is your decision.
+
+**What a candidate guarantees.** It was cut from its `rc-X.Y.Z` branch, it passed the exhaustive test lane on its own tag, and it was published from CI after a maintainer approved it, with provenance.
+The migrations it ships are frozen as a release's are: a later candidate or the public release does not rewrite one. It does not promise that every ticket of the milestone is in it, nor that a later
+candidate behaves like it: a candidate is a preview, not a supported release.
+
+**Leaving the channel.** Once the public release is out, `sf status` says so. Install it and update again:
+
+```bash
+npm install -D saasfoundryai-cli@latest    # or: npm install -g saasfoundryai-cli@latest
+sf update
+```
+
+`next` stays on the last candidate after the public release: only `sf status` tells you. Going back to a public version older than the candidate that last updated the project is not supported: the
+`cliVersion` check warns that the CLI is older than the project. `npm install -D saasfoundryai-cli@next` saves a caret range such as `^1.6.0-1`, which `npm update` moves to the public `1.6.0`, and to
+later candidates of 1.6.0 until then.
+
 ## What `sf update` does NOT do
 
 Be clear about the boundaries:
