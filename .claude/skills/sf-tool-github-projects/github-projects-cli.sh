@@ -2106,23 +2106,138 @@ cmd_get_issue_type() {
 
 # ───────────────────────────────────────────────────────────────────────────
 # Command: get-ticket — used by detect-complexity.sh
+#   --json   One JSON object, read fresh from the issue (never from the search index):
+#            {number,title,body,state,stateReason,url,labels[],boardStatus,comments:[{body,authorAssociation}]}
+#            boardStatus is null off the board; a board that cannot be read is an error, never null.
 # ───────────────────────────────────────────────────────────────────────────
 
 cmd_get_ticket() {
-  if [ "$#" -lt 1 ]; then
-    echo "Usage: $0 get-ticket <ticket-number>" >&2
+  local ticket="" json_mode=0
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --json) json_mode=1 ;;
+      -*)
+        echo "Usage: $0 get-ticket <ticket-number> [--json]" >&2
+        exit 1
+        ;;
+      *)
+        if [ -n "$ticket" ]; then
+          echo "Usage: $0 get-ticket <ticket-number> [--json]" >&2
+          exit 1
+        fi
+        ticket=$1
+        ;;
+    esac
+    shift
+  done
+  if [ -z "$ticket" ]; then
+    echo "Usage: $0 get-ticket <ticket-number> [--json]" >&2
     exit 1
   fi
-  local ticket=$1
   local data
-  data=$(gh issue view "$ticket" --json title,body 2>/dev/null)
+  if [ "$json_mode" -eq 0 ]; then
+    data=$(gh issue view "$ticket" --json title,body 2>/dev/null) || data=""
+    if [ -z "$data" ]; then
+      echo -e "${ERR_RED}Error: Could not find issue #${ticket}${ERR_NC}" >&2
+      exit 1
+    fi
+    echo "Title: $(echo "$data" | jq -r '.title')"
+    echo "Description:"
+    echo "$data" | jq -r '.body'
+    return 0
+  fi
+
+  load_config
+  data=$(gh issue view "$ticket" --json number,title,body,state,stateReason,url,labels,comments 2>/dev/null) || data=""
   if [ -z "$data" ]; then
     echo -e "${ERR_RED}Error: Could not find issue #${ticket}${ERR_NC}" >&2
     exit 1
   fi
-  echo "Title: $(echo "$data" | jq -r '.title')"
-  echo "Description:"
-  echo "$data" | jq -r '.body'
+  local info
+  info=$(query_project_item "$ticket") || info=""
+  # The issue exists (gh just read it), so an empty title means the board answer is not one: a ticket
+  # reported off the board by mistake would be read as the first status
+  if [ -z "$info" ] || [ -z "$(printf '%s' "$info" | jq -r '.title // ""')" ]; then
+    echo -e "${ERR_RED}Error: could not read the board status of #${ticket}${ERR_NC}" >&2
+    exit 1
+  fi
+  jq -cn --argjson issue "$data" --argjson item "$info" '
+    {
+      number: $issue.number,
+      title: ($issue.title // ""),
+      body: ($issue.body // ""),
+      state: (($issue.state // "") | ascii_upcase),
+      stateReason: (if (($issue.stateReason // "") == "") then null else ($issue.stateReason | ascii_downcase) end),
+      url: ($issue.url // ""),
+      labels: [($issue.labels // [])[] | .name],
+      boardStatus: ($item.status // null),
+      comments: [($issue.comments // [])[] | {body: (.body // ""), authorAssociation: (if ((.authorAssociation // "") == "") then null else .authorAssociation end)}]
+    }
+  ' || {
+    echo -e "${ERR_RED}Error: invalid issue response for #${ticket}${ERR_NC}" >&2
+    exit 1
+  }
+}
+
+# ───────────────────────────────────────────────────────────────────────────
+# Command: edit-ticket — rewrite the title and/or the body of an issue (#1057)
+#   edit-ticket <n> [--title <title>] [--body-file <file|->]
+# The body comes from a file or stdin, never from the argument list: a Story body is long and may hold
+# anything. Nothing else of the issue changes (labels, status, parent, milestone stay as they are).
+# ───────────────────────────────────────────────────────────────────────────
+
+cmd_edit_ticket() {
+  local usage="Usage: $0 edit-ticket <ticket-number> [--title <title>] [--body-file <file|->] (at least one option)"
+  if [ "$#" -lt 1 ]; then
+    echo "$usage" >&2
+    exit 1
+  fi
+  local ticket=$1
+  shift
+  if [[ ! "$ticket" =~ ^[0-9]+$ ]]; then
+    echo "$usage" >&2
+    exit 1
+  fi
+  local title="" body_file="" has_title=0 has_body=0
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --title)
+        [ "$#" -ge 2 ] || { echo "$usage" >&2; exit 1; }
+        title=$2
+        has_title=1
+        shift 2
+        ;;
+      --body-file)
+        [ "$#" -ge 2 ] || { echo "$usage" >&2; exit 1; }
+        body_file=$2
+        has_body=1
+        shift 2
+        ;;
+      *)
+        echo "$usage" >&2
+        exit 1
+        ;;
+    esac
+  done
+  if [ "$has_title" -eq 0 ] && [ "$has_body" -eq 0 ]; then
+    echo "$usage" >&2
+    exit 1
+  fi
+  if [ "$has_title" -eq 1 ] && [ -z "$title" ]; then
+    echo -e "${ERR_RED}Error: the title of #${ticket} cannot be empty${ERR_NC}" >&2
+    exit 1
+  fi
+  local args=(issue edit "$ticket")
+  [ "$has_title" -eq 1 ] && args+=(--title "$title")
+  [ "$has_body" -eq 1 ] && args+=(--body-file "$body_file")
+  gh "${args[@]}" >/dev/null || {
+    echo -e "${ERR_RED}Error: could not edit #${ticket}${ERR_NC}" >&2
+    exit 1
+  }
+  local what=""
+  [ "$has_title" -eq 1 ] && what="title"
+  [ "$has_body" -eq 1 ] && what="${what:+${what} and }body"
+  echo -e "${GREEN}✓ ${what} of #${ticket} rewritten${NC}"
 }
 
 # ───────────────────────────────────────────────────────────────────────────
@@ -3735,7 +3850,10 @@ print_usage() {
   echo "  unlink-subtask <parent> <child>         Detach a child from that parent (the issue stays open)"
   echo "  get-parent <child>                      Print the native parent issue as JSON"
   echo "  get-issue-type <ticket>                 Print the native issue type as JSON"
-  echo "  get-ticket <ticket>                      Print title + body (for scripting)"
+  echo "  get-ticket <ticket> [--json]             Print title + body (for scripting); --json: the issue as one JSON object"
+  echo "                                           (labels, board status, comments with their author association)"
+  echo "  edit-ticket <ticket> [--title <t>] [--body-file <f|->]"
+  echo "                                           Rewrite the title and/or the body of an issue; nothing else of it changes"
   echo "  create-pr <ticket> [--draft] [--head <branch>] [--base <branch>]"
   echo "                                           Open PR for the ticket branch (current branch, else the ticket branch pushed at HEAD)"
   echo "                                           --head names the ticket branch pushed to origin when the checkout is on another"
@@ -3785,6 +3903,7 @@ case "$COMMAND" in
   get-parent)        cmd_get_parent "$@" ;;
   get-issue-type)     cmd_get_issue_type "$@" ;;
   get-ticket)         cmd_get_ticket "$@" ;;
+  edit-ticket)        cmd_edit_ticket "$@" ;;
   create-pr)          cmd_create_pr "$@" ;;
   ready-pr)           cmd_ready_pr "$@" ;;
   draft-pr)           cmd_draft_pr "$@" ;;
@@ -3803,7 +3922,7 @@ case "$COMMAND" in
     ;;
   *)
     echo -e "${RED}Error: Unknown command '${COMMAND}'${NC}"
-    echo "Available: help, create-ticket, create-subtask, create-epic, comment, status, update-status, add-to-project, set-complexity, get-complexity, get-labels, set-ui, clear-ui, record-ui-validation, get-ui-validation, list-incomplete-children, inspect-srs-tickets, link-subtask, unlink-subtask, get-parent, get-issue-type, get-ticket, create-pr, ready-pr, draft-pr, local-ci-gate, list, cache-clear, ensure-issue-types, assign-type, delete-issue-type, milestone"
+    echo "Available: help, create-ticket, create-subtask, create-epic, comment, status, update-status, add-to-project, set-complexity, get-complexity, get-labels, set-ui, clear-ui, record-ui-validation, get-ui-validation, list-incomplete-children, inspect-srs-tickets, link-subtask, unlink-subtask, get-parent, get-issue-type, get-ticket, edit-ticket, create-pr, ready-pr, draft-pr, local-ci-gate, list, cache-clear, ensure-issue-types, assign-type, delete-issue-type, milestone"
     exit 1
     ;;
 esac

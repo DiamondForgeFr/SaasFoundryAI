@@ -107,6 +107,15 @@ ui_supported() {
   esac
 }
 
+# Which adapters read a ticket as JSON, rewrite its title or body and comment on it (#1057): what re-syncing
+# a Story from its FR needs. An adapter that cannot say what a ticket holds now must not be asked to rewrite it.
+ticket_edit_supported() {
+  case "$1" in
+    github-projects) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
 # Function to get current status of a ticket.
 #
 # Uses the tool CLI's --json flag and parses with jq — no more grep|awk on
@@ -3431,6 +3440,18 @@ case "$COMMAND" in
     route_to_tool "$WORKFLOW_TOOL" "$COMMAND" "$@"
     ;;
 
+  # Read a ticket as JSON, rewrite its title or body, comment on it (#1057): what `sf srs resync-story` calls. Exit 2
+  # when the adapter cannot, as for the ui marker.
+  get-ticket|edit-ticket|comment)
+    load_config
+    if ! ticket_edit_supported "$WORKFLOW_TOOL"; then
+      echo -e "${ERR_RED}The '${WORKFLOW_TOOL}' adapter does not implement ${COMMAND} yet.${ERR_NC}" >&2
+      echo "Supported today: github-projects." >&2
+      exit 2
+    fi
+    route_to_tool "$WORKFLOW_TOOL" "$COMMAND" "$@"
+    ;;
+
   # ───────────────────────────────────────────────────────────────────
   # transition-drafting — drive a ticket through the SRS drafting arc
   #   Phases: ai-draft → human-review → spawning → done
@@ -3729,13 +3750,16 @@ case "$COMMAND" in
     echo "                               PR is found on GitHub from the branch naming, at origin's commit; --pr picks one"
     echo "  list ...                     List tickets"
     echo "  get-labels <ticket>          List every label on a ticket"
+    echo "  get-ticket <ticket> [--json] Print a ticket; --json: title, body, state, labels, board status and comments"
+    echo "  edit-ticket <ticket> [--title <t>] [--body-file <f|->]  Rewrite the title and/or the body of a ticket"
+    echo "  comment <ticket> <file|->    Record a note on a ticket"
     exit 1
     ;;
 
   *)
     echo -e "${RED}Error: Unknown command '${COMMAND}'${NC}"
     echo ""
-    echo "Available commands: status, next, validate, help, work-present, content-behind, base-branch, detect-complexity, retag, prepare, test, bootstrap, create-ticket, create-subtask, create-epic, add-to-project, update-status, create-pr, ready-pr, draft-pr, local-ci-gate, sync-pr-review, ai-status, list, get-labels, set-ui, clear-ui, record-ui-validation, get-ui-validation, inspect-srs-tickets, link-subtask, unlink-subtask, transition-drafting"
+    echo "Available commands: status, next, validate, help, work-present, content-behind, base-branch, detect-complexity, retag, prepare, test, bootstrap, create-ticket, create-subtask, create-epic, add-to-project, update-status, create-pr, ready-pr, draft-pr, local-ci-gate, sync-pr-review, ai-status, list, get-labels, set-ui, clear-ui, record-ui-validation, get-ui-validation, get-ticket, edit-ticket, comment, inspect-srs-tickets, link-subtask, unlink-subtask, transition-drafting"
     echo "Run 'workflow-cli.sh help' for usage details"
     exit 1
     ;;
