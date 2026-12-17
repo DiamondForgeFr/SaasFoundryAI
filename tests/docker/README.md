@@ -86,8 +86,8 @@ When the generated API or web process ends before the lane is done with it, the 
 `logs/<phase>-api.log` and `logs/<phase>-web.log`, and `events/lifecycle-failure.json` records each process's end and the runtime the phase booted on (Node, OpenSSL, platform, the locked
 `@prisma/client` and its engine).
 
-A product that locks Prisma before 7 runs its Rust query engine out of process (`PRISMA_CLIENT_ENGINE_TYPE=binary`, from `npm ci` to the boot). Loaded into node, the 1.0.0-beta API's engine crashed it
-on SIGSEGV twice in about a hundred boots, in the window where it connects to PostgreSQL (#1422). Prisma 7 has no Rust engine and is left as it is.
+A product that locks Prisma before 7 runs its Rust query engine out of process (`PRISMA_CLIENT_ENGINE_TYPE=binary`, from `npm ci` to the boot). Loaded into node, that engine is the best-supported
+cause of two SIGSEGVs of the 1.0.0-beta API in about a hundred boots, in the window where it connects to PostgreSQL (#1422). Prisma 7 has no Rust engine and is left as it is.
 
 ### Memory
 
