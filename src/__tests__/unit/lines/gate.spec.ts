@@ -343,13 +343,14 @@ describe('renderMilestoneGate', () => {
 
   it('prints the title of a ticket, a URL and a milestone without the characters a terminal acts on', () => {
     const evil = `${ESC}[2J${RLO}bad`
-    const text = renderMilestoneGate(
-      judge({ milestones: milestonesRead(milestone(`v1.6.0`, '2026-12-31')), openTickets: tickets(ticket('1450', { title: evil, url: `https://example.test/${evil}` })) })
+    // the colour of the verdict (chalk writes it whenever the runner forces colour, as the local CI does) is not the text under test
+    const text = plain(
+      renderMilestoneGate(judge({ milestones: milestonesRead(milestone(`v1.6.0`, '2026-12-31')), openTickets: tickets(ticket('1450', { title: evil, url: `https://example.test/${evil}` })) }))
     )
 
     expect(text).not.toContain(ESC)
     expect(text).not.toContain(RLO)
-    expect(plain(text)).toContain('?[2J?bad')
+    expect(text).toContain('?[2J?bad')
   })
 })
 
