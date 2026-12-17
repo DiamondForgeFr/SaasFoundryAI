@@ -5,6 +5,7 @@ import { FR_FIELDS, FrField } from '../builders/srs/templates/pages/fr-fields'
 import { FR_CHANGES_HEADING, frChangeLine, FrPageHeadings, frPageUpdates, readFrDetail } from '../builders/srs/templates/pages/fr.tpl'
 import { COMPLEXITIES, FrItem, isComplexity, Priority, RawContent, SectionUpdate, SectionUpdateOutcome, SrsAdapter } from '../builders/srs/types'
 import { LineStatus, parseTicketNumber, plannedStatus, rewriteChangesLine, UpdateSections, VersionChangeLine, versionLineState, writeChangeLine, writeChangesLine } from './change-lines'
+import { RefsChange } from './fr-references'
 import { parseFrChanges } from './spawn/page-content'
 import { ExistingSrsTicket, findTicketsForFr, ReconciliationRequirement } from './spawn/reconciliation'
 import { parseFrPageTitle } from './tree/fr-title'
@@ -37,7 +38,10 @@ const FIELD_LABELS: Record<FrChangeField, string> = {
   requestBody: 'request body',
   securityRationale: 'security rationale',
   acceptanceCriteria: 'acceptance criteria',
-  validationRules: 'validation rules'
+  validationRules: 'validation rules',
+  urRefs: 'UR references',
+  dsRefs: 'DS references',
+  tcRefs: 'TC references'
 }
 
 /**
@@ -80,6 +84,10 @@ export interface FrChanges {
   /** A full array replaces the list and keeps its order; `{ add, remove }` edits it. */
   acceptanceCriteria?: string[] | ListChange
   validationRules?: string[] | ListChange
+  /** The ids of the FR's references (#1056): a whole list replaces the references, `{ add, remove }` edits them. */
+  urRefs?: RefsChange
+  dsRefs?: RefsChange
+  tcRefs?: RefsChange
 }
 
 export interface UpdateFrPatch {

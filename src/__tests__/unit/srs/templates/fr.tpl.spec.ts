@@ -221,6 +221,44 @@ describe('frPageUpdates', () => {
   it('updates nothing for no field', () => {
     expect(frPageUpdates(fr, [], headings)).toEqual([])
   })
+
+  // #1056 — the references are listed in the Summary row and in the detail table
+  describe('the references', () => {
+    const linked: FrItem = { ...fr, urRefs: ['UR-AUTH-1', 'UR-AUTH-2'], dsRefs: [], tcRefs: ['TC-AUTH-1'] }
+
+    it('puts the reference cells of the fields amended in the Summary row, and one detail row for each', () => {
+      expect(frPageUpdates(linked, ['urRefs', 'tcRefs'], headings)).toEqual([
+        { kind: 'table-cells', heading: 'Summary', rowKey: 'FR-AUTH-01-01', cells: { 'Related UR': 'UR-AUTH-1, UR-AUTH-2', 'Related TC': 'TC-AUTH-1' } },
+        { kind: 'table-cells', heading: 'FR-AUTH-01-01 — Sign in', rowKey: 'Related UR', cells: { Value: 'UR-AUTH-1, UR-AUTH-2' } },
+        { kind: 'table-cells', heading: 'FR-AUTH-01-01 — Sign in', rowKey: 'Related TC', cells: { Value: 'TC-AUTH-1' } }
+      ])
+    })
+
+    it('writes the em-dash placeholder for a list of references emptied', () => {
+      expect(frPageUpdates(linked, ['dsRefs'], headings)).toEqual([
+        { kind: 'table-cells', heading: 'Summary', rowKey: 'FR-AUTH-01-01', cells: { 'Related DS': '—' } },
+        { kind: 'table-cells', heading: 'FR-AUTH-01-01 — Sign in', rowKey: 'Related DS', cells: { Value: '—' } }
+      ])
+    })
+
+    it('keeps the references in the one Summary update of a title or a priority, in the order of the columns', () => {
+      const [summary] = frPageUpdates(linked, ['urRefs', 'title'], headings)
+
+      expect(summary).toEqual({
+        kind: 'table-cells',
+        heading: 'Summary',
+        rowKey: 'FR-AUTH-01-01',
+        cells: { Requirement: 'Sign in with SSO', 'Related UR': 'UR-AUTH-1, UR-AUTH-2' }
+      })
+    })
+
+    it('names a column of the Summary table of an FR page that renderFrPage writes', () => {
+      const page = renderFrPage({ parentEpicPageId: 'v', fr: linked })
+      const summary = page.blocks.find((block): block is TableBlock => block.kind === 'table')!
+
+      expect(summary.header).toEqual(['ID', 'Requirement', 'Priority', 'Related UR', 'Related DS', 'Related TC'])
+    })
+  })
 })
 
 // #1445 — the Changes section is what the spawner reads to know an FR was amended for a ticket
