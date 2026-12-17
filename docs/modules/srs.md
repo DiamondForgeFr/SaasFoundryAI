@@ -235,9 +235,8 @@ The token is created at https://www.notion.so/my-integrations ; the integration 
 - **Local-markdown backend** — file-system backend for teams that want SRS in git instead of a SaaS
 - **Migration command** — `sf srs migrate` to port an existing SRS across backends (#187)
 - **Freshness scoring** — `srs-cli.sh eval` returns a drift report comparing the SRS to the codebase (#202)
-- **Editing a UR / DS / TC / NFR, and the references of an FR, in place** — an existing FR is changed in place by `update-fr` (its page, the version and feature FR tables, one change line); the other
-  requirement types, deletion, and an FR's `urRefs` / `dsRefs` / `tcRefs` (which are also listed in the UR, DS and TC tables, [#1056](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1056)) are
-  not supported yet
+- **Editing a UR / DS / TC / NFR in place** — an existing FR is changed in place by `update-fr` (its page, the version and feature FR tables, the Related FR cells of the UR, DS and TC rows its
+  references name, one change line); the other requirement types and deletion are not supported yet
 - **Re-syncing a spawned Story after its FR is amended** — the Story keeps the text the FR had when it was spawned, and `update-fr` names it in its `followUps`
   ([#1057](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1057)); an `srs:update` ticket files the Story that says what changed with `spawn --amendment`
 

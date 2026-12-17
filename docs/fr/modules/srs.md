@@ -165,8 +165,8 @@ Le token se crée dans les intégrations Notion. Partagez explicitement l'intég
 - backends Confluence et Markdown local ;
 - migration d'une SRS entre backends ;
 - score de fraîcheur face au code ;
-- modification sur place d'un UR, DS, TC ou NFR, et des références d'une FR (`urRefs`, `dsRefs`, `tcRefs`, [#1056](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1056)), et suppression : une
-  FR existante se modifie sur place avec `update-fr` ;
+- modification sur place d'un UR, DS, TC ou NFR, et suppression : une FR existante se modifie sur place avec `update-fr`, références comprises (`urRefs`, `dsRefs`, `tcRefs`), dont les cellules Related
+  FR des lignes UR, DS et TC suivent ;
 - mise à jour d'une Story déjà générée quand sa FR est modifiée ([#1057](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1057)) : elle garde le texte de la FR à sa génération, et `update-fr` la
   nomme dans `followUps` ; un ticket `srs:update` crée la Story qui dit ce qui a changé avec `spawn --amendment`.
 

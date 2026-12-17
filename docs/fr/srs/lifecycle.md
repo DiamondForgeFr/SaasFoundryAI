@@ -136,15 +136,18 @@ Il présente un diff et attend `accept`, `edit` ou `reject`. L'acceptation appel
 ### Modifier une FR existante
 
 Une révision de FR n'est pas ajoutée comme élément de conception : elle est appliquée à la FR là où elle est listée, avec un correctif `update-fr` qui désigne l'identifiant de la FR et les champs qui
-changent (`title`, `description`, `priority`, `complexity`, `endpoint`, `requestBody`, `securityRationale`, `acceptanceCriteria`, `validationRules`). La page de la FR (ses tableaux Summary et
-Field/Value, et pour un nouveau titre sa section et le titre de la page), le tableau des FR de sa version et celui de sa fonctionnalité affichent les nouvelles valeurs, et une ligne est ajoutée à «
-What changed in this version » de la version. Le contrat d'adaptateur a une mise à jour sur place (`SrsAdapter.updateSections`) pour cela, implémentée pour Notion ; un backend qui ne l'a pas est
-refusé avec le code 5 et rien n'est écrit.
+changent (`title`, `description`, `priority`, `complexity`, `endpoint`, `requestBody`, `securityRationale`, `acceptanceCriteria`, `validationRules`, et les références `urRefs`, `dsRefs`, `tcRefs`). La
+page de la FR (ses tableaux Summary et Field/Value, et pour un nouveau titre sa section et le titre de la page), le tableau des FR de sa version et celui de sa fonctionnalité affichent les nouvelles
+valeurs, et une ligne est ajoutée à « What changed in this version » de la version. Un changement de références atteint aussi les tableaux UR, DS et TC de la fonctionnalité : la cellule Related FR de
+chaque ligne qu'un identifiant nomme suit. Le contrat d'adaptateur a une mise à jour sur place (`SrsAdapter.updateSections`) pour cela, implémentée pour Notion ; un backend qui ne l'a pas est refusé
+avec le code 5 et rien n'est écrit.
 
 - **Prévisualiser d'abord** : `srs-cli.sh apply-update --dry-run < patch.json` affiche l'ancienne et la nouvelle valeur de chaque cellule et la ligne de changement, sans rien écrire. L'agent le montre
   avant de demander l'application.
-- **Refusé avant toute écriture** : un identifiant de FR inconnu ou en double, une page de FR qui ne peut pas recevoir le changement, un correctif vide, un champ inconnu, et les références (`urRefs`,
-  `dsRefs`, `tcRefs`), qui sont aussi listées dans les tableaux des UR, DS et TC ([#1056](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1056)).
+- **Refusé avant toute écriture** : un identifiant de FR inconnu ou en double, une page de FR qui ne peut pas recevoir le changement, un correctif vide, un champ inconnu, et une référence vers un
+  identifiant qu'aucune ligne du tableau UR, DS ou TC de la fonctionnalité ne liste.
+- **Références** : `urRefs`, `dsRefs` et `tcRefs` prennent la liste entière (qui fixe toutes les lignes de ce tableau) ou `{ "add": […], "remove": […] }` (qui ne touche que les lignes nommées). Une
+  référence que la page de la FR porte mais qu'aucune ligne ne liste est conservée, et le `notPlaced` du résultat le dit.
 - **Rejouable** : une cellule déjà à sa valeur est laissée telle quelle et la ligne de changement n'est pas écrite deux fois. Une écriture qui s'arrête en cours de route sort avec le code 6 et affiche
   `applied`, `pending` et `before` ; appliquer de nouveau le même correctif la termine.
 - **La Story garde son ancien texte** : une Story déjà générée depuis la FR n'est pas réécrite ([#1057](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1057)) ; le `followUps` du résultat la

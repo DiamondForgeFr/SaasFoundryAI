@@ -101,17 +101,30 @@ le tableau manque, et le signale.
 }
 ```
 
-`changes` peut contenir `title`, `description`, `priority` (`P1`, `P2` ou `P3`), `complexity`, `endpoint`, `requestBody`, `securityRationale`, `acceptanceCriteria` et `validationRules`. Une liste
-prend le tableau entier, qui la remplace en gardant son ordre, ou `{ "add": […], "remove": […] }`, qui la modifie : `remove` désigne le texte exact d’une entrée, une entrée déjà présente n’est pas
-ajoutée une seconde fois, et une entrée absente de la liste produit seulement un avertissement.
+`changes` peut contenir `title`, `description`, `priority` (`P1`, `P2` ou `P3`), `complexity`, `endpoint`, `requestBody`, `securityRationale`, `acceptanceCriteria`, `validationRules` et les références
+`urRefs`, `dsRefs` et `tcRefs`. Une liste prend le tableau entier, qui la remplace en gardant son ordre, ou `{ "add": […], "remove": […] }`, qui la modifie : `remove` désigne le texte exact d’une
+entrée, une entrée déjà présente n’est pas ajoutée une seconde fois, et une entrée absente de la liste produit seulement un avertissement.
 
 Un critère s’adresse aussi par son identifiant, `AC-<n>` : l’étiquette qui l’ouvre, sinon sa position dans la liste. `{ "replace": [{ "id": "AC-2", "text": "…" }] }` le reformule là où il se trouve,
 il garde donc sa place, `{ "remove": [{ "id": "AC-3" }] }` retire un critère étiqueté, et `add` ajoute à la fin. Un identifiant que la liste ne contient pas est refusé.
 
+Les références portent les identifiants des exigences utilisateur (`UR-…`), des spécifications de conception (`DS-…`) et des cas de test (`TC-…`) de la FR. Elles prennent les deux mêmes formes : le
+tableau entier, qui fixe la liste (`[]` la vide), ou `{ "add": […], "remove": […] }`. Les identifiants sont nettoyés et mis en majuscules, un identifiant d’une autre catégorie (un `DS-…` dans
+`urRefs`) est refusé, et il n’y a pas de `replace` : un identifiant ne se reformule pas.
+
+```json
+{ "kind": "update-fr", "frId": "FR-AEX-014", "changes": { "urRefs": { "add": ["UR-AEX-3"], "remove": ["UR-AEX-2"] } } }
+```
+
 La FR change là où elle est listée, et rien n’est ajouté comme élément séparé :
 
 - la page de la FR : son tableau Summary et son tableau Field/Value, et pour un nouveau titre son titre de section et le titre de la page ;
-- le tableau des FR de la version qui contient la FR, et celui de sa fonctionnalité (ils affichent le titre et la priorité) ;
+- le tableau des FR de la version qui contient la FR, et celui de sa fonctionnalité (ils affichent le titre et la priorité ; celui de la fonctionnalité affiche aussi les cellules Related UR et Related
+  DS, mais n’a pas de colonne Related TC) ;
+- pour les références, la cellule Related FR des lignes UR, DS et TC de la page de la fonctionnalité, qui nomment les FR qui pointent vers elles : la FR rejoint les lignes qu’un `add` nomme ou que
+  contient un tableau entier, et quitte celles qu’un `remove` nomme. Un tableau entier retire aussi la FR de toutes les autres lignes de ce tableau, quel que soit l’auteur du lien, pour que ses liens
+  se lisent pareil des deux côtés ; `add` et `remove` ne touchent aucune autre ligne. Une cellule Related FR est réécrite en texte brut : une mention ou un lien qu’on y a mis à la main est perdu, ce
+  que `--dry-run` montre ;
 - une ligne dans la liste « What changed in this version » de la version qui contient la FR : le `change` du correctif, ou `Amends <id> — <titre> (<champs>)`. `versionPageId` l’inscrit à la place sur
   une autre version de la même fonctionnalité, pour une FR d’une version antérieure modifiée pendant des travaux ultérieurs.
 
@@ -136,17 +149,21 @@ ces lignes.
 
 Ce qu’il refuse, avec le code `2` et sans rien écrire : un identifiant de FR qu’aucune page ne porte ou que plusieurs pages portent (`pageId` désigne celle à modifier), un `pageId` ou un
 `versionPageId` qui ne convient pas, une page de FR qui ne peut pas recevoir le changement (page écrite avant l’existence de la ligne Complexity, ou modifiée à la main), un correctif vide, un champ
-inconnu, une valeur hors de `P1`–`P3` ou des niveaux de complexité, et `id`, `group` ainsi que les références `urRefs`, `dsRefs` et `tcRefs` — changer une référence suppose aussi de changer les
-tableaux des UR, DS et TC qui la listent, ce qui est un suivi ([#1056](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1056)). Un backend dont l’adaptateur ne sait pas modifier une page
-existante sort avec le code `5` et n’écrit rien ; Notion le sait. `--dry-run` appartient à `update-fr` et `update-epic` : un correctif `add-*` avec `--dry-run` sort avec le code `2` au lieu d’écrire.
+inconnu, une valeur hors de `P1`–`P3` ou des niveaux de complexité, `id` et `group`, ainsi qu’une référence vers un identifiant qu’aucune ligne du tableau UR, DS ou TC de la fonctionnalité ne liste
+(un identifiant d’une autre fonctionnalité est refusé aussi, puisque seule la page de la fonctionnalité de la FR est lue). Un identifiant que la page de la FR liste déjà mais qu’aucune ligne ne liste
+(écrit avant, ou à la main) est conservé à la place, et le `notPlaced` du résultat dit que sa cellule Related FR n’est pas mise à jour ; un identifiant retiré n’a pas besoin d’être une ligne. Un
+backend dont l’adaptateur ne sait pas modifier une page existante sort avec le code `5` et n’écrit rien ; Notion le sait. `--dry-run` appartient à `update-fr` et `update-epic` : un correctif `add-*`
+avec `--dry-run` sort avec le code `2` au lieu d’écrire.
 
 On peut le rejouer sans risque. Une cellule déjà à sa valeur est laissée telle quelle et la ligne de changement n’est pas écrite deux fois : appliquer deux fois le même correctif n’écrit rien la
-seconde fois. La page de la FR est écrite en premier, puis le tableau de la version, celui de la fonctionnalité et la ligne de changement, de sorte que l’historique ne déclare jamais un changement que
-les tableaux n’ont pas. Une écriture qui s’arrête en cours de route sort avec le code `6` et affiche `applied`, `pending` et `before` ; appliquer de nouveau le même correctif la termine, et un
-correctif dont les `changes` sont ce `before` revient en arrière.
+seconde fois. La page de la FR est écrite en premier, puis le tableau de la version, celui de la fonctionnalité, les lignes UR, DS et TC et la ligne de changement, de sorte que l’historique ne déclare
+jamais un changement que les tableaux n’ont pas. Une écriture qui s’arrête en cours de route sort avec le code `6` et affiche `applied`, `pending` et `before` ; appliquer de nouveau le même correctif
+la termine, et un correctif dont les `changes` sont ce `before` revient en arrière (les références reviennent en tableaux entiers). Les cellules Related FR sont posées d’après le correctif, jamais
+comparées à la page de la FR : une écriture qui s’est arrêtée après celle de la page de la FR laisse donc bien des lignes à terminer.
 
 La Story déjà générée depuis la FR garde le texte qu’avait la FR : elle n’est pas réécrite ([#1057](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1057)). Le `followUps` du résultat la nomme,
-et pour un ticket `srs:update`, `spawn --amendment` crée la Story qui dit ce qui a changé.
+et pour un ticket `srs:update`, `spawn --amendment` crée la Story qui dit ce qui a changé. Un changement de `tcRefs` seul n’a pas de `followUps` : la Story montre les exigences utilisateur et les
+références de conception, pas les cas de test.
 
 ### Modifier une fonctionnalité ou une version
 

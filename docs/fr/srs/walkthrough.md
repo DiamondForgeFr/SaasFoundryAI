@@ -236,11 +236,11 @@ Vérifiez `NOTION_API_TOKEN`, le partage explicite de la page racine et l'accès
 
 Une Story produit doit provenir de sa page FR via le spawner. Le bypass est réservé aux tickets réellement méta, avec une raison explicite.
 
-### Les références d'une FR, ou un UR / DS / TC, n'ont pas été modifiés
+### Un UR / DS / TC, ou une référence de FR, n'a pas été modifié
 
-`apply-update` ajoute un UR, FR, DS, TC ou NFR et modifie sur place une FR qui existe (section 9). Il ne modifie pas les références d'une FR (`urRefs`, `dsRefs`, `tcRefs`, qui sont aussi listées dans
-les tableaux des UR, DS et TC — [#1056](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1056)), ni un UR, DS, TC ou NFR qui existe déjà. Un correctif qui demande le premier est refusé avec le
-code 2 et rien n'est écrit ; faites ces changements à la main pendant la prochaine revue humaine.
+`apply-update` ajoute un UR, FR, DS, TC ou NFR et modifie sur place une FR qui existe, références comprises (`urRefs`, `dsRefs`, `tcRefs` ; section 9). Il ne modifie pas un UR, DS, TC ou NFR qui
+existe déjà, et une référence vers un identifiant qu'aucune ligne du tableau UR, DS ou TC de la fonctionnalité ne liste est refusée avec le code 2 sans rien écrire : ajoutez d'abord la ligne, ou
+faites le changement à la main pendant la prochaine revue humaine.
 
 ## Et ensuite ?
 
