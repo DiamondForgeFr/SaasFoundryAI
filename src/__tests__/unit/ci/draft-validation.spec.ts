@@ -96,4 +96,53 @@ describe('pre-push validation policy', () => {
     expect(result.status).toBe(1)
     expect(result.stdout).toContain('Tag v1.2.3 already exists')
   })
+
+  // #1401 — rc-X.Y.Z holds the public X.Y.Z or a release candidate X.Y.Z-N of it, and nothing else
+  describe('a release candidate on its RC branch', () => {
+    const push = (branch: string, version: string, tagExit = '2') => {
+      writeFileSync(join(dir, 'package.json'), JSON.stringify({ version }))
+      return spawnSync('bash', [join(ROOT, '.husky/pre-push'), 'origin', 'unused'], { cwd: dir, env: { ...env(branch), SF_TEST_TAG_EXIT: tagExit }, encoding: 'utf8' })
+    }
+
+    it.each(['1.2.3-1', '1.2.3-2', '1.2.3-10'])('accepts %s, and says its tag publishes under next from this branch', (version) => {
+      const result = push('rc-1.2.3', version)
+      expect(result.status).toBe(0)
+      expect(result.stdout).toContain(`Release candidate ${version} is committed and v${version} is still available.`)
+      expect(result.stdout).toContain(`Tag this head v${version} on this branch to publish it to npm under next`)
+      expect(result.stdout).not.toContain('Create the tag only after this RC is merged')
+      expect(readFileSync(calls, 'utf8')).toBe('')
+    })
+
+    it('keeps saying that the public version is tagged after the merge', () => {
+      const result = push('rc-1.2.3', '1.2.3')
+      expect(result.status).toBe(0)
+      expect(result.stdout).toContain('RC version is committed and v1.2.3 is still available.')
+      expect(result.stdout).toContain('Create the tag only after this RC is merged')
+      expect(result.stdout).not.toContain('under next')
+    })
+
+    it.each(['1.2.3-0', '1.2.3-01', '1.2.3-x', '1.2.3-beta.1', '1.2.3-1.2', '1.2.3-1-2', '1.2.3-', '1.2.3+build', '1.2.4-1', '1.2.2-1', '1.2.30', '1.2.30-1', '1.2.3.4', '1.2'])(
+      'refuses %s, which is neither 1.2.3 nor a release candidate of it',
+      (version) => {
+        const result = push('rc-1.2.3', version)
+        expect(result.status).toBe(1)
+        expect(result.stdout).toContain(`Release version mismatch: rc-1.2.3 expects 1.2.3 or a release candidate 1.2.3-N (N from 1), package.json contains ${version}.`)
+        expect(result.stdout).toContain('npm version 1.2.3-1 --no-git-tag-version')
+      }
+    )
+
+    it('refuses a candidate whose tag already exists, and asks for the next number', () => {
+      const result = push('rc-1.2.3', '1.2.3-2', '0')
+      expect(result.status).toBe(1)
+      expect(result.stdout).toContain('Tag v1.2.3-2 already exists')
+      expect(result.stdout).toContain('N above 2')
+    })
+
+    it('gives a branch that carries a prerelease of its own no candidate: only the exact version', () => {
+      expect(push('rc-1.2.3-beta.1', '1.2.3-beta.1').status).toBe(0)
+      const result = push('rc-1.2.3-beta.1', '1.2.3-beta.1-1')
+      expect(result.status).toBe(1)
+      expect(result.stdout).toContain('Release version mismatch: rc-1.2.3-beta.1 expects 1.2.3-beta.1, package.json contains 1.2.3-beta.1-1.')
+    })
+  })
 })

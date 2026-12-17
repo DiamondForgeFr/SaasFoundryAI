@@ -150,5 +150,34 @@ describe.each(SHELLS.flatMap((shell) => HOOK_DIRS.map((hookDir) => [shell, hookD
       expect(run.status).toBe(1)
       expect(run.stdout).toContain('Tag v1.0.0 already exists on origin')
     })
+
+    // #1401 — rc-X.Y.Z also holds a release candidate X.Y.Z-N of its version, which is published under next from the branch
+    it('pre-push accepts a release candidate of the rc-* version, and says its tag publishes under next', () => {
+      checkout('rc-1.0.0')
+      writeFileSync(path.join(repo, 'package.json'), JSON.stringify({ version: '1.0.0-1' }))
+      const run = runHook('pre-push', 'origin', remote)
+      expect(run.stderr).toBe('')
+      expect(run.status).toBe(0)
+      expect(run.stdout).toContain('Release candidate 1.0.0-1 is committed and v1.0.0-1 is still available.')
+      expect(run.stdout).toContain('to publish it to npm under next')
+    })
+
+    it.each(['1.0.0-0', '1.0.0-01', '1.0.0-x', '1.0.0-1.2', '1.0.1-1', '1.0.0+build'])('pre-push refuses %s on rc-1.0.0: it is neither 1.0.0 nor a release candidate of it', (version) => {
+      checkout('rc-1.0.0')
+      writeFileSync(path.join(repo, 'package.json'), JSON.stringify({ version }))
+      const run = runHook('pre-push', 'origin', remote)
+      expect(run.status).toBe(1)
+      expect(run.stdout).toContain(`Release version mismatch: rc-1.0.0 expects 1.0.0 or a release candidate 1.0.0-N (N from 1), package.json contains ${version}.`)
+    })
+
+    it('pre-push refuses a release candidate whose tag is already published', () => {
+      checkout('rc-1.0.0')
+      writeFileSync(path.join(repo, 'package.json'), JSON.stringify({ version: '1.0.0-1' }))
+      git(repo, 'tag', 'v1.0.0-1')
+      git(repo, 'push', '-q', 'origin', 'v1.0.0-1')
+      const run = runHook('pre-push', 'origin', remote)
+      expect(run.status).toBe(1)
+      expect(run.stdout).toContain('Tag v1.0.0-1 already exists on origin')
+    })
   }
 })
