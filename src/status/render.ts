@@ -10,6 +10,7 @@ import type { WorkflowConfig, WorkflowStatus } from '../types'
 import type { StatusCli, StatusDelegation, StatusDependencyScan, StatusLocalCi, StatusMoltenScan, StatusReport, StatusRouting, StatusRoutingState } from './collect'
 import { renderLinesAgent, renderLinesHuman } from './lines-render'
 import type { Precondition, PreconditionStatus } from './preconditions'
+import { releaseChannelOf } from './release-channel'
 
 export interface RenderPayload {
   report: StatusReport
@@ -346,7 +347,8 @@ export function renderJson(payload: RenderPayload): string {
     localCiGate: report.localCiGate ?? null,
     // Additive (#1386): the dependency scan the project declares in its manifest and in .molten/project.json, null without a manifest
     dependencyScan: report.dependencyScan ?? null,
-    // Additive (#1103): the CLI that produced the report and, in the CLI's own repository, how its build stands
+    // Additive (#1103): the CLI that produced the report and, in the CLI's own repository, how its build stands.
+    // Additive (#1401): `cli.release`, the npm channel of a published package (`latest` or `next`) and, with the network, the dist-tags the registry answered (`null` when it did not).
     cli: report.cli ?? null,
     // Additive (#1442): the report of `sf workflow line list --json` with the open pull requests of each line, null for a project with no line besides its working branch
     lines: report.lines ?? null,
@@ -370,9 +372,11 @@ export function renderJson(payload: RenderPayload): string {
 /**
  * The CLI that produced the report (#1103): its version and where it comes from, so a session sees which CLI
  * answered. The rules for reading the report are not part of it; they live in the project instructions.
+ * A release candidate says its npm channel (#1401): `next` is not the one `npm install` follows by default.
  */
 export function cliSummary(cli: StatusCli): string {
-  return cli.channel.channel === 'package' ? `${cli.version} (package)` : describeCliVersion(cli.version, cli.channel)
+  if (cli.channel.channel !== 'package') return describeCliVersion(cli.version, cli.channel)
+  return releaseChannelOf(cli.version) === 'next' ? `${cli.version} (package, next channel)` : `${cli.version} (package)`
 }
 
 /**

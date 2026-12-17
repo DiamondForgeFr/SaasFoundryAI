@@ -163,6 +163,21 @@ describe('the CLI that produced the report (#1103)', () => {
     expect(renderClaudeFriendly(payload(cli))).toContain('- cli: 1.1.0 (package)')
   })
 
+  // #1401 — a release candidate follows the next channel, which `npm install` does not follow by default
+  it('names the next channel of a release candidate, and only that one', () => {
+    const candidate = { version: '1.6.0-1', channel: { channel: 'package' as const }, sourceRepository: false }
+    expect(cliSummary(candidate)).toBe('1.6.0-1 (package, next channel)')
+    expect(renderClaudeFriendly(payload(candidate))).toContain('- cli: 1.6.0-1 (package, next channel)')
+    expect(stripVTControlCharacters(renderHuman(payload(candidate)))).toContain('CLI: 1.6.0-1 (package, next channel)')
+    expect(cliSummary({ version: '1.6.0', channel: { channel: 'package' as const }, sourceRepository: false })).toBe('1.6.0 (package)')
+    expect(cliSummary({ version: '1.6.0-1', channel: { channel: 'checkout' as const, path: '/src/sf' }, sourceRepository: true })).toBe('1.6.0-1 (development checkout: /src/sf)')
+  })
+
+  it('carries the release channel in the JSON render, additively', () => {
+    const cli = { version: '1.6.0-1', channel: { channel: 'package' as const }, sourceRepository: false, release: { channel: 'next' as const, distTags: { latest: '1.5.0', next: '1.6.0-1' } } }
+    expect(JSON.parse(renderJson(payload(cli))).cli.release).toEqual({ channel: 'next', distTags: { latest: '1.5.0', next: '1.6.0-1' } })
+  })
+
   it('names a development checkout with its path and commit', () => {
     const cli = { version: '1.1.0', channel: { channel: 'checkout' as const, path: '/src/sf', commit: 'abc1234' }, sourceRepository: true }
     expect(cliSummary(cli)).toBe('1.1.0 (development checkout: /src/sf @ abc1234)')
