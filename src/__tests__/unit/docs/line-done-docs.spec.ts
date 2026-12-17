@@ -128,7 +128,7 @@ describe('the skill and the Jira adapter study', () => {
     ['scaffolds/skills-templates/workflow/statuses-solo/5-done.md', '.claude/skills/sf-workflow/statuses/5-done.md'],
     ['scaffolds/skills-templates/workflow/statuses/7-done.md', undefined]
   ])('say in %s that Done accepts a merge into the working branch or into the ticket line', (template, copy) => {
-    expect(flat(read(template))).toContain('merged into the configured working branch or its line')
+    expect(flat(read(template))).toContain('merged into the working branch or its line')
     if (copy) expect(read(copy)).toBe(read(template))
   })
 
