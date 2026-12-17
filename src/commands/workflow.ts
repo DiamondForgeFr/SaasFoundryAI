@@ -133,6 +133,8 @@ function showUsage() {
   console.log('      [--json] [--no-network] [--fetch] [--timeout <s>]  As JSON, without asking the ticket tool, after fetching origin, or with a time limit per call')
   console.log('  line gate <freeze|release>  Check that the milestone of a line holds no open ticket before it is frozen or released (exit 0, 2 refused, 1 unknown)')
   console.log('      [<version|branch>] [--ticket <id>] [--json] [--timeout <s>]  The version or branch, the release ticket to leave out, as JSON, or with a time limit per call')
+  console.log('  line create                 Cut a line on origin and protect it: --milestone <version>, --stream <name> [--label <label>], or --freeze [<version>] (gated)')
+  console.log('      [--ticket <id>] [--dry-run] [--timeout <s>]  The release ticket to leave out of the gate, print the plan and change nothing, or a time limit per call')
   console.log('  save <name>                 Save as global template')
   console.log()
   console.log(chalk.bold('Global template commands:'))

@@ -487,13 +487,13 @@ export async function readProtection(input: ProtectionInput): Promise<Protection
 
   // the release line, when it is not the line being created: read only, set when a release is frozen
   if (kind !== 'release') {
-    const state =
-      ownedRelease === null
-        ? `not protected yet: ruleset "${RELEASE_RULESET_NAME}" is set when a release is frozen (sf workflow line create --freeze)`
-        : satisfies(ownedRelease, desired.release)
-          ? `ruleset "${RELEASE_RULESET_NAME}" exists`
-          : `ruleset "${RELEASE_RULESET_NAME}" exists and does not set everything it should`
-    plan.lines.push({ subject: releaseGlob, text: ownedRelease !== null && satisfies(ownedRelease, desired.release) ? 'refuses force pushes' : 'is not protected by us yet', detail: state })
+    if (ownedRelease === null) {
+      plan.lines.push({ subject: releaseGlob, text: 'not protected yet', detail: `ruleset "${RELEASE_RULESET_NAME}" is set when a release is frozen (sf workflow line create --freeze)` })
+    } else if (satisfies(ownedRelease, desired.release)) {
+      plan.lines.push({ subject: releaseGlob, text: 'refuses force pushes', detail: `ruleset "${RELEASE_RULESET_NAME}" exists` })
+    } else {
+      plan.lines.push({ subject: releaseGlob, text: 'not fully protected', detail: `ruleset "${RELEASE_RULESET_NAME}" exists and does not set everything it should: a freeze brings it up to date` })
+    }
   }
 
   // the working branch: read only (D11)

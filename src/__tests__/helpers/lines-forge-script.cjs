@@ -72,9 +72,10 @@ if (process.argv[2] === '--pre-receive') {
   for (const line of input) {
     const [oldSha, newSha, ref] = line.split(' ')
     if (!ref || !ref.startsWith('refs/heads/')) continue
-    log(dir, 'hook.log', `${ZERO.test(oldSha) ? 'create' : ZERO.test(newSha) ? 'delete' : 'update'} ${ref}`)
-    if (ZERO.test(oldSha) || ZERO.test(newSha)) continue
+    // whether a rule that refuses force pushes already covers the ref when it is pushed: a spec reads it to know what came first
     const refuses = effectiveRules(state, ref).some((rule) => rule.type === 'non_fast_forward')
+    log(dir, 'hook.log', `${ZERO.test(oldSha) ? 'create' : ZERO.test(newSha) ? 'delete' : 'update'} ${ref} protected=${refuses ? 'yes' : 'no'}`)
+    if (ZERO.test(oldSha) || ZERO.test(newSha)) continue
     if (!refuses) continue
     const ancestor = spawnSync('git', ['merge-base', '--is-ancestor', oldSha, newSha])
     if (ancestor.status !== 0) {

@@ -433,8 +433,8 @@ describe('protection of a line', () => {
 
       expect(without.lines[1]).toEqual({
         subject: 'rc-*',
-        text: 'is not protected by us yet',
-        detail: 'not protected yet: ruleset "SaaSFoundry lines: release" is set when a release is frozen (sf workflow line create --freeze)'
+        text: 'not protected yet',
+        detail: 'ruleset "SaaSFoundry lines: release" is set when a release is frozen (sf workflow line create --freeze)'
       })
 
       seedRuleset(stub, { name: RELEASE_RULESET_NAME, conditions: { ref_name: { include: ['refs/heads/rc-*'] } }, rules: [NON_FAST_FORWARD] })
