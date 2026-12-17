@@ -1,9 +1,12 @@
 import chalk from 'chalk'
 
+import { streamLabelError, type LineCreateRequest } from '../lines/create'
 import { GATE_ACTIONS, GATE_TICKET_PATTERN, renderMilestoneGate, runMilestoneGate, type GateAction, type MilestoneGateRun } from '../lines/gate'
 import { DEFAULT_MILESTONE_TIMEOUT_MS } from '../lines/milestones'
 import { plainText, renderLines } from '../lines/render'
 import { readLines } from '../lines/resolve'
+import { STREAM_NAME_PATTERN } from '../lines/settings'
+import { parseVersionTitle } from '../lines/version'
 import type { SaaSFoundryManifest } from '../types'
 
 /**
@@ -47,8 +50,27 @@ export const GATE_USAGE = [
   '  milestones for the version). Exit 1: the gate could not tell (not knowing refuses), or the command is misused. It changes nothing.'
 ].join('\n')
 
+export const CREATE_USAGE = [
+  'Usage: sf workflow line create --milestone <version> [--dry-run] [--timeout <s>]',
+  '       sf workflow line create --stream <name> [--label <label>] [--dry-run] [--timeout <s>]',
+  '       sf workflow line create --freeze [<version>] [--ticket <id>] [--dry-run] [--timeout <s>]',
+  '',
+  '  --milestone  Cut the milestone line of a version (milestone/<version>) from the line before it in release order, else from the working branch',
+  '  --stream     Cut the line of a stream (stream/<name>) from the working branch, create its label and declare it in workflow.lines.streams',
+  '  --freeze     Cut the release line (rc-<version>) from the working branch, only once the milestone gate passes (nothing is cut otherwise)',
+  '  <version>    --freeze: the version to freeze (1.6.0 or v1.6.0); the active milestone of the working branch when absent',
+  '  --ticket     --freeze: the release ticket, open inside its own milestone, so that neither it nor what holds it keeps the gate from passing',
+  '  --label      --stream: the label the tickets of the stream carry (default stream:<name>); the manifest records it, and base-branch matches it',
+  '  --dry-run    Read everything and print the plan: nothing is pushed, protected, labelled or written',
+  `  --timeout    Seconds each call to the ticket tool may take, 1 to ${MAX_TIMEOUT_SECONDS} (default ${DEFAULT_MILESTONE_TIMEOUT_MS / 1000}); a call that is not done is reported, not waited for`,
+  '',
+  '  Exit 0: the line exists on origin with the protection it needs. Exit 2: a rule refused it and nothing was changed (the gate, a version that',
+  '  is not after the active one, a line that is already open). Exit 1: misuse, it could not tell, or a step failed after another succeeded:',
+  '  the report says what is in place, and a rerun finishes the rest (every step is idempotent).'
+].join('\n')
+
 /** What `sf workflow line` and `sf workflow line help` print: every subcommand, the one that lists first. */
-export const LINE_HELP = `${LINE_USAGE}\n\n${GATE_USAGE}`
+export const LINE_HELP = `${LINE_USAGE}\n\n${GATE_USAGE}\n\n${CREATE_USAGE}`
 
 export interface LineListOptions {
   json: boolean
@@ -133,6 +155,105 @@ export function parseGateArgs(args: string[]): ParsedGateArgs {
     else options.target = arg
   }
   return { ok: true, options }
+}
+
+export interface LineCreateOptions {
+  request: LineCreateRequest
+  dryRun: boolean
+  timeoutSeconds: number
+}
+
+export type ParsedCreateArgs = { ok: true; options: LineCreateOptions } | { ok: false; error: string; usage: boolean }
+
+/** The value of `--name <value>` or `--name=<value>`, and how many arguments it took; a value that is the next option is none. */
+function optionValue(args: string[], index: number, name: string): { value: string | undefined; used: number } {
+  const arg = args[index]
+  if (arg.startsWith(`${name}=`)) return { value: arg.slice(name.length + 1), used: 1 }
+  const next = args[index + 1]
+  return next === undefined || next.startsWith('--') ? { value: undefined, used: 1 } : { value: next, used: 2 }
+}
+
+/**
+ * The arguments after `sf workflow line create`: exactly one of `--milestone <version>`, `--stream <name>` and `--freeze [<version>]`,
+ * then the options that belong to it (`--label` to a stream, `--ticket` to a freeze), `--dry-run` and `--timeout` in any order. A version
+ * and a stream name are checked here, so that a misuse is known before git or the ticket tool is asked anything.
+ */
+export function parseCreateArgs(args: string[]): ParsedCreateArgs {
+  const fail = (error: string, usage = false): ParsedCreateArgs => ({ ok: false, error, usage })
+  let milestone: string | undefined
+  let stream: string | undefined
+  let freeze = false
+  let label: string | undefined
+  let releaseTicket: string | undefined
+  let dryRun = false
+  let timeoutSeconds = DEFAULT_MILESTONE_TIMEOUT_MS / 1000
+  const positional: string[] = []
+  const modes: string[] = []
+
+  for (let index = 0; index < args.length; ) {
+    const arg = args[index]
+    const named = (name: string): boolean => arg === name || arg.startsWith(`${name}=`)
+    if (arg === '--dry-run') {
+      dryRun = true
+      index += 1
+    } else if (arg === '--freeze') {
+      freeze = true
+      modes.push('--freeze')
+      index += 1
+    } else if (named('--timeout')) {
+      const { value, used } = optionValue(args, index, '--timeout')
+      index += used
+      const seconds = parseTimeout(value)
+      if (seconds === null) return fail(`--timeout takes a whole number of seconds from 1 to ${MAX_TIMEOUT_SECONDS}, got ${value === undefined ? 'nothing' : JSON.stringify(value)}.`)
+      timeoutSeconds = seconds
+    } else if (named('--milestone') || named('--stream') || named('--label') || named('--ticket')) {
+      const name = ['--milestone', '--stream', '--label', '--ticket'].find((candidate) => named(candidate))!
+      const { value, used } = optionValue(args, index, name)
+      index += used
+      if (value === undefined || value === '') return fail(`${name} takes a value, got ${value === undefined ? 'nothing' : JSON.stringify(value)}.`)
+      if (name === '--milestone') {
+        milestone = value
+        modes.push(name)
+      } else if (name === '--stream') {
+        stream = value
+        modes.push(name)
+      } else if (name === '--label') label = value
+      else {
+        if (!GATE_TICKET_PATTERN.test(value)) return fail(`--ticket takes the identifier of the release ticket (a GitHub number or a Jira key), got ${JSON.stringify(value)}.`)
+        releaseTicket = value
+      }
+    } else if (arg.startsWith('-')) return fail(`Unknown option for \`sf workflow line create\`: ${arg}`, true)
+    else {
+      positional.push(arg)
+      index += 1
+    }
+  }
+
+  if (modes.length === 0) return fail('Name what to create: --milestone <version>, --stream <name> or --freeze.', true)
+  if (modes.length > 1)
+    return fail(
+      new Set(modes).size === 1 ? `${modes[0]} was given twice: create one line at a time.` : `${[...new Set(modes)].join(' and ')} cannot be used together: create one line at a time.`,
+      true
+    )
+  if (positional.length > 1 || (positional.length === 1 && !freeze)) return fail(`Unexpected argument for \`sf workflow line create\`: ${positional[freeze ? 1 : 0]}`, true)
+  if (label !== undefined && stream === undefined) return fail('--label is for --stream only: it is the label the tickets of the stream carry.', true)
+  if (releaseTicket !== undefined && !freeze) return fail('--ticket is for --freeze only: it is the release ticket that the milestone gate leaves out.', true)
+
+  if (milestone !== undefined) {
+    if (parseVersionTitle(milestone) === null) return fail(`${JSON.stringify(milestone)} is not a version: name the version of the milestone, such as 1.8.0 or v1.8.0.`)
+    return { ok: true, options: { request: { kind: 'milestone', version: milestone }, dryRun, timeoutSeconds } }
+  }
+  if (stream !== undefined) {
+    if (!STREAM_NAME_PATTERN.test(stream)) {
+      return fail(`${JSON.stringify(stream)} is not a stream name: use lower-case letters and digits, joined by one ".", "_" or "-", such as skylode or skylode-2.`)
+    }
+    const problem = label === undefined ? null : streamLabelError(label)
+    if (problem !== null) return fail(`${JSON.stringify(label)} is not a label: ${problem}.`)
+    return { ok: true, options: { request: { kind: 'stream', name: stream, ...(label === undefined ? {} : { label }) }, dryRun, timeoutSeconds } }
+  }
+  const [version] = positional
+  if (version !== undefined && parseVersionTitle(version) === null) return fail(`${JSON.stringify(version)} is not a version: name the version to freeze, such as 1.6.0 or v1.6.0.`)
+  return { ok: true, options: { request: { kind: 'freeze', ...(version === undefined ? {} : { version }), ...(releaseTicket === undefined ? {} : { releaseTicket }) }, dryRun, timeoutSeconds } }
 }
 
 /** `sf workflow line gate …`: the verdict is the exit code (0 pass, 2 refused, 1 unknown) and is printed whatever it is. */

@@ -1,5 +1,5 @@
 import { DEFAULT_MILESTONE_TIMEOUT_MS } from '../../../lines/milestones'
-import { GATE_USAGE, LINE_HELP, LINE_USAGE, MAX_TIMEOUT_SECONDS, parseGateArgs, parseLineArgs } from '../../../commands/workflow-line'
+import { CREATE_USAGE, GATE_USAGE, LINE_HELP, LINE_USAGE, MAX_TIMEOUT_SECONDS, parseCreateArgs, parseGateArgs, parseLineArgs } from '../../../commands/workflow-line'
 
 // #1433 (FR-LINES-002) — the arguments of `sf workflow line list`, before anything is read.
 
@@ -158,8 +158,93 @@ describe('GATE_USAGE and LINE_HELP', () => {
     expect(GATE_USAGE).toContain('It changes nothing.')
   })
 
-  it('prints the usage of `list` first, as it always did, and the gate after it', () => {
+  it('prints the usage of `list` first, as it always did, then the gate and the creation', () => {
     expect(LINE_HELP.startsWith(LINE_USAGE)).toBe(true)
-    expect(LINE_HELP.endsWith(GATE_USAGE)).toBe(true)
+    expect(LINE_HELP).toBe(`${LINE_USAGE}\n\n${GATE_USAGE}\n\n${CREATE_USAGE}`)
+  })
+})
+
+// #1437 (FR-LINES-006) — the arguments of `sf workflow line create`, before git or the ticket tool is asked anything.
+describe('parseCreateArgs', () => {
+  const defaults = { dryRun: false, timeoutSeconds: DEFAULT_MILESTONE_TIMEOUT_MS / 1000 }
+
+  it('reads --milestone with a version, with or without a leading v, and with = or a space', () => {
+    expect(parseCreateArgs(['--milestone', '1.8.0'])).toEqual({ ok: true, options: { request: { kind: 'milestone', version: '1.8.0' }, ...defaults } })
+    expect(parseCreateArgs(['--milestone=v1.8.0'])).toEqual({ ok: true, options: { request: { kind: 'milestone', version: 'v1.8.0' }, ...defaults } })
+  })
+
+  it('reads --stream with a name, and --label when it is given', () => {
+    expect(parseCreateArgs(['--stream', 'skylode'])).toEqual({ ok: true, options: { request: { kind: 'stream', name: 'skylode' }, ...defaults } })
+    expect(parseCreateArgs(['--label', 'area: sky', '--stream=skylode'])).toEqual({ ok: true, options: { request: { kind: 'stream', name: 'skylode', label: 'area: sky' }, ...defaults } })
+  })
+
+  it('reads --freeze alone, with a version, and with the release ticket', () => {
+    expect(parseCreateArgs(['--freeze'])).toEqual({ ok: true, options: { request: { kind: 'freeze' }, ...defaults } })
+    expect(parseCreateArgs(['--freeze', '1.6.0'])).toEqual({ ok: true, options: { request: { kind: 'freeze', version: '1.6.0' }, ...defaults } })
+    expect(parseCreateArgs(['1.6.0', '--ticket=1437', '--freeze'])).toEqual({ ok: true, options: { request: { kind: 'freeze', version: '1.6.0', releaseTicket: '1437' }, ...defaults } })
+    expect(parseCreateArgs(['--freeze', '--ticket', 'ABC-12'])).toMatchObject({ ok: true, options: { request: { kind: 'freeze', releaseTicket: 'ABC-12' } } })
+  })
+
+  it('reads --dry-run and --timeout in any order', () => {
+    expect(parseCreateArgs(['--dry-run', '--freeze', '--timeout', '30'])).toEqual({ ok: true, options: { request: { kind: 'freeze' }, dryRun: true, timeoutSeconds: 30 } })
+    expect(parseCreateArgs(['--milestone', '1.8.0', '--timeout=600', '--dry-run'])).toMatchObject({ ok: true, options: { dryRun: true, timeoutSeconds: 600 } })
+  })
+
+  it.each([
+    [[], 'Name what to create: --milestone <version>, --stream <name> or --freeze.'],
+    [['--milestone', '1.8.0', '--stream', 'skylode'], '--milestone and --stream cannot be used together: create one line at a time.'],
+    [['--freeze', '--milestone', '1.8.0'], '--freeze and --milestone cannot be used together: create one line at a time.'],
+    [['--milestone', '1.8.0', '--milestone', '1.9.0'], '--milestone was given twice: create one line at a time.'],
+    [['--milestone', '1.8.0', '1.9.0'], 'Unexpected argument for `sf workflow line create`: 1.9.0'],
+    [['--stream', 'skylode', 'extra'], 'Unexpected argument for `sf workflow line create`: extra'],
+    [['--freeze', '1.6.0', '1.7.0'], 'Unexpected argument for `sf workflow line create`: 1.7.0'],
+    [['--yaml'], 'Unknown option for `sf workflow line create`: --yaml'],
+    [['--milestone', '1.8.0', '--json'], 'Unknown option for `sf workflow line create`: --json'],
+    [['--milestone', '1.8.0', '--no-protect'], 'Unknown option for `sf workflow line create`: --no-protect'],
+    [['--milestone', '1.8.0', '--label', 'x'], '--label is for --stream only: it is the label the tickets of the stream carry.'],
+    [['--freeze', '--label', 'x'], '--label is for --stream only: it is the label the tickets of the stream carry.'],
+    [['--milestone', '1.8.0', '--ticket', '1'], '--ticket is for --freeze only: it is the release ticket that the milestone gate leaves out.'],
+    [['--stream', 'skylode', '--ticket', '1'], '--ticket is for --freeze only: it is the release ticket that the milestone gate leaves out.']
+  ])('refuses %j with its usage', (args, error) => {
+    expect(parseCreateArgs(args)).toEqual({ ok: false, error, usage: true })
+  })
+
+  it.each([
+    [['--milestone'], '--milestone takes a value, got nothing.'],
+    [['--milestone', '--dry-run'], '--milestone takes a value, got nothing.'],
+    [['--milestone='], '--milestone takes a value, got "".'],
+    [['--stream'], '--stream takes a value, got nothing.'],
+    [['--freeze', '--label'], '--label takes a value, got nothing.'],
+    [['--milestone', 'next'], '"next" is not a version: name the version of the milestone, such as 1.8.0 or v1.8.0.'],
+    [['--milestone', '1.8'], '"1.8" is not a version: name the version of the milestone, such as 1.8.0 or v1.8.0.'],
+    [['--freeze', 'next'], '"next" is not a version: name the version to freeze, such as 1.6.0 or v1.6.0.'],
+    [['--stream', 'Skylode'], '"Skylode" is not a stream name: use lower-case letters and digits, joined by one ".", "_" or "-", such as skylode or skylode-2.'],
+    [['--stream', 'sky/lode'], '"sky/lode" is not a stream name: use lower-case letters and digits, joined by one ".", "_" or "-", such as skylode or skylode-2.'],
+    [['--stream', 'skylode', '--label', 'a,b'], '"a,b" is not a label: a label holds no comma and no control character.'],
+    [['--stream', 'skylode', '--label', 'x'.repeat(51)], `"${'x'.repeat(51)}" is not a label: a label holds at most 50 characters.`],
+    [['--freeze', '--ticket', '$(id)'], '--ticket takes the identifier of the release ticket (a GitHub number or a Jira key), got "$(id)".'],
+    [['--freeze', '--ticket'], '--ticket takes a value, got nothing.'],
+    [['--freeze', '--timeout', '0'], '--timeout takes a whole number of seconds from 1 to 600, got "0".'],
+    [['--freeze', '--timeout'], '--timeout takes a whole number of seconds from 1 to 600, got nothing.']
+  ])('refuses %j, and says what it got, without the usage', (args, error) => {
+    expect(parseCreateArgs(args)).toEqual({ ok: false, error, usage: false })
+  })
+
+  it('takes the next argument as the value, never the next option: --milestone --stream is no version', () => {
+    expect(parseCreateArgs(['--milestone', '--stream', 'skylode'])).toEqual({ ok: false, error: '--milestone takes a value, got nothing.', usage: false })
+  })
+})
+
+describe('CREATE_USAGE', () => {
+  it('names every form on its first lines, and what --dry-run changes', () => {
+    const lines = CREATE_USAGE.split('\n')
+
+    expect(lines[0]).toBe('Usage: sf workflow line create --milestone <version> [--dry-run] [--timeout <s>]')
+    expect(lines[1]).toBe('       sf workflow line create --stream <name> [--label <label>] [--dry-run] [--timeout <s>]')
+    expect(lines[2]).toBe('       sf workflow line create --freeze [<version>] [--ticket <id>] [--dry-run] [--timeout <s>]')
+    expect(CREATE_USAGE).toContain('nothing is pushed, protected, labelled or written')
+    expect(CREATE_USAGE).toContain('Exit 0')
+    expect(CREATE_USAGE).toContain('Exit 2')
+    expect(CREATE_USAGE).toContain('Exit 1')
   })
 })
