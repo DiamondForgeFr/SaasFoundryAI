@@ -135,6 +135,41 @@ describe('scripts/release-notes.mjs (#904)', () => {
     expect(notes('v1.0.1')).toMatchObject({ status: 2 })
   })
 
+  // #1401 — a release candidate X.Y.Z-N has a section of its own, and it never reads the section of the public X.Y.Z
+  describe('a release candidate', () => {
+    beforeEach(() => {
+      writeFileSync(
+        join(dir, 'docs/changelog.md'),
+        '# Changelog\n\n## [Unreleased]\n\n## [1.6.0] - 2026-12-31\n\n- The public release.\n\n## [1.6.0-2] - 2026-12-10\n\n- The second candidate.\n\n## [1.6.0-1] - 2026-12-01\n\n- The first candidate.\n\n## [1.5.0] - 2026-11-01\n\n- Before.\n\n## [1.7.0-1]\n'
+      )
+    })
+
+    it('prints its own section and the install command of its exact version', () => {
+      const run = notes('1.6.0-1')
+
+      expect(run.status).toBe(0)
+      expect(run.stdout).toContain('- The first candidate.')
+      expect(run.stdout).not.toContain('The second candidate.')
+      expect(run.stdout).toContain('Install: `npm install -g saasfoundryai-cli@1.6.0-1`')
+      expect(run.stdout).toContain('/blob/v1.6.0-1/docs/changelog.md')
+    })
+
+    it('never reads the section of the public version, nor the reverse', () => {
+      expect(notes('1.6.0').stdout).toContain('- The public release.')
+      expect(notes('1.6.0').stdout).not.toContain('candidate')
+      expect(notes('1.6.0-2').stdout).toContain('- The second candidate.')
+      expect(notes('1.6.0-2').stdout).not.toContain('The first candidate.')
+    })
+
+    it('refuses a candidate without a section, with an empty one, or a version that is no candidate', () => {
+      expect(notes('1.6.0-3')).toMatchObject({ status: 1, stderr: expect.stringContaining('has no "## [1.6.0-3]" section') })
+      expect(notes('1.7.0-1')).toMatchObject({ status: 1, stderr: expect.stringContaining('is empty') })
+      for (const version of ['1.6.0-0', '1.6.0-01', '1.6.0-beta', '1.6.0-rc.1', '1.6.0-1.2', 'v1.6.0-1']) {
+        expect(notes(version)).toMatchObject({ status: 2 })
+      }
+    })
+  })
+
   it('finds the section of the release this repository has shipped', () => {
     const run = spawnSync(process.execPath, [resolve(root, 'scripts/release-notes.mjs'), '1.0.0'], { encoding: 'utf8' })
     expect(run.status).toBe(0)
