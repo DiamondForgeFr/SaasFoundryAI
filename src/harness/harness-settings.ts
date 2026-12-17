@@ -90,12 +90,17 @@ export const HARNESS_REVOKED_COMMANDS: readonly string[] = ['Bash(sf agents outc
  * Then the choices that are the developer's (#1387): whose dependency scan the project runs (`sf security scan keep|replace|clear`), and
  * which declaration stands when `.molten/project.json` differs (`sf security declare --molten …`). They ask, and the guard hook refuses
  * them to a delegated agent, as it refuses the delegation consent (`tool-call-guard.ts`).
+ *
+ * And the creation of a line (#1437): `sf workflow line create` pushes a branch to origin and writes the rulesets that protect it, which
+ * are the developer's and the session's to do. It asks, whatever its flags are: a pattern cannot say "not `--dry-run`", and a plan that
+ * is read first is read by a person who is there. The guard hook refuses the forms that change something to a delegated agent.
  */
 export const HARNESS_ASK_COMMANDS: readonly string[] = [
   ...['--record', '--retry-of'].flatMap((flag) => [`Bash(sf agents route ${flag}*)`, `Bash(sf agents route * ${flag}*)`]),
   ...['keep', 'replace', 'clear'].flatMap((action) => [`Bash(sf security scan ${action})`, `Bash(sf security scan ${action} *)`]),
   'Bash(sf security declare --molten*)',
-  'Bash(sf security declare * --molten*)'
+  'Bash(sf security declare * --molten*)',
+  'Bash(sf workflow line create*)'
 ]
 
 /**

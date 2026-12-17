@@ -106,7 +106,8 @@
       "Bash(sf security scan clear)",
       "Bash(sf security scan clear *)",
       "Bash(sf security declare --molten*)",
-      "Bash(sf security declare * --molten*)"
+      "Bash(sf security declare * --molten*)",
+      "Bash(sf workflow line create*)"
     ]
   }
 }

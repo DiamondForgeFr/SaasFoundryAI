@@ -24,8 +24,8 @@ warning; a line missing from origin refuses the pull request.
 Its work is the RC branch (`workflow.branchNaming.release`) and that branch's pull request into the release branch: the title names the ticket (`chore(#<ticket>): …`) and the body has one line that
 reads exactly `Closes #<ticket>`. Move the ticket while both exist:
 
-- **In progress** when the RC branch is cut (once `sf workflow line gate freeze <version> --ticket <N>` passes), **AI testing** once it is pushed, **In review** when its pull request is ready (the
-  listener moves a ticket already in AI testing).
+- **In progress** when the RC branch is cut (`sf workflow line create --freeze --ticket <N>`, gated), **AI testing** once it is pushed, **In review** when its pull request is ready (the listener moves
+  a ticket already in AI testing).
 - After the merge, with a merge commit, synchronize the release branch back into the working branch with a pull request that closes no ticket, merged by the developer with `gh pr merge <N> --merge`:
   name the method, because the GitHub button keeps the last one used, and a rebase or squash of identical trees merges nothing.
 - Then **Done**. Its guard ignores a synchronization pull request that did not merge the release commit and requires exactly one that did.
