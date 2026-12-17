@@ -257,7 +257,15 @@ On **accept**, Claude runs the same patch without `--dry-run`. The FR page, the 
 line, and nothing is appended. Applying the patch a second time writes nothing. If the write stops midway the command exits 6 and prints what is applied and what is pending; running it again finishes
 the job.
 
-The Story already spawned for the FR (#43) keeps the text the FR had when it was spawned. The result's `followUps` names it, and you update its body by hand.
+The Story already spawned for the FR (#43) keeps the text the FR had when it was spawned. The result's `followUps` names it and the command that brings it back in line, so Claude previews that too:
+
+```bash
+.claude/skills/sf-srs/scripts/srs-cli.sh resync-story --fr FR-AUTH-001 --dry-run
+```
+
+It reports, for the Story, which sections it would rewrite (the Objective and the Acceptance Criteria here), which it would hold because someone wrote in them, and the comment it would post. On
+**accept**, Claude runs it without `--dry-run`. In Backlog the Story is rewritten and the change is recorded in a comment first; once it has moved on, the Story is only commented. If #43 was spawned
+before this existed, it carries no sync marker and the dry run says so.
 
 ## Drafting from an existing codebase
 

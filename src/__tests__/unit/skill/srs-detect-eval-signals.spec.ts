@@ -88,7 +88,8 @@ describe('sf-srs detect-eval-signals --classify contract (#280)', () => {
     expect(rules.patch_shape.kind).toContain('update-fr')
     expect(rules.patch_shape.update_fr).toContain('"kind": "update-fr"')
     expect(rules.patch_shape.update_fr).toContain('--dry-run')
-    expect(rules.scope_limits_v1.update_fr).toMatch(/#1057/)
+    expect(rules.scope_limits_v1.update_fr).toContain('`sf srs resync-story --fr <id> --dry-run`')
+    expect(rules.scope_limits_v1.update_fr).not.toContain('keeps its old text')
     expect(JSON.stringify(rules)).not.toMatch(/ADD-only|Tracked in #945/)
   })
 

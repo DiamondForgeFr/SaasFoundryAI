@@ -64,10 +64,14 @@ async function seed(): Promise<Srs> {
     versionItems: {
       urs: [
         { id: 'UR-AEX-1', narrative: 'See what was delegated', version: VERSION_TITLE, group: 'Ledger' },
-        { id: 'UR-AEX-2', narrative: 'Route by cost', version: VERSION_TITLE, group: 'Routing' }
+        { id: 'UR-AEX-2', narrative: 'Route by cost', version: VERSION_TITLE, group: 'Routing' },
+        { id: 'UR-AEX-3', narrative: 'Cap the cost per step', version: VERSION_TITLE, group: 'Routing' }
       ],
-      dsItems: [{ id: 'DS-AEX-1', title: 'Cost table', version: VERSION_TITLE }],
-      tcItems: [],
+      dsItems: [
+        { id: 'DS-AEX-1', title: 'Cost table', version: VERSION_TITLE },
+        { id: 'DS-AEX-2', title: 'Tier ceiling', version: VERSION_TITLE }
+      ],
+      tcItems: [{ id: 'TC-AEX-1', title: 'Routes by cost', version: VERSION_TITLE }],
       nfrItems: []
     }
   })
@@ -403,6 +407,54 @@ describe('sf srs resync-story', () => {
 
       expect(sectionOf(board.get('1017').body, 'Context (User Requirements)')).toContain('See the thread with the PO')
       expect(sectionOf(board.get('1017').body, 'Objective')).toBe('Routes by the cost of delivering a ticket.')
+    })
+
+    it('follows the references of the FR: a user requirement gained brings its narrative, a design specification changed its title', async () => {
+      await spawnInto()
+      await amend({ urRefs: { add: ['UR-AEX-3'] }, dsRefs: ['DS-AEX-2'] })
+
+      const { code, json } = await resync()
+
+      expect(code).toBe(0)
+      const body = board.get('1017').body
+      expect(sectionOf(body, 'Context (User Requirements)')).toContain('- **UR-AEX-3** — Cap the cost per step')
+      expect(sectionOf(body, 'Context (User Requirements)')).toContain('- **UR-AEX-2** — Route by cost')
+      expect(sectionOf(body, 'Design References')).toContain('DS-AEX-2')
+      expect(sectionOf(body, 'Design References')).not.toContain('DS-AEX-1')
+      expect(json.stories[0].sections.filter((section: { outcome: string }) => section.outcome === 'rewritten').map((section: { field: string }) => section.field)).toEqual(['context', 'design'])
+    })
+
+    it('finds nothing to do when only the test cases of the FR changed: a Story shows none', async () => {
+      await spawnInto()
+      await amend({ tcRefs: ['TC-AEX-1'] })
+
+      const { code, json } = await resync()
+
+      expect(code).toBe(0)
+      expect(board.writes).toEqual([])
+      expect(json.stories[0]).toMatchObject({ body: { status: 'unchanged' }, comment: { status: 'none' } })
+    })
+
+    it('holds the title when the developer renamed the ticket, and still rewrites the sections', async () => {
+      await spawnInto({ title: 'FR-AEX-014: Routing, as the team calls it' })
+      await amend({ title: 'Routing by delivery cost' })
+
+      const { json } = await resync()
+
+      expect(board.get('1017').title).toBe('FR-AEX-014: Routing, as the team calls it')
+      expect(json.stories[0].title).toMatchObject({ outcome: 'held', reason: 'edited since the last sync' })
+      expect(lastComment()).toContain('**Title**')
+    })
+
+    it('reads a body that GitHub returns with CRLF line endings as the one spawn filed', async () => {
+      const story = await spawnInto()
+      story.body = story.body.replace(/\n/g, '\r\n')
+
+      const { code, json } = await resync()
+
+      expect(code).toBe(0)
+      expect(board.writes).toEqual([])
+      expect(json.stories[0].sections.every((section: { outcome: string }) => section.outcome === 'unchanged')).toBe(true)
     })
 
     it('rewrites a Story that is not on the board: nothing has started', async () => {

@@ -150,8 +150,9 @@ avec le code 5 et rien n'est écrit.
   référence que la page de la FR porte mais qu'aucune ligne ne liste est conservée, et le `notPlaced` du résultat le dit.
 - **Rejouable** : une cellule déjà à sa valeur est laissée telle quelle et la ligne de changement n'est pas écrite deux fois. Une écriture qui s'arrête en cours de route sort avec le code 6 et affiche
   `applied`, `pending` et `before` ; appliquer de nouveau le même correctif la termine.
-- **La Story garde son ancien texte** : une Story déjà générée depuis la FR n'est pas réécrite ([#1057](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1057)) ; le `followUps` du résultat la
-  nomme.
+- **La Story se remet en phase à part** : une Story déjà générée depuis la FR garde l'ancien texte jusqu'à ce que `sf srs resync-story --fr <id>` la remette en phase ; le `followUps` du résultat nomme
+  la Story et la commande. En Backlog, elle est réécrite là où le SRS a écrit et que personne n'a modifié depuis, et ce que le développeur a écrit est retenu et cité dans un commentaire ; à partir du
+  statut suivant, un commentaire seulement. Lancez-la d'abord avec `--dry-run`. Voir [`sf srs`](/fr/cli/sf-srs#remettre-en-phase-une-story-apres-l-amendement-de-sa-fr).
 - **Un critère par son identifiant** : `acceptanceCriteria` accepte `{ "replace": [{ "id": "AC-2", "text": "…" }] }` : le critère est reformulé là où il se trouve, et `AC-<n>` est sa propre étiquette,
   sinon sa position.
 

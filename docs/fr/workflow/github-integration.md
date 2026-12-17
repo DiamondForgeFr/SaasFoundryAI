@@ -31,21 +31,24 @@ parcours exige des documents et garde-fous écrits par l'équipe avant utilisati
 
 Toutes les interactions passent par `.claude/skills/sf-tool-github-projects/github-projects-cli.sh` :
 
-| Commande                                  | Rôle                                                                   |
-| ----------------------------------------- | ---------------------------------------------------------------------- |
-| `create-subtask <parent> <titre> [corps]` | Créer une sous-issue et établir sa relation native avec le parent      |
-| `status <ticket>`                         | Lire le statut Projects V2                                             |
-| `update-status <ticket> <statut>`         | Modifier le statut selon les options du tableau                        |
-| `set-complexity <ticket> <niveau>`        | Remplacer le label de complexité                                       |
-| `get-complexity <ticket>`                 | Lire le niveau actuel                                                  |
-| `get-ticket <ticket>`                     | Lire le titre et le corps                                              |
-| `create-pr <ticket> --draft`              | Ouvrir ou réutiliser la PR brouillon de validation fonctionnelle       |
-| `draft-pr <ticket>`                       | Remettre en brouillon une PR prête pour un nouveau test                |
-| `create-pr <ticket>`                      | Créer ou préparer la PR pour la revue de code                          |
-| `create-pr <ticket> --base <branche>`     | Ouvrir la PR vers cette branche (une ligne), pas vers la cible des PR  |
-| `milestone of <ticket>`                   | Imprimer le titre de la milestone du ticket                            |
-| `milestone open-tickets <nom> --json`     | Lister les tickets ouverts d'une milestone, pour la porte de milestone |
-| `list-incomplete-children <ticket>`       | Lister les enfants qui ne sont pas `Done`                              |
+| Commande                                                  | Rôle                                                                                  |
+| --------------------------------------------------------- | ------------------------------------------------------------------------------------- |
+| `create-subtask <parent> <titre> [corps]`                 | Créer une sous-issue et établir sa relation native avec le parent                     |
+| `status <ticket>`                                         | Lire le statut Projects V2                                                            |
+| `update-status <ticket> <statut>`                         | Modifier le statut selon les options du tableau                                       |
+| `set-complexity <ticket> <niveau>`                        | Remplacer le label de complexité                                                      |
+| `get-complexity <ticket>`                                 | Lire le niveau actuel                                                                 |
+| `get-ticket <ticket>`                                     | Lire le titre et le corps                                                             |
+| `get-ticket <ticket> --json`                              | Le lire à neuf en JSON : corps, état, labels, statut du tableau, commentaires         |
+| `edit-ticket <ticket> --title … --body-file <fichier\|->` | Réécrire son titre et son corps (le corps vient d'un fichier ou de l'entrée standard) |
+| `comment <ticket> <fichier\|->`                           | Poster un commentaire depuis un fichier ou l'entrée standard                          |
+| `create-pr <ticket> --draft`                              | Ouvrir ou réutiliser la PR brouillon de validation fonctionnelle                      |
+| `draft-pr <ticket>`                                       | Remettre en brouillon une PR prête pour un nouveau test                               |
+| `create-pr <ticket>`                                      | Créer ou préparer la PR pour la revue de code                                         |
+| `create-pr <ticket> --base <branche>`                     | Ouvrir la PR vers cette branche (une ligne), pas vers la cible des PR                 |
+| `milestone of <ticket>`                                   | Imprimer le titre de la milestone du ticket                                           |
+| `milestone open-tickets <nom> --json`                     | Lister les tickets ouverts d'une milestone, pour la porte de milestone                |
+| `list-incomplete-children <ticket>`                       | Lister les enfants qui ne sont pas `Done`                                             |
 
 Les noms de statut sont résolus à partir du tableau et du manifeste ; ils ne doivent pas être codés en dur dans l'orchestration.
 

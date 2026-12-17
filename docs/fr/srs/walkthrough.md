@@ -198,7 +198,15 @@ Après **acceptation**, l'agent lance le même correctif sans `--dry-run`. La pa
 What changed » de la version gagne une ligne, et rien n'est ajouté. Appliquer le correctif une seconde fois n'écrit rien. Si l'écriture s'arrête en cours de route, la commande sort avec le code 6 et
 affiche ce qui est appliqué et ce qui reste ; la relancer termine le travail.
 
-La Story déjà générée pour la FR (#43) garde le texte qu'avait la FR à sa génération. Le `followUps` du résultat la nomme, et vous mettez son corps à jour à la main.
+La Story déjà générée pour la FR (#43) garde le texte qu'avait la FR à sa génération. Le `followUps` du résultat la nomme, avec la commande qui la remet en phase ; l'agent la prévisualise donc aussi :
+
+```bash
+.claude/skills/sf-srs/scripts/srs-cli.sh resync-story --fr FR-AUTH-001 --dry-run
+```
+
+Elle indique, pour la Story, les sections qu'elle réécrirait (ici l'Objective et les Acceptance Criteria), celles qu'elle retiendrait parce que quelqu'un y a écrit, et le commentaire qu'elle
+posterait. Après **acceptation**, l'agent la lance sans `--dry-run`. En Backlog, la Story est réécrite et le changement est d'abord consigné dans un commentaire ; une fois qu'elle a avancé, elle
+reçoit seulement un commentaire. Si #43 a été générée avant cette commande, elle ne porte pas de marqueur de synchronisation et la simulation le dit.
 
 ## Rédiger depuis un code existant
 

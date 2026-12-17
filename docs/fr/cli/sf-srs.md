@@ -15,20 +15,21 @@ Le [module SRS](/fr/modules/srs) doit être installé et un backend doit être c
 
 ## Actions
 
-| Action         | Fonction                                                                                   |
-| -------------- | ------------------------------------------------------------------------------------------ |
-| `help`         | Afficher l'aide                                                                            |
-| `validate`     | Tester le backend configuré, ou vérifier une spécification hors ligne avec `--spec`        |
-| `browse`       | Lister en JSON les enfants directs d'une page parente                                      |
-| `draft`        | Produire un brouillon depuis des pages du backend ou une analyse du code                   |
-| `write`        | Appliquer un fichier de spécification `DraftCandidate[]` via l'adaptateur                  |
-| `versions`     | Lister les versions déclarées dans le SRS, source des propositions de périmètre de release |
-| `next-ids`     | Prochain numéro de version et prochains identifiants libres d’une fonctionnalité           |
-| `spawn`        | Transformer une page Epic en tickets                                                       |
-| `normalize`    | Énumérer les pages FR d'un Epic et créer les sous-tickets Story                            |
-| `apply-update` | Ajouter une exigence, ou modifier une FR, une fonctionnalité ou une version sur place      |
-| `eval`         | Mesurer l'actualité du SRS par rapport au code                                             |
-| `ticket-gate`  | Lire ou enregistrer les tickets que le CLI du board crée sans page SRS                     |
+| Action         | Fonction                                                                                    |
+| -------------- | ------------------------------------------------------------------------------------------- |
+| `help`         | Afficher l'aide                                                                             |
+| `validate`     | Tester le backend configuré, ou vérifier une spécification hors ligne avec `--spec`         |
+| `browse`       | Lister en JSON les enfants directs d'une page parente                                       |
+| `draft`        | Produire un brouillon depuis des pages du backend ou une analyse du code                    |
+| `write`        | Appliquer un fichier de spécification `DraftCandidate[]` via l'adaptateur                   |
+| `versions`     | Lister les versions déclarées dans le SRS, source des propositions de périmètre de release  |
+| `next-ids`     | Prochain numéro de version et prochains identifiants libres d’une fonctionnalité            |
+| `spawn`        | Transformer une page Epic en tickets                                                        |
+| `normalize`    | Énumérer les pages FR d'un Epic et créer les sous-tickets Story                             |
+| `apply-update` | Ajouter une exigence, ou modifier une FR, une fonctionnalité ou une version sur place       |
+| `resync-story` | Remettre en phase la Story générée depuis une FR avec la page de cette FR, une fois amendée |
+| `eval`         | Mesurer l'actualité du SRS par rapport au code                                              |
+| `ticket-gate`  | Lire ou enregistrer les tickets que le CLI du board crée sans page SRS                      |
 
 ### Détails
 
@@ -53,6 +54,7 @@ sf srs normalize [--feature <url-or-id>] [--version-name <name>] [--apply]
                  [--manifest <path>] [--root-page <id>]
 
 sf srs apply-update [--patch <path>] [--dry-run] [--manifest <path>]
+sf srs resync-story --fr <FR-ID> [--page <fr-page-id>] [--ticket <n>] [--dry-run] [--manifest <path>]
 sf srs eval [--path <dir>] [--root-page <id>] [--threshold <pct>] [--json] [--manifest <path>]
 
 sf srs ticket-gate [status] [--json]
@@ -143,7 +145,9 @@ ces lignes.
   "changes": [{ "page": "fr", "where": "FR page › Description", "before": "…", "after": "Routes by the cost of delivering a ticket, duration included." }],
   "changeLine": { "status": "would-add", "text": "Amends FR-AEX-014 — cost per delivered ticket", "versionTitle": "v1 — Routing" },
   "before": { "description": "…" },
-  "followUps": ["Story #1017 (open) was spawned from FR-AEX-014 and keeps the old text: edit its body by hand — …"]
+  "followUps": [
+    "Story #1017 (open) was spawned from FR-AEX-014 and keeps the old text: run `sf srs resync-story --fr FR-AEX-014 --dry-run` to see what it would change, then without --dry-run to bring it back in line."
+  ]
 }
 ```
 
@@ -161,9 +165,10 @@ jamais un changement que les tableaux n’ont pas. Une écriture qui s’arrête
 la termine, et un correctif dont les `changes` sont ce `before` revient en arrière (les références reviennent en tableaux entiers). Les cellules Related FR sont posées d’après le correctif, jamais
 comparées à la page de la FR : une écriture qui s’est arrêtée après celle de la page de la FR laisse donc bien des lignes à terminer.
 
-La Story déjà générée depuis la FR garde le texte qu’avait la FR : elle n’est pas réécrite ([#1057](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1057)). Le `followUps` du résultat la nomme,
-et pour un ticket `srs:update`, `spawn --amendment` crée la Story qui dit ce qui a changé. Un changement de `tcRefs` seul n’a pas de `followUps` : la Story montre les exigences utilisateur et les
-références de conception, pas les cas de test.
+La Story déjà générée depuis la FR garde le texte qu’avait la FR tant qu’elle n’est pas remise en phase : `apply-update` n’écrit jamais dans un ticket, puisque le développeur a pu y écrire. Le
+`followUps` du résultat nomme la Story et la commande qui la remet en phase, [`resync-story`](#remettre-en-phase-une-story-apres-l-amendement-de-sa-fr) ; pour un ticket `srs:update`,
+`spawn --amendment` crée la Story qui dit ce qui a changé. Un changement de `tcRefs` seul n’a pas de `followUps` : la Story montre les exigences utilisateur et les références de conception, pas les
+cas de test.
 
 ### Modifier une fonctionnalité ou une version
 
@@ -182,6 +187,78 @@ Le Scope et la Business Value d’une fonctionnalité ou d’une version se refo
 Le texte change là où il se trouve, et une ligne le consigne : dans « What changed in this version » de la version, ou dans la section Changes de la fonctionnalité. `ticket` est facultatif et fait ce
 qu’il fait pour une FR. `--dry-run` affiche l’ancien et le nouveau texte et n’écrit rien. Le correctif est refusé, avec le code `2` et sans rien écrire, pour une page FR, une page extérieure au SRS et
 une page sans cette section.
+
+### Remettre en phase une Story après l’amendement de sa FR
+
+```bash
+sf srs resync-story --fr <FR-ID> [--page <fr-page-id>] [--ticket <n>] [--dry-run] [--manifest <path>]
+```
+
+Une Story garde le texte qu’avait sa FR quand `spawn` l’a créée. `resync-story` lit la page de la FR telle qu’elle est maintenant (avec les narrations des exigences utilisateur et les titres de
+conception de la page de sa fonctionnalité) et la Story telle qu’elle est, puis remet la Story en phase sans prendre au développeur ce qu’il y a écrit. Elle sert aussi bien une page amendée avec
+`apply-update` qu’une page modifiée à la main. `--dry-run` lit tout et n’écrit rien ; appliquez quand le plan est bon. `--page` désigne la page de la FR quand plusieurs portent son identifiant.
+
+**Ce qu’elle change.** Le titre et les sections qui découlent de la FR : Objective, Context (User Requirements), Scope (Functional Requirements), Acceptance Criteria, Specifications, Constraints et
+Design References. Dependencies, le texte avant le premier titre et toute section que le modèle n’écrit pas ne sont jamais touchés, et une section absente de la Story n’est pas ajoutée. La priorité ne
+figure sur aucune Story : un changement de priorité ne change donc rien.
+
+**Ce qui distingue le texte du SRS de celui du développeur.** `spawn` termine chaque corps de Story par un marqueur, `<!-- sf-srs-story: FR-AEX-014 … -->`, qui porte l’empreinte de ce que le SRS a
+proposé pour chacune de ces parties. Une partie qui a toujours cette empreinte est réécrite. Une partie qui ne l’a plus a été écrite par quelqu’un : elle est **retenue**, laissée telle quelle, et le
+commentaire la cite à côté de ce que dit la page de la FR, pour que vous les fusionniez à la main. Une partie retenue le reste, sans rien redire, jusqu’à ce que le développeur l’aligne. Une Story
+créée avant le marqueur n’en a pas : une section est réécrite quand elle se lit comme le modèle l’écrit, l’Objective et les Constraints (du texte libre, dont on ne distingue pas une modification) sont
+toujours réécrits, l’ancien texte étant cité, et une section qui contient autre chose est retenue. La réécriture ajoute le marqueur.
+
+**Ce que décide le statut.** Seul le premier statut de `workflow.statuses` (Backlog avec le préréglage Solo) se lit comme « rien n’a commencé » :
+
+| La Story est…                                                                                   | `resync-story`…                                                                                                                    |
+| ----------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| dans le premier statut, ou absente du board                                                     | réécrit les parties que le SRS a écrites, retient les autres, et met à jour le label de complexité (voir plus bas)                 |
+| ouverte dans tout autre statut (In progress, AI testing, … un nom que le workflow ne liste pas) | n’y écrit rien et poste un commentaire qui dit ce que la page de la FR dit maintenant                                              |
+| fermée                                                                                          | la nomme dans la sortie et n’y touche pas. L’amendement d’un travail livré passe par un ticket `srs:update` et `spawn --amendment` |
+
+Sans `workflow.statuses` dans le manifest, il n’y a pas de premier statut à nommer : seule une Story absente du board est réécrite, les autres reçoivent un commentaire, et l’exécution le signale.
+
+**La trace.** Chaque changement est consigné dans un commentaire du ticket **avant** l’écriture du corps, avec le texte avant et après. Le commentaire s’ouvre par `<!-- sf-srs-story-sync: … -->`, un
+jeton par changement ; le dernier commentaire d’un mainteneur (`OWNER`, `MEMBER` ou `COLLABORATOR` : le dépôt peut être public) qui contient tous les jetons d’une exécution fait qu’une seconde
+exécution ne poste rien. Le ticket est relu juste avant l’écriture et refusé s’il a changé entre-temps.
+
+**Le label de complexité** n’est remplacé que dans le premier statut, et seulement tant qu’il est ce que le SRS a proposé en dernier : un label que le développeur a changé est conservé. Il est posé
+quand la Story n’en a pas. Une Story sans marqueur ne garde pas trace de ce qui a été proposé : son label est remplacé et le commentaire le dit. Après le premier statut, le commentaire nomme le
+nouveau niveau et l’appel `workflow-cli.sh retag`.
+
+**Quelle Story.** Le board est interrogé pour trouver le ticket qui porte la page de la FR, comme le fait `spawn`. Deux tickets ouverts sortent avec le code `2` : `--ticket <n>` désigne celui à
+remettre en phase, évite la recherche (qui peut avoir quelques minutes de retard sur un ticket neuf), et est refusé si ce ticket ne lie pas la page de la FR ou s’il est la Story d’un amendement. Un
+ticket fermé comme non planifié est ignoré.
+
+Toute lecture et toute écriture de ticket passent par `workflow-cli.sh` (`get-ticket <n> --json`, `edit-ticket <n> [--title <title>] [--body-file -]`, `comment <n> -` et `retag <n> <level>`), les
+textes arrivant sur l’entrée standard. Elles existent pour l’adaptateur GitHub Projects ; avec un autre, l’exécution sort avec le code `5` et n’écrit rien. Le code `5` couvre aussi un board ou un SRS
+illisible ; le code `6` est une écriture interrompue, avec `applied` et `pending` dans la sortie, et relancer la commande la termine sans reposter le commentaire.
+
+```json
+{
+  "kind": "resync-story",
+  "frId": "FR-AEX-014",
+  "frPage": "https://www.notion.so/…",
+  "dryRun": true,
+  "stories": [
+    {
+      "number": "1017",
+      "state": "OPEN",
+      "boardStatus": "Backlog",
+      "mode": "rewrite",
+      "modeReason": "in the \"Backlog\" status, the first of the workflow",
+      "sections": [
+        { "field": "objective", "heading": "Objective", "outcome": "would-rewrite" },
+        { "field": "criteria", "heading": "Acceptance Criteria", "outcome": "held", "reason": "edited since the last sync" },
+        { "field": "specs", "heading": "Specifications", "outcome": "unchanged" }
+      ],
+      "complexity": { "label": "complex", "proposed": "low", "action": "replace" },
+      "body": { "status": "would-write" },
+      "comment": { "status": "would-post" }
+    }
+  ]
+}
+```
 
 ### Générer des tickets
 
@@ -233,9 +310,9 @@ un tableau, les critères retirés cités. `--fr` restreint la Story aux FR qu�
   amendées (si elles dépendent de plusieurs versions, code `2` : passez `--version`). Un Epic Done, celui de la version ou celui que nomme `--ticket`, n’est jamais rouvert : l’exécution sort avec le
   code `10`, et `--ticket <epic ouvert>`, ou consigner le changement sur une version ultérieure, est l’issue. Sans Epic, elle sort aussi avec le code `10` : générez d’abord la version.
 - **Relance :** la Story dont le corps commence par le marqueur est réutilisée (deux Stories : code `10`), et une FR amendée après sa création est nommée dans la sortie, pour que vous l’ajoutiez à la
-  main ([#1057](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1057)). Un `--fr` qui nomme une FR sans ligne `Changed for #<n>` sort avec le code `2`. Le marqueur est du texte brut et le dépôt
-  peut être public : un ticket qui le porte n’est la Story que si un mainteneur l’a écrit, ou si le tableau de projet ou un Epic de la version le contient. Tout autre est nommé dans la sortie et
-  ignoré.
+  main (`resync-story` remet en phase la Story générée depuis une FR, pas celle d’un amendement). Un `--fr` qui nomme une FR sans ligne `Changed for #<n>` sort avec le code `2`. Le marqueur est du
+  texte brut et le dépôt peut être public : un ticket qui le porte n’est la Story que si un mainteneur l’a écrit, ou si le tableau de projet ou un Epic de la version le contient. Tout autre est nommé
+  dans la sortie et ignoré.
 - **Lectures :** les pages des versions d’abord ; leurs lignes `(#<n>)` nomment les FR, et seules ces pages FR sont lues. Quand aucune version ne liste le ticket, ou qu’une ligne ne nomme aucune FR,
   toutes les pages FR sont lues.
 - **Options :** `--reconciliation-plan` et `--bypass-reason` sont refusés (la Story est toujours créée avec `spawned-from-srs`). `--milestone` ajoute la Story seule à la release ; l’Epic garde la
@@ -252,15 +329,15 @@ un tableau, les critères retirés cités. `--fr` restreint la Story aux FR qu�
 
 Toutes les actions partagent le même contrat. Un script peut donc réagir à la cause plutôt qu'au texte d'un message :
 
-| Code | Signification                                                                                                   |
-| ---- | --------------------------------------------------------------------------------------------------------------- |
-| `0`  | succès                                                                                                          |
-| `2`  | entrée incorrecte                                                                                               |
-| `3`  | backend absent                                                                                                  |
-| `4`  | backend inconnu                                                                                                 |
-| `5`  | erreur d'exécution, ou backend qui ne sait pas modifier une page                                                |
-| `6`  | écriture partielle ; la sortie contient un `rollbackHint`, ou pour `update-fr` `applied`, `pending` et `before` |
-| `7`  | écriture réussie, mais l'effacement de `pendingIngestion` a échoué                                              |
+| Code | Signification                                                                                                                                                |
+| ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `0`  | succès                                                                                                                                                       |
+| `2`  | entrée incorrecte                                                                                                                                            |
+| `3`  | backend absent                                                                                                                                               |
+| `4`  | backend inconnu                                                                                                                                              |
+| `5`  | erreur d'exécution, ou backend qui ne sait pas modifier une page                                                                                             |
+| `6`  | écriture partielle ; la sortie contient un `rollbackHint`, ou pour `update-fr` `applied`, `pending` et `before` ; pour `resync-story` `applied` et `pending` |
+| `7`  | écriture réussie, mais l'effacement de `pendingIngestion` a échoué                                                                                           |
 
 Une option inconnue d'une action est une entrée incorrecte : l'action sort en `2` avant toute lecture ou écriture. `write` n'a pas de mode simulation : `sf srs validate --spec <path>` exécute, sans
 backend, les contrôles que `write` fait avant de créer la moindre page.
@@ -275,6 +352,11 @@ sf srs validate
 ```bash
 # Prévisualiser les tickets créés depuis cet Epic sans rien créer
 sf srs spawn --epic https://notion.so/... --dry-run
+```
+
+```bash
+# Ce que changerait la remise en phase de la Story d’une FR amendée, sans rien changer
+sf srs resync-story --fr FR-AEX-014 --dry-run
 ```
 
 ```bash

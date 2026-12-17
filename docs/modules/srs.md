@@ -117,13 +117,14 @@ The installer will:
 Every SRS operation is available as a deterministic `sf srs` command and through the installed agent skill. The agent path is useful when the task needs repository context or an explanation; the CLI
 path is useful for automation and inspection. Both resolve the same configured adapter and preserve the same preview and human-approval boundaries.
 
-| Goal                                       | CLI path                                       | Agent path                                                                                          |
-| ------------------------------------------ | ---------------------------------------------- | --------------------------------------------------------------------------------------------------- |
-| Check the configured specification backend | `sf srs validate`                              | “Check whether this project's SRS backend is ready, without changing it.”                           |
-| Draft requirements from the codebase       | `sf srs draft --from codebase --path .`        | “Draft the missing requirements from this codebase, then show me the proposal without applying it.” |
-| Preview tickets for an Epic                | `sf srs spawn --epic <url-or-id> --dry-run`    | “Preview the tickets this SRS Epic would create. Do not create them yet.”                           |
-| Apply an approved update                   | `sf srs apply-update --patch <path>`           | “Apply this approved SRS patch and report exactly what changed.”                                    |
-| Preview a change to an existing FR         | `sf srs apply-update --patch <path> --dry-run` | “Show me what this FR amendment would change in the SRS. Do not apply it yet.”                      |
+| Goal                                         | CLI path                                       | Agent path                                                                                          |
+| -------------------------------------------- | ---------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| Check the configured specification backend   | `sf srs validate`                              | “Check whether this project's SRS backend is ready, without changing it.”                           |
+| Draft requirements from the codebase         | `sf srs draft --from codebase --path .`        | “Draft the missing requirements from this codebase, then show me the proposal without applying it.” |
+| Preview tickets for an Epic                  | `sf srs spawn --epic <url-or-id> --dry-run`    | “Preview the tickets this SRS Epic would create. Do not create them yet.”                           |
+| Apply an approved update                     | `sf srs apply-update --patch <path>`           | “Apply this approved SRS patch and report exactly what changed.”                                    |
+| Preview a change to an existing FR           | `sf srs apply-update --patch <path> --dry-run` | “Show me what this FR amendment would change in the SRS. Do not apply it yet.”                      |
+| Preview the re-sync of an amended FR's Story | `sf srs resync-story --fr <id> --dry-run`      | “Show me what re-syncing the Story of this amended FR would change. Do not apply it yet.”           |
 
 Natural-language requests do not waive confirmation. Drafting, previewing and applying remain distinct actions, and the agent must wait at the same approval gates documented by the SRS lifecycle.
 
@@ -170,9 +171,15 @@ srs-cli.sh apply-update < patch.json
 # Preview an update-fr or update-epic patch first: the old → new value of every cell, nothing written
 srs-cli.sh apply-update --dry-run < patch.json
 
+# Bring the Story spawned from an amended FR back in line: preview first, nothing written
+srs-cli.sh resync-story --fr FR-AEX-014 --dry-run
+
 # (Coming soon, SUB-16) compute a freshness score across the SRS
 srs-cli.sh eval
 ```
+
+`apply-update` never writes to a ticket: the Story spawned from an amended FR keeps the old text until `resync-story` re-syncs it. It rewrites what the SRS wrote and no one has since, holds what the
+developer wrote, records every change in a comment, and only comments on a Story that is past the first status. See [`sf srs`](/cli/sf-srs#re-syncing-a-story-after-its-fr-is-amended).
 
 Every action honours a shared exit-code contract (`0` success, `2` bad input, `3` missing backend, `4` unknown backend, `5` runtime, `6` partial write, `7` pendingIngestion clear failed).
 `sf srs help` prints it, and the skill's [`SKILL.md`](https://github.com/DiamondForgeFr/SaasFoundryAI/blob/develop/.claude/skills/sf-srs/SKILL.md) says what an agent does when a write or a spawn exits
@@ -237,8 +244,6 @@ The token is created at https://www.notion.so/my-integrations ; the integration 
 - **Freshness scoring** — `srs-cli.sh eval` returns a drift report comparing the SRS to the codebase (#202)
 - **Editing a UR / DS / TC / NFR in place** — an existing FR is changed in place by `update-fr` (its page, the version and feature FR tables, the Related FR cells of the UR, DS and TC rows its
   references name, one change line); the other requirement types and deletion are not supported yet
-- **Re-syncing a spawned Story after its FR is amended** — the Story keeps the text the FR had when it was spawned, and `update-fr` names it in its `followUps`
-  ([#1057](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1057)); an `srs:update` ticket files the Story that says what changed with `spawn --amendment`
 
 ## Troubleshooting
 

@@ -76,13 +76,14 @@ L'installateur dépose les compétences, initialise la racine via `adapter.init(
 
 ## CLI et agent, mêmes garde-fous
 
-| Objectif                             | CLI                                            | Demande à l'agent                                                                      |
-| ------------------------------------ | ---------------------------------------------- | -------------------------------------------------------------------------------------- |
-| Vérifier le backend                  | `sf srs validate`                              | « Vérifie le backend SRS sans le modifier. »                                           |
-| Proposer depuis le code              | `sf srs draft --from codebase --path .`        | « Propose les exigences manquantes sans les appliquer. »                               |
-| Prévisualiser les tickets d'un Epic  | `sf srs spawn --epic <url-or-id> --dry-run`    | « Prévisualise les tickets ; ne crée rien. »                                           |
-| Appliquer un correctif approuvé      | `sf srs apply-update --patch <path>`           | « Applique ce patch approuvé et rapporte le résultat. »                                |
-| Prévisualiser le changement d'une FR | `sf srs apply-update --patch <path> --dry-run` | « Montre ce que cette modification de FR changerait dans le SRS ; ne l'applique pas. » |
+| Objectif                                     | CLI                                            | Demande à l'agent                                                                                    |
+| -------------------------------------------- | ---------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| Vérifier le backend                          | `sf srs validate`                              | « Vérifie le backend SRS sans le modifier. »                                                         |
+| Proposer depuis le code                      | `sf srs draft --from codebase --path .`        | « Propose les exigences manquantes sans les appliquer. »                                             |
+| Prévisualiser les tickets d'un Epic          | `sf srs spawn --epic <url-or-id> --dry-run`    | « Prévisualise les tickets ; ne crée rien. »                                                         |
+| Appliquer un correctif approuvé              | `sf srs apply-update --patch <path>`           | « Applique ce patch approuvé et rapporte le résultat. »                                              |
+| Prévisualiser le changement d'une FR         | `sf srs apply-update --patch <path> --dry-run` | « Montre ce que cette modification de FR changerait dans le SRS ; ne l'applique pas. »               |
+| Prévisualiser la remise en phase de la Story | `sf srs resync-story --fr <id> --dry-run`      | « Montre ce que changerait la remise en phase de la Story de cette FR amendée ; ne l'applique pas. » |
 
 Une formulation naturelle ne supprime jamais les confirmations. Proposition, prévisualisation et application restent des actions distinctes.
 
@@ -106,12 +107,17 @@ srs-cli.sh write --spec /tmp/candidates.json
 srs-cli.sh spawn --ticket 57 --epic <epic-page-url>
 srs-cli.sh apply-update < patch.json
 srs-cli.sh apply-update --dry-run < patch.json
+srs-cli.sh resync-story --fr FR-AEX-014 --dry-run
 srs-cli.sh eval
 ```
 
 `apply-update` ajoute un UR, FR, DS, TC ou NFR, ou modifie sur place une FR existante (`update-fr`), ou le Scope et la Business Value d'une fonctionnalité ou d'une version (`update-epic`). `--dry-run`
 prévisualise un correctif `update-fr` ou `update-epic` : l'ancienne et la nouvelle valeur de chaque cellule, sans rien écrire. `spawn --amendment --drafting-ticket <n>` crée l'unique Story d'un ticket
 `srs:update`, à partir des lignes `Changed for #<n>` des pages FR (`--fr` la restreint).
+
+`apply-update` n'écrit jamais dans un ticket : la Story générée depuis une FR amendée garde l'ancien texte jusqu'à ce que `resync-story` la remette en phase. Elle réécrit ce que le SRS a écrit et que
+personne n'a modifié depuis, retient ce que le développeur a écrit, consigne chaque changement dans un commentaire, et se contente de commenter une Story qui a dépassé le premier statut. Voir
+[`sf srs`](/fr/cli/sf-srs#remettre-en-phase-une-story-apres-l-amendement-de-sa-fr).
 
 Codes communs : `0` succès, `2` entrée invalide, `3` backend absent, `4` backend inconnu, `5` exécution (ou backend qui ne sait pas modifier une page), `6` écriture partielle, `7` suppression de
 `pendingIngestion` échouée.
@@ -166,9 +172,7 @@ Le token se crée dans les intégrations Notion. Partagez explicitement l'intég
 - migration d'une SRS entre backends ;
 - score de fraîcheur face au code ;
 - modification sur place d'un UR, DS, TC ou NFR, et suppression : une FR existante se modifie sur place avec `update-fr`, références comprises (`urRefs`, `dsRefs`, `tcRefs`), dont les cellules Related
-  FR des lignes UR, DS et TC suivent ;
-- mise à jour d'une Story déjà générée quand sa FR est modifiée ([#1057](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1057)) : elle garde le texte de la FR à sa génération, et `update-fr` la
-  nomme dans `followUps` ; un ticket `srs:update` crée la Story qui dit ce qui a changé avec `spawn --amendment`.
+  FR des lignes UR, DS et TC suivent.
 
 ## Dépannage
 

@@ -66,6 +66,13 @@ Actions:
                                     --patch is omitted. Used by the `sf-srs` eval
                                     hook after user accepts the proposed diff — see
                                     SKILL.md.
+  resync-story --fr <FR-ID> [--page <fr-page-id>] [--ticket <n>] [--dry-run] [--manifest]
+                                    Bring the Story spawned from an amended FR back in line
+                                    with the FR page. A Story in the first status of the
+                                    workflow has the sections the SRS wrote rewritten (what
+                                    the developer wrote is held and quoted in a comment);
+                                    any other open Story only gets a comment. Every change
+                                    is recorded in a comment first. --dry-run writes nothing.
   eval  [--path <dir>] [--root-page <id>] [--threshold <pct>] [--json] [--manifest]
                                     Score SRS freshness vs. codebase (batch).
                                     Lists FR pages under the configured root,
@@ -223,6 +230,8 @@ run_normalize() { run_bin normalize "$@"; }
 
 run_apply_update() { run_bin apply-srs-update "$@"; }
 
+run_resync_story() { run_bin resync-story "$@"; }
+
 run_eval() { run_bin eval-srs "$@"; }
 
 run_draft() {
@@ -258,6 +267,7 @@ case "$ACTION" in
   spawn) run_spawn "$@" ;;
   normalize) run_normalize "$@" ;;
   apply-update) run_apply_update "$@" ;;
+  resync-story) run_resync_story "$@" ;;
   eval) run_eval "$@" ;;
   *)
     echo "sf-srs: unknown action '$ACTION'" >&2

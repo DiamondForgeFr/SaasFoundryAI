@@ -19,7 +19,7 @@ The patch names the FR by its id and the fields that change; `change` words the 
   the Complexity row existed, or edited by hand). A backend that cannot amend a page exits 5 and writes nothing.
 - **Safe to repeat.** Nothing is written twice. A write that stops midway exits 6 with `applied`, `pending` and `before`: apply the same patch again to finish it, or a patch whose `changes` is that
   `before` to go back.
-- **The spawned Story keeps its old text** (#1057): `followUps` names it; `spawn --amendment` files what changed.
+- **The spawned Story**: `followUps` names it; preview `sf srs resync-story --fr <id> --dry-run`, apply on accept. `spawn --amendment` files what changed.
 
 ## The `update-epic` patch
 
