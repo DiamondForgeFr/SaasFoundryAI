@@ -4,6 +4,7 @@ import { join } from 'node:path'
 
 import { evaluatePreconditions } from '../../../status/preconditions'
 import type { StatusCli, StatusReport, StatusRoutingState, StatusTierAgent } from '../../../status/collect'
+import type { DistTags } from '../../../status/release-channel'
 
 function makeReport(overrides: Partial<StatusReport> = {}): StatusReport {
   return {
@@ -631,6 +632,84 @@ describe('the CLI preconditions (#1103)', () => {
 
     it('does not warn for a project without a harness block', () => {
       expect(find(makeReport({ cli: packageCli('1.1.0'), manifest: manifest('1.1.0') }))).toMatchObject({ status: 'ok' })
+    })
+
+    // #1401 — a project a release candidate last updated follows next: latest is older than it
+    it('sends a project that a release candidate updated to the next channel, not to latest', () => {
+      const precondition = find(makeReport({ cli: packageCli('1.5.0'), manifest: manifest('1.6.0-1', 5) }))
+      expect(precondition).toMatchObject({ status: 'warn' })
+      expect(precondition?.remediation).toContain('npm install -D saasfoundryai-cli@1.6.0-1')
+      expect(precondition?.remediation).toContain('npm install -g saasfoundryai-cli@next')
+      expect(precondition?.remediation).not.toContain('@latest')
+    })
+  })
+
+  // #1401 — what the dist-tags say to a CLI, from the registry answer `collectStatus` carries
+  describe('cliRelease', () => {
+    const find = (report: StatusReport) => evaluatePreconditions(report).find((p) => p.name === 'cliRelease')
+    const followed = (version: string, release: NonNullable<StatusCli['release']>): StatusReport =>
+      makeReport({ checkedNetwork: true, cli: { ...packageCli(version), release }, manifest: manifest(version, 5) })
+    const onNext = (version: string, distTags: DistTags) => followed(version, { channel: 'next', distTags })
+    const onLatest = (version: string, distTags: DistTags) => followed(version, { channel: 'latest', distTags })
+
+    it('is left out when no CLI is reported, when the registry was not asked (--no-network), and for a CLI with no channel', () => {
+      expect(find(makeReport({ manifest: manifest('1.6.0-1', 5) }))).toBeUndefined()
+      expect(find(makeReport({ cli: { ...packageCli('1.6.0-1'), release: { channel: 'next' } }, manifest: manifest('1.6.0-1', 5) }))).toBeUndefined()
+      expect(find(makeReport({ cli: packageCli('1.6.0-1'), manifest: manifest('1.6.0-1', 5) }))).toBeUndefined()
+    })
+
+    it('is skipped, never failed, when the registry did not answer', () => {
+      expect(find(followed('1.6.0-1', { channel: 'next', distTags: null }))).toMatchObject({ status: 'skip', details: 'npm registry not reached' })
+    })
+
+    describe('on the next channel', () => {
+      it('warns that the public release is out, and leaves the installation to the developer', () => {
+        const precondition = find(onNext('1.6.0-1', { latest: '1.6.0', next: '1.6.0-1' }))
+        expect(precondition).toMatchObject({ status: 'warn', description: 'CLI is on the newest release of its npm channel' })
+        expect(precondition?.details).toBe('the public release 1.6.0 is out, and this CLI 1.6.0-1 follows the next channel (npm: latest 1.6.0, next 1.6.0-1)')
+        expect(precondition?.remediation).toContain('npm install -D saasfoundryai-cli@latest')
+        expect(precondition?.remediation).toContain('then run `sf update`')
+        expect(precondition?.remediation).toContain("the developer's decision")
+      })
+
+      it('warns that the public release is out when it is above the version the candidate leads to', () => {
+        expect(find(onNext('1.6.0-2', { latest: '1.7.0', next: '1.7.0-1' }))).toMatchObject({ status: 'warn', details: expect.stringContaining('the public release 1.7.0 is out') })
+      })
+
+      it('warns that a newer candidate is out, with the command that moves to it', () => {
+        const precondition = find(onNext('1.6.0-1', { latest: '1.5.0', next: '1.6.0-2' }))
+        expect(precondition).toMatchObject({ status: 'warn' })
+        expect(precondition?.details).toBe('a newer release candidate 1.6.0-2 is out, and this CLI is 1.6.0-1 (npm: latest 1.5.0, next 1.6.0-2)')
+        expect(precondition?.remediation).toContain('npm install -D saasfoundryai-cli@next')
+        expect(precondition?.remediation).toContain("the developer's decision")
+      })
+
+      it('is ok on the newest candidate', () => {
+        expect(find(onNext('1.6.0-2', { latest: '1.5.0', next: '1.6.0-2' }))).toMatchObject({
+          status: 'ok',
+          details: 'CLI 1.6.0-2 is the newest of the next channel (npm: latest 1.5.0, next 1.6.0-2)'
+        })
+      })
+
+      it('is ok when the registry holds no next tag', () => {
+        expect(find(onNext('1.6.0-2', { latest: '1.5.0' }))).toMatchObject({ status: 'ok', details: expect.stringContaining('next none') })
+      })
+    })
+
+    describe('on the latest channel', () => {
+      it('reports a newer public release as ok, with the command in the details', () => {
+        const precondition = find(onLatest('1.5.0', { latest: '1.6.0', next: '1.7.0-1' }))
+        expect(precondition).toMatchObject({ status: 'ok' })
+        expect(precondition?.details).toContain('a newer public release 1.6.0 is available')
+        expect(precondition?.details).toContain('npm install -D saasfoundryai-cli@latest')
+        expect(precondition?.remediation).toBeUndefined()
+      })
+
+      it('is ok on the newest public release, and says nothing of a candidate', () => {
+        const precondition = find(onLatest('1.6.0', { latest: '1.6.0', next: '1.7.0-1' }))
+        expect(precondition).toMatchObject({ status: 'ok', details: 'CLI 1.6.0 is the newest of the latest channel (npm: latest 1.6.0, next 1.7.0-1)' })
+        expect(precondition?.details).not.toContain('candidate')
+      })
     })
   })
 

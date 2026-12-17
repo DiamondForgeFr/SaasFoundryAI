@@ -10,6 +10,7 @@ import { boardRemediation, isMissingBoard } from '../utils/workflow-board'
 import { appPaths, type StatusReport } from './collect'
 import { CODEX_INSTRUCTION_LIMIT, compareCliVersions, compareVersions, MIN_CLAUDE_CODE_VERSION } from './instruction-diagnostics'
 import { checkPersonalSkills } from './personal-skills'
+import { releaseAdvice, releaseChannelOf } from './release-channel'
 
 export type PreconditionStatus = 'ok' | 'warn' | 'fail' | 'skip'
 
@@ -502,6 +503,8 @@ function checkCliVersion(report: StatusReport): Precondition | undefined {
     const noted = comparison === undefined ? `; ${cli.version} and ${report.manifest.version} could not be compared` : ''
     return { name, description, status: 'ok', details: `CLI ${cli.version}; project last updated by ${report.manifest.version}${noted}` }
   }
+  // A project that a release candidate last updated follows the `next` channel: `latest` is older than it (#1401)
+  const npmChannel = releaseChannelOf(report.manifest.version) === 'next' ? 'next' : 'latest'
   return {
     name,
     description,
@@ -509,8 +512,57 @@ function checkCliVersion(report: StatusReport): Precondition | undefined {
     details: `${problems.join('; ')} (running ${cli.version}, ${where})`,
     remediation:
       cli.channel.channel === 'package'
-        ? `Run \`npm install -D saasfoundryai-cli@${report.manifest.version}\` in the project (or \`npm install -g saasfoundryai-cli@latest\`): the project's own node_modules/.bin/saasfoundryai is the first CLI the session-start hook runs.`
+        ? `Run \`npm install -D saasfoundryai-cli@${report.manifest.version}\` in the project (or \`npm install -g saasfoundryai-cli@${npmChannel}\`): the project's own node_modules/.bin/saasfoundryai is the first CLI the session-start hook runs.`
         : `Update the checkout at ${cli.channel.path} (git pull) and run \`npm run build\` there.`
+  }
+}
+
+/**
+ * Whether the CLI is on the newest release of the npm channel it follows (#1401): a release candidate `X.Y.Z-N` follows `next`, a public
+ * `X.Y.Z` follows `latest`. It reads the dist-tags `collectStatus` fetched, so it exists only when the network was used (`--no-network`
+ * leaves it out, and the session-start report gains no line) and only for a published package. A registry that did not answer is a `skip`,
+ * never a `fail`. On `next`, a public release at or above the candidate, or a newer candidate, is a `warn` whose remediation is the
+ * developer's decision to take; on `latest`, a newer public release is reported as `ok` with its details.
+ */
+function checkCliRelease(report: StatusReport): Precondition | undefined {
+  const cli = report.cli
+  const release = cli?.release
+  if (!cli || !release || release.distTags === undefined) return undefined
+  const name = 'cliRelease'
+  const description = 'CLI is on the newest release of its npm channel'
+  if (release.distTags === null) return { name, description, status: 'skip', details: 'npm registry not reached' }
+
+  const tags = release.distTags
+  const seen = `npm: latest ${tags.latest ?? 'none'}, next ${tags.next ?? 'none'}`
+  const advice = releaseAdvice(cli.version, release.channel, tags)
+  switch (advice.kind) {
+    case 'public-release':
+      return {
+        name,
+        description,
+        status: 'warn',
+        details: `the public release ${advice.latest} is out, and this CLI ${cli.version} follows the next channel (${seen})`,
+        remediation:
+          "Leave the next channel with `npm install -D saasfoundryai-cli@latest` in the project (or `npm install -g saasfoundryai-cli@latest`), then run `sf update`. Installing the CLI is the developer's decision: ask before running it. The next dist-tag stays on the last candidate."
+      }
+    case 'newer-candidate':
+      return {
+        name,
+        description,
+        status: 'warn',
+        details: `a newer release candidate ${advice.next} is out, and this CLI is ${cli.version} (${seen})`,
+        remediation:
+          "Move to it with `npm install -D saasfoundryai-cli@next` in the project (or `npm install -g saasfoundryai-cli@next`), then run `sf update`. Installing the CLI is the developer's decision: ask before running it."
+      }
+    case 'newer-public':
+      return {
+        name,
+        description,
+        status: 'ok',
+        details: `a newer public release ${advice.latest} is available: \`npm install -D saasfoundryai-cli@latest\`, then \`sf update\` (CLI ${cli.version}; ${seen})`
+      }
+    case 'current':
+      return { name, description, status: 'ok', details: `CLI ${cli.version} is the newest of the ${release.channel} channel (${seen})` }
   }
 }
 
@@ -563,6 +615,7 @@ export function evaluatePreconditions(report: StatusReport): Precondition[] {
   const dependencyScanChoice = checkDependencyScanChoice(report)
   const ghRepository = checkGhRepository(report)
   const cliVersion = checkCliVersion(report)
+  const cliRelease = checkCliRelease(report)
   const cliBuild = checkCliBuild(report)
   const personalSkills = checkPersonalSkills(report)
   return [
@@ -573,6 +626,7 @@ export function evaluatePreconditions(report: StatusReport): Precondition[] {
     ...(ghRepository ? [ghRepository] : []),
     checkGh(report),
     ...(cliVersion ? [cliVersion] : []),
+    ...(cliRelease ? [cliRelease] : []),
     ...(cliBuild ? [cliBuild] : []),
     checkInstructionShadowing(report),
     checkClaudeCodeVersion(report),

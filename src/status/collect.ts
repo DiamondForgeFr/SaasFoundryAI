@@ -29,6 +29,7 @@ import { LOCAL_PROBE_BOUNDS } from '../utils/local-probe-bounds'
 import { collectInstructionDiagnostics, type InstructionDiagnostics } from './instruction-diagnostics'
 import { collectStatusLines, type CollectLinesOptions, type StatusLines } from './lines'
 import { collectPersonalSkills, type StatusPersonalSkills } from './personal-skills'
+import { type DistTags, type DistTagsProbe, fetchDistTags, type ReleaseChannel, releaseChannelOf } from './release-channel'
 
 export interface GitInfo {
   available: boolean
@@ -103,6 +104,21 @@ export interface StatusCli {
   sourceRepository: boolean
   /** Only on the CLI source repository: how `dist/` stands against `src/`. */
   build?: StatusCliBuild
+  /** The npm channel the running version follows (#1401); absent for a development checkout, which follows its sources, and for a version that is no semver. */
+  release?: StatusCliRelease
+}
+
+/**
+ * The npm channel of the running CLI and what the registry says about it (#1401). The channel is read from the version alone, so it
+ * is known offline: a release candidate `X.Y.Z-N` follows `next`, a public `X.Y.Z` follows `latest`.
+ */
+export interface StatusCliRelease {
+  channel: ReleaseChannel
+  /**
+   * The dist-tags of the package on the public npm registry. Absent when the registry was not asked (`--no-network`), `null` when
+   * it was asked and did not answer in time.
+   */
+  distTags?: DistTags | null
 }
 
 /** `dist/index.js` against the newest file under `src/` (tests excluded), as modification times. */
@@ -316,6 +332,8 @@ export interface CollectOptions {
   cliChannel?: CliChannel
   /** `currentVersion` of the harness installer the running CLI ships. */
   harnessCurrentVersion?: number
+  /** What the public npm registry says about the package (#1401), asked only when the network may be used; defaults to reading it. Injectable for a spec that reaches no registry. */
+  distTagsProbe?: DistTagsProbe
   /** The home directory whose `.claude/skills` holds the personal skills; defaults to the current user's (`$HOME`). Injectable for a spec. */
   userHome?: string
   /** The clock the capture error window is counted from; defaults to now. Injectable for a spec. */
@@ -595,6 +613,20 @@ function collectCli(projectRoot: string, options: CollectOptions): StatusCli | u
   }
 }
 
+/**
+ * The npm channel of the running CLI (#1401), and, when the network may be used, the dist-tags the registry answers. A development
+ * checkout follows its sources rather than a channel and is not given advice. The probe never rejects: an unreached registry is `null`.
+ */
+async function collectCliRelease(cli: StatusCli | undefined, options: CollectOptions): Promise<StatusCliRelease | undefined> {
+  if (!cli || cli.channel.channel !== 'package') return undefined
+  const channel = releaseChannelOf(cli.version)
+  if (!channel) return undefined
+  if (options.checkNetwork !== true) return { channel }
+  const probe = options.distTagsProbe ?? (() => fetchDistTags())
+  const distTags = await probe().catch(() => undefined)
+  return { channel, distTags: distTags ?? null }
+}
+
 export async function collectStatus(projectRoot: string, options: CollectOptions = {}): Promise<StatusReport> {
   const manifest = await readManifest(projectRoot)
   const manifestPath = path.join(projectRoot, '.saasfoundry.json')
@@ -616,6 +648,8 @@ export async function collectStatus(projectRoot: string, options: CollectOptions
   // The gate is applied by the github-projects tool's pull request commands only
   const localCiGate = manifest?.workflow?.tool === 'github-projects' ? resolveLocalCiGate(projectRoot, manifest) : undefined
   const cli = collectCli(projectRoot, options)
+  // Asked here and awaited at the end: the registry answers while the rest of the report is read
+  const release = collectCliRelease(cli, options)
   // Read from the branches of the repository and, with the network, the milestones and the open pull requests; `--no-network` asks neither
   const lines = manifest && git.available ? await collectStatusLines(projectRoot, manifest, { ...options.lines, network: options.checkNetwork === true }) : undefined
 
@@ -627,6 +661,7 @@ export async function collectStatus(projectRoot: string, options: CollectOptions
     const port = manifest?.ports?.db ?? DEFAULT_PORTS.db
     database = { port, reachable: await canConnect(port) }
   }
+  const cliRelease = await release
 
   return {
     projectRoot,
@@ -644,7 +679,7 @@ export async function collectStatus(projectRoot: string, options: CollectOptions
     ...(localCi ? { localCi } : {}),
     ...(localCiGate ? { localCiGate } : {}),
     ...(dependencyScan ? { dependencyScan } : {}),
-    ...(cli ? { cli } : {}),
+    ...(cli ? { cli: { ...cli, ...(cliRelease ? { release: cliRelease } : {}) } } : {}),
     ...(lines ? { lines } : {}),
     ...(database ? { database } : {})
   }
