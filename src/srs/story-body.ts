@@ -300,13 +300,22 @@ export function syncStoryBody(current: { title: string; body: string }, fresh: F
   // Nothing is written past Backlog; a Story with no marker gets one only when something is rewritten in it
   let body = current.body
   if (!options.readOnly) {
+    const proposed = markerOf(fresh, options.complexity ?? marker?.complexity)
+    // A held field keeps the hash of what the SRS last proposed in it, not of what it says now: a run that only holds then writes
+    // nothing, and a developer who reverts an edit finds the section rewritable again.
+    for (const field of fields) {
+      if (field.outcome !== 'held') continue
+      const before = marker?.hashes[field.key]
+      if (before) proposed.hashes[field.key] = before
+      else delete proposed.hashes[field.key]
+    }
     const next: ParsedBody = {
       preamble: parsed.preamble,
       sections: parsed.sections.map((section) => {
         const key = keyOfHeading(section.heading)
         return key && rewritten.has(key) ? { heading: section.heading, text: rewritten.get(key)! } : section
       }),
-      marker: marker !== undefined || rewritten.size > 0 || titleRewritten ? markerOf(fresh, options.complexity ?? marker?.complexity) : undefined
+      marker: marker !== undefined || rewritten.size > 0 || titleRewritten ? proposed : undefined
     }
     body = renderStoryBody(next)
   }

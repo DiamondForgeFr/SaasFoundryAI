@@ -254,6 +254,21 @@ describe('syncStoryBody', () => {
       expect(outcomes(syncStoryBody({ title: first.title, body: first.body }, freshStory(FR.id, next))).criteria).toBe('held')
     })
 
+    it('writes nothing when every section that differs is held, and keeps the hash of what the SRS proposed before', () => {
+      const bothEdited = edited.replace('Routes by the cost of a call.', 'Routes by the cost of a call, as agreed with the PO.')
+      const result = sync(bothEdited)
+      expect(outcomes(result)).toMatchObject({ objective: 'held', criteria: 'held' })
+      expect(result.bodyChanged).toBe(false)
+      expect(result.body).toBe(bothEdited)
+    })
+
+    it('is rewritable again once the developer reverts the edit', () => {
+      const first = sync(edited)
+      const reverted = first.body.replace('\n| AC-9 | Added by the developer | FR-AEX-014 |', '')
+      const result = syncStoryBody({ title: first.title, body: reverted }, freshStory(FR.id, amended))
+      expect(result.fields.find((field) => field.key === 'criteria')).toMatchObject({ outcome: 'rewrite', basis: 'marker' })
+    })
+
     it('is up to date again once the developer has put the FR text in it', () => {
       const first = sync(edited)
       const aligned = first.body.replace('| AC-9 | Added by the developer | FR-AEX-014 |', '| AC-3 | Durations break ties between tiers | FR-AEX-014 |')

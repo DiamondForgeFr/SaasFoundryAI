@@ -19,9 +19,6 @@ import { locateFr, locatePage, readSrsTree } from './version-extension'
 // The references of an FR (#1056) are also listed from the other side: the rows of the feature's UR,
 // DS and TC tables name the FRs that reference them. `fr-references.ts` works out those cells.
 
-/** The follow-up the plan left out of this ticket, named in the message that reports it. */
-const STORY_FOLLOW_UP = '#1057'
-
 export const FR_CHANGE_FIELDS = FR_FIELDS
 export type FrChangeField = FrField
 
@@ -614,15 +611,20 @@ function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
-/** The Story spawned from the FR keeps the text the FR had: the result names it, since nothing rewrites it. */
+/**
+ * The Story spawned from the FR keeps the text the FR had until it is re-synced: the result names it, and the command that brings it back
+ * in line (#1057). Nothing here rewrites it, since the developer may have written in it.
+ */
 function storyFollowUps(fr: SrsTreeFr, ctx: UpdateFrContext): string[] {
   const requirement: ReconciliationRequirement = { frId: fr.id, title: fr.title, frPageUrl: fr.url }
-  const tail = `edit its body by hand — re-syncing a Story from its FR is tracked in ${STORY_FOLLOW_UP}.`
+  const tail = `run \`sf srs resync-story --fr ${fr.id} --dry-run\` to see what it would change, then without --dry-run to bring it back in line.`
   if (!ctx.inspectTickets) return [`If a Story was spawned from ${fr.id}, it keeps the old text: ${tail}`]
   try {
     const found = findTicketsForFr(requirement, ctx.inspectTickets([requirement]))
     if (found.length === 0) return [`No Story spawned from ${fr.id} was found on the board. One that exists elsewhere keeps the old text: ${tail}`]
-    return found.map((ticket) => `Story #${ticket.number} (${ticket.state.toLowerCase()}) was spawned from ${fr.id} and keeps the old text: ${tail}`)
+    return found.map(
+      (ticket) => `Story #${ticket.number} (${ticket.state.toLowerCase()}) was spawned from ${fr.id} and keeps the old text: ${ticket.state === 'CLOSED' ? 'a closed Story is not re-synced.' : tail}`
+    )
   } catch (error) {
     return [`The board could not be read for the Story spawned from ${fr.id} (${shorten(messageOf(error))}). If there is one, it keeps the old text: ${tail}`]
   }

@@ -6,6 +6,7 @@ import { parseArgs as parseDraftNotion } from '../../../../srs/bin/draft-from-no
 import { parseArgs as parseEval } from '../../../../srs/bin/eval-srs'
 import { parseArgs as parseVersions } from '../../../../srs/bin/list-versions'
 import { parseArgs as parseNormalize } from '../../../../srs/bin/normalize'
+import { parseArgs as parseResync } from '../../../../srs/bin/resync-story'
 import { parseArgs as parseSpawn } from '../../../../srs/bin/spawn'
 import { parseArgs as parseValidate } from '../../../../srs/bin/validate'
 import { parseArgs as parseWrite } from '../../../../srs/bin/write-srs'
@@ -24,6 +25,7 @@ describe.each([
   ['versions', (argv: string[]) => parseVersions(argv), ['--root-page', 'root']],
   ['normalize', (argv: string[]) => parseNormalize(argv), ['--feature', 'feature']],
   ['apply-update', (argv: string[]) => parseApply(argv), ['--patch', 'patch.json']],
+  ['resync-story', (argv: string[]) => parseResync(argv), ['--fr', 'FR-AEX-014']],
   ['validate', (argv: string[]) => parseValidate(argv), ['--spec', 'spec.json']]
 ] as const)('sf srs %s', (_action, parse, valid) => {
   it('accepts its own options', () => {

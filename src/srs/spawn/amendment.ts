@@ -7,7 +7,7 @@ import type { SpawnIO, SpawnOptions } from '../bin/spawn'
 import { samePage } from '../page-key'
 import { parseFrPageTitle } from '../tree/fr-title'
 import { FrPageContent, parseEpicPage, parseFrPage } from './page-content'
-import { canonicalSrsIdentity, ExistingSrsTicket, isClosedAsNotPlanned, ReconciliationRequirement } from './reconciliation'
+import { canonicalSrsIdentity, ExistingSrsTicket, isClosedAsNotPlanned, MAINTAINER_ASSOCIATIONS, ReconciliationRequirement } from './reconciliation'
 
 // `spawn --amendment` (#1445): the Story of an `srs:update` ticket. The FRs amended for the ticket
 // keep the Story they were spawned with, whose body holds the text they had then; one Story, under the
@@ -15,9 +15,6 @@ import { canonicalSrsIdentity, ExistingSrsTicket, isClosedAsNotPlanned, Reconcil
 // SRS alone: an FR is amended for the ticket when its page holds a `Changed for #N` line, which
 // `update-fr` writes with its `ticket`. The Story is found again by the marker of its body, so a re-run
 // reuses it, and no FR matching ever mistakes it for the Story of an FR it links.
-
-/** The follow-up that will re-sync a Story from its FR; until then a body keeps the text it was spawned with. */
-const STORY_FOLLOW_UP = '#1057'
 
 export interface AmendmentRun {
   options: SpawnOptions
@@ -57,9 +54,6 @@ function isDone(ticket: ExistingSrsTicket): boolean {
 
 /** The Story of an amendment is created for an SRS ticket whose pages say so: it never needs another reason to skip the SRS gate. */
 const AMENDMENT_BYPASS_REASON = 'spawned-from-srs'
-
-/** GitHub's `author_association` of someone who may write to the repository. */
-const MAINTAINER_ASSOCIATIONS = new Set(['OWNER', 'MEMBER', 'COLLABORATOR'])
 
 /**
  * Whether a ticket that carries the amendment marker belongs to the board. The repository may be public and
@@ -385,7 +379,7 @@ async function spawnAmendment({ options, io, adapter, feature, children }: Amend
   }
   for (const entry of notCovered) {
     io.stdout(
-      `  ! ${entry.id} is amended for #${ticket} but #${existing!.number} does not list its page: the body keeps the text it was spawned with (re-syncing it is tracked in ${STORY_FOLLOW_UP}), so add the FR to it by hand.\n`
+      `  ! ${entry.id} is amended for #${ticket} but #${existing!.number} does not list its page: the body keeps the text it was spawned with, so add the FR to it by hand (\`sf srs resync-story\` re-syncs the Story spawned from an FR, not the Story of an amendment).\n`
     )
   }
   if (options.milestone) io.stdout(`  release: « ${options.milestone} » — created or reused; the amendment Story joins it (Epic #${parent} keeps its milestone)\n`)
