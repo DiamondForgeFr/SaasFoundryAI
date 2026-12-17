@@ -180,13 +180,16 @@ J'applique via `srs-cli.sh apply-update` ? [accept / edit / reject]
 ### Changing an existing FR
 
 A revision of an FR is not appended as a design item: it is applied to the FR where it is listed, with an `update-fr` patch that names the FR id and the fields that change (`title`, `description`,
-`priority`, `complexity`, `endpoint`, `requestBody`, `securityRationale`, `acceptanceCriteria`, `validationRules`). The FR page (its Summary and Field/Value tables, its heading and page title for a
-new title), the FR table of its version and the FR table of its feature show the new values, and one line is added to the version's "What changed in this version". The adapter contract has an in-place
-update (`SrsAdapter.updateSections`) for this, implemented for Notion; a backend without it is refused with exit 5 and nothing is written.
+`priority`, `complexity`, `endpoint`, `requestBody`, `securityRationale`, `acceptanceCriteria`, `validationRules`, and the references `urRefs`, `dsRefs`, `tcRefs`). The FR page (its Summary and
+Field/Value tables, its heading and page title for a new title), the FR table of its version and the FR table of its feature show the new values, and one line is added to the version's "What changed
+in this version". A change of references also reaches the feature's UR, DS and TC tables: the Related FR cell of each row an id names follows. The adapter contract has an in-place update
+(`SrsAdapter.updateSections`) for this, implemented for Notion; a backend without it is refused with exit 5 and nothing is written.
 
 - **Preview first** — `srs-cli.sh apply-update --dry-run < patch.json` prints the old → new value of every cell and the change line, and writes nothing. Claude shows it before it asks to apply.
-- **Refused before any write** — an unknown or duplicated FR id, an FR page that cannot take the change, an empty patch, an unknown field, and the references (`urRefs`, `dsRefs`, `tcRefs`), which are
-  also listed in the UR, DS and TC tables ([#1056](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1056)).
+- **Refused before any write** — an unknown or duplicated FR id, an FR page that cannot take the change, an empty patch, an unknown field, and a reference to an id that no row of the feature's UR, DS
+  or TC table lists.
+- **References** — `urRefs`, `dsRefs` and `tcRefs` take the whole list (which sets every row of that table) or `{ "add": […], "remove": […] }` (which touches only the rows named). A reference the FR
+  page carries that no row lists is kept, and the result's `notPlaced` says so.
 - **Safe to repeat** — a cell already at its value is left alone and the change line is not written twice. A write that stops midway exits 6 with `applied`, `pending` and `before`; applying the same
   patch again finishes it.
 - **The Story keeps its old text** — a Story already spawned from the FR is not rewritten ([#1057](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1057)); the result's `followUps` names it.

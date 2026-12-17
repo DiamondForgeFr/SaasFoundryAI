@@ -346,11 +346,11 @@ This is the guard — you're trying to create a Story that doesn't come from the
 - Run `srs-cli.sh spawn --ticket <parent> --epic <url>` (the spawner passes `--bypass-srs spawned-from-srs` automatically)
 - Or, for genuinely meta tickets (SRS tooling, drafter refactors), pass `--bypass-srs <your-reason>` to `create-subtask` yourself
 
-### The references of an FR, or a UR / DS / TC, were not changed
+### A UR / DS / TC, or a reference of an FR, was not changed
 
-`apply-update` adds a UR, FR, DS, TC or NFR and changes an FR that exists in place (section 9). It does not change the references of an FR (`urRefs`, `dsRefs`, `tcRefs`, which are also listed in the
-UR, DS and TC tables — [#1056](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1056)), and it does not edit a UR, DS, TC or NFR that already exists. A patch that asks for the first is refused
-with exit 2 and nothing is written; make these changes by hand during the next human review.
+`apply-update` adds a UR, FR, DS, TC or NFR and changes an FR that exists in place, references included (`urRefs`, `dsRefs`, `tcRefs`; section 9). It does not edit a UR, DS, TC or NFR that already
+exists, and a reference to an id that no row of the feature's UR, DS or TC table lists is refused with exit 2 and nothing is written: add the row first, or make the change by hand during the next
+human review.
 
 ## What's next
 

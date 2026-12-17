@@ -98,17 +98,28 @@ and an FR also in its version's FR table and change list. It appends under an "A
 }
 ```
 
-`changes` may carry `title`, `description`, `priority` (`P1`, `P2` or `P3`), `complexity`, `endpoint`, `requestBody`, `securityRationale`, `acceptanceCriteria` and `validationRules`. A list takes the
-whole array, which replaces it and keeps its order, or `{ "add": […], "remove": […] }`, which edits it: `remove` matches the exact text of an entry, an entry already in the list is not added again,
-and one that is not in the list only produces a warning.
+`changes` may carry `title`, `description`, `priority` (`P1`, `P2` or `P3`), `complexity`, `endpoint`, `requestBody`, `securityRationale`, `acceptanceCriteria`, `validationRules` and the references
+`urRefs`, `dsRefs` and `tcRefs`. A list takes the whole array, which replaces it and keeps its order, or `{ "add": […], "remove": […] }`, which edits it: `remove` matches the exact text of an entry,
+an entry already in the list is not added again, and one that is not in the list only produces a warning.
 
 A criterion is also addressed by its id, `AC-<n>`: the label it opens with, else its position in the list. `{ "replace": [{ "id": "AC-2", "text": "…" }] }` rewrites it where it stands, so it keeps its
 place, `{ "remove": [{ "id": "AC-3" }] }` drops a labelled one, and `add` appends. An id the list does not hold is refused.
 
+The references hold the ids of the FR's user requirements (`UR-…`), design specifications (`DS-…`) and test cases (`TC-…`). They take the same two shapes: the whole array, which sets the list (`[]`
+empties it), or `{ "add": […], "remove": […] }`. The ids are trimmed and upper-cased, an id of another category (a `DS-…` in `urRefs`) is refused, and there is no `replace`: an id is not reworded.
+
+```json
+{ "kind": "update-fr", "frId": "FR-AEX-014", "changes": { "urRefs": { "add": ["UR-AEX-3"], "remove": ["UR-AEX-2"] } } }
+```
+
 The FR changes where it is listed, and nothing is appended as a separate item:
 
 - the FR page: its Summary table and its Field/Value table, and for a new title its heading and its page title;
-- the FR table of the version that holds the FR, and the FR table of its feature (they show the title and the priority);
+- the FR table of the version that holds the FR, and the FR table of its feature (they show the title and the priority; the feature's table also shows the Related UR and Related DS cells, but has no
+  Related TC column);
+- for the references, the Related FR cell of the UR, DS and TC rows on the feature page, which name the FRs that point to them: the FR joins the rows an `add` names or a whole list contains, and
+  leaves the rows a `remove` names. A whole list also takes the FR out of every other row of that table, whoever wrote the link, so that its links read the same on both sides; `add` and `remove` touch
+  no other row. A Related FR cell is rewritten as plain text: a mention or a link put in it by hand is lost, which `--dry-run` shows;
 - one line in the "What changed in this version" list of the version that holds the FR: the patch's `change`, or `Amends <id> — <title> (<fields>)`. `versionPageId` records it on another version of
   the same feature instead, for an FR of an earlier version that is amended during later work.
 
@@ -130,17 +141,20 @@ page when it is missing), and the version's line ends `(#<n>)`. `changes` may be
 ```
 
 What it refuses, with exit `2` and nothing written: an FR id that no page carries or that several carry (`pageId` names the one to change), a `pageId` or `versionPageId` that does not fit, an FR page
-that cannot take the change (a page written before the Complexity row existed, or edited by hand), an empty patch, an unknown field, a value outside `P1`–`P3` or the complexity levels, and `id`,
-`group` and the references `urRefs`, `dsRefs` and `tcRefs` — changing a reference also means changing the tables of the UR, DS and TC that list it, which is a follow-up
-([#1056](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1056)). A backend whose adapter cannot change a page that already exists exits `5` and writes nothing; Notion can. `--dry-run` belongs
-to `update-fr` and `update-epic`: an `add-*` patch with `--dry-run` exits `2` rather than writing.
+that cannot take the change (a page written before the Complexity row existed, or edited by hand), an empty patch, an unknown field, a value outside `P1`–`P3` or the complexity levels, `id` and
+`group`, and a reference to an id that no row of the feature's UR, DS or TC table lists (an id of another feature is refused too, since only the FR's own feature page is read). An id the FR page
+already lists but no row does (written before, or by hand) is kept instead, and the result's `notPlaced` says that its Related FR cell is not updated; an id taken out need not be a row. A backend
+whose adapter cannot change a page that already exists exits `5` and writes nothing; Notion can. `--dry-run` belongs to `update-fr` and `update-epic`: an `add-*` patch with `--dry-run` exits `2`
+rather than writing.
 
 It is safe to repeat. A cell already at its value is left alone and the change line is not written twice, so applying the same patch again makes no write. The FR page is written first, then the
-version table, the feature table and the change line, so the history never claims a change the tables lack. A write that stops midway exits `6` and prints `applied`, `pending` and `before`; applying
-the same patch again finishes it, and a patch whose `changes` is that `before` goes back.
+version table, the feature table, the UR, DS and TC rows and the change line, so the history never claims a change the tables lack. A write that stops midway exits `6` and prints `applied`, `pending`
+and `before`; applying the same patch again finishes it, and a patch whose `changes` is that `before` goes back (the references return as whole lists). The Related FR cells are asserted from the
+patch, never compared with the FR page, so a write that stopped after the FR page was written still leaves the rows to finish.
 
 The Story already spawned from the FR keeps the text the FR had: it is not rewritten ([#1057](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1057)). The result's `followUps` names it, and for
-an `srs:update` ticket `spawn --amendment` files the Story that says what changed.
+an `srs:update` ticket `spawn --amendment` files the Story that says what changed. A change of `tcRefs` alone leaves `followUps` out: the Story shows the user requirements and the design references,
+not the test cases.
 
 ### Changing a feature or a version
 
