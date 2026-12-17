@@ -25,6 +25,8 @@ import { rejectUnknownOption, runFromCommandLine, SrsUsageError } from './args'
 // version's FR table, its feature's FR table — and adds one line to the version's
 // change list. Nothing is appended. It needs an adapter that can amend a page; see
 // `../update-fr.ts`. `--dry-run` shows what it would change and writes nothing.
+// Its references (`urRefs`, `dsRefs`, `tcRefs`, #1056) are accepted too: the rows of the
+// feature's UR, DS and TC tables that the FR points to list it in their Related FR cell.
 //
 // With `"ticket": "<N>"` (#1445) the patch also leaves its trace: a `Changed for #N` line in the
 // FR page's Changes section and a `(#N)` at the end of the version's change line. A criterion is
