@@ -9,8 +9,10 @@ const root = resolve(__dirname, '../../../..')
 const read = (path: string): string => readFileSync(resolve(root, path), 'utf8')
 
 interface Step {
+  id?: string
   name?: string
   uses?: string
+  env?: Record<string, string>
   run?: string
 }
 interface Job {
@@ -18,11 +20,13 @@ interface Job {
   needs?: string
   environment?: string
   permissions?: Record<string, string>
+  outputs?: Record<string, string>
   steps: Step[]
 }
 interface Workflow {
   on: { push?: { tags?: string[] }; workflow_dispatch?: { inputs?: Record<string, unknown> } }
   permissions: Record<string, string>
+  concurrency: { group: string; 'cancel-in-progress': boolean }
   jobs: Record<string, Job>
 }
 
@@ -30,13 +34,33 @@ const source = read('.github/workflows/publish-stable.yml')
 const workflow = load(source) as Workflow
 const runOf = (job: string) => workflow.jobs[job].steps.map((step) => step.run ?? '').join('\n')
 
+/** A tag filter of the workflow as GitHub reads it: the whole name must match, `[0-9]+` is a run of digits, `.` is a dot and `-` a hyphen. */
+const matchesFilter = (pattern: string, tag: string): boolean => {
+  expect(pattern).toMatch(/^[v0-9[\]+.-]+$/)
+  return new RegExp(`^${pattern.replaceAll('.', '\\.')}$`).test(tag)
+}
+const startedBy = (tag: string): boolean => (workflow.on.push?.tags ?? []).some((pattern) => matchesFilter(pattern, tag))
+
 // #904 — publication used a stored granular NPM_TOKEN that expires, and a manual dispatch
 // after waiting for the tag CI by hand
 describe('publish-stable workflow (#904)', () => {
-  it('starts on a stable tag push, and keeps a manual dispatch for a retry', () => {
-    expect(workflow.on.push?.tags).toEqual(['v[0-9]+.[0-9]+.[0-9]+'])
+  it('starts on a public tag or a release candidate tag push, and keeps a manual dispatch for a retry', () => {
+    expect(workflow.on.push?.tags).toEqual(['v[0-9]+.[0-9]+.[0-9]+', 'v[0-9]+.[0-9]+.[0-9]+-[0-9]+'])
     expect(workflow.on.workflow_dispatch?.inputs).toHaveProperty('tag')
     expect(read('.github/workflows/test.yml')).toMatch(/tags: \[[^\]]*'v\*'/)
+  })
+
+  // #1401 — the file name is what the trusted publisher entry on npmjs.com is bound to, so one workflow serves both channels
+  it('starts on vX.Y.Z and vX.Y.Z-N, and on no other tag', () => {
+    for (const tag of ['v1.6.0', 'v1.5.0', 'v10.20.30', 'v1.6.0-1', 'v1.6.0-12']) expect(startedBy(tag)).toBe(true)
+    for (const tag of ['v1.0.0-beta', 'v1.6.0-beta.1', 'v1.6.0-rc.1', 'v1.6.0-1.2', 'v1.6.0-1-2', 'v1.6.0-', 'v1.6', 'v1.6.0.1', '1.6.0', 'rc-1.6.0', 'v1.6.0-x']) {
+      expect(startedBy(tag)).toBe(false)
+    }
+  })
+
+  it('keeps the name, the file and the concurrency group that serialise every publish', () => {
+    expect(source).toMatch(/^name: Publish stable package$/m)
+    expect(workflow.concurrency).toEqual({ group: 'npm-stable-publish', 'cancel-in-progress': false })
   })
 
   it("publishes only after the tag's own Tests run succeeded", () => {
@@ -65,22 +89,31 @@ describe('publish-stable workflow (#904)', () => {
     expect(major > 11 || (major === 11 && (minor > 5 || (minor === 5 && patch >= 1)))).toBe(true)
   })
 
-  it('verifies the tag, the version, the changelog and the package before publishing', () => {
+  it('verifies the tag, its channel, the version, the changelog and the package before publishing', () => {
     const names = workflow.jobs.publish.steps.map((step) => step.name)
     const order = [
       'Use an npm that supports trusted publishing',
-      'Verify stable tag and package identity',
+      'Verify the tag, its channel and the package identity',
       'Verify the changelog has this version',
       'Verify package boundary',
       'Publish through trusted publishing (no stored token)'
     ]
     expect(order.map((name) => names.indexOf(name))).toEqual([...order.map((name) => names.indexOf(name))].sort((a, b) => a - b))
     expect(order.every((name) => names.includes(name))).toBe(true)
-    const publish = runOf('publish')
-    expect(publish).toContain('refs/tags/$RELEASE_TAG')
-    expect(publish).toContain('git tag --points-at HEAD')
-    expect(publish).toContain('already exists; refusing to overwrite it')
-    expect(publish).toContain('npm publish --provenance --access public --tag latest')
+    const identity = workflow.jobs.publish.steps.find((step) => step.name === order[1])
+    expect(identity).toMatchObject({ id: 'identity', run: 'node scripts/verify-release-tag.mjs' })
+  })
+
+  // #1401 — the dist-tag is the output of the identity step, which derives it from the tag alone
+  it('publishes under the dist-tag the identity step derived from the tag, never a literal one', () => {
+    expect(workflow.jobs.publish.outputs).toEqual({ dist_tag: '${{ steps.identity.outputs.dist_tag }}' })
+    const publish = workflow.jobs.publish.steps.find((step) => step.name === 'Publish through trusted publishing (no stored token)')
+    expect(publish?.env).toEqual({ DIST_TAG: '${{ steps.identity.outputs.dist_tag }}' })
+    expect(publish?.run).toBe('npm publish --provenance --access public --tag "$DIST_TAG"')
+    expect(runOf('publish').match(/--tag/g)).toHaveLength(1)
+    expect(source).not.toMatch(/--tag (latest|next)\b/)
+    // a dispatch cannot choose the dist-tag: its only input is the tag
+    expect(Object.keys(workflow.on.workflow_dispatch?.inputs ?? {})).toEqual(['tag'])
   })
 
   it('creates the GitHub Release from the changelog after the publish, and never twice', () => {
@@ -90,6 +123,16 @@ describe('publish-stable workflow (#904)', () => {
     expect(release).toContain('node scripts/release-notes.mjs "${RELEASE_TAG#v}"')
     expect(release).toContain('gh release create "$RELEASE_TAG" --verify-tag')
     expect(release).toContain('already exists; it is left as it is')
+  })
+
+  it('creates the release of a candidate as a prerelease that is never the latest release', () => {
+    const create = workflow.jobs.release.steps.find((step) => step.name === 'Create the release from the changelog')
+    expect(create?.env).toMatchObject({ DIST_TAG: '${{ needs.publish.outputs.dist_tag }}' })
+    expect(create?.run).toContain('if [[ "$DIST_TAG" == "next" ]]; then\n  channel_flags=(--prerelease --latest=false)\nfi')
+    expect(create?.run).toContain('"${channel_flags[@]}"')
+    // nothing else marks a release as a prerelease, and a public version is never given --latest=false
+    expect(source.match(/--prerelease/g)).toHaveLength(1)
+    expect(source.match(/--latest=false/g)).toHaveLength(1)
   })
 
   it('pins every action to a commit', () => {
