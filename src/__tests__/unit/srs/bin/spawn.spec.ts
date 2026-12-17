@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { EpicSpec, FrSpec, PageContent, PageRef, RawContent, ResolvedParent, SrsAdapter } from '../../../../builders/srs/types'
 import { BoardPlacement, parseArgs, runSpawn, SpawnIO, SpawnOptions } from '../../../../srs/bin/spawn'
 import { ExistingSrsTicket } from '../../../../srs/spawn/reconciliation'
+import { hashOf, parseMarker, parseStoryBody } from '../../../../srs/story-body'
 import { parseFrPageTitle } from '../../../../srs/tree/fr-title'
 import { renderEpicPage } from '../../../../builders/srs/templates/pages/epic.tpl'
 import { renderFrPage } from '../../../../builders/srs/templates/pages/fr.tpl'
@@ -370,6 +371,28 @@ describe('runSpawn', () => {
     expect(firstBody).toMatch(/## Objective/)
     expect(firstBody).toMatch(/FR-AUTH-001 — Login flow/)
     expect(firstBody).toMatch(/https:\/\/example\.test\/fr1/)
+  })
+
+  // #1057 — the last line of a Story records what the SRS proposed, so a later re-sync tells the developer's edits from the SRS's
+  it('ends every Story body with the sync marker of its FR', async () => {
+    const children: PageRef[] = [
+      { id: 'p1', url: 'https://example.test/fr1', title: 'FR-AUTH-001 — Login flow' },
+      { id: 'p2', url: 'https://example.test/fr2', title: 'FR-AUTH-002 — Password reset' }
+    ]
+    registerSrsBackend('stub', () => new StubAdapter(children))
+    writeManifest({ tools: { srs: { backend: 'stub' } } })
+    const io = makeIO()
+    expect(await runSpawn(baseOptions({ complexity: 'medium' }), io)).toBe(0)
+    io.createSubtask.mock.calls.forEach((call, index) => {
+      const body = call[2] as string
+      const frId = index === 0 ? 'FR-AUTH-001' : 'FR-AUTH-002'
+      const marker = parseMarker(body.trimEnd().split('\n').pop() ?? '')
+      expect(marker).toMatchObject({ frId, complexity: 'medium' })
+      expect(marker?.hashes.title).toBe(hashOf(call[1] as string))
+      // The marker hashes the sections the body holds: the Objective is the one the template wrote
+      const objective = parseStoryBody(body).sections.find((section) => section.heading === 'Objective')
+      expect(marker?.hashes.objective).toBe(hashOf(objective?.text ?? ''))
+    })
   })
 
   // #836 — spawned tickets reached the milestone and their Epic, never the board

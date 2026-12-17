@@ -4,7 +4,7 @@ import { resolve } from 'node:path'
 
 import { renderEpicTicketBody } from '../../builders/srs/templates/tickets/epic.tpl'
 import { renderStoryTicketBody } from '../../builders/srs/templates/tickets/story.tpl'
-import { COMPLEXITIES, Complexity, FrItem, isComplexity, PageRef, StoryTicketBodySpec } from '../../builders/srs/types'
+import { COMPLEXITIES, Complexity, isComplexity, PageRef } from '../../builders/srs/types'
 import { createSrsAdapter, SrsConfigError, SrsManifestSubset } from '../index'
 import { runAmendmentSpawn } from '../spawn/amendment'
 import { EpicPageContent, FrPageContent, parseEpicPage, parseFrPage } from '../spawn/page-content'
@@ -20,7 +20,9 @@ import {
   ReconciliationError,
   ReconciliationRequirement
 } from '../spawn/reconciliation'
+import { storySpecFromPages } from '../spawn/story-spec'
 import { samePage } from '../page-key'
+import { appendStoryMarker, freshStory, markerOf } from '../story-body'
 import { parseFrPageTitle } from '../tree/fr-title'
 import { rejectUnknownOption, runFromCommandLine, SrsUsageError } from './args'
 
@@ -524,28 +526,18 @@ export async function runSpawn(options: SpawnOptions, io: SpawnIO = defaultIO())
       io.stderr(`  Nothing was created. Producing a ticket from a raw title is worse than failing: it looks planned and is empty.\n`)
       return 2
     }
-    const page = frContents.get(child.id)
-    const fr: FrItem = {
-      id: parsed.id,
-      title: parsed.title,
-      description: page?.description,
-      priority: page?.priority,
-      complexity: page?.complexity,
-      urRefs: page?.urRefs,
-      dsRefs: page?.dsRefs,
-      tcRefs: page?.tcRefs
-    }
-    const spec: StoryTicketBodySpec = {
-      fr,
+    // The Story is worked out by the function `sf srs resync-story` uses again once the FR is amended (#1057), and carries
+    // the marker that records what the SRS proposed, so a later re-sync can tell what the developer has written since
+    const story = storySpecFromPages({
+      fr: { id: parsed.id, title: parsed.title },
+      page: frContents.get(child.id),
+      feature: featureContent,
       frPageUrl: child.url,
-      mainSpecUrl: holderPageUrl,
-      // The feature page holds the UR narratives and DS titles the FR page only names
-      urRefs: page?.urRefs.map((id) => ({ id, narrative: featureContent.urs.get(id) ?? '' })),
-      acceptanceCriteria: page?.acceptanceCriteria.map((text, index) => ({ id: `AC-${index + 1}`, text, sourceFr: fr.id })),
-      dsRefs: page?.dsRefs.map((id) => ({ id, title: featureContent.ds.get(id) || undefined })),
-      constraints: page ? [...page.validationRules, ...(page.securityRationale ? [page.securityRationale] : [])] : undefined
-    }
-    planned.push({ frId: fr.id, title: `${fr.id}: ${fr.title}`, frPageUrl: child.url, body: renderStoryTicketBody(spec), complexity: fr.complexity ?? options.complexity })
+      holderPageUrl,
+      fallbackComplexity: options.complexity
+    })
+    const body = appendStoryMarker(renderStoryTicketBody(story.spec), markerOf(freshStory(parsed.id, story)))
+    planned.push({ frId: parsed.id, title: story.title, frPageUrl: child.url, body, complexity: story.complexity })
   }
 
   // The board is read in every mode, plan or not: an FR whose canonical ticket already exists
