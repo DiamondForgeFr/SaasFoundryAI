@@ -2,6 +2,7 @@ import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 
+import { findProductPhaseEvidence } from '../../../../tests/docker/lifecycle/crash-evidence'
 import type { LifecycleProcessApi, PrivatePostgres } from '../../../../tests/docker/lifecycle/postgres'
 import { resolveProductLayout, runProductPhase } from '../../../../tests/docker/lifecycle/product'
 import type { SupervisedCommandSpec, SupervisedProcessHandle, SupervisedProcessResult } from '../../../../tests/docker/lifecycle/types'
@@ -178,5 +179,140 @@ describe('previous-release product runtime', () => {
     } finally {
       fetchSpy.mockRestore()
     }
+  })
+
+  describe('a native crash of the product (#1422)', () => {
+    const postgres = () =>
+      ({
+        root: '/tmp/postgres',
+        port: 55432,
+        databaseUrl: 'postgresql://sf@127.0.0.1:55432/sf',
+        directUrl: 'postgresql://sf@127.0.0.1:55432/sf',
+        executeSql: jest.fn(),
+        runSqlFile: jest.fn(async (path: string) => result(path)),
+        stop: jest.fn()
+      }) as unknown as PrivatePostgres
+
+    const lockPrismaClient = (version: string) =>
+      writeFile(join(root, 'apps', 'previous-release-api', 'package-lock.json'), JSON.stringify({ lockfileVersion: 3, packages: { 'node_modules/@prisma/client': { version } } }))
+
+    const healthyFetch = () =>
+      jest
+        .spyOn(globalThis, 'fetch')
+        .mockImplementation(async (input) =>
+          String(input).endsWith('/api/health')
+            ? new Response('{"status":"ok","info":{"app":{"status":"up"}}}', { status: 200, headers: { 'content-type': 'application/json' } })
+            : new Response('<html><div id="root"></div></html>', { status: 200, headers: { 'content-type': 'text/html' } })
+        )
+
+    const recordingApi = (specs: SupervisedCommandSpec[]): LifecycleProcessApi => ({
+      run: jest.fn(async (spec) => {
+        specs.push(spec)
+        return result(spec.label)
+      }),
+      start: jest.fn(async (spec) => {
+        specs.push(spec)
+        return {
+          label: spec.label,
+          pid: 123,
+          child: {} as never,
+          exited: new Promise<SupervisedProcessResult>(() => undefined),
+          wait: async () => result(spec.label),
+          stop: async () => result(spec.label)
+        }
+      })
+    })
+
+    it('runs a Prisma 6 query engine out of process, from npm ci to the booted API', async () => {
+      await lockPrismaClient('6.4.1')
+      const specs: SupervisedCommandSpec[] = []
+      const fetchSpy = healthyFetch()
+      try {
+        const phase = await runProductPhase({
+          phase: 'before-update',
+          projectRoot: root,
+          postgres: postgres(),
+          deadline: Date.now() + 10_000,
+          settleWindowMs: 0,
+          processApi: recordingApi(specs)
+        })
+        expect(phase.runtime).toEqual(expect.objectContaining({ prismaClient: '6.4.1', prismaEngine: 'binary', node: process.version }))
+      } finally {
+        fetchSpy.mockRestore()
+      }
+      for (const label of ['before-update api npm ci', 'before-update prisma generate', 'before-update api build', 'before-update api']) {
+        expect(specs.find((spec) => spec.label === label)?.env?.PRISMA_CLIENT_ENGINE_TYPE).toBe('binary')
+      }
+      expect(specs.find((spec) => spec.label === 'before-update web')?.env?.PRISMA_CLIENT_ENGINE_TYPE).toBeUndefined()
+    })
+
+    it('leaves Prisma 7, which has no Rust engine, as it is', async () => {
+      await lockPrismaClient('7.10.1')
+      const specs: SupervisedCommandSpec[] = []
+      const fetchSpy = healthyFetch()
+      try {
+        const phase = await runProductPhase({
+          phase: 'after-update',
+          projectRoot: root,
+          postgres: postgres(),
+          deadline: Date.now() + 10_000,
+          settleWindowMs: 0,
+          processApi: recordingApi(specs)
+        })
+        expect(phase.runtime).toEqual(expect.objectContaining({ prismaClient: '7.10.1', prismaEngine: 'none' }))
+      } finally {
+        fetchSpy.mockRestore()
+      }
+      expect(specs.every((spec) => spec.env?.PRISMA_CLIENT_ENGINE_TYPE === undefined)).toBe(true)
+    })
+
+    it('names the signal, the process and the last log lines, and attaches the evidence', async () => {
+      await lockPrismaClient('6.4.1')
+      const crashed: SupervisedProcessResult = {
+        ...result('before-update api'),
+        status: 139,
+        stdout: '> node dist/main\n[Nest] 1223  - LOG [RouterExplorer] Mapped {/api/invitations/accept, POST} route +0ms\n',
+        stderr: 'Segmentation fault (core dumped)\n'
+      }
+      const processApi: LifecycleProcessApi = {
+        run: jest.fn(async (spec) => result(spec.label)),
+        start: jest.fn(async (spec) => {
+          const api = spec.label.endsWith(' api')
+          return {
+            label: spec.label,
+            pid: 123,
+            child: {} as never,
+            exited: api ? Promise.resolve(crashed) : new Promise<SupervisedProcessResult>(() => undefined),
+            wait: async () => (api ? crashed : result(spec.label)),
+            stop: async () => (api ? crashed : result(spec.label))
+          }
+        })
+      }
+      const fetchSpy = jest.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('connect ECONNREFUSED'))
+      // The web probe, which never answers here, keeps polling after the API's crash until this stops it
+      const probes = new AbortController()
+      let failure: unknown
+      try {
+        await runProductPhase({ phase: 'before-update', projectRoot: root, postgres: postgres(), deadline: Date.now() + 10_000, settleWindowMs: 0, processApi, signal: probes.signal })
+      } catch (error) {
+        failure = error
+      } finally {
+        probes.abort()
+        fetchSpy.mockRestore()
+      }
+
+      expect(failure).toBeInstanceOf(AggregateError)
+      const [primary, evidence] = (failure as AggregateError).errors as Error[]
+      expect(primary.message).toBe(
+        'before-update api exited before its readiness probe completed: it crashed on SIGSEGV (status=139, signal=null: the npm script shell reports signal 11 as 128 + 11). ' +
+          'Last stdout line: "[Nest] 1223  - LOG [RouterExplorer] Mapped {/api/invitations/accept, POST} route +0ms". Last stderr line: "Segmentation fault (core dumped)".'
+      )
+      expect(evidence.message).toMatch(/^before-update api crashed on SIGSEGV/)
+      expect(findProductPhaseEvidence(failure)).toEqual({
+        phase: 'before-update',
+        runtime: expect.objectContaining({ prismaClient: '6.4.1', prismaEngine: 'binary' }),
+        processes: [crashed, result('before-update web')]
+      })
+    })
   })
 })
