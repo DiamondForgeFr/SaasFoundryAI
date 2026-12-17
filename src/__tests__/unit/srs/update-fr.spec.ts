@@ -69,7 +69,6 @@ describe('validateUpdateFrPatch', () => {
     ['changes that is an array', patch([]), /needs `changes`/],
     ['a title over two lines', patch({ title: 'a\nb' }), /single line/],
     ['a change line over two lines', patch({ priority: 'P1' }, { change: 'a\nb' }), /single line/],
-    ['references', patch({ tcRefs: ['TC-1'] }), /#1056/],
     ['an empty add and remove', patch({ validationRules: { add: [], remove: [] } }), /changes nothing/],
     ['a key besides replace, remove and add', patch({ validationRules: { update: ['a'] } }), /unknown key "update"/]
   ])('refuses %s', (_name, input, message) => {
@@ -102,6 +101,39 @@ describe('validateUpdateFrPatch', () => {
       expect(validateUpdateFrPatch(patch({}, { ticket: '2964', change: 'Amends FR-AEX-014 — reworded' }))).toMatchObject({ changes: {}, ticket: '2964', change: 'Amends FR-AEX-014 — reworded' })
       expect(() => validateUpdateFrPatch(patch({}, { ticket: '2964' }))).toThrow(/needs `change`/)
       expect(() => validateUpdateFrPatch(patch({}, { change: 'Amends it' }))).toThrow(/empty `changes`/)
+    })
+  })
+
+  // #1056 — the references of the FR: a whole list, or an edit of the list
+  describe('the references', () => {
+    it('takes a whole list or an edit of each of the three, with the ids upper-cased', () => {
+      const valid = validateUpdateFrPatch(patch({ urRefs: [' ur-aex-3 ', 'UR-AEX-1'], dsRefs: { add: ['ds-aex-2'], remove: ['DS-AEX-1'] }, tcRefs: [] }))
+
+      expect(valid.changes).toEqual({ urRefs: ['UR-AEX-3', 'UR-AEX-1'], dsRefs: { add: ['DS-AEX-2'], remove: ['DS-AEX-1'] }, tcRefs: [] })
+    })
+
+    it('is a patch of its own: a references change needs no other field', () => {
+      expect(validateUpdateFrPatch(patch({ tcRefs: { add: ['TC-AEX-2'] } }))).toMatchObject({ changes: { tcRefs: { add: ['TC-AEX-2'] } } })
+    })
+
+    it.each([
+      ['an id of another category', patch({ urRefs: ['DS-AEX-1'] }), /`changes.urRefs`\[0] DS-AEX-1 is not a user requirement id/],
+      ['a reference that is not an id', patch({ dsRefs: { add: ['the cost table'] } }), /`changes.dsRefs`\.add\[0] "the cost table" is not a requirement id/],
+      ['an id both added and removed', patch({ tcRefs: { add: ['TC-AEX-1'], remove: ['TC-AEX-1'] } }), /both adds and removes TC-AEX-1/],
+      ['an edit that changes nothing', patch({ urRefs: {} }), /`changes.urRefs` changes nothing/],
+      ['a replace, which an id has no use for', patch({ urRefs: { replace: [] } }), /unknown key "replace"/],
+      ['a list given as a string', patch({ urRefs: 'UR-AEX-1' }), /must be an array \(the whole list\)/]
+    ])('refuses %s', (_name, input, message) => {
+      expect(() => validateUpdateFrPatch(input)).toThrow(message)
+    })
+
+    it('still refuses the id and the group of an FR, which no table lets a patch rename', () => {
+      expect(() => validateUpdateFrPatch(patch({ id: 'FR-AEX-099' }))).toThrow(/cannot change the `id`/)
+      expect(() => validateUpdateFrPatch(patch({ group: 'FR-AEX' }))).toThrow(/cannot change the `group`/)
+    })
+
+    it('lists the references among the fields it changes, in the message that names the ones it knows', () => {
+      expect(() => validateUpdateFrPatch(patch({ colour: 'blue' }))).toThrow(/changeable: .*urRefs, dsRefs, tcRefs\)/)
     })
   })
 
@@ -362,6 +394,31 @@ describe('applyChanges and revertChanges', () => {
 
   it('leaves out a field the FR held no value for, which a patch cannot clear', () => {
     expect(revertChanges({ ...FR, description: undefined }, { description: 'New' })).toEqual({})
+  })
+
+  // #1056
+  describe('the references', () => {
+    it('merges a whole list, or an edit of the list the FR holds, and says what it could not do', () => {
+      const { after, warnings } = applyChanges(FR, { urRefs: ['UR-AEX-3'], dsRefs: { add: ['DS-AEX-3'], remove: ['DS-AEX-1', 'DS-AEX-9'] }, tcRefs: [] })
+
+      expect(after).toEqual({ ...FR, urRefs: ['UR-AEX-3'], dsRefs: ['DS-AEX-2', 'DS-AEX-3'], tcRefs: [] })
+      expect(warnings).toEqual(['DS references: DS-AEX-9 is not in the list, so nothing was removed'])
+    })
+
+    it('leaves the references of a patch that names none', () => {
+      expect(applyChanges(FR, { priority: 'P3' }).after).toMatchObject({ urRefs: FR.urRefs, dsRefs: FR.dsRefs, tcRefs: FR.tcRefs })
+    })
+
+    it('reverts them as whole lists, a copy of what the FR held, even for an edit', () => {
+      const revert = revertChanges(FR, { urRefs: { add: ['UR-AEX-3'] }, tcRefs: [] })
+
+      expect(revert).toEqual({ urRefs: ['UR-AEX-2'], tcRefs: ['TC-AEX-1'] })
+      expect(revert.urRefs).not.toBe(FR.urRefs)
+    })
+
+    it('reverts the references of an FR that held none as an empty list, which a whole list accepts', () => {
+      expect(revertChanges({ id: 'FR-1', title: 'T', urRefs: [] }, { urRefs: { add: ['UR-AEX-1'] } })).toEqual({ urRefs: [] })
+    })
   })
 })
 

@@ -50,7 +50,25 @@ async function seed(): Promise<Srs> {
     urs: [],
     frs: [],
     versions: [VERSION_TITLE],
-    versionFrs: frs.map((fr) => ({ ...fr, version: VERSION_TITLE }))
+    versionFrs: frs.map((fr) => ({ ...fr, version: VERSION_TITLE })),
+    // The feature page is the register of the requirements its versions bring (#900): UR, DS and TC tables with a Version column, the URs grouped
+    versionItems: {
+      urs: [
+        { id: 'UR-AEX-1', narrative: 'See what was delegated', version: VERSION_TITLE, group: 'Ledger' },
+        { id: 'UR-AEX-2', narrative: 'Route by cost', version: VERSION_TITLE, group: 'Routing' },
+        { id: 'UR-AEX-3', narrative: 'Cap the cost per step', version: VERSION_TITLE, group: 'Routing' }
+      ],
+      dsItems: [
+        { id: 'DS-AEX-1', title: 'Cost table', version: VERSION_TITLE },
+        { id: 'DS-AEX-2', title: 'Tier ceiling', version: VERSION_TITLE }
+      ],
+      // TC-AEX-1 lists FR-AEX-014 on its own side, though the FR lists no test case
+      tcItems: [
+        { id: 'TC-AEX-1', title: 'Routes by cost', version: VERSION_TITLE, frRefs: ['FR-AEX-014'] },
+        { id: 'TC-AEX-2', title: 'Stops at the ceiling', version: VERSION_TITLE }
+      ],
+      nfrItems: []
+    }
   })
   const version = await adapter.createEpicPage({ title: VERSION_TITLE, parentPageId: feature.id, parentId: 'AEX', urs: [], frs, version: { changes: ['Routing by cost'] } })
   const fr13 = await adapter.createFrPage({ parentEpicPageId: version.id, fr: FR_13 })
@@ -284,8 +302,8 @@ describe('sf srs apply-update — update-fr', () => {
     })
 
     it.each([
-      ['the references of the FR', { urRefs: ['UR-AEX-9'] }, /cannot change `urRefs` yet.*#1056/],
-      ['its dsRefs', { dsRefs: [] }, /#1056/],
+      ['a reference of another category than its field', { urRefs: ['DS-AEX-1'] }, /DS-AEX-1 is not a user requirement id/],
+      ['a reference that is not an id', { dsRefs: { add: ['the cost table'] } }, /"the cost table" is not a requirement id/],
       ['its id', { id: 'FR-AEX-099' }, /cannot change the `id`/],
       ['its group', { group: 'FR-AEX' }, /cannot change the `group`/],
       ['a field it does not know', { colour: 'blue' }, /cannot change "colour"/],

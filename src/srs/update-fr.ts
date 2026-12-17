@@ -1,11 +1,11 @@
 import { AcChange, AcEntry, mergeAcChanges, normalizeAcId, parseAcChanges, readAcEntries, withoutAcChanges } from '../builders/srs/acceptance-criteria'
 import { stripOwnIdPrefix } from '../builders/srs/fr-title-format'
-import { featureFrUpdates, VERSION_HEADINGS, versionAmendmentLine, versionFrUpdates, withTicketRef } from '../builders/srs/templates/pages/epic.tpl'
-import { FR_FIELDS, FrField } from '../builders/srs/templates/pages/fr-fields'
+import { featureFrUpdates, RELATED_FR_COLUMN, VERSION_HEADINGS, versionAmendmentLine, versionFrUpdates, withTicketRef } from '../builders/srs/templates/pages/epic.tpl'
+import { FR_FIELDS, FrField, REFERENCE_FIELDS } from '../builders/srs/templates/pages/fr-fields'
 import { FR_CHANGES_HEADING, frChangeLine, FrPageHeadings, frPageUpdates, readFrDetail } from '../builders/srs/templates/pages/fr.tpl'
 import { COMPLEXITIES, FrItem, isComplexity, Priority, RawContent, SectionUpdate, SectionUpdateOutcome, SrsAdapter } from '../builders/srs/types'
 import { LineStatus, parseTicketNumber, plannedStatus, rewriteChangesLine, UpdateSections, VersionChangeLine, versionLineState, writeChangeLine, writeChangesLine } from './change-lines'
-import { RefsChange } from './fr-references'
+import { mergeRefs, planReferenceRows, ReferenceRowUpdate, RefsChange, validateRefChange } from './fr-references'
 import { parseFrChanges } from './spawn/page-content'
 import { ExistingSrsTicket, findTicketsForFr, ReconciliationRequirement } from './spawn/reconciliation'
 import { parseFrPageTitle } from './tree/fr-title'
@@ -15,9 +15,11 @@ import { locateFr, locatePage, readSrsTree } from './version-extension'
 // `update-fr` (#945): an existing FR changed where it is listed. The FR is found by its id, the
 // patch is turned into the cells that differ on the FR page, the version page and the feature
 // page, and nothing is appended: the result of a second run is the same SRS and no write.
+//
+// The references of an FR (#1056) are also listed from the other side: the rows of the feature's UR,
+// DS and TC tables name the FRs that reference them. `fr-references.ts` works out those cells.
 
-/** The follow-ups the plan left out of this ticket, named in the messages that refuse or report them. */
-const REFERENCES_FOLLOW_UP = '#1056'
+/** The follow-up the plan left out of this ticket, named in the message that reports it. */
 const STORY_FOLLOW_UP = '#1057'
 
 export const FR_CHANGE_FIELDS = FR_FIELDS
@@ -25,8 +27,6 @@ export type FrChangeField = FrField
 
 const TEXT_FIELDS = ['description', 'endpoint', 'requestBody', 'securityRationale'] as const
 const LIST_FIELDS = ['acceptanceCriteria', 'validationRules'] as const
-type ListField = (typeof LIST_FIELDS)[number]
-const REFERENCE_FIELDS = ['urRefs', 'dsRefs', 'tcRefs']
 
 /** How the change line names a field. */
 const FIELD_LABELS: Record<FrChangeField, string> = {
@@ -206,8 +206,6 @@ export function validateUpdateFrPatch(input: unknown): UpdateFrPatch {
   for (const key of Object.keys(raw)) {
     if (key === 'id') fail('cannot change the `id` of an FR: other pages and tickets refer to it')
     if (key === 'group') fail('cannot change the `group` of an FR here: it positions the row in the tables of the feature')
-    if (REFERENCE_FIELDS.includes(key))
-      fail(`cannot change \`${key}\` yet: the references are also listed in the tables of the UR, DS and TC (follow-up ${REFERENCES_FOLLOW_UP}). Change the references by hand.`)
     if (!(FR_CHANGE_FIELDS as readonly string[]).includes(key)) fail(`cannot change "${key}" (changeable: ${FR_CHANGE_FIELDS.join(', ')})`)
   }
   if (raw.title !== undefined) {
@@ -225,6 +223,7 @@ export function validateUpdateFrPatch(input: unknown): UpdateFrPatch {
     changes.complexity = raw.complexity
   }
   for (const field of LIST_FIELDS) if (raw[field] !== undefined) changes[field] = listChange(raw[field], `\`changes.${field}\``, field === 'acceptanceCriteria')
+  for (const field of REFERENCE_FIELDS) if (raw[field] !== undefined) changes[field] = validateRefChange(field, raw[field], `\`changes.${field}\``)
 
   let ticket: string | undefined
   if (input.ticket !== undefined) {
@@ -400,17 +399,28 @@ export function applyChanges(before: FrItem, changes: FrChanges): { after: FrIte
     warnings.push(...merged.warnings)
     if (field === 'acceptanceCriteria') acEdits = merged.edits
   }
+  for (const field of REFERENCE_FIELDS) {
+    const change = changes[field]
+    if (change === undefined) continue
+    const merged = mergeRefs(FIELD_LABELS[field], before[field] ?? [], change)
+    after[field] = merged.next
+    warnings.push(...merged.warnings)
+  }
   return { after, warnings, acEdits }
 }
 
-/** What reverts the patch: the fields it names, as the FR held them. A field the FR left empty cannot be cleared again, so it is absent. */
+/**
+ * What reverts the patch: the fields it names, as the FR held them. A field the FR left empty cannot
+ * be cleared again, so it is absent. The references go back as whole lists, which also put the
+ * Related FR cells of the feature's tables back (a whole list asserts every row of its table).
+ */
 export function revertChanges(before: FrItem, changes: FrChanges): FrChanges {
   const revert: FrChanges = {}
   for (const field of FR_CHANGE_FIELDS) {
     if (changes[field] === undefined) continue
     const value = before[field]
     if (value === undefined) continue
-    if ((LIST_FIELDS as readonly string[]).includes(field)) revert[field as ListField] = [...(value as string[])]
+    if ((LIST_FIELDS as readonly string[]).includes(field) || (REFERENCE_FIELDS as readonly string[]).includes(field)) (revert as Record<string, unknown>)[field] = [...(value as string[])]
     else (revert as Record<string, unknown>)[field] = value
   }
   return revert
@@ -525,7 +535,7 @@ function buildSteps(fr: SrsTreeFr, item: FrItem, fields: readonly FrChangeField[
       if (update.kind === 'heading') return 'FR page › heading'
       if (update.kind === 'title') return 'FR page › page title'
       if (update.kind !== 'table-cells') return 'FR page'
-      return update.heading === headings.summary ? `FR page › summary › ${cell}` : `FR page › ${update.rowKey}`
+      return update.heading === headings.summary ? `FR page › summary › ${cell ?? Object.keys(update.cells).join(', ')}` : `FR page › ${update.rowKey}`
     }
   })
   const steps = frPageUpdates(item, fields, headings).map(frPage)
@@ -554,6 +564,19 @@ function buildSteps(fr: SrsTreeFr, item: FrItem, fields: readonly FrChangeField[
     }))
   )
   return steps
+}
+
+/** The `Related FR` cells of the feature's UR, DS and TC tables that list the FR, or no longer do, once the references are amended. */
+function referenceRowSteps(fr: SrsTreeFr, updates: ReferenceRowUpdate[]): Step[] {
+  const pageLabel = `feature "${fr.featureTitle}"`
+  return updates.map((update) => ({
+    page: 'feature' as const,
+    pageId: fr.featurePageId,
+    pageLabel,
+    required: false,
+    update: { kind: 'table-cells' as const, heading: update.heading, rowKey: update.rowKey, cells: { [RELATED_FR_COLUMN]: update.cell } },
+    describe: (cell?: string) => `${pageLabel} › ${update.table} table › ${update.rowKey} › ${cell ?? RELATED_FR_COLUMN}`
+  }))
 }
 
 /** Plans every step without writing: the adapter answers each with what the page holds now. */
@@ -607,8 +630,8 @@ function storyFollowUps(fr: SrsTreeFr, ctx: UpdateFrContext): string[] {
 
 /**
  * Amends an FR in place. The order is deliberate: the FR page (the source of truth), the
- * version table, the feature table, then the version's change line, so the history never claims
- * a change the tables lack. Whatever stops the write midway, applying the patch again finishes
+ * version table, the feature's FR table, the rows its references point to (#1056), then the
+ * version's change line, so the history never claims a change the tables lack. Whatever stops the write midway, applying the patch again finishes
  * it: a cell already at its value is left alone and the change line is not repeated.
  */
 export async function applyUpdateFr(input: UpdateFrPatch, ctx: UpdateFrContext): Promise<UpdateFrOutcome> {
@@ -644,6 +667,7 @@ export async function applyUpdateFr(input: UpdateFrPatch, ctx: UpdateFrContext):
   let amended: { after: FrItem; warnings: string[]; acEdits: AcChange[] } = { after: { id: fr.id, title: fr.title }, warnings: [], acEdits: [] }
   let before: FrChanges = {}
   let steps: Step[] = []
+  let referencesNotPlaced: string[] = []
   // A patch that records an amendment already applied changes no field, so the FR page needs no table to amend
   if (fields.length > 0) {
     const layout = readFrPage(page, fr)
@@ -656,6 +680,13 @@ export async function applyUpdateFr(input: UpdateFrPatch, ctx: UpdateFrContext):
     }
     before = revertChanges(layout.item, patch.changes)
     steps = buildSteps(fr, amended.after, fields, layout.headings)
+    // The rows the FR's references point to list the FR in their own cells, on the feature page: read once, in a dry run too
+    if (REFERENCE_FIELDS.some((field) => patch.changes[field] !== undefined)) {
+      const rows = planReferenceRows({ frId: fr.id, featureTitle: fr.featureTitle, page: await adapter.fetchPage(fr.featurePageId), changes: patch.changes, carried: layout.item })
+      if (rows.refusal) return refuse(2, `${fr.id}: ${rows.refusal}. Nothing was written.`)
+      steps.push(...referenceRowSteps(fr, rows.updates))
+      referencesNotPlaced = rows.notPlaced
+    }
   }
   const { after, warnings, acEdits } = amended
   const planned = await planSteps(updateSections, steps)
@@ -667,6 +698,7 @@ export async function applyUpdateFr(input: UpdateFrPatch, ctx: UpdateFrContext):
   const notPlaced = planned
     .filter(({ step, outcome }) => !step.required && outcome.status === 'unplaced')
     .map(({ step, outcome }) => `${fr.id} on ${step.pageLabel}: ${outcome.reason} — change it by hand there.`)
+  notPlaced.push(...referencesNotPlaced)
 
   // The change as worded; with a ticket the version's line ends with `(#N)` and the FR page records the amendment too (#1445)
   const change = versionAmendmentLine(
@@ -765,6 +797,8 @@ export async function applyUpdateFr(input: UpdateFrPatch, ctx: UpdateFrContext):
   }
 
   if (notPlaced.length > 0) result.notPlaced = notPlaced
-  if (result.changes.length > 0) result.followUps = storyFollowUps(fr, ctx)
+  // The Story body shows the user requirements and the design references, not the test cases: a change of those alone leaves it as it reads
+  const testCasesOnly = fields.length > 0 && fields.every((field) => field === 'tcRefs')
+  if (result.changes.length > 0 && !testCasesOnly) result.followUps = storyFollowUps(fr, ctx)
   return { code: 0, result }
 }
