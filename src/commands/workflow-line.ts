@@ -1,6 +1,7 @@
 import chalk from 'chalk'
 
 import { streamLabelError, type LineCreateRequest } from '../lines/create'
+import { runLineCreate } from '../lines/create-run'
 import { GATE_ACTIONS, GATE_TICKET_PATTERN, renderMilestoneGate, runMilestoneGate, type GateAction, type MilestoneGateRun } from '../lines/gate'
 import { DEFAULT_MILESTONE_TIMEOUT_MS } from '../lines/milestones'
 import { plainText, renderLines } from '../lines/render'
@@ -20,6 +21,10 @@ import type { SaaSFoundryManifest } from '../types'
  * `sf workflow line gate` (#1436, FR-LINES-005) asks whether the milestone of a line still holds an open ticket before the line
  * is frozen or released: `0` pass, `2` refused by a rule (open tickets, two open milestones of one version), `1` when it could
  * not tell or the command is misused. It changes nothing, and prints its verdict whatever it is; a misuse prints nothing on stdout.
+ *
+ * `sf workflow line create` (#1437, FR-LINES-006) cuts a milestone line, a stream line or the release line on origin, protects it and,
+ * for a stream, labels it and declares it in the manifest: `0` when the line exists as required, `2` when a rule refused it and nothing
+ * changed, `1` for a misuse, an unknown, or a step that failed after another succeeded (every step is idempotent, a rerun finishes).
  */
 
 /** The longest a call to the ticket tool may be given: past it, nothing a person or a tool polls for is worth waiting on. */
@@ -291,6 +296,29 @@ async function workflowLineGate(manifest: SaaSFoundryManifest, args: string[], p
   process.exitCode = result.verdict === 'pass' ? 0 : result.verdict === 'refused' ? 2 : 1
 }
 
+/**
+ * `sf workflow line create …`: cuts a line on origin, protects it and, for a stream, labels and declares it. Prints its plan before
+ * it acts and each step's outcome after; the exit code is 0 when the line exists as required, 2 when a rule refused it and nothing
+ * was changed, 1 for a misuse, an unknown, or a step that failed (a rerun finishes the rest).
+ */
+async function workflowLineCreate(manifest: SaaSFoundryManifest, args: string[], projectRoot: string): Promise<void> {
+  const parsed = parseCreateArgs(args)
+  if (!parsed.ok) {
+    console.error(chalk.red(`\n❌ ${plainText(parsed.error)}\n`))
+    if (parsed.usage) console.error(`${CREATE_USAGE}\n`)
+    process.exitCode = 1
+    return
+  }
+
+  const { options } = parsed
+  try {
+    process.exitCode = await runLineCreate({ projectRoot, manifest, request: options.request, dryRun: options.dryRun, timeoutMs: options.timeoutSeconds * 1000 })
+  } catch (error) {
+    console.error(chalk.red(`\n❌ The line could not be created: ${plainText(error instanceof Error ? error.message : String(error))}\n`))
+    process.exitCode = 1
+  }
+}
+
 /** `sf workflow line <action> …`. Sets `process.exitCode` instead of exiting, so that a large report is written whole. */
 export async function workflowLine(manifest: SaaSFoundryManifest, args: string[], projectRoot: string = process.cwd()): Promise<void> {
   if (args.length === 0 || args[0] === 'help') {
@@ -299,6 +327,10 @@ export async function workflowLine(manifest: SaaSFoundryManifest, args: string[]
   }
   if (args[0] === 'gate') {
     await workflowLineGate(manifest, args.slice(1), projectRoot)
+    return
+  }
+  if (args[0] === 'create') {
+    await workflowLineCreate(manifest, args.slice(1), projectRoot)
     return
   }
 

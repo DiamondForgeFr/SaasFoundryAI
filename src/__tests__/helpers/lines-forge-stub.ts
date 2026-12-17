@@ -94,7 +94,7 @@ const logLines = (file: string): string[] => {
 /** Every call `gh api` received, as `METHOD path`. */
 export const ghCalls = (stub: ForgeStub): string[] => logLines(path.join(stub.dir, 'gh.log'))
 
-/** Every ref a push touched on the origin, as `create|update|delete <ref>`. */
+/** Every ref a push touched on the origin, as `create|update|delete <ref> protected=yes|no`: `yes` when a rule that refuses force pushes covered the ref at that moment. */
 export const hookLog = (stub: ForgeStub): string[] => logLines(path.join(stub.dir, 'hook.log'))
 
 /** Makes the bare origin refuse, as the forge does, a push that is not a fast-forward on a ref that an active ruleset gives `non_fast_forward`. */

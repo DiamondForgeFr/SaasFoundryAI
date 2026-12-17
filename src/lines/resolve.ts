@@ -195,6 +195,12 @@ const lineMilestone = (release: Release): LineMilestone => ({ title: release.mil
 
 const list = (items: string[]): string => items.join(', ')
 
+/** The command that cuts the line of a declared stream: `--label` only when the declared label is not the default one, which the command would refuse otherwise. */
+function createStreamCommand(stream: { name: string; label: string }): string {
+  const quoted = /^[A-Za-z0-9._/+:@%=-]+$/.test(stream.label) ? stream.label : `'${stream.label.replace(/'/g, `'\\''`)}'`
+  return `sf workflow line create --stream ${stream.name}${stream.label === `stream:${stream.name}` ? '' : ` --label ${quoted}`}`
+}
+
 function issue(
   code: LineIssueCode,
   message: string,
@@ -538,7 +544,7 @@ export function resolveLines(input: ResolveInput): LinesReport {
           issue(
             'stream-branch-missing',
             `Stream "${stream.name}" is declared but its branch "${branch}" does not exist.`,
-            `Create the branch when the stream starts, or remove the stream from workflow.lines.streams in .saasfoundry.json.`,
+            `Create the branch when the stream starts: ${createStreamCommand(stream)}. Or remove the stream from workflow.lines.streams in .saasfoundry.json.`,
             { branches: [branch] }
           )
         )
