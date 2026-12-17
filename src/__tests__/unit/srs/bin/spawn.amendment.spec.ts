@@ -396,7 +396,7 @@ describe('sf srs spawn --amendment (#1445)', () => {
 
       const out = board.drain()
       expect(out).toContain(`! FR-AEX-015 is amended for #${TICKET} but #${story.number} does not list its page`)
-      expect(out).toContain('#1057')
+      expect(out).toContain('`sf srs resync-story` re-syncs the Story spawned from an FR, not the Story of an amendment')
       expect(board.amendmentStories()).toHaveLength(1)
       expect(board.find(story.number).body).toBe(body)
     })

@@ -66,6 +66,9 @@ export interface ExistingSrsTicket {
   frIds: string[]
 }
 
+/** GitHub's `author_association` of someone who may write to the repository. */
+export const MAINTAINER_ASSOCIATIONS = new Set(['OWNER', 'MEMBER', 'COLLABORATOR'])
+
 export type ReconciliationAction = 'create' | 'reuse' | 'skip'
 
 export interface ReconciliationResult {

@@ -131,8 +131,8 @@ program
   .action((subcommand, args) => workflowCommand(subcommand, ...(Array.isArray(args) ? args : [args])))
 program
   .command('srs')
-  .description('SRS workspace operations (validate, browse, draft, write, spawn, apply-update, eval, ticket-gate)')
-  .argument('[subcommand]', 'Subcommand to execute (validate, browse, draft, write, spawn, apply-update, eval, ticket-gate)')
+  .description('SRS workspace operations (validate, browse, draft, write, spawn, apply-update, resync-story, eval, ticket-gate)')
+  .argument('[subcommand]', 'Subcommand to execute (validate, browse, draft, write, spawn, apply-update, resync-story, eval, ticket-gate)')
   .argument('[args...]', 'Additional arguments forwarded to the subcommand (see `sf srs help`)')
   .allowUnknownOption()
   .action((subcommand, args) => srsCommand(subcommand, ...(Array.isArray(args) ? args : [args])))

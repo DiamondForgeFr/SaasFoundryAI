@@ -507,8 +507,8 @@ describe('sf srs apply-update — update-fr', () => {
 
       expect(inspect).toHaveBeenCalledTimes(1)
       expect(json.followUps).toEqual([
-        expect.stringMatching(/^Story #1017 \(open\) was spawned from FR-AEX-014 and keeps the old text: edit its body by hand.*#1057\.$/),
-        expect.stringMatching(/^Story #1020 \(closed\) was spawned from FR-AEX-014/)
+        expect.stringMatching(/^Story #1017 \(open\) was spawned from FR-AEX-014 and keeps the old text: run `sf srs resync-story --fr FR-AEX-014 --dry-run` to see what it would change/),
+        expect.stringMatching(/^Story #1020 \(closed\) was spawned from FR-AEX-014 and keeps the old text: a closed Story is not re-synced\.$/)
       ])
     })
 
