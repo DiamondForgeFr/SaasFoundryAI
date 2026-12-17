@@ -813,6 +813,378 @@ describe('sf srs apply-update — update-fr', () => {
     })
   })
 
+  // #1056 — an FR lists its references on its page and in its feature's FR table; the row of each requirement it points to lists the FR back
+  describe('references', () => {
+    const UR_TABLE = 'User Requirements (UR)'
+    const DS_TABLE = 'Design Specifications (DS)'
+    const TC_TABLE = 'Test Cases (TC)'
+    const FEATURE = `feature "${FEATURE_TITLE}"`
+    const URS_AT_SEED = { 'UR-AEX-1': 'FR-AEX-013', 'UR-AEX-2': 'FR-AEX-014', 'UR-AEX-3': '—' }
+    const DSS_AT_SEED = { 'DS-AEX-1': 'FR-AEX-014', 'DS-AEX-2': '—' }
+    const TCS_AT_SEED = { 'TC-AEX-1': 'FR-AEX-014', 'TC-AEX-2': '—' }
+
+    /** The Related FR cell of every requirement of a feature table, the header and the group header rows left out. */
+    const related = (heading: string): Record<string, string> =>
+      Object.fromEntries(
+        srs.fake
+          .tableUnder(srs.feature, heading)
+          .slice(1)
+          .filter((row) => row.slice(1).some((cell) => cell !== ''))
+          .map((row) => [row[0], row.at(-1)!])
+      )
+    /** What a person editing the page by hand does: another text in one cell of a row. */
+    const editCell = async (pageId: string, heading: string, key: string, column: number, text: string) => {
+      const row = srs.fake.tableUnder(pageId, heading).find((candidate) => candidate[0] === key)!
+      row[column] = text
+      await srs.fake.client.blocks.update({ block_id: srs.fake.rowIdOf(pageId, heading, key), table_row: { cells: row.map((content) => [{ type: 'text', text: { content } }]) } as never })
+      srs.fake.resetCalls()
+    }
+    const failOn = (blockId: string) => {
+      srs.fake.failWhen = (_method, args) => (args.block_id === blockId ? new Error('Notion is down') : undefined)
+    }
+
+    it('starts from a feature page that lists the FRs in its UR, DS and TC tables', () => {
+      expect(related(UR_TABLE)).toEqual(URS_AT_SEED)
+      expect(related(DS_TABLE)).toEqual(DSS_AT_SEED)
+      expect(related(TC_TABLE)).toEqual(TCS_AT_SEED)
+    })
+
+    it('adds a user requirement: its row lists the FR, the FR page and the feature FR row list it, and nothing else changes', async () => {
+      const { code, json } = await run(patch({ urRefs: { add: ['UR-AEX-3'] } }))
+
+      expect(code).toBe(0)
+      expect(wheres(json)).toEqual(['FR page › summary › Related UR', 'FR page › Related UR', `${FEATURE} › FR table › Related UR`, `${FEATURE} › UR table › UR-AEX-3 › Related FR`])
+      expect(rowOf(srs.fr14, 'Summary')).toEqual(['FR-AEX-014', 'Routing adjustment', 'P1', 'UR-AEX-2, UR-AEX-3', 'DS-AEX-1', '—'])
+      expect(detailCell('Related UR')).toBe('UR-AEX-2, UR-AEX-3')
+      expect(rowOf(srs.feature, FR_TABLE)).toEqual(['FR-AEX-014', 'Routing adjustment', VERSION_TITLE, 'P1', 'UR-AEX-2, UR-AEX-3', 'DS-AEX-1'])
+      expect(related(UR_TABLE)).toEqual({ ...URS_AT_SEED, 'UR-AEX-3': 'FR-AEX-014' })
+      expect(related(DS_TABLE)).toEqual(DSS_AT_SEED)
+      expect(related(TC_TABLE)).toEqual(TCS_AT_SEED)
+      expect(rowOf(srs.version, FR_TABLE)).toEqual(['FR-AEX-014', 'Routing adjustment', 'P1'])
+      expect(srs.fake.linesOf(srs.version)).toContain('Amends FR-AEX-014 — Routing adjustment (UR references)')
+      expect(json.before).toEqual({ urRefs: ['UR-AEX-2'] })
+      // the only block appended is the change line: no row, no heading, no section
+      expect(srs.fake.calls.filter((call) => call.method === 'blocks.children.append')).toHaveLength(1)
+      expect(srs.fake.mutations.filter((method) => method !== 'blocks.update' && method !== 'blocks.children.append')).toEqual([])
+      expect(json.followUps).toEqual([expect.stringContaining('If a Story was spawned from FR-AEX-014, it keeps the old text')])
+    })
+
+    it('removes a design specification: its row no longer lists the FR, and the placeholder takes the place of the last id', async () => {
+      const { code, json } = await run(patch({ dsRefs: { remove: ['DS-AEX-1'] } }))
+
+      expect(code).toBe(0)
+      expect(wheres(json)).toEqual(['FR page › summary › Related DS', 'FR page › Related DS', `${FEATURE} › FR table › Related DS`, `${FEATURE} › DS table › DS-AEX-1 › Related FR`])
+      expect(rowOf(srs.fr14, 'Summary')).toEqual(['FR-AEX-014', 'Routing adjustment', 'P1', 'UR-AEX-2', '—', '—'])
+      expect(detailCell('Related DS')).toBe('—')
+      expect(rowOf(srs.feature, FR_TABLE)).toEqual(['FR-AEX-014', 'Routing adjustment', VERSION_TITLE, 'P1', 'UR-AEX-2', '—'])
+      expect(related(DS_TABLE)).toEqual({ 'DS-AEX-1': '—', 'DS-AEX-2': '—' })
+      expect(srs.fake.linesOf(srs.version)).toContain('Amends FR-AEX-014 — Routing adjustment (DS references)')
+    })
+
+    it('sets the test cases with a whole list: the rows it names list the FR, the others do not, and the Story is not named for it', async () => {
+      const inspect = jest.fn(() => [ticketFor(srs.fr14)])
+
+      const { code, json } = await run(patch({ tcRefs: ['TC-AEX-2'] }), { inspectTickets: inspect })
+
+      expect(code).toBe(0)
+      // the feature's FR table has no Related TC column, so it is left alone, and TC-AEX-1 lost the FR it listed on its own
+      expect(wheres(json)).toEqual(['FR page › summary › Related TC', 'FR page › Related TC', `${FEATURE} › TC table › TC-AEX-1 › Related FR`, `${FEATURE} › TC table › TC-AEX-2 › Related FR`])
+      expect(related(TC_TABLE)).toEqual({ 'TC-AEX-1': '—', 'TC-AEX-2': 'FR-AEX-014' })
+      expect(rowOf(srs.fr14, 'Summary')).toEqual(['FR-AEX-014', 'Routing adjustment', 'P1', 'UR-AEX-2', 'DS-AEX-1', 'TC-AEX-2'])
+      expect(rowOf(srs.feature, FR_TABLE)).toEqual(['FR-AEX-014', 'Routing adjustment', VERSION_TITLE, 'P1', 'UR-AEX-2', 'DS-AEX-1'])
+      expect(json.before).toEqual({ tcRefs: [] })
+      // the Story body shows no test case: nothing to re-read, so nothing is asked of the board
+      expect(json.followUps).toBeUndefined()
+      expect(inspect).not.toHaveBeenCalled()
+    })
+
+    it('empties a list with an empty array, on both sides', async () => {
+      const { code } = await run(patch({ urRefs: [], dsRefs: [] }))
+
+      expect(code).toBe(0)
+      expect(rowOf(srs.fr14, 'Summary')).toEqual(['FR-AEX-014', 'Routing adjustment', 'P1', '—', '—', '—'])
+      expect(rowOf(srs.feature, FR_TABLE)).toEqual(['FR-AEX-014', 'Routing adjustment', VERSION_TITLE, 'P1', '—', '—'])
+      expect(related(UR_TABLE)).toEqual({ ...URS_AT_SEED, 'UR-AEX-2': '—' })
+      expect(related(DS_TABLE)).toEqual({ 'DS-AEX-1': '—', 'DS-AEX-2': '—' })
+    })
+
+    it('amends the references with the title in one patch: every cell of both changes, in order', async () => {
+      const { code, json } = await run(patch({ title: 'Routing by delivery cost', urRefs: { add: ['UR-AEX-3'], remove: ['UR-AEX-2'] } }))
+
+      expect(code).toBe(0)
+      expect(wheres(json)).toEqual([
+        'FR page › summary › Requirement',
+        'FR page › summary › Related UR',
+        'FR page › Title',
+        'FR page › Related UR',
+        'FR page › heading',
+        'FR page › page title',
+        `version "${VERSION_TITLE}" › FR table › Requirement`,
+        `${FEATURE} › FR table › Requirement`,
+        `${FEATURE} › FR table › Related UR`,
+        `${FEATURE} › UR table › UR-AEX-2 › Related FR`,
+        `${FEATURE} › UR table › UR-AEX-3 › Related FR`
+      ])
+      expect(rowOf(srs.fr14, 'Summary')).toEqual(['FR-AEX-014', 'Routing by delivery cost', 'P1', 'UR-AEX-3', 'DS-AEX-1', '—'])
+      expect(rowOf(srs.feature, FR_TABLE)).toEqual(['FR-AEX-014', 'Routing by delivery cost', VERSION_TITLE, 'P1', 'UR-AEX-3', 'DS-AEX-1'])
+      expect(related(UR_TABLE)).toEqual({ 'UR-AEX-1': 'FR-AEX-013', 'UR-AEX-2': '—', 'UR-AEX-3': 'FR-AEX-014' })
+      expect(srs.fake.linesOf(srs.version)).toContain('Amends FR-AEX-014 — Routing by delivery cost (title, UR references)')
+    })
+
+    describe('what it refuses before any write', () => {
+      it.each([
+        [
+          'an id no row of the UR table lists',
+          { urRefs: { add: ['UR-AEX-99'] } },
+          /UR-AEX-99 is not a row of the "User Requirements \(UR\)" table of feature "Agent execution", so FR-AEX-014 cannot reference it/
+        ],
+        ['a whole list with an id that is no row', { dsRefs: ['DS-AEX-1', 'DS-AEX-98'] }, /DS-AEX-98 is not a row of the "Design Specifications \(DS\)" table/],
+        ['an id of a test case no row lists, among those that are rows', { tcRefs: { add: ['TC-AEX-2', 'TC-AEX-77'] } }, /TC-AEX-77 is not a row of the "Test Cases \(TC\)" table/]
+      ])('%s', async (_name, changes, message) => {
+        const { code, stderr } = await run(patch({ title: 'Routing by delivery cost', ...changes }))
+
+        expect(code).toBe(2)
+        expect(stderr).toMatch(message)
+        expect(stderr).toContain('Nothing was written')
+        expect(srs.fake.mutations).toEqual([])
+        expect(rowOf(srs.fr14, 'Summary')?.[1]).toBe('Routing adjustment')
+      })
+
+      it('a requirement of another feature, which only its own feature page lists', async () => {
+        await srs.adapter.createEpicPage({ title: 'Other feature', parentPageId: srs.root, urs: [{ id: 'UR-OTH-1', narrative: 'Elsewhere' }], frs: [] })
+        srs.fake.resetCalls()
+
+        const { code, stderr } = await run(patch({ urRefs: { add: ['UR-OTH-1'] } }))
+
+        expect(code).toBe(2)
+        expect(stderr).toContain('UR-OTH-1 is not a row of the "User Requirements (UR)" table of feature "Agent execution"')
+        expect(srs.fake.mutations).toEqual([])
+      })
+
+      it('an id of another category, before the SRS is read', async () => {
+        const { code, stderr } = await run(patch({ urRefs: ['DS-AEX-1'] }))
+
+        expect(code).toBe(2)
+        expect(stderr).toContain('DS-AEX-1 is not a user requirement id')
+        expect(srs.fake.calls).toEqual([])
+      })
+
+      it('lets a reference the feature does not list be taken out', async () => {
+        await editCell(srs.fr14, 'Summary', 'FR-AEX-014', 3, 'UR-AEX-2, UR-STALE-9')
+        await editCell(srs.fr14, FR_14_HEADING, 'Related UR', 1, 'UR-AEX-2, UR-STALE-9')
+
+        const { code, json } = await run(patch({ urRefs: { remove: ['UR-STALE-9'] } }))
+
+        expect(code).toBe(0)
+        expect(detailCell('Related UR')).toBe('UR-AEX-2')
+        expect(json.notPlaced).toBeUndefined()
+        expect(related(UR_TABLE)).toEqual(URS_AT_SEED)
+      })
+    })
+
+    it('keeps a reference the FR carries that no row lists, and reports it', async () => {
+      await editCell(srs.fr14, 'Summary', 'FR-AEX-014', 3, 'UR-AEX-2, UR-ELSE-1')
+      await editCell(srs.fr14, FR_14_HEADING, 'Related UR', 1, 'UR-AEX-2, UR-ELSE-1')
+
+      const { code, json, stderr } = await run(patch({ urRefs: { add: ['UR-AEX-3', 'UR-ELSE-1'] } }))
+
+      expect(code).toBe(0)
+      expect(detailCell('Related UR')).toBe('UR-AEX-2, UR-ELSE-1, UR-AEX-3')
+      expect(related(UR_TABLE)).toEqual({ ...URS_AT_SEED, 'UR-AEX-3': 'FR-AEX-014' })
+      expect(json.notPlaced).toEqual(['UR-ELSE-1 is not a row of the UR table of feature "Agent execution": its Related FR cell is not updated.'])
+      expect(stderr).toContain('UR-ELSE-1 is not a row of the UR table')
+    })
+
+    it('makes no mutating call when the same patch is applied a second time, whatever the shape of its references', async () => {
+      const input = patch({ urRefs: { add: ['UR-AEX-3'] }, dsRefs: ['DS-AEX-2'], tcRefs: { remove: ['TC-AEX-1'] } })
+      const first = await run(input)
+      expect(first.code).toBe(0)
+      expect(related(DS_TABLE)).toEqual({ 'DS-AEX-1': '—', 'DS-AEX-2': 'FR-AEX-014' })
+      expect(related(TC_TABLE)).toEqual({ 'TC-AEX-1': '—', 'TC-AEX-2': '—' })
+      expect(srs.fake.linesOf(srs.version)).toContain('Amends FR-AEX-014 — Routing adjustment (UR references, DS references, TC references)')
+      const afterFirst = JSON.stringify([
+        srs.fake.linesOf(srs.fr14),
+        srs.fake.tableUnder(srs.feature, UR_TABLE),
+        srs.fake.tableUnder(srs.feature, DS_TABLE),
+        srs.fake.tableUnder(srs.feature, TC_TABLE)
+      ])
+      srs.fake.resetCalls()
+
+      const { code, json } = await run(input)
+
+      expect(code).toBe(0)
+      expect(srs.fake.mutations).toEqual([])
+      expect(json.changes).toEqual([])
+      expect(json.changeLine.status).toBe('present')
+      expect(json.followUps).toBeUndefined()
+      expect(JSON.stringify([srs.fake.linesOf(srs.fr14), srs.fake.tableUnder(srs.feature, UR_TABLE), srs.fake.tableUnder(srs.feature, DS_TABLE), srs.fake.tableUnder(srs.feature, TC_TABLE)])).toBe(
+        afterFirst
+      )
+    })
+
+    describe('--dry-run', () => {
+      it('lists the cells of the rows it would change with their old and new text, and writes nothing', async () => {
+        const { code, json } = await run(patch({ urRefs: { add: ['UR-AEX-3'], remove: ['UR-AEX-2'] } }), { dryRun: true })
+
+        expect(code).toBe(0)
+        expect(srs.fake.mutations).toEqual([])
+        expect(json.changes.slice(-2)).toEqual([
+          expect.objectContaining({ page: 'feature', where: `${FEATURE} › UR table › UR-AEX-2 › Related FR`, before: 'FR-AEX-014', after: '—' }),
+          expect.objectContaining({ page: 'feature', where: `${FEATURE} › UR table › UR-AEX-3 › Related FR`, before: '—', after: 'FR-AEX-014' })
+        ])
+        expect(related(UR_TABLE)).toEqual(URS_AT_SEED)
+        expect(json.changeLine.status).toBe('would-add')
+      })
+
+      it('refuses an id no row lists, like the write does, and plans nothing once the patch has been applied', async () => {
+        const refused = await run(patch({ urRefs: ['UR-AEX-99'] }), { dryRun: true })
+        expect(refused.code).toBe(2)
+
+        await run(patch({ urRefs: { add: ['UR-AEX-3'] } }))
+        srs.fake.resetCalls()
+        const { json } = await run(patch({ urRefs: { add: ['UR-AEX-3'] } }), { dryRun: true })
+
+        expect(json.changes).toEqual([])
+        expect(json.changeLine.status).toBe('present')
+        expect(srs.fake.mutations).toEqual([])
+      })
+    })
+
+    describe('a write that stops midway', () => {
+      it('finishes an edit when the patch is applied again: the FR page already holds the list, and the row still lacks the FR', async () => {
+        failOn(srs.fake.rowIdOf(srs.feature, UR_TABLE, 'UR-AEX-3'))
+        const input = patch({ urRefs: { add: ['UR-AEX-3'] } })
+
+        const stopped = await run(input)
+
+        expect(stopped.code).toBe(6)
+        expect(stopped.stderr).toContain(`stopped at ${FEATURE} › UR table › UR-AEX-3 › Related FR: Notion is down`)
+        expect(stopped.json.applied).toEqual(['FR page › summary › Related UR', 'FR page › Related UR', `${FEATURE} › FR table › Related UR`])
+        expect(stopped.json.pending).toEqual([`${FEATURE} › UR table › UR-AEX-3 › Related FR`, 'version change line'])
+        expect(stopped.json.before).toEqual({ urRefs: ['UR-AEX-2'] })
+        expect(detailCell('Related UR')).toBe('UR-AEX-2, UR-AEX-3')
+        expect(related(UR_TABLE)['UR-AEX-3']).toBe('—')
+        // the history does not claim a change a table lacks
+        expect(srs.fake.linesOf(srs.version).some((line) => line.startsWith('Amends'))).toBe(false)
+
+        srs.fake.failWhen = undefined
+        srs.fake.resetCalls()
+        const finished = await run(input)
+
+        expect(finished.code).toBe(0)
+        expect(wheres(finished.json)).toEqual([`${FEATURE} › UR table › UR-AEX-3 › Related FR`])
+        expect(related(UR_TABLE)).toEqual({ ...URS_AT_SEED, 'UR-AEX-3': 'FR-AEX-014' })
+        expect(srs.fake.linesOf(srs.version)).toContain('Amends FR-AEX-014 — Routing adjustment (UR references)')
+        srs.fake.resetCalls()
+        expect((await run(input)).code).toBe(0)
+        expect(srs.fake.mutations).toEqual([])
+      })
+
+      it('finishes a whole list the same way: the row the FR left still lists it, which a diff against the FR page would not see', async () => {
+        failOn(srs.fake.rowIdOf(srs.feature, UR_TABLE, 'UR-AEX-2'))
+        const input = patch({ urRefs: ['UR-AEX-3'] })
+
+        const stopped = await run(input)
+
+        expect(stopped.code).toBe(6)
+        expect(stopped.json.pending).toEqual([`${FEATURE} › UR table › UR-AEX-2 › Related FR`, `${FEATURE} › UR table › UR-AEX-3 › Related FR`, 'version change line'])
+        expect(detailCell('Related UR')).toBe('UR-AEX-3')
+        expect(related(UR_TABLE)).toEqual(URS_AT_SEED)
+
+        srs.fake.failWhen = undefined
+        const finished = await run(input)
+
+        expect(finished.code).toBe(0)
+        expect(wheres(finished.json)).toEqual([`${FEATURE} › UR table › UR-AEX-2 › Related FR`, `${FEATURE} › UR table › UR-AEX-3 › Related FR`])
+        expect(related(UR_TABLE)).toEqual({ 'UR-AEX-1': 'FR-AEX-013', 'UR-AEX-2': '—', 'UR-AEX-3': 'FR-AEX-014' })
+      })
+
+      it('goes back with the "before" of the stopped write, in both directions', async () => {
+        failOn(srs.fake.rowIdOf(srs.feature, UR_TABLE, 'UR-AEX-3'))
+        const stopped = await run(patch({ urRefs: ['UR-AEX-3'] }))
+        expect(stopped.code).toBe(6)
+        // UR-AEX-2 was already taken out of its row, the FR page already names UR-AEX-3
+        expect(related(UR_TABLE)).toEqual({ ...URS_AT_SEED, 'UR-AEX-2': '—' })
+        expect(stopped.json.before).toEqual({ urRefs: ['UR-AEX-2'] })
+
+        srs.fake.failWhen = undefined
+        const reverted = await run({ kind: 'update-fr', frId: 'FR-AEX-014', changes: stopped.json.before })
+
+        expect(reverted.code).toBe(0)
+        expect(rowOf(srs.fr14, 'Summary')?.slice(3)).toEqual(['UR-AEX-2', 'DS-AEX-1', '—'])
+        expect(rowOf(srs.feature, FR_TABLE)?.slice(4)).toEqual(['UR-AEX-2', 'DS-AEX-1'])
+        expect(related(UR_TABLE)).toEqual(URS_AT_SEED)
+      })
+    })
+
+    describe('a page written or edited by hand', () => {
+      const renameHeader = async (pageId: string, heading: string, from: string, to: string) => {
+        const header = srs.fake.tableUnder(pageId, heading)[0].map((cell) => (cell === from ? to : cell))
+        await srs.fake.client.blocks.update({ block_id: srs.fake.rowIdOf(pageId, heading, 'ID'), table_row: { cells: header.map((content) => [{ type: 'text', text: { content } }]) } as never })
+        srs.fake.resetCalls()
+      }
+
+      it('loses only the reference cells of a feature FR table that has no Related UR column, which are reported', async () => {
+        await renameHeader(srs.feature, FR_TABLE, 'Related UR', 'Upstream')
+
+        const { code, json } = await run(patch({ title: 'Routing by delivery cost', urRefs: { add: ['UR-AEX-3'] } }))
+
+        expect(code).toBe(0)
+        expect(rowOf(srs.feature, FR_TABLE)).toEqual(['FR-AEX-014', 'Routing by delivery cost', VERSION_TITLE, 'P1', 'UR-AEX-2', 'DS-AEX-1'])
+        expect(json.notPlaced).toEqual([
+          `FR-AEX-014 on ${FEATURE}: the table under "${FR_TABLE}" has no "Related UR" column (it has: ID, Requirement, Version, Priority, Upstream, Related DS) — change it by hand there.`
+        ])
+        // the other tables follow all the same
+        expect(rowOf(srs.fr14, 'Summary')?.[3]).toBe('UR-AEX-2, UR-AEX-3')
+        expect(related(UR_TABLE)['UR-AEX-3']).toBe('FR-AEX-014')
+      })
+
+      it('refuses a test cases patch when the FR page has no Related TC column in its Summary, and applies one that does not name it', async () => {
+        await renameHeader(srs.fr14, 'Summary', 'Related TC', 'Tests')
+
+        const refused = await run(patch({ tcRefs: ['TC-AEX-2'] }))
+
+        expect(refused.code).toBe(2)
+        expect(refused.stderr).toContain('FR page › summary › Related TC: the table under "Summary" has no "Related TC" column')
+        expect(srs.fake.mutations).toEqual([])
+        expect(related(TC_TABLE)).toEqual(TCS_AT_SEED)
+
+        expect((await run(patch({ urRefs: { add: ['UR-AEX-3'] } }))).code).toBe(0)
+        expect(rowOf(srs.fr14, 'Summary')?.[3]).toBe('UR-AEX-2, UR-AEX-3')
+      })
+
+      it('reports the rows of a table that has no Related FR column, once, and writes the rest', async () => {
+        await renameHeader(srs.feature, UR_TABLE, 'Related FR', 'Used by')
+
+        const { code, json } = await run(patch({ urRefs: { add: ['UR-AEX-1', 'UR-AEX-3'] } }))
+
+        expect(code).toBe(0)
+        expect(json.notPlaced).toEqual([`FR-AEX-014 on ${FEATURE}: the UR table has no "Related FR" column, so UR-AEX-1, UR-AEX-3 are not updated — change it by hand there.`])
+        expect(detailCell('Related UR')).toBe('UR-AEX-2, UR-AEX-1, UR-AEX-3')
+        expect(wheres(json).some((where) => where.includes('UR table'))).toBe(false)
+      })
+
+      it('reports a row the table lists twice, which the backend cannot choose between', async () => {
+        await editCell(srs.feature, UR_TABLE, 'UR-AEX-1', 0, 'UR-AEX-3')
+
+        const { code, json } = await run(patch({ urRefs: { add: ['UR-AEX-3'] } }))
+
+        expect(code).toBe(0)
+        expect(json.notPlaced).toEqual([expect.stringContaining('2 rows start with "UR-AEX-3" in the table under "User Requirements (UR)"')])
+        expect(rowOf(srs.fr14, 'Summary')?.[3]).toBe('UR-AEX-2, UR-AEX-3')
+      })
+    })
+
+    it('names the references in the Changes line and the version line of a ticket', async () => {
+      const { code, json } = await run(patch({ urRefs: { add: ['UR-AEX-3'] } }, { ticket: '2964' }))
+
+      expect(code).toBe(0)
+      expect(json.frChangeLine.text).toBe('Changed for #2964 — Amends FR-AEX-014 — Routing adjustment (UR references)')
+      expect(srs.fake.linesOf(srs.fr14).at(-1)).toBe('Changed for #2964 — Amends FR-AEX-014 — Routing adjustment (UR references)')
+      expect(srs.fake.linesOf(srs.version)).toContain('Amends FR-AEX-014 — Routing adjustment (UR references) (#2964)')
+    })
+  })
+
   it('echoes the note and writes it nowhere', async () => {
     const { json } = await run(patch({ priority: 'P2' }, { note: 'Agreed on the call' }))
 
