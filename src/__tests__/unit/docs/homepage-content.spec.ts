@@ -13,9 +13,11 @@ const agentProfiles = JSON.parse(read('src/harness/agent-profiles.json')) as { p
 const agentProfileNames = Object.values(agentProfiles.profiles).map(({ displayName }) => displayName)
 const systemMap = read('docs/.vitepress/theme/components/FoundrySystemMap.vue')
 const navigation = read('docs/.vitepress/config/navigation.ts')
-// The latest stable release is the first dated, non-prerelease section of the changelog: the
-// release preparation updates both, so the test follows them instead of pinning a literal (#1120).
-const latestStableRelease = /^## \[(\d+\.\d+\.\d+)\] - /m.exec(read('docs/changelog.md'))?.[1]
+// The latest release is the first dated section of the changelog, a release candidate (`X.Y.Z-N`,
+// #1401) included: the cut of a candidate bumps the navigation label with the version and writes its
+// changelog section, so the test follows them instead of pinning a literal (#1120). Other
+// prereleases (`-beta`, `-rc.1`) are not release sections and stay out.
+const latestRelease = /^## \[(\d+\.\d+\.\d+(?:-[1-9]\d*)?)\] - /m.exec(read('docs/changelog.md'))?.[1]
 const theme = read('docs/.vitepress/theme/custom.css')
 const englishRoutes = discoverLocaleRoutes('en', resolve(root, 'docs'))
 const frenchRoutes = discoverLocaleRoutes('fr', resolve(root, 'docs'))
@@ -138,9 +140,9 @@ describe('the bilingual product landing (#395)', () => {
     expect(existsSync(resolve(root, source))).toBe(true)
   })
 
-  it('keeps the stable release and installation visible in the shared navigation', () => {
-    expect(latestStableRelease).toBeDefined()
-    expect(navigation).toContain(`text: 'v${latestStableRelease}'`)
+  it('keeps the latest release and installation visible in the shared navigation', () => {
+    expect(latestRelease).toBeDefined()
+    expect(navigation).toContain(`text: 'v${latestRelease}'`)
     expect(navigation).not.toContain("text: 'v1.0.0-beta'")
     expect(navigation).toContain("install: 'Install'")
     expect(navigation).toContain("install: 'Installer'")
