@@ -1,7 +1,5 @@
 import { DsItem, EpicSpec, FrItem, NfrItem, PageBlock, PageContent, Priority, SectionAddition, SectionUpdate, TcItem, UrItem } from '../../types'
-import { FrField, listedCells } from './fr-fields'
-
-const EMPTY_CELL = '—'
+import { EMPTY_CELL, FrField, listedCells, ReferenceField, referenceCells, refsCell } from './fr-fields'
 
 /**
  * The section headings of a feature page. `write-srs` adds to these sections on a feature
@@ -79,21 +77,67 @@ export function versionFrUpdates(fr: FrItem, fields: readonly FrField[]): Sectio
   return Object.keys(cells).length > 0 ? [{ kind: 'table-cells', heading: VERSION_HEADINGS.frs, rowKey: fr.id, cells }] : []
 }
 
+/** The columns of the FR table of a feature that list an FR's references: it has no `Related TC` column. */
+const FEATURE_FR_REFERENCE_COLUMNS: Partial<Record<ReferenceField, string>> = { urRefs: 'Related UR', dsRefs: 'Related DS' }
+
 /**
  * The same cells in the FR table of the feature. The columns are found by their header, so a
  * table with or without the Version column is amended the same way, and the group header rows
  * between FRs are never touched.
+ *
+ * The references (#1056) are a second update of the same row: a table edited by hand that lost
+ * its `Related UR` or `Related DS` column then loses only those cells, not the new title or priority.
  */
 export function featureFrUpdates(fr: FrItem, fields: readonly FrField[]): SectionUpdate[] {
-  const cells = listedCells(fr, fields)
-  return Object.keys(cells).length > 0 ? [{ kind: 'table-cells', heading: FEATURE_HEADINGS.frs, rowKey: fr.id, cells }] : []
+  const updates: SectionUpdate[] = []
+  for (const cells of [listedCells(fr, fields), referenceCells(fr, fields, FEATURE_FR_REFERENCE_COLUMNS)]) {
+    if (Object.keys(cells).length > 0) updates.push({ kind: 'table-cells', heading: FEATURE_HEADINGS.frs, rowKey: fr.id, cells })
+  }
+  return updates
+}
+
+/** The feature table that lists the rows each reference of an FR points to. A row's `Related FR` cell names the FRs that reference it. */
+export const FEATURE_REFERENCE_TABLES: Record<ReferenceField, string> = { urRefs: FEATURE_HEADINGS.urs, dsRefs: FEATURE_HEADINGS.ds, tcRefs: FEATURE_HEADINGS.tc }
+export const RELATED_FR_COLUMN = 'Related FR'
+
+/** The tokens of a `Related FR` cell: split on the commas outside parentheses, so a hand note such as `FR-A (partial, see B)` stays one. */
+function relatedFrTokens(cell: string): string[] {
+  const tokens: string[] = []
+  let depth = 0
+  let token = ''
+  for (const char of cell) {
+    if (char === '(') depth++
+    else if (char === ')') depth = Math.max(0, depth - 1)
+    if (char === ',' && depth === 0) {
+      tokens.push(token)
+      token = ''
+    } else token += char
+  }
+  tokens.push(token)
+  return tokens.map((entry) => entry.trim()).filter((entry) => entry !== '' && entry !== EMPTY_CELL)
+}
+
+/** Whether a `Related FR` token names the FR: its leading id is the FR's, whatever note follows (`FR-A (partial)`). */
+function namesFr(token: string, frId: string): boolean {
+  const id = frId.trim().toUpperCase()
+  const upper = token.toUpperCase()
+  return upper.startsWith(id) && !/[A-Z0-9-]/.test(upper.charAt(id.length))
+}
+
+/**
+ * The `Related FR` cell of a UR, DS or TC row once `frId` is listed in it (`present`) or is not: the
+ * ids it already lists, in their order, with the FR added at the end or taken out, and the
+ * placeholder when none is left. A cell that already says it is returned as it was written, so the
+ * page reports no change, and a token that names the FR with a note after it stays as written.
+ */
+export function relatedFrCell(current: string, frId: string, present: boolean): string {
+  const tokens = relatedFrTokens(current)
+  const listed = tokens.some((token) => namesFr(token, frId))
+  if (listed === present) return current
+  return refsCell(present ? [...tokens, frId] : tokens.filter((token) => !namesFr(token, frId)))
 }
 
 export const VERSIONS_INTRO = 'Each version below holds the FRs that belong to it. Doing the same thing again later means adding a version, not renaming this page.'
-
-function refsCell(refs?: string[]): string {
-  return refs && refs.length > 0 ? refs.join(', ') : EMPTY_CELL
-}
 
 function priorityCell(priority?: Priority): string {
   return priority ?? EMPTY_CELL

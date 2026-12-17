@@ -1,9 +1,7 @@
 import { AcChange, formatAcChanges, parseAcChanges, withoutAcChanges } from '../../acceptance-criteria'
 import { composeFrTitle } from '../../fr-title-format'
 import { FrItem, FrSpec, isComplexity, PageBlock, PageContent, Priority, SectionAddition, SectionUpdate } from '../../types'
-import { FrField, listedCells } from './fr-fields'
-
-const EMPTY_CELL = '—'
+import { EMPTY_CELL, FrField, listedCells, REFERENCE_COLUMNS, referenceCells, refsCell } from './fr-fields'
 
 /**
  * The section an FR page gains when a ticket amends the FR (#1445): one `Changed for #N` line per
@@ -70,10 +68,6 @@ const LABELS = {
   validationRules: 'Validation Rules',
   securityRationale: 'Security Rationale'
 } as const
-
-function refsCell(refs?: string[]): string {
-  return refs && refs.length > 0 ? refs.join(', ') : EMPTY_CELL
-}
 
 function priorityCell(priority?: Priority): string {
   return priority ?? EMPTY_CELL
@@ -198,20 +192,23 @@ const FIELD_LABELS: Record<FrField, string> = {
   requestBody: LABELS.requestBody,
   securityRationale: LABELS.securityRationale,
   acceptanceCriteria: LABELS.acceptanceCriteria,
-  validationRules: LABELS.validationRules
+  validationRules: LABELS.validationRules,
+  urRefs: LABELS.urRefs,
+  dsRefs: LABELS.dsRefs,
+  tcRefs: LABELS.tcRefs
 }
 
 /**
  * What an FR page needs to hold the amended `fields` of `fr`, in place (#945): the cells of its
- * Summary table and of its Field/Value table, then — for a new title — its heading and its page
- * title. The cells are addressed under the headings the page has now, so the detail table is
- * amended before its heading is renamed. The values are asserted, not diffed: the page tells
- * which of them it already holds.
+ * Summary table (its requirement, priority and references) and of its Field/Value table, then — for
+ * a new title — its heading and its page title. The cells are addressed under the headings the page
+ * has now, so the detail table is amended before its heading is renamed. The values are asserted,
+ * not diffed: the page tells which of them it already holds.
  */
 export function frPageUpdates(fr: FrItem, fields: readonly FrField[], headings: FrPageHeadings): SectionUpdate[] {
   const updates: SectionUpdate[] = []
 
-  const summary = listedCells(fr, fields)
+  const summary = { ...listedCells(fr, fields), ...referenceCells(fr, fields, REFERENCE_COLUMNS) }
   if (Object.keys(summary).length > 0) updates.push({ kind: 'table-cells', heading: headings.summary, rowKey: fr.id, cells: summary })
 
   const rows = new Map(detailRows(fr).map(([label, value]) => [label, value]))

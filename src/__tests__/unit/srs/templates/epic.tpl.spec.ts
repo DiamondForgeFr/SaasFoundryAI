@@ -1,8 +1,11 @@
 import {
   EPIC_INTENT_HEADINGS,
   epicIntentUpdates,
+  FEATURE_REFERENCE_TABLES,
   featureFrUpdates,
   featureTableAdditions,
+  RELATED_FR_COLUMN,
+  relatedFrCell,
   renderEpicPage,
   ticketRefsOf,
   versionAmendmentAdditions,
@@ -422,6 +425,63 @@ describe('the amendment of an FR in the tables of its version and its feature', 
 
   it('writes the placeholder for a priority the FR has none of', () => {
     expect(versionFrUpdates({ id: 'FR-1', title: 'T' }, ['priority'])).toEqual([expect.objectContaining({ cells: { Priority: '—' } })])
+  })
+
+  // #1056 — the feature's FR table lists Related UR and Related DS, the version's FR table lists no reference
+  describe('the references of the FR', () => {
+    const linked = { ...fr, urRefs: ['UR-1', 'UR-2'], dsRefs: [], tcRefs: ['TC-1'] }
+
+    it('puts Related UR and Related DS in an update of their own, apart from the title and the priority', () => {
+      expect(featureFrUpdates(linked, ['title', 'urRefs', 'dsRefs'])).toEqual([
+        { kind: 'table-cells', heading: 'Functional Requirements (FR)', rowKey: 'FR-1', cells: { Requirement: 'Sign in with SSO' } },
+        { kind: 'table-cells', heading: 'Functional Requirements (FR)', rowKey: 'FR-1', cells: { 'Related UR': 'UR-1, UR-2', 'Related DS': '—' } }
+      ])
+    })
+
+    it('never sends Related TC, which the feature table has no column for', () => {
+      expect(featureFrUpdates(linked, ['tcRefs'])).toEqual([])
+      expect(featureFrUpdates(linked, ['tcRefs', 'urRefs'])).toEqual([expect.objectContaining({ cells: { 'Related UR': 'UR-1, UR-2' } })])
+    })
+
+    it('sends no reference to the FR table of the version, which lists none', () => {
+      expect(versionFrUpdates(linked, ['urRefs', 'dsRefs', 'tcRefs'])).toEqual([])
+      expect(versionFrUpdates(linked, ['urRefs', 'priority'])).toEqual([expect.objectContaining({ cells: { Priority: 'P2' } })])
+    })
+
+    it('names the table that lists the rows each reference points to, and its column', () => {
+      expect(FEATURE_REFERENCE_TABLES).toEqual({ urRefs: 'User Requirements (UR)', dsRefs: 'Design Specifications (DS)', tcRefs: 'Test Cases (TC)' })
+      expect(RELATED_FR_COLUMN).toBe('Related FR')
+    })
+  })
+
+  describe('relatedFrCell', () => {
+    it('lists the FR after the ids the cell holds, or alone in an empty cell', () => {
+      expect(relatedFrCell('—', 'FR-X', true)).toBe('FR-X')
+      expect(relatedFrCell('', 'FR-X', true)).toBe('FR-X')
+      expect(relatedFrCell('FR-A, FR-B', 'FR-X', true)).toBe('FR-A, FR-B, FR-X')
+    })
+
+    it('takes the FR out, and writes the placeholder when none is left', () => {
+      expect(relatedFrCell('FR-A, FR-X, FR-B', 'FR-X', false)).toBe('FR-A, FR-B')
+      expect(relatedFrCell('FR-X', 'FR-X', false)).toBe('—')
+    })
+
+    it('returns the cell as written when it already says so, so the page reports no change', () => {
+      expect(relatedFrCell('FR-A,FR-X', 'FR-X', true)).toBe('FR-A,FR-X')
+      expect(relatedFrCell('FR-A', 'FR-X', false)).toBe('FR-A')
+      expect(relatedFrCell('—', 'FR-X', false)).toBe('—')
+    })
+
+    it('matches the FR by its leading id: a note after it is kept while the FR stays and goes with it', () => {
+      expect(relatedFrCell('FR-A, FR-X (partial, see FR-B)', 'FR-X', true)).toBe('FR-A, FR-X (partial, see FR-B)')
+      expect(relatedFrCell('FR-A, FR-X (partial, see FR-B)', 'FR-X', false)).toBe('FR-A')
+    })
+
+    it('does not take another id for the FR because it starts with the same text', () => {
+      expect(relatedFrCell('FR-X-1, FR-X0', 'FR-X', true)).toBe('FR-X-1, FR-X0, FR-X')
+      expect(relatedFrCell('FR-X-1, FR-X', 'FR-X', false)).toBe('FR-X-1')
+      expect(relatedFrCell('fr-x', 'FR-X', true)).toBe('fr-x')
+    })
   })
 
   it('words the change line from the fields the patch names, so applying the patch again states the same line', () => {

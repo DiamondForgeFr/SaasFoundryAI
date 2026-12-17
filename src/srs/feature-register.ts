@@ -7,7 +7,8 @@ export type RequirementCategory = (typeof REQUIREMENT_CATEGORIES)[number]
 // numbered 001 in LOAN, as `parseFrPageTitle` reads an FR id.
 const AREA = '[A-Z0-9]*[A-Z][A-Z0-9]*(?:-[A-Z0-9]*[A-Z][A-Z0-9]*)*'
 const ID = `(?:UR|FR|DS|TC|NFR)-${AREA}(?:-\\d+)+`
-const REQUIREMENT_ID_RE = new RegExp(`^(UR|FR|DS|TC|NFR)-(${AREA})-(\\d+)(?:-\\d+)*$`, 'i')
+/** A whole requirement id: its category, its area and its number (`UR-LOAN-001`, `TC-LOAN-001-1`). */
+export const REQUIREMENT_ID_RE = new RegExp(`^(UR|FR|DS|TC|NFR)-(${AREA})-(\\d+)(?:-\\d+)*$`, 'i')
 /** An id opening a cell or a page title: `FR-LOAN-014 — Renew a loan`. */
 const LEADING_ID_RE = new RegExp(`^\\s*(${ID})\\b`, 'i')
 /** An id anywhere in a text, as the SRS writes them: upper case, so a word is never read as one. */
