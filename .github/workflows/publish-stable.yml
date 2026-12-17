@@ -1,15 +1,17 @@
 name: Publish stable package
 
-# A stable vX.Y.Z tag publishes itself once its own Tests run (the exhaustive lane) is green.
+# A public vX.Y.Z tag, or a release candidate vX.Y.Z-N tag, publishes itself once its own Tests run
+# (the exhaustive lane) is green. The tag alone decides the npm dist-tag (#1401): vX.Y.Z goes to
+# `latest`, vX.Y.Z-N goes to `next`, and the older -beta tags match neither pattern.
 # npm authenticates this workflow through trusted publishing (GitHub OIDC): no token is
 # stored or renewed (#904). Manual dispatch remains for a retry from the same tag.
 on:
   push:
-    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+    tags: ['v[0-9]+.[0-9]+.[0-9]+', 'v[0-9]+.[0-9]+.[0-9]+-[0-9]+']
   workflow_dispatch:
     inputs:
       tag:
-        description: Exact stable tag to publish (for example v1.0.0)
+        description: Exact tag to publish, a public version or a release candidate (for example v1.6.0 or v1.6.0-1)
         required: true
         type: string
 
@@ -68,6 +70,8 @@ jobs:
     permissions:
       contents: read
       id-token: write
+    outputs:
+      dist_tag: ${{ steps.identity.outputs.dist_tag }}
     steps:
       - name: Checkout the requested tag
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -89,42 +93,12 @@ jobs:
           npm install -g npm@11.21.0
           npm --version
 
-      - name: Verify stable tag and package identity
-        shell: bash
-        run: |
-          set -euo pipefail
-          if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "Only stable vX.Y.Z tags can be published: $RELEASE_TAG" >&2
-            exit 1
-          fi
-
-          if [[ "$GITHUB_REF" != "refs/tags/$RELEASE_TAG" ]]; then
-            echo "Run this workflow from $RELEASE_TAG, not from $GITHUB_REF." >&2
-            exit 1
-          fi
-
-          if [[ "$(git tag --points-at HEAD --list "$RELEASE_TAG")" != "$RELEASE_TAG" ]]; then
-            echo "HEAD is not the requested tag: $RELEASE_TAG" >&2
-            exit 1
-          fi
-
-          package_name="$(node -p "require('./package.json').name")"
-          package_version="$(node -p "require('./package.json').version")"
-          if [[ "v$package_version" != "$RELEASE_TAG" ]]; then
-            echo "package.json version $package_version does not match $RELEASE_TAG" >&2
-            exit 1
-          fi
-
-          status=0
-          npm view "$package_name@$package_version" version >"$RUNNER_TEMP/npm-view.out" 2>"$RUNNER_TEMP/npm-view.err" || status=$?
-          if [[ "$status" -eq 0 ]]; then
-            echo "$package_name@$package_version already exists; refusing to overwrite it." >&2
-            exit 1
-          fi
-          if ! grep -q 'E404' "$RUNNER_TEMP/npm-view.err"; then
-            cat "$RUNNER_TEMP/npm-view.err" >&2
-            exit "$status"
-          fi
+      # The tag decides the dist-tag: vX.Y.Z -> latest, vX.Y.Z-N -> next, anything else is refused. The checks (tag
+      # shape, the run and HEAD are this tag, package.json, the commit is on the branch of its channel, the version
+      # is not on npm yet) live in a script so that they are tested; see scripts/verify-release-tag.mjs.
+      - name: Verify the tag, its channel and the package identity
+        id: identity
+        run: node scripts/verify-release-tag.mjs
 
       # The release notes come from this section: a forgotten changelog stops the publish
       - name: Verify the changelog has this version
@@ -136,8 +110,11 @@ jobs:
       - name: Verify package boundary
         run: npm run package:check
 
+      # `next` never moves `latest`; prepublishOnly refuses a dist-tag that is not the channel of the version
       - name: Publish through trusted publishing (no stored token)
-        run: npm publish --provenance --access public --tag latest
+        env:
+          DIST_TAG: ${{ steps.identity.outputs.dist_tag }}
+        run: npm publish --provenance --access public --tag "$DIST_TAG"
 
   release:
     name: Create the GitHub Release
@@ -152,10 +129,12 @@ jobs:
           ref: ${{ env.RELEASE_TAG }}
           persist-credentials: false
 
+      # A candidate is a GitHub prerelease, and never the latest release
       - name: Create the release from the changelog
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          DIST_TAG: ${{ needs.publish.outputs.dist_tag }}
         run: |
           set -euo pipefail
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
@@ -163,4 +142,8 @@ jobs:
             exit 0
           fi
           node scripts/release-notes.mjs "${RELEASE_TAG#v}" >"$RUNNER_TEMP/notes.md"
-          gh release create "$RELEASE_TAG" --verify-tag --title "SaaSFoundryAI $RELEASE_TAG" --notes-file "$RUNNER_TEMP/notes.md"
+          channel_flags=()
+          if [[ "$DIST_TAG" == "next" ]]; then
+            channel_flags=(--prerelease --latest=false)
+          fi
+          gh release create "$RELEASE_TAG" --verify-tag --title "SaaSFoundryAI $RELEASE_TAG" --notes-file "$RUNNER_TEMP/notes.md" "${channel_flags[@]}"
