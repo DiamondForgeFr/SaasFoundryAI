@@ -46,7 +46,7 @@ For GitHub Projects, `.github/workflows/pr-review-sync.yml` listens to `ready_fo
 `workflow-cli.sh sync-pr-review <PR>`. The button is the developer's approval to enter review; the job still enforces the workflow guards.
 
 - A click before the ticket awaits review (in AI testing with Human testing required, or earlier) moves nothing and leaves a notice, not a failing check.
-- A pull request merged into the PR target or a line moves its ticket to Done through the guards (closing the issue, rolling an Epic up); a ticket not yet In Review stays where it is.
+- A pull request merged into the PR target or a line moves its ticket to Done through the guards (closing the issue, rolling an Epic up); a ticket not yet In Review stays put.
 - The PR must close the ticket named by its configured feature/fix branch convention, and closes the others it resolves the same way. Fork and Dependabot PRs are skipped.
 - Set the Actions secret `SF_PROJECTS_TOKEN` with access to the repository and write access to the organization Project (a dedicated token with `repo` and `project` scopes): the default `GITHUB_TOKEN`
   cannot reach Projects. Never put credentials in the manifest or a PR.
