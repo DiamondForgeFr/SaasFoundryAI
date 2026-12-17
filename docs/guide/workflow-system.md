@@ -295,7 +295,7 @@ read from the branches of the repository. MoltenTerm reads these keys and never 
     "lines": {
       "sync": "rebase",
       "land": "merge",
-      "streams": [{ "name": "skylode", "label": "Skylode", "milestones": ["Skylode 1", "Skylode 2"] }]
+      "streams": [{ "name": "skylode", "label": "stream:skylode", "milestones": ["Skylode 1", "Skylode 2"] }]
     }
   }
 }
@@ -305,8 +305,9 @@ read from the branches of the repository. MoltenTerm reads these keys and never 
   them needs no migration.
 - **`workflow.branchNaming.release` is unchanged:** a release line stays `rc-{version}`. A pattern holds its one placeholder and no other, and no space.
 - **A stream** has a `name`, a `label` and optionally `milestones`. The `name` is the `{name}` of its branch and must be safe in a ref and in a label: lower-case letters and digits, joined by one `.`,
-  `_` or `-` (`skylode`, `platform-2`), and unique in the list. The `label` is the name people read. `milestones` lists the forge milestone **titles** the stream owns, written as the forge spells
-  them: a stream's milestones are free titles (`Skylode 1`), not versions.
+  `_` or `-` (`skylode`, `platform-2`), and unique in the list. The `label` is the label that the tickets of the stream carry in the ticket tool (`stream:skylode`): `base-branch` matches it, and
+  `sf workflow line create --stream` makes it. `milestones` lists the forge milestone **titles** the stream owns, written as the forge spells them: a stream's milestones are free titles (`Skylode 1`),
+  not versions.
 - **Ticket pull requests into a line** keep the project's merge method: `sync` and `land` govern the lines, not the tickets.
 - **A value that does not hold.** The schema refuses an unknown `sync` or `land`, a pattern without its one placeholder and a malformed stream. The CLI does not run the schema when it reads the
   manifest: a hand-edited value that does not hold is read as its default, and `sf workflow validate` reports it.
@@ -470,8 +471,9 @@ ticket tool marks it ready. A refusal, a gate that could not tell and a list of 
 no such pull request, a ticket tool without milestones and the other pull request commands are untouched. A project that has no SaaSFoundryAI CLI to ask is warned, with the command to run by hand, and
 `ready-pr` goes on.
 
-No command cuts a release branch yet: until `sf workflow line create --freeze` exists, run `sf workflow line gate freeze <version> --ticket <release ticket>` before the cut, and cut it only once it
-passes. The release ticket is open in its own milestone, and `--ticket` is how the gate leaves it out.
+The freeze is run by `sf workflow line create --freeze` ([Creating a line](#creating-a-line)): it asks this gate first and cuts the release branch only once it passes.
+`sf workflow line gate freeze <version> --ticket <release ticket>` stays the way to ask the question alone. The release ticket is open in its own milestone, and `--ticket` is how the gate leaves it
+out.
 
 **What is not gated.** `create-pr` of the release pull request (it runs after the cut, so a refusal would come too late), the GitHub "Ready for review" button, and the merge: the forge's own branch
 protection is out of the scope of the gate. A ticket that is not a release ticket is never asked.
@@ -480,6 +482,94 @@ protection is out of the scope of the gate. A ticket that is not a release ticke
 (`title`, `version`, or `null`), `openTickets` (`ticket`, `title`, `url`, `parent`), `excluded`, `waysOut` (`kind`: `move`, `cancel` or `finish`, and its `instruction`), `detail` and `remediation`. A
 field is never renamed or removed without a new `schemaVersion`; a test keeps the schema and the code equal. The text prints every title, URL and branch with its control characters replaced by `?`;
 the JSON carries them as they are.
+
+### Creating a line
+
+`sf workflow line create` cuts a line on origin, protects it and, for a stream, labels and declares it. `line list` and `line gate` only read: this is the command that writes. One run makes one line,
+with one of three forms.
+
+```bash
+sf workflow line create --milestone 1.8.0                    # milestone/1.8.0, for a version that ships after the active one
+sf workflow line create --stream skylode                     # stream/skylode, its label stream:skylode and its entry in the manifest
+sf workflow line create --stream skylode --label team:sky    # the same, with the label that the tickets of the stream already carry
+sf workflow line create --freeze --ticket 1437               # rc-<version of the active milestone>, once the milestone gate passes
+sf workflow line create --freeze 1.6.0 --ticket 1437         # the same, for the version it names
+sf workflow line create --milestone 1.8.0 --dry-run          # read everything and print the plan: nothing is pushed, protected, labelled or written
+```
+
+| Option            | Meaning                                                                                                                                               |
+| ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--milestone <v>` | Cut the milestone line of a version, with or without a leading `v`                                                                                    |
+| `--stream <name>` | Cut the line of a stream: its `name` is the `{name}` of the branch, with the characters a stream name allows ([Line settings](#line-settings))        |
+| `--freeze [<v>]`  | Cut the release line, after the [milestone gate](#the-milestone-gate). The version of the active milestone of the working branch when absent          |
+| `--ticket <id>`   | `--freeze`: the release ticket, open in its own milestone, so that neither it nor what holds it keeps the gate from passing                           |
+| `--label <label>` | `--stream`: the label that the tickets of the stream carry, `stream:<name>` when absent. It is recorded in the manifest, and `base-branch` matches it |
+| `--dry-run`       | Read everything, print the plan, change nothing                                                                                                       |
+| `--timeout <s>`   | Seconds each call to the ticket tool may take, 1 to 600 (default 15), as for `line list`                                                              |
+
+Exactly one of `--milestone`, `--stream` and `--freeze` is given. There is no `--json` and no way to leave the protection out yet: both are follow-ups.
+
+**Where each branch is cut from.** Always from what origin has after a `git fetch --prune origin`, never from a local branch, so the branch is the same whatever this clone holds. No local branch is
+created and the checkout never moves.
+
+| Line        | Its branch            | Cut from                                                                             | Refused (exit status 2) when                                                                                                                                                                                                                                                            |
+| ----------- | --------------------- | ------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `milestone` | `milestone/{version}` | the line before it in release order when that one is a line, else the working branch | no open milestone is titled for the version (`milestone-missing`: create it first), the milestone is the active one or comes before it (`not-after-active`), the version already has a release or a milestone line, a stream owns the milestone, or the branch exists and is not a line |
+| `stream`    | `stream/{name}`       | the working branch                                                                   | the branch exists and is not a line, or the stream is declared with another label than `--label` (`stream-label-mismatch`)                                                                                                                                                              |
+| `release`   | `rc-{version}`        | the working branch                                                                   | the [milestone gate](#the-milestone-gate) refuses (`gate-refused`), or another release line is open (`release-line-open`)                                                                                                                                                               |
+
+A line that already exists on origin is not cut again and is not an error: that step answers `already`, and what protects the line is still checked. The milestones are read through the ticket tool,
+and a project whose tool lists none cannot be asked for a milestone line: that is exit status 2 for a tool that has no milestones, and 1 when the milestones could not be read (a failed call, a
+timeout), because not knowing is not the same as no. For a freeze, a gate that cannot tell is exit status 1, and nothing is cut.
+
+**The plan.** Nothing is changed before the plan is printed, and `--dry-run` stops there. The command fetches origin (which moves only the remote-tracking branches of this clone), reads the lines, the
+milestones, the branches and, on GitHub, the rulesets of the repository, then prints: the base and the commit it is cut at, the branch and whether it is new, what protects it and what will be written,
+whether the token is an administrator, and the numbered steps. A refusal is printed in place of a plan, with what to do. The branch name, a title or a message from the repository reaches the terminal
+with its control characters replaced by `?`, as for the other line commands.
+
+**Pushing the branch.** The branch is created in one push, `git push --no-verify origin <commit>:refs/heads/<branch> --force-with-lease=refs/heads/<branch>:`: the lease on an empty value makes origin
+refuse the push when the branch already exists, so a branch someone created meanwhile is never overwritten, and the step answers `already`. The client-side hooks are skipped (`--no-verify`): the
+commit is one that origin already holds, so there is no work for them to check. A push can start the CI workflows that run on the name of the branch, and the plan says so.
+
+**What protects a line.** The forge protects branches by pattern, so the rulesets cover a kind of line and not one branch: the next branch of that pattern is covered the moment it exists. They are
+repository rulesets, and a branch that is created before the ruleset that covers it would be open for a moment, so a freeze applies the protection first.
+
+| Line                                      | Ruleset                                   | Covers                                              | Rule                                                                                                                                                                       |
+| ----------------------------------------- | ----------------------------------------- | --------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| release                                   | `SaaSFoundry lines: release`              | `refs/heads/rc-*` (`workflow.branchNaming.release`) | `non_fast_forward`: no force push. Not `deletion`: the release branch is deleted once it has shipped                                                                       |
+| milestone and stream, with `sync: merge`  | `SaaSFoundry lines: milestone and stream` | the milestone and stream patterns                   | `non_fast_forward`: a line that is merged into never takes a force push                                                                                                    |
+| milestone and stream, with `sync: rebase` | none                                      | -                                                   | A rebased line is pushed with a lease, so a rule against force pushes would stop it. A ruleset of that name left from `sync: merge` is shown and deleted, and no other one |
+
+A ruleset of ours that already exists is brought up to date by adding what is missing, never replaced: the rules, patterns, exclusions and bypass actors an administrator added stay. The command adds
+no bypass actor. A ruleset with another name is **foreign**: when it refuses a force push on a line that has to take one, the plan names it, with where it comes from, and nothing edits it. The working
+branch is only reported, never created or changed: when no ruleset requires a pull request or a check on it, the plan says it is unprotected. Classic branch protection is not read, because GitHub
+shows it to administrators only, so a line that a classic rule protects can still be reported as unprotected by a token that is not one.
+
+**Who may write.** The command reads whether the token is an administrator of the repository (`permissions.admin` of `repos/<owner>/<repo>`; the repository is named explicitly, from the URL of origin)
+and the plan prints `admin yes`, `no` or `unknown`. Without it no ruleset is written. On a private repository, rulesets need GitHub Pro, Team or Enterprise, and the 403 of a plan that has none is
+reported as such. An `origin` that is not a repository of GitHub is not read or written at all: the plan gives the rule to apply by hand, and the command goes on with a warning.
+
+**When the protection cannot be applied.** The line exists, and the command does not say it is done: it exits with status 1, prints what is in place and what is not
+(`Line create: <branch> is NOT complete`, one row per step), why, and the command that an administrator of the repository runs: a `gh api` call with the body of the ruleset, written to a file for this
+run only. Every step is idempotent, so the same command run again finishes the rest, with an administrator's token, and each step already done answers `already`. A freeze pushes the release line even
+when it could not protect it, and says so; it prints the version it froze in the command to run again, because once the release line is open the active milestone is the next one. The branch of a
+milestone or a stream is pushed first and protected after, a freeze the other way round.
+
+**A stream.** Three things go with the branch. The label is made through the ticket tool, by `workflow-cli.sh label ensure <label>` (GitHub Projects: `github-projects-cli.sh ensure-label`), and a tool
+whose adapter cannot make a label answers with exit status 2: the label is then left to you and the command warns. The stream is added to `workflow.lines.streams` of `.saasfoundry.json` in **this
+checkout**, as `{ name, label }`, and **never committed**: it is a change of the project like any other, so it goes through a pull request into the working branch. The command prints that. Each line
+carries its own copy of the manifest, so the entry reaches a line when its branch is updated from the working branch, and until the entry reaches the branch a ticket is not routed to the stream. The
+file is written back as plain two-space JSON, so run the formatter of the project on it before committing.
+
+| Code | Meaning                                                                                                                                                                                  |
+| ---- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `0`  | The line exists on origin, with the protection it needs, or the command was a dry run                                                                                                    |
+| `2`  | A rule refused it and nothing was changed: a version out of order, a line already there for the version, a milestone that is missing, a gate that refuses                                |
+| `1`  | The command was misused, it could not tell (milestones unreadable, gate unknown, no `origin`), or a step failed: the report says what is in place and the same command finishes the rest |
+
+**Who runs it.** The session or the developer. In Claude Code the command asks before it runs, `--dry-run` included, and the guard hook refuses a delegated agent every form but `--dry-run`: an agent
+that needs a line reports which one and lets the developer decide, and may read what it would do with `--dry-run`. The release of this repository is unchanged: the release line is still cut by the
+release pipeline once `sf workflow line gate freeze` has passed. `sf workflow line create --freeze` is the way for a project that cuts its own release branch.
 
 ### Branching a ticket from its line
 

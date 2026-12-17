@@ -21,6 +21,7 @@ sf workflow [subcommand] [args...]
 | `validate`                      | Validate workflow configuration                                                                                                                             | -       |
 | `line list`                     | Find the release line, the working branch, the milestone lines and the streams, in the order they ship in; `--json`, `--no-network`, `--fetch`, `--timeout` | -       |
 | `line gate <freeze\|release>`   | Check that the milestone of a line holds no open ticket before its release branch is cut or released; `--ticket`, `--json`, `--timeout`                     | -       |
+| `line create`                   | Cut a milestone line, a stream line or the release line on origin and protect it; `--milestone`, `--stream`, `--freeze`, `--ticket`, `--label`, `--dry-run` | -       |
 | `save <template>`               | Save current config as template                                                                                                                             | -       |
 | `list`                          | List available workflow templates                                                                                                                           | -       |
 | `create <template>`             | Create a new workflow template                                                                                                                              | -       |
@@ -206,8 +207,37 @@ the open tickets of the one milestone titled for the version (`workflow-cli.sh m
 | `2`       | It is refused: the milestone holds open tickets (each listed, with three ways out: move, cancel or finish it), or two open milestones have the version |
 | `1`       | The gate could not tell (the verdict is printed, and not knowing refuses), or the command was misused. A misuse prints nothing on stdout               |
 
-`workflow-cli.sh ready-pr <ticket>` runs the `release` gate itself before it marks a release pull request ready. The `freeze` gate is run by hand until a command cuts the branch. The rules, the
-reasons, the fields of the verdict and what is not gated are in [The milestone gate](/guide/workflow-system#the-milestone-gate).
+`workflow-cli.sh ready-pr <ticket>` runs the `release` gate itself before it marks a release pull request ready, and `line create --freeze` runs the `freeze` gate itself before it cuts the release
+branch. The rules, the reasons, the fields of the verdict and what is not gated are in [The milestone gate](/guide/workflow-system#the-milestone-gate).
+
+### Creating a line (`line create`)
+
+```bash
+sf workflow line create --milestone <version> [--dry-run] [--timeout <s>]
+sf workflow line create --stream <name> [--label <label>] [--dry-run] [--timeout <s>]
+sf workflow line create --freeze [<version>] [--ticket <id>] [--dry-run] [--timeout <s>]
+```
+
+Cut one line on origin from what origin has, protect it, and for a stream make its label and declare it. It prints its plan before it changes anything, and `--dry-run` stops there.
+
+| Option            | Effect                                                                                                                                                                    |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--milestone <v>` | Cut `milestone/<version>` from the line before it in release order, else from the working branch. The version needs an open milestone, and must come after the active one |
+| `--stream <name>` | Cut `stream/<name>` from the working branch, make its label in the ticket tool and add it to `workflow.lines.streams` of this checkout, without committing it             |
+| `--freeze [<v>]`  | Cut `rc-<version>` from the working branch, only once the milestone gate passes. The active milestone of the working branch when no version is given                      |
+| `--ticket <id>`   | `--freeze`: the release ticket, which the gate leaves out as it leaves out what holds it                                                                                  |
+| `--label <label>` | `--stream`: the label its tickets carry (default `stream:<name>`)                                                                                                         |
+| `--dry-run`       | Read everything and print the plan; nothing is pushed, protected, labelled or written                                                                                     |
+| `--timeout`       | Seconds each call to the ticket tool may take, a whole number from 1 to 600 (default 15)                                                                                  |
+
+| Exit code | Meaning                                                                                                                                                                         |
+| --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `0`       | The line exists on origin with the protection it needs (or this was a dry run)                                                                                                  |
+| `2`       | A rule refused it and nothing was changed (version out of order, line already there, milestone missing, gate refused)                                                           |
+| `1`       | Misuse, or it could not tell, or a step failed: the report lists what is in place, the command an administrator runs for the protection, and the same command finishes the rest |
+
+The command asks before it runs in Claude Code, and the guard hook refuses a delegated agent every form but `--dry-run`. The plan, the protection it writes (rulesets `SaaSFoundry lines: release` and
+`SaaSFoundry lines: milestone and stream`), the stream's label and manifest entry and what a rerun does are in [Creating a line](/guide/workflow-system#creating-a-line).
 
 ## See Also
 

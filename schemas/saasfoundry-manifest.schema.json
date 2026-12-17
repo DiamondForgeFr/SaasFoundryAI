@@ -560,7 +560,7 @@
         "label": {
           "type": "string",
           "pattern": "\\S",
-          "description": "The name people read for the stream."
+          "description": "The label that the tickets of the stream carry in the ticket tool, such as 'stream:skylode': base-branch matches a ticket to its stream by it."
         },
         "milestones": {
           "type": "array",
