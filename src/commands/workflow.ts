@@ -135,6 +135,8 @@ function showUsage() {
   console.log('      [<version|branch>] [--ticket <id>] [--json] [--timeout <s>]  The version or branch, the release ticket to leave out, as JSON, or with a time limit per call')
   console.log('  line create                 Cut a line on origin and protect it: --milestone <version>, --stream <name> [--label <label>], or --freeze [<version>] (gated)')
   console.log('      [--ticket <id>] [--dry-run] [--timeout <s>]  The release ticket to leave out of the gate, print the plan and change nothing, or a time limit per call')
+  console.log('  line sync                   Bring each line onto the line before it, nearest first, with its open ticket branches (rebase or merge, exit 0, 2 refused or conflict, 1 failed)')
+  console.log('      [--dry-run] [--timeout <s>]  Print the plan and change nothing, or a time limit per call')
   console.log('  save <name>                 Save as global template')
   console.log()
   console.log(chalk.bold('Global template commands:'))

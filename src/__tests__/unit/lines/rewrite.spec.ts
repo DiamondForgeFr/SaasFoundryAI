@@ -13,6 +13,7 @@ import {
   gitIsAtLeast,
   isAncestor,
   isPlainBranchName,
+  isShallowClone,
   leasePushArgs,
   openRewriteSession,
   pruneStaleRewrites,
@@ -20,6 +21,7 @@ import {
   readPushUrl,
   readWorktrees,
   replayCount,
+  rewritePolicyFor,
   rewriteRefusalOf,
   type RewritePolicy,
   type RewriteSession
@@ -198,6 +200,40 @@ describe('the arguments of a push', () => {
 
   it('pushes a merge as a plain fast-forward: no lease, no force', () => {
     expect(fastForwardPushArgs(url, [{ branch: 'milestone/1.7.0', sha: SHA_A }], policy)).toEqual(['push', '--no-verify', '--atomic', '--porcelain', url, `${SHA_A}:refs/heads/milestone/1.7.0`])
+  })
+})
+
+describe('the deny-list of a run, from the manifest', () => {
+  const manifest = { workflow: { workingBranch: 'develop', prTargetBranch: 'integration', releaseBranch: 'production', branchNaming: { release: 'release/{version}' } } }
+
+  it('reads the working branch, the PR target, the release branch and the release pattern, and takes the rest from the caller', () => {
+    const policy = rewritePolicyFor(manifest, { defaultBranch: 'stable', rewritable: ['milestone/1.7.0', 'feature/1-x'] })
+
+    expect(policy).toMatchObject({ workingBranch: 'develop', prTargetBranch: 'integration', releaseBranch: 'production', releasePattern: 'release/{version}', defaultBranch: 'stable' })
+    expect([...policy.rewritable]).toEqual(['milestone/1.7.0', 'feature/1-x'])
+  })
+
+  it('makes every name of the manifest refused, even when the caller lists it as rewritable', () => {
+    const policy = rewritePolicyFor(manifest, { defaultBranch: 'stable', rewritable: ['develop', 'integration', 'production', 'stable', 'release/1.6.0', 'rc-1.6.0', 'milestone/1.7.0'] })
+
+    for (const branch of ['develop', 'integration', 'production', 'stable', 'release/1.6.0', 'rc-1.6.0']) expect(rewriteRefusalOf(branch, policy)).not.toBeNull()
+    expect(rewriteRefusalOf('milestone/1.7.0', policy)).toBeNull()
+  })
+
+  it('falls back to the working branch as the PR target, and to the default pattern, when the manifest says nothing', () => {
+    const policy = rewritePolicyFor({}, { defaultBranch: null, rewritable: [] })
+
+    expect(policy).toMatchObject({ workingBranch: 'develop', prTargetBranch: 'develop', releaseBranch: '', releasePattern: 'rc-{version}', defaultBranch: null })
+    expect(rewriteRefusalOf('rc-1.6.0', { ...policy, rewritable: new Set(['rc-1.6.0']) })).not.toBeNull()
+    expect(rewriteRefusalOf('main', { ...policy, rewritable: new Set(['main']) })).not.toBeNull()
+  })
+
+  it('does not take a manifest that is not an object for a reason to forget the trunk names', () => {
+    for (const bad of [null, 'text', 3, [], { workflow: 'x' }]) {
+      const policy = rewritePolicyFor(bad, { defaultBranch: null, rewritable: ['develop', 'master', 'main', 'trunk'] })
+
+      for (const branch of ['develop', 'master', 'main', 'trunk']) expect(rewriteRefusalOf(branch, policy)).not.toBeNull()
+    }
   })
 })
 
@@ -670,6 +706,11 @@ describe('the engine on real git', () => {
 
     it('reads no default branch when this clone has not recorded one', () => {
       expect(readDefaultBranch(fixture.dir, { env: fixture.env })).toBeNull()
+    })
+
+    it('tells a whole clone from a shallow one, and says nothing for a directory that is no repository', () => {
+      expect(isShallowClone(fixture.dir, { env: fixture.env })).toBe(false)
+      expect(isShallowClone(temp, { env: fixture.env })).toBeNull()
     })
   })
 })

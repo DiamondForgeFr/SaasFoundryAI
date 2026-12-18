@@ -7,6 +7,7 @@ import { DEFAULT_MILESTONE_TIMEOUT_MS } from '../lines/milestones'
 import { plainText, renderLines } from '../lines/render'
 import { readLines } from '../lines/resolve'
 import { STREAM_NAME_PATTERN } from '../lines/settings'
+import { runLineSync } from '../lines/sync-run'
 import { parseVersionTitle } from '../lines/version'
 import type { SaaSFoundryManifest } from '../types'
 
@@ -25,6 +26,10 @@ import type { SaaSFoundryManifest } from '../types'
  * `sf workflow line create` (#1437, FR-LINES-006) cuts a milestone line, a stream line or the release line on origin, protects it and,
  * for a stream, labels it and declares it in the manifest: `0` when the line exists as required, `2` when a rule refused it and nothing
  * changed, `1` for a misuse, an unknown, or a step that failed after another succeeded (every step is idempotent, a rerun finishes).
+ *
+ * `sf workflow line sync` (#1438, FR-LINES-007) brings each line onto the line before it, nearest first, and the open ticket branches along with
+ * it: `0` when every line is current, `2` when a rule refused it or a conflict stopped the cascade (what was pushed before it stays, a rerun
+ * goes on), `1` for a misuse, an unknown, or a step that failed. It prints its plan before it acts, and `--dry-run` stops there.
  */
 
 /** The longest a call to the ticket tool may be given: past it, nothing a person or a tool polls for is worth waiting on. */
@@ -74,8 +79,22 @@ export const CREATE_USAGE = [
   '  the report says what is in place, and a rerun finishes the rest (every step is idempotent).'
 ].join('\n')
 
+export const SYNC_USAGE = [
+  'Usage: sf workflow line sync [--dry-run] [--timeout <s>]',
+  '',
+  '  sync         Bring each line onto the line before it, nearest first (the working branch, then milestone +1, milestone +2, the streams),',
+  '               and the open ticket branches along with their line. workflow.lines.sync says how: rebase (default) or merge',
+  '  --dry-run    Read everything and print the plan: nothing is rebased, merged or pushed',
+  `  --timeout    Seconds each call to the ticket tool may take, 1 to ${MAX_TIMEOUT_SECONDS} (default ${DEFAULT_MILESTONE_TIMEOUT_MS / 1000}); a call that is not done is reported, not waited for`,
+  '',
+  '  The release line and the working branch are never written. A rebased line is pushed with an explicit --force-with-lease, never --force,',
+  '  from a scratch repository: this checkout, its branch and its local branches are not touched.',
+  '  Exit 0: every line is current. Exit 2: a rule refused it, or a conflict stopped the cascade at one line (what was pushed before stays; fix it, run',
+  '  the command again). Exit 1: misuse, it could not tell, or a step failed (a rerun continues).'
+].join('\n')
+
 /** What `sf workflow line` and `sf workflow line help` print: every subcommand, the one that lists first. */
-export const LINE_HELP = `${LINE_USAGE}\n\n${GATE_USAGE}\n\n${CREATE_USAGE}`
+export const LINE_HELP = `${LINE_USAGE}\n\n${GATE_USAGE}\n\n${CREATE_USAGE}\n\n${SYNC_USAGE}`
 
 export interface LineListOptions {
   json: boolean
@@ -261,6 +280,63 @@ export function parseCreateArgs(args: string[]): ParsedCreateArgs {
   return { ok: true, options: { request: { kind: 'freeze', ...(version === undefined ? {} : { version }), ...(releaseTicket === undefined ? {} : { releaseTicket }) }, dryRun, timeoutSeconds } }
 }
 
+export interface LineSyncOptions {
+  dryRun: boolean
+  timeoutSeconds: number
+}
+
+export type ParsedSyncArgs = { ok: true; options: LineSyncOptions } | { ok: false; error: string; usage: boolean }
+
+/** The arguments after `sf workflow line sync`: `--dry-run` and `--timeout`, in any order, and nothing else (a sync takes no line name: it keeps them all). */
+export function parseSyncArgs(args: string[]): ParsedSyncArgs {
+  const options: LineSyncOptions = { dryRun: false, timeoutSeconds: DEFAULT_MILESTONE_TIMEOUT_MS / 1000 }
+  for (let index = 0; index < args.length; ) {
+    const arg = args[index]
+    if (arg === '--dry-run') {
+      options.dryRun = true
+      index += 1
+    } else if (arg === '--timeout' || arg.startsWith('--timeout=')) {
+      const { value, used } = optionValue(args, index, '--timeout')
+      index += used
+      const seconds = parseTimeout(value)
+      if (seconds === null)
+        return { ok: false, error: `--timeout takes a whole number of seconds from 1 to ${MAX_TIMEOUT_SECONDS}, got ${value === undefined ? 'nothing' : JSON.stringify(value)}.`, usage: false }
+      options.timeoutSeconds = seconds
+    } else {
+      return {
+        ok: false,
+        error: arg.startsWith('-')
+          ? `Unknown option for \`sf workflow line sync\`: ${arg}`
+          : `Unexpected argument for \`sf workflow line sync\`: ${arg} (a sync keeps every line current, it takes no line name).`,
+        usage: true
+      }
+    }
+  }
+  return { ok: true, options }
+}
+
+/**
+ * `sf workflow line sync …`: prints the plan of rewrites before it acts, then rebases or merges each line onto the line before it and pushes it.
+ * Sets `process.exitCode`: 0 when every line is current, 2 when a rule refused it or a conflict stopped it, 1 for a misuse or a failed step.
+ */
+async function workflowLineSync(manifest: SaaSFoundryManifest, args: string[], projectRoot: string): Promise<void> {
+  const parsed = parseSyncArgs(args)
+  if (!parsed.ok) {
+    console.error(chalk.red(`\n❌ ${plainText(parsed.error)}\n`))
+    if (parsed.usage) console.error(`${SYNC_USAGE}\n`)
+    process.exitCode = 1
+    return
+  }
+
+  const { options } = parsed
+  try {
+    process.exitCode = await runLineSync({ projectRoot, manifest, dryRun: options.dryRun, timeoutMs: options.timeoutSeconds * 1000 })
+  } catch (error) {
+    console.error(chalk.red(`\n❌ The lines could not be synced: ${plainText(error instanceof Error ? error.message : String(error))}\n`))
+    process.exitCode = 1
+  }
+}
+
 /** `sf workflow line gate …`: the verdict is the exit code (0 pass, 2 refused, 1 unknown) and is printed whatever it is. */
 async function workflowLineGate(manifest: SaaSFoundryManifest, args: string[], projectRoot: string): Promise<void> {
   const parsed = parseGateArgs(args)
@@ -331,6 +407,10 @@ export async function workflowLine(manifest: SaaSFoundryManifest, args: string[]
   }
   if (args[0] === 'create') {
     await workflowLineCreate(manifest, args.slice(1), projectRoot)
+    return
+  }
+  if (args[0] === 'sync') {
+    await workflowLineSync(manifest, args.slice(1), projectRoot)
     return
   }
 
