@@ -1,5 +1,5 @@
 import { DEFAULT_MILESTONE_TIMEOUT_MS } from '../../../lines/milestones'
-import { CREATE_USAGE, GATE_USAGE, LINE_HELP, LINE_USAGE, MAX_TIMEOUT_SECONDS, parseCreateArgs, parseGateArgs, parseLineArgs } from '../../../commands/workflow-line'
+import { CREATE_USAGE, GATE_USAGE, LINE_HELP, LINE_USAGE, MAX_TIMEOUT_SECONDS, SYNC_USAGE, parseCreateArgs, parseGateArgs, parseLineArgs, parseSyncArgs } from '../../../commands/workflow-line'
 
 // #1433 (FR-LINES-002) — the arguments of `sf workflow line list`, before anything is read.
 
@@ -160,7 +160,7 @@ describe('GATE_USAGE and LINE_HELP', () => {
 
   it('prints the usage of `list` first, as it always did, then the gate and the creation', () => {
     expect(LINE_HELP.startsWith(LINE_USAGE)).toBe(true)
-    expect(LINE_HELP).toBe(`${LINE_USAGE}\n\n${GATE_USAGE}\n\n${CREATE_USAGE}`)
+    expect(LINE_HELP).toBe(`${LINE_USAGE}\n\n${GATE_USAGE}\n\n${CREATE_USAGE}\n\n${SYNC_USAGE}`)
   })
 })
 
@@ -246,5 +246,60 @@ describe('CREATE_USAGE', () => {
     expect(CREATE_USAGE).toContain('Exit 0')
     expect(CREATE_USAGE).toContain('Exit 2')
     expect(CREATE_USAGE).toContain('Exit 1')
+  })
+})
+
+// #1438 (FR-LINES-007) — the arguments of `sf workflow line sync`, before git, the ticket tool or the forge is asked anything.
+describe('parseSyncArgs', () => {
+  const defaults = { dryRun: false, timeoutSeconds: DEFAULT_MILESTONE_TIMEOUT_MS / 1000 }
+
+  it('takes no argument at all: a sync keeps every line current', () => {
+    expect(parseSyncArgs([])).toEqual({ ok: true, options: defaults })
+  })
+
+  it('reads --dry-run, and --timeout in both spellings, in any order', () => {
+    expect(parseSyncArgs(['--dry-run'])).toEqual({ ok: true, options: { ...defaults, dryRun: true } })
+    expect(parseSyncArgs(['--timeout', '30', '--dry-run'])).toEqual({ ok: true, options: { dryRun: true, timeoutSeconds: 30 } })
+    expect(parseSyncArgs(['--dry-run', '--timeout=45'])).toEqual({ ok: true, options: { dryRun: true, timeoutSeconds: 45 } })
+  })
+
+  it.each([['0'], ['601'], ['ten'], ['1.5'], ['-3'], ['']])('refuses --timeout %j: it is a whole number of seconds from 1 to the maximum', (value) => {
+    const parsed = parseSyncArgs(['--timeout', value])
+
+    expect(parsed).toMatchObject({ ok: false, usage: false })
+    expect(parsed.ok ? '' : parsed.error).toContain(`from 1 to ${MAX_TIMEOUT_SECONDS}`)
+  })
+
+  it('refuses --timeout with no value', () => {
+    expect(parseSyncArgs(['--timeout'])).toMatchObject({ ok: false, usage: false })
+    expect(parseSyncArgs(['--timeout', '--dry-run'])).toMatchObject({ ok: false, usage: false })
+  })
+
+  it('refuses an option it does not know, with the usage, and --force above all', () => {
+    for (const option of ['--force', '--json', '--no-verify', '-f', '--dry-run=no']) {
+      const parsed = parseSyncArgs([option])
+
+      expect(parsed).toMatchObject({ ok: false, usage: true })
+      expect(parsed.ok ? '' : parsed.error).toContain(`Unknown option for \`sf workflow line sync\`: ${option}`)
+    }
+  })
+
+  it('refuses a line name: a sync keeps every line current, it is not asked about one', () => {
+    const parsed = parseSyncArgs(['milestone/1.7.0'])
+
+    expect(parsed).toMatchObject({ ok: false, usage: true })
+    expect(parsed.ok ? '' : parsed.error).toContain('takes no line name')
+  })
+})
+
+describe('SYNC_USAGE', () => {
+  it('names its options, what --dry-run changes, the rule that it never forces, and the three exit codes', () => {
+    expect(SYNC_USAGE.split('\n')[0]).toBe('Usage: sf workflow line sync [--dry-run] [--timeout <s>]')
+    expect(SYNC_USAGE).toContain('nothing is rebased, merged or pushed')
+    expect(SYNC_USAGE).toContain('never written')
+    expect(SYNC_USAGE).toContain('--force-with-lease, never --force')
+    expect(SYNC_USAGE).toContain('Exit 0')
+    expect(SYNC_USAGE).toContain('Exit 2')
+    expect(SYNC_USAGE).toContain('Exit 1')
   })
 })

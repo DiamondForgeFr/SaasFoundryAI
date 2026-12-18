@@ -28,16 +28,30 @@ export interface Ruleset {
   bypass_actors?: unknown[]
 }
 
+/** A pull request as `gh pr list --json number,title,baseRefName,headRefName,headRefOid,isCrossRepository,isDraft,url` prints it. */
+export interface StubPullRequest {
+  number: number
+  title: string
+  baseRefName: string
+  headRefName: string
+  headRefOid: string
+  isCrossRepository: boolean
+  isDraft: boolean
+  url: string
+}
+
 export interface ForgeState {
   /** Whether the token is an administrator of the repository. */
   admin: boolean
   /**
    * Makes the forge refuse: `admin` and `plan` refuse every write (a token with no admin, a plan with no rulesets), `read-plan`
-   * refuses to list the rulesets, `read-rules` refuses the rules of a branch.
+   * refuses to list the rulesets, `read-rules` refuses the rules of a branch, `pr-list` refuses to list the pull requests (#1438).
    */
-  fail: 'admin' | 'plan' | 'read-plan' | 'read-rules' | null
+  fail: 'admin' | 'plan' | 'read-plan' | 'read-rules' | 'pr-list' | null
   nextId: number
   rulesets: Required<Ruleset>[]
+  /** The open pull requests `gh pr list` answers with (#1438); none when absent. */
+  pullRequests?: StubPullRequest[]
 }
 
 export interface ForgeStub {
@@ -81,6 +95,16 @@ export function seedRuleset(stub: ForgeStub, ruleset: Ruleset): number {
   })
   writeFileSync(path.join(stub.dir, 'state.json'), JSON.stringify(state))
   return id
+}
+
+/** Opens a pull request on the stub: `gh pr list` lists it from now on. */
+export function seedPullRequest(stub: ForgeStub, pullRequest: Partial<StubPullRequest> & Pick<StubPullRequest, 'number' | 'baseRefName' | 'headRefName' | 'headRefOid'>): void {
+  const state = forgeState(stub)
+  state.pullRequests = [
+    ...(state.pullRequests ?? []),
+    { title: `Ticket ${pullRequest.number}`, isCrossRepository: false, isDraft: false, url: `https://github.com/example/lines/pull/${pullRequest.number}`, ...pullRequest }
+  ]
+  writeFileSync(path.join(stub.dir, 'state.json'), JSON.stringify(state))
 }
 
 const logLines = (file: string): string[] => {

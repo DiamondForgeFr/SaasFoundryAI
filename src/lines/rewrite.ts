@@ -4,6 +4,8 @@ import path from 'node:path'
 
 import { captureFromBranch, LINES_REMOTE } from './branches'
 import { NETWORK_BOUNDS, WORKTREE_BOUNDS, redact, refusalMessage, runGit, spawnFailure, splitLines, type GitCallOptions } from './git-call'
+import { workingBranchOf } from './resolve'
+import { readReleasePattern } from './settings'
 
 /**
  * The git engine that rewrites branches of a line (#1438, FR-LINES-007; reused by `line move`, #1439, and `line land`, #1440): it rebases
@@ -43,6 +45,27 @@ export interface RewritePolicy {
   defaultBranch: string | null
   /** The branches this run may rewrite: the milestone and stream lines of the report, and the heads of the open pull requests of this repository into them. */
   rewritable: ReadonlySet<string>
+}
+
+const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value)
+
+/**
+ * The deny-list of a run from the manifest (`workflow.workingBranch`, `prTargetBranch`, `releaseBranch`, `branchNaming.release`) and what
+ * this clone knows of origin's default branch, with the set of branches the run may rewrite. A key the manifest does not carry leaves that
+ * name out of the deny-list (the trunk names and `rc-*` stay in it).
+ */
+export function rewritePolicyFor(manifest: unknown, input: { defaultBranch: string | null; rewritable: Iterable<string> }): RewritePolicy {
+  const workflow = isRecord(manifest) && isRecord(manifest.workflow) ? manifest.workflow : {}
+  const text = (value: unknown): string => (typeof value === 'string' ? value : '')
+  const workingBranch = workingBranchOf(manifest)
+  return {
+    workingBranch,
+    prTargetBranch: text(workflow.prTargetBranch) || workingBranch,
+    releaseBranch: text(workflow.releaseBranch),
+    releasePattern: readReleasePattern(manifest).pattern,
+    defaultBranch: input.defaultBranch,
+    rewritable: new Set(input.rewritable)
+  }
 }
 
 export const REWRITE_REFUSAL_CODES = ['invalid-name', 'protected', 'not-rewritable'] as const
@@ -196,6 +219,12 @@ export const MIN_GIT_FOR_UPDATE_REFS = { major: 2, minor: 38 } as const
 
 export const gitIsAtLeast = (version: { major: number; minor: number } | null, minimum: { major: number; minor: number }): boolean =>
   version !== null && (version.major > minimum.major || (version.major === minimum.major && version.minor >= minimum.minor))
+
+/** Whether this clone is shallow: its history stops short, and nothing is rewritten from a history that is cut. `null` when git cannot tell. */
+export function isShallowClone(cwd: string, options: GitCallOptions = {}): boolean | null {
+  const run = runGit(cwd, ['rev-parse', '--is-shallow-repository'], options)
+  return run.status === 0 ? run.stdout.trim() === 'true' : null
+}
 
 /** The default branch origin names (`refs/remotes/origin/HEAD`), `null` when this clone has not recorded one. */
 export function readDefaultBranch(cwd: string, options: GitCallOptions = {}): string | null {
