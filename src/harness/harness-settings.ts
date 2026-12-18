@@ -68,6 +68,10 @@ export const HARNESS_ALLOWED_COMMANDS: readonly string[] = [
   'Bash(sf agents route *)',
   'Bash(sf agents routing report)',
   'Bash(sf agents routing report *)',
+  // The queue of full test runs (#1330): its status only reads the line and the recorded green runs. `run` runs a command, so it asks
+  // (no pattern is allowed for it), and `limit` writes the manifest, so it asks too (HARNESS_ASK_COMMANDS).
+  'Bash(sf ci queue status)',
+  'Bash(sf ci queue status *)',
   // Reading the declared dependency scan and the developer's scan choice changes nothing (#1386, #1387). The commands that record the
   // choice, or the answer to a difference in `.molten/project.json`, are the developer's: they are in HARNESS_ASK_COMMANDS.
   'Bash(sf security status)',
@@ -100,7 +104,10 @@ export const HARNESS_ASK_COMMANDS: readonly string[] = [
   ...['keep', 'replace', 'clear'].flatMap((action) => [`Bash(sf security scan ${action})`, `Bash(sf security scan ${action} *)`]),
   'Bash(sf security declare --molten*)',
   'Bash(sf security declare * --molten*)',
-  'Bash(sf workflow line create*)'
+  'Bash(sf workflow line create*)',
+  // The limit of full runs is written to the manifest (#1330): the developer records it, with `sf ci queue limit`.
+  'Bash(sf ci queue limit*)',
+  'Bash(sf ci queue limit *)'
 ]
 
 /**

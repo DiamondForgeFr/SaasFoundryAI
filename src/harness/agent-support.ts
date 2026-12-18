@@ -38,6 +38,7 @@ import {
 import { CODEX_HOOKS_PATH } from './delegation-hooks'
 import { requireLedgerDir } from './delegation-ledger'
 import { DEFAULT_SHELL_SHAPE, recordedShellShape, validateGuardConfig } from './shell-guard-mode'
+import { isQueueLimit, QUEUE_LIMIT_DEFAULT, validateTestsConfig, type HarnessTests } from '../ci/queue-limit'
 import type { ShellShapeMode } from './tool-call-guard'
 import { summarizeHarnessSettings, syncHarnessSettings } from './harness-settings'
 import { parseRoutingProvider, parseTaskKind, ROUTING_PROVIDERS, routingOverrideIssues, TASK_KINDS, type RoutingProvider, type TaskKind } from './routing-grid'
@@ -135,6 +136,7 @@ function validateManifest(value: unknown): asserts value is SaaSFoundryManifest 
       if (harness.agents !== undefined) validateAgents(harness.agents)
       if (harness.delegation !== undefined) validateDelegation(harness.delegation)
       if (harness.guard !== undefined) validateGuardConfig(harness.guard)
+      if (harness.tests !== undefined) validateTestsConfig(harness.tests)
     }
   }
   if (value.fileHashes !== undefined && (!isObject(value.fileHashes) || Object.values(value.fileHashes).some((hash) => typeof hash !== 'string'))) {
@@ -282,6 +284,32 @@ export async function recordShellGuard(params: { targetPath: string; shellShape:
   if (harness.guard?.shellShape === params.shellShape) return { shellShape: params.shellShape, source: 'manifest', changed: false }
   await persist(root, before, { ...before.manifest, modules: { ...before.manifest.modules, harness: { ...harness, guard: { ...harness.guard, shellShape: params.shellShape } } } })
   return { shellShape: params.shellShape, source: 'manifest', changed: true }
+}
+
+/**
+ * Record the limit of full test runs in `modules.harness.tests.maxConcurrentFullRuns` (#1330), through the same atomic,
+ * edit-detecting manifest replacement as the shell shape mode: it is the team's setting and travels with the repository.
+ * `undefined` (the default) removes the key, and the block with it when nothing else is in it. Recording the value already
+ * recorded writes nothing. Every other key of the harness block is kept.
+ */
+export async function recordQueueLimit(params: { targetPath: string; limit: number | undefined }): Promise<{ limit: number; changed: boolean }> {
+  const root = resolve(params.targetPath)
+  const before = await snapshot(root)
+  const harness = requireHarness(before.manifest, 'the limit of full test runs')
+  const recorded = harness.tests?.maxConcurrentFullRuns
+  if (params.limit !== undefined && !isQueueLimit(params.limit)) throw new Error('The limit of full test runs must be a whole number from 1 to 16.')
+  if (recorded === params.limit) return { limit: params.limit ?? QUEUE_LIMIT_DEFAULT, changed: false }
+  const nextHarness = { ...harness }
+  if (params.limit === undefined) {
+    const tests: HarnessTests = { ...harness.tests }
+    delete tests.maxConcurrentFullRuns
+    if (Object.keys(tests).length > 0) nextHarness.tests = tests
+    else delete nextHarness.tests
+  } else {
+    nextHarness.tests = { ...harness.tests, maxConcurrentFullRuns: params.limit }
+  }
+  await persist(root, before, { ...before.manifest, modules: { ...before.manifest.modules, harness: nextHarness } })
+  return { limit: params.limit ?? QUEUE_LIMIT_DEFAULT, changed: true }
 }
 
 export interface SrsTicketGateRecord extends SrsTicketGateState {

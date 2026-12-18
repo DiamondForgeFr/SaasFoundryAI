@@ -2,6 +2,7 @@ import { resolve } from 'path'
 import type { HarnessAgent } from './harness/agent-registry'
 import type { HarnessDelegation } from './harness/delegation'
 import type { HarnessGuard } from './harness/shell-guard-mode'
+import type { HarnessTests } from './ci/queue-limit'
 import type { RoutingOverrides } from './harness/routing-grid'
 import type { SecurityConfig } from './security/scan-declaration'
 import type { SrsTicketGate } from './srs/ticket-gate'
@@ -495,6 +496,12 @@ export interface SaaSFoundryManifest {
        * needs no migration (see .claude/docs/migration-framework.md, "When NOT to add a migration").
        */
       guard?: HarnessGuard
+      /**
+       * How many full test runs of delegated agents (`sf ci queue run`) may go at once in this clone (#1330), written only by
+       * `sf ci queue limit`. Optional with one run at a time as its absence, so an existing manifest keeps validating and
+       * needs no migration (see .claude/docs/migration-framework.md, "When NOT to add a migration").
+       */
+      tests?: HarnessTests
     }
     // PWA module — makes the generated web app installable as a desktop
     // application through the browser's own flow. Versioned shape (not the flat

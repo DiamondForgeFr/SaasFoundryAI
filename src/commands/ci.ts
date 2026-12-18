@@ -1,0 +1,169 @@
+import { readFile } from 'node:fs/promises'
+import { join } from 'node:path'
+
+import chalk from 'chalk'
+import type { Command } from 'commander'
+
+import { recordQueueLimit } from '../harness/agent-support'
+import { resolveGitRoot } from '../harness/git-agent-scope'
+import { QUEUE_LIMIT_DEFAULT, QUEUE_LIMIT_MAX, QUEUE_LIMIT_MIN, readQueueLimit, type QueueLimitReading } from '../ci/queue-limit'
+import { gitOutput, isQueueStage, QUEUE_STAGES, QueueError, queueDirFor, queueStatus, runQueued, systemQueueHost, type QueueDeps, type QueueStage } from '../ci/queue'
+
+/**
+ * `sf ci` (#1330): the CI commands of the project. `sf ci queue` keeps the full test runs of delegated agents within the limit
+ * of the clone (`modules.harness.tests.maxConcurrentFullRuns`, default 1). This file is a thin registry: the logic lives in
+ * `src/ci/queue.ts` and the limit in `src/ci/queue-limit.ts`, and `#1415` adds its own verbs beside `queue`.
+ *
+ * Exit codes (.claude/docs/exit-codes.md): the child's code passes through `run`; `75` when no slot came in time or was free
+ * under `--no-wait`; `1` for a queue that cannot be used (no Git checkout, an unwritable directory, a bad argument).
+ */
+
+export interface QueueRunCliOptions {
+  ticket?: string
+  stage?: string
+  /** Commander: a number of minutes for `--wait <minutes>`, `false` for `--no-wait`, `true` when neither is given. */
+  wait?: string | boolean
+  reuse?: boolean
+}
+
+const LIMIT_HELP = `a whole number from ${QUEUE_LIMIT_MIN} to ${QUEUE_LIMIT_MAX}, or default`
+
+async function checkoutRoot(): Promise<string> {
+  const root = await resolveGitRoot(process.cwd())
+  if (!root) throw new QueueError('this is not a Git checkout.', 1, 'Run it from a checkout of the project.')
+  return root
+}
+
+/** The limit the checkout records, read without ever throwing: a manifest that is not there or not readable means the default. */
+async function limitOf(root: string): Promise<QueueLimitReading> {
+  let manifest: unknown
+  try {
+    manifest = JSON.parse(await readFile(join(root, '.saasfoundry.json'), 'utf8'))
+  } catch {
+    manifest = undefined
+  }
+  return readQueueLimit(manifest)
+}
+
+async function queueDeps(root: string, out: (text: string) => void = (text) => console.log(text)): Promise<QueueDeps> {
+  const reading = await limitOf(root)
+  for (const issue of reading.issues) console.error(chalk.yellow(`sf ci queue: ${issue.issue} ${issue.remediation}`))
+  return {
+    host: systemQueueHost(),
+    dir: await queueDirFor(root),
+    limit: reading.limit,
+    env: process.env,
+    git: gitOutput,
+    out,
+    err: (text) => console.error(text)
+  }
+}
+
+function parseWait(value: string | boolean | undefined): number | undefined {
+  if (value === undefined || value === true) return undefined
+  if (value === false) return 0
+  if (!/^\d+$/.test(value)) throw new QueueError(`--wait takes a whole number of minutes, not ${value}.`, 1)
+  return Number(value)
+}
+
+/** `sf ci queue run [options] -- <command...>`: wait for a slot, run the command, release the slot, exit with its code. */
+export async function queueRunCommand(command: string[], options: QueueRunCliOptions = {}): Promise<void> {
+  const root = await checkoutRoot()
+  if (options.stage !== undefined && !isQueueStage(options.stage)) throw new QueueError(`--stage is ${QUEUE_STAGES.join(' or ')}, not ${options.stage}.`, 1)
+  const stage: QueueStage | undefined = options.stage === undefined ? undefined : (options.stage as QueueStage)
+  const deps = await queueDeps(root)
+  const waitMinutes = parseWait(options.wait)
+  process.exitCode = await runQueued(
+    {
+      root,
+      command,
+      ...(options.ticket ? { ticket: options.ticket } : {}),
+      ...(stage ? { stage } : {}),
+      ...(waitMinutes !== undefined ? { waitMinutes } : {}),
+      noWait: options.wait === false,
+      noReuse: options.reuse === false
+    },
+    deps
+  )
+}
+
+/** `sf ci queue status [--json]`: the limit and where it comes from, the holders, the line, and the last green runs. */
+export async function queueStatusCommand(options: { json?: boolean } = {}): Promise<void> {
+  const root = await checkoutRoot()
+  const reading = await limitOf(root)
+  const view = await queueStatus(await queueDirFor(root), systemQueueHost(), reading.limit, reading.source, reading.issues)
+  if (options.json) {
+    console.log(JSON.stringify({ queueVersion: 1, ...view }, null, 2))
+    return
+  }
+  const origin = reading.source === 'manifest' ? 'recorded in .saasfoundry.json' : `the default, nothing is recorded in .saasfoundry.json`
+  console.log(`Full runs at once in this clone: ${view.limit} (${origin}).`)
+  for (const issue of view.issues) console.log(chalk.yellow(`  ${issue.issue} ${issue.remediation}`))
+  const now = Date.now()
+  console.log(view.holders.length === 0 ? 'Holders: none.' : 'Holders:')
+  for (const holder of view.holders)
+    console.log(
+      `  ${holder.ticket ? `#${holder.ticket}` : holder.worktree} (${holder.stage}, since ${Math.max(0, Math.round((now - Date.parse(holder.startedAt)) / 60_000))} min): ${holder.command.join(' ')}`
+    )
+  if (view.waiters.length > 0) console.log('Line:')
+  for (const waiter of view.waiters) console.log(`  ${waiter.position}. ${waiter.ticket ? `#${waiter.ticket}` : waiter.worktree} (${waiter.stage})`)
+  if (view.recentGreen.length > 0) console.log('Last green runs (reused on the same clean tree):')
+  for (const run of view.recentGreen) console.log(`  ${run.head.slice(0, 12)} ${run.finishedAt}: ${run.command.join(' ')}`)
+}
+
+/** `sf ci queue limit <n|default>`: record the limit in `modules.harness.tests.maxConcurrentFullRuns`. `default` removes it. */
+export async function queueLimitCommand(value: string): Promise<void> {
+  const root = await checkoutRoot()
+  let limit: number | undefined
+  if (value !== 'default') {
+    if (!/^\d+$/.test(value) || !Number.isInteger(Number(value)) || Number(value) < QUEUE_LIMIT_MIN || Number(value) > QUEUE_LIMIT_MAX)
+      throw new QueueError(`the limit is ${LIMIT_HELP}, not ${value}.`, 1)
+    limit = Number(value)
+  }
+  const record = await recordQueueLimit({ targetPath: root, limit })
+  const shown = limit ?? QUEUE_LIMIT_DEFAULT
+  console.log(
+    record.changed ? `Recorded in .saasfoundry.json: ${shown} full run(s) at once in this clone.` : `Already recorded: ${shown} full run(s) at once in this clone; .saasfoundry.json is unchanged.`
+  )
+}
+
+/** Run a queue command, printing its failure with the remediation and exiting with the failure's code. */
+export async function runQueueCli(task: () => Promise<void>): Promise<void> {
+  try {
+    await task()
+  } catch (error) {
+    if (error instanceof QueueError) {
+      console.error(chalk.red(`sf ci queue: ${error.message}`))
+      if (error.remediation) console.error(error.remediation)
+      process.exitCode = error.exitCode
+      return
+    }
+    throw error
+  }
+}
+
+/** Register `sf ci` and its `queue` verbs. */
+export function registerCiCommands(ci: Command): Command {
+  const queue = ci.command('queue').description('Keep the full test runs of delegated agents within the limit of the clone (#1330)')
+  queue
+    .command('run')
+    .description('Wait for a slot, run the command (no shell: give its arguments after --), release the slot and exit with its code')
+    .argument('[command...]', 'the command and its arguments, after --')
+    .option('--ticket <n>', 'the ticket the run is for (shown to the runs waiting behind it)')
+    .option('--stage <stage>', `${QUEUE_STAGES.join(' or ')}: the heavy local validation goes before the suites (inferred when absent)`)
+    .option('--wait <minutes>', 'give up after this many minutes in line (default 180), exit 75')
+    .option('--no-wait', 'one attempt: exit 75 with the place kept for 5 minutes when no slot is free')
+    .option('--no-reuse', 'run even when a green run of the same command on the same clean tree is recorded')
+    .action((command: string[], options: QueueRunCliOptions) => runQueueCli(() => queueRunCommand(command, options)))
+  queue
+    .command('status')
+    .description('Show the limit and where it comes from, the holders, the line and the last green runs')
+    .option('--json', 'Output the versioned state')
+    .action((options: { json?: boolean }) => runQueueCli(() => queueStatusCommand(options)))
+  queue
+    .command('limit')
+    .description(`Record how many full runs may go at once in this clone (${LIMIT_HELP}); written to .saasfoundry.json`)
+    .argument('<value>', LIMIT_HELP)
+    .action((value: string) => runQueueCli(() => queueLimitCommand(value)))
+  return ci
+}

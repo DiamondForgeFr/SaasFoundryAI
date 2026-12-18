@@ -252,7 +252,7 @@ const createSidebar = (locale: DocumentationLocale, translatedRoutes: readonly s
     ]),
     [prefixPath(locale, '/cli/')]: group(
       groups.cli,
-      ['new', 'update', 'resume', 'status', 'security', 'agents', 'docs', 'modules', 'skill', 'srs', 'feedback', 'tools', 'workflow', 'worktree', 'uninstall'].map((command) =>
+      ['new', 'update', 'resume', 'status', 'security', 'agents', 'docs', 'modules', 'skill', 'srs', 'feedback', 'tools', 'workflow', 'worktree', 'ci', 'uninstall'].map((command) =>
         page(`sf ${command}`, `/cli/sf-${command}`)
       )
     ),

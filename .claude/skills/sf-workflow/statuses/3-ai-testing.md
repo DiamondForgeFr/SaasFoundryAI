@@ -18,11 +18,12 @@ efficiently. Aggregate Epics never enter it; they stay `In progress` until their
 3. **Open the draft PR** if it is not open yet: `workflow-cli.sh create-pr <ticket> --draft` (on a branch the host named, see step 4 of [2-in-progress.md](2-in-progress.md)).
 4. **Run the automated tests:** `npm run build`, `npm run lint`, `npm run type-check` (if TS), `npm run test:unit`: the full suites, once, here.
 5. **Follow the test strategy.** The full suites run once, at the end of AI testing, not after every iteration. After a fix or a rebase, rerun the affected tests, and the full suites only when the
-   rebase brought changes to shared files (build, configuration, test helpers). The local CI gate checks the exact head, and the ready pull request's CI stays the final check.
+   rebase brought changes to shared files (build, configuration, test helpers). Each full run goes through `sf ci queue run --`; a green run on the same clean tree is reused. The local CI gate checks
+   the exact head, and the ready pull request's CI stays the final check.
 6. **Run the heavy local validation** on the pushed commit before marking the PR ready. A Molten pipeline counts only when `.molten/project.json` declares at least one job in `ci.jobs` and
    `molten ci status` answers (exit 0, 1 or 2: a MoltenTerm runner is reachable): then run `molten ci run <branch>` and record its verdict. A file with no job in `ci.jobs` declares no pipeline
-   (`molten ci status` says "the pipeline declares no CI job", `sf status` shows `local-ci: npm suite`). Otherwise run the project's configured build/integration suite (for example `npm test` and
-   `npm run test:pre-push` when declared in `package.json`). Record command, commit and results.
+   (`sf status`: `local-ci: npm suite`). Otherwise run the project's configured build/integration suite (for example `npm test` and `npm run test:pre-push` when declared in `package.json`). Record
+   command, commit, results.
 7. **Make the local CI gate green** on the exact pushed commit. The required statuses come from `workflow.localCi.requiredStatuses` when it is recorded (`sf workflow set-local-ci`); otherwise from
    `local-<job>` for each job of `.molten/project.json` when it publishes to GitHub (`"ci": { "statuses": "github" }`), which `molten ci run <branch>` publishes; otherwise it is the status
    `AI testing / Local CI`, which you publish once the project's suite (`npm test`, `npm run test:pre-push` when declared) is green on that commit:
@@ -30,8 +31,7 @@ efficiently. Aggregate Epics never enter it; they stay `In progress` until their
    count. When `ci.overflow` is set, a run of this exact commit on its target may publish a required status, only for a job that ran, with a description starting `ran on <where>`: the gate prints
    where each ran and does not check it. `create-pr` (without `--draft`) and `ready-pr` refuse a head without them and name the command to run (`workflow-cli.sh local-ci-gate <ticket>` runs the same
    check on its own). When it cannot be made green, stop and ask the developer: an escape hatch for the gate is theirs to apply (escape-hatches.md).
-8. **Show progress on the PR** around every heavy run: `workflow-cli.sh ai-status <ticket> "<step>" pending "<what runs>"`, then `success` or `failure` with a one-line result. The developer follows it
-   from the PR's checks, which link to one progress comment.
+8. **Show progress on the PR** around every heavy run: `workflow-cli.sh ai-status <ticket> "<step>" pending "<what runs>"`, then `success` or `failure` with a one-line result.
 9. **Execute the test plan** step by step and document every failure. On failure: fix, commit, push, and restart from step 4.
 10. **Complex only:** `.claude/skills/sf-workflow/scripts/examine.sh <ticket>` runs 3 parallel `review` delegations (security, logic, performance). Fix the Critical and High findings; when a fix is
     committed, restart from step 4.
