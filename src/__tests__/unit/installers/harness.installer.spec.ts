@@ -193,6 +193,10 @@ describe('harness installer', () => {
         ['sf workflow line create --stream skylode --label stream:skylode', 'asks'],
         ['sf workflow line create --freeze --ticket 1437', 'asks'],
         ['sf workflow line create --milestone 1.8.0 --dry-run', 'asks'],
+        // #1438 — keeping the lines current rewrites branches on origin: it asks on the same terms
+        ['sf workflow line sync', 'asks'],
+        ['sf workflow line sync --dry-run', 'asks'],
+        ['sf workflow line sync --timeout 30', 'asks'],
         ['sf workflow line list --json', 'allowed'],
         ['sf workflow line gate freeze 1.6.0', 'allowed']
       ])('%s: %s', (command, expected) => {

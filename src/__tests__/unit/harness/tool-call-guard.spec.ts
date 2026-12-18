@@ -217,7 +217,15 @@ describe('evaluateToolCall', () => {
       ['line-create', 'npx', 'npx saasfoundryai workflow line create --milestone 1.8.0'],
       ['line-create', 'node', 'node bin/sf.js workflow line create --stream skylode'],
       ['line-create', 'the installed binary', './node_modules/.bin/saasfoundryai workflow line create --freeze'],
-      ['line-create', 'no target at all', 'sf workflow line create']
+      ['line-create', 'no target at all', 'sf workflow line create'],
+      // R9 (#1438): the lines are kept current by the developer's session, never by a delegated agent: a real run rewrites branches on origin
+      ['line-sync', 'a sync', 'sf workflow line sync'],
+      ['line-sync', 'a sync with a time limit', 'sf workflow line sync --timeout 30'],
+      ['line-sync', 'npx', 'npx saasfoundryai workflow line sync'],
+      ['line-sync', 'node', 'node bin/sf.js workflow line sync'],
+      ['line-sync', 'the installed binary', './node_modules/.bin/saasfoundryai workflow line sync'],
+      ['line-sync', 'a flag that only looks like the dry run', 'sf workflow line sync --dry-run=no'],
+      ['line-sync', 'a dry run named as the value of another option', 'sf workflow line sync --timeout=--dry-run']
     ]
 
     it.each(cases)('refuses %s (%s) from a delegated agent', (expected, _name, command) => {
@@ -260,6 +268,13 @@ describe('evaluateToolCall', () => {
       ['listing the lines', 'sf workflow line list --json'],
       ['the milestone gate', 'sf workflow line gate freeze 1.6.0 --ticket 1437'],
       ['text that mentions the command', 'git log --grep="workflow line create"'],
+      // #1438 — what a sync would do is read with its dry run, in any position
+      ['the plan of a sync', 'sf workflow line sync --dry-run'],
+      ['the plan of a sync, the option first', 'sf workflow line sync --timeout 30 --dry-run'],
+      ['the plan of a sync through npx', 'npx saasfoundryai workflow line sync --dry-run'],
+      ['text that mentions the sync', 'git log --grep="workflow line sync"'],
+      ['another sync', 'sf workflow sync my-template'],
+      ['another subcommand of line', 'sf workflow line help'],
       ['another create', 'sf workflow create my-template']
     ])('allows %s from a delegated agent', (_name, command) => {
       expect(rule(delegated(command))).toBeUndefined()
@@ -391,6 +406,22 @@ describe('evaluateToolCall', () => {
       expect(reason).toContain('Stop, report which line the work needs, and ask')
       expect(reason).toContain('--dry-run')
       expect(reason).not.toMatch(/--no-verify|SF_WORKFLOW_BYPASS|unset/)
+    })
+
+    // #1438 — a sync rewrites branches that other clones hold: the reason says so, names the way to read the plan, and sends nothing round the guard
+    it('leave the sync of the lines to the developer, and name --dry-run as the way to read the plan', () => {
+      const reason = reasonOf(delegated('sf workflow line sync'))
+      expect(reason).toContain('a delegated agent never syncs the lines')
+      expect(reason).toContain('Stop, report which line is behind, and ask')
+      expect(reason).toContain('--dry-run')
+      expect(reason).not.toMatch(/--no-verify|SF_WORKFLOW_BYPASS|unset/)
+      expect(reason).not.toContain('creates a line')
+    })
+
+    it('word each command of the line family on its own, from one table', () => {
+      expect(reasonOf(delegated('sf workflow line create --milestone 1.8.0'))).not.toContain('syncs the lines')
+      expect(reasonOf(delegated('sf workflow line sync'))).toContain('sf workflow line sync')
+      expect(reasonOf(delegated('sf workflow line create --milestone 1.8.0'))).toContain('sf workflow line create')
     })
 
     it('never tell the agent a way around the guard', () => {

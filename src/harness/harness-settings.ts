@@ -98,6 +98,10 @@ export const HARNESS_REVOKED_COMMANDS: readonly string[] = ['Bash(sf agents outc
  * And the creation of a line (#1437): `sf workflow line create` pushes a branch to origin and writes the rulesets that protect it, which
  * are the developer's and the session's to do. It asks, whatever its flags are: a pattern cannot say "not `--dry-run`", and a plan that
  * is read first is read by a person who is there. The guard hook refuses the forms that change something to a delegated agent.
+ *
+ * Keeping the lines current (#1438): `sf workflow line sync` rebases or merges the milestone and stream lines and pushes them with a lease,
+ * which rewrites what other clones hold. It asks on the same terms as the creation of a line, and the guard hook refuses a real run to a
+ * delegated agent while `--dry-run` stays allowed. Each command of the family adds one entry here and one row of `LINE_WRITES` there.
  */
 export const HARNESS_ASK_COMMANDS: readonly string[] = [
   ...['--record', '--retry-of'].flatMap((flag) => [`Bash(sf agents route ${flag}*)`, `Bash(sf agents route * ${flag}*)`]),
@@ -105,6 +109,7 @@ export const HARNESS_ASK_COMMANDS: readonly string[] = [
   'Bash(sf security declare --molten*)',
   'Bash(sf security declare * --molten*)',
   'Bash(sf workflow line create*)',
+  'Bash(sf workflow line sync*)',
   // The limit of full runs is written to the manifest (#1330): the developer records it, with `sf ci queue limit`.
   'Bash(sf ci queue limit*)',
   'Bash(sf ci queue limit *)'
