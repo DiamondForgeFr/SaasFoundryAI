@@ -7,17 +7,36 @@ import { ghPullRequestSource, groupByBase, offlinePullRequestSource, parsePullRe
 // #1442 (FR-LINES-011) — the open pull requests of the lines: one call to the forge for the whole repository, only with the network, and
 // a forge that does not answer leaves them unread with the reason, never an error.
 
-const pr = (number: number, base: string, draft = false): LinePullRequest => ({ number, title: `title ${number}`, base, draft, url: `https://example.test/pull/${number}` })
+const SHA = 'a'.repeat(40)
+const pr = (number: number, base: string, draft = false): LinePullRequest => ({
+  number,
+  title: `title ${number}`,
+  base,
+  head: `feature/${number}-x`,
+  headSha: SHA,
+  crossRepository: false,
+  draft,
+  url: `https://example.test/pull/${number}`
+})
 const answer = (...entries: Array<Record<string, unknown>>): string => JSON.stringify(entries)
-const valid = { number: 12, title: 'Add the thing', baseRefName: 'develop', isDraft: false, url: 'https://example.test/pull/12' }
+const valid = {
+  number: 12,
+  title: 'Add the thing',
+  baseRefName: 'develop',
+  headRefName: 'feature/12-add-the-thing',
+  headRefOid: SHA,
+  isCrossRepository: false,
+  isDraft: false,
+  url: 'https://example.test/pull/12'
+}
 
 describe('parsePullRequests', () => {
-  it('reads the contract of gh pr list --json number,title,baseRefName,isDraft,url', () => {
-    expect(parsePullRequests(answer(valid, { ...valid, number: 13, isDraft: true, baseRefName: 'rc-1.6.0' }))).toEqual({
+  it('reads the contract of gh pr list --json, with the head of each pull request (#1438)', () => {
+    expect(parsePullRequests(answer(valid, { ...valid, number: 13, isDraft: true, baseRefName: 'rc-1.6.0', isCrossRepository: true }))).toEqual({
       ok: true,
       pullRequests: [
-        { number: 12, title: 'Add the thing', base: 'develop', draft: false, url: 'https://example.test/pull/12' },
-        { number: 13, title: 'Add the thing', base: 'rc-1.6.0', draft: true, url: 'https://example.test/pull/12' }
+        { number: 12, title: 'Add the thing', base: 'develop', head: 'feature/12-add-the-thing', headSha: SHA, crossRepository: false, draft: false, url: 'https://example.test/pull/12' },
+        { number: 13, title: 'Add the thing', base: 'rc-1.6.0', head: 'feature/12-add-the-thing', headSha: SHA, crossRepository: true, draft: true, url: 'https://example.test/pull/12' }
       ]
     })
   })
@@ -34,6 +53,11 @@ describe('parsePullRequests', () => {
     ['a number that is no whole number', answer({ ...valid, number: 1.5 }), 'pull request 1 has no number'],
     ['a pull request without a title', answer({ ...valid, title: undefined }), 'has no title'],
     ['a pull request without a base', answer({ ...valid, baseRefName: '' }), 'has no base branch'],
+    ['a pull request without a head branch', answer({ ...valid, headRefName: '' }), 'has no head branch'],
+    ['a pull request whose head branch is not text', answer({ ...valid, headRefName: 7 }), 'has no head branch'],
+    ['a pull request without a head commit', answer({ ...valid, headRefOid: undefined }), 'has no head commit'],
+    ['a head commit that is no object name', answer({ ...valid, headRefOid: 'not-a-sha' }), 'has no head commit'],
+    ['a pull request that does not say whether its head is in a fork', answer({ ...valid, isCrossRepository: 'no' }), 'does not say whether its head is in a fork'],
     ['a pull request that does not say whether it is a draft', answer({ ...valid, isDraft: 'no' }), 'does not say whether it is a draft']
   ])('refuses %s, and says what is wrong', (_name, output, detail) => {
     const parsed = parsePullRequests(output)
@@ -91,8 +115,11 @@ describe('ghPullRequestSource', () => {
 
     const read = await ghPullRequestSource(dir, { env }).listOpen()
 
-    expect(read).toEqual({ ok: true, pullRequests: [{ number: 12, title: 'Add the thing', base: 'develop', draft: false, url: 'https://example.test/pull/12' }] })
-    expect(calls()).toEqual(['pr list --state open --limit 500 --json number,title,baseRefName,isDraft,url'])
+    expect(read).toEqual({
+      ok: true,
+      pullRequests: [{ number: 12, title: 'Add the thing', base: 'develop', head: 'feature/12-add-the-thing', headSha: SHA, crossRepository: false, draft: false, url: 'https://example.test/pull/12' }]
+    })
+    expect(calls()).toEqual(['pr list --state open --limit 500 --json number,title,baseRefName,headRefName,headRefOid,isCrossRepository,isDraft,url'])
   })
 
   it('reads a failure as unread with what gh said, never as an error', async () => {

@@ -15,6 +15,15 @@ export interface LinePullRequest {
   title: string
   /** The branch the pull request goes into: the branch of the line it is shown under. */
   base: string
+  /**
+   * The branch the pull request comes from (#1438): the ticket branch a line sync moves with its line, and the one a move or a landing
+   * retargets. Whoever opened the pull request named it, so it is data: a rewrite checks it before it pushes (`assertRewritable`).
+   */
+  head: string
+  /** The commit the head was at when the list was read: a rewrite moves the branch only while origin still has it there. */
+  headSha: string
+  /** The head is in a fork: this repository holds no branch to rewrite, and a push would go to the wrong repository. */
+  crossRepository: boolean
   draft: boolean
   url: string
 }
@@ -42,8 +51,9 @@ export const unsupportedPullRequestSource = (detail: string): PullRequestSource 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value)
 
 /**
- * The open pull requests in the output of `gh pr list --json number,title,baseRefName,isDraft,url`, or what is wrong with it. As strict
- * as the milestone contract: an answer that is something else is a failure, not a repository whose lines have no pull request.
+ * The open pull requests in the output of `gh pr list --json` with `PULL_REQUEST_FIELDS`, or what is wrong with it. As strict as the
+ * milestone contract: an answer that is something else is a failure, not a repository whose lines have no pull request. The head
+ * fields are strict too: a rewrite that took a head on trust would push whatever a pull request names.
  */
 export function parsePullRequests(output: string): { ok: true; pullRequests: LinePullRequest[] } | { ok: false; detail: string } {
   let parsed: unknown
@@ -57,12 +67,15 @@ export function parsePullRequests(output: string): { ok: true; pullRequests: Lin
   for (const [index, entry] of parsed.entries()) {
     const at = `pull request ${index + 1}`
     if (!isRecord(entry)) return { ok: false, detail: `${at} is not an object` }
-    const { number, title, baseRefName, isDraft, url } = entry
+    const { number, title, baseRefName, headRefName, headRefOid, isCrossRepository, isDraft, url } = entry
     if (typeof number !== 'number' || !Number.isInteger(number) || number < 1) return { ok: false, detail: `${at} has no number` }
     if (typeof title !== 'string') return { ok: false, detail: `${at} (#${number}) has no title` }
     if (typeof baseRefName !== 'string' || baseRefName === '') return { ok: false, detail: `${at} (#${number}) has no base branch` }
+    if (typeof headRefName !== 'string' || headRefName === '') return { ok: false, detail: `${at} (#${number}) has no head branch` }
+    if (typeof headRefOid !== 'string' || !/^([0-9a-f]{40}|[0-9a-f]{64})$/.test(headRefOid)) return { ok: false, detail: `${at} (#${number}) has no head commit` }
+    if (typeof isCrossRepository !== 'boolean') return { ok: false, detail: `${at} (#${number}) does not say whether its head is in a fork` }
     if (typeof isDraft !== 'boolean') return { ok: false, detail: `${at} (#${number}) does not say whether it is a draft` }
-    pullRequests.push({ number, title, base: baseRefName, draft: isDraft, url: typeof url === 'string' ? url : '' })
+    pullRequests.push({ number, title, base: baseRefName, head: headRefName, headSha: headRefOid, crossRepository: isCrossRepository, draft: isDraft, url: typeof url === 'string' ? url : '' })
   }
   return { ok: true, pullRequests }
 }
@@ -74,6 +87,9 @@ export const DEFAULT_PULL_REQUEST_TIMEOUT_MS = 10_000
 const LIST_LIMIT = 500
 
 const MAX_OUTPUT = 16 * 1024 * 1024
+
+/** What `gh pr list` is asked for: the pull request and the two branches and the head commit that tell what a rewrite may move. */
+export const PULL_REQUEST_FIELDS = 'number,title,baseRefName,headRefName,headRefOid,isCrossRepository,isDraft,url'
 
 export interface GhPullRequestSourceOptions {
   /** The environment of the call; the process's own by default. */
@@ -97,7 +113,7 @@ export function ghPullRequestSource(projectRoot: string, options: GhPullRequestS
   return {
     listOpen: () =>
       new Promise<PullRequestRead>((resolve) => {
-        const args = ['pr', 'list', '--state', 'open', '--limit', String(LIST_LIMIT), '--json', 'number,title,baseRefName,isDraft,url']
+        const args = ['pr', 'list', '--state', 'open', '--limit', String(LIST_LIMIT), '--json', PULL_REQUEST_FIELDS]
         // no shell, no prompt: `gh` has a terminal to ask on only when a person runs it
         execFile(
           'gh',
