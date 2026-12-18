@@ -590,6 +590,82 @@ n’a pas atteint la branche, un ticket n’est pas routé vers le stream. Le fi
 release est toujours coupée par la chaîne de release une fois `sf workflow line gate freeze` passée. `sf workflow line create --freeze` est la voie des projets qui coupent eux-mêmes leur branche de
 release.
 
+### Garder les lignes à jour
+
+Une ligne est coupée depuis la ligne qui la précède, puis vit sa vie, et prend donc du retard : la branche de travail reçoit des correctifs, la milestone +1 ne les a pas, la milestone +2 n’a ni ces
+correctifs ni le nouveau travail de la milestone +1. `sf workflow line sync` ramène chaque ligne sur la ligne qui la précède, **la plus proche d’abord**, pour que la milestone +2 aille sur la nouvelle
+milestone +1 et non sur l’ancienne.
+
+```bash
+sf workflow line sync                 # imprime le plan, puis ramène chaque ligne sur la ligne qui la précède et la pousse
+sf workflow line sync --dry-run       # lit tout et imprime le plan : rien n’est rebasé, fusionné ni poussé
+sf workflow line sync --timeout 30    # secondes dont chaque appel à l’outil de tickets dispose, de 1 à 600 (15 par défaut), comme pour `line list`
+```
+
+| Ligne                             | Ramenée sur                                                                               | Écrite                                                                                                                     |
+| --------------------------------- | ----------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| ligne de release (`rc-{version}`) | -                                                                                         | **Jamais.** Une ligne de release reçoit ses correctifs par des pull requests relues, et rien ne la réécrit                 |
+| branche de travail                | -                                                                                         | **Jamais.** Seule une pull request relue la modifie. Le plan dit seulement si les correctifs de la ligne de release y sont |
+| lignes de milestone               | la ligne qui la précède dans l’ordre des releases, la branche de travail pour la première | Oui : rebasée ou fusionnée, puis poussée                                                                                   |
+| streams                           | la branche de travail                                                                     | Oui : rebasée ou fusionnée, puis poussée                                                                                   |
+
+Une ligne qui contient déjà la ligne qui la précède est laissée telle quelle (`already`), sauf si la ligne qui la précède est réécrite dans la même exécution : la suivante la suit. Une ligne qui
+n’existe que dans ce clone est refusée, parce que les lignes sont tenues à jour à partir de ce qu’a origin.
+
+**La façon dont une ligne est ramenée sur l’autre** est `workflow.lines.sync` ([Réglages des lignes](#reglages-des-lignes)) :
+
+| `sync`            | Ce qui arrive à une ligne                                                                                                                                                                                                                                                                                                                                                                       |
+| ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `rebase` (défaut) | La ligne est rejouée sur la nouvelle ligne qui la précède avec `git rebase --update-refs` : un commit que la ligne précédente contient déjà par son contenu est écarté, donc un correctif cherry-pické sur la ligne n’est pas appliqué deux fois. Les **branches de tickets ouvertes** de ce dépôt suivent (ci-dessous), et la ligne est poussée avec un lease. Il faut git 2.38 ou plus récent |
+| `merge`           | La ligne qui la précède est fusionnée dans la ligne par un commit de fusion, et poussée en avance rapide : ni lease, ni réécriture. Aucune branche de ticket n’est touchée : elles fusionnent leur ligne quand elles en ont besoin                                                                                                                                                              |
+
+**Les branches de tickets.** En mode rebase, une branche de ticket bâtie sur une ligne resterait sur les anciens commits quand la ligne est réécrite. La tête de chaque pull request ouverte de ce dépôt
+vers une ligne rebasée est rebasée sur la nouvelle ligne et poussée avec elle, brouillon compris ; les tickets empilés les uns sur les autres gardent leur pile. Une tête est laissée telle quelle, et
+listée **à la main** dans le plan, quand elle est dans un fork (ce dépôt n’a pas cette branche), quand origin n’a plus le commit que la pull request montrait (quelqu’un a poussé depuis), quand elle
+est extraite dans un worktree de ce clone (quelqu’un la construit peut-être), ou quand c’est une branche qui n’est jamais réécrite. La liste des pull requests ouvertes se lit par `gh pr list` : un
+projet dont l’outil de tickets n’est pas GitHub, ou un appel qui échoue, refuse un rebase (code de sortie 1) plutôt que de laisser les tickets derrière.
+
+**Le plan.** Rien n’est modifié avant que le plan soit imprimé, et `--dry-run` s’arrête là. La commande récupère origin (ce qui ne déplace que les branches de suivi distantes de ce clone), lit les
+lignes, les milestones, les pull requests ouvertes et, sur GitHub, les rulesets du dépôt, puis imprime une rangée par ligne (`release line, never rewritten`, `working branch, never rewritten`,
+`already on <ligne>`, `rebase onto <ligne>` avec le commit qu’elle remplace et le nombre de commits rejoués, ou `merge <ligne>`), les tickets qui la suivent, les tickets laissés à la main, les
+branches poussées, et les avertissements. Un avertissement dit quand la ligne de release contient des correctifs qui manquent à la branche de travail (ouvrez une pull request de la ligne de release
+vers la branche de travail et fusionnez-la avec un commit de fusion : cette commande n’écrit ni l’une ni l’autre).
+
+**Où le travail se fait.** Dans un dépôt de travail jetable du répertoire temporaire de la machine, qui lit les commits de ce clone et ne contient d’autres branches que celles de l’exécution. Ce
+checkout, sa branche, son index et ses branches locales ne sont jamais touchés, et aucun hook ne s’exécute. (Un worktree de ce clone partagerait ses branches, et `git rebase --update-refs` déplacerait
+chaque branche locale située dans l’intervalle qu’il rejoue : c’est pourquoi il n’est pas utilisé.) Les commits qu’il fabrique sont poussés depuis ce clone, avec ses identifiants, et le dépôt jetable
+ainsi que les références temporaires qu’il laisse dans ce clone (`refs/sf-line-sync/…`) sont supprimés à la fin de l’exécution ; une exécution tuée les laisse, et la suivante les supprime.
+
+**Ce qui est poussé, et comment.** Chaque branche d’une exécution est comparée à une liste qu’aucune option ne lève : jamais la branche de travail, la cible des PR, la branche de release, la branche
+par défaut d’origin, une ligne de release (`rc-*` et `workflow.branchNaming.release`), ni une branche que le plan ne nomme pas. Une réécriture est poussée avec
+`--force-with-lease=refs/heads/<branch>:<commit>` sur le commit lu juste avant, jamais `--force` et jamais le lease nu qu’un fetch en arrière-plan peut faire réussir, et une ligne et ses tickets sont
+poussés par un seul `--atomic` : tous ou aucun. Une fusion est poussée comme une simple avance rapide. Un push que refuse origin ou une règle laisse tout où c’était, et une nouvelle exécution
+réessaie.
+
+**Un conflit** arrête toute l’exécution à cette ligne (code de sortie 2) : le rapport nomme la ligne, le commit et les fichiers, les lignes précédentes déjà poussées le restent, et rien après n’est
+tenté. Une branche de ticket qui entre en conflit l’arrête de la même façon. Réglez-le là où vous travaillez : récupérez, rejouez la ligne sur la nouvelle ligne qui la précède
+(`git rebase --onto origin/<line before> <old commit> <line>`), poussez-la avec le lease sur ce qu’a origin maintenant, puis relancez `sf workflow line sync`. Les lignes précédentes répondent
+`already`, et la cascade reprend à partir d’ici. Un dépôt jetable ne garde aucun état : il n’y a rien à nettoyer du conflit.
+
+**Après un rebase, les autres clones.** Une branche réécrite a de nouveaux commits : chaque clone qui l’a la réinitialise (`git fetch origin`, puis `git reset --hard origin/<branch>`), ou déplace ce
+qu’il n’a pas poussé avec `git rebase --onto origin/<branch> <old commit> <sa branche>`. Ce clone est prévenu de celles de ses branches locales qui portent des commits qu’origin n’a pas, et de celles
+qui sont extraites dans un worktree : elles sont laissées telles quelles. Le rapport se termine par la commande qui remet chaque branche poussée où elle était, sous le lease sur le commit où elle a
+été poussée.
+
+**Ce qui l’arrête avant tout push.**
+
+| Code | Sens                                                                                                                                                                                                                                                                                                                                                                                |
+| ---- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `0`  | Chaque ligne est sur la ligne qui la précède (synchronisée maintenant, ou `already`), ou c’était un essai à blanc qui peut aller de l’avant                                                                                                                                                                                                                                         |
+| `2`  | Une règle l’a refusée, ou un conflit l’a arrêtée. Une règle : une erreur dans les lignes, une ligne de milestone hors d’ordre, un outil de tickets qui ne liste aucune milestone, une ligne qui n’est pas sur origin, ou un ruleset qui refuse les push forcés sur une ligne qui serait rebasée (`sync: merge` ne force jamais, donc il n’est pas interrogé)                        |
+| `1`  | La commande est mal utilisée, ou elle n’a pas pu trancher (milestones illisibles, pull requests ouvertes illisibles en mode rebase, ascendance ou worktrees inconnus, clone superficiel, git plus ancien que 2.38 en mode rebase, pas d’`origin`), ou une étape a échoué (un push refusé, un lease perdu) : le rapport dit ce qui est en place et la même commande termine le reste |
+
+Les rulesets se lisent comme `line create` les lit. Un ruleset qui n’est pas le nôtre n’est jamais modifié : le refus le nomme, avec son origine, et dit quoi faire (en exclure les lignes, ou régler
+`sync` sur `merge`). Un ruleset à nous laissé par `sync: merge` est nommé aussi : `sf workflow line create --milestone <version>` le supprime.
+
+**Qui la lance.** La session ou le développeur. Dans Claude Code la commande demande avant de s’exécuter, `--dry-run` compris, et le hook de garde refuse à un agent délégué toutes les formes sauf
+`--dry-run` : un agent qui trouve une ligne en retard dit laquelle et laisse le développeur décider, et peut lire ce que la synchronisation ferait avec `--dry-run`.
+
 ### Créer la branche d’un ticket depuis sa ligne
 
 Le travail d’un ticket part de la ligne à laquelle il appartient, et sa pull request retourne dans cette ligne. `workflow-cli.sh base-branch <ticket>` nomme la branche : elle l’imprime sur stdout, dit
@@ -668,10 +744,11 @@ donc aussi la branche RC à ces tickets et laissaient le ticket de release ambig
 
 - Une pull request qui résout plusieurs tickets vers une ligne ne fait avancer que le ticket de sa branche. Les autres sont refusés par leur nom dans le résumé et la vérification échoue, parce que les
   garde-fous retrouvent la pull request propre d’un ticket par sa branche : livrez chacun avec une pull request à lui.
-- Une ligne amenée sur une autre (une ligne de release fusionnée dans la ligne de milestone suivante, une ligne de milestone qui atterrit sur la branche de travail) ne livre aucun ticket. Ces pull
-  requests relèvent de la cascade et de l’atterrissage des lignes, et ces vérifications les laissent telles qu’elles les ont trouvées.
+- Une ligne amenée sur une autre ne livre aucun ticket. `sf workflow line sync` tient les lignes à jour en les poussant, sans aucune pull request
+  ([Garder les lignes à jour](#garder-les-lignes-a-jour)) ; une ligne de release fusionnée dans la branche de travail et une ligne de milestone qui y atterrit sont des pull requests qui relèvent de
+  l’atterrissage des lignes, et ces vérifications les laissent telles qu’elles les ont trouvées.
 - L’Action exécute la CLI du workflow de la branche dans laquelle va la pull request. Une ligne créée avant cette mise à jour exécute donc sa propre CLI plus ancienne, qui refuse encore Done sur une
-  ligne : mettez la ligne à jour avec la branche de travail, ou lancez `update-status <ticket> Done` depuis un checkout qui a la nouvelle CLI.
+  ligne : mettez la ligne à jour avec la branche de travail (`sf workflow line sync`), ou lancez `update-status <ticket> Done` depuis un checkout qui a la nouvelle CLI.
 
 ## Prise en charge des outils
 
