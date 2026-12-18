@@ -10,23 +10,24 @@ sf workflow [subcommand] [args...]
 
 ## Options
 
-| Flag                            | Description                                                                                                                                                 | Default |
-| ------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- | ------- |
-| `show`                          | Show current workflow configuration                                                                                                                         | -       |
-| `use <template>`                | Apply a workflow template, keeping the current board; `--project-url <url>` attaches one, `--create-board` creates a GitHub Projects one                    | -       |
-| `set-working-branch <branch>`   | Set the working branch for git workflow; a PR target that followed it follows it again                                                                      | -       |
-| `set-pr-target-branch <branch>` | Set the branch pull requests target                                                                                                                         | -       |
-| `set-local-ci <context...>`     | Record the commit statuses that must be green before review (the local CI gate); `--from-molten`, `--none` or `--clear` instead of a list                   | -       |
-| `set-ai-rules`                  | Configure AI development rules                                                                                                                              | -       |
-| `validate`                      | Validate workflow configuration                                                                                                                             | -       |
-| `line list`                     | Find the release line, the working branch, the milestone lines and the streams, in the order they ship in; `--json`, `--no-network`, `--fetch`, `--timeout` | -       |
-| `line gate <freeze\|release>`   | Check that the milestone of a line holds no open ticket before its release branch is cut or released; `--ticket`, `--json`, `--timeout`                     | -       |
-| `line create`                   | Cut a milestone line, a stream line or the release line on origin and protect it; `--milestone`, `--stream`, `--freeze`, `--ticket`, `--label`, `--dry-run` | -       |
-| `save <template>`               | Save current config as template                                                                                                                             | -       |
-| `list`                          | List available workflow templates                                                                                                                           | -       |
-| `create <template>`             | Create a new workflow template                                                                                                                              | -       |
-| `delete <template>`             | Delete a workflow template                                                                                                                                  | -       |
-| `show-template <template>`      | Show a specific template                                                                                                                                    | -       |
+| Flag                            | Description                                                                                                                                                                     | Default |
+| ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------- |
+| `show`                          | Show current workflow configuration                                                                                                                                             | -       |
+| `use <template>`                | Apply a workflow template, keeping the current board; `--project-url <url>` attaches one, `--create-board` creates a GitHub Projects one                                        | -       |
+| `set-working-branch <branch>`   | Set the working branch for git workflow; a PR target that followed it follows it again                                                                                          | -       |
+| `set-pr-target-branch <branch>` | Set the branch pull requests target                                                                                                                                             | -       |
+| `set-local-ci <context...>`     | Record the commit statuses that must be green before review (the local CI gate); `--from-molten`, `--none` or `--clear` instead of a list                                       | -       |
+| `set-ai-rules`                  | Configure AI development rules                                                                                                                                                  | -       |
+| `validate`                      | Validate workflow configuration                                                                                                                                                 | -       |
+| `line list`                     | Find the release line, the working branch, the milestone lines and the streams, in the order they ship in; `--json`, `--no-network`, `--fetch`, `--timeout`                     | -       |
+| `line gate <freeze\|release>`   | Check that the milestone of a line holds no open ticket before its release branch is cut or released; `--ticket`, `--json`, `--timeout`                                         | -       |
+| `line create`                   | Cut a milestone line, a stream line or the release line on origin and protect it; `--milestone`, `--stream`, `--freeze`, `--ticket`, `--label`, `--dry-run`                     | -       |
+| `line sync`                     | Bring each line onto the line before it, nearest first, with its open ticket branches (rebase or merge, never the release line or the working branch); `--dry-run`, `--timeout` | -       |
+| `save <template>`               | Save current config as template                                                                                                                                                 | -       |
+| `list`                          | List available workflow templates                                                                                                                                               | -       |
+| `create <template>`             | Create a new workflow template                                                                                                                                                  | -       |
+| `delete <template>`             | Delete a workflow template                                                                                                                                                      | -       |
+| `show-template <template>`      | Show a specific template                                                                                                                                                        | -       |
 
 ## Examples
 
@@ -238,6 +239,31 @@ Cut one line on origin from what origin has, protect it, and for a stream make i
 
 The command asks before it runs in Claude Code, and the guard hook refuses a delegated agent every form but `--dry-run`. The plan, the protection it writes (rulesets `SaaSFoundry lines: release` and
 `SaaSFoundry lines: milestone and stream`), the stream's label and manifest entry and what a rerun does are in [Creating a line](/guide/workflow-system#creating-a-line).
+
+### Keeping the lines current (`line sync`)
+
+```bash
+sf workflow line sync [--dry-run] [--timeout <s>]
+```
+
+Bring each line onto the line before it, nearest first (the working branch, milestone +1, milestone +2, the streams), with the open ticket branches that follow a rebased line. `workflow.lines.sync`
+chooses how: `rebase` (default) replays the line with `git rebase --update-refs` and pushes it with an explicit `--force-with-lease`, `merge` merges the line before into it and pushes a fast-forward.
+The release line and the working branch are never written. It prints its plan before it acts, and `--dry-run` stops there.
+
+| Option      | Effect                                                                                   |
+| ----------- | ---------------------------------------------------------------------------------------- |
+| `--dry-run` | Read everything and print the plan; nothing is rebased, merged or pushed                 |
+| `--timeout` | Seconds each call to the ticket tool may take, a whole number from 1 to 600 (default 15) |
+
+| Exit code | Meaning                                                                                                                                                                                                      |
+| --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `0`       | Every line is on the line before it (synced now, or already), or this was a dry run that can go ahead                                                                                                        |
+| `2`       | A rule refused it, or a conflict stopped the cascade at one line: what was pushed before it stays, and a rerun goes on from there                                                                            |
+| `1`       | Misuse, or it could not tell (milestones, open pull requests, a shallow clone, git older than 2.38 in rebase mode), or a step failed (a push refused, a lease lost): a rerun continues from what is in place |
+
+The command asks before it runs in Claude Code, and the guard hook refuses a delegated agent every form but `--dry-run`. The work is done in a scratch repository, so this checkout and its local
+branches are never touched. What is never pushed to, how a conflict is reported and what the other clones do afterwards are in
+[Keeping the lines current](/guide/workflow-system#keeping-the-lines-current).
 
 ## See Also
 
