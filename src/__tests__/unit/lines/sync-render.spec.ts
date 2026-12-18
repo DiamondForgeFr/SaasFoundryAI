@@ -1,8 +1,20 @@
+import chalk from 'chalk'
+
 import { renderSyncOutcome, renderSyncPlan, renderSyncRefusal, type SyncStepResult } from '../../../lines/sync-render'
 import { lineSyncRefusal, type LineSyncPlan, type LineSyncStep } from '../../../lines/sync'
 
 // #1438 (FR-LINES-007) — what `sf workflow line sync` prints: the plan before it acts, the outcome of each line after, and a refusal. The text
 // of a branch, a title or a message of git reaches a terminal only through `plainText`.
+
+// Without colour of its own the output can be read as text, and an escape character in it can only be one that came from the data. A run under a
+// terminal (the local CI of MoltenTerm is one, `FORCE_COLOR` is another) turns colour on, so the level is pinned, as `render.spec.ts` does.
+const colourLevel = chalk.level
+beforeAll(() => {
+  chalk.level = 0
+})
+afterAll(() => {
+  chalk.level = colourLevel
+})
 
 const ESC = String.fromCodePoint(0x1b)
 const RLO = String.fromCodePoint(0x202e)
