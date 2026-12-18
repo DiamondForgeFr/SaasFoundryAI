@@ -131,6 +131,9 @@ is then the human gate.
 A recorded list is pinned: a job added to `.molten/project.json` afterwards is not required until the list is recorded again, or cleared with `sf workflow set-local-ci --clear` to follow the pipeline.
 `sf workflow show` and `sf status` print the effective list and where it comes from.
 
+**Full runs are queued.** Several delegated agents in one clone run their full suites through `sf ci queue run`: at most `modules.harness.tests.maxConcurrentFullRuns` at once (one by default), the
+heavy local validation first, and a green run on the same clean tree is reused rather than rerun. The queue is plain files in the Git directory of the clone; see [`sf ci`](../cli/sf-ci.md).
+
 ## The UI mockup gate
 
 A ticket that changes the user interface is validated on a mockup before its visual work reaches your review: you see the look first, not in the screenshots of a finished pull request. Three things

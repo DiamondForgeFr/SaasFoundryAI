@@ -236,6 +236,18 @@
                   "description": "What the guard does with a shell line that is not one plain command (a chain, a substitution, a loop, an inline script, a file written through a heredoc). refuse: deny it and name the split to make. warn: let the host's own permission flow go on and say the same to the agent. off: do not look at the shape of a line. Omission means refuse."
                 }
               }
+            },
+            "tests": {
+              "type": "object",
+              "description": "How the full test runs of delegated agents share the machine. Written only by sf ci queue limit. Omission means 1.",
+              "properties": {
+                "maxConcurrentFullRuns": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 16,
+                  "description": "How many full runs (sf ci queue run) may go at once in this clone, across its worktrees and hosts. Omission means 1."
+                }
+              }
             }
           }
         },

@@ -159,6 +159,10 @@ jq -r '.language.codeComments // "en"' .saasfoundry.json  # code comments and co
 }
 ```
 
+`modules.harness.tests.maxConcurrentFullRuns` (#1330, a whole number from 1 to 16) is how many full test runs of delegated agents (`sf ci queue run`) may go at once in the clone. Absent means 1; only
+`sf ci queue limit` writes it. The key is optional and additive, so it ships without a migration (`manifestVersion` is unchanged); the reader `readQueueLimit` (`src/ci/queue-limit.ts`) reads an
+unusable value as the default and reports it.
+
 > `tools.{tracker,docs,design}` is the tools-first selection registry (FR-CONFIG-ENGINE-04): one selected entry-point tool per category (`design` is a list). Additive and optional — readers fall back
 > to `workflow.tool` (tracker) and `tools.srs.backend` (docs) when the registry is absent. Connection status (ok/warn) is recomputed live by `sf status`, never persisted here.
 

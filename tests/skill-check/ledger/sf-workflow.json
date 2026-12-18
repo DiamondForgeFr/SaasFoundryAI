@@ -279,6 +279,14 @@
       "source": "delegation-routing.spec.ts"
     },
     {
+      "id": "status-ai-testing-queue",
+      "summary": "A full run of a delegated agent goes through the queue of the clone, and a green run on the same clean tree is reused",
+      "owner": "statuses/3-ai-testing.md",
+      "tier": "step",
+      "tokens": ["sf ci queue run", "same clean tree"],
+      "source": "queue.spec.ts"
+    },
+    {
       "id": "status-in-review",
       "summary": "In review needs an open non-draft PR whose head branch carries the ticket number",
       "owner": "statuses/4-in-review.md",
@@ -316,7 +324,7 @@
       "summary": "Team preset: the same plan and report headings, and the Human Testing route",
       "owner": "statuses/4-ai-testing.md",
       "tier": "step",
-      "tokens": ["## Test plan", "## Test report", "ready-pr <ticket>", "nature:internal", "ci.overflow", "ran on <where>"],
+      "tokens": ["## Test plan", "## Test report", "ready-pr <ticket>", "nature:internal", "ci.overflow", "ran on <where>", "sf ci queue run", "same clean tree"],
       "views": ["template:team"],
       "source": "test-report-heading.spec.ts, draft-pr-owner.spec.ts, github-projects-cli.local-ci-provenance.spec.ts"
     },

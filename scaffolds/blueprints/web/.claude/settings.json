@@ -76,6 +76,8 @@
       "Bash(sf agents route *)",
       "Bash(sf agents routing report)",
       "Bash(sf agents routing report *)",
+      "Bash(sf ci queue status)",
+      "Bash(sf ci queue status *)",
       "Bash(sf security status)",
       "Bash(sf security status *)",
       "Bash(sf security scan status)",
@@ -97,7 +99,9 @@
       "Bash(sf security scan clear *)",
       "Bash(sf security declare --molten*)",
       "Bash(sf security declare * --molten*)",
-      "Bash(sf workflow line create*)"
+      "Bash(sf workflow line create*)",
+      "Bash(sf ci queue limit*)",
+      "Bash(sf ci queue limit *)"
     ]
   }
 }

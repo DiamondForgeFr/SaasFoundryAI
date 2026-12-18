@@ -136,6 +136,10 @@ Sans `Human testing` (preset Solo, ou ticket `nature:internal`), l'agent ouvre a
 Une liste enregistrée est figée : un job ajouté ensuite à `.molten/project.json` n'est exigé qu'une fois la liste enregistrée de nouveau, ou effacée avec `sf workflow set-local-ci --clear` pour suivre
 le pipeline. `sf workflow show` et `sf status` affichent la liste effective et sa provenance.
 
+**Les suites complètes passent par une file.** Plusieurs agents délégués dans un même clone lancent leurs suites complètes par `sf ci queue run` : au plus `modules.harness.tests.maxConcurrentFullRuns`
+à la fois (un par défaut), la validation locale lourde d'abord, et une exécution verte sur le même arbre propre est réutilisée au lieu d'être relancée. La file est faite de fichiers simples dans le
+répertoire Git du clone ; voir [`sf ci`](../cli/sf-ci.md).
+
 ## Le garde-fou de maquette UI
 
 Un ticket qui modifie l'interface utilisateur est validé sur une maquette avant que son travail visuel n'arrive à votre revue : vous voyez d'abord le rendu, pas dans les captures d'une pull request
