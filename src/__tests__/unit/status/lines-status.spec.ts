@@ -21,6 +21,9 @@ const pr = (number: number, base: string, over: Partial<LinePullRequest> = {}): 
   number,
   title: `Title of ${number}`,
   base,
+  head: `feature/${number}-x`,
+  headSha: 'b'.repeat(40),
+  crossRepository: false,
   draft: false,
   url: `https://example.test/pull/${number}`,
   ...over
