@@ -267,6 +267,77 @@ describe('updateCommand (integration)', () => {
     })
   })
 
+  // #1415 — migration 005 declares where each kind of CI work runs, in a project that was at manifest version 4. It is the vector of the default:
+  // it persists on the early-return path too, a dry run lists it and writes nothing, and a second run has nothing left to do.
+  describe('the placement of the CI (#1415)', () => {
+    const DEFAULT_CI = {
+      resources: { github: {}, local: {} },
+      policy: { mode: 'fixed' },
+      placement: { agentTests: 'local', prReady: 'local', nightly: 'github', release: 'github' }
+    }
+    const logged = (): string => logSpy.mock.calls.map((call) => call.join(' ')).join('\n')
+    const written = async (): Promise<Record<string, unknown>> => JSON.parse(await readFile('.saasfoundry.json', 'utf8'))
+
+    it('gives a project at manifest version 4 the default placement, even when the run hits the early return', async () => {
+      mockedGetModuleSelections.mockResolvedValue([])
+      await writeFile('.saasfoundry.json', JSON.stringify(buildBaseManifest({ manifestVersion: 4 })))
+
+      await updateCommand()
+
+      const manifest = await written()
+      expect(manifest.manifestVersion).toBe(targetManifestVersion())
+      expect(manifest.manifestVersion).toBe(5)
+      expect(manifest.ci).toEqual(DEFAULT_CI)
+      expect(logged()).toContain('declare-ci-placement')
+    })
+
+    it('keeps the overflow a project already declared, and the keys of the block in the order of the migration', async () => {
+      mockedGetModuleSelections.mockResolvedValue([])
+      const overflow = { to: 'github', when: 'loaded' } as const
+      await writeFile('.saasfoundry.json', JSON.stringify(buildBaseManifest({ manifestVersion: 4, ci: { overflow } })))
+
+      await updateCommand()
+
+      const manifest = await written()
+      expect(manifest.ci).toEqual({ ...DEFAULT_CI, overflow })
+      expect(Object.keys(manifest.ci as object)).toEqual(['resources', 'policy', 'placement', 'overflow'])
+    })
+
+    it('leaves a placement the project already recorded as it is', async () => {
+      mockedGetModuleSelections.mockResolvedValue([])
+      const ci = { placement: { prReady: 'github' } }
+      await writeFile('.saasfoundry.json', JSON.stringify(buildBaseManifest({ manifestVersion: 4, ci })))
+
+      await updateCommand()
+
+      expect((await written()).ci).toEqual(ci)
+    })
+
+    it('lists the step in a dry run and writes nothing', async () => {
+      const original = JSON.stringify(buildBaseManifest({ manifestVersion: 4 }))
+      await writeFile('.saasfoundry.json', original)
+
+      await updateCommand({ dryRun: true, nonInteractive: true })
+
+      expect(await readFile('.saasfoundry.json', 'utf8')).toBe(original)
+      expect(logged()).toContain('004 → 005')
+      expect(logged()).toContain('declare-ci-placement')
+    })
+
+    it('has nothing left to do on a second run', async () => {
+      mockedGetModuleSelections.mockResolvedValue([])
+      await writeFile('.saasfoundry.json', JSON.stringify(buildBaseManifest({ manifestVersion: 4 })))
+      await updateCommand()
+      const first = await readFile('.saasfoundry.json', 'utf8')
+      logSpy.mockClear()
+
+      await updateCommand()
+
+      expect(await readFile('.saasfoundry.json', 'utf8')).toBe(first)
+      expect(logged()).not.toContain('declare-ci-placement')
+    })
+  })
+
   describe('no modules available', () => {
     it('returns early when everything is already installed', async () => {
       const manifest = buildBaseManifest({

@@ -637,11 +637,169 @@
     "ciConfig": {
       "type": "object",
       "additionalProperties": false,
-      "description": "Where the project's CI jobs may run. Optional: a manifest without it behaves as before (nothing overflows, every job stays on the computer that drives the ticket), so it ships without a migration.",
+      "description": "The project's CI resources, where each kind of work runs on them, and where the local CI may overflow. Optional: a manifest without it behaves as before (the agent's tests and the pull-request-ready check on this computer, the nightly and release builds on GitHub, nothing overflows). sf update records that default through migration 005 (declare-ci-placement), and the CLI still reads its absence as the same default.",
       "properties": {
+        "resources": {
+          "$ref": "#/definitions/ciResources"
+        },
+        "policy": {
+          "$ref": "#/definitions/ciPolicy"
+        },
+        "placement": {
+          "$ref": "#/definitions/ciPlacement"
+        },
         "overflow": {
           "$ref": "#/definitions/ciOverflow"
         }
+      }
+    },
+    "ciResources": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Where the project's CI can run: GitHub, this computer, and the machines the developer lends. github and local are always resources; their keys only record what is known about them. A machine is named and never located: no address, host name, user, key or token is recorded here.",
+      "properties": {
+        "github": {
+          "$ref": "#/definitions/ciGithubResource"
+        },
+        "local": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "This computer, whichever one drives the ticket. Nothing is recorded about it, since in a team it differs per developer."
+        },
+        "machines": {
+          "type": "array",
+          "description": "The machines the developer lends to the CI. Two machines never share a label, with or without regard to case: the CLI checks it, a schema cannot.",
+          "items": {
+            "$ref": "#/definitions/ciMachine"
+          }
+        }
+      }
+    },
+    "ciGithubResource": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "GitHub as a resource: the repository's own runners. The visibility of the repository is read from GitHub, never recorded.",
+      "properties": {
+        "plan": {
+          "type": "string",
+          "enum": ["free", "pro", "team", "enterprise"],
+          "description": "The GitHub plan of the repository's owner. Absent means not stated."
+        }
+      }
+    },
+    "ciMachineLabel": {
+      "type": "string",
+      "maxLength": 32,
+      "pattern": "^(?![0-9]+$)[A-Za-z0-9]+([_-][A-Za-z0-9]+)*$",
+      "not": { "pattern": "^([Gg][Ii][Tt][Hh][Uu][Bb]|[Ll][Oo][Cc][Aa][Ll])$" },
+      "description": "Which machine, never where: at most 32 letters and digits joined by one underscore or hyphen, never only digits. It has no dot, so a host name or an address cannot be one. github and local are reserved, in any case."
+    },
+    "ciMachine": {
+      "type": "object",
+      "required": ["label", "platform", "trusted"],
+      "additionalProperties": false,
+      "description": "A machine the developer lends to the CI. It holds a label, a platform, a trust flag and a commitment, and never an address or credentials: how to reach the machine stays on the developer's computer (SSH configuration, the executor's own configuration).",
+      "properties": {
+        "label": {
+          "$ref": "#/definitions/ciMachineLabel"
+        },
+        "platform": {
+          "type": "string",
+          "enum": ["linux", "macos", "windows"]
+        },
+        "arch": {
+          "type": "string",
+          "enum": ["x64", "arm64"]
+        },
+        "trusted": {
+          "type": "boolean",
+          "description": "Whether secrets (signing certificates, keys) may go to this machine."
+        },
+        "commitment": {
+          "$ref": "#/definitions/ciCommitment"
+        }
+      }
+    },
+    "ciCommitment": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "What the owner of a machine lends to the CI. Every key is optional: absence means no limit of that kind.",
+      "properties": {
+        "maxCores": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "The most cores the CI may use."
+        },
+        "maxMemoryGb": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "description": "The most memory, in gigabytes."
+        },
+        "maxDiskGb": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "description": "The most disk, in gigabytes."
+        },
+        "windows": {
+          "type": "array",
+          "minItems": 1,
+          "description": "When the CI may run on the machine, in its local time. Absent means at any time.",
+          "items": {
+            "$ref": "#/definitions/ciWindow"
+          }
+        },
+        "lowPriority": {
+          "type": "boolean",
+          "description": "Run the CI at low priority, so that the owner's own work comes first."
+        }
+      }
+    },
+    "ciWindow": {
+      "type": "object",
+      "required": ["days", "from", "to"],
+      "additionalProperties": false,
+      "description": "A time window, in the local time of the machine. to before from crosses midnight; from and to are never the same (the CLI checks it).",
+      "properties": {
+        "days": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "type": "string", "enum": ["mon", "tue", "wed", "thu", "fri", "sat", "sun"] }
+        },
+        "from": { "type": "string", "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$", "description": "HH:MM, 24 hours." },
+        "to": { "type": "string", "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$", "description": "HH:MM, 24 hours." }
+      }
+    },
+    "ciResourceId": {
+      "type": "string",
+      "maxLength": 32,
+      "pattern": "^(?![0-9]+$)[A-Za-z0-9]+([_-][A-Za-z0-9]+)*$",
+      "description": "github, local, or the label of a machine that ci.resources.machines declares. The shape is checked here, and that the machine is declared by the CLI: a schema cannot say that a value names an entry of another list."
+    },
+    "ciPolicy": {
+      "type": "object",
+      "required": ["mode"],
+      "additionalProperties": false,
+      "description": "How the placement was chosen. fixed puts every kind of work on one resource, whatever the visibility of the repository. auto, where the placement follows the repository and the machines, comes with a later release and is refused by the CLI.",
+      "properties": {
+        "mode": {
+          "type": "string",
+          "enum": ["fixed", "auto"]
+        },
+        "resource": {
+          "$ref": "#/definitions/ciResourceId"
+        }
+      }
+    },
+    "ciPlacement": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "For each kind of work, the resource it runs on. A kind that is missing runs where it ran before the placement existed: agentTests and prReady on local, nightly and release on github.",
+      "properties": {
+        "agentTests": { "$ref": "#/definitions/ciResourceId" },
+        "prReady": { "$ref": "#/definitions/ciResourceId" },
+        "nightly": { "$ref": "#/definitions/ciResourceId" },
+        "release": { "$ref": "#/definitions/ciResourceId" }
       }
     },
     "ciOverflow": {
@@ -653,8 +811,8 @@
         "to": {
           "type": "string",
           "maxLength": 32,
-          "pattern": "^(?![0-9.]+$)[A-Za-z0-9]+([._-][A-Za-z0-9]+)*$",
-          "description": "github (the repository's own runners, in lowercase) or the label of a machine that ci.resources declares: at most 32 letters and digits joined by one dot, underscore or hyphen, never only digits and dots (an address). Until ci.resources exists (#1415) the CLI accepts only github and reports a machine label in sf workflow validate."
+          "pattern": "^(?![0-9]+$)[A-Za-z0-9]+([_-][A-Za-z0-9]+)*$",
+          "description": "github (the repository's own runners, in lowercase) or the label of a machine that ci.resources.machines declares: at most 32 letters and digits joined by one underscore or hyphen, never only digits. The shape is checked here, and that the machine is declared by the CLI (sf workflow validate reports a target that is not): a schema cannot say that a value names an entry of another list. local is refused."
         },
         "when": {
           "type": "string",

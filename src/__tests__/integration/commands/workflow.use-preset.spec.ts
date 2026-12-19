@@ -581,3 +581,63 @@ describe('workflowConfigIssues: where the CI jobs may overflow (#1456)', () => {
     })
   })
 })
+
+// #1415 — the rest of the `ci` block: resources, policy and placement. The same reader reports them, once, in the order it reads them, with or
+// without a workflow block, and a block that holds says nothing.
+describe('workflowConfigIssues: where each kind of CI work runs (#1415)', () => {
+  const BASE = { tool: 'github-projects', projectUrl: 'https://github.com/orgs/FakeOrg/projects/9', workingBranch: 'develop', prTargetBranch: 'develop' }
+  const issuesFor = (ci?: unknown, workflow: Record<string, unknown> = {}) =>
+    workflowConfigIssues({ ...SOLO_MANIFEST, workflow: { ...BASE, ...workflow }, ...(ci === undefined ? {} : { ci }) } as unknown as Parameters<typeof workflowConfigIssues>[0])
+  const DEFAULT_CI = { resources: { github: {}, local: {} }, policy: { mode: 'fixed' }, placement: { agentTests: 'local', prReady: 'local', nightly: 'github', release: 'github' } }
+
+  it('finds nothing to say about the block a project records by default, with or without an overflow', () => {
+    expect(issuesFor(DEFAULT_CI)).toEqual([])
+    expect(issuesFor({ ...DEFAULT_CI, overflow: { to: 'github', when: 'loaded' } })).toEqual([])
+  })
+
+  it('finds nothing to say about a machine that is declared, a policy that is fixed on it, and an overflow that names it', () => {
+    const machine = { label: 'mac-mini', platform: 'macos', trusted: true, commitment: { maxCores: 4, windows: [{ days: ['mon'], from: '20:00', to: '07:00' }] } }
+    expect(
+      issuesFor({
+        resources: { github: { plan: 'free' }, local: {}, machines: [machine] },
+        policy: { mode: 'fixed', resource: 'mac-mini' },
+        placement: { agentTests: 'mac-mini', prReady: 'mac-mini', nightly: 'mac-mini', release: 'mac-mini' },
+        overflow: { to: 'mac-mini', when: 'loaded' }
+      })
+    ).toEqual([])
+  })
+
+  it('names a placement that names a resource nobody declared, with its remediation, once', () => {
+    const issues = issuesFor({ placement: { prReady: 'mac-mini' } })
+    expect(issues).toHaveLength(1)
+    expect(issues[0].issue).toContain('ci.placement.prReady is "mac-mini", which is not a declared resource (github, local)')
+    expect(issues[0].remediation).toContain('ci.placement.prReady')
+  })
+
+  it('names every one, in the order the reader reads them: resources, policy, placement, overflow', () => {
+    const issues = issuesFor({ resources: { github: { plan: 'gold' } }, policy: { mode: 'sometimes' }, placement: { prReady: 'nowhere' }, overflow: { to: 'local', when: 'loaded' } })
+    expect(issues.map((i) => i.issue)).toEqual([
+      expect.stringContaining('ci.resources.github.plan is "gold"'),
+      expect.stringContaining('ci.policy.mode is "sometimes"'),
+      expect.stringContaining('ci.placement.prReady is "nowhere"'),
+      expect.stringContaining('ci.overflow.to is "local"')
+    ])
+  })
+
+  it('never echoes the value of a key a machine should not carry', () => {
+    const issues = issuesFor({ resources: { machines: [{ label: 'mac-mini', platform: 'macos', trusted: true, host: '192.0.2.7' }] } })
+    expect(issues).toHaveLength(1)
+    expect(JSON.stringify(issues)).toContain('host')
+    expect(JSON.stringify(issues)).not.toContain('192.0.2.7')
+  })
+
+  it('reports the block of a manifest with no workflow block as well, after the missing workflow', () => {
+    const issues = workflowConfigIssues({ ...SOLO_MANIFEST, workflow: undefined, ci: { placement: { prReady: 'nowhere' } } } as unknown as Parameters<typeof workflowConfigIssues>[0])
+    expect(issues.map((i) => i.issue)).toEqual(['No workflow configuration found', expect.stringContaining('ci.placement.prReady is "nowhere"')])
+  })
+
+  it('reports a ci that is not an object once', () => {
+    const issues = issuesFor('x')
+    expect(issues.filter((i) => i.issue.startsWith('ci is "x", which is not an object'))).toHaveLength(1)
+  })
+})

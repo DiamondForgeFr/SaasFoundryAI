@@ -6,6 +6,7 @@ import { execSync } from 'child_process'
 import terminalLink from 'terminal-link'
 
 import { commitBootstrap, describeBootstrapCommit } from '../builders/bootstrap-commit'
+import { defaultCiBlock } from '../ci/placement'
 import { inquirerRenderer } from '../config-engine/renderers/inquirer.renderer'
 import { runConfigSession } from '../config-engine/session'
 import { foundScanNotice, pendingScanQuestion, scanGate } from '../installers/dependency-security-choice'
@@ -220,7 +221,9 @@ export async function newCommand(opts: NewCommandOptions = {}) {
       workflow: startProjectAnswers.workflow,
       aiRules: startProjectAnswers.aiRules,
       fileHashes,
-      tools: buildManifestTools(srsTools, startProjectAnswers)
+      tools: buildManifestTools(srsTools, startProjectAnswers),
+      // Where each kind of CI work runs (#1415): the default, which is what a project without the block does
+      ci: defaultCiBlock()
     }
     const selectedAgents = (startProjectAnswers as Answers & { agents?: HarnessAgent[] }).agents
     if (selectedAgents?.length) {
@@ -796,7 +799,9 @@ async function runHarnessInstall(config: Answers, { nonInteractive }: { nonInter
       fileHashes: { ...(await computeHarnessFileHashes('.')), ...(agentReport?.fileHashes ?? {}) },
       workflow: config.workflow,
       aiRules: config.aiRules,
-      tools: buildManifestTools(srsTools, config)
+      tools: buildManifestTools(srsTools, config),
+      // Where each kind of CI work runs (#1415): the default, which is what a project without the block does
+      ci: defaultCiBlock()
     }
     if (scanAnswer) {
       // The developer's answer: recorded, the workflows they confirmed removed, the harness's scan installed or the kept one declared

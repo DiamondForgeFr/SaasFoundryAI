@@ -1,0 +1,30 @@
+{
+  "$schema": "https://raw.githubusercontent.com/DiamondForgeFr/SaasFoundryAI/master/schemas/saasfoundry-manifest.schema.json",
+  "manifestVersion": 5,
+  "version": "1.5.0",
+  "generatedAt": "2026-12-01T09:00:00.000Z",
+  "structure": "monorepo",
+  "projectName": "ci-pilot",
+  "mainBranch": "master",
+  "modules": {
+    "email": { "provider": "mailersend", "version": 1 },
+    "s3Setup": "docker",
+    "dbSetup": "docker",
+    "includeAnalytics": true,
+    "advancedSkills": ["context7"],
+    "harness": { "version": 5, "managed": true }
+  },
+  "workflow": {
+    "tool": "github-projects",
+    "workingBranch": "develop",
+    "prTargetBranch": "develop",
+    "template": "SaaSFoundry Solo",
+    "branchNaming": { "feature": "feature/{N}-{description}", "fix": "fix/{N}-{description}", "release": "rc-{version}" }
+  },
+  "ci": {
+    "resources": { "github": {}, "local": {} },
+    "policy": { "mode": "fixed" },
+    "placement": { "agentTests": "local", "prReady": "local", "nightly": "github", "release": "github" },
+    "overflow": { "to": "github", "when": "loaded" }
+  }
+}

@@ -3,7 +3,20 @@ import { join } from 'path'
 import Ajv from 'ajv'
 import addFormats from 'ajv-formats'
 
-import { CI_OVERFLOW_CONDITIONS, CI_OVERFLOW_GITHUB, CI_OVERFLOW_TARGET_MAX_LENGTH, CI_OVERFLOW_TARGET_PATTERN, readCiOverflow } from '../../../ci/overflow'
+import { CI_OVERFLOW_CONDITIONS, CI_OVERFLOW_GITHUB, CI_OVERFLOW_TARGET_MAX_LENGTH, CI_OVERFLOW_TARGET_PATTERN } from '../../../ci/overflow'
+import { CI_KINDS, CI_POLICY_MODES, defaultCiBlock, readCiPlacement } from '../../../ci/placement'
+import {
+  CI_ARCHES,
+  CI_COMMITMENT_KEYS,
+  CI_DAYS,
+  CI_GITHUB_PLANS,
+  CI_MACHINE_KEYS,
+  CI_MACHINE_LABEL_MAX_LENGTH,
+  CI_MACHINE_LABEL_PATTERN,
+  CI_PLATFORMS,
+  CI_RESERVED_RESOURCE_IDS,
+  CI_WINDOW_TIME_PATTERN
+} from '../../../ci/resources'
 import { TICKET_DELIVERY_DECISIONS } from '../../../harness/delegation'
 import { ROUTING_EFFORTS, ROUTING_PROVIDERS, TASK_KINDS, routingOverrideIssues } from '../../../harness/routing-grid'
 import { SHELL_SHAPE_MODES } from '../../../harness/shell-guard-mode'
@@ -638,26 +651,90 @@ describe('saasfoundry-manifest.schema.json — the line settings (#1432)', () =>
   })
 })
 
-// `ci.overflow` is an optional key with "nothing overflows" as its absence (#1456, FR-CIP-001): no manifest version bump and no
-// numbered migration (migration-framework.md, "When NOT to add a migration").
-describe('saasfoundry-manifest.schema.json — where the CI jobs may overflow (#1456)', () => {
+// `ci` is optional and so is each key of it (#1456, #1415): a manifest without it behaves as before, whatever its version. Migration 005 records
+// the default placement so that the developer sees it, and the readers still accept its absence.
+describe('saasfoundry-manifest.schema.json — the CI resources, the placement and the overflow (#1415, #1456)', () => {
   const withCi = (ci: unknown) => ({ ...baseManifest, ci })
   const withOverflow = (overflow: unknown) => withCi({ overflow })
+  const withResources = (resources: unknown) => withCi({ resources })
+  const withPolicy = (policy: unknown) => withCi({ policy })
+  const withPlacement = (placement: unknown) => withCi({ placement })
+  const machine = (extra: Record<string, unknown> = {}) => ({ label: 'mac-mini', platform: 'macos', trusted: true, ...extra })
+  const withMachine = (extra: Record<string, unknown> = {}) => withResources({ machines: [machine(extra)] })
+  const withCommitment = (commitment: unknown) => withMachine({ commitment })
 
   describe('what it accepts', () => {
-    it('accepts a manifest that declares no ci block — the shape every existing project is in, so no migration', () => {
+    it('accepts a manifest that declares no ci block — the shape every existing project is in', () => {
       expect(validate(baseManifest)).toBe(true)
       expect(validate(withCi({}))).toBe(true)
+    })
+
+    it('accepts the default block that migration 005, sf new and legacy adoption record', () => {
+      expect(validate(withCi(defaultCiBlock()))).toBe(true)
+    })
+
+    it('accepts every key at once: a lent machine with its commitment, a policy on it, a placement, and an overflow to it', () => {
+      expect(
+        validate(
+          withCi({
+            resources: {
+              github: { plan: 'free' },
+              local: {},
+              machines: [
+                machine({
+                  arch: 'arm64',
+                  commitment: { maxCores: 4, maxMemoryGb: 8, maxDiskGb: 40, windows: [{ days: ['mon', 'tue', 'wed', 'thu', 'fri'], from: '20:00', to: '07:00' }], lowPriority: true }
+                })
+              ]
+            },
+            policy: { mode: 'fixed', resource: 'mac-mini' },
+            placement: { agentTests: 'mac-mini', prReady: 'local', nightly: 'mac-mini', release: 'github' },
+            overflow: { to: 'mac-mini', when: 'loaded' }
+          })
+        )
+      ).toBe(true)
     })
 
     it.each(CI_OVERFLOW_CONDITIONS)('accepts github when %s', (when) => {
       expect(validate(withOverflow({ to: CI_OVERFLOW_GITHUB, when }))).toBe(true)
     })
 
-    // the shape of a machine label is held already: ci.resources (#1415) declares the machines, and the CLI refuses a label
-    // until it does (see "the schema and the reader" below)
-    it.each(['mac-mini', 'runner_2', 'build.box', 'A1', 'box.10', '10.box', 'a'.repeat(32)])('holds the shape of the machine label %s', (to) => {
-      expect(validate(withOverflow({ to, when: 'loaded' }))).toBe(true)
+    // the shape of a machine label is held here, and that a machine is declared is the reader's (see "the schema and the reader" below)
+    it.each(['mac-mini', 'runner_2', 'A1', 'box10', 'x', '10-0-0-1', 'a'.repeat(32)])('holds the shape of the label %s, as a machine, a target, a policy resource and a placement', (label) => {
+      expect(validate(withMachine({ label }))).toBe(true)
+      expect(validate(withOverflow({ to: label, when: 'loaded' }))).toBe(true)
+      expect(validate(withPolicy({ mode: 'fixed', resource: label }))).toBe(true)
+      expect(validate(withPlacement({ prReady: label }))).toBe(true)
+    })
+
+    it.each(['free', 'pro', 'team', 'enterprise'])('accepts the GitHub plan %s, and a GitHub with none', (plan) => {
+      expect(validate(withResources({ github: { plan } }))).toBe(true)
+      expect(validate(withResources({ github: {} }))).toBe(true)
+    })
+
+    it.each(['linux', 'macos', 'windows'])('accepts the platform %s', (platform) => {
+      expect(validate(withMachine({ platform }))).toBe(true)
+    })
+
+    it.each(['x64', 'arm64'])('accepts the architecture %s', (arch) => {
+      expect(validate(withMachine({ arch }))).toBe(true)
+    })
+
+    it('accepts a machine that is not trusted, with no architecture and no commitment, and a commitment with a single key', () => {
+      expect(validate(withMachine({ trusted: false }))).toBe(true)
+      expect(validate(withCommitment({}))).toBe(true)
+      expect(validate(withCommitment({ lowPriority: false }))).toBe(true)
+      expect(validate(withCommitment({ maxMemoryGb: 0.5 }))).toBe(true)
+    })
+
+    it('accepts both modes of a policy, the auto one being refused by the CLI and not by the schema', () => {
+      for (const mode of CI_POLICY_MODES) expect(validate(withPolicy({ mode }))).toBe(true)
+    })
+
+    it('accepts the four kinds of work in a placement, and a placement with some of them', () => {
+      expect(validate(withPlacement(Object.fromEntries(CI_KINDS.map((kind) => [kind, 'local']))))).toBe(true)
+      expect(validate(withPlacement({ release: 'github' }))).toBe(true)
+      expect(validate(withPlacement({}))).toBe(true)
     })
   })
 
@@ -677,6 +754,8 @@ describe('saasfoundry-manifest.schema.json — where the CI jobs may overflow (#
       ['a target that starts with a separator', { to: '-mac', when: 'loaded' }],
       ['a target with a control character', { to: 'mac\nmini', when: 'loaded' }],
       ['a target that is an IPv4 address', { to: '192.168.1.20', when: 'loaded' }],
+      ['a target that is a host name', { to: 'ci.example.com', when: 'loaded' }],
+      ['a target with a dot', { to: 'build.box', when: 'loaded' }],
       ['a target that is only digits', { to: '12345', when: 'loaded' }],
       ['a target of 33 characters', { to: 'a'.repeat(33), when: 'loaded' }],
       ['an unknown key of the overflow', { to: 'github', when: 'loaded', limit: 3 }],
@@ -686,34 +765,156 @@ describe('saasfoundry-manifest.schema.json — where the CI jobs may overflow (#
       expect(validate(withOverflow(overflow))).toBe(false)
     })
 
-    it('refuses an unknown key of ci: ci.resources and the rest come with their own Story (#1415)', () => {
-      expect(validate(withCi({ resources: [] }))).toBe(false)
-      expect(validate(withCi({ overflow: { to: 'github', when: 'loaded' }, placement: 'x' }))).toBe(false)
-    })
-
-    it('refuses a ci block that is a bare string, and a ci key beside the others misspelt', () => {
+    it('refuses an unknown key of ci, a ci block that is a bare string, and a ci key misspelt', () => {
+      expect(validate(withCi({ runners: [] }))).toBe(false)
       expect(validate(withCi('github'))).toBe(false)
       expect(validate({ ...baseManifest, cI: {} })).toBe(false)
+    })
+
+    it.each([
+      ['resources that is a list', []],
+      ['resources that is a bare string', 'github'],
+      ['an unknown key of resources', { farm: [] }],
+      ['an unknown key of GitHub', { github: { runners: 3 } }],
+      ['a plan that is none of the four', { github: { plan: 'gold' } }],
+      ['a plan with another case', { github: { plan: 'Free' } }],
+      ['a local that records something about this computer', { local: { platform: 'macos' } }],
+      ['machines that is an object', { machines: machine() }],
+      ['machines that is a string', { machines: 'mac-mini' }]
+    ])('refuses %s', (_, resources) => {
+      expect(validate(withResources(resources))).toBe(false)
+    })
+
+    it.each([
+      ['a machine without a label', { label: undefined }],
+      ['a machine without a platform', { platform: undefined }],
+      ['a machine without the trust flag', { trusted: undefined }],
+      ['a platform that is none of the three', { platform: 'freebsd' }],
+      ['a platform with another case', { platform: 'Linux' }],
+      ['an architecture that is none of the two', { arch: 'arm' }],
+      ['a trust flag that is a string', { trusted: 'yes' }],
+      ['a label of github', { label: 'github' }],
+      ['a label of GitHub', { label: 'GitHub' }],
+      ['a label of local', { label: 'local' }],
+      ['a label of LOCAL', { label: 'LOCAL' }],
+      ['a label that is an IPv4 address', { label: '10.0.0.1' }],
+      ['a label that is a host name', { label: 'ci.example.com' }],
+      ['a label with a dot', { label: 'build.box' }],
+      ['a label that is only digits', { label: '12345' }],
+      ['a label of 33 characters', { label: 'a'.repeat(33) }],
+      ['a label with a space', { label: 'mac mini' }],
+      ['an empty label', { label: '' }]
+    ])('refuses %s', (_, extra) => {
+      const entry: Record<string, unknown> = { ...machine(), ...extra }
+      for (const key of Object.keys(entry)) if (entry[key] === undefined) delete entry[key]
+      expect(validate(withResources({ machines: [entry] }))).toBe(false)
+    })
+
+    // AC-4: the manifest holds a machine's label, platform, trust flag and commitment, never its address or credentials
+    it.each(['host', 'hostname', 'address', 'ip', 'port', 'user', 'username', 'sshKey', 'identityFile', 'token', 'password', 'secret', 'url', 'credentials'])(
+      'refuses a machine that carries %s',
+      (key) => {
+        expect(validate(withMachine({ [key]: 'x' }))).toBe(false)
+      }
+    )
+
+    it.each([
+      ['no core', { maxCores: 0 }],
+      ['a fraction of a core', { maxCores: 1.5 }],
+      ['cores as a string', { maxCores: '4' }],
+      ['no memory', { maxMemoryGb: 0 }],
+      ['negative memory', { maxMemoryGb: -1 }],
+      ['no disk', { maxDiskGb: 0 }],
+      ['disk as a string', { maxDiskGb: '40' }],
+      ['low priority as a string', { lowPriority: 'yes' }],
+      ['no window', { windows: [] }],
+      ['a window with no days', { windows: [{ days: [], from: '20:00', to: '07:00' }] }],
+      ['a day that is not one', { windows: [{ days: ['monday'], from: '20:00', to: '07:00' }] }],
+      ['a day twice', { windows: [{ days: ['mon', 'mon'], from: '20:00', to: '07:00' }] }],
+      ['a time that is not HH:MM', { windows: [{ days: ['mon'], from: '8pm', to: '07:00' }] }],
+      ['an hour past 23', { windows: [{ days: ['mon'], from: '24:00', to: '07:00' }] }],
+      ['a window with no end', { windows: [{ days: ['mon'], from: '20:00' }] }],
+      ['a window with an unknown key', { windows: [{ days: ['mon'], from: '20:00', to: '07:00', tz: 'UTC' }] }],
+      ['an unknown key of the commitment', { sites: ['x'] }]
+    ])('refuses a commitment with %s', (_, commitment) => {
+      expect(validate(withCommitment(commitment))).toBe(false)
+    })
+
+    it.each([
+      ['a policy without its mode', { resource: 'github' }],
+      ['a mode that is none of the two', { mode: 'sometimes' }],
+      ['a mode with another case', { mode: 'Fixed' }],
+      ['a resource with a dot', { mode: 'fixed', resource: 'ci.example.com' }],
+      ['a resource that is a number', { mode: 'fixed', resource: 7 }],
+      ['an unknown key of the policy', { mode: 'fixed', limit: 3 }],
+      ['a policy that is a bare string', 'fixed']
+    ])('refuses %s', (_, policy) => {
+      expect(validate(withPolicy(policy))).toBe(false)
+    })
+
+    it.each([
+      ['a kind of work that is not one', { nightlyy: 'github' }],
+      ['a kind with another case', { PrReady: 'local' }],
+      ['a resource with a space', { prReady: 'mac mini' }],
+      ['a resource that is a host name', { prReady: 'ci.example.com' }],
+      ['a resource that is a number', { prReady: 7 }],
+      ['a resource that is a list', { prReady: ['local'] }],
+      ['a placement that is a bare string', 'local'],
+      ['a placement that is a list', [{ prReady: 'local' }]]
+    ])('refuses a placement with %s', (_, placement) => {
+      expect(validate(withPlacement(placement))).toBe(false)
     })
   })
 
   describe('the schema and the reader', () => {
-    it('hold the same condition and the same target shape', () => {
-      const overflow = schema.definitions.ciOverflow.properties
-      expect(overflow.when.enum).toEqual([...CI_OVERFLOW_CONDITIONS])
-      expect(new RegExp(overflow.to.pattern).source).toBe(CI_OVERFLOW_TARGET_PATTERN.source)
-      expect(overflow.to.maxLength).toBe(CI_OVERFLOW_TARGET_MAX_LENGTH)
-      expect(schema.definitions.ciOverflow.required).toEqual(['to', 'when'])
-      expect(schema.definitions.ciOverflow.additionalProperties).toBe(false)
-      expect(schema.definitions.ciConfig.additionalProperties).toBe(false)
-      expect(Object.keys(schema.definitions.ciConfig.properties)).toEqual(['overflow'])
+    const definitions = schema.definitions
+
+    it('hold the same shape of a label, a target and a resource id, and the same length', () => {
+      for (const property of [definitions.ciMachineLabel, definitions.ciResourceId, definitions.ciOverflow.properties.to]) {
+        expect(new RegExp(property.pattern).source).toBe(CI_MACHINE_LABEL_PATTERN.source)
+        expect(property.maxLength).toBe(CI_MACHINE_LABEL_MAX_LENGTH)
+      }
+      expect(CI_OVERFLOW_TARGET_PATTERN).toBe(CI_MACHINE_LABEL_PATTERN)
+      expect(CI_OVERFLOW_TARGET_MAX_LENGTH).toBe(CI_MACHINE_LABEL_MAX_LENGTH)
+      const reserved = new RegExp(definitions.ciMachineLabel.not.pattern)
+      for (const id of CI_RESERVED_RESOURCE_IDS) for (const written of [id, id.toUpperCase(), `${id[0].toUpperCase()}${id.slice(1)}`]) expect(reserved.test(written)).toBe(true)
+      expect(reserved.test('github-2')).toBe(false)
     })
 
-    // A hand-edited manifest is read without the schema (the CLI does not run it): whatever the schema refuses, the reader
-    // reports, and whatever the schema accepts, the reader reads without a word.
+    it('hold the same values for the condition, the plan, the platform, the architecture, the days, the modes and the kinds', () => {
+      expect(definitions.ciOverflow.properties.when.enum).toEqual([...CI_OVERFLOW_CONDITIONS])
+      expect(definitions.ciGithubResource.properties.plan.enum).toEqual([...CI_GITHUB_PLANS])
+      expect(definitions.ciMachine.properties.platform.enum).toEqual([...CI_PLATFORMS])
+      expect(definitions.ciMachine.properties.arch.enum).toEqual([...CI_ARCHES])
+      expect(definitions.ciWindow.properties.days.items.enum).toEqual([...CI_DAYS])
+      expect(definitions.ciPolicy.properties.mode.enum).toEqual([...CI_POLICY_MODES])
+      expect(Object.keys(definitions.ciPlacement.properties)).toEqual([...CI_KINDS])
+      for (const property of [definitions.ciWindow.properties.from, definitions.ciWindow.properties.to]) expect(new RegExp(property.pattern).source).toBe(CI_WINDOW_TIME_PATTERN.source)
+    })
+
+    it('hold the same keys of a machine and of a commitment, and the same required ones', () => {
+      expect(Object.keys(definitions.ciMachine.properties)).toEqual([...CI_MACHINE_KEYS])
+      expect(Object.keys(definitions.ciCommitment.properties)).toEqual([...CI_COMMITMENT_KEYS])
+      expect(definitions.ciMachine.required).toEqual(['label', 'platform', 'trusted'])
+      expect(definitions.ciOverflow.required).toEqual(['to', 'when'])
+      expect(definitions.ciPolicy.required).toEqual(['mode'])
+      expect(definitions.ciWindow.required).toEqual(['days', 'from', 'to'])
+    })
+
+    it('refuse every key that is not listed, in every object of the block: no address, no credential, nothing a later release has not declared', () => {
+      for (const name of ['ciConfig', 'ciResources', 'ciGithubResource', 'ciMachine', 'ciCommitment', 'ciWindow', 'ciPolicy', 'ciPlacement', 'ciOverflow']) {
+        expect(definitions[name].additionalProperties).toBe(false)
+      }
+      expect(definitions.ciResources.properties.local.additionalProperties).toBe(false)
+      expect(Object.keys(definitions.ciConfig.properties)).toEqual(['resources', 'policy', 'placement', 'overflow'])
+    })
+
+    // A hand-edited manifest is read without the schema (the CLI does not run it): whatever the schema refuses, the reader reports, and whatever the
+    // schema accepts, the reader reads without a word, but for the differences listed below.
     it.each([
       ['no key', baseManifest],
       ['an empty ci block', withCi({})],
+      ['the default block', withCi(defaultCiBlock())],
       ['github when loaded', withOverflow({ to: 'github', when: 'loaded' })],
       ['no target', withOverflow({ when: 'loaded' })],
       ['no condition', withOverflow({ to: 'github' })],
@@ -726,25 +927,81 @@ describe('saasfoundry-manifest.schema.json — where the CI jobs may overflow (#
       ['an empty target', withOverflow({ to: '', when: 'loaded' })],
       ['an overflow that is a string', withOverflow('github')],
       ['an overflow that is a list', withOverflow([])],
-      ['a ci block that is a string', withCi('github')]
+      ['a ci block that is a string', withCi('github')],
+      ['resources that is a string', withResources('github')],
+      ['a plan that is none of the four', withResources({ github: { plan: 'gold' } })],
+      ['a plan', withResources({ github: { plan: 'team' } })],
+      ['machines that is a string', withResources({ machines: 'mac-mini' })],
+      ['a lent machine', withMachine({ arch: 'x64' })],
+      ['a machine with no platform', withMachine({ platform: undefined })],
+      ['a machine with an unknown platform', withMachine({ platform: 'freebsd' })],
+      ['a machine with no trust flag', withMachine({ trusted: undefined })],
+      ['a machine labelled github', withMachine({ label: 'github' })],
+      ['a machine labelled Local', withMachine({ label: 'Local' })],
+      ['a machine labelled with an address', withMachine({ label: '10.0.0.1' })],
+      ['a machine labelled with a host name', withMachine({ label: 'ci.example.com' })],
+      ['a machine that carries a host', withMachine({ host: '10.0.0.5' })],
+      ['a machine that carries a token', withMachine({ token: 'x' })],
+      ['a machine with a commitment that holds', withCommitment({ maxCores: 4, maxMemoryGb: 8, maxDiskGb: 40, lowPriority: true, windows: [{ days: ['mon'], from: '20:00', to: '07:00' }] })],
+      ['a commitment with no core', withCommitment({ maxCores: 0 })],
+      ['a commitment with a fraction of a core', withCommitment({ maxCores: 1.5 })],
+      ['a commitment with no memory', withCommitment({ maxMemoryGb: 0 })],
+      ['a commitment with disk as a string', withCommitment({ maxDiskGb: '40' })],
+      ['a commitment with no window', withCommitment({ windows: [] })],
+      ['a commitment with a window that has a time past 23', withCommitment({ windows: [{ days: ['mon'], from: '24:00', to: '07:00' }] })],
+      ['a commitment with a day twice', withCommitment({ windows: [{ days: ['mon', 'mon'], from: '20:00', to: '07:00' }] })],
+      ['a commitment that is a string', withCommitment('always')],
+      ['a fixed policy', withPolicy({ mode: 'fixed' })],
+      ['a policy on github', withPolicy({ mode: 'fixed', resource: 'github' })],
+      ['a policy with no mode', withPolicy({ resource: 'github' })],
+      ['a policy with a mode that is none of the two', withPolicy({ mode: 'sometimes' })],
+      ['a policy that is a string', withPolicy('fixed')],
+      ['a placement with every kind', withPlacement({ agentTests: 'local', prReady: 'local', nightly: 'github', release: 'github' })],
+      ['a placement with a kind that is not one', withPlacement({ nightlyy: 'github' })],
+      ['a placement value that is a number', withPlacement({ prReady: 7 })],
+      ['a placement value with a space', withPlacement({ prReady: 'mac mini' })],
+      ['a placement that is a string', withPlacement('local')]
     ])('agree on %s', (_, manifest) => {
-      expect(readCiOverflow(manifest).issues.length === 0).toBe(validate(manifest))
+      expect(readCiPlacement(manifest).issues.length === 0).toBe(validate(manifest))
     })
 
-    // The two differences are deliberate, and each is the reader being the stricter or the more lenient one on purpose.
-    // "GitHub" is the other face of the same difference: it has the shape of a label, and the reader says which value it meant
-    it.each(['mac-mini', 'GitHub'])('differ on %s: the schema holds its shape, the reader refuses it until ci.resources declares machines', (to) => {
-      const manifest = withOverflow({ to, when: 'loaded' })
-      expect(validate(manifest)).toBe(true)
-      const reading = readCiOverflow(manifest)
-      expect(reading.overflow).toBeNull()
-      expect(reading.issues).toHaveLength(1)
-    })
+    // The differences are deliberate, and each is the reader being the stricter or the more lenient one on purpose.
+    describe('differ, on purpose', () => {
+      const declared = { machines: [machine()] }
 
-    it('differ on a key a later release adds: the reader ignores it, the schema refuses it', () => {
-      const manifest = withCi({ overflow: { to: 'github', when: 'loaded', limit: 3 }, resources: [] })
-      expect(validate(manifest)).toBe(false)
-      expect(readCiOverflow(manifest)).toEqual({ overflow: { to: 'github', when: 'loaded' }, issues: [] })
+      it.each([
+        ['a placement that names a machine nobody declared', withPlacement({ prReady: 'mac-mini' })],
+        ['a policy resource that names a machine nobody declared', withPolicy({ mode: 'fixed', resource: 'mac-mini' })],
+        ['an overflow that names a machine nobody declared', withOverflow({ to: 'mac-mini', when: 'loaded' })],
+        ['an overflow to local, which is this computer', withCi({ overflow: { to: 'local', when: 'loaded' } })],
+        ['an overflow to GitHub, with a capital', withOverflow({ to: 'GitHub', when: 'loaded' })],
+        ['two machines of one label', withResources({ machines: [machine(), machine({ platform: 'linux' })] })],
+        ['two machines of one label, with another case', withResources({ machines: [machine(), machine({ label: 'MAC-MINI' })] })],
+        ['a window whose from and to are the same', withCommitment({ windows: [{ days: ['sat'], from: '10:00', to: '10:00' }] })],
+        ['the auto mode, which the CLI refuses until a later release', withPolicy({ mode: 'auto' })]
+      ])('on %s: the schema holds its shape, the reader refuses it', (_name, manifest) => {
+        expect(validate(manifest)).toBe(true)
+        expect(readCiPlacement(manifest).issues.length).toBeGreaterThan(0)
+      })
+
+      it('on a name that is declared: the reader takes it, with the same shape the schema holds', () => {
+        const manifest = withCi({ resources: declared, policy: { mode: 'fixed', resource: 'mac-mini' }, placement: { prReady: 'mac-mini' }, overflow: { to: 'mac-mini', when: 'loaded' } })
+        expect(validate(manifest)).toBe(true)
+        expect(readCiPlacement(manifest).issues).toEqual([])
+      })
+
+      it.each([
+        ['a key of ci', withCi({ overflow: { to: 'github', when: 'loaded' }, runners: [] })],
+        ['a key of resources', withResources({ farm: [] })],
+        ['a key of GitHub', withResources({ github: { plan: 'free', runners: 3 } })],
+        ['a key of local', withResources({ local: { cores: 8 } })],
+        ['a key of a commitment', withCommitment({ maxCores: 2, sites: ['x'] })],
+        ['a key of the overflow', withOverflow({ to: 'github', when: 'loaded', limit: 3 })],
+        ['a key of the policy', withPolicy({ mode: 'fixed', limit: 3 })]
+      ])('on %s that a later release adds: the reader ignores it, the schema refuses it', (_name, manifest) => {
+        expect(validate(manifest)).toBe(false)
+        expect(readCiPlacement(manifest).issues).toEqual([])
+      })
     })
   })
 })

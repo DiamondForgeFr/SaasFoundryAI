@@ -105,14 +105,61 @@ describe('sf workflow validate through the compiled CLI', () => {
       expect(run.stdout).toContain('Workflow configuration is valid')
     })
 
-    it('fails on a machine label, which no ci.resources declares yet, and names the fix', async () => {
+    it('fails on a machine label that no ci.resources declares, and names the fix', async () => {
       await writeManifest(tempDir, withCi({ overflow: { to: 'mac-mini', when: 'loaded' } }))
 
       const run = validate()
 
       expect(run.status).toBe(1)
-      expect(run.stdout).toContain('ci.overflow.to is "mac-mini", which names a machine, and no machine is declared (ci.resources comes with #1415)')
+      expect(run.stdout).toContain('ci.overflow.to is "mac-mini", which names a machine, and no machine is declared in ci.resources.machines: the only target accepted is github')
       expect(run.stdout).toContain('Set ci.overflow.to to github in .saasfoundry.json, or remove ci.overflow.')
+    })
+
+    it('accepts a machine label that ci.resources declares', async () => {
+      await writeManifest(tempDir, withCi({ resources: { github: {}, local: {}, machines: [{ label: 'mac-mini', platform: 'macos', trusted: true }] }, overflow: { to: 'mac-mini', when: 'loaded' } }))
+
+      const run = validate()
+
+      expect(run.status).toBe(0)
+      expect(run.stdout).toContain('Workflow configuration is valid')
+    })
+  })
+
+  // #1415 — the rest of the ci block: a placement that does not hold reads as the default of its kind and is reported here, once.
+  describe('where each kind of CI work runs (#1415)', () => {
+    const withCi = (ci: unknown): SaaSFoundryManifest => ({ ...harnessManifest('https://github.com/users/octo/projects/1'), ci }) as unknown as SaaSFoundryManifest
+    const occurrences = (text: string, part: string): number => text.split(part).length - 1
+
+    it('accepts the placement a project records by default', async () => {
+      await writeManifest(
+        tempDir,
+        withCi({ resources: { github: {}, local: {} }, policy: { mode: 'fixed' }, placement: { agentTests: 'local', prReady: 'local', nightly: 'github', release: 'github' } })
+      )
+
+      const run = validate()
+
+      expect(run.status).toBe(0)
+      expect(run.stdout).toContain('Workflow configuration is valid')
+    })
+
+    it('fails on a placement that names a resource nobody declared, once, and names the fix', async () => {
+      await writeManifest(tempDir, withCi({ placement: { prReady: 'mac-mini' } }))
+
+      const run = validate()
+
+      expect(run.status).toBe(1)
+      expect(run.stdout).toContain('ci.placement.prReady is "mac-mini", which is not a declared resource (github, local)')
+      expect(occurrences(run.stdout, 'ci.placement.prReady is "mac-mini"')).toBe(1)
+    })
+
+    it('fails on a machine that carries an address, names the key and never echoes the value', async () => {
+      await writeManifest(tempDir, withCi({ resources: { machines: [{ label: 'mac-mini', platform: 'macos', trusted: true, host: '192.0.2.7' }] } }))
+
+      const run = validate()
+
+      expect(run.status).toBe(1)
+      expect(run.stdout).toContain('host')
+      expect(run.stdout).not.toContain('192.0.2.7')
     })
   })
 })

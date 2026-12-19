@@ -198,7 +198,7 @@
     "scripts/saasfoundry/dependency-report.schema.json": "ba78fac82e65cf65ac0d8647271fca733b4d57c31853330fe159e6e7f2451fe7",
     ".github/workflows/dependency-security.yml": "d898163cdbe1d045fef53d69f8f92558f7340e889502cee03f750a3f22add207"
   },
-  "manifestVersion": 4,
+  "manifestVersion": 5,
   "security": {
     "scan": {
       "checks": ["Dependency security / Dependency security"],
@@ -211,6 +211,19 @@
     }
   },
   "ci": {
+    "resources": {
+      "github": {},
+      "local": {}
+    },
+    "policy": {
+      "mode": "fixed"
+    },
+    "placement": {
+      "agentTests": "local",
+      "prReady": "local",
+      "nightly": "github",
+      "release": "github"
+    },
     "overflow": {
       "to": "github",
       "when": "loaded"

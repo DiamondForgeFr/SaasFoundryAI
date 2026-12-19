@@ -117,7 +117,9 @@ describe('sf update --adopt-legacy', () => {
       structure: 'multirepo',
       projectName: PROJECT_NAME,
       modules: { harness: { version: 1, managed: false } },
-      adoption: { kind: 'legacy', planFingerprint: adoption.legacyAdoption.fingerprint, refreshPending: true }
+      adoption: { kind: 'legacy', planFingerprint: adoption.legacyAdoption.fingerprint, refreshPending: true },
+      // #1415 — an adopted project records the default placement of the CI, as a new one and a migrated one do.
+      ci: { resources: { github: {}, local: {} }, policy: { mode: 'fixed' }, placement: { agentTests: 'local', prReady: 'local', nightly: 'github', release: 'github' } }
     })
 
     const refreshPreview = runCli(['--non-interactive', '--dry-run', '--json'])
