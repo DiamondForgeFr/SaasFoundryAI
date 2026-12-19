@@ -1277,6 +1277,8 @@ LINE_SETTINGS_JQ_DEFS='
   # Whether a pull request from $head into $b delivers into a line: $b is one (is_line_base) and $head is none. A line brought onto
   # another delivers no ticket: that pull request belongs to the cascade (#1438), and the checks leave it as they found it.
   def is_line_delivery($man; $head; $b; $working; $target; $release): is_line_base($man; $b; $working; $target; $release) and ($man | line_of_branch($head; $working)) == null;
+  # Whether a pull request from $head into $b lands a milestone or a stream line on the working branch or the PR target (#1440): it delivers no ticket.
+  def is_line_landing($man; $head; $b; $working; $target): ($b == $working or $b == $target) and (($man | line_of_branch($head; $working)) as $l | $l != null and $l.kind != "release");
 '
 
 # The streams a ticket belongs to, one name per line: by one of its labels (case and the spaces around it ignored) or by the
@@ -2868,6 +2870,8 @@ explain_pr_event_rejection() {
     # A line is a delivery target like the PR target (#1435), unless a line is brought onto another (the cascade, #1438)
     | is_line_delivery($manifest[0]; $pr.head.ref; $pr.base.ref; $working; $target; $release) as $on_line
     | is_line_base($manifest[0]; $pr.base.ref; $working; $target; $release) as $line_base
+    | is_line_landing($manifest[0]; $pr.head.ref; $pr.base.ref; $working; $target) as $landing
+    | ([$pr.body // "" | scan("(?im)^\\s*(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\\s+#([1-9][0-9]*)\\s*$")] | length) as $closing
     | ($manifest[0] | [release_line_pattern, milestone_line_pattern, stream_pattern] | join(", ")) as $line_patterns
     | [$pr.body // "" | scan("(?im)^\\s*resolves\\s+#([1-9][0-9]*)\\s*$") | .[0]] as $resolved
     | ($resolved | length) as $resolves
@@ -2879,15 +2883,17 @@ explain_pr_event_rejection() {
       elif ($pr.state // "") != "open" then "pull request #\($n) is not open"
       elif $pr.draft != false then "pull request #\($n) is a draft"
       elif $pr.head.repo.full_name != $repo or $pr.base.repo.full_name != $repo then "pull request #\($n) comes from another repository"
+      elif $landing and $closing > 0 then
+        "pull request #\($n) lands the line \"\($pr.head.ref)\" on \"\($pr.base.ref)\": a landing delivers no ticket, so its body must hold no closing line (`Closes`, `Fixes` or `Resolves #<ticket>`; found \($closing))"
       elif $line_base and ($on_line | not) then
         "pull request #\($n) brings the line \"\($pr.head.ref)\" onto the line \"\($pr.base.ref)\": a line brought onto another delivers no ticket, and this check leaves it to the cascade"
       elif ($pr.base.ref | IN($target, $release, $working) | not) and ($on_line | not) then
         "pull request #\($n) targets \"\($pr.base.ref)\", which is neither the PR target \"\($target)\" nor the release branch \"\($release)\" nor a line (\($line_patterns))"
       elif $pr.base.ref == $release and $closes != 1 then
         "a release pull request body must contain exactly one line that reads `Closes #<ticket>` (found \($closes))"
-      elif $pr.base.ref != .repository.default_branch and ($pr.base.ref == $target or $on_line) and $resolves == 0 and $parts == 0 then
+      elif ($landing | not) and $pr.base.ref != .repository.default_branch and ($pr.base.ref == $target or $on_line) and $resolves == 0 and $parts == 0 then
         "pull request #\($n) targets \"\($pr.base.ref)\", not the default branch, so GitHub links no ticket: its body must contain one line per ticket that reads exactly `Resolves #<ticket>` and nothing else (found 0); a line such as `Resolves #7 — summary` does not count. A pull request that delivers only part of the ticket, which stays open, has no `Resolves` line and a line that reads `Part of #<ticket>` instead"
-      elif $pr.base.ref != .repository.default_branch and ($pr.base.ref == $target or $on_line) and ($resolved | unique | length) != $resolves then
+      elif ($landing | not) and $pr.base.ref != .repository.default_branch and ($pr.base.ref == $target or $on_line) and ($resolved | unique | length) != $resolves then
         "pull request #\($n) names the same ticket on several `Resolves #<ticket>` lines (\([$resolved | group_by(.)[] | select(length > 1) | "#" + .[0]] | join(", "))): keep one line per ticket"
       else "the event could not be validated (malformed or stale payload)" end
   ' "$event_path" 2>/dev/null || echo "the event payload could not be read"
@@ -2982,7 +2988,8 @@ sync_pr_merge() {
       and .base.repo.full_name == $repo and .head.repo.full_name == $repo
       and (.base.ref == $target or is_line_delivery($manifest[0]; .head.ref; .base.ref; $working; $target; $release))
       and (.head.ref | type) == "string" and ((.merge_commit_sha // "") | test("^[0-9a-f]{40}$")))
-    | {number, head: .head.ref, base: .base.ref, mergeSha: .merge_commit_sha, defaultBranch: $default_branch, onLine: (.base.ref != $target)}
+    | {number, head: .head.ref, base: .base.ref, mergeSha: .merge_commit_sha, defaultBranch: $default_branch, onLine: (.base.ref != $target),
+       landing: is_line_landing($manifest[0]; .head.ref; .base.ref; $working; $target)}
   ' "$event_path" 2>/dev/null) || {
     echo "Pull request #${pr_number} was not a delivery merged into the configured PR target or a line; nothing to synchronize."
     return 0
@@ -2996,6 +3003,12 @@ sync_pr_merge() {
   if [[ -n "$release_branch" && "$release_branch" != "$working_branch" ]] \
     && echo "$event" | jq -e --arg head "$release_branch" --arg base "$working_branch" '.head == $head and .base == $base' >/dev/null 2>&1; then
     echo "::notice::Pull request #${pr_number} merges the release branch ${release_branch} back into ${working_branch}: a synchronization delivers no ticket, so it is skipped. The release ticket moves to Done with workflow-cli.sh update-status <ticket> Done, whose guard checks this merge."
+    return 0
+  fi
+  # A line landed on the working branch (#1440, sf workflow line land): the head is a line, so it names no ticket and delivers none. It
+  # moves nothing here: the command retargets the pull requests that still go into the line, and the tickets reach Done on their own merges.
+  if echo "$event" | jq -e '.landing == true' >/dev/null 2>&1; then
+    echo "::notice::Pull request #${pr_number} lands the line $(echo "$event" | jq -r .head) on $(echo "$event" | jq -r .base): a landing delivers no ticket, so it is skipped."
     return 0
   fi
   live=$(gh pr view "$pr_number" --repo "$repo" --json number,state,headRefName,baseRefName,isCrossRepository,mergeCommit,body,closingIssuesReferences 2>/dev/null) || {
@@ -3140,21 +3153,25 @@ sync_pr_review() {
       and (.base.ref == $target_branch
         or (.base.ref == $release_branch and (.head.ref | test($release_pattern)))
         or ($release_branch != $working_branch and .base.ref == $working_branch and .head.ref == $release_branch)
+        or is_line_landing($manifest[0]; .head.ref; .base.ref; $working_branch; $target_branch)
         or is_line_delivery($manifest[0]; .head.ref; .base.ref; $working_branch; $target_branch; $release_branch)))
     | select((.head.ref | type) == "string" and (.head.sha | test("^[0-9a-f]{40}$"))
       and (.base.sha | test("^[0-9a-f]{40}$")))
-    | (if $release_branch != $working_branch and .base.ref == $working_branch and .head.ref == $release_branch then "sync"
+    | (if is_line_landing($manifest[0]; .head.ref; .base.ref; $working_branch; $target_branch) then "landing"
+       elif $release_branch != $working_branch and .base.ref == $working_branch and .head.ref == $release_branch then "sync"
        elif .base.ref == $release_branch and (.head.ref | test($release_pattern)) then "release"
        else "delivery" end) as $kind
-    | select(if $kind == "sync" then
+    # A synchronization and a landing deliver no ticket: a closing reference in their body would close one behind the workflow
+    | select(if $kind == "sync" or $kind == "landing" then
         ([.body // "" | scan("(?im)^\\s*(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\\s+#([1-9][0-9]*)\\s*$")] | length) == 0
       else true end)
     | {number, title, kind: $kind, head: .head.ref, headSha: .head.sha, base: .base.ref, baseSha: .base.sha,
        defaultBranch: $default_branch,
        onLine: ($kind == "delivery" and .base.ref != $target_branch),
-       body: (if $kind == "sync" then (.body // "") else null end),
+       body: (if $kind == "sync" or $kind == "landing" then (.body // "") else null end),
        # A partial delivery (#1065) has no Resolves line and a `Part of #N` one instead.
        bodyVerb: (if $kind == "release" then "closes"
+         elif $kind == "landing" then null
          elif .base.ref != $default_branch then
            (if ([.body // "" | scan("(?im)^\\s*resolves\\s+#([1-9][0-9]*)\\s*$")] | length) == 0
               and ([.body // "" | scan("(?im)^\\s*part\\s+of\\s+#([1-9][0-9]*)\\s*$")] | length) > 0
@@ -3195,7 +3212,7 @@ sync_pr_review() {
     .number == $event.number and .title == $event.title and .state == "OPEN" and .isDraft == false and .isCrossRepository == false
     and .headRefName == $event.head and .baseRefName == $event.base
     and .headRefOid == $event.headSha and .baseRefOid == $event.baseSha
-    and (if $event.kind == "sync" then
+    and (if $event.kind == "sync" or $event.kind == "landing" then
         .body == $event.body
         and ([.body | scan("(?im)^\\s*(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\\s+#([1-9][0-9]*)\\s*$")] | length) == 0
         and (.closingIssuesReferences | length) == 0
@@ -3216,6 +3233,10 @@ sync_pr_review() {
   fi
   if [[ "$(echo "$event" | jq -r .kind)" == sync ]]; then
     echo "Validated release-to-working-branch synchronization PR; no ticket transition is required."
+    return 0
+  fi
+  if [[ "$(echo "$event" | jq -r .kind)" == landing ]]; then
+    echo "Validated line landing pull request; no ticket transition is required."
     return 0
   fi
   local ticket server=${GITHUB_SERVER_URL:-https://github.com}

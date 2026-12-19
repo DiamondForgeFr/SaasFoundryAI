@@ -989,5 +989,158 @@ esac
         expect(result.stdout).toContain('#43: not synchronized — Error: ticket #43 is resolved by a pull request into the line milestone/1.7.0')
       })
     })
+
+    // #1440 — `sf workflow line land` opens a draft pull request from the line into the working branch: it brings no ticket, and its head names none
+    describe('landing a line', () => {
+      const landingBody = 'Lands milestone/1.7.0 on develop.\n\nMerge it with: gh pr merge 100 --merge'
+      const landingEvent = (headRef: string, baseRef: string, over: Record<string, unknown> = {}, defaultBranch = 'develop') => ({
+        ...event,
+        ...over,
+        repository: { ...event.repository, default_branch: defaultBranch },
+        pull_request: {
+          ...event.pull_request,
+          ...((over.pull_request as object | undefined) ?? {}),
+          body: landingBody,
+          head: { ...event.pull_request.head, ref: headRef },
+          base: { ...event.pull_request.base, ref: baseRef }
+        }
+      })
+      const landingLive = (headRef: string, baseRef: string, over: Record<string, unknown> = {}) => ({
+        ...live,
+        headRefName: headRef,
+        baseRefName: baseRef,
+        body: landingBody,
+        closingIssuesReferences: [],
+        ...over
+      })
+      const land = async (headRef: string, baseRef = 'develop', options: { defaultBranch?: string; body?: string; liveOver?: Record<string, unknown>; env?: NodeJS.ProcessEnv } = {}) => {
+        const body = options.body ?? landingBody
+        const shaped = landingEvent(headRef, baseRef, {}, options.defaultBranch)
+        await writeFile(path.join(dir, 'event.json'), JSON.stringify({ ...shaped, pull_request: { ...shaped.pull_request, body } }))
+        return run({ LIVE: JSON.stringify(landingLive(headRef, baseRef, { body, ...options.liveOver })), ...options.env })
+      }
+
+      describe('ready for review', () => {
+        it.each([
+          ['a milestone line', 'milestone/1.7.0'],
+          ['a stream line', 'stream/skylode']
+        ])('validates the landing of %s (%s) without moving a ticket', async (_label, headRef) => {
+          const result = await land(headRef)
+          expect(result.code).toBe(0)
+          expect(result.stdout).toContain('Validated line landing pull request; no ticket transition is required.')
+          expect(calls()).toContain(`gh pr view 100 --repo ${repo}`)
+          expect(changedTicket()).toBe(false)
+        })
+
+        it('validates it when the default branch of the repository is not the working branch, which links no ticket to it', async () => {
+          const result = await land('milestone/1.7.0', 'develop', { defaultBranch: 'master' })
+          expect(result.code).toBe(0)
+          expect(result.stdout).toContain('Validated line landing pull request')
+          expect(changedTicket()).toBe(false)
+        })
+
+        it('reads the line patterns of the manifest', async () => {
+          await useManifest({ branchNaming: { feature: 'feature/{N}-{description}', fix: 'fix/{N}-{description}', release: 'rc-{version}', milestone: 'train/{version}' } })
+          expect((await land('train/1.7.0')).stdout).toContain('Validated line landing pull request')
+          // the default pattern is no line of this manifest: the head names no ticket and no line, so it is no landing
+          expect((await land('milestone/1.7.0')).stdout).not.toContain('Validated line landing pull request')
+        })
+
+        it('validates a landing on the working branch when the PR target is another branch', async () => {
+          await useManifest({ prTargetBranch: 'integration' })
+          const result = await land('milestone/1.7.0', 'develop')
+          expect(result.code).toBe(0)
+          expect(result.stdout).toContain('Validated line landing pull request')
+          expect(changedTicket()).toBe(false)
+        })
+
+        it.each([['Closes #42'], ['Fixes #42'], ['Resolves #42'], ['Lands the line.\n\nClosed #7']])('refuses a landing whose body holds a closing line (%j), and says why', async (body) => {
+          const result = await land('milestone/1.7.0', 'develop', { body })
+          expect(result.code).toBe(2)
+          expect(result.stderr).toContain('lands the line "milestone/1.7.0" on "develop": a landing delivers no ticket, so its body must hold no closing line')
+          expect(result.stderr).not.toContain('must contain one line per ticket')
+          expect(calls()).toBe('')
+          expect(changedTicket()).toBe(false)
+        })
+
+        it('skips an event whose live pull request carries a closing reference GitHub verified', async () => {
+          const result = await land('milestone/1.7.0', 'develop', { liveOver: { closingIssuesReferences: [{ number: 42, url: `https://github.com/${repo}/issues/42` }] } })
+          expect(result.code).toBe(0)
+          expect(result.stdout).toContain('Skipped stale ready event')
+          expect(changedTicket()).toBe(false)
+        })
+
+        it('skips an event whose live pull request changed its body to a closing line', async () => {
+          const result = await land('milestone/1.7.0', 'develop', { liveOver: { body: 'Closes #42' } })
+          expect(result.code).toBe(0)
+          expect(result.stdout).toContain('Skipped stale ready event')
+          expect(changedTicket()).toBe(false)
+        })
+
+        it('does not take the head for a landing when it is no line: a branch that names no ticket still has nothing to sync, a feature branch still needs its Resolves line', async () => {
+          const feature = await land('feature/42-work', 'develop', { body: 'Delivery' })
+          expect(feature.stdout).not.toContain('Validated line landing pull request')
+          expect(changedTicket()).toBe(false)
+        })
+
+        it('does not take a release line for a landing', async () => {
+          const result = await land('rc-1.6.0', 'develop', { body: 'Technical synchronization' })
+          expect(result.stdout).not.toContain('Validated line landing pull request')
+          expect(changedTicket()).toBe(false)
+        })
+
+        it('does not take a stream that is not declared for a landing', async () => {
+          const result = await land('stream/ghost')
+          expect(result.stdout).not.toContain('Validated line landing pull request')
+          expect(changedTicket()).toBe(false)
+        })
+      })
+
+      describe('merged', () => {
+        const mergeSha = 'c'.repeat(40)
+        const landed = async (headRef: string, baseRef = 'develop', env: NodeJS.ProcessEnv = {}) => {
+          const shaped = landingEvent(headRef, baseRef, { action: 'closed' })
+          await writeFile(path.join(dir, 'event.json'), JSON.stringify({ ...shaped, pull_request: { ...shaped.pull_request, state: 'closed', merged: true, merge_commit_sha: mergeSha } }))
+          return run({ LIVE: JSON.stringify(landingLive(headRef, baseRef, { state: 'MERGED', mergeCommit: { oid: mergeSha } })), MERGED_LIST: '[]', OPEN_LIST: '[]', STATUS: 'In review', ...env })
+        }
+
+        it.each([
+          ['a milestone line', 'milestone/1.7.0'],
+          ['a stream line', 'stream/skylode']
+        ])('skips the merge of the landing of %s (%s), and says why', async (_label, headRef) => {
+          const result = await landed(headRef)
+          expect(result.code).toBe(0)
+          expect(result.stdout).toContain(`::notice::Pull request #100 lands the line ${headRef} on develop: a landing delivers no ticket, so it is skipped.`)
+          expect(changedTicket()).toBe(false)
+          expect(calls()).not.toContain('gh pr view')
+        })
+
+        it('does not skip a merge whose head is a feature branch: it is read against the live pull request and goes on to the ticket', async () => {
+          await writeFile(
+            path.join(dir, 'event.json'),
+            JSON.stringify({
+              ...landingEvent('feature/42-work', 'develop', { action: 'closed' }),
+              pull_request: { ...landingEvent('feature/42-work', 'develop').pull_request, state: 'closed', merged: true, merge_commit_sha: mergeSha }
+            })
+          )
+          const result = await run({
+            LIVE: JSON.stringify(landingLive('feature/42-work', 'develop', { state: 'MERGED', mergeCommit: { oid: mergeSha }, body: 'Resolves #42' })),
+            MERGED_LIST: '[]',
+            OPEN_LIST: '[]',
+            STATUS: 'In review'
+          })
+          expect(result.stdout).not.toContain('lands the line')
+          expect(calls()).toContain(`gh pr view 100 --repo ${repo}`)
+          expect(calls()).toContain('tool get-labels 42')
+        })
+
+        it('leaves the merge of a line into another branch than the working one as it was', async () => {
+          const result = await landed('milestone/1.7.0', 'master')
+          expect(result.code).toBe(0)
+          expect(result.stdout).toContain('was not a delivery merged into the configured PR target or a line')
+          expect(result.stdout).not.toContain('lands the line')
+        })
+      })
+    })
   })
 })
