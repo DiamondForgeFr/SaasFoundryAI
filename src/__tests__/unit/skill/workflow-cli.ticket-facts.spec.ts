@@ -1,8 +1,10 @@
-import { execFile, execFileSync } from 'child_process'
+import { execFile } from 'child_process'
 import { chmodSync, mkdtempSync, writeFileSync } from 'fs'
 import { mkdir, rm } from 'fs/promises'
 import { tmpdir } from 'os'
 import path from 'path'
+
+import { execFileSync } from '../../helpers/bounded-child'
 
 const REPO_ROOT = path.resolve(__dirname, '../../../..')
 const CLI = path.resolve(REPO_ROOT, '.claude/skills/sf-workflow/workflow-cli.sh')
