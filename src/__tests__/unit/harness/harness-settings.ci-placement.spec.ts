@@ -1,0 +1,78 @@
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+
+import { HARNESS_ALLOWED_COMMANDS, HARNESS_ASK_COMMANDS } from '../../../harness/harness-settings'
+
+// #1415 (FR-CIP-001) — the harness pre-approves the two commands that only read the manifest (`sf ci placement`, `sf ci resources list`) and asks
+// before the one that writes it (`sf ci policy set`), by every way a project runs its CLI. No pattern is wide enough to cover a command a later
+// ticket adds under `sf ci placement` or `sf ci resources`.
+
+/** The glob of a permission pattern, `*` standing for any text: `Bash(sf ci placement --json*)`. */
+const matches = (pattern: string, command: string): boolean => {
+  const inner = /^Bash\((.*)\)$/.exec(pattern)?.[1]
+  if (inner === undefined) return false
+  return new RegExp(
+    `^${inner
+      .split('*')
+      .map((part) => part.replace(/[.+?^${}()|[\]\\]/g, '\\$&'))
+      .join('.*')}$`
+  ).test(command)
+}
+const allowed = (command: string) => HARNESS_ALLOWED_COMMANDS.some((pattern) => matches(pattern, command))
+const asks = (command: string) => HARNESS_ASK_COMMANDS.some((pattern) => matches(pattern, command))
+
+describe('the permission rules of the CI placement', () => {
+  it('allows reading the placement and the resources, with or without --json', () => {
+    for (const command of ['sf ci placement', 'sf ci placement --json', 'sf ci resources list', 'sf ci resources list --json']) {
+      expect(allowed(command)).toBe(true)
+      expect(asks(command)).toBe(false)
+    }
+  })
+
+  it('names the four patterns, and no wider one, so that a command added under them is not pre-approved', () => {
+    expect(HARNESS_ALLOWED_COMMANDS.filter((pattern) => /^Bash\(sf ci (placement|resources)/.test(pattern))).toEqual([
+      'Bash(sf ci placement)',
+      'Bash(sf ci placement --json*)',
+      'Bash(sf ci resources list)',
+      'Bash(sf ci resources list *)'
+    ])
+    for (const command of ['sf ci placement set', 'sf ci placement --yes', 'sf ci resources add mac-mini', 'sf ci resources remove mac-mini', 'sf ci resources']) {
+      expect(allowed(command)).toBe(false)
+    }
+  })
+
+  it('never allows a policy to be set: it asks, whatever the flags', () => {
+    for (const command of ['sf ci policy set fixed github', 'sf ci policy set fixed github --yes', 'sf ci policy set fixed github --dry-run', 'sf ci policy set --yes fixed local']) {
+      expect(allowed(command)).toBe(false)
+      expect(asks(command)).toBe(true)
+    }
+    expect(HARNESS_ALLOWED_COMMANDS.filter((pattern) => pattern.includes('policy'))).toEqual([])
+  })
+
+  it.each(['sf', 'saasfoundryai', 'npx saasfoundryai', 'node bin/sf.js'])('asks for the policy through %s, the way the project runs its CLI', (entry) => {
+    expect(asks(`${entry} ci policy set fixed github --yes`)).toBe(true)
+    expect(HARNESS_ASK_COMMANDS).toContain(`Bash(${entry} ci policy set*)`)
+  })
+
+  it('leaves the rules of the queue as they were', () => {
+    expect(HARNESS_ALLOWED_COMMANDS).toEqual(expect.arrayContaining(['Bash(sf ci queue status)', 'Bash(sf ci queue status *)']))
+    expect(HARNESS_ASK_COMMANDS).toEqual(expect.arrayContaining(['Bash(sf ci queue limit*)', 'Bash(sf ci queue limit *)']))
+    expect(allowed('sf ci queue run -- npm test')).toBe(false)
+  })
+
+  it('is what the scaffold templates and this repository carry', () => {
+    const files = [
+      '.claude/settings.json',
+      'scaffolds/blueprints/api/.claude/settings.json',
+      'scaffolds/blueprints/web/.claude/settings.json',
+      'scaffolds/overlays/monorepo/root/.claude/settings.json'
+    ]
+    for (const file of files) {
+      const settings = JSON.parse(readFileSync(join(__dirname, '../../../..', file), 'utf8')) as { permissions?: { allow?: string[]; ask?: string[] } }
+      expect(settings.permissions?.allow).toEqual(expect.arrayContaining(['Bash(sf ci placement)', 'Bash(sf ci placement --json*)', 'Bash(sf ci resources list)', 'Bash(sf ci resources list *)']))
+      expect(settings.permissions?.ask).toEqual(
+        expect.arrayContaining(['Bash(sf ci policy set*)', 'Bash(saasfoundryai ci policy set*)', 'Bash(npx saasfoundryai ci policy set*)', 'Bash(node bin/sf.js ci policy set*)'])
+      )
+    }
+  })
+})

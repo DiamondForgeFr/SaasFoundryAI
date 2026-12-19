@@ -28,6 +28,7 @@ export type GuardRule =
   | 'nature-label'
   | 'delegation-consent'
   | 'security-choice'
+  | 'ci-policy'
   | 'ready-pr'
   | 'merge'
   | 'nature-at-creation'
@@ -464,6 +465,25 @@ function securityChoice(command: SimpleCommand): Finding | undefined {
   return undefined
 }
 
+/**
+ * The placement of the CI (#1415): `sf ci policy set` puts every kind of work on one resource and writes it to the manifest, which from the next
+ * tickets on changes the gate and the workflows of the project. Where the CI runs is the developer's choice (UR-CIP-001), so a delegated agent
+ * never records one. `--dry-run` only shows the placement and stays allowed, as it does for `sf workflow line`: it is how an agent finds out what
+ * the command would do, and what it shows the developer.
+ */
+function ciPolicy(command: SimpleCommand): Finding | undefined {
+  const { words } = command
+  const spoken = commandWords(words)
+  for (let n = 0; n + 2 < spoken.length; n++) {
+    if (spoken[n].word !== 'ci' || spoken[n + 1].word !== 'policy' || spoken[n + 2].word !== 'set') continue
+    // `--dry-run` counts as the flag only before the next `--`: what follows one is an operand, and the guard does not rely on what the CLI makes of it
+    const after = words.slice(spoken[n + 2].index + 1)
+    const end = after.indexOf('--')
+    return (end === -1 ? after : after.slice(0, end)).includes('--dry-run') ? undefined : { rule: 'ci-policy' }
+  }
+  return undefined
+}
+
 /** R5: a pull request marked ready, by the script or by `gh`. Returning it to draft (`--undo`) is allowed. */
 function readyPr(command: SimpleCommand): Finding | undefined {
   if (invokedScript(command.words) && command.words.includes('ready-pr')) return { rule: 'ready-pr' }
@@ -546,7 +566,7 @@ function lineWrite(command: SimpleCommand): Finding | undefined {
 }
 
 const EVERYWHERE = [bypassVariable, skipLocalCi, natureLabel]
-const DELEGATED_ONLY = [delegationConsent, securityChoice, readyPr, mergePr, natureAtCreation, lineWrite]
+const DELEGATED_ONLY = [delegationConsent, securityChoice, ciPolicy, readyPr, mergePr, natureAtCreation, lineWrite]
 
 /** Whether a path lies in a worktree an agent was given: `.claude/worktrees/…` or `.codex/worktrees/…`. */
 const inWorktree = (path: string | undefined): boolean => path !== undefined && WORKTREE_PATH.test(`${path}/`)
@@ -590,6 +610,8 @@ function reasonFor(finding: Finding, host: GuardHost): string {
       return `${HEAD} a delegated agent never records the delegation consent: only the developer's own reply does, through the coordinating session. Stop with the ticket in AI Testing and report.`
     case 'security-choice':
       return `${HEAD} a delegated agent never chooses the project's dependency scan: whether the project keeps its own scan or uses the harness's (sf security scan keep|replace|clear), and which declaration stands when .molten/project.json differs (sf security declare --molten …), is the developer's decision, because it installs or removes a CI workflow. Stop, report what was found (sf security scan status) and ask the developer. If they decide, ${developerPath(host)}.`
+    case 'ci-policy':
+      return `${HEAD} a delegated agent never records where the CI runs: putting every kind of work (the agent's tests, the pull-request-ready check, the nightly suites, the release builds) on one resource (sf ci policy set) is the developer's choice, because it changes the gate and the workflows of the project. Stop, show the placement (sf ci policy set fixed <resource> --dry-run prints it and writes nothing) to the developer and ask. If they decide, ${developerPath(host)}.`
     case 'ready-pr':
       return `${HEAD} a delegated agent never marks a pull request ready: on a ticket that goes through Human Testing the developer takes it out of draft, and on one that does not the coordinating session does. Stop with the ticket in AI Testing and the pull request in draft, and report.`
     case 'merge':

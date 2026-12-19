@@ -239,7 +239,7 @@ describe('the guard commands v1.4.0 shipped (#1387)', () => {
   })
 
   it('differs from today command only by the pairs the filter learned, and by what it matches them against (#1478)', () => {
-    const today = withTheFilterOfV150(CLAUDE_GUARD_COMMAND).replace("|*'security'*'scan'*|*'security'*'declare'*|*'workflow'*'line'*", '')
+    const today = withTheFilterOfV150(CLAUDE_GUARD_COMMAND).replace("|*'security'*'scan'*|*'security'*'declare'*|*'workflow'*'line'*|*'ci'*'policy'*", '')
     expect(today).toBe(V1_4_0_GUARD_COMMANDS[0])
   })
 })
@@ -273,8 +273,8 @@ describe('the guard commands v1.5.0 shipped (#1438)', () => {
     expect(commands(JSON.parse(result.content), 'PreToolUse')).toEqual([CODEX_GUARD_COMMAND])
   })
 
-  it('differs from today command only by the pair the filter learned, and by what it matches the pairs against (#1478)', () => {
-    const today = withTheFilterOfV150(CLAUDE_GUARD_COMMAND).replace("|*'workflow'*'line'*", '')
+  it('differs from today command only by the pairs the filter learned, and by what it matches the pairs against (#1478)', () => {
+    const today = withTheFilterOfV150(CLAUDE_GUARD_COMMAND).replace("|*'workflow'*'line'*|*'ci'*'policy'*", '')
     expect(today).toBe(V1_5_0_GUARD_COMMANDS[0])
   })
 })
@@ -293,6 +293,13 @@ describe('the filter of the hook line lets through every call the guard refuses 
     'nature-label': ['gh issue edit 1106 --add-label nature:internal', 'gh issue edit 1106 --add-label NATURE:INTERNAL'],
     'delegation-consent': ['sf agents delegation allow', 'sf agents -- delegation decline', 'npx saasfoundryai agents delegation clear'],
     'security-choice': ['sf security scan keep', 'sf security -- scan replace', 'node bin/sf.js security declare --molten replace'],
+    'ci-policy': [
+      'sf ci policy set fixed github --yes',
+      'sf ci -- policy set fixed local',
+      'sf ci policy -- set fixed github',
+      'npx saasfoundryai ci policy set fixed github --yes',
+      'node bin/sf.js ci policy set fixed github --yes'
+    ],
     'ready-pr': ['.claude/skills/sf-workflow/workflow-cli.sh ready-pr 1106', 'gh pr ready 12'],
     merge: ['gh pr merge 12 --squash', 'gh api -X PUT repos/o/r/pulls/12/merge'],
     'nature-at-creation': ['.claude/skills/sf-tool-github-projects/github-projects-cli.sh create-ticket task "T" --nature internal'],
@@ -393,6 +400,18 @@ describe('the filter of the hook line lets through every call the guard refuses 
   it('names the pair of words of the line rules, in that order', () => {
     expect(CLAUDE_GUARD_COMMAND).toContain("*'workflow'*'line'*")
     expect(CODEX_GUARD_COMMAND).toContain("*'workflow'*'line'*")
+  })
+
+  // #1415 — `sf ci policy set` writes the placement of the CI, which the developer decides. The commands that only read it leave before Node starts.
+  it('names the pair of words of the CI policy rule, in that order, and leaves for the commands that only read the placement', () => {
+    expect(CLAUDE_GUARD_COMMAND).toContain("*'ci'*'policy'*")
+    expect(CODEX_GUARD_COMMAND).toContain("*'ci'*'policy'*")
+    for (const command of ['sf ci placement', 'sf ci placement --json', 'sf ci resources list', 'sf ci queue status']) expect(reachesTheGuard(command)).toBe(false)
+  })
+
+  it('lets a dry run of the CI policy through to the guard, which allows it to an agent', () => {
+    expect(reachesTheGuard('sf ci policy set fixed github --dry-run')).toBe(true)
+    expect(guard('sf ci policy set fixed github --dry-run')).toBeUndefined()
   })
 
   // #1478 — a shell takes the quotes and the backslashes out of a word: `pol''icy`, `li\ne`, `"line"` and `'ci' 'policy'` run what `policy`, `line` and
