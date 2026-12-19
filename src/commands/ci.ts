@@ -3,19 +3,29 @@ import { join } from 'node:path'
 
 import chalk from 'chalk'
 import type { Command } from 'commander'
+import inquirer from 'inquirer'
 
 import { recordQueueLimit } from '../harness/agent-support'
 import { resolveGitRoot } from '../harness/git-agent-scope'
+import { localCiGateSummary, resolveLocalCiGate } from '../local-ci-gate'
+import { readCiPlacement } from '../ci/placement'
+import { CiPlacementError, readProjectManifest } from '../ci/placement-record'
+import { issueLines, placementJson, placementLines, resourcesJsonView, resourcesLines } from '../ci/placement-view'
+import { setCiPolicy, type PolicySetOptions } from '../ci/policy-set'
 import { QUEUE_LIMIT_DEFAULT, QUEUE_LIMIT_MAX, QUEUE_LIMIT_MIN, readQueueLimit, type QueueLimitReading } from '../ci/queue-limit'
 import { gitOutput, isQueueStage, QUEUE_STAGES, QueueError, queueDirFor, queueStatus, runQueued, systemQueueHost, type QueueDeps, type QueueStage } from '../ci/queue'
+import type { SaaSFoundryManifest } from '../types'
 
 /**
- * `sf ci` (#1330): the CI commands of the project. `sf ci queue` keeps the full test runs of delegated agents within the limit
- * of the clone (`modules.harness.tests.maxConcurrentFullRuns`, default 1). This file is a thin registry: the logic lives in
- * `src/ci/queue.ts` and the limit in `src/ci/queue-limit.ts`, and `#1415` adds its own verbs beside `queue`.
+ * `sf ci`: the CI commands of the project. `sf ci queue` (#1330) keeps the full test runs of delegated agents within the limit
+ * of the clone (`modules.harness.tests.maxConcurrentFullRuns`, default 1). `sf ci placement`, `sf ci policy set` and `sf ci resources list`
+ * (#1415) say where each kind of work runs (`ci` of `.saasfoundry.json`), and change it only on the developer's validation. This file is a
+ * thin registry: the logic lives in `src/ci/` (`queue.ts` and `queue-limit.ts`; `placement.ts`, `resources.ts`, `policy-set.ts`).
  *
- * Exit codes (.claude/docs/exit-codes.md): the child's code passes through `run`; `75` when no slot came in time or was free
- * under `--no-wait`; `1` for a queue that cannot be used (no Git checkout, an unwritable directory, a bad argument).
+ * Exit codes (.claude/docs/exit-codes.md): the child's code passes through `queue run`; `75` when no slot came in time or was free
+ * under `--no-wait`; `1` for a queue or a placement that cannot be used (no Git checkout, no manifest, an unwritable directory, a bad
+ * argument, a change that came in between a preview and its write); `2` when `sf ci policy set` says no on purpose (a resource that is not
+ * declared, a mode that is not `fixed`, no validation).
  */
 
 export interface QueueRunCliOptions {
@@ -127,13 +137,13 @@ export async function queueLimitCommand(value: string): Promise<void> {
   )
 }
 
-/** Run a queue command, printing its failure with the remediation and exiting with the failure's code. */
-export async function runQueueCli(task: () => Promise<void>): Promise<void> {
+/** Run a `sf ci` command, printing its failure with the remediation and exiting with the failure's code. `prefix` names the command in the message. */
+export async function runCiCli(prefix: string, task: () => Promise<void>): Promise<void> {
   try {
     await task()
   } catch (error) {
-    if (error instanceof QueueError) {
-      console.error(chalk.red(`sf ci queue: ${error.message}`))
+    if (error instanceof QueueError || error instanceof CiPlacementError) {
+      console.error(chalk.red(`${prefix}: ${error.message}`))
       if (error.remediation) console.error(error.remediation)
       process.exitCode = error.exitCode
       return
@@ -142,8 +152,71 @@ export async function runQueueCli(task: () => Promise<void>): Promise<void> {
   }
 }
 
-/** Register `sf ci` and its `queue` verbs. */
+/** Run a queue command, printing its failure with the remediation and exiting with the failure's code. */
+export const runQueueCli = (task: () => Promise<void>): Promise<void> => runCiCli('sf ci queue', task)
+
+/** `sf ci placement [--json]`: for each kind of work, the resource it runs on and why. Reads only; a block that does not hold is shown with its issues, never refused. */
+export async function placementCommand(options: { json?: boolean } = {}): Promise<void> {
+  const root = await checkoutRoot()
+  const manifest = await readProjectManifest(root)
+  const reading = readCiPlacement(manifest)
+  if (options.json) {
+    console.log(JSON.stringify(placementJson(reading), null, 2))
+    return
+  }
+  const gate = resolveLocalCiGate(root, typeof manifest === 'object' && manifest !== null ? (manifest as SaaSFoundryManifest) : null)
+  console.log(placementLines(reading, localCiGateSummary(gate)).join('\n'))
+  if (reading.issues.length > 0) console.log(chalk.yellow(issueLines(reading.issues).join('\n')))
+}
+
+/** `sf ci resources list [--json]`: GitHub, this computer and the machines the project lends. Reads only. */
+export async function resourcesListCommand(options: { json?: boolean } = {}): Promise<void> {
+  const root = await checkoutRoot()
+  const reading = readCiPlacement(await readProjectManifest(root))
+  if (options.json) {
+    console.log(JSON.stringify(resourcesJsonView(reading.resources), null, 2))
+    return
+  }
+  console.log(resourcesLines(reading.resources).join('\n'))
+  if (reading.resources.issues.length > 0) console.log(chalk.yellow(issueLines(reading.resources.issues).join('\n')))
+}
+
+/** `sf ci policy set fixed <resource>`: preview the placement, then record it when the developer validated it (`--yes`, or the prompt). */
+export async function policySetCommand(mode: string, resource: string | undefined, options: PolicySetOptions = {}): Promise<void> {
+  const root = await checkoutRoot()
+  await setCiPolicy(
+    { root, mode, resource, options },
+    {
+      interactive: Boolean(process.stdin.isTTY && process.stdout.isTTY),
+      confirm: async (message) => (await inquirer.prompt([{ type: 'confirm', name: 'accepted', message, default: false }])).accepted === true,
+      out: (text) => console.log(text),
+      err: (text) => console.error(text)
+    }
+  )
+}
+
+/** Register `sf ci` and its verbs. */
 export function registerCiCommands(ci: Command): Command {
+  ci.command('placement')
+    .description('Show where each kind of work runs (agent tests, pull-request-ready check, nightly suites, release builds), and why')
+    .option('--json', 'Output the versioned placement')
+    .action((options: { json?: boolean }) => runCiCli('sf ci placement', () => placementCommand(options)))
+  const policy = ci.command('policy').description('Choose where the CI runs (written to .saasfoundry.json, after you validate it)')
+  policy
+    .command('set')
+    .description('Put every kind of work on one resource: shows the resulting placement, and writes it only after you validate it')
+    .argument('<mode>', 'fixed (auto comes with a later release)')
+    .argument('[resource]', 'github, local, or the label of a machine declared in ci.resources.machines')
+    .option('--yes', "Validate the placement shown, and write it (an agent passes it only on the developer's answer)")
+    .option('--dry-run', 'Show the placement and write nothing')
+    .option('--json', 'Output the versioned preview and result')
+    .action((mode: string, resource: string | undefined, options: PolicySetOptions) => runCiCli('sf ci policy set', () => policySetCommand(mode, resource, options)))
+  const resources = ci.command('resources').description('The resources the CI can run on (GitHub, this computer, the machines you lend)')
+  resources
+    .command('list')
+    .description('List the declared resources: GitHub, this computer and the machines, with what each commits')
+    .option('--json', 'Output the versioned list')
+    .action((options: { json?: boolean }) => runCiCli('sf ci resources list', () => resourcesListCommand(options)))
   const queue = ci.command('queue').description('Keep the full test runs of delegated agents within the limit of the clone (#1330)')
   queue
     .command('run')
