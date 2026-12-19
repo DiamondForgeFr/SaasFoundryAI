@@ -232,6 +232,10 @@ export function stubApi(stub: ForgeStub): GhApi {
       child.stderr.on('data', (chunk) => (stderr += String(chunk)))
       child.on('error', reject)
       child.on('close', (code) => (code === 0 ? resolve(stdout) : reject(new Error(`${stderr.trim()}\n${stdout.trim()}`.trim()))))
+      // a call the stub answers without its input exits before the input is written, and the closed pipe is no failure: its exit code is the answer
+      child.stdin.on('error', (error: NodeJS.ErrnoException) => {
+        if (error.code !== 'EPIPE') reject(error)
+      })
       child.stdin.end(input ?? '')
     })
 }
