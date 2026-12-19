@@ -38,6 +38,8 @@ export interface StubPullRequest {
   isCrossRepository: boolean
   isDraft: boolean
   url: string
+  /** `OPEN` when absent. `gh pr list` lists the open ones only; `gh pr view` answers for any (#1439). */
+  state?: 'OPEN' | 'MERGED' | 'CLOSED'
 }
 
 export interface ForgeState {
@@ -45,9 +47,10 @@ export interface ForgeState {
   admin: boolean
   /**
    * Makes the forge refuse: `admin` and `plan` refuse every write (a token with no admin, a plan with no rulesets), `read-plan`
-   * refuses to list the rulesets, `read-rules` refuses the rules of a branch, `pr-list` refuses to list the pull requests (#1438).
+   * refuses to list the rulesets, `read-rules` refuses the rules of a branch, `pr-list` refuses to list the pull requests (#1438); `pr-view` and
+   * `pr-edit` refuse to read and to retarget a pull request, and `pr-edit-ignored` answers that it retargeted one and does not (#1439).
    */
-  fail: 'admin' | 'plan' | 'read-plan' | 'read-rules' | 'pr-list' | null
+  fail: 'admin' | 'plan' | 'read-plan' | 'read-rules' | 'pr-list' | 'pr-view' | 'pr-edit' | 'pr-edit-ignored' | null
   nextId: number
   rulesets: Required<Ruleset>[]
   /** The open pull requests `gh pr list` answers with (#1438); none when absent. */
@@ -106,6 +109,9 @@ export function seedPullRequest(stub: ForgeStub, pullRequest: Partial<StubPullRe
   ]
   writeFileSync(path.join(stub.dir, 'state.json'), JSON.stringify(state))
 }
+
+/** The base branch the stub holds for pull request `number`: what `gh pr edit` changed. */
+export const pullRequestBase = (stub: ForgeStub, number: number): string | undefined => forgeState(stub).pullRequests?.find((entry) => entry.number === number)?.baseRefName
 
 const logLines = (file: string): string[] => {
   try {
