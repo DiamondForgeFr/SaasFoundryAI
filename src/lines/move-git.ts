@@ -6,13 +6,15 @@ import path from 'node:path'
 import { LINES_REMOTE } from './branches'
 import { NETWORK_BOUNDS, NO_PROMPT_ENV, WORKTREE_BOUNDS, redact, refusalMessage, runGit, spawnFailure, splitLines, type GitCallOptions } from './git-call'
 import type { ForkCheck, MoveGitReads, MoveMergedPullRequest, Pickable } from './move'
-import { isAncestor } from './rewrite'
+import { isAncestor, isPlainBranchName } from './rewrite'
 
 /**
- * The git side of `sf workflow line move` (#1439, FR-LINES-008): what the planner asks of the clone, and the detached worktree the new pull request is opened from.
+ * The git side of `sf workflow line move` (#1439, FR-LINES-008): what the planner asks of the clone, the detached worktree the new pull request is opened from, and the
+ * worktree on the new branch the ticket is reopened from.
  *
  * Everything here reads the refs of origin as the command's own fetch left them (`refs/remotes/origin/<branch>`), never a local branch: a local branch
- * can be anywhere, and the work of a ticket is on origin. Nothing here writes to a branch, a ref or the working tree of the checkout. The cherry-pick itself runs
+ * can be anywhere, and the work of a ticket is on origin. Nothing here writes to a branch, a ref or the working tree of the checkout, but the one local branch of
+ * `withBranchWorktree`, which exists for the length of one call and is removed with its worktree. The cherry-pick itself runs
  * in the scratch repository of the rewrite engine (`rewrite.ts`, `RewriteSession.cherryPick`), so it never enters the checkout of the developer.
  */
 
@@ -107,29 +109,73 @@ export function moveGitReads(projectRoot: string, options: GitCallOptions = {}):
 
 export type WorktreeResult<T> = { ok: true; value: T } | { ok: false; error: string }
 
+type WorktreeOptions = GitCallOptions & { tempRoot?: string }
+
 /**
- * Runs `use` in a detached worktree of the checkout at `sha`, then removes it. The new pull request is opened from a checkout whose HEAD is the commit
- * that was pushed (`workflow-cli.sh create-pr --head` checks that origin holds the branch at the HEAD it runs in), and the primary checkout stays on its
- * branch with its files as they were. The worktree is under the temporary directory of the machine, never under `.claude/worktrees` or `.codex/worktrees`
- * (where the workflow CLI refuses a command that belongs to the session), and it shares the object store and the configuration of the clone: its remote,
- * its credentials. It is removed in a `finally`, and `git worktree prune` forgets it if the removal could not.
+ * Adds a worktree in a fresh folder of the temporary directory (`add` gives what follows `git worktree add --quiet` for the folder `dir`), runs `use` in it, and
+ * removes it. The worktree is never under `.claude/worktrees` or `.codex/worktrees` (where the workflow CLI refuses a command that belongs to the session), and it
+ * shares the object store and the configuration of the clone: its remote, its credentials. It is removed in a `finally`, and `git worktree prune` forgets it if the
+ * removal could not. `afterRemoval` runs once it is gone.
  */
-export async function withDetachedWorktree<T>(projectRoot: string, sha: string, use: (dir: string) => Promise<T>, options: GitCallOptions & { tempRoot?: string } = {}): Promise<WorktreeResult<T>> {
-  if (!OBJECT_NAME.test(sha)) return { ok: false, error: `${JSON.stringify(sha)} is not a full commit name` }
+async function inTemporaryWorktree<T>(
+  projectRoot: string,
+  add: (dir: string) => string[],
+  use: (dir: string) => Promise<T>,
+  options: WorktreeOptions,
+  afterRemoval: () => void = () => undefined
+): Promise<WorktreeResult<T>> {
   const holder = mkdtempSync(path.join(options.tempRoot ?? tmpdir(), 'sf-line-move-'))
   const dir = path.join(holder, 'work')
   try {
-    const added = runGit(projectRoot, ['-c', `core.hooksPath=${devNull}`, 'worktree', 'add', '--detach', '--quiet', dir, sha], { ...options, bounds: WORKTREE_BOUNDS })
+    const added = runGit(projectRoot, ['-c', `core.hooksPath=${devNull}`, 'worktree', 'add', '--quiet', ...add(dir)], { ...options, bounds: WORKTREE_BOUNDS })
     if (added.status !== 0) return { ok: false, error: redact(spawnFailure(added) || refusalMessage(added.stderr)) }
     try {
       return { ok: true, value: await use(dir) }
     } finally {
       runGit(projectRoot, ['worktree', 'remove', '--force', dir], { ...options, bounds: WORKTREE_BOUNDS })
+      afterRemoval()
     }
   } finally {
     runGit(projectRoot, ['worktree', 'prune'], options)
     rmSync(holder, { recursive: true, force: true })
   }
+}
+
+/**
+ * Runs `use` in a detached worktree of the checkout at `sha`, then removes it. The new pull request is opened from a checkout whose HEAD is the commit
+ * that was pushed (`workflow-cli.sh create-pr --head` checks that origin holds the branch at the HEAD it runs in), and the primary checkout stays on its
+ * branch with its files as they were.
+ */
+export async function withDetachedWorktree<T>(projectRoot: string, sha: string, use: (dir: string) => Promise<T>, options: WorktreeOptions = {}): Promise<WorktreeResult<T>> {
+  if (!OBJECT_NAME.test(sha)) return { ok: false, error: `${JSON.stringify(sha)} is not a full commit name` }
+  return inTemporaryWorktree(projectRoot, (dir) => ['--detach', dir, sha], use, options)
+}
+
+/**
+ * Runs `use` in a worktree that has the local branch `branch` checked out at `sha`, then removes the worktree, and the branch when this call made it. The status
+ * guards of the workflow CLI (`update-status <ticket> "AI Testing"`) look at the branch they run on: from the primary checkout they find several branches of the ticket
+ * (the merged head next to the new one) or none that is theirs, from another ticket's branch they refuse, and from a detached checkout they refuse outright; on a branch of
+ * the ticket they check that one against origin. The branch is the one this command pushed: its name is the ticket's own and its commit is the one origin holds.
+ *
+ * A branch of that name that this clone has already is used as it is when it is at `sha`, and never moved. At any other commit, or when another checkout has it, the
+ * call is refused and the caller says what to run by hand.
+ */
+export async function withBranchWorktree<T>(projectRoot: string, branch: string, sha: string, use: (dir: string) => Promise<T>, options: WorktreeOptions = {}): Promise<WorktreeResult<T>> {
+  if (!OBJECT_NAME.test(sha)) return { ok: false, error: `${JSON.stringify(sha)} is not a full commit name` }
+  if (!isPlainBranchName(branch)) return { ok: false, error: `${JSON.stringify(branch)} is not a branch name this command checks out` }
+  const local = rev(projectRoot, `refs/heads/${branch}`, options)
+  if (local !== null && local !== sha) return { ok: false, error: `${branch} of this clone is at ${local.slice(0, 7)}, not at ${sha.slice(0, 7)} where origin has it: it is left as it is` }
+  const made = local === null
+  return inTemporaryWorktree(
+    projectRoot,
+    (dir) => (made ? ['-b', branch, dir, sha] : [dir, branch]),
+    use,
+    options,
+    // only the branch this call made, and only while it is still at the commit it was made at
+    () => {
+      if (made) runGit(projectRoot, ['update-ref', '-d', `refs/heads/${branch}`, sha], options)
+    }
+  )
 }
 
 /** Brings the `origin/<branch>` ref of a branch this run pushed into the clone, so that the commit is known to it (the worktree starts at it). */

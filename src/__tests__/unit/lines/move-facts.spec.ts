@@ -156,6 +156,19 @@ describe('the facts and the presence of the work, through the workflow CLI of th
     it('cannot tell when the project has no workflow skill', async () => {
       expect(await readPresence(root, '42', 'develop', { timeoutMs: 5000 })).toEqual({ branch: 'develop', verdict: 'unknown' })
     })
+
+    // the lines are asked one after the other: the merged pull requests read with the facts are handed over, so that none of the calls lists them again
+    it('hands the merged pull requests it was given to work-present, and nothing more otherwise', async () => {
+      cli('[ "$1 $2 $3 $4 $5" = "work-present 42 develop --merged-from /tmp/merged.json" ] || exit 9\nexit 0')
+      expect(await readPresence(root, '42', 'develop', { timeoutMs: 5000, mergedFile: '/tmp/merged.json' })).toEqual({ branch: 'develop', verdict: 'present' })
+      cli('[ "$#" = 3 ] || exit 9\nexit 0')
+      expect(await readPresence(root, '42', 'develop', { timeoutMs: 5000 })).toEqual({ branch: 'develop', verdict: 'present' })
+    })
+
+    it('hands it to every line that readPresenceUpTo asks', async () => {
+      cli('[ "$4 $5" = "--merged-from /tmp/merged.json" ] || exit 9\nexit 1')
+      expect((await readPresenceUpTo(root, '42', ['develop', 'milestone/1.7.0'], { timeoutMs: 5000, mergedFile: '/tmp/merged.json' })).map((entry) => entry.verdict)).toEqual(['absent', 'absent'])
+    })
   })
 
   describe('readPresenceUpTo', () => {

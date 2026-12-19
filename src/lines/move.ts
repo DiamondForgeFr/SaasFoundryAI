@@ -176,7 +176,7 @@ export interface LineMoveInput {
 
 // ---- what is decided ------------------------------------------------------------------------------------------------------------
 
-export const MOVE_STEPS = ['retarget', 'branch', 'pull-request', 'ticket', 'milestone', 'children', 'comment'] as const
+export const MOVE_STEPS = ['retarget', 'branch', 'pull-request', 'milestone', 'children', 'ticket', 'comment'] as const
 export type MoveStepId = (typeof MOVE_STEPS)[number]
 
 export interface MoveStep {
@@ -334,8 +334,9 @@ export function planLineMove(input: LineMoveInput): LineMovePlanResult {
           : `set the milestone of the bundled ${late.length === 1 ? 'child' : 'children'} ${late.map((child) => `#${child.number}`).join(', ')} to ${plan.target.milestone}: ${late.length === 1 ? 'its' : 'their'} commit${late.length === 1 ? ' is' : 's are'} on the branch of #${plan.ticket.number}`,
       already: late.length === 0
     }
-    const comment = steps.findIndex((entry) => entry.id === 'comment')
-    steps.splice(comment === -1 ? steps.length : comment, 0, step)
+    // before the reopening of the ticket, which comes last but for the comment
+    const last = steps.findIndex((entry) => entry.id === 'ticket' || entry.id === 'comment')
+    steps.splice(last === -1 ? steps.length : last, 0, step)
   }
   return { ok: true, plan: { ...plan, steps, children: { moving, staying }, reopenStatus: input.aiTestingStatus } }
 }
@@ -491,7 +492,7 @@ function planCore(input: LineMoveInput): CoreResult {
       return refuse(
         'needs-rebase',
         `${pr.head} was cut from ${source} and carries commits ${to} does not have (it was cut at ${short(fork.fork)}): a pull request into ${to} would show them with the commits of ${id}.`,
-        `Rebase the branch onto ${to} yourself, then run the command again: git fetch origin, then git rebase --onto origin/${shellWord(to)} ${short(fork.fork)} ${shellWord(pr.head)}, then git push --force-with-lease=refs/heads/${pr.head}:${fork.head ?? '<its commit on origin>'} origin ${shellWord(pr.head)}. The command never rewrites a ticket branch.`
+        `Rebase the branch onto ${to} yourself, then run the command again: git fetch origin, then git rebase --onto origin/${shellWord(to)} ${short(fork.fork)} ${shellWord(pr.head)}, then git push ${shellWord(`--force-with-lease=refs/heads/${pr.head}:${fork.head ?? '<its commit on origin>'}`)} origin ${shellWord(pr.head)}. The command never rewrites a ticket branch.`
       )
     }
     return {
@@ -628,9 +629,11 @@ function planCore(input: LineMoveInput): CoreResult {
         already: replacement !== null
       }
     ]
+    // the milestone comes before the reopening: the guards of AI Testing may refuse the reopening, and the milestone is not theirs to hold back
+    steps.push(milestoneStep())
     if (reopen)
       steps.push({ id: 'ticket', text: `reopen ${id} and move it to ${input.aiTestingStatus}: its work is in a pull request again, and the milestone gate counts open tickets only`, already: false })
-    steps.push(milestoneStep(), commentStep(`comment on ${id}: moved from ${from} to ${milestone.title} (${name} cherry-picked from pull request${merged.length === 1 ? '' : 's'} ${prs})`))
+    steps.push(commentStep(`comment on ${id}: moved from ${from} to ${milestone.title} (${name} cherry-picked from pull request${merged.length === 1 ? '' : 's'} ${prs})`))
     return {
       ok: true,
       plan: {

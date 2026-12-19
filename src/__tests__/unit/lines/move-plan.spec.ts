@@ -2,6 +2,7 @@ import type { BranchRef } from '../../../lines/branches'
 import type { Milestone, MilestoneRead } from '../../../lines/milestones'
 import {
   LINE_MOVE_REFUSALS,
+  MOVE_STEPS,
   conflictRefusal,
   deliveryPatterns,
   moveBranchName,
@@ -236,6 +237,17 @@ describe('planLineMove (#1439)', () => {
       expect(r.remediation).toContain('The command never rewrites a ticket branch')
     })
 
+    it('quotes the whole --force-with-lease word of the push, whatever the name of the branch: it is the developer who runs it', () => {
+      // a branch name can hold `$`, `;`, `&`, `(` and `'`: the lease is one word, quoted as a whole
+      const head = "feature/42-a$b;touch x&(y)'z"
+      const r = refusal({ version: '1.7.0', open: [openPr(50, 'milestone/1.8.0', { head })], git: { forkCheck: () => ({ fork: sha('a'), head: sha('b'), onTarget: false }) } })
+      expect(r.code).toBe('needs-rebase')
+      const lease = `'--force-with-lease=refs/heads/feature/42-a$b;touch x&(y)'\\''z:${sha('b')}'`
+      expect(r.remediation).toContain(`git push ${lease} origin 'feature/42-a$b;touch x&(y)'\\''z'.`)
+      // no unquoted `--force-with-lease=` is left for the shell to cut at the first special character
+      expect(r.remediation.replace(lease, '')).not.toContain('--force-with-lease=')
+    })
+
     it('says it cannot tell when git cannot read the fork point (exit 1)', () => {
       expect(refusal({ version: '1.8.0', open: [openPr(50, 'milestone/1.7.0')], git: { forkCheck: () => ({ fork: null, head: null, onTarget: null }) } })).toMatchObject({ code: 'unknown', exit: 1 })
     })
@@ -314,10 +326,18 @@ describe('planLineMove (#1439)', () => {
       for (const ticket of [{ state: 'closed' as const }, { status: 'Done' }]) {
         const p = plan(squashed({ ticket }))
         expect(p.reopen).toBe(true)
-        expect(stepIds(p)).toEqual(['branch', 'pull-request', 'ticket', 'milestone', 'comment'])
+        // the milestone first: the guards of AI testing may refuse the reopening, and the milestone is not theirs to hold back
+        expect(stepIds(p)).toEqual(['branch', 'pull-request', 'milestone', 'ticket', 'comment'])
         expect(p.steps.find((step) => step.id === 'ticket')?.text).toBe('reopen #42 and move it to AI testing: its work is in a pull request again, and the milestone gate counts open tickets only')
         expect(p.reopenStatus).toBe('AI testing')
       }
+    })
+
+    it('puts the bundled children between the milestone and the reopening, and the reopening last but for the comment', () => {
+      const child: MoveChild = { number: '43', title: 'Child 43', status: 'In progress', bundled: true, milestone: 'v1.8.0' }
+      const p = plan(squashed({ ticket: { state: 'closed' as const }, children: [child] }))
+      expect(stepIds(p)).toEqual(['branch', 'pull-request', 'milestone', 'children', 'ticket', 'comment'])
+      expect(stepIds(p)).toEqual(MOVE_STEPS.filter((id) => stepIds(p).includes(id)))
     })
 
     it('applies several merged pull requests in the order they were merged, on one branch', () => {
