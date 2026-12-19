@@ -271,8 +271,9 @@ publiés ici, à trois conditions :
 ```
 
 La description est un texte venu d'un processus distant : seul son ASCII imprimable est affiché, et les caractères de contrôle, les accents et les caractères qui réordonnent ou cachent du texte sont
-retirés. Un statut dont l'état est illisible est listé comme `unreadable`. `ci.overflow` n'accepte que `github` pour l'instant (en minuscules) : un nom de machine est signalé par
-`sf workflow validate` et les jobs restent sur cet ordinateur, jusqu'à ce que les machines puissent être déclarées. Absente, rien ne déborde et chaque job reste ici.
+retirés. Un statut dont l'état est illisible est listé comme `unreadable`. `ci.overflow` accepte `github` (en minuscules) ou le label d'une machine que `ci.resources.machines` déclare
+(`{ "to": "mac-mini", "when": "loaded" }`) : toute autre cible, `local` compris, est signalée par `sf ci placement` et `sf workflow validate`, et les jobs restent sur cet ordinateur. Absente, rien ne
+déborde et chaque job reste ici. L'endroit où tourne chaque sorte de travail de CI, hors débordement, est `ci.placement` : voir [`sf ci`](/fr/cli/sf-ci#placement).
 
 ## Routage depuis `sf-workflow`
 

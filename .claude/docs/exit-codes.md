@@ -27,6 +27,13 @@ can react uniformly.
 `run` exits with the code of the command it wraps, passed through. Its own codes: `75` (EX_TEMPFAIL) when no slot came in time (`--wait`) or none was free under `--no-wait`, the holders named and a
 retry within the lease keeping the place; `1` when the queue cannot be used (no Git checkout, an unwritable queue directory, no command after `--`, a bad argument).
 
+## The CI placement (`sf ci placement`, `sf ci resources list`, `sf ci policy set`, #1415)
+
+`placement` and `resources list` exit `0` even when the `ci` block has issues: the default is read and the issues are printed with their remediation. `policy set` exits `2`, "said no on purpose", for
+a resource that is not declared, a mode that is not `fixed`, a `resource` that is missing, a `ci` block that does not hold, and a placement nobody validated (no `--yes`, no terminal: the preview is
+printed and nothing is written). It exits `1` when the command cannot be used: no checkout or no `.saasfoundry.json`, a manifest that is not JSON, a `ci` block changed since the preview, or a manifest
+write that is refused (a technical transition in progress, a file that changed under the lock).
+
 ## Rules for new CLIs
 
 1. **Prefer `2` for "the CLI said no on purpose"** — reserve `1` for actual errors. This lets agents recognise a rule refusal and try the remediation path (e.g. add `--bypass-srs <reason>`) without

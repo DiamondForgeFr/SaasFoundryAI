@@ -71,7 +71,8 @@ to 1.2.x the whole file was pasted and the report could not be filed. From 1.3.0
 | `language`, `modules` (every module, with its version and choices), `aiRules`                                                      | Copied                              |
 | `workflow`: tool, template, branches, branch naming, commit format, local CI statuses, status and issue type names                 | Copied                              |
 | `tools`: SRS flags (enabled, backend, whether a root page or a pending ingestion is recorded), tracker, docs and design tool names | Copied                              |
-| `fileHashes`, `unmanagedPaths`, the SRS scan excludes                                                                              | Counted, not copied                 |
+| `ci`: the policy, the resource each kind of work runs on (a machine shows as `machine`), the GitHub plan, the overflow target      | Copied                              |
+| `fileHashes`, `unmanagedPaths`, the SRS scan excludes, the machines of `ci.resources` (their labels name your hardware)            | Counted, not copied                 |
 | `$schema`, the project board URL, SRS page ids and URLs, account names, file paths, hashes                                         | Left out                            |
 | A manifest field this version of the CLI does not know                                                                             | Its name only, under `unlistedKeys` |
 

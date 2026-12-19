@@ -25,6 +25,13 @@ jq -r '.workflow.branchNaming.stream // "stream/{name}"'      .saasfoundry.json 
 # CI overflow — absent means nothing overflows (see "CI overflow" below)
 jq -c '.ci.overflow // null'                                  .saasfoundry.json  # { "to": "github", "when": "loaded" }: where the jobs may go when this computer is loaded
 
+# CI placement — absent means the default shown (see "CI placement" below)
+jq -r '.ci.placement.prReady // "local"'                      .saasfoundry.json  # github | local | <machine label>: where the pull-request-ready check runs
+jq -r '.ci.placement.agentTests // "local"'                   .saasfoundry.json  # where an agent's tests run while it codes
+jq -r '.ci.placement.nightly // "github"'                     .saasfoundry.json  # where the nightly full suites run
+jq -r '.ci.placement.release // "github"'                     .saasfoundry.json  # where the release builds run
+jq -c '.ci.resources.machines // []'                          .saasfoundry.json  # the machines lent to the CI: label, platform, trusted, commitment
+
 # SRS wiring
 jq -r '.tools.srs.enabled'            .saasfoundry.json   # true | false
 jq -r '.tools.srs.backend'            .saasfoundry.json   # notion | atlassian | local-markdown
@@ -154,8 +161,14 @@ jq -r '.language.codeComments // "en"' .saasfoundry.json  # code comments and co
     // Whose scan the project runs, once the developer said so (#1387): "harness" or "project" (it keeps its own). Absent means not asked. Optional.
     "choice": { "scan": "project", "decidedAt": "2026-12-08T09:00:00.000Z" }
   },
-  // Where the CI jobs may run when this computer is loaded (#1456). Optional: absent means nothing overflows. See "CI overflow".
-  "ci": { "overflow": { "to": "github", "when": "loaded" } }
+  // Where each kind of CI work runs (#1415) and where the jobs may go when this computer is loaded (#1456). Optional: absent means the defaults
+  // of "CI placement" and no overflow. See "CI placement" and "CI overflow".
+  "ci": {
+    "resources": { "github": {}, "local": {} },
+    "policy": { "mode": "fixed" },
+    "placement": { "agentTests": "local", "prReady": "local", "nightly": "github", "release": "github" },
+    "overflow": { "to": "github", "when": "loaded" }
+  }
 }
 ```
 
@@ -197,6 +210,36 @@ read from the branches of the repository. MoltenTerm reads these keys and never 
 - **A value that does not hold.** The schema refuses an unknown `sync` or `land`, a pattern without its one placeholder and a malformed stream. The CLI does not run the schema when it reads the
   manifest: a hand-edited value that does not hold is read as its default, and `sf workflow validate` reports it.
 
+## CI placement
+
+A project says where each kind of its CI work runs: the tests an agent runs while it codes (`agentTests`), the check that makes a pull request ready (`prReady`), the nightly full suites (`nightly`)
+and the release builds (`release`). The manifest says **where the work runs, never how to reach the machine**: MoltenTerm and the CLI read these keys, and `sf ci policy set` is the one command that
+writes them (`sf ci placement` shows the result and why, `sf ci resources list` the declared resources).
+
+| Key                                                           | Values                                             | Default when absent                  | What it sets                                                                                     |
+| ------------------------------------------------------------- | -------------------------------------------------- | ------------------------------------ | ------------------------------------------------------------------------------------------------ |
+| `ci.resources.github.plan`                                    | `free`, `pro`, `team`, `enterprise`                | not stated                           | The GitHub plan of the repository's owner. Optional, and only recorded for now                   |
+| `ci.resources.machines[]`                                     | `{ label, platform, trusted, arch?, commitment? }` | no machine                           | A machine the developer lends to the CI                                                          |
+| `ci.policy.mode`                                              | `fixed`, `auto`                                    | `fixed`                              | How the placement is chosen. The schema accepts `auto`; the CLI refuses it until a later release |
+| `ci.policy.resource`                                          | `github`, `local`, a declared machine label        | none                                 | The resource every kind of work runs on under `fixed`                                            |
+| `ci.placement.agentTests`, `.prReady`, `.nightly`, `.release` | `github`, `local`, a declared machine label        | `local`, `local`, `github`, `github` | Where each kind of work runs                                                                     |
+
+- **Absent means the default of its kind.** The defaults are what the project did before the placement existed: the agent's tests and the pull-request-ready check on this computer, the nightly suites
+  and the release builds on GitHub. `sf new` and `sf update` record them (migration `005-declare-ci-placement`, manifest version 5), and a manifest that has not been migrated yet reads the same
+  values, so nothing changes for a project until its owner runs `sf ci policy set`.
+- **`github` and `local` are always resources.** `github` is the repository's own runners and `local` is this computer, whichever one drives the ticket; neither needs a `machines` entry, and `local`
+  is never a machine of the list.
+- **A machine is named, never located or unlocked.** An entry holds a `label`, a `platform` (`linux`, `macos`, `windows`), a `trusted` flag (whether secrets such as signing keys may go there), an
+  optional `arch` (`x64`, `arm64`) and an optional `commitment`: `maxCores`, `maxMemoryGb`, `maxDiskGb`, `lowPriority` and `windows`, a list of `{ days, from, to }` with `from` and `to` as `HH:MM` (a
+  window may cross midnight). No address, host name, user, key or token is ever recorded: how to reach the machine stays in the developer's SSH configuration or the executor's own configuration, and a
+  repository other people clone never holds it. The schema refuses any other key of a machine.
+- **A label** is at most 32 letters and digits joined by one `_` or `-`, never only digits, and has no dot: a host name or an address cannot be one. `github` and `local` are reserved whatever the
+  case, and two labels that differ only by case are the same label.
+- **A value that does not hold.** The CLI does not run the schema when it reads the manifest: a value that does not hold is reported (`sf ci placement`, `sf workflow validate`, with its remediation)
+  and read as the default of its kind, and the stricter gate stays on this computer. A block that is not an object, or a machine that does not hold, is reported whole and never half-read. A key of a
+  machine that the schema does not know is reported by its name, never its value, and the machine stays usable. The schema and the reader part on purpose where draft-07 cannot say it: a resource that
+  is not declared, a duplicated label, a window whose `from` equals its `to`, the mode `auto`, and a key that a later release adds.
+
 ## CI overflow
 
 A project may say where its CI jobs go when the computer that drives the ticket is loaded. The manifest says **where the work may go, never whether the computer is loaded**: SaaSFoundry does not
@@ -208,12 +251,13 @@ measure load, and the executor that runs the jobs (MoltenTerm) decides when the 
 | `ci.overflow.when` | `loaded`                            | no overflow         | The condition: this computer is busy. The only one today                                                 |
 
 - **Absent means nothing overflows.** Every job stays on the computer that drives the ticket. The key is optional and additive, so it ships without a migration (`manifestVersion` is unchanged).
-- **Until `ci.resources` declares machines (#1415), the only target accepted is `github`, in lowercase.** A machine label has the shape the schema holds (at most 32 letters and digits, joined by one
-  `.`, `_` or `-`, never only digits and dots, which is how an address reads), but no machine is declared yet, so the CLI refuses it: `sf workflow validate` reports it, and the jobs stay on this
-  computer. `GitHub` is refused with "did you mean github".
+- **The target is `github`, in lowercase, or the label of a machine that `ci.resources.machines` declares** (see "CI placement"), written as declared. A machine label has the shape the schema holds
+  (at most 32 letters and digits, joined by one `_` or `-`, never only digits, and no dot, which is how an address reads). A target that names no declared machine is refused, `local` included (the
+  overflow goes away from this computer): `sf ci placement` and `sf workflow validate` report it, and the jobs stay on this computer. `GitHub` is refused with "did you mean github", and a label in
+  another case than declared with "did you mean" the declared one.
 - **A value that does not hold.** The schema refuses a missing `to` or `when`, an unknown condition, a malformed target and any other key. The CLI does not run the schema when it reads the manifest:
   an unusable block reads as "nothing overflows", whole (never half-read), and `sf workflow validate` reports it. A key beside `to` and `when` is the one difference: the schema refuses it, and
-  `sf workflow validate` ignores it.
+  `sf workflow validate` ignores it. The schema cannot say that a target names a declared machine, so the reader is the only one to refuse an undeclared one.
 - **Provenance, not placement.** A status published from a run on the overflow target names where it ran in its description (`ran on <where>`), and the gate of `ready-pr` prints it as its publisher
   states it, not verified. The gate does not check it against this key: that belongs to the placement-aware gate (#1417).
 

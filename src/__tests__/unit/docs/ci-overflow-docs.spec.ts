@@ -34,7 +34,7 @@ describe.each([
 
   it('has a section of its own, and a place in the canonical shape and the read snippets', () => {
     expect(page).toContain('\n## CI overflow\n')
-    expect(page).toContain('"ci": { "overflow": { "to": "github", "when": "loaded" } }')
+    expect(page).toContain('"overflow": { "to": "github", "when": "loaded" }')
     expect(page).toContain(`jq -c '.ci.overflow // null'`)
   })
 
@@ -44,20 +44,21 @@ describe.each([
     for (const key of ['ci.overflow.to', 'ci.overflow.when']) expect(row(key)[2]).toBe('no overflow')
   })
 
-  it('says that nothing overflows when the key is absent, that it needs no migration, and that only github is accepted for now', () => {
+  it('says that nothing overflows when the key is absent, that it needs no migration, and that the target is github or a declared machine', () => {
     const text = flat(file)
     expect(text).toContain('**Absent means nothing overflows.**')
     expect(text).toContain('ships without a migration')
-    expect(text).toContain('the only target accepted is `github`')
+    expect(text).toContain('target is `github`, in lowercase, or the label of a machine that `ci.resources.machines` declares')
+    expect(text).toContain('`local` included')
     expect(text).toContain('SaaSFoundry does not measure load')
   })
 
-  it('says where the schema and `sf workflow validate` part: a key beside to and when, a target that is not lowercase github, the shape of a label', () => {
+  it('says where the schema and `sf workflow validate` part: a key beside to and when, a target that is not lowercase github, a machine that is not declared, the shape of a label', () => {
     const text = flat(file)
     expect(text).toContain('the schema refuses it, and `sf workflow validate` ignores it')
     expect(text).toContain('`GitHub` is refused with "did you mean github"')
-    expect(text).toContain(`at most ${CI_OVERFLOW_TARGET_MAX_LENGTH} letters and digits`)
-    expect(text).toContain('never only digits and dots')
+    expect(text).toContain('the reader is the only one to refuse an undeclared one')
+    expect(text).toContain(`at most ${CI_OVERFLOW_TARGET_MAX_LENGTH} letters and digits, joined by one \`_\` or \`-\`, never only digits, and no dot`)
   })
 
   it('agrees with the reader on what the example declares', () => {

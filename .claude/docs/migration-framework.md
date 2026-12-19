@@ -40,7 +40,10 @@ export interface ManifestMigration {
    - `before.json` — a manifest at the `from` shape
    - `after.json` — the same manifest after `up()` runs The harness in `src/__tests__/unit/migrations/golden-fixtures.spec.ts` picks them up automatically.
 6. Run `npm run test:pre-commit` to validate the chain end-to-end.
-7. Run `npm run test:docker -- --scenario migration-v0-to-current` to exercise the full dispatcher inside a generated project.
+7. Add the case to `src/__tests__/integration/commands/update.spec.ts` (a project at the `from` version is migrated by `sf update`, `--dry-run` lists the step and writes nothing, a second run is a
+   no-op), and move the drift guard in `src/__tests__/unit/migrations/drift-guard.spec.ts` to the new target version. A migration that changes what `sf new` writes also changes the shared helper that
+   builds that shape (for `005-declare-ci-placement` it is `defaultCiBlock()` in `src/ci/placement.ts`, used by the migration, by `sf new` and by legacy adoption), so that a new project and a migrated
+   one hold the same value.
 
 ### Worked example — renaming a manifest field
 
@@ -184,6 +187,9 @@ src/migrations/
 ├── manifest/
 │   ├── 001-add-schema-url.ts
 │   ├── 002-restructure-email.ts
+│   ├── 003-classify-harness-capability.ts
+│   ├── 004-ticket-scoped-branch-naming.ts
+│   ├── 005-declare-ci-placement.ts
 │   ├── index.ts            # exports `manifestMigrations` array
 │   ├── registry.ts         # `runManifestMigrations`, `targetManifestVersion`
 │   └── types.ts            # `ManifestMigration`
