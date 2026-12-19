@@ -83,8 +83,9 @@ a suggestion.
 | `routing <adjust\|promote\|report\|reset>`                           | Adjusts the routing from those outcomes, shares a move, reports the outcomes, undoes a move.                 |
 | `guard --host <claude-code\|codex>`                                  | Run by the `PreToolUse` hook: refuses the tool calls an agent must not make on its own.                      |
 | `shell-guard <refuse\|warn\|off\|status>`                            | Records or reads what the guard does with a shell line that is not one plain command.                        |
+| `kimi-pool install [--dry-run] [--yes]`                              | Writes the missing `sf-*` model aliases into your Kimi Code `config.toml`, after a backup (see Kimi Code).   |
 
-All commands accept `--json`. `list` is read-only and reports runtime discovery as `not-checked`.
+All commands accept `--json`, except `kimi-pool install`, which prints the change. `list` is read-only and reports runtime discovery as `not-checked`.
 
 ## Adopting an existing repository
 
@@ -374,14 +375,15 @@ Kimi Code is routed by its profile and the grid (`routing: { vendor: "moonshot",
   | `sf-k3-1-pro-high` | `k3.1-pro`, `high`        | `build`, `fix`, `plan` |
   | `sf-k3-1-pro-max`  | `k3.1-pro`, `max`         | `terminal`             |
 
-- **sf never writes your Kimi Code configuration.** Your `~/.kimi-code/config.toml` (or `$KIMI_CODE_HOME/config.toml`) holds your credentials and your pool, and belongs to you. The CLI only **reads**
-  it, to learn the key names of `[secondary_model.models]` and, when a snippet needs them, the `provider`, `max_context_size` and `capabilities` of your entry for the same model; it never reads a
-  value such as an `api_key` into anything it prints. When an alias is missing from your pool, `sf agents route` prints the TOML to paste on stderr, and `sf agents enable`, `replace` and `refresh` say
-  the same in a warning (and in the `report.warnings` of `--json`). The snippet gives the `[models.<alias>]` tables first, because a pool key that points at no entry makes Kimi Code fail at start,
-  then the lines to add **under your existing** `[secondary_model.models]` table, never a second header for it. A pool you have not declared yet gets the `[secondary_model]` and
-  `[secondary_model.models]` tables whole, with a placeholder for the `default_model` that must be one of its keys. A config that cannot be read (not a file, not UTF-8 text, larger than 1 MiB) is
-  `unknown`: the route still names the alias, and the snippet is printed as if nothing were declared. If `[secondary_model].default_effort` is set it outranks the effort of every alias, and the CLI
-  says so. With a single-entry pool Kimi Code does not advertise the `model` parameter at all.
+- **Declaring the aliases: `sf agents kimi-pool install` (#1331).** Your `~/.kimi-code/config.toml` (or `$KIMI_CODE_HOME/config.toml`) holds your credentials and your pool. `sf agents route` and
+  `sf agents refresh` only **read** it: when an alias is missing from your pool, they warn and name this command. The command writes the missing `[models.<alias>]` tables and the keys of
+  `[secondary_model.models]` (creating `[secondary_model]` with a `default_model` that is one of its keys when there is none). It first copies the file to `config.toml.<timestamp>.bak` next to it,
+  shows the change, and asks; `--dry-run` only shows it, and without a terminal to ask in it refuses (exit 2) unless you pass `--yes`. It never changes an existing table, a provider or a credential,
+  never sets `default_effort` on the pool, and deletes nothing: an `sf-*` alias no route uses any more is reported. A table is never invented: its provider and `max_context_size` are copied from your
+  entry of the same model, so a model with no entry in your config is refused with the request to add one first. It ends by printing `aliasPool: present`, and a second run changes nothing. It needs no
+  MoltenTerm. A config that cannot be read (not a file, not UTF-8 text, larger than 1 MiB) or whose pool is written in a form it does not edit (an inline table, dotted keys) is refused with the
+  snippet to paste by hand, which `sf agents route` still prints. If `[secondary_model].default_effort` is set it outranks the effort of every alias, and the CLI says so. With a single-entry pool Kimi
+  Code does not advertise the `model` parameter at all.
 - **Worktrees opened with git, like Codex.** The profile says `worktrees: manual`: a Kimi Code lead with delegation `allowed` opens one worktree per ticket with git (`git fetch origin`, then
   `git worktree add <path> -b <branch> origin/<workingBranch>`) and delegates the ticket to its `sf-<tier>` agent there, so each Kimi tier agent carries the same whole-ticket delivery line as the
   Claude Code and Codex ones. This is decided from the profile data, with no branch for Kimi Code in the renderer. Until #1332 the profile said `worktrees: none` and a Kimi lead built tickets in the

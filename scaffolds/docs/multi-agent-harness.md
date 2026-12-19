@@ -148,9 +148,9 @@ Kimi Code differs from the other two hosts in four ways:
 - **A model alias per call.** An `Agent` call passes `model: <alias>`, a key of the `[secondary_model.models]` pool in your own `~/.kimi-code/config.toml` (or `$KIMI_CODE_HOME/config.toml`). The route
   names it: `kimi: k3.1-pro, effort high, alias sf-k3-1-pro-high`, and `--json` adds `alias` and `aliasPool`. The alias is `sf-<model>-<effort>` with a dot in the model name written as `-`. Pass it exactly
   as the route prints it: it is the one exception to "never name a model".
-- **sf never writes your Kimi Code configuration.** It reads the key names of your pool and, when an alias is missing, prints the TOML to paste (the `[models.<alias>]` tables, then the lines to add under
-  your existing `[secondary_model.models]` table, never a second header): on stderr for `sf agents route`, as a warning for `sf agents enable`, `replace` and `refresh`. If
-  `[secondary_model].default_effort` is set, it outranks the effort of every alias.
+- **Declare the aliases with `sf agents kimi-pool install`.** It adds the missing `[models.<alias>]` tables and pool keys to your Kimi Code configuration, after a backup, and asks first (`--dry-run`
+  shows the change, `--yes` writes without asking). It never changes an existing table or a credential. When an alias is missing, `sf agents route` (stderr), `enable`, `replace` and `refresh` (warnings)
+  name this command. If `[secondary_model].default_effort` is set, it outranks the effort of every alias.
 - **Sub-tasks in the current worktree only.** Kimi Code has no worktree tool the harness uses, so a delegation to it is limited to sub-tasks of the current worktree until a whole-ticket worktree run is
   verified, and each tier agent says so. A refused or failed route is never worked around by starting another coding agent's CLI or a background session of another host.
 

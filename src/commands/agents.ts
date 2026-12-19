@@ -13,6 +13,7 @@ import { issueRoutes, loadRoutingState, type IssuedRoute } from '../harness/rout
 import { aliasAdvice, aliasSpecs, aliasStatus, readAliasPool, type AliasAdvice, type AliasPool } from '../harness/kimi-alias-pool'
 import { resolveRouteFacts, type RouteFacts } from '../harness/ticket-labels'
 import { registerGuardCommand } from './agents.guard'
+import { registerKimiPoolCommands } from './agents.kimi-pool'
 import { registerOutcomeCommands } from './agents.outcome'
 import { registerRoutingCommands } from './agents.routing'
 import { registerShellGuardCommand } from './agents.shell-guard'
@@ -130,8 +131,9 @@ async function routeTask(options: AgentCommandOptions): Promise<void> {
 }
 
 /**
- * What a route says about the model alias of a host that binds the model per call, on stderr: the pool of the developer's
- * Kimi Code configuration is read-only, so an alias that is not declared there comes with the TOML to paste, never with a write.
+ * What a route says about the model alias of a host that binds the model per call, on stderr. A route only reads the pool of
+ * the developer's Kimi Code configuration: an alias it does not declare names `sf agents kimi-pool install`, which writes it
+ * (#1331), and the snippet stays for the case the install refuses.
  */
 function writeAliasAdvice(routes: readonly IssuedRoute[], pool: AliasPool | undefined): void {
   if (!pool) return
@@ -144,7 +146,7 @@ function writeAliasAdvice(routes: readonly IssuedRoute[], pool: AliasPool | unde
       aliasStatus(pool, route.alias) === 'unknown'
         ? `sf cannot tell whether the model alias ${route.alias} is declared in ${pool.source}`
         : `the model alias ${route.alias} is not declared in ${pool.source}, so a Kimi Code Agent call with it fails`
-    process.stderr.write(`Warning: ${cause}. Declare it by pasting this (sf never writes your Kimi Code configuration):\n${advice.snippet}`)
+    process.stderr.write(`Warning: ${cause}. Declare it with sf agents kimi-pool install (it backs up the file, shows the change and asks first), or paste this by hand:\n${advice.snippet}`)
   }
 }
 
@@ -163,7 +165,9 @@ async function kimiAliasWarnings(configuredAgents: readonly string[], conflicts:
     return [
       ...advice.warnings,
       ...(advice.snippet
-        ? [`Kimi Code model aliases of the sf-<tier> agents to declare in ${pool.source}: ${aliases}. A delegation that passes an alias which is not declared fails.\n${advice.snippet.trimEnd()}`]
+        ? [
+            `Kimi Code model aliases of the sf-<tier> agents to declare in ${pool.source}: ${aliases}. A delegation that passes an alias which is not declared fails. Run sf agents kimi-pool install to declare them (it backs up the file and asks first), or paste this by hand:\n${advice.snippet.trimEnd()}`
+          ]
         : [])
     ]
   } catch (error) {
@@ -434,4 +438,5 @@ export function registerAgentCommands(command: Command): void {
   registerGuardCommand(command)
   registerShellGuardCommand(command)
   registerRoutingCommands(command)
+  registerKimiPoolCommands(command)
 }
