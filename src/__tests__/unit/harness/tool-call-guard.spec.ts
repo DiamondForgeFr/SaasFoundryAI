@@ -253,7 +253,20 @@ describe('evaluateToolCall', () => {
       ['line-move', 'a dry run named as the value of another option', 'sf workflow line move 1439 1.8.0 --timeout=--dry-run'],
       ['line-move', 'a double dash after workflow', 'sf workflow -- line move 1439 1.8.0'],
       ['line-move', 'a double dash before the verb', 'sf workflow line -- move 1439 1.8.0'],
-      ['line-move', 'a dry run that follows a double dash is an operand', 'sf workflow line move 1439 1.8.0 -- --dry-run']
+      ['line-move', 'a dry run that follows a double dash is an operand', 'sf workflow line move 1439 1.8.0 -- --dry-run'],
+      // R9 (#1440): a line is landed by the developer's session: a real run pushes a line with a lease, opens a pull request, retargets others and deletes a branch
+      ['line-land', 'a landing', 'sf workflow line land 1.7.0'],
+      ['line-land', 'a landing by branch', 'sf workflow line land milestone/1.7.0'],
+      ['line-land', 'a landing of a stream', 'sf workflow line land --stream skylode'],
+      ['line-land', 'a landing with a ticket and a time limit', 'sf workflow line land 1.7.0 --ticket 1440 --timeout 30'],
+      ['line-land', 'npx', 'npx saasfoundryai workflow line land 1.7.0'],
+      ['line-land', 'node', 'node bin/sf.js workflow line land 1.7.0'],
+      ['line-land', 'the installed binary', './node_modules/.bin/saasfoundryai workflow line land 1.7.0'],
+      ['line-land', 'a flag that only looks like the dry run', 'sf workflow line land 1.7.0 --dry-run=no'],
+      ['line-land', 'a dry run named as the value of another option', 'sf workflow line land 1.7.0 --timeout=--dry-run'],
+      ['line-land', 'a double dash after workflow', 'sf workflow -- line land 1.7.0'],
+      ['line-land', 'a double dash before the verb', 'sf workflow line -- land 1.7.0'],
+      ['line-land', 'a dry run that follows a double dash is an operand', 'sf workflow line land 1.7.0 -- --dry-run']
     ]
 
     it.each(cases)('refuses %s (%s) from a delegated agent', (expected, _name, command) => {
@@ -308,6 +321,12 @@ describe('evaluateToolCall', () => {
       ['the plan of a move, the option first', 'sf workflow line move --dry-run 1439 1.8.0'],
       ['the plan of a move through npx', 'npx saasfoundryai workflow line move 1439 1.8.0 --dry-run'],
       ['text that mentions the move', 'git log --grep="workflow line move"'],
+      // #1440 — what a landing would do is read with its dry run, in any position
+      ['the plan of a landing', 'sf workflow line land 1.7.0 --dry-run'],
+      ['the plan of a landing, the option first', 'sf workflow line land --dry-run 1.7.0'],
+      ['the plan of a stream landing', 'sf workflow line land --stream skylode --dry-run'],
+      ['the plan of a landing through npx', 'npx saasfoundryai workflow line land 1.7.0 --dry-run'],
+      ['text that mentions the landing', 'git log --grep="workflow line land"'],
       ['another sync', 'sf workflow sync my-template'],
       ['another subcommand of line', 'sf workflow line help'],
       ['another create', 'sf workflow create my-template']
@@ -463,10 +482,21 @@ describe('evaluateToolCall', () => {
       expect(reason).not.toContain('syncs the lines')
     })
 
+    // #1440 — a landing pushes a line, opens a pull request, retargets others and deletes a branch: the reason says so, names the way to read the plan, and sends nothing round the guard
+    it('leave the landing of a line to the developer, and name --dry-run as the way to read the plan', () => {
+      const reason = reasonOf(delegated('sf workflow line land 1.7.0'))
+      expect(reason).toContain('a delegated agent never lands a line')
+      expect(reason).toContain('Stop, report which line is done, and ask')
+      expect(reason).toContain('--dry-run')
+      expect(reason).not.toMatch(/--no-verify|SF_WORKFLOW_BYPASS|unset/)
+      expect(reason).not.toContain('moves a ticket')
+    })
+
     it('word each command of the line family on its own, from one table', () => {
       expect(reasonOf(delegated('sf workflow line create --milestone 1.8.0'))).not.toContain('syncs the lines')
       expect(reasonOf(delegated('sf workflow line sync'))).toContain('sf workflow line sync')
       expect(reasonOf(delegated('sf workflow line move 1439 1.8.0'))).toContain('sf workflow line move')
+      expect(reasonOf(delegated('sf workflow line land 1.7.0'))).toContain('sf workflow line land')
       expect(reasonOf(delegated('sf workflow line create --milestone 1.8.0'))).toContain('sf workflow line create')
     })
 
