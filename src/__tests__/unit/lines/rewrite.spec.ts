@@ -18,6 +18,7 @@ import {
   isPlainBranchName,
   isShallowClone,
   leasePushArgs,
+  newBranchPushArgs,
   openRewriteSession,
   pruneStaleRewrites,
   readDefaultBranch,
@@ -228,7 +229,35 @@ describe('the arguments of a push', () => {
     for (const bad of ['--receive-pack=touch /tmp/x', '-o', '', '--upload-pack=x']) {
       expect(() => leasePushArgs(bad, [{ branch: 'milestone/1.7.0', sha: SHA_A, expected: SHA_B }], policy)).toThrow(/starts with "-"/)
       expect(() => fastForwardPushArgs(bad, [{ branch: 'milestone/1.7.0', sha: SHA_A, expected: SHA_B }], policy)).toThrow(/starts with "-"/)
+      expect(() => newBranchPushArgs(bad, { branch: 'milestone/1.7.0', sha: SHA_A }, policy)).toThrow(/starts with "-"/)
     }
+  })
+
+  // #1439 — the push that creates a branch: an empty expected value is the lease that says "the ref must not exist", so git itself refuses what is there
+  describe('the push of a new branch', () => {
+    const creating = policyOf(['feature/42-thing-1.7.0'])
+
+    it('creates the ref only if it does not exist: the lease has an empty expected value, and there is no force and no "+"', () => {
+      const args = newBranchPushArgs(url, { branch: 'feature/42-thing-1.7.0', sha: SHA_A }, creating)
+
+      expect(args).toEqual(['push', '--no-verify', '--atomic', '--porcelain', url, `${SHA_A}:refs/heads/feature/42-thing-1.7.0`, '--force-with-lease=refs/heads/feature/42-thing-1.7.0:'])
+      expect(args.filter((arg) => arg === '--force' || arg === '-f' || arg.startsWith('+') || arg === '--force-with-lease')).toEqual([])
+    })
+
+    it.each([
+      ['the working branch', 'develop'],
+      ['the release branch', 'master'],
+      ['a release line', 'rc-1.6.0'],
+      ['an option', '--delete'],
+      ['a refspec', '+feature/42-x'],
+      ['a branch that was never listed', 'feature/43-other']
+    ])('refuses %s, before git is asked anything', (_name, branch) => {
+      expect(() => newBranchPushArgs(url, { branch, sha: SHA_A }, policyOf(['feature/42-thing-1.7.0', branch === 'feature/43-other' ? 'feature/44-x' : branch]))).toThrow(RewriteRefusal)
+    })
+
+    it('refuses a commit that is not a full commit name', () => {
+      for (const sha of ['', 'abc1234', 'origin/develop', `${SHA_A} --force`]) expect(() => newBranchPushArgs(url, { branch: 'feature/42-thing-1.7.0', sha }, creating)).toThrow(RewriteRefusal)
+    })
   })
 })
 
@@ -509,6 +538,111 @@ describe('the engine on real git', () => {
     expect(existsSync(path.join(rewriting.dir, 'repo', '.git', 'MERGE_HEAD'))).toBe(false)
   })
 
+  // #1439 — the work of a ticket merged on a later line is applied again on a new branch of an earlier one, in the scratch repository: a conflict is found before anything is pushed
+  describe('applying merged work again on another line (cherry-pick)', () => {
+    /** milestone/1.7.0 holds m17.txt; milestone/1.8.0 holds m18.txt and the squash of a ticket (ticket.txt). Returns the squash commit. */
+    const lines = (ticketContent = 'the work\n', onSeven?: { file: string; content: string }): string => {
+      git(['checkout', '-q', '-b', 'milestone/1.7.0', 'develop'])
+      fixture.repo.commit('m17.txt')
+      if (onSeven !== undefined) fixture.repo.commit(onSeven.file, onSeven.content)
+      git(['push', '-q', 'origin', 'milestone/1.7.0'])
+      git(['checkout', '-q', '-b', 'milestone/1.8.0', 'develop'])
+      fixture.repo.commit('m18.txt')
+      const squash = fixture.repo.commit('ticket.txt', ticketContent)
+      git(['push', '-q', 'origin', 'milestone/1.8.0'])
+      git(['checkout', '-q', 'develop'])
+      git(['fetch', '-q', 'origin'])
+      return squash
+    }
+    const inScratch = (rewriting: RewriteSession, args: string[]): string => execFileSync('git', args, { cwd: path.join(rewriting.dir, 'repo'), env: fixture.env, encoding: 'utf8' }).trim()
+
+    it('makes a branch at the tip of the line, with the commit applied on it and its message naming where it came from', () => {
+      const squash = lines()
+      const target = sha('origin/milestone/1.7.0')
+      const rewriting = open(['feature/42-thing-1.7.0'])
+
+      const picked = rewriting.cherryPick({ branch: 'feature/42-thing-1.7.0', onto: target, commits: [squash] })
+
+      expect(picked.kind).toBe('ok')
+      const tip = picked.kind === 'ok' ? picked.tip : ''
+      expect(rewriting.tip('feature/42-thing-1.7.0')).toBe(tip)
+      expect(inScratch(rewriting, ['rev-parse', `${tip}^`])).toBe(target)
+      expect(inScratch(rewriting, ['log', '-1', '--format=%B', tip])).toContain(`(cherry picked from commit ${squash})`)
+      expect(inScratch(rewriting, ['ls-tree', '-r', '--name-only', tip]).split('\n')).toEqual(expect.arrayContaining(['m17.txt', 'ticket.txt']))
+      expect(inScratch(rewriting, ['ls-tree', '-r', '--name-only', tip])).not.toContain('m18.txt')
+    })
+
+    it('applies several commits in the order they are given, one commit each', () => {
+      const first = lines()
+      git(['checkout', '-q', 'milestone/1.8.0'])
+      const second = fixture.repo.commit('second.txt')
+      git(['push', '-q', 'origin', 'milestone/1.8.0'])
+      git(['checkout', '-q', 'develop'])
+      git(['fetch', '-q', 'origin'])
+      const target = sha('origin/milestone/1.7.0')
+      const rewriting = open(['feature/42-thing-1.7.0'])
+
+      const picked = rewriting.cherryPick({ branch: 'feature/42-thing-1.7.0', onto: target, commits: [first, second] })
+
+      expect(picked.kind).toBe('ok')
+      const tip = picked.kind === 'ok' ? picked.tip : ''
+      expect(inScratch(rewriting, ['rev-list', '--count', `${target}..${tip}`])).toBe('2')
+      expect(inScratch(rewriting, ['log', '--format=%s', `${target}..${tip}`]).split('\n')).toEqual(['chore: second.txt', 'chore: ticket.txt'])
+    })
+
+    it('reports a conflict with its files and the commit, aborts it, and leaves the branch at the line: nothing was written anywhere', () => {
+      const squash = lines('the work\n', { file: 'ticket.txt', content: 'another version\n' })
+      const target = sha('origin/milestone/1.7.0')
+      const rewriting = open(['feature/42-thing-1.7.0'])
+
+      const picked = rewriting.cherryPick({ branch: 'feature/42-thing-1.7.0', onto: target, commits: [squash] })
+
+      expect(picked).toEqual({ kind: 'conflict', files: ['ticket.txt'], commit: squash, subject: 'chore: ticket.txt' })
+      expect(existsSync(path.join(rewriting.dir, 'repo', '.git', 'CHERRY_PICK_HEAD'))).toBe(false)
+      expect(rewriting.tip('feature/42-thing-1.7.0')).toBe(target)
+      expect(originGit(['for-each-ref', 'refs/heads/feature/42-thing-1.7.0'])).toBe('')
+    })
+
+    it('says an empty pick is a failure rather than a conflict: the change is there already', () => {
+      const squash = lines()
+      git(['checkout', '-q', 'milestone/1.7.0'])
+      fixture.repo.commit('ticket.txt', 'the work\n')
+      git(['push', '-q', 'origin', 'milestone/1.7.0'])
+      git(['checkout', '-q', 'develop'])
+      git(['fetch', '-q', 'origin'])
+      const rewriting = open(['feature/42-thing-1.7.0'])
+
+      const picked = rewriting.cherryPick({ branch: 'feature/42-thing-1.7.0', onto: sha('origin/milestone/1.7.0'), commits: [squash] })
+
+      expect(picked).toMatchObject({ kind: 'failed' })
+      expect(existsSync(path.join(rewriting.dir, 'repo', '.git', 'CHERRY_PICK_HEAD'))).toBe(false)
+    })
+
+    it('stays usable after a conflict, and never touches the checkout or its branches', () => {
+      const squash = lines('the work\n', { file: 'ticket.txt', content: 'another version\n' })
+      const before = heads()
+      const rewriting = open(['feature/42-thing-1.7.0'])
+
+      expect(rewriting.cherryPick({ branch: 'feature/42-thing-1.7.0', onto: sha('origin/milestone/1.7.0'), commits: [squash] }).kind).toBe('conflict')
+      expect(rewriting.cherryPick({ branch: 'feature/42-thing-1.7.0', onto: sha('origin/milestone/1.7.0'), commits: [squash] }).kind).toBe('conflict')
+
+      expect(heads()).toBe(before)
+      expect(git(['rev-parse', '--abbrev-ref', 'HEAD'])).toBe('develop')
+      expect(git(['status', '--porcelain'])).toBe('')
+    })
+
+    it('refuses what is not a full commit name, no commit at all, and a branch the policy does not list', () => {
+      const squash = lines()
+      const target = sha('origin/milestone/1.7.0')
+      const rewriting = open(['feature/42-thing-1.7.0'])
+
+      expect(rewriting.cherryPick({ branch: 'feature/42-thing-1.7.0', onto: 'origin/milestone/1.7.0', commits: [squash] })).toMatchObject({ kind: 'failed' })
+      expect(rewriting.cherryPick({ branch: 'feature/42-thing-1.7.0', onto: target, commits: ['HEAD'] })).toMatchObject({ kind: 'failed' })
+      expect(rewriting.cherryPick({ branch: 'feature/42-thing-1.7.0', onto: target, commits: [] })).toEqual({ kind: 'failed', message: 'There is no commit to apply.' })
+      expect(rewriting.cherryPick({ branch: 'feature/43-other', onto: target, commits: [squash] })).toMatchObject({ kind: 'failed' })
+    })
+  })
+
   describe('what it leaves alone', () => {
     it('never moves a local branch of the checkout, even one that sits inside the range a rebase replays, and never moves the checkout', () => {
       const { base } = train()
@@ -735,6 +869,61 @@ describe('the engine on real git', () => {
 
       expect(refused).toMatchObject({ ok: false, kind: 'lease' })
       expect(originGit(['rev-parse', 'refs/heads/milestone/1.7.0'])).toBe(develop)
+    })
+
+    // #1439 — a branch is created with the work of a ticket applied again, only if nobody has made it meanwhile, and nothing else on origin moves
+    describe('a new branch', () => {
+      const prepared = (): { rewriting: RewriteSession; tip: string } => {
+        git(['checkout', '-q', '-b', 'milestone/1.7.0', 'develop'])
+        fixture.repo.commit('m17.txt')
+        git(['push', '-q', 'origin', 'milestone/1.7.0'])
+        git(['checkout', '-q', '-b', 'milestone/1.8.0', 'develop'])
+        const squash = fixture.repo.commit('ticket.txt')
+        git(['push', '-q', 'origin', 'milestone/1.8.0'])
+        git(['checkout', '-q', 'develop'])
+        git(['fetch', '-q', 'origin'])
+        const rewriting = open(['feature/42-thing-1.7.0'])
+        const picked = rewriting.cherryPick({ branch: 'feature/42-thing-1.7.0', onto: sha('origin/milestone/1.7.0'), commits: [squash] })
+        return { rewriting, tip: picked.kind === 'ok' ? picked.tip : '' }
+      }
+
+      it('creates the branch on origin at the commit of the scratch repository, touches no other ref, and leaves the objects on origin for real', () => {
+        const { rewriting, tip } = prepared()
+        const others = originGit(['for-each-ref', '--format=%(refname) %(objectname)', 'refs/heads'])
+
+        expect(rewriting.pushNewBranch({ branch: 'feature/42-thing-1.7.0', sha: tip })).toEqual({ ok: true })
+
+        expect(originGit(['rev-parse', 'refs/heads/feature/42-thing-1.7.0'])).toBe(tip)
+        expect(originGit(['for-each-ref', '--format=%(refname) %(objectname)', 'refs/heads'])).toBe(`${others}\nrefs/heads/feature/42-thing-1.7.0 ${tip}`.split('\n').sort().join('\n'))
+        rewriting.close()
+        expect(originGit(['cat-file', '-t', tip])).toBe('commit')
+        expect(originGit(['fsck', '--connectivity-only', '--no-dangling'])).not.toContain('missing')
+      })
+
+      it('refuses, with the lease, a branch that somebody created since it was read, and changes nothing on origin', () => {
+        const { rewriting, tip } = prepared()
+        beforePush = () => {
+          git(['push', '-q', 'origin', 'develop:refs/heads/feature/42-thing-1.7.0'])
+        }
+
+        const pushed = rewriting.pushNewBranch({ branch: 'feature/42-thing-1.7.0', sha: tip })
+
+        expect(pushed).toMatchObject({ ok: false, kind: 'lease' })
+        expect(originGit(['rev-parse', 'refs/heads/feature/42-thing-1.7.0'])).toBe(sha('develop'))
+      })
+
+      it('refuses a branch the policy forbids, and runs no git for it', () => {
+        const { rewriting, tip } = prepared()
+        let asked = 0
+        beforePush = () => (asked += 1)
+
+        for (const branch of ['develop', 'master', 'rc-1.6.0', 'milestone/1.7.0']) {
+          expect(rewriting.pushNewBranch({ branch, sha: tip })).toMatchObject({ ok: false, kind: 'failed' })
+        }
+
+        expect(asked).toBe(0)
+        expect(originGit(['rev-parse', 'refs/heads/develop'])).toBe(sha('origin/develop'))
+      })
     })
   })
 

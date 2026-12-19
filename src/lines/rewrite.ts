@@ -181,6 +181,12 @@ export interface FastForwardPush {
   expected: string
 }
 
+export interface NewBranchPush {
+  branch: string
+  /** The commit the new branch is created at. */
+  sha: string
+}
+
 /** Arguments of a push that no caller may produce: they rewrite, delete or mirror without a lease on a commit that was read. */
 const FORBIDDEN_PUSH_FLAGS = /^(--force|-f|--mirror|--delete|-d|--prune|--no-force-with-lease|--force-if-includes|--tags|--all)(=|$)|^-[a-zA-Z]*f[a-zA-Z]*$/
 
@@ -256,6 +262,25 @@ export function fastForwardPushArgs(url: string, refs: FastForwardPush[], policy
     ...refs.map((ref) => `${ref.sha}:refs/heads/${ref.branch}`),
     ...refs.map((ref) => `--force-with-lease=refs/heads/${ref.branch}:${ref.expected}`)
   ]
+  assertSafePushArgs(args)
+  return args
+}
+
+/**
+ * The arguments of the push that creates a branch (`line move`, #1439): `--force-with-lease=refs/heads/<branch>:` with an empty expected value
+ * means "the ref must not exist", so git itself refuses a branch somebody created since it was read, and nothing that exists is ever moved. The
+ * branch goes through `assertRewritable` like every other: the deny-list (working, PR-target, release and default branches, every release line)
+ * holds for a new name too.
+ *
+ * `--no-verify`: the commits were replayed from content that was merged and reviewed already, and go to a draft pull request, whose local CI
+ * is what validates them. A project's `pre-push` runs as a person pushing their own work (it asks questions on a terminal, and its branch guard
+ * only knows the ticket and the long-lived names, not the line patterns).
+ */
+export function newBranchPushArgs(url: string, ref: NewBranchPush, policy: RewritePolicy): string[] {
+  assertPushUrl(url)
+  assertRewritable(ref.branch, policy)
+  assertObject(`the new commit of ${ref.branch}`, ref.sha)
+  const args = ['push', '--no-verify', '--atomic', '--porcelain', url, `${ref.sha}:refs/heads/${ref.branch}`, `--force-with-lease=refs/heads/${ref.branch}:`]
   assertSafePushArgs(args)
   return args
 }
@@ -417,7 +442,18 @@ export type RebaseResult = { kind: 'ok'; tip: string; moved: MovedRef[] } | { ki
 
 export type MergeResult = { kind: 'ok'; tip: string; changed: boolean } | { kind: 'conflict'; files: string[]; commit: string | null; subject: string | null } | { kind: 'failed'; message: string }
 
+export type CherryPickResult = { kind: 'ok'; tip: string } | { kind: 'conflict'; files: string[]; commit: string | null; subject: string | null } | { kind: 'failed'; message: string }
+
 export type PushResult = { ok: true } | { ok: false; kind: 'lease' | 'rejected' | 'failed'; message: string }
+
+export interface CherryPickRequest {
+  /** The branch to make: it does not exist in the session yet. */
+  branch: string
+  /** The commit it starts at (the tip of the line the work goes to, as origin has it). */
+  onto: string
+  /** The commits applied on it, in order, each with `-x` so that its message names the commit it came from. Merge commits are never given. */
+  commits: string[]
+}
 
 export interface RebaseRequest {
   /** A branch of the session (`seed` made it). */
@@ -461,6 +497,10 @@ export interface RewriteSession {
   tip(branch: string): string | null
   rebase(request: RebaseRequest): RebaseResult
   merge(request: MergeRequest): MergeResult
+  /** Makes a branch at `onto` and applies commits on it (`git cherry-pick -x`); a conflict is aborted and reported, the branch is left where it was. */
+  cherryPick(request: CherryPickRequest): CherryPickResult
+  /** Creates a branch of the session on origin, only if it does not exist there (the lease of an empty expected value). The commits come from `tip`. */
+  pushNewBranch(ref: NewBranchPush): PushResult
   /** Pushes rewritten branches, all or none, each with its lease. The commits come from `tip`. */
   pushLeases(refs: LeasePush[]): PushResult
   /** Pushes branches that move forward only. */
@@ -765,6 +805,36 @@ export function openRewriteSession(options: OpenRewriteOptions): { ok: true; ses
       }
       const done = tip(request.branch)
       return done === null ? { kind: 'failed', message: `${request.branch} is gone after the merge.` } : { kind: 'ok', tip: done, changed: done !== was }
+    },
+
+    cherryPick(request) {
+      try {
+        assertObject('the commit to start from', request.onto)
+        for (const commit of request.commits) assertObject('the commit to apply', commit)
+      } catch (error) {
+        return { kind: 'failed', message: error instanceof Error ? error.message : String(error) }
+      }
+      if (request.commits.length === 0) return { kind: 'failed', message: 'There is no commit to apply.' }
+      const seeded = session.seed(request.branch, request.onto)
+      if (!seeded.ok) return { kind: 'failed', message: seeded.message }
+      const switched = scratch(['checkout', '--quiet', request.branch])
+      if (switched.status !== 0) return { kind: 'failed', message: failure(switched, `${request.branch} could not be checked out`) }
+      for (const commit of request.commits) {
+        const picked = scratch(['cherry-pick', '-x', commit])
+        if (picked.status === 0) continue
+        if (!existsSync(path.join(work, '.git', 'CHERRY_PICK_HEAD'))) return { kind: 'failed', message: failure(picked, 'git cherry-pick failed') }
+        const conflict = conflictOf('CHERRY_PICK_HEAD')
+        scratch(['cherry-pick', '--abort'])
+        // a stop with no file in conflict is not one: an empty pick (the change is there already), a signer, a hook or a filter refused
+        if (conflict.files.length === 0) return { kind: 'failed', message: failure(picked, 'git cherry-pick stopped') }
+        return { kind: 'conflict', ...conflict }
+      }
+      const done = tip(request.branch)
+      return done === null ? { kind: 'failed', message: `${request.branch} is gone after the cherry-pick.` } : { kind: 'ok', tip: done }
+    },
+
+    pushNewBranch(ref) {
+      return publish([ref], () => newBranchPushArgs(pushUrl, ref, policy))
     },
 
     pushLeases(refs) {
