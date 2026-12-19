@@ -140,6 +140,10 @@ le pipeline. `sf workflow show` et `sf status` affichent la liste effective et s
 à la fois (un par défaut), la validation locale lourde d'abord, et une exécution verte sur le même arbre propre est réutilisée au lieu d'être relancée. La file est faite de fichiers simples dans le
 répertoire Git du clone ; voir [`sf ci`](../cli/sf-ci.md).
 
+**L'endroit où tourne chaque sorte de travail de CI est déclaré.** `ci.placement` dans `.saasfoundry.json` dit, pour les tests de l'agent, la vérification « PR prête », les suites de nuit et les
+builds de release, s'ils tournent sur GitHub, sur cet ordinateur ou sur une machine que vous prêtez (`ci.resources`). Un projet qui n'enregistre rien tourne comme avant ; `sf ci placement` montre où
+tourne chaque sorte et pourquoi, et `sf ci policy set fixed <resource>` le change une fois le résultat validé par vous. Voir [`sf ci`](../cli/sf-ci.md#placement).
+
 ## Le garde-fou de maquette UI
 
 Un ticket qui modifie l'interface utilisateur est validé sur une maquette avant que son travail visuel n'arrive à votre revue : vous voyez d'abord le rendu, pas dans les captures d'une pull request

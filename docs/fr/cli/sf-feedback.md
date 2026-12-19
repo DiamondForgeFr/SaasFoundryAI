@@ -65,16 +65,17 @@ Le manifeste d'un projet généré est trop gros pour être collé tel quel. Un 
 dans le corps d'un ticket. Jusqu'à la 1.2.x, le fichier entier était collé et le signalement ne pouvait pas être créé. À partir de la 1.3.0, l'extrait garde ce qui détermine le chemin de code
 emprunté, et rien d'autre :
 
-| Partie du manifeste                                                                                                                  | Dans le signalement                    |
-| ------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------- |
-| Le profil et les capacités que dérive `sf status` (`full`, `stack`, `harness`)                                                       | Copié                                  |
-| `version`, `manifestVersion`, `generatedAt`, `structure`, `projectName`, `mainBranch`, `ports`                                       | Copié                                  |
-| `language`, `modules` (chaque module, avec sa version et ses choix), `aiRules`                                                       | Copié                                  |
-| `workflow` : outil, modèle, branches, nommage des branches, format des commits, statuts de CI locale, noms des statuts et types      | Copié                                  |
-| `tools` : indicateurs SRS (activé, backend, page racine ou ingestion en attente enregistrée), noms des outils de suivi, docs, design | Copié                                  |
-| `fileHashes`, `unmanagedPaths`, exclusions du scan SRS                                                                               | Compté, pas copié                      |
-| `$schema`, l'URL du tableau de projet, identifiants et URL des pages SRS, noms de comptes, chemins de fichiers, empreintes           | Omis                                   |
-| Un champ du manifeste que cette version du CLI ne connaît pas                                                                        | Son nom seulement, sous `unlistedKeys` |
+| Partie du manifeste                                                                                                                     | Dans le signalement                    |
+| --------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------- |
+| Le profil et les capacités que dérive `sf status` (`full`, `stack`, `harness`)                                                          | Copié                                  |
+| `version`, `manifestVersion`, `generatedAt`, `structure`, `projectName`, `mainBranch`, `ports`                                          | Copié                                  |
+| `language`, `modules` (chaque module, avec sa version et ses choix), `aiRules`                                                          | Copié                                  |
+| `workflow` : outil, modèle, branches, nommage des branches, format des commits, statuts de CI locale, noms des statuts et types         | Copié                                  |
+| `tools` : indicateurs SRS (activé, backend, page racine ou ingestion en attente enregistrée), noms des outils de suivi, docs, design    | Copié                                  |
+| `ci` : la politique, la ressource de chaque sorte de travail (une machine s'affiche `machine`), le plan GitHub, la cible du débordement | Copié                                  |
+| `fileHashes`, `unmanagedPaths`, exclusions du scan SRS, les machines de `ci.resources` (leurs labels nomment votre matériel)            | Compté, pas copié                      |
+| `$schema`, l'URL du tableau de projet, identifiants et URL des pages SRS, noms de comptes, chemins de fichiers, empreintes              | Omis                                   |
+| Un champ du manifeste que cette version du CLI ne connaît pas                                                                           | Son nom seulement, sous `unlistedKeys` |
 
 L'extrait est construit à partir de cette liste : un champ ajouté plus tard au manifeste n'est donc jamais copié par défaut. Chaque chaîne copiée est d'abord nettoyée : jetons et clés d'API (GitHub,
 OpenAI, Stripe, Slack, AWS, Google, MailerSend, Notion), JWT, en-têtes `Authorization`, identifiants dans une URL, blocs de clé privée, adresses e-mail et nom d'utilisateur d'un répertoire personnel

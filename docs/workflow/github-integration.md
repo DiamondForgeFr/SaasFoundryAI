@@ -273,8 +273,9 @@ written `{ "to": "github", "when": "loaded" }`) passes it with statuses publishe
 ```
 
 The description is text from a remote process, so only its printable ASCII is shown: control characters, accents, and the characters that reorder or hide text are removed. A status whose state cannot
-be read is listed as `unreadable`. `ci.overflow` accepts only `github` for now (lowercase): a machine label is reported by `sf workflow validate` and the jobs stay on this computer, until machines can
-be declared. Absent, nothing overflows and every job stays here.
+be read is listed as `unreadable`. `ci.overflow` accepts `github` (lowercase) or the label of a machine that `ci.resources.machines` declares (`{ "to": "mac-mini", "when": "loaded" }`): any other
+target, `local` included, is reported by `sf ci placement` and `sf workflow validate`, and the jobs stay on this computer. Absent, nothing overflows and every job stays here. Where each kind of CI
+work runs, apart from the overflow, is `ci.placement`: see [`sf ci`](/cli/sf-ci#placement).
 
 ## Routing from `sf-workflow`
 

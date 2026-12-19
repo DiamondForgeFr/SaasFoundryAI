@@ -1,6 +1,10 @@
 # sf ci
 
-Garder les suites de tests complètes des agents délégués dans une limite.
+Où s'exécute chaque sorte de travail de CI, et les suites de tests complètes des agents délégués gardées dans une limite.
+
+`sf ci placement`, `sf ci policy set` et `sf ci resources list` disent où tourne la CI du projet : les tests de l'agent pendant qu'il code, la vérification « PR prête », les suites complètes de nuit
+et les builds de release, chacun sur GitHub, sur cet ordinateur ou sur une machine que vous prêtez. Le choix est le vôtre et il est enregistré dans `.saasfoundry.json` : le changer plus tard ne
+demande pas de réécrire des workflows à la main. Voir [Placement](#placement), [Politique](#politique) et [Ressources](#ressources).
 
 Plusieurs agents construisent des tickets en même temps, chacun dans son worktree du même clone. Chacun lance les suites complètes à la fin de son test IA, et deux ou trois suites complètes sur un
 même ordinateur se disputent chaque cœur et se ralentissent mutuellement. `sf ci queue` fait attendre les exécutions dans une file : au plus N vont en même temps dans le clone, la validation locale
@@ -9,6 +13,9 @@ lourde avant les suites, premier arrivé premier servi dans chaque étape.
 ## Usage
 
 ```bash
+sf ci placement [--json]
+sf ci policy set fixed <resource> [--yes] [--dry-run] [--json]
+sf ci resources list [--json]
 sf ci queue run [--ticket <n>] [--stage local-ci|suites] [--wait <minutes>] [--no-wait] [--no-reuse] -- <command...>
 sf ci queue status [--json]
 sf ci queue limit <n|default>
@@ -16,13 +23,116 @@ sf ci queue limit <n|default>
 
 `run` prend la commande et ses arguments après `--`. Elle les lance sans shell : une chaîne comme `npm test && npm run lint` fait deux exécutions, à mettre en file chacune.
 
-## Les trois verbes
+## Les verbes
 
-| Verbe          | Ce qu'il fait                                                                                                                                                       | Permission pour un agent                       |
-| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------- |
-| `queue run`    | Attend un créneau, lance la commande, libère le créneau et sort avec le code de la commande                                                                         | Demande : elle lance n'importe quelle commande |
-| `queue status` | Affiche la limite et son origine, les occupants, la file dans l'ordre et les dernières exécutions vertes. `--json` donne la même chose sous forme d'objet versionné | Autorisé                                       |
-| `queue limit`  | Enregistre N dans `modules.harness.tests.maxConcurrentFullRuns` de `.saasfoundry.json`. `default` retire la clé, ce qui signifie une exécution à la fois            | Demande : elle écrit le manifeste              |
+| Verbe            | Ce qu'il fait                                                                                                                                                       | Permission pour un agent                                          |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------- |
+| `placement`      | Affiche, pour chaque sorte de travail, la ressource où il tourne et pourquoi. `--json` donne la même chose sous forme d'objet versionné                             | Autorisé                                                          |
+| `policy set`     | Montre le placement qu'une politique donne et écrit `ci.policy` et `ci.placement` dans `.saasfoundry.json` une fois que vous l'avez validé                          | Demande, et le hook de garde refuse l'exécution réelle à un agent |
+| `resources list` | Liste GitHub, cet ordinateur et les machines que vous prêtez, avec ce que chacune engage. `--json` donne la même chose sous forme d'objet versionné                 | Autorisé                                                          |
+| `queue run`      | Attend un créneau, lance la commande, libère le créneau et sort avec le code de la commande                                                                         | Demande : elle lance n'importe quelle commande                    |
+| `queue status`   | Affiche la limite et son origine, les occupants, la file dans l'ordre et les dernières exécutions vertes. `--json` donne la même chose sous forme d'objet versionné | Autorisé                                                          |
+| `queue limit`    | Enregistre N dans `modules.harness.tests.maxConcurrentFullRuns` de `.saasfoundry.json`. `default` retire la clé, ce qui signifie une exécution à la fois            | Demande : elle écrit le manifeste                                 |
+
+## Placement
+
+`sf ci placement` affiche, pour chaque sorte de travail, la ressource où il tourne et pourquoi :
+
+```text
+CI placement (policy: fixed, default placement; recorded in .saasfoundry.json)
+
+  agent tests while coding  local   default: as before the placement existed
+  pull-request-ready check  local   default: as before the placement existed (gate: 12 statuses from workflow.localCi.requiredStatuses)
+  nightly full suites       github  default: as before the placement existed
+  release builds            github  default: as before the placement existed
+
+Resources: github, local (this computer)
+Overflow: when this computer is loaded, the work of this computer may run on github (ci.overflow)
+```
+
+Les quatre sortes de travail sont `agentTests` (les tests de l'agent pendant qu'il code), `prReady` (la vérification « PR prête »), `nightly` (les suites complètes de nuit) et `release` (les builds de
+release). La raison est `policy: fixed on <ressource>` quand vous avez choisi la ressource, `policy: recorded in ci.placement` quand le placement enregistré en diffère,
+`default: as before the placement existed` quand personne n'a choisi, et, avec les tickets qui suivent, `constraint: <pourquoi>` quand quelque chose l'a imposé.
+
+**Un projet qui n'enregistre rien tourne comme avant l'existence du placement** : les tests de l'agent et la vérification « PR prête » sur cet ordinateur, les suites de nuit et les builds de release
+sur GitHub. `sf update` enregistre ce défaut dans `ci` par une migration numérotée (005, `declare-ci-placement`), `sf new` l'écrit, et un projet que `sf update` n'a pas encore atteint lit le même
+défaut. Une valeur de `ci` qui n'est pas valide est signalée avec sa marche à suivre et lue comme le défaut de sa sorte, ce qui garde la vérification « PR prête » sur cet ordinateur ;
+`sf workflow validate` signale les mêmes problèmes.
+
+`--json` est versionné (`placementVersion`) et porte la politique, les ressources, chaque sorte avec sa raison, le dépassement et les problèmes.
+
+## Politique
+
+`sf ci policy set fixed <resource>` met chaque sorte de travail sur une seule ressource, quelle que soit la visibilité du dépôt. `<resource>` est `github`, `local` ou le label d'une machine que
+`ci.resources.machines` déclare ; toute autre valeur est refusée. `auto`, où le placement suit le dépôt et les machines, arrive avec une version ultérieure et est refusé aussi.
+
+La commande montre le placement obtenu avant d'écrire quoi que ce soit :
+
+```text
+Policy: fixed on github (was: fixed, default placement)
+
+  agent tests while coding  local   -> github
+  pull-request-ready check  local   -> github
+  nightly full suites       github     (unchanged)
+  release builds            github     (unchanged)
+
+Writes ci.policy and ci.placement in .saasfoundry.json.
+```
+
+Elle n'écrit que si vous avez validé ce placement :
+
+- `--yes` est la validation, et `--dry-run` montre le placement sans rien écrire, même avec `--yes` ;
+- devant un terminal, la commande demande (la réponse par défaut est non) ;
+- sans terminal et sans `--yes`, elle montre le placement, n'écrit rien et sort avec `2`. Un agent de code vous montre le placement et ne passe `--yes` que sur votre réponse : la demande de permission
+  de `--yes` est la seconde validation, et le hook de garde refuse l'exécution réelle à un agent délégué (`--dry-run` reste autorisé).
+
+L'écriture passe par le même remplacement atomique, qui détecte une modification concurrente, que les autres commandes qui écrivent le manifeste, et garde toute clé hors de `ci.policy` et
+`ci.placement`, `ci.overflow` compris. Si `ci` a changé entre l'aperçu et l'écriture, rien n'est écrit (sortie `1`).
+
+## Ressources
+
+`ci.resources` déclare où la CI peut tourner. `github` (les runners du dépôt) et `local` (cet ordinateur, celui qui conduit le ticket) sont toujours des ressources ; leurs clés n'enregistrent que ce
+qu'on en sait : le plan du propriétaire du dépôt (`free`, `pro`, `team` ou `enterprise`, facultatif), et rien sur cet ordinateur, puisqu'il diffère selon le développeur dans une équipe. Une machine
+que vous prêtez est listée dans `ci.resources.machines` :
+
+```json
+"resources": {
+  "github": { "plan": "free" },
+  "local": {},
+  "machines": [
+    {
+      "label": "mac-mini",
+      "platform": "macos",
+      "arch": "arm64",
+      "trusted": true,
+      "commitment": { "maxCores": 4, "maxMemoryGb": 8, "maxDiskGb": 40, "windows": [{ "days": ["mon", "tue", "wed", "thu", "fri"], "from": "20:00", "to": "07:00" }], "lowPriority": true }
+    }
+  ]
+}
+```
+
+**Le manifeste nomme une machine, il ne la localise ni ne la déverrouille jamais.** Il porte un label, une plateforme, un indicateur de confiance (les secrets peuvent-ils y aller) et ce que le
+propriétaire engage, et jamais une adresse, un nom d'hôte, un utilisateur, une clé ou un jeton : comment joindre la machine reste sur votre ordinateur, dans votre configuration SSH ou celle de
+l'exécuteur, jamais dans un dépôt que d'autres clonent. Le schéma refuse toute autre clé d'une machine, et le lecteur en signale une (`sf ci placement`, `sf workflow validate`) sans en répéter la
+valeur. Un label fait au plus 32 lettres et chiffres joints par un seul `_` ou `-`, jamais uniquement des chiffres, et n'a pas de point : un nom d'hôte ou une adresse ne peut donc pas en être un ;
+`github` et `local` sont réservés, quelle que soit la casse.
+
+`sf ci resources list` affiche les ressources déclarées et ce que chaque machine engage :
+
+```text
+CI resources (recorded in .saasfoundry.json)
+
+  github        the repository's own runners (plan not stated)
+  local         this computer, whichever one drives the ticket
+
+No machine is lent to the CI.
+```
+
+Ajouter, retirer et intégrer une machine arrivent avec des tickets ultérieurs : en attendant, une machine se déclare à la main dans `.saasfoundry.json`, et `sf workflow validate` la vérifie.
+
+## La file des exécutions complètes
+
+Les sections qui suivent, jusqu'à « Limites connues », concernent `sf ci queue`.
 
 ## La limite
 
@@ -97,18 +207,37 @@ que l'exécution qui l'entoure peut détenir.
 
 ## Dépassement distant
 
-Quand `ci.overflow` est défini dans `.saasfoundry.json`, l'exécuteur peut envoyer les jobs de la CI locale vers les runners du dépôt lorsque cet ordinateur est chargé. C'est documenté dans
-[le système de workflow](../guide/workflow-system.md) ; la file ne le modifie pas.
+Quand `ci.overflow` est défini dans `.saasfoundry.json`, l'exécuteur peut envoyer les jobs de la CI locale ailleurs lorsque cet ordinateur est chargé : vers les runners du dépôt (`"to": "github"`) ou
+vers une machine que `ci.resources.machines` déclare (`"to": "mac-mini"`). Une cible qui n'est pas une ressource déclarée est refusée, `local` compris, et `sf ci placement` et `sf workflow validate`
+la signalent. C'est documenté dans [le système de workflow](../guide/workflow-system.md) ; la file ne le modifie pas.
 
 ## Codes de sortie
 
-| Code | Signification                                                                                                                                 |
-| ---- | --------------------------------------------------------------------------------------------------------------------------------------------- |
-| `N`  | Le code de sortie propre de la commande, transmis par `queue run`                                                                             |
-| `75` | Aucun créneau à temps (`--wait`), ou aucun libre avec `--no-wait` : les occupants sont nommés, et une nouvelle tentative garde la place       |
-| `1`  | La file ne peut pas servir : pas un checkout Git, un répertoire de file non inscriptible, un argument invalide, ou pas de commande après `--` |
+| Code | Signification                                                                                                                                                                                                                      |
+| ---- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `N`  | Le code de sortie propre de la commande, transmis par `queue run`                                                                                                                                                                  |
+| `75` | Aucun créneau à temps (`--wait`), ou aucun libre avec `--no-wait` : les occupants sont nommés, et une nouvelle tentative garde la place                                                                                            |
+| `2`  | `policy set` a dit non volontairement : une ressource non déclarée, un mode qui n'est pas `fixed`, un bloc `ci` qui n'est pas valide, ou un placement que personne n'a validé (ni `--yes`, ni terminal)                            |
+| `1`  | La commande ne peut pas servir : pas un checkout Git, pas de `.saasfoundry.json` ou pas du JSON, un répertoire de file non inscriptible, un argument invalide, pas de commande après `--`, ou un bloc `ci` modifié depuis l'aperçu |
+
+`sf ci placement` et `sf ci resources list` sortent avec `0` même quand le bloc a des problèmes : le défaut est lu et les problèmes sont affichés.
 
 ## Exemples
+
+```bash
+# Où tourne chaque sorte de travail, et pourquoi
+sf ci placement
+```
+
+```bash
+# Voir le placement obtenu en mettant tout sur GitHub, sans rien écrire
+sf ci policy set fixed github --dry-run
+```
+
+```bash
+# L'enregistrer, une fois le placement ci-dessus lu (cet ordinateur est `local`)
+sf ci policy set fixed github --yes
+```
 
 ```bash
 # Mettre en file les suites complètes d'un ticket, comme son agent les lance
