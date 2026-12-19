@@ -253,12 +253,83 @@ export interface CiOverflow {
   when: CiOverflowCondition
 }
 
+/** The kinds of work a CI placement places (DS-CIP-002, #1415). */
+export type CiKind = 'agentTests' | 'prReady' | 'nightly' | 'release'
+
+/** A resource id: `github` (the repository's own runners), `local` (this computer) or the label of a machine `ci.resources.machines` declares. */
+export type CiResourceId = string
+
+/** How the placement is chosen: `fixed` is the policy of this release, `auto` is reserved for the next one and refused by the CLI. */
+export type CiPolicyMode = 'fixed' | 'auto'
+
+export interface CiPolicy {
+  mode: CiPolicyMode
+  /** `fixed`: the resource `sf ci policy set fixed <resource>` put every kind on. Absent: nobody chose, and the placement is the default. */
+  resource?: CiResourceId
+}
+
+/** What is known about GitHub as a resource. The visibility of the repository is read from the forge, never recorded. */
+export interface CiGithubResource {
+  /** The GitHub plan of the repository's owner. Absent: not stated. */
+  plan?: 'free' | 'pro' | 'team' | 'enterprise'
+}
+
+export type CiPlatform = 'linux' | 'macos' | 'windows'
+export type CiArch = 'x64' | 'arm64'
+export type CiDay = 'mon' | 'tue' | 'wed' | 'thu' | 'fri' | 'sat' | 'sun'
+
+/** A time window of a machine, in the local time of that machine: `from` and `to` are `HH:MM`, and `to` before `from` crosses midnight. */
+export interface CiWindow {
+  days: CiDay[]
+  from: string
+  to: string
+}
+
 /**
- * The project's CI placement (#1456). Optional, and so is `overflow`: absent, nothing overflows and every job stays on the
- * computer that drives the ticket, so a manifest written before it keeps validating and needs no migration (see
- * .claude/docs/migration-framework.md, "When NOT to add a migration"). Read with `readCiOverflow` (`src/ci/overflow.ts`).
+ * What the owner of a machine lends to the CI (#1415). Every key is optional: absence means no limit of that kind. The caps
+ * are the ones nameable today; the onboarding of a machine (#1420) adds what it records beside them, without a migration.
+ */
+export interface CiCommitment {
+  maxCores?: number
+  maxMemoryGb?: number
+  maxDiskGb?: number
+  /** When the CI may run on the machine. Absent: at any time. */
+  windows?: CiWindow[]
+  lowPriority?: boolean
+}
+
+/**
+ * A machine the developer lends to the CI, named by a label that says which one and never where it is (AC-4): the manifest holds no
+ * address, host name, user, key or token. How to reach the machine stays on the developer's computer (SSH configuration, the executor).
+ */
+export interface CiMachine {
+  label: string
+  platform: CiPlatform
+  arch?: CiArch
+  /** Secrets (signing certificates, keys) may go to this machine. */
+  trusted: boolean
+  commitment?: CiCommitment
+}
+
+export interface CiResources {
+  github?: CiGithubResource
+  /** This computer: whichever computer drives the ticket. Nothing about it is recorded, since it differs per developer in a team. */
+  local?: Record<string, never>
+  machines?: CiMachine[]
+}
+
+/**
+ * The project's CI resources and where each kind of work runs on them (#1415, FR-CIP-001), with `overflow` (#1456). Optional, every key of
+ * it too: absent, the placement is the one that held before it existed (`DEFAULT_CI_PLACEMENT`: the agent's tests and the
+ * pull-request-ready check on this computer, the nightly and release builds on GitHub) and nothing overflows. `sf update` records that
+ * default through a numbered migration (005), and the readers still accept its absence. Read with `readCiPlacement` and
+ * `readCiOverflow` (`src/ci/`).
  */
 export interface CiConfig {
+  resources?: CiResources
+  policy?: CiPolicy
+  /** For each kind of work, the resource it runs on. Read by the bash gate with jq (`.ci.placement.prReady // "local"`). */
+  placement?: Partial<Record<CiKind, CiResourceId>>
   overflow?: CiOverflow
 }
 
@@ -532,9 +603,9 @@ export interface SaaSFoundryManifest {
    */
   security?: SecurityConfig
   /**
-   * Where the project's CI jobs may run when this computer is loaded (#1456, FR-CIP-001). Optional, so a manifest written before it
-   * keeps validating and behaves as before, which is why it ships without a migration (see migration-framework.md, "When NOT to add a
-   * migration"). Absent means nothing overflows.
+   * The project's CI resources, the placement of each kind of work on them (#1415) and where the jobs may overflow when this computer is
+   * loaded (#1456, FR-CIP-001). Optional: absent, the placement is the one that held before it existed and nothing overflows. Migration 005
+   * (`declare-ci-placement`) records that default, so the developer sees it where it can be changed.
    */
   ci?: CiConfig
 }

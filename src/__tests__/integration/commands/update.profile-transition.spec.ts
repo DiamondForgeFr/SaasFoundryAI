@@ -476,6 +476,33 @@ describe('updateCommand profile transition', () => {
       expect(manifest.$schema).toBe(manifestSchemaUrl)
       expect(manifest.modules.harness).toMatchObject({ managed: true })
       expect(classifyProjectCapabilities(manifest).effectiveProfile).toBe('full')
+      // #1415 — migration 005 runs in the same commit: the project leaves it with the default placement of the CI.
+      expect(manifest.ci).toEqual({
+        resources: { github: {}, local: {} },
+        policy: { mode: 'fixed' },
+        placement: { agentTests: 'local', prReady: 'local', nightly: 'github', release: 'github' }
+      })
+    },
+    FULL_TRANSITION_BUDGET_MS
+  )
+
+  it(
+    'keeps the placement of the CI a project recorded through the full-profile commit (#1415)',
+    async () => {
+      const recorded: NonNullable<SaaSFoundryManifest['ci']> = {
+        resources: { github: { plan: 'free' }, local: {} },
+        policy: { mode: 'fixed', resource: 'github' },
+        placement: { agentTests: 'github', prReady: 'github', nightly: 'github', release: 'github' },
+        overflow: { to: 'github', when: 'loaded' }
+      }
+      await writeFile('.saasfoundry.json', JSON.stringify({ ...harnessManifest(), manifestVersion: targetManifestVersion(), ci: recorded }, null, 2))
+      jest.spyOn(console, 'log').mockImplementation(() => {})
+
+      await updateCommand(technicalOptions)
+
+      const manifest = JSON.parse(await readFile('.saasfoundry.json', 'utf8')) as SaaSFoundryManifest
+      expect(classifyProjectCapabilities(manifest).effectiveProfile).toBe('full')
+      expect(manifest.ci).toEqual(recorded)
     },
     FULL_TRANSITION_BUDGET_MS
   )

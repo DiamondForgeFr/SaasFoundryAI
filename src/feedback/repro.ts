@@ -11,9 +11,11 @@ import { isSensitiveKey, redactText, REDACTED_VALUE } from './redact'
  *
  * - kept: the derived profile and capabilities, the CLI version that wrote the manifest, `structure`,
  *   `projectName`, `mainBranch`, ports, language, every module with its version and choices, the workflow's
- *   tool, preset, branches and status names, the AI rules, and the SRS and tool flags;
+ *   tool, preset, branches and status names, the AI rules, the SRS and tool flags, and where the CI runs
+ *   (the policy and the placement of each kind of work, with a machine shown as `machine`);
  * - counted, not copied: `fileHashes`, `unmanagedPaths`, the SRS scan excludes, the work streams of the lines
- *   (their names, labels and milestone titles name the team's products; the settings that pick the code path stay);
+ *   (their names, labels and milestone titles name the team's products; the settings that pick the code path stay),
+ *   and the machines the CI may use (their labels name the team's hardware);
  * - left out: `$schema`, the project board URL, SRS page ids and URLs, account names, hashes and every
  *   file path. They name private workspaces or are bulk, and none of them changes which path ran.
  *
@@ -177,6 +179,40 @@ function summarizeWorkflow(value: unknown): ReproValue | undefined {
   ])
 }
 
+/** Where a CI resource is: `github` and `local` as they are, and any other value (the label of a machine the team lent) as `machine`. */
+const ciResource = (value: unknown): string | undefined => (typeof value !== 'string' ? undefined : value === 'github' || value === 'local' ? value : 'machine')
+
+/** `ci` (#1415): the policy, where each kind of work runs, the plan of GitHub, how many machines are lent and where the overflow goes; never a machine label. */
+function summarizeCi(value: unknown): ReproValue | undefined {
+  if (!isRecord(value)) return undefined
+  const resources = isRecord(value['resources']) ? value['resources'] : undefined
+  const github = resources && isRecord(resources['github']) ? resources['github'] : undefined
+  const policy = isRecord(value['policy']) ? value['policy'] : undefined
+  const placement = isRecord(value['placement']) ? value['placement'] : undefined
+  const overflow = isRecord(value['overflow']) ? value['overflow'] : undefined
+  return compact([
+    ['githubPlan', github && text(github['plan'])],
+    ['machines', resources && Array.isArray(resources['machines']) ? resources['machines'].length : undefined],
+    [
+      'policy',
+      policy &&
+        compact([
+          ['mode', text(policy['mode'])],
+          ['resource', ciResource(policy['resource'])]
+        ])
+    ],
+    ['placement', placement && compact(['agentTests', 'prReady', 'nightly', 'release'].map((kind): [string, ReproValue | undefined] => [kind, ciResource(placement[kind])]))],
+    [
+      'overflow',
+      overflow &&
+        compact([
+          ['to', ciResource(overflow['to'])],
+          ['when', text(overflow['when'])]
+        ])
+    ]
+  ])
+}
+
 function summarizeTools(value: unknown): ReproValue | undefined {
   if (!isRecord(value)) return undefined
   const srs = isRecord(value['srs']) ? value['srs'] : undefined
@@ -222,7 +258,8 @@ const ACCOUNTED_KEYS = new Set([
   'unmanagedPaths',
   'workflow',
   'aiRules',
-  'tools'
+  'tools',
+  'ci'
 ])
 
 /** The profile and capabilities `sf status` would derive from this manifest; `undefined` when the manifest is too malformed to classify. */
@@ -259,6 +296,7 @@ export function summarizeManifest(manifest: unknown): ManifestSummary | null {
     ['workflow', summarizeWorkflow(manifest['workflow'])],
     ['aiRules', isRecord(manifest['aiRules']) ? bounded(manifest['aiRules']) : undefined],
     ['tools', summarizeTools(manifest['tools'])],
+    ['ci', summarizeCi(manifest['ci'])],
     ['skillsAccounts', skillAccounts && compact([['skills', skillAccounts.slice(0, MAX_KEYS).flatMap((key) => text(key, MAX_KEY) ?? [])]])],
     ['fileHashes', isRecord(manifest['fileHashes']) ? { count: count(manifest['fileHashes']) ?? 0 } : undefined],
     ['unmanagedPaths', Array.isArray(manifest['unmanagedPaths']) ? { count: manifest['unmanagedPaths'].length } : undefined],

@@ -1,29 +1,40 @@
 import { CI_OVERFLOW_CONDITIONS, CI_OVERFLOW_GITHUB, CI_OVERFLOW_TARGET_MAX_LENGTH, CI_OVERFLOW_TARGET_PATTERN, readCiOverflow } from '../../../ci/overflow'
+import { CI_MACHINE_LABEL_MAX_LENGTH, CI_MACHINE_LABEL_PATTERN } from '../../../ci/resources'
 
 // #1456 (FR-CIP-001, AC-5) — a manifest without `ci.overflow` overflows nothing, and a hand-edited value that does not
 // hold reads the same way and is reported: the CLI does not run the schema at run time, and a job must never go
-// somewhere the developer did not mean.
+// somewhere the developer did not mean. #1415 declares the machines: a target is `github` or the label of a machine that
+// `ci.resources.machines` declares, and nothing else.
 
 const manifest = (ci?: unknown) => ({ version: '1.6.0', structure: 'cli', projectName: 'p', ...(ci === undefined ? {} : { ci }) })
 const overflow = (block: unknown) => manifest({ overflow: block })
+const machine = (label: string) => ({ label, platform: 'macos', trusted: true })
+/** An overflow to `to` with the machines labelled as given declared beside it. */
+const lending = (labels: string[], to: unknown) => manifest({ resources: { machines: labels.map(machine) }, overflow: { to, when: 'loaded' } })
 
 describe('the condition and the target', () => {
-  it('names loaded as the one condition and github as the one target of this release', () => {
+  it('names loaded as the one condition and github as the one built-in target', () => {
     expect(CI_OVERFLOW_CONDITIONS).toEqual(['loaded'])
     expect(CI_OVERFLOW_GITHUB).toBe('github')
   })
 
-  it('holds github as a target shape, with the machine labels #1415 declares', () => {
-    for (const target of ['github', 'mac-mini', 'runner_2', 'build.box', 'A1', 'x', 'box.10', '10.box', '10-0-0-1']) expect(CI_OVERFLOW_TARGET_PATTERN.test(target)).toBe(true)
+  it('holds a target to the shape of a machine label, which github has', () => {
+    expect(CI_OVERFLOW_TARGET_PATTERN).toBe(CI_MACHINE_LABEL_PATTERN)
+    for (const target of ['github', 'mac-mini', 'runner_2', 'A1', 'x', 'box10', '10-0-0-1']) expect(CI_OVERFLOW_TARGET_PATTERN.test(target)).toBe(true)
     for (const target of ['', ' ', 'mac mini', 'mac--mini', '-mac', 'mac-', '.mac', 'mac/mini', 'é', 'a\nb']) expect(CI_OVERFLOW_TARGET_PATTERN.test(target)).toBe(false)
   })
 
-  it('never takes a target that reads as an address: only digits and dots', () => {
-    for (const target of ['10.0.0.1', '192.168.1.20', '127.0.0.1', '1.2', '12345', '0']) expect(CI_OVERFLOW_TARGET_PATTERN.test(target)).toBe(false)
+  it('never takes a target with a dot, so a host name or an address is no label: a label names a machine, it does not locate one', () => {
+    for (const target of ['10.0.0.1', '192.168.1.20', '127.0.0.1', '1.2', 'build.box', 'ci.example.com', 'box.10', '10.box']) expect(CI_OVERFLOW_TARGET_PATTERN.test(target)).toBe(false)
+  })
+
+  it('never takes a target that is only digits', () => {
+    for (const target of ['12345', '0', '7']) expect(CI_OVERFLOW_TARGET_PATTERN.test(target)).toBe(false)
   })
 
   it('holds a target to 32 characters', () => {
     expect(CI_OVERFLOW_TARGET_MAX_LENGTH).toBe(32)
+    expect(CI_OVERFLOW_TARGET_MAX_LENGTH).toBe(CI_MACHINE_LABEL_MAX_LENGTH)
   })
 })
 
@@ -31,7 +42,8 @@ describe('readCiOverflow — a manifest that declares no overflow', () => {
   it.each([
     ['no ci block', manifest()],
     ['an empty ci block', manifest({})],
-    ['a ci block with a key a later release adds', manifest({ resources: [] })],
+    ['a ci block with a key a later release adds', manifest({ futureKey: [] })],
+    ['a ci block that declares only resources', manifest({ resources: { machines: [machine('mac-mini')] } })],
     ['a manifest that is not an object', 'cli'],
     ['a manifest that is null', null],
     ['a manifest that is a list', []]
@@ -48,8 +60,14 @@ describe('readCiOverflow — a manifest that declares no overflow', () => {
 })
 
 describe('readCiOverflow — the overflow this release accepts', () => {
-  it('reads github when loaded', () => {
+  it('reads github when loaded, whether or not machines are declared', () => {
     expect(readCiOverflow(overflow({ to: 'github', when: 'loaded' }))).toEqual({ overflow: { to: 'github', when: 'loaded' }, issues: [] })
+    expect(readCiOverflow(lending(['mac-mini'], 'github'))).toEqual({ overflow: { to: 'github', when: 'loaded' }, issues: [] })
+  })
+
+  // AC-5: a target is github or a declared resource
+  it.each(['mac-mini', 'runner_2', 'box10', 'a'.repeat(32), 'github-2'])('reads the machine %s when ci.resources.machines declares it', (label) => {
+    expect(readCiOverflow(lending([label, 'other'], label))).toEqual({ overflow: { to: label, when: 'loaded' }, issues: [] })
   })
 
   it('ignores a key of the overflow that a later release adds: the schema is the one to refuse it', () => {
@@ -107,14 +125,44 @@ describe('readCiOverflow — a value that does not hold', () => {
     expect(issues[0].issue).toContain('which is not github or a machine label')
   })
 
-  // AC-5, literally: the only target before ci.resources exists is github
-  it.each(['mac-mini', 'runner_2', 'build.box', 'github-2', 'box.10', 'a'.repeat(32)])('refuses the machine label %s: no machine is declared until #1415', (to) => {
-    const issues = unusable(overflow({ to, when: 'loaded' }))
-    expect(issues).toHaveLength(1)
-    expect(issues[0].path).toBe('ci.overflow.to')
-    expect(issues[0].issue).toContain(`ci.overflow.to is "${to}", which names a machine, and no machine is declared (ci.resources comes with #1415)`)
-    expect(issues[0].issue).toContain('the only target accepted is github')
-    expect(issues[0].remediation).toBe('Set ci.overflow.to to github in .saasfoundry.json, or remove ci.overflow.')
+  // AC-5, literally: a target that is not a declared resource is refused
+  describe('a target that is not a declared resource', () => {
+    it.each(['mac-mini', 'runner_2', 'github-2', 'a'.repeat(32)])('refuses the machine label %s when no machine is declared', (to) => {
+      const issues = unusable(overflow({ to, when: 'loaded' }))
+      expect(issues).toHaveLength(1)
+      expect(issues[0].path).toBe('ci.overflow.to')
+      expect(issues[0].issue).toContain(`ci.overflow.to is "${to}", which names a machine, and no machine is declared in ci.resources.machines: the only target accepted is github`)
+      expect(issues[0].issue).toContain('nothing overflows, every job stays on this computer')
+      expect(issues[0].remediation).toBe('Set ci.overflow.to to github in .saasfoundry.json, or remove ci.overflow.')
+    })
+
+    it('refuses a machine that another is declared instead of, and names the declared ones', () => {
+      const issues = unusable(lending(['mac-mini', 'linux-box'], 'gpu-box'))
+      expect(issues).toHaveLength(1)
+      expect(issues[0].issue).toContain('ci.overflow.to is "gpu-box", which names a machine that ci.resources.machines does not declare (declared: mac-mini, linux-box)')
+      expect(issues[0].issue).toContain('the targets accepted are github, mac-mini or linux-box')
+      expect(issues[0].remediation).toBe('Set ci.overflow.to to github, mac-mini or linux-box in .saasfoundry.json, or remove ci.overflow.')
+    })
+
+    it.each(['local', 'Local', 'LOCAL'])('refuses %s: it is this computer, and the overflow goes away from it', (to) => {
+      const issues = unusable(lending(['mac-mini'], to))
+      expect(issues).toHaveLength(1)
+      expect(issues[0].issue).toContain(`ci.overflow.to is "${to}", which is this computer: the overflow goes away from it, to github or mac-mini`)
+      expect(issues[0].remediation).toBe('Set ci.overflow.to to github or mac-mini in .saasfoundry.json, or remove ci.overflow.')
+    })
+
+    it('says did you mean for a label that differs from a declared one by its case only', () => {
+      const issues = unusable(lending(['mac-mini'], 'Mac-Mini'))
+      expect(issues).toHaveLength(1)
+      expect(issues[0].issue).toContain('ci.overflow.to is "Mac-Mini", did you mean mac-mini (a machine label is written as declared)')
+    })
+
+    it('refuses a machine whose declaration does not hold: the resources reader drops it, and the target names nothing declared', () => {
+      const value = manifest({ resources: { machines: [{ label: 'mac-mini', trusted: true }] }, overflow: { to: 'mac-mini', when: 'loaded' } })
+      const issues = unusable(value)
+      expect(issues).toHaveLength(1)
+      expect(issues[0].issue).toContain('which names a machine, and no machine is declared in ci.resources.machines')
+    })
   })
 
   it.each(['GitHub', 'GITHUB', 'Github', 'gitHub'])('says did you mean github for %s, which differs from it by its case only', (to) => {
@@ -130,14 +178,15 @@ describe('readCiOverflow — a value that does not hold', () => {
   it.each([
     ['an IPv4 address', '192.168.1.20'],
     ['a loopback address', '127.0.0.1'],
+    ['a host name', 'build-box.example.com'],
+    ['a name with a dot', 'build.box'],
     ['only digits', '12345'],
-    ['33 characters', 'a'.repeat(33)],
-    ['a host name past 32 characters', `${'build-box.'.repeat(4)}lan`]
+    ['33 characters', 'a'.repeat(33)]
   ])('refuses a target that is %s: it is no machine label, and says what a label is', (_name, to) => {
     const issues = unusable(overflow({ to, when: 'loaded' }))
     expect(issues).toHaveLength(1)
     expect(issues[0].path).toBe('ci.overflow.to')
-    expect(issues[0].issue).toContain('which is not github or a machine label (at most 32 letters and digits, joined by one ".", "_" or "-", and not only digits and dots)')
+    expect(issues[0].issue).toContain('which is not github or a machine label (at most 32 letters and digits, joined by one "_" or "-", and not only digits)')
   })
 
   it('refuses a missing condition', () => {
@@ -196,7 +245,7 @@ describe('readCiOverflow — a value that does not hold', () => {
   })
 
   it('never throws on what a hand edit can leave in the file', () => {
-    for (const value of [undefined, 0, '', true, { ci: { overflow: { to: { to: 'github' }, when: {} } } }]) {
+    for (const value of [undefined, 0, '', true, { ci: { overflow: { to: { to: 'github' }, when: {} } } }, { ci: { resources: 7, overflow: { to: 'x', when: 'loaded' } } }]) {
       expect(() => readCiOverflow(value)).not.toThrow()
     }
   })

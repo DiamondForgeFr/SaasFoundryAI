@@ -237,8 +237,8 @@ describe('compiled multi-agent coexistence in generated-layout fixtures (#651)',
     })
     expect(JSON.parse(migrated)).toMatchObject({
       from: 0,
-      to: 4,
-      names: ['add-schema-url', 'restructure-email', 'classify-harness-capability', 'ticket-scoped-branch-naming']
+      to: 5,
+      names: ['add-schema-url', 'restructure-email', 'classify-harness-capability', 'ticket-scoped-branch-naming', 'declare-ci-placement']
     })
 
     const preview = runAgents('adopt', 'claude-code', 'codex', '--scope', 'shared', '--json')
@@ -250,7 +250,7 @@ describe('compiled multi-agent coexistence in generated-layout fixtures (#651)',
     expect(await readFile(join(project, 'CLAUDE.md'), 'utf8')).toBe(originalInstructions)
     expect(await readFile(join(project, '.claude/skills/private/SKILL.md'), 'utf8')).toBe('# Private team procedure\n')
     const manifest = JSON.parse(await readFile(join(project, '.saasfoundry.json'), 'utf8'))
-    expect(manifest.manifestVersion).toBe(4)
+    expect(manifest.manifestVersion).toBe(5)
     expect(manifest.modules.email).toEqual({ provider: 'none', version: 1 })
     expect(manifest.modules.emailService).toBeUndefined()
 

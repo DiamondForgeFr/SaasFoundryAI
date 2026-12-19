@@ -52,7 +52,7 @@ describe('feedback/repro: the auto-repro excerpt of a real-sized full manifest (
     const excerpt = excerptOf(await bodyFor(fullManifestFixture()))
 
     expect(excerpt.capabilities).toEqual({ profile: 'full', technicalStack: 'present', collaborationHarness: 'managed' })
-    expect(excerpt).toMatchObject({ version: '1.0.1', manifestVersion: 4, structure: 'monorepo', projectName: 'diamondforge', mainBranch: 'main' })
+    expect(excerpt).toMatchObject({ version: '1.0.1', manifestVersion: 5, structure: 'monorepo', projectName: 'diamondforge', mainBranch: 'main' })
     expect(excerpt.ports).toEqual({ db: 5436, api: 3501, web: 5174, s3: 9000, s3Console: 9001 })
     expect(excerpt.language).toEqual({ srs: 'fr', tickets: 'fr', codeComments: 'en' })
 
@@ -145,6 +145,49 @@ describe('feedback/repro: the line settings (#1432)', () => {
   it('does not trust the shape of a hand-edited block', () => {
     expect(workflowOf({ tool: 'none', lines: 'rebase' }).lines).toBeUndefined()
     expect(workflowOf({ tool: 'none', lines: { sync: { x: 1 }, streams: 'a' } }).lines).toEqual({})
+  })
+})
+
+// #1415 — where the CI runs decides which path a CI command took, so it is kept; the machines the team lends are counted, because their labels name
+// the team's hardware, and a placement on one reads as `machine`.
+describe('feedback/repro: where the CI runs (#1415)', () => {
+  const ciOf = (ci: unknown): Excerpt => (summarizeManifest({ version: '1.6.0', structure: 'cli', projectName: 'p', ci }) as unknown as Excerpt).ci
+
+  it('keeps the policy, the placement of each kind of work, the plan of GitHub and the overflow target', () => {
+    expect(
+      ciOf({
+        resources: { github: { plan: 'team' }, local: {} },
+        policy: { mode: 'fixed', resource: 'github' },
+        placement: { agentTests: 'local', prReady: 'local', nightly: 'github', release: 'github' },
+        overflow: { to: 'github', when: 'loaded' }
+      })
+    ).toEqual({
+      githubPlan: 'team',
+      machines: undefined,
+      policy: { mode: 'fixed', resource: 'github' },
+      placement: { agentTests: 'local', prReady: 'local', nightly: 'github', release: 'github' },
+      overflow: { to: 'github', when: 'loaded' }
+    })
+  })
+
+  it('counts the machines and copies no label, platform or commitment, and shows a placement on one as machine', () => {
+    const summary = JSON.stringify(
+      ciOf({
+        resources: { machines: [{ label: 'PrivateMachineCanary', platform: 'macos', trusted: true, commitment: { maxCores: 4 } }] },
+        policy: { mode: 'fixed', resource: 'PrivateMachineCanary' },
+        placement: { prReady: 'PrivateMachineCanary' },
+        overflow: { to: 'PrivateMachineCanary', when: 'loaded' }
+      })
+    )
+    expect(summary).not.toMatch(/canary/i)
+    expect(JSON.parse(summary)).toEqual({ machines: 1, policy: { mode: 'fixed', resource: 'machine' }, placement: { prReady: 'machine' }, overflow: { to: 'machine', when: 'loaded' } })
+  })
+
+  it('does not trust the shape of a hand-edited block, and lists nothing as unknown', () => {
+    expect(ciOf('x')).toBeUndefined()
+    expect(ciOf({ resources: 3, policy: 'fixed', placement: [], overflow: 'github' })).toEqual({})
+    const summary = summarizeManifest({ version: '1.6.0', structure: 'cli', projectName: 'p', ci: { placement: {} } }) as unknown as Excerpt
+    expect(summary.unlistedKeys).toBeUndefined()
   })
 })
 
