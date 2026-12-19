@@ -861,10 +861,110 @@ donc aussi la branche RC à ces tickets et laissaient le ticket de release ambig
 - Une pull request qui résout plusieurs tickets vers une ligne ne fait avancer que le ticket de sa branche. Les autres sont refusés par leur nom dans le résumé et la vérification échoue, parce que les
   garde-fous retrouvent la pull request propre d’un ticket par sa branche : livrez chacun avec une pull request à lui.
 - Une ligne amenée sur une autre ne livre aucun ticket. `sf workflow line sync` tient les lignes à jour en les poussant, sans aucune pull request
-  ([Garder les lignes à jour](#garder-les-lignes-a-jour)) ; une ligne de release fusionnée dans la branche de travail et une ligne de milestone qui y atterrit sont des pull requests qui relèvent de
-  l’atterrissage des lignes, et ces vérifications les laissent telles qu’elles les ont trouvées.
+  ([Garder les lignes à jour](#garder-les-lignes-a-jour)) ; l’atterrissage d’une ligne de milestone ou d’un stream sur la branche de travail est une pull request qui ne livre aucun ticket non plus
+  ([Faire atterrir une ligne](#faire-atterrir-une-ligne)) : la vérification de revue la valide et celle de fusion l’écarte, chacune avec une notice, et la branche de release ramenée est écartée de la
+  même façon.
 - L’Action exécute la CLI du workflow de la branche dans laquelle va la pull request. Une ligne créée avant cette mise à jour exécute donc sa propre CLI plus ancienne, qui refuse encore Done sur une
   ligne : mettez la ligne à jour avec la branche de travail (`sf workflow line sync`), ou lancez `update-status <ticket> Done` depuis un checkout qui a la nouvelle CLI.
+
+### Faire atterrir une ligne
+
+Quand la milestone qui précède une ligne est livrée, la ligne est la prochaine à rejoindre la branche de travail : ses commits deviennent ceux de la branche de travail, et sa propre branche ne sert
+plus. `sf workflow line land` fait la part qui n’est pas une fusion, et s’arrête là où la fusion est celle du développeur.
+
+```bash
+sf workflow line land 1.7.0                  # mettre milestone/1.7.0 à jour, ouvrir sa pull request d'atterrissage et attendre ; relancer après la fusion
+sf workflow line land milestone/1.7.0        # la même chose, en nommant la branche (une version, avec ou sans le v, ou un nom de branche)
+sf workflow line land --stream skylode       # un stream revient de la même façon, en dehors de l'ordre des releases
+sf workflow line land 1.7.0 --ticket 1440    # nommer le ticket dans le titre de la pull request d'atterrissage
+sf workflow line land 1.7.0 --dry-run        # tout lire et imprimer le plan : rien n'est rebasé, poussé, ouvert, retargeté ni supprimé
+sf workflow line land 1.7.0 --timeout 30     # secondes dont chaque appel à l'outil de tickets et à l'API GitHub dispose, de 1 à 600 (15 par défaut ; 30 au moins pour l'API GitHub)
+```
+
+**La commande ne fusionne jamais.** La branche de travail est protégée par un ruleset qui exige une pull request, et fusionner est l’affaire du développeur. Un atterrissage prend donc deux lancements,
+avec la fusion entre les deux :
+
+1. **Premier lancement.** Elle met la ligne à jour sur la branche de travail (un rebase simple, ou la branche de travail fusionnée dans la ligne quand `workflow.lines.sync` vaut `merge`), pousse la
+   ligne avec un bail, ouvre une pull request **brouillon** de la ligne vers la branche de travail, et s’arrête avec le code de sortie 0 : `Line land: <ligne> waits for the merge of #N`. Le rapport
+   imprime la commande pour la fusionner, `gh pr merge <N> --merge` ou `--rebase` selon `workflow.lines.land` (le bouton de GitHub garde la dernière méthode utilisée : elle est donc nommée). Lancez le
+   pipeline local sur la ligne, sortez la pull request du brouillon, et fusionnez-la.
+2. **Second lancement.** La commande constate que la ligne est sur la branche de travail, retargete vers la branche de travail chaque pull request ouverte qui va encore dans la ligne, une par une et
+   relue sur la forge, supprime la ligne sur origin, et retire un stream de `workflow.lines.streams` du **checkout courant**, sans le commiter. Puis elle dit quelles lignes restent, dans l’ordre.
+3. **Un troisième lancement** trouve la ligne disparue et l’atterrissage sur la branche de travail, et répond `already`.
+
+**La façon dont la ligne rejoint la branche de travail** est `workflow.lines.land` ([Réglages des lignes](#reglages-des-lignes)). La commande accepte ce qu’elle trouve, et avertit quand cela diffère
+du réglage :
+
+| `land`               | Ce que fait la fusion de la pull request d’atterrissage                                                                                                  | Comment on la reconnaît                                                                                   |
+| -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| `merge` (par défaut) | Un seul commit de merge sur la branche de travail, que `git revert -m 1` annule aussitôt. La ligne est d’abord à jour : le merge est donc propre         | La pointe de la ligne est le second parent d’un commit de merge de la branche de travail                  |
+| `rebase`             | La branche de travail reprend les commits de la ligne, en historique linéaire : elle avance en fast-forward sur la ligne rebasée, ou la forge les rejoue | Chaque patch de la ligne est sur la branche de travail, par contenu, avec d’autres identifiants de commit |
+| (un squash)          | Un seul commit qui contient toute la ligne. Ce n’est pas ce que demande le réglage : l’historique de la ligne est perdu, et l’avertissement le dit       | La pull request fusionnée avait la pointe de la ligne pour tête, et aucun patch n’est là un à un          |
+
+Un commit de merge est accepté sous `rebase` et un rebase sous `merge` : un rebase simple aplatirait un commit de merge, la commande ne rebase donc jamais avec `--rebase-merges`, et elle ne demande
+pas au développeur de refaire une fusion qui est faite.
+
+**Ce qui l’arrête.** Chaque refus imprime ce qui a été trouvé, quoi faire, et ne change rien :
+
+| Code                     | Quand                                                                                                                                                                                                                   |
+| ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `not-a-line`             | l’argument n’est ni une version, ni un nom de stream, ni la branche d’une ligne de ce projet (elle ne correspond à aucun motif de milestone, de stream ou de release)                                                   |
+| `working-branch`         | l’argument est la branche de travail : c’est là qu’une ligne atterrit                                                                                                                                                   |
+| `release-line`           | l’argument est une ligne de release : une release est livrée par sa pull request de release vers la branche de release, jamais par un atterrissage, et son travail revient par la pull request de retour                |
+| `line-not-on-origin`     | la ligne n’est pas sur origin et aucune pull request fusionnée ne l’a fait atterrir sur la branche de travail (la commande en cherche une) : publiez la ligne si elle n’existe que dans ce clone, ou vérifiez le nom    |
+| `error-issue`            | le résolveur a trouvé une erreur dans les lignes (un recouvrement de motifs, des dates d’échéance qu’il ne sait pas ordonner) : corrigez-la d’abord, `sf workflow line list` donne le remède                            |
+| `milestones-unsupported` | l’outil de tickets du projet n’a pas de milestones : l’ordre des releases ne peut pas être connu                                                                                                                        |
+| `milestones-unreadable`  | les milestones n’ont pas pu être lues (un appel en échec, `--no-network`) : elle ne peut pas trancher                                                                                                                   |
+| `milestone-missing`      | aucune milestone ouverte ne porte le titre de la version                                                                                                                                                                |
+| `milestone-duplicate`    | deux milestones ouvertes portent le titre de la version                                                                                                                                                                 |
+| `milestone-of-stream`    | la milestone appartient à un stream : faites atterrir le stream avec `--stream`                                                                                                                                         |
+| `earlier-milestone-open` | **une milestone qui la précède dans l’ordre des releases est encore ouverte** : faites atterrir la ligne une fois cette version livrée et sa milestone fermée (l’ordre est celui du résolveur : échéance, puis version) |
+| `release-line-open`      | une ligne de release est ouverte : une release est livrée avant qu’une ligne de milestone n’atterrisse                                                                                                                  |
+| `release-not-synced`     | la branche de release contient des commits que la branche de travail n’a pas : la release livrée n’est pas ramenée. Fusionnez d’abord la pull request de retour, avec un commit de merge                                |
+| `release-sync-unknown`   | git n’a pas pu dire si la branche de release est ramenée                                                                                                                                                                |
+| `stream-milestone-open`  | un stream possède encore une milestone ouverte : il a du travail en cours                                                                                                                                               |
+| `protection-refuses`     | un ruleset refuse les push forcés sur la ligne, et la mise à jour finale est un rebase : le refus le nomme et dit quoi faire (laisser la ligne accepter un push forcé avec un bail, ou passer `sync` à `merge`)         |
+| `deletion-refused`       | un ruleset interdit de supprimer la branche de la ligne : l’atterrissage finirait avec une ligne qui ne peut pas partir. Il nomme le ruleset                                                                            |
+| `moved-after-merge`      | la ligne a des commits poussés après la fusion de sa pull request d’atterrissage : la supprimer les perdrait. Ouvrez une nouvelle pull request d’atterrissage, ou récupérez-les à la main                               |
+| `forge-unread`           | les pull requests de la ligne n’ont pas pu être lues (`gh` a échoué, ou plus de 100 ont répondu et la liste est coupée) : elle ne peut pas dire si la ligne a atterri. Code de sortie 1                                 |
+| `ancestry-unknown`       | git n’a pas pu dire comment la ligne et la branche de travail se rapportent (un objet manquant, une commande en échec) : lancez `git fetch origin` puis relancez                                                        |
+| `default-branch-unknown` | la branche par défaut d’origin est inconnue : il manquerait un nom dans la liste des branches où l’on ne pousse jamais                                                                                                  |
+| `shallow-clone`          | ce clone est superficiel : il ne contient pas l’historique des lignes (`git fetch --unshallow`)                                                                                                                         |
+| `git-too-old`            | git est plus ancien que 2.29, que la commande exige pour ramener dans ce clone les commits de la mise à jour finale                                                                                                     |
+
+**Où le travail est fait, et ce qui est poussé.** La mise à jour finale est faite dans un dépôt jetable, comme le fait `line sync` : ce checkout, sa branche, son index et ses branches locales ne sont
+jamais touchés, et aucun hook ne s’exécute. La ligne est poussée avec `--force-with-lease=refs/heads/<ligne>:<commit>` sur le commit qui a été lu, en fast-forward en mode merge, jamais avec `--force`.
+La suppression est le push d’une source vide, `:refs/heads/<ligne>`, sous le bail du commit que la commande a vérifié : une ligne qui a bougé depuis est refusée, pas supprimée. La branche de travail,
+la cible des PR, la branche de release, la branche par défaut d’origin et les lignes de release sont dans la liste qu’aucune option ne lève. La forge est celle de l’URL d’origin, nommée à chaque
+appel, et rien ici n’atteint un point d’entrée de fusion. **Une branche locale de la ligne est laissée où elle est**, et le rapport nomme la commande pour la supprimer.
+
+**Les pull requests des tickets.** Les pull requests ouvertes vers la ligne sont listées dans le plan. Après la fusion, chacune est retargetée vers la branche de travail et sa base relue sur la forge.
+Une ligne rebasée ne contient plus les commits d’où ces branches ont été tirées : leurs branches **ont besoin d’un rebase** sur la branche de travail, et le rapport le dit. Un retarget qui échoue
+arrête la suppression (code de sortie 1) et une relance termine : la ligne n’est jamais supprimée tant qu’une pull request y va encore. Les tickets de ces pull requests ne sont pas touchés ici :
+chacun arrive en Done quand sa propre pull request est fusionnée, sur la branche de travail.
+
+**La pull request d’atterrissage ne livre aucun ticket.** Son titre est `chore: land <ligne> on <branche de travail>` (`chore(#N): …` avec `--ticket`), et son corps ne contient aucune ligne `Closes`,
+`Fixes` ou `Resolves` ni aucun numéro de ticket. La vérification de revue du workflow la valide sans faire avancer de ticket (`Validated line landing pull request; no ticket transition is required.`)
+et **refuse celle dont le corps contient une ligne de clôture** ; la vérification de fusion l’écarte avec une notice. Une pull request d’une ligne vers une autre ligne n’est pas un atterrissage, et
+reste laissée à la cascade comme avant.
+
+**Une relance termine le reste.** Chaque étape dit ce qu’elle a fait et est idempotente : une ligne à jour est `already`, une pull request d’atterrissage ouverte est réutilisée, une pull request qui
+va déjà dans la branche de travail est `already`, une ligne disparue est `already`. La suppression vient en dernier, et seulement après la réussite de chaque retarget.
+
+**Les codes de sortie.**
+
+| Code | Sens                                                                                                                                                                                                                                                                  |
+| ---- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `0`  | La pull request d’atterrissage est ouverte et attend la fusion, ou la ligne a atterri et est supprimée (ou l’était), ou c’était un essai à blanc qui peut aller de l’avant                                                                                            |
+| `2`  | Une règle l’a refusée et rien n’a été changé (une milestone qui la précède est ouverte, une ligne de release est ouverte, la release n’est pas ramenée, une règle de la forge refuse le push ou la suppression, la ligne a grandi après sa fusion)                    |
+| `1`  | La commande est mal utilisée, elle n’a pas pu trancher (la forge, les milestones, l’historique), la mise à jour finale entre en conflit, ou une étape a échoué après qu’une autre a réussi : le rapport dit ce qui est en place, et la même commande termine le reste |
+
+**Un conflit dans la mise à jour finale** arrête le premier lancement avec le code de sortie 1 avant que rien ne soit poussé : le rapport nomme les fichiers et les commandes pour le résoudre à la main
+(un dépôt jetable ne garde aucun état, rien n’est à nettoyer). Corrigez-le là où vous travaillez, poussez la ligne, et relancez la commande.
+
+**Qui la lance.** La session ou le développeur. Dans Claude Code la commande demande avant de s’exécuter, `--dry-run` compris, et le hook de garde refuse à un agent délégué toutes les formes sauf
+`--dry-run` : un agent qui trouve une ligne terminée dit laquelle et laisse le développeur décider. Après un atterrissage, `sf workflow line sync` met la ligne suivante sur la nouvelle branche de
+travail.
 
 ## Prise en charge des outils
 
