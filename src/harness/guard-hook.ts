@@ -21,7 +21,11 @@ import type { ClaudeHooksConfig } from '../utils/claude-settings'
  *    call needs, or one of the characters a line that is not one plain command needs (#1251): a plain command, a pipe
  *    and a redirection pay for no process. The filter is a deliberately loose superset, on the raw JSON of the payload
  *    (`*merge*`, not `gh pr merge`; a JSON newline is the two characters `\n`), so that an extra space or a flag in
- *    between cannot slip past it. A payload that passes it only costs one fast Node start, and the guard decides;
+ *    between cannot slip past it. It matches the raw payload, then a copy with every quote and backslash taken off
+ *    (#1478): the shell drops them from a word, so `pol''icy`, `li\ne`, `"line"` and `'ci' 'policy'` are `policy`,
+ *    `line` and `ci policy` to the shell and to the guard, and a literal word would never see them. The characters
+ *    that only the raw payload holds (`\n`, `&"`, `":"(`) are matched there. A payload that passes costs one fast
+ *    Node start, and the guard decides;
  * 2. runs the CLI the **project** resolves: `node_modules/.bin/saasfoundryai`, then this repository's own `bin/sf.js`
  *    when the project is SaaSFoundryAI itself and `dist/` is built, then `saasfoundryai` on the PATH. `bin/sf.js`
  *    runs `agents guard --host <host>` through a dedicated entry that loads only the guard, not the whole CLI;
@@ -112,9 +116,18 @@ const GUARD_PATTERNS = [
   ...LINE_WRITE_PATTERNS.map(pairPattern)
 ].join('|')
 
+/**
+ * The payload with its quotes and backslashes taken off (#1478), as `tr` octal escapes in single quotes so that no quoting layer reads them: `'`
+ * (047), `"` (042) and `\` (134). A shell takes them out of a word too, so what is left is the text the guard reads. `LC_ALL=C` makes `tr` read
+ * bytes: a payload that is not valid in the locale's encoding would otherwise stop it. The raw payload is matched first, so a call that already
+ * matches pays for no `tr`.
+ */
+const STRIPPED_PAYLOAD = `"$(printf %s "$p" | LC_ALL=C tr -d '\\047\\042\\134')"`
+
 const GUARD_SCRIPT = [
   'p=$(cat)',
-  `case "$p" in ${GUARD_PATTERNS}) ;; *) exit 0;; esac`,
+  `m() { case "$1" in ${GUARD_PATTERNS}) return 0;; esac; return 1; }`,
+  `m "$p" || m ${STRIPPED_PAYLOAD} || exit 0`,
   'd="${CLAUDE_PROJECT_DIR:-.}"',
   hookNoteFunction('agents guard', 'PreToolUse'),
   'run() { printf %s "$p" | "$@" agents guard --host @HOST@ 2>/dev/null || note "$*" $?; exit 0; }',
