@@ -454,7 +454,8 @@ A project that has milestones and a gate that cannot tell is refused, never pass
 
 **Three ways out.** Each open ticket is listed with its identifier, its title and its URL, and the gate says what can be done about it:
 
-- **Move it** to the next milestone in release order, or to another one when there is none (`workflow-cli.sh milestone assign <ticket> <milestone>`).
+- **Move it** to the next milestone in release order, or to another one when there is none: `sf workflow line move <ticket> <milestone>` sets the milestone and takes the work of the ticket to the line
+  of that milestone ([Moving a ticket to another line](#moving-a-ticket-to-another-line)); `workflow-cli.sh milestone assign <ticket> <milestone>` changes the milestone only.
 - **Cancel it** in the ticket tool (on GitHub, close it as not planned): a cancelled ticket is no longer open. No command cancels a ticket.
 - **Finish it**: deliver it through the workflow until it is Done.
 
@@ -707,6 +708,88 @@ line therefore reports the checks the project requires. `sf update` refreshes th
 
 **Review and Done.** A pull request into a line moves its ticket like one into the PR target: `sync-pr-review` moves it to In review and to Done, and `update-status <ticket> Done` accepts the merge.
 See [Done and review on a line](#done-and-review-on-a-line).
+
+### Moving a ticket to another line
+
+The milestone of a ticket says which line its work ships on. Changing the milestone alone (`workflow-cli.sh milestone assign`) leaves the work where it was: the pull request still goes into the line
+of the old milestone, or the commit that was merged is on a line that ships too late or too early. `sf workflow line move` changes the milestone and takes the work with it.
+
+```bash
+sf workflow line move 1439 1.8.0              # print the plan, then move the ticket and its work to the line of v1.8.0
+sf workflow line move 1439 1.8.0 --dry-run    # read everything and print the plan: nothing is retargeted, pushed, opened or written
+sf workflow line move 1439 1.8.0 --timeout 30 # seconds each call to the ticket tool may take, 1 to 600 (default 15)
+```
+
+`<milestone>` is the version of an open milestone, with or without the `v` (`1.8.0`, `v1.8.0`). Its line is the release line or the milestone line of that version, or the working branch when the
+milestone is the active one. `--timeout` bounds the calls to the ticket tool and the forge, not git: a fetch and a push have a bound of their own.
+
+**What it does** depends on where the work of the ticket is. The work is found by its content (`workflow-cli.sh work-present`), on the earliest line that holds it, so a line that was rebased since the
+merge still answers.
+
+| The work of the ticket                                                                                | What the command does                                                                                                                                                                                                                                                                     |
+| ----------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| none: no pull request, open or merged                                                                 | sets the milestone                                                                                                                                                                                                                                                                        |
+| one open pull request, into another base than the line of the new milestone                           | **retargets** it to that line (`gh pr edit --base`, then reads the base back from the forge: only what the forge confirms is reported as done) and sets the milestone. A ready pull request is retargeted too, with a warning: the checks that ran against its old base are not run again |
+| merged into a line that ships **after** the new milestone, as one squash commit                       | **applies it again** on a new branch of the new line, with a new **draft** pull request, then sets the milestone. The commit stays on the later line, where the cascade of the lines ([Keeping the lines current](#keeping-the-lines-current)) drops the second copy by content           |
+| merged into the working branch, the release branch, or a line that ships **before** the new milestone | **refuses**: moving it later would ship it earlier than its milestone says. Revert it on that line through a pull request of its own, and apply it again on the new line through another                                                                                                  |
+
+**Retarget.** The pull request must be of this repository, open, and the only one of the ticket (its head follows the delivery naming, `workflow.branchNaming`), and its base must be a line or the PR
+target, never another ticket branch (a stack) or the release branch. Retargeting it must not change what it shows: the line it goes into must hold the commit the branch was cut from. Moving to a
+**later** line that lacks that commit is refused with `sf workflow line sync` as the way out; moving to an **earlier** line from a branch that carries the commits of the later line is refused with the
+`git rebase --onto origin/<line> <fork point> <branch>` and the `git push --force-with-lease=…` that the developer runs. **The command never rewrites a ticket branch.**
+
+**Apply again.** Where the squash commit is found is read from content: the patch id of the whole diff of the merged pull request, among the commits the line took since the merge. A pull request
+merged with a merge commit, or with several commits, has no such commit and is refused (`not-squashed`) with the `git cherry-pick -x` to run by hand. The commit is cherry-picked with `-x` onto the tip
+of the new line **in a scratch repository, before anything is written**, so a conflict is found while nothing has changed (`conflict`, exit status 2, with the files and the commands to do it by hand).
+The branch is named `<head of the merged pull request>-<version>` (`feature/42-thing-1.7.0`), so that every guard still finds the ticket's branch by its number. It is pushed with
+`--force-with-lease=refs/heads/<branch>:` (an empty expected value: the push is refused if the branch exists, so nothing that exists is ever moved), never `--force`, and never to a line, the working
+branch or the release branch. The new pull request is opened with `workflow-cli.sh create-pr <ticket> --draft --head <branch> --base <line>` from a detached checkout in the temporary directory, so
+this checkout, its branch and its files are not touched.
+
+**The ticket and its children.**
+
+- A ticket that is closed or Done goes back to AI testing (`workflow-cli.sh update-status`, which reopens the issue when it leaves Done), so that the milestone gate counts it again: its work is in a
+  pull request again. A refusal of that transition (a guard looks at the branch it runs on) is reported with the command to run by hand.
+- The open children that land on the branch of the ticket (`nature:bundled-pr`) change milestone with it. The other children keep theirs and are listed: each has its own line.
+- A comment on the ticket records the move. It is best effort: a comment that cannot be posted is a warning, not a failure.
+
+**What stops it.** Every refusal prints what was found, what to do, and changes nothing:
+
+| Code                     | When                                                                                                                                                                                             |
+| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `epic`                   | the ticket is an Epic: it owns no work. Move its children                                                                                                                                        |
+| `stream`                 | the ticket belongs to a stream, or the milestone to one: a stream is not a milestone line                                                                                                        |
+| `target-missing`         | no open milestone is titled for the version (`workflow-cli.sh milestone create` makes it)                                                                                                        |
+| `target-duplicate`       | two open milestones are titled for the version                                                                                                                                                   |
+| `target-no-line`         | the milestone has no line on origin: create it (`sf workflow line create --milestone <version>`) or push it. A ticket with no work needs none                                                    |
+| `several-pull-requests`  | the ticket has more than one open pull request, or one open besides merged ones: it cannot be told which carries the work. Merged ones alone are applied together, in the order they were merged |
+| `stacked`                | the pull request goes into another ticket's branch, or into the release branch                                                                                                                   |
+| `cross-repository`       | the pull request comes from a fork                                                                                                                                                               |
+| `line-behind`            | the line it would go into lacks the commit the branch was cut from: bring the lines current first                                                                                                |
+| `needs-rebase`           | the branch carries the commits of the line it was cut from, which the earlier line lacks: the rebase to run is printed                                                                           |
+| `shipped-earlier`        | the work is on a line that ships before the new milestone: it would ship earlier than its milestone                                                                                              |
+| `not-squashed`           | the merged work is not one squash commit of the line                                                                                                                                             |
+| `branch-taken`           | a branch of that name is on origin and does not hold the work                                                                                                                                    |
+| `conflict`               | the cherry-pick does not apply on the new line                                                                                                                                                   |
+| `milestones-unsupported` | the ticket tool of the project has no milestones: there is none to move the ticket to. Move the work by hand                                                                                     |
+| `milestones-unreadable`  | the milestones could not be read (a failed call, `--no-network`): it cannot tell                                                                                                                 |
+| `unknown`                | git or the ticket tool could not tell (a fork point, a patch id, where the work is)                                                                                                              |
+
+**A rerun finishes the rest.** Each step says what it did and each is idempotent: a pull request that goes into the line already, a branch that is on origin with the work, an open pull request from
+that branch into the line, a ticket already in the milestone are all `already`. The work comes first: nothing that moves the ticket follows a step of it that failed (a ticket in the new milestone with
+its work on the old line is the state this command exists to prevent), and the report says what is in place and what to do by hand.
+
+**Exit codes.**
+
+| Code | Meaning                                                                                                                                                                                  |
+| ---- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `0`  | The ticket is in the milestone and its work is on its way to the line (moved now, or already), or the command was a dry run that can go ahead                                            |
+| `2`  | A rule refused it and nothing was changed (a cherry-pick that conflicts is found before anything is pushed)                                                                              |
+| `1`  | The command was misused, it could not tell (and nothing was changed), or a step failed after another succeeded: the report says what is in place, and the same command finishes the rest |
+
+**Who runs it.** The session or the developer. In Claude Code the command asks before it runs, `--dry-run` included, and the guard hook refuses a delegated agent every form but `--dry-run`: an agent
+that finds a ticket in the wrong milestone reports which one and lets the developer decide. `workflow-cli.sh milestone assign` says, when it leaves an open pull request behind, that this command moves
+both.
 
 ### Done and review on a line
 
