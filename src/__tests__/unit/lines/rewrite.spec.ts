@@ -1,16 +1,19 @@
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import path from 'path'
 
 import { execFileSync } from '../../helpers/bounded-child'
 import { linesRepo, type LinesRepo } from '../../helpers/lines-git-fixture'
+import { sandboxGitEnv } from '../../helpers/pushed-git-sandbox'
 import {
   PRIVATE_REF_NAMESPACE,
   SCRATCH_DIRECTORY_PREFIX,
   RewriteRefusal,
   assertRewritable,
   fastForwardPushArgs,
+  forkPointOf,
   gitIsAtLeast,
+  independentOf,
   isAncestor,
   isPlainBranchName,
   isShallowClone,
@@ -18,11 +21,14 @@ import {
   openRewriteSession,
   pruneStaleRewrites,
   readDefaultBranch,
+  readDefaultBranchFromOrigin,
   readPushUrl,
   readWorktrees,
   replayCount,
+  resolveDefaultBranch,
   rewritePolicyFor,
   rewriteRefusalOf,
+  ticketBranchMatcher,
   type RewritePolicy,
   type RewriteSession
 } from '../../../lines/rewrite'
@@ -159,7 +165,7 @@ describe('the arguments of a push', () => {
     const forbidding = policyOf(listed ? [branch, 'milestone/1.7.0'] : ['milestone/1.7.0'])
 
     expect(() => leasePushArgs(url, [{ branch, sha: SHA_A, expected: SHA_B }], forbidding)).toThrow(RewriteRefusal)
-    expect(() => fastForwardPushArgs(url, [{ branch, sha: SHA_A }], forbidding)).toThrow(RewriteRefusal)
+    expect(() => fastForwardPushArgs(url, [{ branch, sha: SHA_A, expected: SHA_B }], forbidding)).toThrow(RewriteRefusal)
   })
 
   it('refuses a push of one allowed ref and one that is not: nothing is pushed', () => {
@@ -198,8 +204,65 @@ describe('the arguments of a push', () => {
     ).toThrow(/twice/)
   })
 
-  it('pushes a merge as a plain fast-forward: no lease, no force', () => {
-    expect(fastForwardPushArgs(url, [{ branch: 'milestone/1.7.0', sha: SHA_A }], policy)).toEqual(['push', '--no-verify', '--atomic', '--porcelain', url, `${SHA_A}:refs/heads/milestone/1.7.0`])
+  it('pushes a merge as a fast-forward with the lease of the commit that was read: no force, no "+"', () => {
+    expect(fastForwardPushArgs(url, [{ branch: 'milestone/1.7.0', sha: SHA_A, expected: SHA_B }], policy)).toEqual([
+      'push',
+      '--no-verify',
+      '--atomic',
+      '--porcelain',
+      url,
+      `${SHA_A}:refs/heads/milestone/1.7.0`,
+      `--force-with-lease=refs/heads/milestone/1.7.0:${SHA_B}`
+    ])
+  })
+
+  // #1438 — the lease of a merge is as explicit as the one of a rebase: a ref with no commit that was read is no push
+  it('refuses a fast-forward push of a ref with no commit that was read, or with a name that is not one', () => {
+    expect(() => fastForwardPushArgs(url, [{ branch: 'milestone/1.7.0', sha: SHA_A, expected: '' }], policy)).toThrow(RewriteRefusal)
+    expect(() => fastForwardPushArgs(url, [{ branch: 'milestone/1.7.0', sha: SHA_A, expected: 'origin/milestone/1.7.0' }], policy)).toThrow(RewriteRefusal)
+    expect(() => fastForwardPushArgs(url, [{ branch: 'develop', sha: SHA_A, expected: SHA_B }], policy)).toThrow(RewriteRefusal)
+  })
+
+  // #1438 — a push URL that starts with "-" would be read by git as an option (`--receive-pack=<command>`): neither form pushes there
+  it('refuses a URL that git would read as an option, and an empty one', () => {
+    for (const bad of ['--receive-pack=touch /tmp/x', '-o', '', '--upload-pack=x']) {
+      expect(() => leasePushArgs(bad, [{ branch: 'milestone/1.7.0', sha: SHA_A, expected: SHA_B }], policy)).toThrow(/starts with "-"/)
+      expect(() => fastForwardPushArgs(bad, [{ branch: 'milestone/1.7.0', sha: SHA_A, expected: SHA_B }], policy)).toThrow(/starts with "-"/)
+    }
+  })
+})
+
+// #1438 S3 — a pull request is moved with its line only when its head is named like the branch of a ticket
+describe('which branch is a ticket branch', () => {
+  it('takes the two patterns the harness generates when the project names none', () => {
+    const matches = ticketBranchMatcher(undefined)
+
+    for (const branch of ['feature/1438-line-sync', 'fix/12-a-bug', 'feature/7-x/y']) expect(matches(branch)).toBe(true)
+    for (const branch of ['dependabot/npm_and_yarn/lodash-4.17.21', 'alice/experiment', 'feature/no-number', 'feature/12', 'release/1.0.0', 'xfeature/1-a', 'feature/1-a\n'])
+      expect(matches(branch)).toBe(false)
+  })
+
+  it('takes the patterns of workflow.branchNaming that carry a ticket number, instead of the defaults', () => {
+    const matches = ticketBranchMatcher({ workflow: { branchNaming: { feature: 'task/{N}-{slug}', release: 'rc-{version}' } } })
+
+    expect(matches('task/9-export')).toBe(true)
+    expect(matches('feature/9-export')).toBe(false)
+    // the release pattern carries no ticket number: it is not the name of a ticket
+    expect(matches('rc-1.6.0')).toBe(false)
+  })
+
+  it('reads a pattern as text: nothing in it is an expression', () => {
+    const matches = ticketBranchMatcher({ workflow: { branchNaming: { feature: 'feat.(a|b)/{N}+{description}' } } })
+
+    expect(matches('feat.(a|b)/12+x')).toBe(true)
+    expect(matches('featxa/12+x')).toBe(false)
+    expect(matches('feat.(a|b)/12-x')).toBe(false)
+  })
+
+  it('falls back to the defaults for a manifest that is not an object or names nothing usable', () => {
+    for (const bad of [null, 'text', 3, [], { workflow: 'x' }, { workflow: { branchNaming: 'x' } }, { workflow: { branchNaming: { feature: 3 } } }]) {
+      expect(ticketBranchMatcher(bad)('feature/1-a')).toBe(true)
+    }
   })
 })
 
@@ -613,11 +676,12 @@ describe('the engine on real git', () => {
       git(['push', '-q', 'origin', 'develop'])
       git(['fetch', '-q', 'origin'])
       const rewriting = open(['milestone/1.7.0'])
-      rewriting.seed('milestone/1.7.0', sha('origin/milestone/1.7.0'))
+      const read = sha('origin/milestone/1.7.0')
+      rewriting.seed('milestone/1.7.0', read)
       const merged = rewriting.merge({ branch: 'milestone/1.7.0', from: sha('origin/develop'), message: 'merge' })
       const tip = merged.kind === 'ok' ? merged.tip : ''
 
-      expect(rewriting.pushFastForward([{ branch: 'milestone/1.7.0', sha: tip }])).toEqual({ ok: true })
+      expect(rewriting.pushFastForward([{ branch: 'milestone/1.7.0', sha: tip, expected: read }])).toEqual({ ok: true })
       expect(originGit(['rev-parse', 'refs/heads/milestone/1.7.0'])).toBe(tip)
 
       // a line that someone rewrote meanwhile: the same push is a non-fast-forward, and git refuses it with no force to say otherwise
@@ -629,8 +693,34 @@ describe('the engine on real git', () => {
       execFileSync('git', ['push', '-q', '--force', 'origin', 'milestone/1.7.0'], { cwd: other, env: fixture.env })
       const again = rewriting.merge({ branch: 'milestone/1.7.0', from: sha('origin/develop'), message: 'merge again' })
       expect(again.kind).toBe('ok')
-      const refused = rewriting.pushFastForward([{ branch: 'milestone/1.7.0', sha: again.kind === 'ok' ? again.tip : '' }])
+      const refused = rewriting.pushFastForward([{ branch: 'milestone/1.7.0', sha: again.kind === 'ok' ? again.tip : '', expected: tip }])
       expect(refused.ok).toBe(false)
+    })
+
+    // #1438 — the lease of a merge: even a push git would accept as a fast-forward is refused when the line is not where it was read
+    it('refuses to push a merge onto a line that moved since it was read, even when the push would be a fast-forward', () => {
+      git(['checkout', '-q', '-b', 'milestone/1.7.0', 'develop'])
+      fixture.repo.commit('m17.txt')
+      git(['push', '-q', 'origin', 'milestone/1.7.0'])
+      git(['checkout', '-q', 'develop'])
+      fixture.repo.commit('fix.txt')
+      git(['push', '-q', 'origin', 'develop'])
+      git(['fetch', '-q', 'origin'])
+      const rewriting = open(['milestone/1.7.0'])
+      const read = sha('origin/milestone/1.7.0')
+      rewriting.seed('milestone/1.7.0', read)
+      const merged = rewriting.merge({ branch: 'milestone/1.7.0', from: sha('origin/develop'), message: 'merge' })
+      const tip = merged.kind === 'ok' ? merged.tip : ''
+      // somebody moves the line meanwhile, to a commit the merge holds (the other parent): the push stays a fast-forward, and only the lease says it moved
+      const develop = sha('origin/develop')
+      git(['push', '-q', '--force', 'origin', `${develop}:refs/heads/milestone/1.7.0`])
+      // the merge commit lives in the scratch repository: develop is its second parent, so the push of it onto develop is a fast-forward
+      expect(() => execFileSync('git', ['merge-base', '--is-ancestor', develop, tip], { cwd: path.join(rewriting.dir, 'repo'), env: fixture.env })).not.toThrow()
+
+      const refused = rewriting.pushFastForward([{ branch: 'milestone/1.7.0', sha: tip, expected: read }])
+
+      expect(refused).toMatchObject({ ok: false, kind: 'lease' })
+      expect(originGit(['rev-parse', 'refs/heads/milestone/1.7.0'])).toBe(develop)
     })
   })
 
@@ -664,12 +754,14 @@ describe('the engine on real git', () => {
       writeFileSync(path.join(dir, 'sf-line-sync.json'), JSON.stringify(marker))
       return dir
     }
+    /** The repository the marker names: the common git directory, the same from the checkout and from each of its worktrees. */
+    const repository = (): string => realpathSync(path.join(fixture.dir, '.git'))
 
-    it('prunes the scratch directories of this checkout whose process is gone, and their temporary refs, and nothing else', () => {
-      const dead = leftover('dead', { projectRoot: fixture.dir, pid: 2 ** 22 + 12345, createdAt: Date.now() })
-      const old = leftover('old', { projectRoot: fixture.dir, pid: process.pid, createdAt: Date.now() - 2 * 24 * 60 * 60 * 1000 })
-      const running = leftover('running', { projectRoot: fixture.dir, pid: process.pid, createdAt: Date.now() })
-      const foreign = leftover('foreign', { projectRoot: '/Users/me/other-project', pid: 2 ** 22 + 12345, createdAt: Date.now() })
+    it('prunes the scratch directories of this repository whose process is gone, and their temporary refs, and nothing else', () => {
+      const dead = leftover('dead', { repository: repository(), pid: 2 ** 22 + 12345, createdAt: Date.now() })
+      const old = leftover('old', { repository: repository(), pid: process.pid, createdAt: Date.now() - 2 * 24 * 60 * 60 * 1000 })
+      const running = leftover('running', { repository: repository(), pid: process.pid, createdAt: Date.now() })
+      const foreign = leftover('foreign', { repository: '/Users/me/other-project/.git', pid: 2 ** 22 + 12345, createdAt: Date.now() })
       const unmarked = path.join(temp, `${SCRATCH_DIRECTORY_PREFIX}unmarked`)
       mkdirSync(unmarked)
       git(['update-ref', `${PRIVATE_REF_NAMESPACE}/dead/milestone/1.7.0`, sha('develop')])
@@ -711,6 +803,199 @@ describe('the engine on real git', () => {
     it('tells a whole clone from a shallow one, and says nothing for a directory that is no repository', () => {
       expect(isShallowClone(fixture.dir, { env: fixture.env })).toBe(false)
       expect(isShallowClone(temp, { env: fixture.env })).toBeNull()
+    })
+
+    // #1438 S3 — the default branch is never rewritten, and a clone that never recorded one asks origin rather than guess
+    it('asks origin for its default branch when this clone has not recorded one, and says nothing when origin cannot answer', () => {
+      expect(readDefaultBranchFromOrigin(fixture.dir, { env: fixture.env })).toBe('develop')
+      expect(resolveDefaultBranch(fixture.dir, { env: fixture.env })).toBe('develop')
+
+      git(['remote', 'set-head', 'origin', 'develop'])
+      expect(resolveDefaultBranch(fixture.dir, { env: fixture.env })).toBe('develop')
+
+      git(['symbolic-ref', '--delete', 'refs/remotes/origin/HEAD'])
+      git(['remote', 'set-url', 'origin', path.join(temp, 'no-such-origin.git')])
+      expect(readDefaultBranchFromOrigin(fixture.dir, { env: fixture.env })).toBeNull()
+      expect(resolveDefaultBranch(fixture.dir, { env: fixture.env })).toBeNull()
+    })
+
+    // #1438 P5 — the leaves of a stack in one call, not one call per pair of tickets
+    it('tells the leaves of a stack from the branches under them, in one call', () => {
+      train()
+      const tips = ['feature/1-x', 'feature/3-y', 'feature/2-old'].map((head) => sha(`origin/${head}`))
+
+      const leaves = independentOf(fixture.dir, tips, { env: fixture.env })
+
+      expect(leaves).toEqual(new Set([sha('origin/feature/3-y'), sha('origin/feature/2-old')]))
+      expect(independentOf(fixture.dir, [], { env: fixture.env })).toEqual(new Set())
+      expect(independentOf(fixture.dir, ['not-a-commit'], { env: fixture.env })).toBeNull()
+    })
+
+    // #1438 L2 — the commit a ticket was built on is found in the reflog of the line it follows, after the line was rewritten
+    it('finds the commit a branch was built on in the reflog of the line that was rewritten since', () => {
+      const first = commitOn('milestone/1.7.0', 'm1.txt', 'develop')
+      const ticket = commitOn('feature/1-x', 't1.txt', 'milestone/1.7.0')
+      git(['fetch', '-q', 'origin'])
+      // develop moves, the line is rebased onto it and forced: this clone sees the new line, and its reflog keeps the old one
+      fixture.repo.commit('fix.txt')
+      git(['push', '-q', 'origin', 'develop'])
+      git(['checkout', '-q', 'milestone/1.7.0'])
+      git(['rebase', '-q', 'develop'])
+      git(['push', '-q', '--force', 'origin', 'milestone/1.7.0'])
+      git(['checkout', '-q', 'develop'])
+      git(['fetch', '-q', 'origin'])
+
+      expect(sha('origin/milestone/1.7.0')).not.toBe(first)
+      expect(forkPointOf(fixture.dir, 'refs/remotes/origin/milestone/1.7.0', ticket, { env: fixture.env })).toBe(first)
+      // a branch the line never held has no fork point, and a ref that is not one says nothing
+      expect(forkPointOf(fixture.dir, 'refs/remotes/origin/milestone/1.7.0', sha('origin/develop'), { env: fixture.env })).toBeNull()
+      expect(forkPointOf(fixture.dir, 'refs/remotes/origin/no-such-line', ticket, { env: fixture.env })).toBeNull()
+    })
+  })
+
+  // #1438 L5 — a worktree in the middle of a rebase has a detached HEAD, and its branch is somebody's work in progress: it is read as that branch
+  describe('a worktree in the middle of a rebase', () => {
+    const ticketInConflict = (): string => {
+      git(['checkout', '-q', '-b', 'feature/5-w', 'develop'])
+      fixture.repo.commit('a.txt', 'ticket\n')
+      git(['push', '-q', 'origin', 'feature/5-w'])
+      git(['checkout', '-q', 'develop'])
+      fixture.repo.commit('a.txt', 'develop\n')
+      git(['push', '-q', 'origin', 'develop'])
+      return fixture.repo.addWorktree('feature/5-w')
+    }
+    const rebaseStops = (worktree: string, args: string[]): void => {
+      expect(() => git(args, worktree)).toThrow()
+    }
+
+    it.each([
+      ['the merge backend', ['rebase', 'develop'], 'rebase-merge'],
+      ['the apply backend', ['rebase', '--apply', 'develop'], 'rebase-apply']
+    ])('reads the branch a worktree is rebasing with %s, where git itself says detached', (_name, args, directory) => {
+      const worktree = ticketInConflict()
+      expect(readWorktrees(fixture.dir, { env: fixture.env })).toContainEqual({ path: worktree, branch: 'feature/5-w' })
+
+      rebaseStops(worktree, args)
+
+      expect(git(['worktree', 'list', '--porcelain'])).toContain('detached')
+      expect(existsSync(path.join(git(['rev-parse', '--absolute-git-dir'], worktree), directory))).toBe(true)
+      expect(readWorktrees(fixture.dir, { env: fixture.env })).toContainEqual({ path: worktree, branch: 'feature/5-w' })
+    })
+
+    it('leaves a detached worktree that is not rebasing with no branch', () => {
+      git(['checkout', '-q', '-b', 'feature/6-d', 'develop'])
+      git(['checkout', '-q', 'develop'])
+      const worktree = fixture.repo.addWorktree('feature/6-d')
+      git(['checkout', '-q', '--detach'], worktree)
+
+      expect(readWorktrees(fixture.dir, { env: fixture.env })).toContainEqual({ path: worktree, branch: null })
+    })
+  })
+
+  // #1438 P1 — nothing of the user's own configuration changes what a rebase of a line does
+  describe('what the scratch repository reads of the machine', () => {
+    const globalConfigWithSigner = (): string => {
+      const file = path.join(temp, 'global-gitconfig')
+      writeFileSync(file, ['[commit]', '\tgpgsign = true', '[tag]', '\tgpgsign = true', '[gpg]', `\tprogram = ${path.join(temp, 'no-such-signer')}`, ''].join('\n'))
+      return file
+    }
+
+    it('does not sign the commits it replays, even when the global configuration signs every commit with a signer that fails', () => {
+      const { base } = train()
+      const env = { ...fixture.env, GIT_CONFIG_GLOBAL: globalConfigWithSigner() }
+      // the signer is real trouble: a commit of the checkout itself is refused with this configuration
+      expect(() => execFileSync('git', ['commit', '--allow-empty', '-m', 'chore: signed'], { cwd: fixture.dir, env, encoding: 'utf8', stdio: 'pipe' })).toThrow()
+      const opened = openRewriteSession({ projectRoot: fixture.dir, env, policy: policyOf(['milestone/1.7.0']), tempRoot: temp })
+      if (!opened.ok) throw new Error(opened.error)
+      session = opened.session
+      const line = sha('origin/milestone/1.7.0')
+      session.seed('milestone/1.7.0', line)
+
+      const rebased = session.rebase({ branch: 'milestone/1.7.0', onto: sha('origin/develop'), upstream: base })
+
+      expect(rebased.kind).toBe('ok')
+      const tipOf = rebased.kind === 'ok' ? rebased.tip : ''
+      const raw = execFileSync('git', ['cat-file', '-p', tipOf], { cwd: path.join(session.dir, 'repo'), env: fixture.env, encoding: 'utf8' })
+      expect(raw).not.toContain('gpgsig')
+    })
+
+    it('reports a rebase that stops with no file in conflict as a failure with the words of git, not as a conflict', () => {
+      train()
+      // no identity anywhere: git refuses to make the commits it replays, and the rebase stops with nothing to resolve
+      const env = sandboxGitEnv(process.env, { identity: false })
+      const opened = openRewriteSession({ projectRoot: fixture.dir, env, policy: policyOf(['milestone/1.7.0']), tempRoot: temp })
+      if (!opened.ok) throw new Error(opened.error)
+      session = opened.session
+      session.seed('milestone/1.7.0', sha('origin/milestone/1.7.0'))
+
+      const rebased = session.rebase({ branch: 'milestone/1.7.0', onto: sha('origin/develop') })
+
+      expect(rebased).toMatchObject({ kind: 'failed', message: expect.stringMatching(/identity|email|name|stopped/i) })
+      expect(existsSync(path.join(session.dir, 'repo', '.git', 'rebase-merge'))).toBe(false)
+    })
+
+    it('says nothing about a signer it does not know when a rule of origin refuses the push for another reason', () => {
+      train()
+      const hook = path.join(fixture.repo.originDir, 'hooks', 'pre-receive')
+      writeFileSync(hook, '#!/bin/sh\necho "no thanks" >&2\nexit 1\n')
+      chmodSync(hook, 0o755)
+      const rewriting = open(['milestone/1.7.0'])
+      rewriting.seed('milestone/1.7.0', sha('origin/milestone/1.7.0'))
+      const rebased = rewriting.rebase({ branch: 'milestone/1.7.0', onto: sha('origin/develop'), upstream: sha('origin/develop~1') })
+      const tip = rebased.kind === 'ok' ? rebased.tip : ''
+
+      const refused = rewriting.pushLeases([{ branch: 'milestone/1.7.0', sha: tip, expected: sha('origin/milestone/1.7.0') }])
+
+      expect(refused).toMatchObject({ ok: false, message: expect.stringContaining('no thanks') })
+      expect(refused.ok ? '' : refused.message).not.toContain('are not signed')
+    })
+
+    it('names the signature when a rule of origin refuses the commits for want of one', () => {
+      train()
+      const hook = path.join(fixture.repo.originDir, 'hooks', 'pre-receive')
+      writeFileSync(hook, '#!/bin/sh\necho "GH013: commits must have verified signatures" >&2\nexit 1\n')
+      chmodSync(hook, 0o755)
+      const rewriting = open(['milestone/1.7.0'])
+      rewriting.seed('milestone/1.7.0', sha('origin/milestone/1.7.0'))
+      const rebased = rewriting.rebase({ branch: 'milestone/1.7.0', onto: sha('origin/develop'), upstream: sha('origin/develop~1') })
+      const tip = rebased.kind === 'ok' ? rebased.tip : ''
+
+      const refused = rewriting.pushLeases([{ branch: 'milestone/1.7.0', sha: tip, expected: sha('origin/milestone/1.7.0') }])
+
+      expect(refused).toMatchObject({ ok: false, message: expect.stringContaining('the commits a sync replays are not signed') })
+    })
+  })
+
+  // #1438 S5, S6 — the marker of a run, and a push URL that git would read as an option
+  describe('the scratch directory of a run', () => {
+    it('holds a marker that names the repository (its common git directory) and the process, from the first moment', () => {
+      const rewriting = open([])
+      const marker = JSON.parse(readFileSync(path.join(rewriting.dir, 'sf-line-sync.json'), 'utf8')) as Record<string, unknown>
+
+      expect(marker).toMatchObject({ repository: realpathSync(path.join(fixture.dir, '.git')), projectRoot: fixture.dir, pid: process.pid })
+    })
+
+    it('is the same for a worktree of the repository as for the checkout, so that a run killed in one is pruned from the other', () => {
+      git(['checkout', '-q', '-b', 'feature/7-z', 'develop'])
+      git(['checkout', '-q', 'develop'])
+      const worktree = fixture.repo.addWorktree('feature/7-z')
+      const dead = path.join(temp, `${SCRATCH_DIRECTORY_PREFIX}dead`)
+      mkdirSync(path.join(dead, 'repo'), { recursive: true })
+      writeFileSync(path.join(dead, 'sf-line-sync.json'), JSON.stringify({ repository: realpathSync(path.join(fixture.dir, '.git')), pid: 2 ** 22 + 12345, createdAt: Date.now() }))
+
+      pruneStaleRewrites(worktree, { tempRoot: temp, env: fixture.env })
+
+      expect(existsSync(dead)).toBe(false)
+    })
+
+    it('refuses to open a session when the URL origin pushes to starts with "-", and leaves no scratch directory', () => {
+      git(['config', 'remote.origin.url', '--receive-pack=touch /tmp/sf-line-sync-should-not-exist'])
+
+      const opened = openRewriteSession({ projectRoot: fixture.dir, env: fixture.env, policy: policyOf([]), tempRoot: temp })
+
+      expect(opened).toMatchObject({ ok: false, error: expect.stringContaining('starts with "-"') })
+      expect(scratchLeft()).toEqual([])
+      expect(existsSync('/tmp/sf-line-sync-should-not-exist')).toBe(false)
     })
   })
 })

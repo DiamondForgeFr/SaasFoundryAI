@@ -2,7 +2,7 @@ import { spawnSync } from 'node:child_process'
 
 import { LOCAL_PROBE_BOUNDS } from '../utils/local-probe-bounds'
 import { LINES_REMOTE } from './branches'
-import { NETWORK_BOUNDS, refusalMessage, type GitCallOptions } from './git-call'
+import { NETWORK_BOUNDS, NO_PROMPT_ENV, refusalMessage, type GitCallOptions } from './git-call'
 
 export type { GitCallOptions }
 
@@ -19,7 +19,7 @@ export type { GitCallOptions }
  */
 
 function git(cwd: string, args: string[], options: GitCallOptions, bounds: { timeout: number; killSignal: 'SIGKILL' } = LOCAL_PROBE_BOUNDS) {
-  return spawnSync('git', args, { cwd, env: options.env ?? process.env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], ...bounds })
+  return spawnSync('git', args, { cwd, env: { ...(options.env ?? process.env), ...NO_PROMPT_ENV }, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], ...bounds })
 }
 
 /**
@@ -76,6 +76,12 @@ export function pushNewBranch(cwd: string, sha: string, branch: string, options:
 
 /** Brings `origin/<branch>` into this clone, so that `sf workflow line list` sees the new line at once. Nothing else is fetched. */
 export function fetchBranch(cwd: string, branch: string, options: GitCallOptions = {}): { ok: true } | { ok: false; error: string } {
-  const run = git(cwd, ['fetch', LINES_REMOTE, `+refs/heads/${branch}:refs/remotes/${LINES_REMOTE}/${branch}`], options, NETWORK_BOUNDS)
+  return fetchBranches(cwd, [branch], options)
+}
+
+/** Brings `origin/<branch>` of each branch into this clone in one call, so that a run that pushed several branches pays for one round trip. Nothing else is fetched. */
+export function fetchBranches(cwd: string, branches: string[], options: GitCallOptions = {}): { ok: true } | { ok: false; error: string } {
+  if (branches.length === 0) return { ok: true }
+  const run = git(cwd, ['fetch', LINES_REMOTE, ...branches.map((branch) => `+refs/heads/${branch}:refs/remotes/${LINES_REMOTE}/${branch}`)], options, NETWORK_BOUNDS)
   return run.status === 0 ? { ok: true } : { ok: false, error: refusalMessage(run.stderr) }
 }

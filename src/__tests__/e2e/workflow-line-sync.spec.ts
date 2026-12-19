@@ -134,6 +134,14 @@ esac
     seedPullRequest(stub, { number: 14, baseRefName: 'milestone/1.8.0', headRefName: 'feature/1504-z', headRefOid: originRef('feature/1504-z') })
   }
 
+  /** The pull requests show the commit each head has on origin now, as the forge does once a branch is pushed. */
+  const refreshPullRequests = (): void => {
+    const file = join(stub.dir, 'state.json')
+    const state = JSON.parse(readFileSync(file, 'utf8')) as { pullRequests?: Array<{ headRefName: string; headRefOid: string }> }
+    for (const pullRequest of state.pullRequests ?? []) pullRequest.headRefOid = originRef(pullRequest.headRefName)
+    writeFileSync(file, JSON.stringify(state))
+  }
+
   describe('AC-1: each line goes onto the line before it, nearest first, with its open ticket branches', () => {
     it('rebases milestone +1, then milestone +2 on the new milestone +1, then the stream, and moves the tickets; develop and the release line are never written', () => {
       train()
@@ -287,7 +295,9 @@ esac
       expect(isAncestor('milestone/1.7.0', 'milestone/1.8.0')).toBe(true)
       expect(isAncestor('develop', 'stream/skylode')).toBe(true)
       expect(originRef('feature/1501-x')).toBe(oldRefs.ticket)
-      expect(run.stdout).not.toContain('--force-with-lease')
+      // a push under a lease on the commit that was read, and no command to force a line back: a merge only moves a line forward
+      expect(run.stdout).toContain('as a fast-forward, with no force, and with the lease of the commit read above')
+      expect(run.stdout).not.toContain('git push --force-with-lease')
       expect(gh().filter((call) => call === 'LIST pr')).toEqual([])
     })
   })
@@ -313,12 +323,13 @@ esac
       expect(scratchLeft()).toEqual([])
     })
 
-    it('stops at milestone/1.8.0 after milestone/1.7.0 was pushed, and a rerun after the developer fixed it goes on from there', () => {
+    it('stops at milestone/1.8.0 after milestone/1.7.0 was pushed, and a rerun after the developer fixed it goes on from there, tickets included (L2)', () => {
       train('milestone/1.8.0')
       openPullRequests()
       const oldSeven = originRef('milestone/1.7.0')
       const oldEight = originRef('milestone/1.8.0')
       const oldStream = originRef('stream/skylode')
+      const oldTicketOfEight = originRef('feature/1504-z')
 
       const run = sf()
 
@@ -348,9 +359,261 @@ esac
 
       expect(again.status).toBe(0)
       expect(again.stdout).toMatch(/milestone\/1\.7\.0\s+already on develop/)
-      expect(again.stdout).toMatch(/milestone\/1\.8\.0\s+already on milestone\/1\.7\.0/)
-      expect(pushed()).toEqual(['stream/skylode'])
+      // the line is current, but its ticket was cut from the commits it had before the developer rewrote it: it follows them (the reflog of origin/<line> says which)
+      expect(again.stdout).toMatch(/milestone\/1\.8\.0\s+restacked\s+already on milestone\/1\.7\.0; 1 ticket branch moved onto it/)
+      expect(pushed()).toEqual(['feature/1504-z', 'stream/skylode'])
+      expect(originRef('feature/1504-z')).not.toBe(oldTicketOfEight)
+      expect(originCount('milestone/1.8.0..feature/1504-z')).toBe(1)
+      expect(originCount('milestone/1.7.0..feature/1504-z')).toBe(2)
+      expect(originRef('milestone/1.8.0')).not.toBe(oldEight)
       expect(originCount('develop..stream/skylode')).toBe(1)
+      expect(again.stdout).not.toContain('Line sync: stopped')
+
+      // and the next run has nothing left to do: the ticket is on the line
+      refreshPullRequests()
+      const third = sf()
+      expect(third.status).toBe(0)
+      expect(pushed()).toEqual([])
+      expect(third.stdout).toContain('nothing to do')
+    })
+  })
+
+  describe('L1: a ticket branch that conflicts is left to the developer, and does not stop the line', () => {
+    /** develop also writes the file the first ticket adds: that ticket cannot be replayed onto the new line, the line itself can. */
+    const ticketConflicts = () => {
+      train()
+      openPullRequests()
+      fixture.repo.commit('ticket1.txt', 'develop\n')
+      git(['push', '-q', 'origin', 'develop'])
+      git(['fetch', '-q', 'origin'])
+    }
+
+    it('pushes the line and every other branch, leaves the ticket where it is, and exits 2 with a command that is valid now', () => {
+      ticketConflicts()
+      const oldSeven = originRef('milestone/1.7.0')
+      const oldTicket = originRef('feature/1501-x')
+
+      const run = sf()
+
+      expect(run.status).toBe(2)
+      expect(run.stdout).toContain('Line sync: done, but a ticket branch is left for you')
+      expect(run.stdout).not.toContain('Line sync: stopped')
+      expect(run.stdout).toMatch(/milestone\/1\.7\.0\s+rebased\s+rebased onto develop; 1 left for you \(conflict\)/)
+      expect(run.stdout).toContain('Left for you: feature/1501-x (#11) conflicts when replayed onto milestone/1.7.0')
+      expect(run.stdout).toContain('ticket1.txt')
+      expect(run.stdout).toContain(`git rebase --onto origin/milestone/1.7.0 ${oldSeven}`)
+      expect(run.stderr).toContain('1 ticket branch conflicted and was left on the old commits of its line: feature/1501-x')
+      // the line moved, so did everything after it, and the ticket did not: it is on the old commits, which origin no longer has under the line
+      expect(originRef('milestone/1.7.0')).not.toBe(oldSeven)
+      expect(originRef('feature/1501-x')).toBe(oldTicket)
+      expect(pushed()).not.toContain('feature/1501-x')
+      expect(pushed()).toEqual(expect.arrayContaining(['milestone/1.7.0', 'milestone/1.8.0', 'feature/1504-z', 'stream/skylode']))
+      expect(originCount('milestone/1.7.0..milestone/1.8.0')).toBe(1)
+      expect(git(['status', '--porcelain'])).toBe('')
+      expect(scratchLeft()).toEqual([])
+    })
+
+    it('is finished by the command it prints, and the next run has nothing left to do', () => {
+      ticketConflicts()
+      const oldSeven = originRef('milestone/1.7.0')
+      const oldTicket = originRef('feature/1501-x')
+      expect(sf().status).toBe(2)
+
+      // as the report says: a branch of its own from what origin has for the ticket, the ticket replayed from the commit it was built on, then the lease
+      git(['fetch', '-q', 'origin'])
+      git(['checkout', '-q', '-B', 'fix-ticket', 'origin/feature/1501-x'])
+      expect(() => git(['rebase', '--onto', 'origin/milestone/1.7.0', oldSeven, 'fix-ticket'])).toThrow()
+      writeFileSync(join(fixture.dir, 'ticket1.txt'), 'resolved\n')
+      git(['add', 'ticket1.txt'])
+      git(['-c', 'core.editor=true', 'rebase', '--continue'])
+      git(['push', '-q', `--force-with-lease=refs/heads/feature/1501-x:${oldTicket}`, 'origin', 'fix-ticket:refs/heads/feature/1501-x'])
+      git(['checkout', '-q', 'develop'])
+      // only the ticket's own commit was replayed: the line's commit is not in it twice
+      expect(originCount('milestone/1.7.0..feature/1501-x')).toBe(1)
+      refreshPullRequests()
+
+      const again = sf()
+
+      expect(again.status).toBe(0)
+      expect(pushed()).toEqual([])
+      expect(again.stdout).toContain('nothing to do')
+    })
+
+    it('moves the tickets that do not conflict along with the line', () => {
+      ticketConflicts()
+      commitOn('feature/1506-fine', 'fine.txt', 'milestone/1.7.0')
+      seedPullRequest(stub, { number: 16, baseRefName: 'milestone/1.7.0', headRefName: 'feature/1506-fine', headRefOid: originRef('feature/1506-fine') })
+      const oldFine = originRef('feature/1506-fine')
+
+      const run = sf()
+
+      expect(run.status).toBe(2)
+      expect(originRef('feature/1506-fine')).not.toBe(oldFine)
+      expect(originCount('milestone/1.7.0..feature/1506-fine')).toBe(1)
+      expect(run.stdout).toMatch(/milestone\/1\.7\.0\s+rebased\s+rebased onto develop, with 1 ticket branch; 1 left for you \(conflict\)/)
+    })
+  })
+
+  describe('L3: the instructions of a conflict are those of the mode', () => {
+    it('merge: says to merge origin/<line before>, commit the merge and push it as a fast-forward, and the rerun goes on from there', async () => {
+      await writeProjectManifest({ ...STREAMS, sync: 'merge' })
+      train('milestone/1.7.0')
+      const oldSeven = originRef('milestone/1.7.0')
+
+      const run = sf()
+
+      expect(run.status).toBe(2)
+      expect(run.stdout).toContain('Conflict on milestone/1.7.0 (develop merged into it)')
+      expect(run.stdout).toContain('git merge origin/develop')
+      expect(run.stdout).toContain('git commit (the merge)')
+      expect(run.stdout).toContain('git push origin HEAD:milestone/1.7.0')
+      expect(run.stdout).not.toContain('git rebase')
+      expect(run.stdout).not.toContain('git push --force-with-lease')
+      expect(pushed()).toEqual([])
+
+      // as the report says: the line, the line before merged into it, the merge committed, pushed as a fast-forward
+      git(['fetch', '-q', 'origin'])
+      git(['checkout', '-q', '-B', 'fix-seven', 'origin/milestone/1.7.0'])
+      expect(() => git(['merge', 'origin/develop'])).toThrow()
+      writeFileSync(join(fixture.dir, 'shared.txt'), 'resolved\n')
+      git(['add', 'shared.txt'])
+      git(['commit', '--no-edit'])
+      git(['push', '-q', 'origin', 'HEAD:milestone/1.7.0'])
+      git(['checkout', '-q', 'develop'])
+      expect(isAncestor(oldSeven, 'milestone/1.7.0')).toBe(true)
+
+      const again = sf()
+
+      expect(again.status).toBe(0)
+      expect(again.stdout).toMatch(/milestone\/1\.7\.0\s+already on develop/)
+      expect(pushed()).toEqual(['milestone/1.8.0', 'stream/skylode'])
+      expect(isAncestor('milestone/1.7.0', 'milestone/1.8.0')).toBe(true)
+    })
+
+    it('rebase: says to rebase from the commit the line was built on, and to continue the rebase', () => {
+      train('milestone/1.7.0')
+
+      const run = sf()
+
+      expect(run.status).toBe(2)
+      expect(run.stdout).toContain('Conflict on milestone/1.7.0 (replayed onto develop)')
+      expect(run.stdout).toContain('git rebase')
+      expect(run.stdout).toContain('git rebase --continue')
+      expect(run.stdout).not.toContain('git merge origin/develop')
+    })
+  })
+
+  describe('L4: a pull request stacked on a ticket branch goes with it', () => {
+    it('moves it with the branch it is stacked on, the base first, so that the stack is still a stack on origin', () => {
+      train()
+      openPullRequests()
+      commitOn('feature/1505-top', 'top.txt', 'feature/1501-x')
+      seedPullRequest(stub, { number: 15, baseRefName: 'feature/1501-x', headRefName: 'feature/1505-top', headRefOid: originRef('feature/1505-top') })
+
+      const run = sf()
+
+      expect(run.status).toBe(0)
+      expect(pushed()).toEqual(expect.arrayContaining(['feature/1501-x', 'feature/1505-top']))
+      expect(isAncestor('milestone/1.7.0', 'feature/1501-x')).toBe(true)
+      expect(isAncestor('feature/1501-x', 'feature/1505-top')).toBe(true)
+      expect(originCount('feature/1501-x..feature/1505-top')).toBe(1)
+      expect(originCount('milestone/1.7.0..feature/1505-top')).toBe(2)
+      expect(run.stdout).toContain('#15 feature/1505-top')
+      expect(run.stdout).toMatch(/milestone\/1\.7\.0\s+rebased\s+rebased onto develop, with 2 ticket branches/)
+    })
+
+    it('lists it as by hand, with the branch it waits for, when the base is not moved', () => {
+      train()
+      openPullRequests()
+      commitOn('feature/1505-top', 'top.txt', 'feature/1501-x')
+      seedPullRequest(stub, { number: 15, baseRefName: 'feature/1501-x', headRefName: 'feature/1505-top', headRefOid: originRef('feature/1505-top') })
+      fixture.repo.addWorktree('feature/1501-x')
+      const base = originRef('feature/1501-x')
+      const top = originRef('feature/1505-top')
+
+      const run = sf()
+
+      expect(run.status).toBe(0)
+      expect(originRef('feature/1501-x')).toBe(base)
+      expect(originRef('feature/1505-top')).toBe(top)
+      expect(run.stdout).toContain('#15 feature/1505-top')
+      expect(run.stdout).toContain('it is stacked on feature/1501-x, which is not moved with milestone/1.7.0')
+    })
+  })
+
+  describe("L5: a ticket branch whose worktree is in the middle of a rebase is somebody's work, and is left alone", () => {
+    it('lists it as by hand and does not rewrite it, though git itself calls the worktree detached', () => {
+      train()
+      openPullRequests()
+      // the ticket adds fix.txt, which develop also has: rebasing it onto develop by hand stops on a conflict, in the worktree
+      commitOn('feature/1503-wt', 'fix.txt', 'milestone/1.7.0', 'ticket\n')
+      seedPullRequest(stub, { number: 13, baseRefName: 'milestone/1.7.0', headRefName: 'feature/1503-wt', headRefOid: originRef('feature/1503-wt') })
+      const worktree = fixture.repo.addWorktree('feature/1503-wt')
+      expect(() => git(['rebase', 'develop'], worktree)).toThrow()
+      expect(git(['branch', '--show-current'], worktree)).toBe('')
+      const before = originRef('feature/1503-wt')
+
+      const run = sf()
+
+      expect(run.status).toBe(0)
+      expect(originRef('feature/1503-wt')).toBe(before)
+      expect(pushed()).not.toContain('feature/1503-wt')
+      expect(pushed()).toEqual(expect.arrayContaining(['milestone/1.7.0', 'feature/1501-x']))
+      expect(run.stdout).toContain('#13 feature/1503-wt')
+      expect(run.stdout).toContain(`checked out in a worktree of this clone (${worktree})`)
+      // the rebase in progress is still there, as the developer left it
+      expect(git(['status', '--porcelain'], worktree)).not.toBe('')
+      expect(git(['rev-parse', '--git-path', 'rebase-merge'], worktree)).toContain('rebase-merge')
+    })
+  })
+
+  describe('S3: only what is named like a ticket branch is rewritten, and not knowing the default branch refuses', () => {
+    it('lists a head that is not named like a ticket branch as by hand, and never pushes it', () => {
+      train()
+      openPullRequests()
+      commitOn('dependabot/npm/lodash', 'dep.txt', 'milestone/1.7.0')
+      seedPullRequest(stub, { number: 16, baseRefName: 'milestone/1.7.0', headRefName: 'dependabot/npm/lodash', headRefOid: originRef('dependabot/npm/lodash') })
+      const bot = originRef('dependabot/npm/lodash')
+
+      const run = sf()
+
+      expect(run.status).toBe(0)
+      expect(originRef('dependabot/npm/lodash')).toBe(bot)
+      expect(pushed()).not.toContain('dependabot/npm/lodash')
+      expect(pushed()).toEqual(expect.arrayContaining(['milestone/1.7.0', 'feature/1501-x']))
+      expect(run.stdout).toContain('#16 dependabot/npm/lodash')
+      expect(run.stdout).toContain('its name is not that of a ticket branch')
+    })
+
+    it('refuses, exit 1, before anything is pushed, when neither this clone nor origin says which branch is the default one', () => {
+      train()
+      openPullRequests()
+      // origin's HEAD is detached: git ls-remote --symref names no default branch, and this clone has none recorded (a recent git records one at
+      // fetch, from the HEAD that origin had at the time: forget it, and ask git not to record it again)
+      git(['update-ref', '--no-deref', 'HEAD', originRef('develop')], fixture.repo.originDir)
+      git(['config', 'remote.origin.followRemoteHEAD', 'never'])
+      git(['update-ref', '--no-deref', '-d', 'refs/remotes/origin/HEAD'])
+      const refsBefore = originRefs()
+
+      const run = sf()
+
+      expect(run.status).toBe(1)
+      expect(run.stderr).toContain('says which branch is the default branch of origin')
+      expect(run.stderr).toContain('git remote set-head origin --auto')
+      expect(pushed()).toEqual([])
+      expect(originRefs()).toBe(refsBefore)
+      expect(scratchLeft()).toEqual([])
+    })
+
+    it('does not need it when nothing is rewritten', () => {
+      train()
+      openPullRequests()
+      expect(sf().status).toBe(0)
+      git(['update-ref', '--no-deref', 'HEAD', originRef('develop')], fixture.repo.originDir)
+      refreshPullRequests()
+
+      expect(sf().status).toBe(0)
+      expect(pushed()).toEqual([])
     })
   })
 

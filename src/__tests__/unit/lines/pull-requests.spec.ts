@@ -2,7 +2,7 @@ import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import path from 'path'
 
-import { ghPullRequestSource, groupByBase, offlinePullRequestSource, parsePullRequests, unsupportedPullRequestSource, type LinePullRequest } from '../../../lines/pull-requests'
+import { ghPullRequestSource, groupByBase, LIST_LIMIT, offlinePullRequestSource, parsePullRequests, unsupportedPullRequestSource, type LinePullRequest } from '../../../lines/pull-requests'
 
 // #1442 (FR-LINES-011) — the open pull requests of the lines: one call to the forge for the whole repository, only with the network, and
 // a forge that does not answer leaves them unread with the reason, never an error.
@@ -119,7 +119,30 @@ describe('ghPullRequestSource', () => {
       ok: true,
       pullRequests: [{ number: 12, title: 'Add the thing', base: 'develop', head: 'feature/12-add-the-thing', headSha: SHA, crossRepository: false, draft: false, url: 'https://example.test/pull/12' }]
     })
-    expect(calls()).toEqual(['pr list --state open --limit 500 --json number,title,baseRefName,headRefName,headRefOid,isCrossRepository,isDraft,url'])
+    // one more than the limit is asked for, so that a list that was cut shows
+    expect(calls()).toEqual([`pr list --state open --limit ${LIST_LIMIT + 1} --json number,title,baseRefName,headRefName,headRefOid,isCrossRepository,isDraft,url`])
+  })
+
+  // #1438 — a list that holds more than the limit was cut, and the oldest pull requests are missing: a sync that moved the tickets it knows
+  // would leave the others on the old commits of a rewritten line, so it is a failed read and not a short list
+  it('reads a list that was cut at the limit as a failure', async () => {
+    const many = Array.from({ length: LIST_LIMIT + 1 }, (_, index) => ({ ...valid, number: index + 1 }))
+    withGh(`printf '%s' '${answer(...many)}'`)
+
+    expect(await ghPullRequestSource(dir, { env }).listOpen()).toEqual({
+      ok: false,
+      reason: 'failed',
+      detail: `the repository has more than ${LIST_LIMIT} open pull requests, and the list is cut`
+    })
+  })
+
+  it('reads a list of exactly the limit as complete', async () => {
+    const full = Array.from({ length: LIST_LIMIT }, (_, index) => ({ ...valid, number: index + 1 }))
+    withGh(`printf '%s' '${answer(...full)}'`)
+
+    const read = await ghPullRequestSource(dir, { env }).listOpen()
+
+    expect(read.ok).toBe(true)
   })
 
   it('reads a failure as unread with what gh said, never as an error', async () => {

@@ -83,8 +83,11 @@ export function parsePullRequests(output: string): { ok: true; pullRequests: Lin
 /** A call that has not answered after this long is `failed`: `sf status` is read at the start of a session and polled by tools. */
 export const DEFAULT_PULL_REQUEST_TIMEOUT_MS = 10_000
 
-/** Open pull requests asked for in one call; a repository with more has the oldest ones missing from the lines it lists. */
-const LIST_LIMIT = 500
+/**
+ * Open pull requests a read keeps. One more is asked for: when `gh` answers with it, the list was cut and the oldest pull requests are
+ * missing from it, so the read is `failed` (a sync that moved the tickets it knows would leave the others on the old commits of a rewritten line).
+ */
+export const LIST_LIMIT = 500
 
 const MAX_OUTPUT = 16 * 1024 * 1024
 
@@ -113,7 +116,7 @@ export function ghPullRequestSource(projectRoot: string, options: GhPullRequestS
   return {
     listOpen: () =>
       new Promise<PullRequestRead>((resolve) => {
-        const args = ['pr', 'list', '--state', 'open', '--limit', String(LIST_LIMIT), '--json', PULL_REQUEST_FIELDS]
+        const args = ['pr', 'list', '--state', 'open', '--limit', String(LIST_LIMIT + 1), '--json', PULL_REQUEST_FIELDS]
         // no shell, no prompt: `gh` has a terminal to ask on only when a person runs it
         execFile(
           'gh',
@@ -122,6 +125,10 @@ export function ghPullRequestSource(projectRoot: string, options: GhPullRequestS
           (error, stdout, stderr) => {
             if (error === null) {
               const parsed = parsePullRequests(String(stdout))
+              if (parsed.ok && parsed.pullRequests.length > LIST_LIMIT) {
+                resolve({ ok: false, reason: 'failed', detail: `the repository has more than ${LIST_LIMIT} open pull requests, and the list is cut` })
+                return
+              }
               resolve(parsed.ok ? parsed : { ok: false, reason: 'failed', detail: parsed.detail })
               return
             }

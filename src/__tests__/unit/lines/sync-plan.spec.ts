@@ -34,6 +34,9 @@ interface Scenario {
   absent?: string[]
   /** Extra commits origin has, by branch. */
   extraTips?: Record<string, string>
+  /** Ticket heads that are on the old commits of their line (the commit they were built on), by head. */
+  restacks?: Record<string, string>
+  isTicketBranch?: (branch: string) => boolean
 }
 
 const FULL = ['rc-1.6.0', 'milestone/1.7.0', 'milestone/1.8.0', 'stream/skylode']
@@ -67,7 +70,9 @@ function scenario(over: Scenario = {}): LineSyncInput {
     releaseMissing: over.releaseMissing ?? 0,
     pullRequests: over.pullRequests === undefined ? { ok: true, pullRequests: [] } : over.pullRequests,
     protection: new Map(Object.entries(over.protection ?? {})),
-    worktrees: over.worktrees ?? []
+    worktrees: over.worktrees ?? [],
+    ...(over.restacks === undefined ? {} : { restacks: new Map(Object.entries(over.restacks)) }),
+    ...(over.isTicketBranch === undefined ? {} : { isTicketBranch: over.isTicketBranch })
   }
 }
 
@@ -376,6 +381,186 @@ describe('planLineSync', () => {
       const plan = planned(planLineSync(input))
 
       expect(plan.warnings).toEqual([expect.stringContaining('#21 feature/21-x is not moved with milestone/1.7.0')])
+    })
+
+    // #1438 L4 — a pull request stacked on a ticket branch (its base is the head of another pull request) is moved with the branch it is stacked on,
+    // the base first: the line it follows is the line that branch follows
+    describe('L4: the pull requests stacked on a ticket branch', () => {
+      it('moves a pull request stacked on a ticket branch with it, the base first, whatever their numbers', () => {
+        const input = scenario({
+          pullRequests: read(onLine({ number: 9, head: 'feature/9-top', base: 'feature/30-base' }), onLine({ number: 30, head: 'feature/30-base' })),
+          extraTips: withTips(['feature/9-top', 'feature/30-base'])
+        })
+        const plan = planned(planLineSync(input))
+
+        expect(step(plan, 'milestone/1.7.0').tickets.map((ticket) => ticket.head)).toEqual(['feature/30-base', 'feature/9-top'])
+        // push order: the line, then its tickets, the base of a stack before what is stacked on it
+        expect(plan.rewrites.slice(0, 3)).toEqual(['milestone/1.7.0', 'feature/30-base', 'feature/9-top'])
+        expect(plan.steps.flatMap((entry) => entry.byHand)).toEqual([])
+      })
+
+      it('follows a chain of several, down to the line, and lists nothing for them when they all move', () => {
+        const input = scenario({
+          pullRequests: read(
+            onLine({ number: 11, head: 'feature/11-a' }),
+            onLine({ number: 12, head: 'feature/12-b', base: 'feature/11-a' }),
+            onLine({ number: 13, head: 'feature/13-c', base: 'feature/12-b' })
+          ),
+          extraTips: withTips(['feature/11-a', 'feature/12-b', 'feature/13-c'])
+        })
+
+        expect(step(planned(planLineSync(input)), 'milestone/1.7.0').tickets.map((ticket) => ticket.head)).toEqual(['feature/11-a', 'feature/12-b', 'feature/13-c'])
+      })
+
+      it('lists a pull request stacked on a branch that is not moved as by hand, with the branch it waits for', () => {
+        const input = scenario({
+          pullRequests: read(onLine({ number: 11, head: 'feature/11-a' }), onLine({ number: 12, head: 'feature/12-b', base: 'feature/11-a' })),
+          extraTips: withTips(['feature/11-a', 'feature/12-b']),
+          worktrees: [{ path: '/work/ticket-11', branch: 'feature/11-a' }]
+        })
+        const entry = step(planned(planLineSync(input)), 'milestone/1.7.0')
+
+        expect(entry.tickets).toEqual([])
+        expect(entry.byHand).toEqual([expect.objectContaining({ pr: 11, reason: 'checked-out' }), expect.objectContaining({ pr: 12, reason: 'stacked' })])
+        expect(entry.byHand[1].detail).toContain('feature/11-a')
+      })
+
+      it('does not take a pull request stacked on a branch no pull request into a line has: it is not on a line at all', () => {
+        const input = scenario({ pullRequests: read(onLine({ number: 12, head: 'feature/12-b', base: 'feature/elsewhere' })), extraTips: withTips(['feature/12-b']) })
+        const plan = planned(planLineSync(input))
+
+        expect(plan.steps.flatMap((entry) => entry.tickets)).toEqual([])
+        expect(plan.steps.flatMap((entry) => entry.byHand)).toEqual([])
+      })
+
+      it('does not loop on pull requests that are stacked on each other', () => {
+        const input = scenario({
+          pullRequests: read(onLine({ number: 11, head: 'feature/11-a', base: 'feature/12-b' }), onLine({ number: 12, head: 'feature/12-b', base: 'feature/11-a' })),
+          extraTips: withTips(['feature/11-a', 'feature/12-b'])
+        })
+
+        expect(planned(planLineSync(input)).steps.flatMap((entry) => entry.tickets)).toEqual([])
+      })
+
+      it('does not take the head of a pull request from a fork for the base another branch is stacked on', () => {
+        const input = scenario({
+          pullRequests: read(onLine({ number: 11, head: 'feature/11-a', crossRepository: true }), onLine({ number: 12, head: 'feature/12-b', base: 'feature/11-a' })),
+          extraTips: withTips(['feature/11-a', 'feature/12-b'])
+        })
+        const entry = step(planned(planLineSync(input)), 'milestone/1.7.0')
+
+        expect(entry.tickets).toEqual([])
+        expect(entry.byHand).toEqual([expect.objectContaining({ pr: 11, reason: 'fork' })])
+      })
+    })
+
+    // #1438 S3 — a head is rewritten only when it is named like the branch of a ticket: a bot's branch or a person's own is listed, never pushed
+    describe('S3: only the branches named like a ticket branch are rewritten', () => {
+      it('lists a head that does not match the naming of the tickets as by hand, and never as a ticket', () => {
+        const input = scenario({
+          pullRequests: read(onLine({ number: 11, head: 'feature/11-a' }), onLine({ number: 12, head: 'dependabot/npm_and_yarn/lodash-4.17.21' }), onLine({ number: 13, head: 'alice/experiment' })),
+          extraTips: withTips(['feature/11-a', 'dependabot/npm_and_yarn/lodash-4.17.21', 'alice/experiment'])
+        })
+        const plan = planned(planLineSync(input))
+        const entry = step(plan, 'milestone/1.7.0')
+
+        expect(entry.tickets.map((ticket) => ticket.head)).toEqual(['feature/11-a'])
+        expect(entry.byHand).toEqual([expect.objectContaining({ pr: 12, reason: 'not-ticket-branch' }), expect.objectContaining({ pr: 13, reason: 'not-ticket-branch' })])
+        expect(plan.rewrites).not.toContain('dependabot/npm_and_yarn/lodash-4.17.21')
+        expect(plan.rewrites).not.toContain('alice/experiment')
+      })
+
+      it('takes the matcher it is given, so that the naming of the project decides', () => {
+        const input = scenario({
+          pullRequests: read(onLine({ number: 11, head: 'task/11-a' }), onLine({ number: 12, head: 'feature/12-b' })),
+          extraTips: withTips(['task/11-a', 'feature/12-b']),
+          isTicketBranch: (branch) => branch.startsWith('task/')
+        })
+        const entry = step(planned(planLineSync(input)), 'milestone/1.7.0')
+
+        expect(entry.tickets.map((ticket) => ticket.head)).toEqual(['task/11-a'])
+        expect(entry.byHand).toEqual([expect.objectContaining({ pr: 12, reason: 'not-ticket-branch' })])
+      })
+
+      it('puts a branch a pull request stacked on a by-hand branch on the by-hand list too', () => {
+        const input = scenario({
+          pullRequests: read(onLine({ number: 12, head: 'alice/experiment' }), onLine({ number: 13, head: 'feature/13-c', base: 'alice/experiment' })),
+          extraTips: withTips(['alice/experiment', 'feature/13-c'])
+        })
+        const entry = step(planned(planLineSync(input)), 'milestone/1.7.0')
+
+        expect(entry.tickets).toEqual([])
+        expect(entry.byHand).toEqual([expect.objectContaining({ pr: 12, reason: 'not-ticket-branch' }), expect.objectContaining({ pr: 13, reason: 'stacked' })])
+      })
+    })
+
+    // #1438 L2 — a line that holds the line before it, whose tickets are on the commits it had before it was rewritten
+    describe('L2: the tickets of a line that is already current', () => {
+      const current = { 'milestone/1.7.0': true, 'milestone/1.8.0': true, 'stream/skylode': true }
+
+      it('restacks the tickets that are on the old commits of their line, and writes nothing else', () => {
+        const input = scenario({
+          contained: current,
+          pullRequests: read(onLine({ number: 11, head: 'feature/11-a' }), onLine({ number: 12, head: 'feature/12-b' })),
+          extraTips: withTips(['feature/11-a', 'feature/12-b']),
+          restacks: { 'feature/11-a': sha('7') }
+        })
+        const plan = planned(planLineSync(input))
+        const entry = step(plan, 'milestone/1.7.0')
+
+        expect(entry.action).toBe('restack')
+        expect(entry.tickets).toEqual([{ pr: 11, head: 'feature/11-a', sha: sha('c'), draft: false, title: 'Ticket 11', builtOn: sha('7') }])
+        expect(plan.rewrites).toEqual(['feature/11-a'])
+      })
+
+      it('lists as by hand the ticket of a line that is current, on the old commits, that cannot be moved', () => {
+        const input = scenario({
+          contained: current,
+          pullRequests: read(onLine({ number: 11, head: 'feature/11-a' }), onLine({ number: 12, head: 'feature/12-b', crossRepository: true })),
+          extraTips: withTips(['feature/11-a', 'feature/12-b']),
+          worktrees: [{ path: '/work/ticket-11', branch: 'feature/11-a' }],
+          restacks: { 'feature/11-a': sha('7') }
+        })
+        const entry = step(planned(planLineSync(input)), 'milestone/1.7.0')
+
+        expect(entry.action).toBe('already')
+        expect(entry.byHand).toEqual([expect.objectContaining({ pr: 11, reason: 'checked-out' })])
+      })
+
+      it('is "already" when no ticket is on the old commits, as it was', () => {
+        const input = scenario({ contained: current, pullRequests: read(onLine({ number: 11, head: 'feature/11-a' })), extraTips: withTips(['feature/11-a']), restacks: {} })
+        const plan = planned(planLineSync(input))
+
+        expect(step(plan, 'milestone/1.7.0').action).toBe('already')
+        expect(plan.rewrites).toEqual([])
+      })
+
+      it('restacks nothing in merge mode: a merge touches no ticket branch', () => {
+        const input = scenario({
+          mode: 'merge',
+          contained: current,
+          pullRequests: read(onLine({ number: 11, head: 'feature/11-a' })),
+          extraTips: withTips(['feature/11-a']),
+          restacks: { 'feature/11-a': sha('7') }
+        })
+        const plan = planned(planLineSync(input))
+
+        expect(step(plan, 'milestone/1.7.0').action).toBe('already')
+        expect(plan.rewrites).toEqual([])
+      })
+
+      it('moves the ticket branches of a line that is rebased with the commit its line had, not the restack', () => {
+        const input = scenario({
+          contained: { 'milestone/1.7.0': false, 'milestone/1.8.0': true, 'stream/skylode': true },
+          pullRequests: read(onLine({ number: 11, head: 'feature/11-a' })),
+          extraTips: withTips(['feature/11-a']),
+          restacks: { 'feature/11-a': sha('7') }
+        })
+        const entry = step(planned(planLineSync(input)), 'milestone/1.7.0')
+
+        expect(entry.action).toBe('rebase')
+        expect(entry.tickets).toEqual([{ pr: 11, head: 'feature/11-a', sha: sha('c'), draft: false, title: 'Ticket 11' }])
+      })
     })
   })
 

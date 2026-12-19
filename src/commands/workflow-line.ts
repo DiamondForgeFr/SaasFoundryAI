@@ -72,7 +72,8 @@ export const CREATE_USAGE = [
   '  --ticket     --freeze: the release ticket, open inside its own milestone, so that neither it nor what holds it keeps the gate from passing',
   '  --label      --stream: the label the tickets of the stream carry (default stream:<name>); the manifest records it, and base-branch matches it',
   '  --dry-run    Read everything and print the plan: nothing is pushed, protected, labelled or written',
-  `  --timeout    Seconds each call to the ticket tool may take, 1 to ${MAX_TIMEOUT_SECONDS} (default ${DEFAULT_MILESTONE_TIMEOUT_MS / 1000}); a call that is not done is reported, not waited for`,
+  `  --timeout    Seconds each call to the ticket tool and to the GitHub API may take, 1 to ${MAX_TIMEOUT_SECONDS} (default ${DEFAULT_MILESTONE_TIMEOUT_MS / 1000}, and 30 for the GitHub API that reads and writes the rulesets); a call that is not done is reported, not waited for.`,
+  '               It does not bound git: a fetch and a push have a bound of their own (120 s)',
   '',
   '  Exit 0: the line exists on origin with the protection it needs. Exit 2: a rule refused it and nothing was changed (the gate, a version that',
   '  is not after the active one, a line that is already open). Exit 1: misuse, it could not tell, or a step failed after another succeeded:',
@@ -82,15 +83,17 @@ export const CREATE_USAGE = [
 export const SYNC_USAGE = [
   'Usage: sf workflow line sync [--dry-run] [--timeout <s>]',
   '',
-  '  sync         Bring each line onto the line before it, nearest first (the working branch, then milestone +1, milestone +2, the streams),',
-  '               and the open ticket branches along with their line. workflow.lines.sync says how: rebase (default) or merge',
+  '  sync         Bring each milestone and stream line onto the line before it, nearest first (milestone +1 onto the working branch, milestone +2 onto',
+  '               milestone +1, each stream onto the working branch), and the open ticket branches along with their line.',
+  '               workflow.lines.sync says how: rebase (default) or merge',
   '  --dry-run    Read everything and print the plan: nothing is rebased, merged or pushed',
-  `  --timeout    Seconds each call to the ticket tool may take, 1 to ${MAX_TIMEOUT_SECONDS} (default ${DEFAULT_MILESTONE_TIMEOUT_MS / 1000}); a call that is not done is reported, not waited for`,
+  `  --timeout    Seconds each call to the ticket tool and to the GitHub API may take, 1 to ${MAX_TIMEOUT_SECONDS} (default ${DEFAULT_MILESTONE_TIMEOUT_MS / 1000}, and 30 for the GitHub API that reads the rulesets); a call that is not done is reported, not waited for.`,
+  '               It does not bound git: a fetch and a push have a bound of their own (120 s), a rebase 10 minutes',
   '',
   '  The release line and the working branch are never written. A rebased line is pushed with an explicit --force-with-lease, never --force,',
-  '  from a scratch repository: this checkout, its branch and its local branches are not touched.',
-  '  Exit 0: every line is current. Exit 2: a rule refused it, or a conflict stopped the cascade at one line (what was pushed before stays; fix it, run',
-  '  the command again). Exit 1: misuse, it could not tell, or a step failed (a rerun continues).'
+  '  from a scratch repository: this checkout, its branch and its local branches are not touched. The commits it replays are not signed.',
+  '  Exit 0: every line is current, or the plan was printed (--dry-run). Exit 2: a rule refused it, a conflict stopped the cascade at one line (what was pushed',
+  '  before stays; fix it, run the command again), or a ticket branch conflicted and was left for you. Exit 1: misuse, it could not tell, or a step failed (a rerun continues).'
 ].join('\n')
 
 /** What `sf workflow line` and `sf workflow line help` print: every subcommand, the one that lists first. */
