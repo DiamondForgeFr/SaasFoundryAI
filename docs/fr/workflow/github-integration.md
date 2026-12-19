@@ -221,6 +221,9 @@ Une réponse est oui, non ou indécidable, et un garde-fou refuse sur les deux d
 quand il ne peut pas l'être. Trois limites : un rebase dont le conflit a été résolu à la main change le patch et se lit comme absent ; un squash qui livre plusieurs tickets ne correspond qu'aux
 tickets que sa pull request résout (une ligne `Resolves #<ticket>` chacun) ; une comparaison GitHub qui ne répond pas reste un refus.
 
+Les pull requests fusionnées sont lues sur le dépôt, jusqu'à 1 000 : une liste pleine peut ne pas contenir celle du ticket, et se lit comme indécidable, jamais comme « aucune ». Un appelant qui les a
+déjà lues, comme le fait `sf workflow line move` avec `ticket-facts`, les passe avec `--merged-from <fichier>` (le `mergedPullRequests` de cette commande) : aucune n'est alors listée à nouveau.
+
 ### La porte de CI locale
 
 Une pull request ouverte pour la revue (`create-pr` sans `--draft`), rendue prête (`ready-pr`) et un ticket passé en **Human testing** exigent que les statuts de CI locale du projet soient verts sur

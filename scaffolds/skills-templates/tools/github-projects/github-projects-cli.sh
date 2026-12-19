@@ -1363,11 +1363,11 @@ cmd_update_status() {
   local status_name=$2
   load_project_schema
 
-  # One read gives the item and the status the ticket leaves: a ticket that was Done and goes back to work is reopened below (#1439)
-  local item_id option_id info previous
+  # One read gives the item and the state of the issue: a closed issue that goes back to work is reopened below (#1439)
+  local item_id option_id info issue_state
   info=$(query_project_item "$ticket") || info=""
   item_id=$(printf '%s' "$info" | jq -r '.itemId // ""' 2>/dev/null)
-  previous=$(printf '%s' "$info" | jq -r '.status // ""' 2>/dev/null)
+  issue_state=$(printf '%s' "$info" | jq -r '.state // ""' 2>/dev/null | tr '[:lower:]' '[:upper:]')
   if [ -z "$item_id" ]; then
     echo -e "${ERR_RED}Error: Ticket #${ticket} is not on project board ${PROJECT_NUMBER}${ERR_NC}" >&2
     exit 1
@@ -1404,16 +1404,17 @@ cmd_update_status() {
       fi
       echo -e "${GREEN}✓ Issue #${ticket} closed${NC}"
     fi
-  elif [ "$(printf '%s' "$previous" | tr '[:upper:]' '[:lower:]')" = "done" ]; then
-    # The other half of that rule (#1439): a ticket that leaves Done is open again. Its work is back in a pull request (a move to an earlier
-    # line applies it again there), and the milestone gate counts open tickets only.
+  else
+    # The other half of that rule (#1439): only Done is closed, so a ticket moved to any other status is open. A closed issue is reopened whatever the board
+    # said before: the ticket that leaves Done, and the one the board never moved (the pull request that closed it merged, or it was closed by hand). Its
+    # work is back in a pull request (a move to an earlier line applies it again there), and the milestone gate counts open tickets only.
+    # The state comes from the one read above: an ordinary move costs no call more.
     local reopened
-    reopened=$(gh issue view "$ticket" --json state --jq .state 2>/dev/null) || reopened=""
-    if [ "$reopened" = "CLOSED" ]; then
+    if [ "$issue_state" = "CLOSED" ]; then
       gh issue reopen "$ticket" >/dev/null 2>&1 || true
       reopened=$(gh issue view "$ticket" --json state --jq .state 2>/dev/null) || reopened=""
       if [ "$reopened" != "OPEN" ]; then
-        echo -e "${ERR_RED}✗ #${ticket} left Done on the board but its issue is still closed (state: ${reopened:-unknown}). Reopen it: gh issue reopen ${ticket}${ERR_NC}" >&2
+        echo -e "${ERR_RED}✗ #${ticket} is at ${status_name} on the board but its issue is still closed (state: ${reopened:-unknown}). Reopen it: gh issue reopen ${ticket}${ERR_NC}" >&2
         exit 1
       fi
       echo -e "${GREEN}✓ Issue #${ticket} reopened${NC}"

@@ -907,13 +907,38 @@ pr_patch_on_branch() {
     | awk -v id="$patch_id" '$1 == id {found = 1} END {exit found ? 0 : 1}'
 }
 
+# The most pull requests one read of the list takes (`gh pr list --limit`), and a list read in full or not at all (#1439): a
+# list that is full may have more behind it, and the pull request of a ticket that is not in it reads as none, so that a move
+# is planned as "the milestone only" while the work of the ticket sits on a line, or a ticket reads as having delivered nothing.
+PR_LIST_LIMIT=1000
+
+# pr_list_complete <state> <json fields>: the JSON list of the pull requests in <state> (open, merged), on stdout. Returns 1 when
+# gh does not answer, 3 when the list is full: there may be more pull requests than it holds, so nothing is printed.
+pr_list_complete() {
+  local state=$1 fields=$2 payload count
+  payload=$(gh pr list --state "$state" --limit "$PR_LIST_LIMIT" --json "$fields" 2>/dev/null </dev/null) || return 1
+  count=$(printf '%s' "$payload" | jq -r 'if type == "array" then length else -1 end' 2>/dev/null) || count=-1
+  if [[ "$count" =~ ^[0-9]+$ && "$count" -ge "$PR_LIST_LIMIT" ]]; then
+    return 3
+  fi
+  printf '%s' "$payload"
+}
+
+# What to say of a list that is full, for the reads of the pull requests of ticket $1 ($2: open or merged).
+report_full_pr_list() {
+  echo -e "${ERR_RED}The ${2} pull requests of #${1} cannot be told: the repository has ${PR_LIST_LIMIT} or more, as many as one read takes, and a pull request of #${1} may be among the ones not read.${ERR_NC}" >&2
+}
+
 # The merged pull requests that delivered ticket $1, whatever branch they went into (a line, the working branch): the
 # ones whose head branch follows the ticket's delivery naming, else the same-repository ones that resolve it (#1093).
-# One tab-separated line each: number, merge date, merge commit. Returns 2 when GitHub does not answer.
+# One tab-separated line each: number, merge date, merge commit. Returns 2 when GitHub does not answer, or when the list
+# of merged pull requests is full and so may not hold them all (#1439).
 merged_prs_of_ticket() {
   local ticket=$1 payload
-  payload=$(gh pr list --state merged --limit 1000 \
-    --json number,headRefName,baseRefName,isCrossRepository,body,closingIssuesReferences,mergedAt,mergeCommit 2>/dev/null </dev/null) || return 2
+  payload=$(pr_list_complete merged number,headRefName,baseRefName,isCrossRepository,body,closingIssuesReferences,mergedAt,mergeCommit) || {
+    [[ $? -eq 3 ]] && report_full_pr_list "$ticket" merged
+    return 2
+  }
   printf '%s' "$payload" | jq -r --arg t "$ticket" --slurpfile manifest .saasfoundry.json \
     "${DELIVERY_BRANCH_JQ_DEFS}${PR_RESOLVES_JQ_DEFS}${PR_OWN_BRANCH_JQ_DEFS}"'
     . as $payload
@@ -930,19 +955,37 @@ merged_prs_of_ticket() {
     | sort_by(.mergedAt)[] | "\(.number)\t\(.mergedAt)\t\(.mergeCommit.oid)"' 2>/dev/null || return 2
 }
 
+# The merged pull requests of a ticket as `ticket-facts` printed them (its `mergedPullRequests`, in file $1), as the lines
+# merged_prs_of_ticket gives: number, merge date, merge commit (#1439). The caller that has read them already does not have
+# the whole list of the repository read again for each branch it asks about. Returns 1 when the file is not such a list.
+merged_records_from_file() {
+  jq -r 'if type == "array" then
+      [.[] | select((.number | type) == "number" and (.mergedAt | type) == "string" and (.mergeCommit | type) == "string" and (.mergeCommit | test("^[0-9a-f]{40}$")))]
+      | sort_by(.mergedAt)[] | "\(.number)\t\(.mergedAt)\t\(.mergeCommit)"
+    else error("Expected a list of merged pull requests") end' "$1" 2>/dev/null
+}
+
 # Whether the work of ticket $1 is on branch $2 of origin, as checkout $3 reads it (the current directory by default),
 # whatever became of its commits: each merged pull request of the ticket must be there, by ancestry, by patch identity
 # of its merge commit, by GitHub's own ancestry for a commit this clone cannot fetch, or by the patch of its merged
 # content among what the branch committed since. Prints one line per pull request and returns 0 (all there), 1 (one is
-# missing, or the ticket has no merged pull request) or 2 (none missing, one cannot be told).
+# missing, or the ticket has no merged pull request) or 2 (none missing, one cannot be told). File $4, when given, holds
+# the merged pull requests of the ticket (merged_records_from_file): they are not listed again.
 ticket_work_on() {
-  local ticket=$1 branch=$2 dir=${3:-.} target records number merged_at oid since="" repo="" verdict absent=0 undecided=0 history_ok=true
+  local ticket=$1 branch=$2 dir=${3:-.} merged_file=${4:-} target records number merged_at oid since="" repo="" verdict absent=0 undecided=0 history_ok=true
   local -a oids=()
   target="origin/${branch}"
-  records=$(merged_prs_of_ticket "$ticket") || {
-    echo "The merged pull requests of #${ticket} could not be read." >&2
-    return 2
-  }
+  if [[ -n "$merged_file" ]]; then
+    records=$(merged_records_from_file "$merged_file") || {
+      echo "The merged pull requests of #${ticket} given with --merged-from could not be read." >&2
+      return 2
+    }
+  else
+    records=$(merged_prs_of_ticket "$ticket") || {
+      echo "The merged pull requests of #${ticket} could not be read." >&2
+      return 2
+    }
+  fi
   if [[ -z "$records" ]]; then
     echo "#${ticket} has no merged pull request, so none of its work is on ${branch}."
     return 1
@@ -1000,12 +1043,30 @@ branch_ref() {
   return 1
 }
 
-# `work-present <ticket> [<branch>]`: whether the work of the ticket is on the branch (the working branch by default),
-# by content (FR-LINES-010). Read-only. Exit 0 present, 1 absent, 2 cannot be told.
+# `work-present <ticket> [<branch>] [--merged-from <file>]`: whether the work of the ticket is on the branch (the working
+# branch by default), by content (FR-LINES-010). Read-only. Exit 0 present, 1 absent, 2 cannot be told. `--merged-from`
+# names a file with the `mergedPullRequests` of `ticket-facts`: the command then does not list the merged pull requests
+# of the repository itself, which `sf workflow line move` asks for once per line (#1439).
 work_present_command() {
-  local ticket=${1:-} branch=${2:-} verdict
-  if [[ ! "$ticket" =~ ^[1-9][0-9]*$ ]]; then
-    echo "Usage: workflow-cli.sh work-present <ticket-number> [<branch>]" >&2
+  local ticket=${1:-} branch="" merged_file="" verdict usage=0
+  shift || true
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --merged-from)
+        if [[ $# -lt 2 || -z "$2" ]]; then usage=1; break; fi
+        merged_file=$2
+        shift 2
+        ;;
+      --*) usage=1; break ;;
+      *)
+        if [[ -n "$branch" ]]; then usage=1; break; fi
+        branch=$1
+        shift
+        ;;
+    esac
+  done
+  if [[ ! "$ticket" =~ ^[1-9][0-9]*$ || "$usage" -eq 1 ]]; then
+    echo "Usage: workflow-cli.sh work-present <ticket-number> [<branch>] [--merged-from <file>]" >&2
     return 1
   fi
   load_config
@@ -1015,7 +1076,7 @@ work_present_command() {
     return 2
   fi
   echo "Work of #${ticket} on ${branch}:"
-  ticket_work_on "$ticket" "$branch" "$(pwd)"
+  ticket_work_on "$ticket" "$branch" "$(pwd)" "$merged_file"
   verdict=$?
   case "$verdict" in
     0) echo "#${ticket} is on ${branch}." ;;
@@ -1074,7 +1135,7 @@ own_prs_of_ticket() {
 # the ticket (state, board status, issue type, milestone, labels), its open pull requests and its merged ones, with the head,
 # the base and, for a merged one, the patch id of its whole diff (`gh pr diff | git patch-id --stable`, null when it cannot be
 # computed), and its children that are not Done (with whether each lands on this ticket's branch: nature bundled-pr). Read-only. Exit 0 answered, 1 misuse or a read that failed (nothing on stdout: an empty answer would read as "no
-# pull request", which is a different one), 2 when the adapter has no ticket reads or no milestones.
+# pull request", which is a different one; a list of pull requests that is full, so that the one of the ticket may be beyond it, is a read that failed), 2 when the adapter has no ticket reads or no milestones.
 ticket_facts_command() {
   local ticket=${1:-} issue milestone issue_type open_payload merged_payload open_own merged_own number patch_id numbers patches='{}'
   local child_payload nature child_milestone children='[]'
@@ -1098,14 +1159,13 @@ ticket_facts_command() {
   }
   # A type that cannot be read is no type: the Epic refusal is a courtesy, as in the guard that keeps an Epic out of AI testing
   issue_type=$(get_ticket_issue_type "$ticket" 2>/dev/null) || issue_type=""
-  open_payload=$(gh pr list --state open --limit 1000 \
-    --json number,title,headRefName,baseRefName,isCrossRepository,isDraft,url,body,closingIssuesReferences 2>/dev/null </dev/null) || {
-    echo -e "${ERR_RED}Error: the open pull requests could not be read.${ERR_NC}" >&2
+  # A list that is full may not hold the pull request of the ticket: a read that cannot tell refuses, it does not answer "none"
+  open_payload=$(pr_list_complete open number,title,headRefName,baseRefName,isCrossRepository,isDraft,url,body,closingIssuesReferences) || {
+    if [[ $? -eq 3 ]]; then report_full_pr_list "$ticket" open; else echo -e "${ERR_RED}Error: the open pull requests could not be read.${ERR_NC}" >&2; fi
     return 1
   }
-  merged_payload=$(gh pr list --state merged --limit 1000 \
-    --json number,headRefName,baseRefName,isCrossRepository,body,closingIssuesReferences,mergedAt,mergeCommit 2>/dev/null </dev/null) || {
-    echo -e "${ERR_RED}Error: the merged pull requests could not be read.${ERR_NC}" >&2
+  merged_payload=$(pr_list_complete merged number,headRefName,baseRefName,isCrossRepository,body,closingIssuesReferences,mergedAt,mergeCommit) || {
+    if [[ $? -eq 3 ]]; then report_full_pr_list "$ticket" merged; else echo -e "${ERR_RED}Error: the merged pull requests could not be read.${ERR_NC}" >&2; fi
     return 1
   }
   open_own=$(own_prs_of_ticket "$ticket" "$open_payload") || {
@@ -4062,7 +4122,8 @@ case "$COMMAND" in
     echo "  help                         Display skill documentation"
     echo ""
     echo "Content identity (read-only: work is recognised by its content, after a rebase or a squash):"
-    echo "  work-present <ticket> [<branch>]  Whether the work of the ticket is on the branch (the working branch by default)"
+    echo "  work-present <ticket> [<branch>]  Whether the work of the ticket is on the branch (the working branch by default);"
+    echo "                                    --merged-from <file>: the mergedPullRequests of ticket-facts, so that none is listed again"
     echo "  content-behind <line> <previous>  How many commits of <previous> the line lacks, by content"
     echo ""
     echo "Lines (read-only): where a ticket starts and where its pull request goes:"

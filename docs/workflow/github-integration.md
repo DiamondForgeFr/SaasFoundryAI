@@ -225,6 +225,9 @@ An answer is yes, no or cannot-tell, and a guard refuses on the last two. A shal
 limits hold: a rebase whose conflict was resolved by hand changes the patch and reads absent; a squash that delivers several tickets matches only the tickets its pull request resolves (one
 `Resolves #<ticket>` line each); and a GitHub comparison that does not answer stays a refusal.
 
+The merged pull requests are read from the repository, up to 1,000: a list that is full may not hold the one of the ticket, and reads as cannot-tell, never as "none". A caller that has read them
+already, as `sf workflow line move` does with `ticket-facts`, hands them over with `--merged-from <file>` (the `mergedPullRequests` of that command), and none is listed again.
+
 ### The local CI gate
 
 A pull request opened for review (`create-pr` without `--draft`), marked ready (`ready-pr`) and a ticket moved to **Human testing** need the project's local CI statuses green on the exact head commit

@@ -291,6 +291,71 @@ describe('sf-workflow CLI — content identity (#1441)', () => {
       expect(res.stdout).toContain('#42 is on develop.')
     })
 
+    // #1439 — `sf workflow line move` asks for one line after another: the merged pull requests it has read with `ticket-facts` are handed over, not listed again
+    describe('--merged-from <file>: the merged pull requests the caller has read already', () => {
+      const factsFile = (records: unknown): string => {
+        const file = path.join(sandbox.dir, 'merged-from.json')
+        writeFileSync(file, typeof records === 'string' ? records : JSON.stringify(records))
+        return file
+      }
+      const fact = (mergeCommit: string, over: Record<string, unknown> = {}) => ({ number: 100, head: FEATURE, base: 'release/1.6', mergedAt: MERGED_AT, mergeCommit, patchId: null, ...over })
+
+      it('gives the verdict of the list it is given, and never asks GitHub for the list of merged pull requests', async () => {
+        const merged = await landedLine('squash')
+        // GitHub would answer that the ticket has none: only the file says otherwise
+        sandbox.gh.prs('merged', [])
+        expect((await sandbox.run(['work-present', '42', 'develop'])).code).toBe(1)
+
+        const res = await sandbox.run(['work-present', '42', 'develop', '--merged-from', factsFile([fact(merged)])])
+        expect(res.stderr).toBe('')
+        expect(res.code).toBe(0)
+        expect(res.stdout).toContain('pull request #100')
+        expect(res.stdout).toContain('#42 is on develop.')
+      })
+
+      it('reads the option wherever it stands, before the branch too', async () => {
+        const merged = await landedLine('squash')
+        sandbox.gh.prs('merged', [])
+        const res = await sandbox.run(['work-present', '42', '--merged-from', factsFile([fact(merged)]), 'develop'])
+        expect(res.code).toBe(0)
+        expect(res.stdout).toContain('Work of #42 on develop:')
+      })
+
+      it('reads an empty list as a ticket with no merged pull request (exit 1), and a file that is no list as cannot tell (exit 2)', async () => {
+        await landedLine('squash')
+        const none = await sandbox.run(['work-present', '42', 'develop', '--merged-from', factsFile([])])
+        expect(none.code).toBe(1)
+        expect(none.stdout).toContain('#42 has no merged pull request')
+
+        for (const content of ['{"number":100}', 'not json']) {
+          const bad = await sandbox.run(['work-present', '42', 'develop', '--merged-from', factsFile(content)])
+          expect(bad.code).toBe(2)
+          expect(bad.stderr).toContain('given with --merged-from could not be read')
+        }
+        const missing = await sandbox.run(['work-present', '42', 'develop', '--merged-from', path.join(sandbox.dir, 'nothing.json')])
+        expect(missing.code).toBe(2)
+      })
+
+      it('ignores a record that has no merge commit, or a merge commit that is no commit name', async () => {
+        await landedLine('squash')
+        const res = await sandbox.run(['work-present', '42', 'develop', '--merged-from', factsFile([fact('not-a-commit'), fact('f'.repeat(40), { mergeCommit: null }), fact(''.padEnd(40, 'z'))])])
+        expect(res.code).toBe(1)
+        expect(res.stdout).toContain('#42 has no merged pull request')
+      })
+
+      it.each([
+        ['an option with no file', ['work-present', '42', 'develop', '--merged-from']],
+        ['an empty file name', ['work-present', '42', 'develop', '--merged-from', '']],
+        ['another option', ['work-present', '42', '--list']],
+        ['a second branch', ['work-present', '42', 'develop', 'master']]
+      ])('refuses %s with its usage', async (_name, args) => {
+        sandbox = await buildSandbox('release/1.6')
+        const res = await sandbox.run(args)
+        expect(res.code).toBe(1)
+        expect(res.stderr).toContain('Usage: workflow-cli.sh work-present <ticket-number> [<branch>] [--merged-from <file>]')
+      })
+    })
+
     it('takes the branch to look on, the rewritten line itself included', async () => {
       await landedLine('squash')
       // the line was rebased too: the squash commit it was merged as is gone from it, and its copy is there

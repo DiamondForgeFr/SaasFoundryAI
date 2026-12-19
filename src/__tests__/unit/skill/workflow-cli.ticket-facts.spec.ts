@@ -1,4 +1,4 @@
-import { execFile } from 'child_process'
+import { execFile, execFileSync } from 'child_process'
 import { chmodSync, mkdtempSync, writeFileSync } from 'fs'
 import { mkdir, rm } from 'fs/promises'
 import { tmpdir } from 'os'
@@ -232,6 +232,43 @@ describe('workflow-cli.sh ticket-facts (#1439)', () => {
     const noMilestone = await run(box, ['ticket-facts', '42'])
     expect(noMilestone).toMatchObject({ code: 1, stdout: '' })
     expect(noMilestone.stderr).toContain('the milestone of #42 could not be read')
+  })
+
+  // `gh pr list --limit 1000` stops at 1000: a list that is full may not hold the old merged pull request of the ticket, and a ticket that reads as having none is
+  // planned as "the milestone only" while its work sits on a line. A list that is full is a read that cannot tell.
+  describe('a list of pull requests that reaches the limit of one read', () => {
+    const others = (count: number, state: 'open' | 'merged') =>
+      Array.from({ length: count }, (_, index) =>
+        pull(2000 + index, `feature/${3000 + index}-other`, 'develop', state === 'merged' ? { mergedAt: '2026-11-10T09:00:00Z', mergeCommit: { oid: sha('e') } } : {})
+      )
+
+    it('reads 999 merged pull requests, one under the limit, as complete', async () => {
+      box = await sandbox({ merged: [...others(998, 'merged'), pull(50, 'feature/42-first', 'develop', { mergedAt: '2026-12-10T09:00:00Z', mergeCommit: { oid: sha('e') } })] })
+      expect((await factsOf(box)).mergedPullRequests.map((entry: { number: number }) => entry.number)).toEqual([50])
+    })
+
+    it('refuses, exit 1 and nothing on stdout, a full list of merged pull requests: the one of the ticket may be beyond it', async () => {
+      box = await sandbox({ merged: [...others(999, 'merged'), pull(50, 'feature/42-first', 'develop', { mergedAt: '2026-12-10T09:00:00Z', mergeCommit: { oid: sha('e') } })] })
+      const res = await run(box, ['ticket-facts', '42'])
+      expect(res).toMatchObject({ code: 1, stdout: '' })
+      expect(res.stderr).toContain('The merged pull requests of #42 cannot be told: the repository has 1000 or more, as many as one read takes')
+    })
+
+    it('refuses a full list of open pull requests the same way', async () => {
+      box = await sandbox({ open: others(1000, 'open') })
+      const res = await run(box, ['ticket-facts', '42'])
+      expect(res).toMatchObject({ code: 1, stdout: '' })
+      expect(res.stderr).toContain('The open pull requests of #42 cannot be told')
+    })
+
+    it('makes work-present say it cannot tell, exit 2, rather than that the ticket has no merged pull request', async () => {
+      box = await sandbox({ merged: others(1000, 'merged') })
+      execFileSync('git', ['init', '-q', '-b', 'develop'], { cwd: box.dir })
+      const res = await run(box, ['work-present', '42', 'develop'])
+      expect(res.code).toBe(2)
+      expect(res.stderr).toContain('The merged pull requests of #42 cannot be told: the repository has 1000 or more')
+      expect(res.stdout).not.toContain('has no merged pull request')
+    })
   })
 
   it('exits 2 for an adapter that has no ticket reads or no milestones', async () => {
