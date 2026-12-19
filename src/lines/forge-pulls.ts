@@ -266,8 +266,27 @@ export interface DeletionRule {
   source: string | null
 }
 
+/** A rule that refuses a plain push to a branch (one that is no force push), as the forge says it applies to it. */
+export interface PushRule extends DeletionRule {
+  /** The kind of the rule, as the forge names it (`update`, `pull_request`, `required_linear_history`). */
+  type: string
+}
+
+/** The rules of the forge that refuse a push that only adds commits to a branch: restricting updates, wanting a pull request, wanting a linear history (a merge commit is none). */
+export const PUSH_REFUSING_RULES = ['update', 'pull_request', 'required_linear_history'] as const
+
 /** The rules of the forge that apply to the branch `branch` and forbid deleting it, whoever set them (`line land` refuses before it pushes anything when one does). */
 export async function readDeletionRules(branch: string, options: ForgeOptions): Promise<ForgeRead<DeletionRule[]>> {
+  const read = await readRulesOf(branch, ['deletion'], options)
+  return read.ok ? { ok: true, value: read.value.map(({ rulesetId, source }): DeletionRule => ({ rulesetId, source })) } : read
+}
+
+/** The rules of the forge that apply to the branch `branch` and refuse a push that only adds commits to it (`line land` refuses before it merges the working branch into a line). */
+export async function readPushRules(branch: string, options: ForgeOptions): Promise<ForgeRead<PushRule[]>> {
+  return readRulesOf(branch, PUSH_REFUSING_RULES, options)
+}
+
+async function readRulesOf(branch: string, types: readonly string[], options: ForgeOptions): Promise<ForgeRead<PushRule[]>> {
   if (!isPlainBranchName(branch)) return { ok: false, detail: `${JSON.stringify(branch)} is not a branch name` }
   const { repository } = options
   let output: string
@@ -285,7 +304,13 @@ export async function readDeletionRules(branch: string, options: ForgeOptions): 
   if (!Array.isArray(parsed)) return { ok: false, detail: 'the rules of the branch are not a JSON array' }
   const rules = parsed
     .filter(isRecord)
-    .filter((rule) => rule.type === 'deletion')
-    .map((rule): DeletionRule => ({ rulesetId: typeof rule.ruleset_id === 'number' ? rule.ruleset_id : null, source: typeof rule.ruleset_source === 'string' ? rule.ruleset_source : null }))
+    .filter((rule) => typeof rule.type === 'string' && types.includes(rule.type))
+    .map(
+      (rule): PushRule => ({
+        type: String(rule.type),
+        rulesetId: typeof rule.ruleset_id === 'number' ? rule.ruleset_id : null,
+        source: typeof rule.ruleset_source === 'string' ? rule.ruleset_source : null
+      })
+    )
   return { ok: true, value: rules }
 }

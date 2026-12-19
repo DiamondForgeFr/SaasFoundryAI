@@ -1,4 +1,4 @@
-import { judgeLanding, type LandingFacts, type LandingPull } from '../../../lines/land'
+import { judgeLanding, mergedPullOfLine, type LandingFacts, type LandingPull } from '../../../lines/land'
 
 // #1440 (FR-LINES-009) — where a landing stands, from the facts git and the forge gave: no git and no forge here. Each answer is safe for what it lets the command do
 // next: the line is deleted only when it landed, and a line that grew after its merge is never deleted.
@@ -54,6 +54,20 @@ describe('judgeLanding', () => {
     it('cannot tell when git cannot say whether the line holds the working branch', () => {
       expect(judgeLanding(facts({ contained: null }), 'merge')).toMatchObject({ phase: 'unknown' })
     })
+
+    it('prepares a line whose patches are all on the working branch with no merged pull request to say how they got there: cherry-picked by hand, it is not deleted', () => {
+      expect(judgeLanding(facts({ missing: 0 }), 'merge')).toEqual({ phase: 'prepare', update: false, open: null })
+    })
+
+    it('does not update such a line even when it lacks commits of the working branch: a rebase would leave nothing of it, and no pull request could be opened', () => {
+      expect(judgeLanding(facts({ missing: 0, contained: false }), 'rebase')).toEqual({ phase: 'prepare', update: false, open: null })
+    })
+
+    it('prepares it with its open landing pull request when its patches are all there and nothing was merged, so that the developer merges or closes it', () => {
+      const open = pull({ draft: true, mergeSha: null })
+
+      expect(judgeLanding(facts({ missing: 0, open }), 'merge')).toMatchObject({ phase: 'prepare', open: { number: 200 } })
+    })
   })
 
   describe('the line is on the working branch', () => {
@@ -77,6 +91,12 @@ describe('judgeLanding', () => {
       const merged = { pull: pull(), headInLine: true, onWorking: true, mergeParents: 1 }
 
       expect(judgeLanding(facts({ missing: 0, merged }), 'rebase')).toMatchObject({ phase: 'landed', method: 'rebase', warnings: [] })
+    })
+
+    it('by a rebase-merge, and a commit pushed since that adds no patch: the merged pull request and the content say it landed', () => {
+      const merged = { pull: pull({ headSha: OLD_HEAD }), headInLine: true, onWorking: true, mergeParents: 1 }
+
+      expect(judgeLanding(facts({ missing: 0, merged }), 'rebase')).toMatchObject({ phase: 'landed', method: 'rebase', mergedBy: { number: 200 } })
     })
 
     it('by a squash: the pull request that was merged had this tip as its head, though no patch of the line is there one by one', () => {
@@ -173,5 +193,47 @@ describe('judgeLanding', () => {
     it('and a pull request that is only open is no landing', () => {
       expect(judgeLanding(gone({ open: pull({ mergeSha: null }) }), 'merge')).toEqual({ phase: 'gone' })
     })
+  })
+})
+
+describe('mergedPullOfLine: the merged pull request that landed this line, not an earlier line of the same name', () => {
+  const OLDER = 'e'.repeat(40)
+  const inside = new Set<string>()
+  /** `isAncestor(older, newer)`: the merge commits that were put in `inside` are ancestors of the tip, whatever the tip. */
+  const ancestorOf = (older: string): boolean | null => inside.has(older)
+
+  beforeEach(() => inside.clear())
+
+  it('keeps the newest merged pull request when its merge commit is not in the line: the line is the one that was merged, and may have grown since', () => {
+    expect(mergedPullOfLine([pull({ number: 9, mergeSha: MERGE })], LINE, ancestorOf)).toMatchObject({ number: 9 })
+  })
+
+  it('drops a pull request whose merge commit is inside the line: it landed an earlier line of that name, which was cut again from the working branch', () => {
+    inside.add(MERGE)
+
+    expect(mergedPullOfLine([pull({ mergeSha: MERGE })], LINE, ancestorOf)).toBeNull()
+  })
+
+  it('goes on to the next pull request when the newest is an earlier line', () => {
+    inside.add(MERGE)
+
+    expect(mergedPullOfLine([pull({ number: 9, mergeSha: MERGE }), pull({ number: 7, mergeSha: OLDER })], LINE, ancestorOf)).toMatchObject({ number: 7 })
+  })
+
+  it('drops the pull request when its merge commit is the tip of the line but its head was something else: a line cut from the working branch with nothing on it yet', () => {
+    expect(mergedPullOfLine([pull({ headSha: OLD_HEAD, mergeSha: LINE })], LINE, ancestorOf)).toBeNull()
+  })
+
+  it('keeps it when its merge commit and its head are the tip of the line: the fast-forward that made the working branch the line', () => {
+    expect(mergedPullOfLine([pull({ headSha: LINE, mergeSha: LINE })], LINE, ancestorOf)).toMatchObject({ number: 200 })
+  })
+
+  it('keeps it when git cannot tell: the answers that refuse are the safe ones', () => {
+    expect(mergedPullOfLine([pull()], LINE, () => null)).toMatchObject({ number: 200 })
+  })
+
+  it('keeps the newest one when the line has no tip to compare with (gone from origin, never cut here), and skips what was not merged', () => {
+    expect(mergedPullOfLine([pull({ number: 9, mergeSha: null }), pull({ number: 7 })], null, ancestorOf)).toMatchObject({ number: 7 })
+    expect(mergedPullOfLine([], null, ancestorOf)).toBeNull()
   })
 })

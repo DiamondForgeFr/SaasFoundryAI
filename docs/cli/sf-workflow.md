@@ -302,7 +302,9 @@ sf workflow line land --stream <name> [--ticket <id>] [--dry-run] [--timeout <s>
 Land a milestone line, or a stream, on the working branch. `<version>` is `1.7.0`, `v1.7.0` or the branch itself (`milestone/1.7.0`). The command **never merges**: the working branch is protected by a
 pull request. The first run updates the line on the working branch (a rebase, or a merge when `workflow.lines.sync` is `merge`), pushes it with a lease, opens a **draft** landing pull request and
 stops, naming the `gh pr merge` command that `workflow.lines.land` asks for. After you merge it, the same command retargets the pull requests that still go into the line to the working branch and
-deletes the line. A milestone line is refused while a milestone before it is open or a release line is open; a stream is refused while a milestone it owns is open.
+deletes the line. A milestone line is refused while a milestone before it is open or a release line is open; a stream is refused while a milestone it owns is open. These rules apply to the first run:
+once the landing is merged, a release line cut or a milestone closed since does not stop the second run. A line whose patches are all on the working branch with no merged pull request is not deleted:
+the landing pull request is opened, and you merge or close it. Right before it retargets, the command asks origin where the line is now, and a line that moved since it was checked stops the run.
 
 | Option      | Effect                                                                                                                                                                                                              |
 | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
