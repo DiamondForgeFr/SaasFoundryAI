@@ -57,7 +57,17 @@ describe('the PreToolUse guard hook of .claude/settings.json, run through sh -c'
     ['gh pr merge 12'],
     ['.claude/skills/sf-workflow/workflow-cli.sh ready-pr 1106'],
     ['sf agents delegation allow'],
-    ['.claude/skills/sf-tool-github-projects/github-projects-cli.sh create-ticket task T --nature internal']
+    ['.claude/skills/sf-tool-github-projects/github-projects-cli.sh create-ticket task T --nature internal'],
+    // #1438 — the line before the guard used to leave before Node started for these, so the rule never ran: the whole hook line is run here
+    ['sf workflow line sync'],
+    ['sf workflow line create --milestone 1.8.0'],
+    ['node bin/sf.js workflow line sync'],
+    ['npx saasfoundryai workflow line create --stream skylode'],
+    ['sf workflow -- line sync'],
+    ['sf workflow line -- sync'],
+    ['sf -- workflow line sync'],
+    ['sf workflow line create -- --milestone 1.8.0'],
+    ['sf agents -- delegation allow']
   ])('refuses %s in a worktree of an agent, and allows it from a primary checkout', (toolCommand) => {
     const refused = hook(payload(toolCommand, worktree))
     expect(refused.status).toBe(0)
@@ -82,7 +92,12 @@ describe('the PreToolUse guard hook of .claude/settings.json, run through sh -c'
     ['grep -rn SF_WORKFLOW_BYPASS_PUSHED_GUARD src'],
     ['grep -- --skip-local-ci notes.md'],
     ['gh issue edit 1 --add-label "complexity: low"'],
-    ['gh pr ready 12 --undo']
+    ['gh pr ready 12 --undo'],
+    // #1438 — the plan of a line and the commands that only read stay allowed to an agent
+    ['sf workflow line sync --dry-run'],
+    ['sf workflow line create --milestone 1.8.0 --dry-run'],
+    ['sf workflow line list --json'],
+    ['sf workflow line gate freeze 1.6.0']
   ])('stays silent on %s', (toolCommand) => {
     const result = hook(payload(toolCommand, worktree))
 
@@ -213,7 +228,9 @@ describe('the PreToolUse guard hook of .claude/settings.json, run through sh -c'
         ['a script with a flag', 'node script.js -e x'],
         ['a git command', 'git status --short'],
         ['a gh command', 'gh pr view 12'],
-        ['a command with a description about loops', 'rg "for loop" src']
+        ['a command with a description about loops', 'rg "for loop" src'],
+        ['a workflow command that is not a line', 'sf workflow show'],
+        ['the workflow script', '.claude/skills/sf-workflow/workflow-cli.sh status 1106']
       ])('does not start it for %s', async (_name, toolCommand) => {
         expect(await starts(toolCommand)).toBe(false)
       })
@@ -237,7 +254,11 @@ describe('the PreToolUse guard hook of .claude/settings.json, run through sh -c'
         ['a background job at the end', 'sleep 5 &'],
         ['a background job in the middle', 'sleep 5 & ls'],
         ['a bypass', 'SF_WORKFLOW_BYPASS_X=1 prog'],
-        ['a merge', 'gh pr merge 12']
+        ['a merge', 'gh pr merge 12'],
+        ['a line sync', 'sf workflow line sync'],
+        ['a line create', 'sf workflow line create --milestone 1.8.0'],
+        ['a line sync through node', 'node bin/sf.js workflow line sync'],
+        ['a line sync with a double dash', 'sf workflow -- line sync']
       ])('starts it for %s', async (_name, toolCommand) => {
         expect(await starts(toolCommand)).toBe(true)
       })

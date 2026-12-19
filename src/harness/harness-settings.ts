@@ -101,15 +101,20 @@ export const HARNESS_REVOKED_COMMANDS: readonly string[] = ['Bash(sf agents outc
  *
  * Keeping the lines current (#1438): `sf workflow line sync` rebases or merges the milestone and stream lines and pushes them with a lease,
  * which rewrites what other clones hold. It asks on the same terms as the creation of a line, and the guard hook refuses a real run to a
- * delegated agent while `--dry-run` stays allowed. Each command of the family adds one entry here and one row of `LINE_WRITES` there.
+ * delegated agent while `--dry-run` stays allowed. Each command of the family adds one verb to `LINE_WRITE_VERBS` here and one row of `LINE_WRITES` there.
+ * The same command is reached by the other ways a project runs its CLI (the binary the package installs, `npx`, this repository's own
+ * `bin/sf.js`): each asks too, since a pattern names the program as it is written. A `--` between the words is not matched by a pattern: the guard
+ * hook reads the words, and refuses it to a delegated agent all the same.
  */
+const LINE_WRITE_VERBS = ['create', 'sync'] as const
+const LINE_ENTRY_POINTS = ['sf', 'saasfoundryai', 'npx saasfoundryai', 'node bin/sf.js'] as const
+
 export const HARNESS_ASK_COMMANDS: readonly string[] = [
   ...['--record', '--retry-of'].flatMap((flag) => [`Bash(sf agents route ${flag}*)`, `Bash(sf agents route * ${flag}*)`]),
   ...['keep', 'replace', 'clear'].flatMap((action) => [`Bash(sf security scan ${action})`, `Bash(sf security scan ${action} *)`]),
   'Bash(sf security declare --molten*)',
   'Bash(sf security declare * --molten*)',
-  'Bash(sf workflow line create*)',
-  'Bash(sf workflow line sync*)',
+  ...LINE_ENTRY_POINTS.flatMap((entry) => LINE_WRITE_VERBS.map((verb) => `Bash(${entry} workflow line ${verb}*)`)),
   // The limit of full runs is written to the manifest (#1330): the developer records it, with `sf ci queue limit`.
   'Bash(sf ci queue limit*)',
   'Bash(sf ci queue limit *)'
