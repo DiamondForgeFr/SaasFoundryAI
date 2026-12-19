@@ -126,7 +126,7 @@ function nameOfStreamBranch(branch: string, settings: LineSettings): string | nu
 /** What a request stands for, or the refusal that says why it stands for no line to land. */
 function targetOf(
   request: LineLandRequest,
-  input: LineLandInput
+  input: Pick<LineLandInput, 'report' | 'settings' | 'workingBranch' | 'releasePattern'>
 ): { ok: true; kind: 'milestone' | 'stream'; version: string | null; name: string | null; branch: string } | { ok: false; refusal: LineLandRefusal } {
   const { settings, report, workingBranch, releasePattern } = input
   if (request.kind === 'milestone') {
@@ -170,19 +170,15 @@ function targetOf(
 const onOriginOf = (refs: BranchRef[], name: string): boolean => refs.some((ref) => ref.name === name && ref.where.includes('origin'))
 
 /**
- * Which line a request stands for, and the rules that stand in the way of landing it, from what was read:
+ * Which line a request stands for, from what was read: a milestone line or a stream (a release line, the working branch and a branch that is no line are
+ * refused), and whether the line is on origin. A line that is not on origin has nothing to land: it may have landed already, which only the forge says, so the
+ * plan answers `onOrigin: false` and the command goes and looks.
  *
- * 1. The request names a milestone line or a stream; a release line, the working branch and a branch that is no line are refused.
- * 2. A line that is not on origin has nothing to land: it may have landed already, which only the forge says, so the plan answers `onOrigin: false` and the
- *    command goes and looks (no rule below applies to a line that is gone).
- * 3. A line on origin is a line of the report, and the report holds no error.
- * 4. A milestone line: exactly one open milestone stands for the version (what a creation refuses refuses here too), **no open milestone comes before it in the
- *    release order** (AC-3: landing before the milestone before it is released is refused) and no release line is open (one ships first). A release branch
- *    that shipped (its milestone is closed) and was never deleted is a warning.
- * 5. A stream: it is outside the release order, so only one rule applies: no open milestone the stream owns (a stream that has work in flight is not done).
+ * Nothing here says whether the landing may go ahead: the rules of the release order (`checkLandingOrder`) apply to a landing that is still to be prepared,
+ * which the command knows once it has read git and the forge.
  */
-export function planLineLand(request: LineLandRequest, input: LineLandInput): LineLandPlanResult {
-  const { report, milestones, refs, settings, releasePattern } = input
+export function planLandTarget(request: LineLandRequest, input: Pick<LineLandInput, 'report' | 'refs' | 'settings' | 'releasePattern' | 'workingBranch'>): LineLandPlanResult {
+  const { refs, settings } = input
   const found = targetOf(request, input)
   if (!found.ok) return found
   const { branch } = found
@@ -190,29 +186,48 @@ export function planLineLand(request: LineLandRequest, input: LineLandInput): Li
   const onOrigin = onOriginOf(refs, branch)
   const localOnly = !onOrigin && refs.some((ref) => ref.name === branch)
   const stream = found.kind === 'stream' ? (settings.streams.find((entry) => entry.name === found.name) ?? null) : null
-  const base: LandTarget = {
+  const target: LandTarget = {
     kind: found.kind,
     branch,
     version: found.version,
     milestoneTitle: null,
     stream: found.kind === 'stream' && found.name !== null ? { name: found.name, label: stream?.label ?? '' } : null
   }
-  if (!onOrigin) return { ok: true, plan: { target: base, onOrigin, localOnly, warnings: [] } }
+  return { ok: true, plan: { target, onOrigin, localOnly, warnings: [] } }
+}
+
+/**
+ * The rules that stand in the way of landing a line that is on origin, from what was read, for a landing that is still to be prepared. Once the line is on the
+ * working branch (the developer merged the landing pull request) none of them applies: the release order is what the merge was waiting for, and a release
+ * line cut since, or a milestone closed since, is no reason to leave the line, which the lease on its tip protects, undeleted.
+ *
+ * 1. A line on origin is a line of the report, and the report holds no error.
+ * 2. A milestone line: exactly one open milestone stands for the version (what a creation refuses refuses here too), **no open milestone comes before it in the
+ *    release order** (AC-3: landing before the milestone before it is released is refused) and no release line is open (one ships first). A release branch
+ *    that shipped (its milestone is closed) and was never deleted is a warning.
+ * 3. A stream: it is outside the release order, so only one rule applies: no open milestone the stream owns (a stream that has work in flight is not done).
+ */
+export function checkLandingOrder(plan: LineLandPlan, input: LineLandInput): LineLandPlanResult {
+  const { report, milestones, settings, releasePattern } = input
+  const { target, onOrigin, localOnly } = plan
+  const { branch } = target
+  if (!onOrigin) return { ok: true, plan }
 
   const error = report.issues.find((issue) => issue.severity === 'error')
   if (error !== undefined) return refuse('error-issue', `The lines cannot be placed in the release order: ${error.message}`, error.remediation)
-  const line: Line | undefined = report.lines.find((entry) => entry.branch === branch && entry.kind === found.kind)
+  const line: Line | undefined = report.lines.find((entry) => entry.branch === branch && entry.kind === target.kind)
   if (line === undefined) return refuse('not-a-line', strayMessage(report, branch), 'Fix what the message says (sf workflow line list names the remedy), then run the command again.')
 
-  const warnings: string[] = []
+  const warnings: string[] = [...plan.warnings]
 
-  if (found.kind === 'stream') {
+  if (target.kind === 'stream') {
+    const name = target.stream?.name ?? ''
     const owned = line.stream?.milestones ?? []
     if (owned.length > 0) {
       if (!milestones.ok) {
         return refuse(
           'milestones-unreadable',
-          `The milestones could not be read (${milestones.detail}), so it cannot be told whether the stream "${found.name}" still has work in flight.`,
+          `The milestones could not be read (${milestones.detail}), so it cannot be told whether the stream "${name}" still has work in flight.`,
           milestones.remediation ?? 'Fix the call to the ticket tool (the detail above), then run the command again.'
         )
       }
@@ -220,15 +235,15 @@ export function planLineLand(request: LineLandRequest, input: LineLandInput): Li
       if (open.length > 0) {
         return refuse(
           'stream-milestone-open',
-          `The stream "${found.name}" owns ${open.length === 1 ? 'an open milestone' : 'open milestones'}, ${open.map((milestone) => `"${milestone.title}"`).join(', ')}: it still has work in flight.`,
+          `The stream "${name}" owns ${open.length === 1 ? 'an open milestone' : 'open milestones'}, ${open.map((milestone) => `"${milestone.title}"`).join(', ')}: it still has work in flight.`,
           'Finish and close the milestone of the stream on the forge, then land the stream.'
         )
       }
     }
-    return { ok: true, plan: { target: { ...base, stream: { name: found.name!, label: line.stream?.label ?? '' } }, onOrigin, localOnly, warnings } }
+    return { ok: true, plan: { target: { ...target, stream: { name, label: line.stream?.label ?? '' } }, onOrigin, localOnly, warnings } }
   }
 
-  const version = found.version!
+  const version = target.version!
   const owner = milestoneOf(milestones, version, settings)
   // the codes of a creation that a landing shares (the milestone is not open, is two, belongs to a stream, cannot be read) carry the same exit codes
   if (!owner.ok) return refuse(owner.refusal.code as LineLandRefusalCode, owner.refusal.message, owner.refusal.remediation)
@@ -267,7 +282,17 @@ export function planLineLand(request: LineLandRequest, input: LineLandInput): Li
         warnings.push(`${name} shipped (its milestone is closed) and its branch was not deleted: delete it once its sync-back is merged.`)
     }
   }
-  return { ok: true, plan: { target: { ...base, milestoneTitle: milestone.title }, onOrigin, localOnly, warnings } }
+  return { ok: true, plan: { target: { ...target, milestoneTitle: milestone.title }, onOrigin, localOnly, warnings } }
+}
+
+/**
+ * Which line a request stands for, and the rules that stand in the way of landing it, from what was read: the target (`planLandTarget`), then, for a line that
+ * is on origin, the rules of the release order (`checkLandingOrder`). The command applies the second only to a landing that is still to be prepared; this is
+ * the two together, for what asks "may this line be landed now?" of a line that has not landed.
+ */
+export function planLineLand(request: LineLandRequest, input: LineLandInput): LineLandPlanResult {
+  const planned = planLandTarget(request, input)
+  return planned.ok ? checkLandingOrder(planned.plan, input) : planned
 }
 
 // ---- where the landing stands ----------------------------------------------------------------------------------------------
@@ -311,6 +336,35 @@ export interface LandingFacts {
   merged: { pull: LandingPull; headInLine: boolean | null; onWorking: boolean | null; mergeParents: number | null } | null
 }
 
+/**
+ * The newest merged pull request that landed **this** line, out of the merged pull requests (newest first) that went from a branch of its name into the working
+ * branch, or `null`. A name outlives a line: a stream landed with a merge commit, deleted, and cut again from the working branch under the same name has the old
+ * pull request in its history, and that pull request says nothing about the new line (it would be read as "the line grew after its merge", for ever, or as "the
+ * line is gone and landed", which drops the new declaration of the stream).
+ *
+ * `tip` is the tip of the line as it stands (on origin, else in this clone when the line was never published, else `null`). A pull request whose merge commit is
+ * **inside the line** (an ancestor of its tip, the tip itself aside) belongs to an earlier line of that name: the new line was cut from, or updated on, a working
+ * branch that held that merge already. When the merge commit is the tip itself, the pull request is this line's only if it had exactly this head (a fast-forward
+ * made the tip the working branch's); any other merge commit that is the tip of a line is a line cut from the working branch with nothing on it yet. When git
+ * cannot tell (`null`), the pull request is kept: the other answers are the ones that refuse.
+ */
+export function mergedPullOfLine<T extends { mergeSha: string | null; headSha: string }>(
+  merged: readonly T[],
+  tip: string | null,
+  isAncestor: (older: string, newer: string) => boolean | null
+): T | null {
+  for (const pull of merged) {
+    if (pull.mergeSha === null) continue
+    if (tip === null) return pull
+    if (pull.mergeSha === tip) {
+      if (pull.headSha === tip) return pull
+      continue
+    }
+    if (isAncestor(pull.mergeSha, tip) !== true) return pull
+  }
+  return null
+}
+
 export type Landing =
   /** Git could not tell: nothing is changed, exit 1. */
   | { phase: 'unknown'; reason: string }
@@ -331,8 +385,11 @@ export type Landing =
  * - **The line is gone from origin**: a merged landing pull request whose commit is on the working branch says it landed (`gone-landed`, the run is
  *   `already`); nothing says it landed otherwise.
  * - **The line is landed** when one of three things holds: its tip is on the working branch (a merge commit, a fast-forward, a line with nothing ahead);
- *   every patch of it is on the working branch (a rebase-merge: new commit ids, the same patches); or the pull request that was merged had exactly this tip as
- *   its head and its commit is on the working branch (a squash, which no patch comparison sees). The line is deleted only then.
+ *   a pull request of the line was merged, its commit is on the working branch, and every patch of the line is there (a rebase-merge: new commit ids, the same
+ *   patches, whatever was pushed to the line since that adds none); or the pull request that was merged had exactly this tip as its head and its commit is on
+ *   the working branch (a squash, which no patch comparison sees). The line is deleted only then. **Patches that are on the working branch with no merged pull
+ *   request to say how they got there are no landing** (they may have been cherry-picked by hand, or be the same change made twice): the line is prepared as
+ *   it is (a rebase onto the working branch would leave nothing of it), and a landing pull request is opened, which the developer merges or closes.
  * - **The line grew after its landing pull request was merged** (its head is on the line, the line is not landed): refused, never deleted.
  * - Otherwise the line is **prepared**: brought onto the working branch if it does not hold it, and a landing pull request is opened if none is.
  */
@@ -343,12 +400,14 @@ export function judgeLanding(facts: LandingFacts, mode: LineLandMode): Landing {
   if (facts.tipOnWorking === null) return { phase: 'unknown', reason: 'git could not tell whether the line is on the working branch.' }
   const byPullRequest = merged !== null && merged.pull.headSha === lineTip && merged.onWorking === true
   if (facts.tipOnWorking === false && facts.missing === null && !byPullRequest) return { phase: 'unknown', reason: 'git could not tell which commits of the line the working branch lacks.' }
-  const landed = facts.tipOnWorking === true || facts.missing === 0 || byPullRequest
+  const byContent = facts.missing === 0 && merged !== null && merged.onWorking === true
+  const landed = facts.tipOnWorking === true || byPullRequest || byContent
 
   if (!landed) {
     if (merged !== null && merged.headInLine === true && merged.onWorking === true) return { phase: 'moved-after-merge', mergedBy: merged.pull }
     if (facts.contained === null) return { phase: 'unknown', reason: 'git could not tell whether the line holds the working branch.' }
-    return { phase: 'prepare', update: facts.contained === false, open: facts.open }
+    // a line whose patches are all on the working branch is not rebased onto it: it would be nothing, and no pull request could be opened for it
+    return { phase: 'prepare', update: facts.contained === false && facts.missing !== 0, open: facts.open }
   }
 
   // how it landed, from what the history of the working branch shows: a merge commit that has the tip as its second parent, a merge commit the forge made

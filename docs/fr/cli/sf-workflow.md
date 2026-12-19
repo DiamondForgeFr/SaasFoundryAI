@@ -314,7 +314,10 @@ Faire atterrir une ligne de milestone, ou un stream, sur la branche de travail. 
 branche de travail est protégée par une pull request. Le premier lancement met la ligne à jour sur la branche de travail (un rebase, ou un merge quand `workflow.lines.sync` vaut `merge`), la pousse
 avec un bail, ouvre une pull request d'atterrissage **brouillon** et s'arrête, en nommant la commande `gh pr merge` que demande `workflow.lines.land`. Après votre fusion, la même commande retargete
 vers la branche de travail les pull requests qui vont encore dans la ligne, et supprime la ligne. Une ligne de milestone est refusée tant qu'une milestone qui la précède est ouverte ou qu'une ligne de
-release est ouverte ; un stream est refusé tant qu'une milestone qu'il possède est ouverte.
+release est ouverte ; un stream est refusé tant qu'une milestone qu'il possède est ouverte. Ces règles valent pour le premier lancement : une fois l'atterrissage fusionné, une ligne de release coupée
+ou une milestone fermée depuis n'arrête pas le second lancement. Une ligne dont tous les patchs sont sur la branche de travail sans pull request fusionnée n'est pas supprimée : la pull request
+d'atterrissage est ouverte, et vous la fusionnez ou la fermez. Juste avant de retargeter, la commande demande à origin où est la ligne, et une ligne qui a bougé depuis sa vérification arrête le
+lancement.
 
 | Option      | Effet                                                                                                                                                                                                               |
 | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

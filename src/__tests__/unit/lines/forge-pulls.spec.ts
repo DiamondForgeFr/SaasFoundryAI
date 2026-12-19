@@ -1,4 +1,14 @@
-import { FORGE_LIST_LIMIT, FORGE_PULL_FIELDS, findLandingPulls, listPullsInto, openLandingPullRequest, parseForgePulls, readDeletionRules, retargetPullRequest } from '../../../lines/forge-pulls'
+import {
+  FORGE_LIST_LIMIT,
+  FORGE_PULL_FIELDS,
+  findLandingPulls,
+  listPullsInto,
+  openLandingPullRequest,
+  parseForgePulls,
+  readDeletionRules,
+  readPushRules,
+  retargetPullRequest
+} from '../../../lines/forge-pulls'
 import type { GhApi, GithubRepository } from '../../../lines/protection'
 import { forgeStub, forgeState, ghCalls, installOriginHook, pullRequestBase, seedPullRequest, seedRuleset, setForge, stubApi, githubOrigin, type ForgeStub } from '../../helpers/lines-forge-stub'
 import { linesRepo } from '../../helpers/lines-git-fixture'
@@ -363,5 +373,46 @@ describe('readDeletionRules (#1440)', () => {
   it('refuses a branch that is not a plain branch name, before gh runs', async () => {
     expect(await readDeletionRules('a b', { repository: REPOSITORY, gh: stubApi(stub) })).toMatchObject({ ok: false })
     expect(ghCalls(stub)).toEqual([])
+  })
+})
+
+describe('readPushRules (#1440)', () => {
+  let stub: ForgeStub
+  beforeEach(() => {
+    stub = forgeStub()
+  })
+  afterEach(() => stub.cleanup())
+
+  it('finds the rules that refuse a push that only adds commits, with their kind and where they come from, and none that only refuse a force push or a deletion', async () => {
+    const id = seedRuleset(stub, {
+      name: 'locked',
+      conditions: { ref_name: { include: ['refs/heads/milestone/*'] } },
+      rules: [{ type: 'update' }, { type: 'pull_request' }, { type: 'required_linear_history' }, { type: 'non_fast_forward' }, { type: 'deletion' }]
+    })
+    seedRuleset(stub, { name: 'elsewhere', conditions: { ref_name: { include: ['refs/heads/release/*'] } }, rules: [{ type: 'update' }] })
+
+    const read = await readPushRules('milestone/1.7.0', { repository: REPOSITORY, gh: stubApi(stub) })
+
+    expect(read).toEqual({
+      ok: true,
+      value: [
+        { type: 'update', rulesetId: id, source: 'example/lines' },
+        { type: 'pull_request', rulesetId: id, source: 'example/lines' },
+        { type: 'required_linear_history', rulesetId: id, source: 'example/lines' }
+      ]
+    })
+    expect(ghCalls(stub)).toEqual(['GET repos/example/lines/rules/branches/milestone%2F1.7.0'])
+  })
+
+  it('finds none for a rule that refuses force pushes only: a merge commit pushed on top of the line is accepted', async () => {
+    seedRuleset(stub, { name: 'no force', conditions: { ref_name: { include: ['refs/heads/milestone/*'] } }, rules: [{ type: 'non_fast_forward' }] })
+
+    expect(await readPushRules('milestone/1.7.0', { repository: REPOSITORY, gh: stubApi(stub) })).toEqual({ ok: true, value: [] })
+  })
+
+  it('is a failure when the forge cannot answer, and a branch that is not a plain branch name is refused before gh runs', async () => {
+    setForge(stub, { fail: 'read-rules' })
+    expect(await readPushRules('milestone/1.7.0', { repository: REPOSITORY, gh: stubApi(stub) })).toMatchObject({ ok: false })
+    expect(await readPushRules('a b', { repository: REPOSITORY, gh: stubApi(stub) })).toMatchObject({ ok: false })
   })
 })

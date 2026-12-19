@@ -1,17 +1,19 @@
 import chalk from 'chalk'
 
 import { assertGitBranchName } from '../run'
-import { readBranches } from './branches'
+import { LINES_REMOTE, readBranches } from './branches'
 import { memoisedMilestoneSource } from './create'
 import { fetchBranches, originSha, originUrls } from './cut'
-import { findLandingPulls, listPullsInto, openLandingPullRequest, readDeletionRules, retargetPullRequest, type ForgeOptions, type ForgePull } from './forge-pulls'
-import { runGit, splitLines } from './git-call'
+import { findLandingPulls, listPullsInto, openLandingPullRequest, readDeletionRules, readPushRules, retargetPullRequest, type ForgeOptions, type ForgePull } from './forge-pulls'
+import { NETWORK_BOUNDS, runGit, splitLines } from './git-call'
 import {
+  checkLandingOrder,
   judgeLanding,
   landCommand,
   landingText,
   lineLandRefusal,
-  planLineLand,
+  mergedPullOfLine,
+  planLandTarget,
   type Landing,
   type LandingFacts,
   type LandingPull,
@@ -115,10 +117,35 @@ function mergeCommitOf(projectRoot: string, lineTip: string, workTip: string, gi
   return null
 }
 
-/** What git says about the line and the pull requests that were opened for it: the facts `judgeLanding` decides on. */
-function readFacts(projectRoot: string, git: { env: NodeJS.ProcessEnv }, lineTip: string | null, workTip: string, pulls: ForgePull[]): LandingFacts {
+/** The commit a branch of this clone is at, `null` when this clone has no such branch. */
+function localTipOf(projectRoot: string, branch: string, git: { env: NodeJS.ProcessEnv }): string | null {
+  const run = runGit(projectRoot, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}^{commit}`], git)
+  const sha = run.status === 0 ? run.stdout.trim() : ''
+  return /^[0-9a-f]{40,64}$/.test(sha) ? sha : null
+}
+
+/** What origin says a branch is at right now (`git ls-remote`, not what this clone fetched earlier): its commit, `null` when it is gone, or what went wrong. */
+function liveTipOf(projectRoot: string, branch: string, git: { env: NodeJS.ProcessEnv }): { ok: true; sha: string | null } | { ok: false; error: string } {
+  const ref = `refs/heads/${branch}`
+  const run = runGit(projectRoot, ['ls-remote', LINES_REMOTE, ref], { ...git, bounds: NETWORK_BOUNDS })
+  if (run.status !== 0) return { ok: false, error: `git could not ask ${LINES_REMOTE} where ${branch} is (git ls-remote ${LINES_REMOTE} ${ref} exited with ${run.status ?? 'a signal'})` }
+  const answer = splitLines(run.stdout).find((entry) => entry.split(/\s+/)[1] === ref)
+  const sha = answer === undefined ? null : answer.split(/\s+/)[0]
+  return { ok: true, sha: sha !== null && /^[0-9a-f]{40,64}$/.test(sha) ? sha : null }
+}
+
+/**
+ * What git says about the line and the pull requests that were opened for it: the facts `judgeLanding` decides on. `ownTip` is the tip of the line as it stands
+ * (on origin, else in this clone when it was never published): the merged pull request that counts is the newest one that landed a line of this name **and is
+ * not older than this line**, which `mergedPullOfLine` tells.
+ */
+function readFacts(projectRoot: string, git: { env: NodeJS.ProcessEnv }, lineTip: string | null, ownTip: string | null, workTip: string, pulls: ForgePull[]): LandingFacts {
   const open = pulls.find((pull) => pull.state === 'OPEN') ?? null
-  const mergedPull = pulls.find((pull) => pull.state === 'MERGED' && pull.mergeSha !== null) ?? null
+  const mergedPull = mergedPullOfLine(
+    pulls.filter((pull) => pull.state === 'MERGED' && pull.mergeSha !== null),
+    ownTip,
+    (older, newer) => isAncestor(projectRoot, older, newer, git)
+  )
   const merged: LandingFacts['merged'] =
     mergedPull === null || mergedPull.mergeSha === null
       ? null
@@ -148,6 +175,9 @@ function readFacts(projectRoot: string, git: { env: NodeJS.ProcessEnv }, lineTip
 function lineTextOf(landing: Landing, facts: LandingFacts, working: string): string {
   switch (landing.phase) {
     case 'prepare':
+      if (facts.missing === 0 && facts.tipOnWorking === false) {
+        return `every patch of the line is on ${working} already, but no merged pull request landed it (cherry-picked by hand?): a landing pull request is opened, and the developer merges or closes it`
+      }
       return `${plural(facts.missing ?? 0, 'commit')} to land (by content); ${facts.contained === false ? `${working} has commits the line does not hold yet` : `${working} is in the line already`}`
     case 'landed':
       return `on ${working} already (${landing.method.replace('-', ' ')})`
@@ -262,13 +292,13 @@ export async function runLineLand(options: LineLandRunOptions, deps: LineLandDep
   if (!branches.ok) return fail(`Cannot read the branches: ${branches.error}`)
   const workingBranch = workingBranchOf(manifest)
   const releasePattern = readReleasePattern(manifest).pattern
-  const milestones = await source.list('open')
 
-  // ---- what stands in the way: the order of the releases, an open release line, a stream with work in flight (a line that is not on origin has none of it to check)
-  const planned = planLineLand(request, { report, milestones, refs: branches.read.refs, settings, releasePattern, workingBranch })
+  // ---- the line the request stands for; the rules of the release order are checked once it is known that the landing is still to be prepared (once the developer
+  // merged it, a release line cut since, or a milestone closed since, is no reason to leave the line)
+  const planned = planLandTarget(request, { report, refs: branches.read.refs, settings, releasePattern, workingBranch })
   if (!planned.ok) return refuse(planned.refusal)
-  const plan: LineLandPlan = planned.plan
-  const { target } = plan
+  let plan: LineLandPlan = planned.plan
+  let { target } = plan
   try {
     assertGitBranchName(target.branch)
   } catch {
@@ -324,7 +354,9 @@ export async function runLineLand(options: LineLandRunOptions, deps: LineLandDep
     if (!tip.ok) return fail(tip.error)
     lineTip = tip.sha
   }
-  const facts = readFacts(projectRoot, git, lineTip, workTip, found.value)
+  // a line that was never published is judged on the tip it has in this clone: a pull request merged for an older line of the same name is not its
+  const ownTip = lineTip ?? (plan.localOnly ? localTipOf(projectRoot, target.branch, git) : null)
+  const facts = readFacts(projectRoot, git, lineTip, ownTip, workTip, found.value)
   const landing = judgeLanding(facts, landMode)
 
   if (landing.phase === 'unknown') {
@@ -353,6 +385,15 @@ export async function runLineLand(options: LineLandRunOptions, deps: LineLandDep
             `Check the name (sf workflow line list), or cut the line first (sf workflow line create ${target.kind === 'stream' ? `--stream ${target.stream?.name ?? ''}` : `--milestone ${target.version ?? ''}`}).`
           )
     )
+  }
+
+  // ---- what stands in the way of a landing that is still to be prepared: the order of the releases, an open release line, a stream with work in flight
+  if (landing.phase === 'prepare') {
+    const milestones = await source.list('open')
+    const ordered = checkLandingOrder(plan, { report, milestones, refs: branches.read.refs, settings, releasePattern, workingBranch })
+    if (!ordered.ok) return refuse(ordered.refusal)
+    plan = ordered.plan
+    target = plan.target
   }
 
   // ---- what the forge says about the pull requests into the line, and the rules that apply to it
@@ -415,6 +456,20 @@ export async function runLineLand(options: LineLandRunOptions, deps: LineLandDep
       } catch (error) {
         warnings.push(`What protects ${target.branch} was not read (${error instanceof Error ? error.message : String(error)}): origin refuses the push if a rule says no.`)
       }
+    } else if (update) {
+      // sync: merge: the final update is a plain push of a merge commit, which a rule that restricts updates, wants a pull request, or wants a linear history refuses
+      const rules = await readPushRules(target.branch, forge)
+      if (rules.ok && rules.value.length > 0) {
+        const names = rules.value.map((rule) => `${rule.rulesetId === null ? 'a ruleset' : `ruleset ${rule.rulesetId}`}${rule.source === null ? '' : ` of ${rule.source}`}: ${rule.type}`)
+        return refuse(
+          lineLandRefusal(
+            'protection-refuses',
+            `${target.branch} refuses the push of the final update (${names.join(', ')}), and ${workingBranch} is merged into it with a push.`,
+            `Ask an administrator of the repository to let the line accept a push of a merge commit (or to exclude it from the rule), or merge ${workingBranch} into ${target.branch} through a pull request, then run the command again.`
+          )
+        )
+      }
+      if (!rules.ok) warnings.push(`The rules that apply to ${target.branch} were not read (${rules.detail}): origin refuses the push if a rule says no.`)
     }
   }
   if (landing.phase === 'landed') warnings.push(...landing.warnings)
@@ -592,22 +647,69 @@ export async function runLineLand(options: LineLandRunOptions, deps: LineLandDep
   }
 
   // ---- run 2: the line is on the working branch: the pull requests into it are retargeted, and only then is it deleted
+  // what was checked is what origin has now: a line that was pushed to since (the landing was judged on the commit that was read) is left as it is, before any
+  // pull request is moved, so that a retarget is never done for a deletion that will not happen
+  const live = liveTipOf(projectRoot, target.branch, git)
+  if (!live.ok || live.sha !== lineTip) {
+    results.push({
+      step: 'retarget',
+      state: 'failed',
+      detail: !live.ok
+        ? `${live.error}: no pull request was moved, and the line was not deleted.`
+        : live.sha === null
+          ? `${target.branch} is gone from origin since it was read: no pull request was moved. Run the command again.`
+          : `${target.branch} moved on origin since it was checked (${short(lineTip!)} to ${short(live.sha)}): no pull request was moved, and the line was not deleted. Run the command again.`
+    })
+    results.push({ step: 'delete', state: 'skipped', detail: `not attempted: the line is not the one that was checked` })
+    out(renderLandOutcome({ branch: target.branch, working: workingBranch, results, waiting: null, landed: false, how: null, warnings, notes, order: null, rerun }))
+    return 1
+  }
+
   let retargetFailed = false
-  for (const pull of into) {
-    const moved = await retargetPullRequest(pull.number, workingBranch, { ...forge, forbidden: policy.releaseBranch === '' ? [] : [policy.releaseBranch] })
-    if (moved.ok) {
-      results.push({
-        step: 'retarget',
-        state: moved.changed ? 'done' : 'already',
-        detail: `#${pull.number} ${moved.changed ? `goes to ${workingBranch} now: rebase its branch on ${workingBranch}` : `was on ${workingBranch} already`}`
-      })
-    } else {
-      retargetFailed = true
-      results.push({ step: 'retarget', state: 'failed', detail: moved.message })
+  let retargeted = 0
+  const handled = new Set<number>()
+  let pending = into
+  for (let round = 0; ; round++) {
+    for (const pull of pending.filter((entry) => !handled.has(entry.number))) {
+      handled.add(pull.number)
+      const moved = await retargetPullRequest(pull.number, workingBranch, { ...forge, forbidden: policy.releaseBranch === '' ? [] : [policy.releaseBranch] })
+      if (moved.ok) {
+        if (moved.changed) retargeted++
+        results.push({
+          step: 'retarget',
+          state: moved.changed ? 'done' : 'already',
+          detail: `#${pull.number} ${moved.changed ? `goes to ${workingBranch} now: rebase its branch on ${workingBranch}` : `was on ${workingBranch} already`}`
+        })
+      } else {
+        retargetFailed = true
+        results.push({ step: 'retarget', state: 'failed', detail: moved.message })
+      }
     }
+    if (retargetFailed) break
+    // the pull requests are read once more, right before the deletion: one that was opened into the line since the first read is moved with the others
+    const again = await listPullsInto(target.branch, forge)
+    if (!again.ok) {
+      retargetFailed = true
+      results.push({ step: 'retarget', state: 'failed', detail: `the pull requests into ${target.branch} could not be read again before its deletion (${again.detail})` })
+      break
+    }
+    pending = again.value
+    if (pending.every((entry) => handled.has(entry.number))) break
+    if (round === 4) {
+      retargetFailed = true
+      results.push({ step: 'retarget', state: 'failed', detail: `pull requests keep being opened into ${target.branch}: it is not deleted while they do` })
+      break
+    }
+  }
+  const notUndone = (): void => {
+    if (retargeted > 0)
+      notes.push(
+        `The ${plural(retargeted, 'retarget')} above ${retargeted === 1 ? 'is' : 'are'} not undone: ${retargeted === 1 ? 'that pull request stays' : 'those pull requests stay'} on ${workingBranch}.`
+      )
   }
   if (retargetFailed) {
     results.push({ step: 'delete', state: 'skipped', detail: `not attempted: a pull request that still goes into ${target.branch} would be closed by its deletion` })
+    notUndone()
     out(renderLandOutcome({ branch: target.branch, working: workingBranch, results, waiting: null, landed: false, how: null, warnings, notes, order: null, rerun }))
     return 1
   }
@@ -622,6 +724,7 @@ export async function runLineLand(options: LineLandRunOptions, deps: LineLandDep
           ? `${target.branch} moved on origin since it was checked, and was not deleted (${deleted.message}): run the command again.`
           : `${target.branch} was not deleted (${deleted.message}): a rerun tries again.`
     })
+    notUndone()
     out(renderLandOutcome({ branch: target.branch, working: workingBranch, results, waiting: null, landed: false, how: null, warnings, notes, order: null, rerun }))
     return 1
   }

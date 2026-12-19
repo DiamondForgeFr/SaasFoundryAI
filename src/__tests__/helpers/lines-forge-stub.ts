@@ -66,6 +66,17 @@ export interface ForgeState {
   originDir?: string
   /** The branches no push may reach, as the `pull_request` rule of a working branch says: only the merge of a pull request moves them (#1440). */
   requirePullRequest?: string[]
+  /** What happens in the world at the n-th `gh pr list`, before it answers (#1440): see `whenListed`. */
+  onList?: ListEvent[]
+}
+
+/** A change of the world that the stub makes at the `call`-th `gh pr list` (counted from 1, over the whole life of the stub), before that call answers. */
+export interface ListEvent {
+  call: number
+  /** A branch of the origin that someone pushed to since the previous read: the ref (`refs/heads/<branch>`) and the commit it is at now. */
+  moveRef?: { ref: string; sha: string }
+  /** A pull request that was opened since the previous read. */
+  openPullRequest?: StubPullRequest
 }
 
 export interface ForgeStub {
@@ -120,6 +131,19 @@ export function seedPullRequest(stub: ForgeStub, pullRequest: Partial<StubPullRe
   ]
   writeFileSync(path.join(stub.dir, 'state.json'), JSON.stringify(state))
 }
+
+/**
+ * Plays a change of the world at the `call`-th `gh pr list` of the stub, before that call answers: a push of someone else to a branch of the origin, or a pull
+ * request opened since the previous read. What lies between two reads of the command under test is out of reach of a spec that runs it as a process, and this is
+ * how one gets there.
+ */
+export function whenListed(stub: ForgeStub, event: ListEvent): void {
+  const state = forgeState(stub)
+  writeFileSync(path.join(stub.dir, 'state.json'), JSON.stringify({ ...state, onList: [...(state.onList ?? []), event] }))
+}
+
+/** How many times `gh pr list` was asked since the stub was made. */
+export const listCalls = (stub: ForgeStub): number => logLines(path.join(stub.dir, 'gh.log')).filter((line) => line === 'LIST pr').length
 
 /** The base branch the stub holds for pull request `number`: what `gh pr edit` changed. */
 export const pullRequestBase = (stub: ForgeStub, number: number): string | undefined => forgeState(stub).pullRequests?.find((entry) => entry.number === number)?.baseRefName

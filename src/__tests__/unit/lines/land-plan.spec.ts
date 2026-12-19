@@ -1,10 +1,12 @@
 import type { BranchRef } from '../../../lines/branches'
 import {
   LINE_LAND_REFUSALS,
+  checkLandingOrder,
   landCommand,
   landingText,
   lineLandRefusal,
   mergeFlagOf,
+  planLandTarget,
   planLineLand,
   type LineLandInput,
   type LineLandPlan,
@@ -187,6 +189,42 @@ describe('planLineLand', () => {
       const planned = plan(planLineLand(version('1.7.0'), input))
 
       expect(planned.warnings).toEqual(['rc-1.6.0 shipped (its milestone is closed) and its branch was not deleted: delete it once its sync-back is merged.'])
+    })
+  })
+
+  describe('the release order is a rule of a landing that is still to be prepared, not of one that was merged', () => {
+    it("is not applied by the target alone: a release line that is open, and an earlier milestone that is open, stand in no one's way", () => {
+      const input = scenario({ branches: ['milestone/1.7.0', 'rc-1.6.0'], milestones: milestonesRead(...OPEN_SIX) })
+
+      const target = planLandTarget(version('1.7.0'), input)
+
+      expect(plan(target)).toMatchObject({ onOrigin: true, localOnly: false, target: { kind: 'milestone', branch: 'milestone/1.7.0', version: '1.7.0', milestoneTitle: null }, warnings: [] })
+      expect(refusal(planLineLand(version('1.7.0'), input)).code).toBe('earlier-milestone-open')
+    })
+
+    it('is applied by the check, on the target of the request: the same refusals as the whole plan, and the milestone of the line', () => {
+      const open = scenario({ branches: ['milestone/1.7.0', 'milestone/1.8.0'], milestones: milestonesRead(...OPEN_SIX) })
+      const shipped = scenario({ branches: ['milestone/1.7.0'] })
+
+      expect(refusal(checkLandingOrder(plan(planLandTarget(version('1.7.0'), open)), open))).toMatchObject({ code: 'earlier-milestone-open', exit: 2 })
+      expect(plan(checkLandingOrder(plan(planLandTarget(version('1.7.0'), shipped)), shipped)).target.milestoneTitle).toBe('v1.7.0')
+    })
+
+    it('checks nothing of a line that is not on origin', () => {
+      const input = scenario({ milestones: milestonesRead(...OPEN_SIX) })
+
+      const planned = plan(planLandTarget(version('1.7.0'), input))
+
+      expect(plan(checkLandingOrder(planned, input))).toEqual(planned)
+    })
+
+    it('keeps the stream the target named, with its label, once the order is checked', () => {
+      const manifest = { workflow: { lines: { streams: [{ name: 'skylode', label: 'stream:skylode' }] } } }
+      const input = scenario({ branches: ['stream/skylode'], manifest })
+
+      const checked = plan(checkLandingOrder(plan(planLandTarget(stream('skylode'), input)), input))
+
+      expect(checked.target).toMatchObject({ kind: 'stream', branch: 'stream/skylode', stream: { name: 'skylode', label: 'stream:skylode' } })
     })
   })
 

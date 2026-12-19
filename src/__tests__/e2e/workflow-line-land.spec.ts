@@ -12,11 +12,13 @@ import {
   githubOrigin,
   hookLog,
   installOriginHook,
+  listCalls,
   pullRequestBase,
   requirePullRequestFor,
   seedPullRequest,
   seedRuleset,
   setForge,
+  whenListed,
   type ForgeStub,
   type MergeMethod
 } from '../helpers/lines-forge-stub'
@@ -164,6 +166,34 @@ esac
       git(['push', '-q', 'origin', `milestone/1.7.0:refs/heads/${branch}`])
       seedPullRequest(stub, { number, title: `${title} ${number}`, baseRefName: 'milestone/1.7.0', headRefName: branch, headRefOid: originRef(branch) })
     }
+  }
+
+  /** The stream `skylode`, cut from the working branch with one commit of its own, and published. */
+  const cutStream = (): void => {
+    git(['checkout', '-q', '-b', 'stream/skylode', 'develop'])
+    fixture.repo.commit('stream.txt')
+    git(['push', '-q', 'origin', 'stream/skylode'])
+    git(['checkout', '-q', 'develop'])
+  }
+  /**
+   * A line of the same name cut again from the working branch once its first life is over (landed with a merge commit, and deleted): from what origin has now, with
+   * a commit of its own, published or not. The pull request that landed the first one is still on the forge, merged.
+   */
+  const cutAgain = (branch: string, file: string, options: { publish: boolean }): void => {
+    git(['fetch', '-q', 'origin'])
+    git(['checkout', '-q', '-B', branch, 'origin/develop'])
+    fixture.repo.commit(file)
+    if (options.publish) git(['push', '-q', 'origin', branch])
+    git(['checkout', '-q', 'develop'])
+  }
+  /** What a push of someone else leaves on origin: a commit on top of the line, at the commit it was; returns that commit, which no branch of the specs holds. */
+  const lateCommit = (branch: string): string => {
+    git(['checkout', '-q', '--detach', `origin/${branch}`])
+    fixture.repo.commit('late.txt')
+    const sha = git(['rev-parse', 'HEAD'])
+    git(['push', '-q', 'origin', `${sha}:refs/heads/late-tmp`])
+    git(['checkout', '-q', 'develop'])
+    return sha
   }
 
   /** The first run, the developer's merge, and the second run: what the whole landing looks like. */
@@ -594,13 +624,6 @@ esac
   })
 
   describe('a stream is brought back the same way, outside the release order', () => {
-    const cutStream = (): void => {
-      git(['checkout', '-q', '-b', 'stream/skylode', 'develop'])
-      fixture.repo.commit('stream.txt')
-      git(['push', '-q', 'origin', 'stream/skylode'])
-      git(['checkout', '-q', 'develop'])
-    }
-
     it('lands with --stream, and removes the stream from the manifest of this checkout without committing it', () => {
       train()
       cutStream()
@@ -641,6 +664,297 @@ esac
       cutStream()
 
       expect(land('--stream', 'skylode').status).toBe(0)
+    })
+  })
+
+  describe('a name outlives a line: a line cut again from the working branch after it landed is a new line', () => {
+    const MERGED_ONCE = 'chore: land stream/skylode on develop'
+
+    it('a stream landed with a merge commit, deleted, and cut again on origin is prepared and landed like a new one, not refused for ever as grown after its merge', async () => {
+      train()
+      cutStream()
+      expect(land('--stream', 'skylode').status).toBe(0)
+      developerMerges(stub, 200, 'merge')
+      expect(land('--stream', 'skylode').status).toBe(0)
+      expect(originRef('stream/skylode')).toBe('')
+      await writeProjectManifest()
+      cutAgain('stream/skylode', 'again.txt', { publish: true })
+      const refs = originRefs()
+
+      const again = land('--stream', 'skylode')
+
+      expect(again.status).toBe(0)
+      expect(again.stderr).toBe('')
+      expect(again.stdout).toMatch(/pull request\s+done\s+#201 opened as a draft/)
+      expect(originRefs()).toBe(refs)
+      expect(pushed()).toEqual([])
+      expect(pulls().filter((pull) => pull.headRefName === 'stream/skylode' && pull.state === 'OPEN')).toEqual([expect.objectContaining({ number: 201, isDraft: true, title: MERGED_ONCE })])
+
+      // the second landing of the name is a landing like the first: merged, then the line is deleted and the declaration is removed
+      developerMerges(stub, 201, 'merge')
+      const last = land('--stream', 'skylode')
+      expect(last.status).toBe(0)
+      expect(originRef('stream/skylode')).toBe('')
+      expect(last.stdout).toMatch(/manifest\s+done\s+skylode removed from workflow\.lines\.streams/)
+    })
+
+    it('a stream cut again here and never published is not the one that landed: the declaration stays, and the line is asked to be published', async () => {
+      train()
+      cutStream()
+      expect(land('--stream', 'skylode').status).toBe(0)
+      developerMerges(stub, 200, 'merge')
+      expect(land('--stream', 'skylode').status).toBe(0)
+      await writeProjectManifest()
+      cutAgain('stream/skylode', 'again.txt', { publish: false })
+      const refs = originRefs()
+      const manifest = readFileSync(join(fixture.dir, '.saasfoundry.json'), 'utf8')
+
+      const again = land('--stream', 'skylode')
+
+      expect(again.status).toBe(2)
+      expect(again.stderr).toContain('exists in this clone only')
+      expect(again.stderr).toContain('git push -u origin stream/skylode')
+      expect(again.stdout).toBe('')
+      expect(readFileSync(join(fixture.dir, '.saasfoundry.json'), 'utf8')).toBe(manifest)
+      expect(originRefs()).toBe(refs)
+      expect(pushed()).toEqual([])
+      expect(pulls().filter((pull) => pull.state === 'OPEN')).toEqual([])
+    })
+
+    it('a milestone line landed with a merge commit, deleted, and cut again on origin is a line to prepare, with its own landing pull request', () => {
+      train()
+      expect(land('1.7.0').status).toBe(0)
+      developerMerges(stub, 200, 'merge')
+      expect(land('1.7.0').status).toBe(0)
+      expect(originRef('milestone/1.7.0')).toBe('')
+      cutAgain('milestone/1.7.0', 'again.txt', { publish: true })
+
+      const again = land('1.7.0')
+
+      expect(again.status).toBe(0)
+      expect(again.stdout).toMatch(/pull request\s+done\s+#201 opened as a draft/)
+      expect(originRef('milestone/1.7.0')).not.toBe('')
+      expect(pushed()).toEqual([])
+    })
+  })
+
+  describe('once the developer merged the landing, the release order is not asked again: it is what the merge was waiting for', () => {
+    it('a release line cut from the working branch after the merge does not keep the line from being retargeted and deleted', () => {
+      train()
+      ticketPullRequests()
+      expect(land('1.7.0').status).toBe(0)
+      developerMerges(stub, 200, 'merge')
+      git(['fetch', '-q', 'origin'])
+      git(['push', '-q', 'origin', 'origin/develop:refs/heads/rc-1.7.0'])
+
+      const second = land('1.7.0')
+
+      expect(second.status).toBe(0)
+      expect(second.stderr).toBe('')
+      expect(originRef('milestone/1.7.0')).toBe('')
+      expect(originRef('rc-1.7.0')).not.toBe('')
+      expect(pullRequestBase(stub, 11)).toBe('develop')
+      expect(pullRequestBase(stub, 14)).toBe('develop')
+      expect(second.stdout).toContain('landed on develop and is deleted')
+    })
+
+    it('a milestone that was closed after the merge (the release shipped) does not either', () => {
+      train()
+      ticketPullRequests()
+      expect(land('1.7.0').status).toBe(0)
+      developerMerges(stub, 200, 'merge')
+      withForge([CLOSED_SIX, milestone('v1.7.0', '2027-01-31', 'closed'), milestone('v1.8.0', '2027-02-28')])
+
+      const second = land('1.7.0')
+
+      expect(second.status).toBe(0)
+      expect(second.stderr).toBe('')
+      expect(originRef('milestone/1.7.0')).toBe('')
+      expect(pullRequestBase(stub, 11)).toBe('develop')
+    })
+
+    it('is still asked of a landing that is to be prepared: an earlier milestone that is open refuses it, and nothing is changed', () => {
+      withForge([milestone('v1.6.0', '2026-12-31'), milestone('v1.7.0', '2027-01-31')])
+      train()
+      const refs = originRefs()
+
+      const first = land('1.7.0')
+
+      expect(first.status).toBe(2)
+      expect(first.stderr).toContain('1.6.0 is not released')
+      expect(originRefs()).toBe(refs)
+      expect(pushed()).toEqual([])
+    })
+  })
+
+  describe('patches that are on the working branch with no merged pull request are no landing: nothing is deleted on the guess that they are', () => {
+    /** What a developer who cherry-picked the commits of the line onto the working branch by hand leaves on origin: the same patches, other ids, no pull request. */
+    const cherryPickLine = (): void => {
+      git(['fetch', '-q', 'origin'])
+      git(['checkout', '-q', '--detach', 'origin/develop'])
+      git(['cherry-pick', 'origin/develop..origin/milestone/1.7.0'])
+      git(['update-ref', 'refs/heads/cherry', 'HEAD'])
+      git(['checkout', '-q', 'develop'])
+      // the commits reach the working branch as a merge would bring them: by a fetch, which no hook sees, and a move of the ref
+      git(['fetch', '-q', fixture.dir, 'refs/heads/cherry:refs/heads/cherry-tmp'], fixture.repo.originDir)
+      git(['update-ref', 'refs/heads/develop', git(['rev-parse', 'cherry-tmp'], fixture.repo.originDir)], fixture.repo.originDir)
+      git(['update-ref', '-d', 'refs/heads/cherry-tmp'], fixture.repo.originDir)
+      git(['update-ref', '-d', 'refs/heads/cherry'])
+    }
+
+    it('opens the landing pull request, leaves the line as it is, and says why: the line is not deleted, and nothing is rebased', () => {
+      train()
+      cherryPickLine()
+      const line = originRef('milestone/1.7.0')
+      const refs = originRefs()
+
+      const first = land('1.7.0')
+
+      expect(first.status).toBe(0)
+      expect(first.stderr).toBe('')
+      expect(first.stdout).toContain('every patch of the line is on develop already, but no merged pull request landed it')
+      expect(first.stdout).toMatch(/pull request\s+done\s+#200 opened as a draft/)
+      expect(first.stdout).toContain('waits for the merge of #200')
+      expect(first.stdout).not.toContain('landed on develop and is deleted')
+      expect(originRef('milestone/1.7.0')).toBe(line)
+      expect(originRefs()).toBe(refs)
+      expect(pushed()).toEqual([])
+      expect(pulls().filter((pull) => pull.state === undefined || pull.state === 'OPEN')).toEqual([expect.objectContaining({ number: 200, headRefName: 'milestone/1.7.0', isDraft: true })])
+
+      // once the developer merged that pull request (or closed it, which leaves the line alone), the line is landed like any other
+      developerMerges(stub, 200, 'merge')
+      const second = land('1.7.0')
+      expect(second.status).toBe(0)
+      expect(originRef('milestone/1.7.0')).toBe('')
+      expect(second.stdout).toContain('landed on develop and is deleted')
+    })
+
+    it('never deletes the line when the pull request is closed instead of merged: the next run finds the line, and a draft is opened again', () => {
+      train()
+      cherryPickLine()
+      expect(land('1.7.0').status).toBe(0)
+      const state = forgeState(stub)
+      writeFileSync(join(stub.dir, 'state.json'), JSON.stringify({ ...state, pullRequests: (state.pullRequests ?? []).map((pull) => (pull.number === 200 ? { ...pull, state: 'CLOSED' } : pull)) }))
+
+      const again = land('1.7.0')
+
+      expect(again.status).toBe(0)
+      expect(originRef('milestone/1.7.0')).not.toBe('')
+      expect(again.stdout).toMatch(/pull request\s+done\s+#201 opened as a draft/)
+      expect(pushed()).toEqual([])
+    })
+  })
+
+  describe('what happens to the line between what was checked and what is done', () => {
+    it('a line that someone pushed to since it was checked is not deleted, and no pull request is moved for a deletion that will not happen', () => {
+      train()
+      ticketPullRequests()
+      expect(land('1.7.0').status).toBe(0)
+      developerMerges(stub, 200, 'merge')
+      const sha = lateCommit('milestone/1.7.0')
+      // the second asking of the pull requests of the run is the one that follows the reading of the line: the push lands in between
+      whenListed(stub, { call: listCalls(stub) + 2, moveRef: { ref: 'refs/heads/milestone/1.7.0', sha } })
+
+      const second = land('1.7.0')
+
+      expect(second.status).toBe(1)
+      expect(second.stdout).toContain('Line land: milestone/1.7.0 is NOT complete')
+      expect(second.stdout).toMatch(/retarget\s+failed\s+milestone\/1\.7\.0 moved on origin since it was checked \(\w{7} to \w{7}\): no pull request was moved, and the line was not deleted/)
+      expect(second.stdout).toMatch(/delete\s+skipped\s+not attempted/)
+      expect(originRef('milestone/1.7.0')).toBe(sha)
+      expect(pullRequestBase(stub, 11)).toBe('milestone/1.7.0')
+      expect(pullRequestBase(stub, 14)).toBe('milestone/1.7.0')
+      expect(pushed()).toEqual([])
+      expect(second.stdout).toContain('sf workflow line land 1.7.0')
+    })
+
+    it('a pull request opened into the line since the first reading is retargeted with the others, before the deletion', () => {
+      train()
+      ticketPullRequests()
+      git(['push', '-q', 'origin', 'milestone/1.7.0:refs/heads/feature/1599-late'])
+      expect(land('1.7.0').status).toBe(0)
+      developerMerges(stub, 200, 'merge')
+      whenListed(stub, {
+        call: listCalls(stub) + 3,
+        openPullRequest: {
+          number: 15,
+          title: 'Late ticket',
+          baseRefName: 'milestone/1.7.0',
+          headRefName: 'feature/1599-late',
+          headRefOid: originRef('feature/1599-late'),
+          isCrossRepository: false,
+          isDraft: false,
+          url: 'https://github.com/example/lines/pull/15'
+        }
+      })
+
+      const second = land('1.7.0')
+
+      expect(second.status).toBe(0)
+      expect(second.stdout).toMatch(/retarget\s+done\s+#15 goes to develop now/)
+      expect(pullRequestBase(stub, 15)).toBe('develop')
+      expect(originRef('milestone/1.7.0')).toBe('')
+    })
+
+    it('a line that moves after the pull requests were retargeted is not deleted, and the report says that the retargets stay', () => {
+      train()
+      ticketPullRequests()
+      expect(land('1.7.0').status).toBe(0)
+      developerMerges(stub, 200, 'merge')
+      const sha = lateCommit('milestone/1.7.0')
+      // the third asking of the pull requests is the last one before the deletion: the push lands right before it
+      whenListed(stub, { call: listCalls(stub) + 3, moveRef: { ref: 'refs/heads/milestone/1.7.0', sha } })
+
+      const second = land('1.7.0')
+
+      expect(second.status).toBe(1)
+      expect(second.stdout).toMatch(/retarget\s+done\s+#11/)
+      expect(second.stdout).toMatch(/delete\s+failed\s+milestone\/1\.7\.0 moved on origin since it was checked, and was not deleted/)
+      expect(second.stdout).toContain('The 2 retargets above are not undone')
+      expect(originRef('milestone/1.7.0')).toBe(sha)
+      expect(pullRequestBase(stub, 11)).toBe('develop')
+      expect(pullRequestBase(stub, 14)).toBe('develop')
+    })
+  })
+
+  describe('a rule that refuses the push of the final update is named before anything is pushed, whichever way the line is brought up to date', () => {
+    it('refuses with sync: merge when a rule restricts updates of the line, wants a pull request or a linear history: exit 2, nothing pushed or opened', async () => {
+      await writeProjectManifest({ ...STREAMS, sync: 'merge' })
+      train()
+      const id = seedRuleset(stub, {
+        name: 'lines are reviewed',
+        conditions: { ref_name: { include: ['refs/heads/milestone/*'] } },
+        rules: [{ type: 'pull_request' }, { type: 'required_linear_history' }]
+      })
+      const refs = originRefs()
+
+      const run = land('1.7.0')
+
+      expect(run.status).toBe(2)
+      expect(run.stderr).toContain(`milestone/1.7.0 refuses the push of the final update (ruleset ${id} of example/lines: pull_request, ruleset ${id} of example/lines: required_linear_history)`)
+      expect(run.stderr).toContain('merge develop into milestone/1.7.0 through a pull request')
+      expect(run.stdout).toBe('')
+      expect(originRefs()).toBe(refs)
+      expect(pushed()).toEqual([])
+      expect(pulls()).toEqual([])
+    })
+
+    it('does not look at the rules of a line that needs no update: nothing is pushed to it', async () => {
+      await writeProjectManifest({ ...STREAMS, sync: 'merge' })
+      train()
+      expect(land('1.7.0').status).toBe(0)
+      seedRuleset(stub, { name: 'lines are reviewed', conditions: { ref_name: { include: ['refs/heads/milestone/*'] } }, rules: [{ type: 'update' }] })
+      const callsBefore = ghCalls(stub).length
+
+      const again = land('1.7.0')
+
+      expect(again.status).toBe(0)
+      expect(
+        ghCalls(stub)
+          .slice(callsBefore)
+          .filter((call) => call.includes('/rules/branches/'))
+      ).toEqual(['GET repos/example/lines/rules/branches/milestone%2F1.7.0'])
+      expect(again.stdout).toMatch(/pull request\s+already\s+#200 is open/)
     })
   })
 

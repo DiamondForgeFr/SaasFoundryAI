@@ -123,7 +123,27 @@ function answer(body) {
 // not `open` is how the landing of a line finds the pull request that was merged. A call that names a repository must name this one.
 if (args[0] === 'pr' && args[1] === 'list') {
   log(dir, 'gh.log', 'LIST pr')
-  const listed = readState(dir)
+  let listed = readState(dir)
+  // what happens in the world between two reads of the pull requests (#1440): at the n-th `gh pr list`, a branch of the origin moves (a push of someone else) or
+  // a pull request is opened, before this call answers. The count is the number of `LIST pr` lines of the log, this call included.
+  const lists = fs
+    .readFileSync(path.join(dir, 'gh.log'), 'utf8')
+    .split('\n')
+    .filter((line) => line === 'LIST pr').length
+  for (const event of (listed.onList || []).filter((entry) => entry.call === lists)) {
+    if (event.moveRef && listed.originDir) {
+      const moved = spawnSync('git', ['--git-dir', listed.originDir, 'update-ref', event.moveRef.ref, event.moveRef.sha], { encoding: 'utf8' })
+      if (moved.status !== 0) {
+        process.stderr.write(`lines-forge-stub: the ref ${event.moveRef.ref} could not be moved: ${moved.stderr}\n`)
+        process.exit(3)
+      }
+    }
+    if (event.openPullRequest) listed.pullRequests = [...(listed.pullRequests || []), event.openPullRequest]
+  }
+  if ((listed.onList || []).some((entry) => entry.call === lists)) {
+    listed = { ...listed, onList: listed.onList.filter((entry) => entry.call !== lists) }
+    writeState(dir, listed)
+  }
   if (listed.fail === 'pr-list') fail(403, 'Resource not accessible by personal access token')
   const option = (name) => (args.indexOf(name) === -1 ? null : args[args.indexOf(name) + 1])
   const repoOption = option('--repo')
