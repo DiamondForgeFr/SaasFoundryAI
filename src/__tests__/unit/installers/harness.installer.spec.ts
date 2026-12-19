@@ -202,6 +202,13 @@ describe('harness installer', () => {
         ['sf workflow line move 1439 1.8.0 --dry-run', 'asks'],
         ['npx saasfoundryai workflow line move 1439 1.8.0', 'asks'],
         ['node bin/sf.js workflow line move 1439 1.8.0', 'asks'],
+        // #1440 — landing a line pushes it with a lease, opens a pull request, retargets others and deletes a branch: it asks, the dry run included
+        ['sf workflow line land 1.7.0', 'asks'],
+        ['sf workflow line land --stream skylode', 'asks'],
+        ['sf workflow line land 1.7.0 --dry-run', 'asks'],
+        ['npx saasfoundryai workflow line land 1.7.0', 'asks'],
+        ['node bin/sf.js workflow line land 1.7.0', 'asks'],
+        ['saasfoundryai workflow line land milestone/1.7.0', 'asks'],
         // #1438 — the other ways a project runs its CLI ask on the same terms: a pattern names the program as it is written
         ['saasfoundryai workflow line sync', 'asks'],
         ['npx saasfoundryai workflow line sync --dry-run', 'asks'],

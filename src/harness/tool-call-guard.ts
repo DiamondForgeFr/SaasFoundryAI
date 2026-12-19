@@ -34,6 +34,7 @@ export type GuardRule =
   | 'line-create'
   | 'line-sync'
   | 'line-move'
+  | 'line-land'
   | 'primary-checkout'
   | 'shell-substitution'
   | 'shell-compound'
@@ -493,7 +494,7 @@ interface LineWrite {
  * only reads and prints the plan: it is the way an agent finds out what the command would do, and it stays allowed.
  *
  * One row per command, so that a later command of the family is one more row, a rule name and a wording, and not another function:
- * `line create` (#1437), `line sync` (#1438) and `line move` (#1439) today; `line land` (#1440) adds its own.
+ * `line create` (#1437), `line sync` (#1438), `line move` (#1439) and `line land` (#1440) today.
  */
 const LINE_WRITES: readonly LineWrite[] = [
   {
@@ -513,6 +514,12 @@ const LINE_WRITES: readonly LineWrite[] = [
     rule: 'line-move',
     reason:
       "a delegated agent never moves a ticket to another milestone's line: changing the milestone of a ticket, retargeting its pull request, and pushing a new branch with its merged work applied again on an earlier line are the developer's, made in the coordinating session (sf workflow line move). Stop, report which milestone the ticket belongs to, and ask. To read what it would do, run it with --dry-run: that prints the plan and changes nothing."
+  },
+  {
+    verb: 'land',
+    rule: 'line-land',
+    reason:
+      "a delegated agent never lands a line: updating the line on the working branch and pushing it with a lease, opening the landing pull request, retargeting the pull requests that go into the line and deleting the line on origin are the developer's, made in the coordinating session (sf workflow line land). Stop, report which line is done, and ask. To read what it would do, run it with --dry-run: that prints the plan and changes nothing."
   }
 ]
 
@@ -585,6 +592,7 @@ function reasonFor(finding: Finding, host: GuardHost): string {
     case 'line-create':
     case 'line-sync':
     case 'line-move':
+    case 'line-land':
       return `${HEAD} ${LINE_WRITES.find((entry) => entry.rule === finding.rule)?.reason ?? 'a delegated agent never changes a line on origin: stop, report and ask the developer.'}`
   }
 }

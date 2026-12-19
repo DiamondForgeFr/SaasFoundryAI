@@ -122,7 +122,11 @@
       "Bash(sf workflow line move*)",
       "Bash(saasfoundryai workflow line move*)",
       "Bash(npx saasfoundryai workflow line move*)",
-      "Bash(node bin/sf.js workflow line move*)"
+      "Bash(node bin/sf.js workflow line move*)",
+      "Bash(sf workflow line land*)",
+      "Bash(saasfoundryai workflow line land*)",
+      "Bash(npx saasfoundryai workflow line land*)",
+      "Bash(node bin/sf.js workflow line land*)"
     ]
   }
 }
