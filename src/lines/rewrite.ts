@@ -21,7 +21,9 @@ import { readReleasePattern } from './settings'
  * **What is pushed.** The commits the scratch repository made are fetched into the checkout under `refs/sf-line-sync/<run>/` (a
  * namespace that is no branch and no tag; deleted when the session closes, and pruned at the next run if a kill left some), so that the
  * push runs from the checkout and uses its whole configuration: its credentials, its SSH command, its `url.*.insteadOf`. The push goes to
- * the URL origin pushes to, so no remote-tracking ref is moved by it: the caller fetches the branch afterwards.
+ * the URL origin pushes to. Whether git then also moves the remote-tracking ref of a branch it pushed depends on its version (a recent one does
+ * when the URL is the one of a configured remote, to the commit that was pushed; the ones before leave it): the engine relies on neither, and
+ * the caller fetches the branches afterwards.
  *
  * **What is never pushed to** (`assertRewritable`, called on every ref of every push, with no flag or variable that lifts it): the working
  * branch, the PR target, the release branch, the default branch of origin, any release line (`rc-*` and `workflow.branchNaming.release`),
