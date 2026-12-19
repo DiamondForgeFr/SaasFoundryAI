@@ -257,18 +257,19 @@ sf workflow line sync [--dry-run] [--timeout <s>]
 
 Ramener chaque ligne sur la ligne qui la précède, la plus proche d'abord (la branche de travail, la milestone +1, la milestone +2, les streams), avec les branches de tickets ouvertes qui suivent une
 ligne rebasée. `workflow.lines.sync` choisit comment : `rebase` (par défaut) rejoue la ligne avec `git rebase --update-refs` et la pousse avec un `--force-with-lease` explicite, `merge` fusionne la
-ligne précédente dedans et pousse une avance rapide. La ligne de release et la branche de travail ne sont jamais écrites. Elle imprime son plan avant d'agir, et `--dry-run` s'arrête là.
+ligne précédente dedans et pousse une avance rapide sous le même lease. La ligne de release et la branche de travail ne sont jamais écrites. Elle imprime son plan avant d'agir, et `--dry-run` s'arrête
+là. Les commits qu'elle rejoue ne sont pas signés.
 
-| Option      | Effet                                                                                         |
-| ----------- | --------------------------------------------------------------------------------------------- |
-| `--dry-run` | Tout lire et imprimer le plan ; rien n'est rebasé, fusionné ni poussé                         |
-| `--timeout` | Secondes dont chaque appel à l'outil de tickets dispose, un entier de 1 à 600 (15 par défaut) |
+| Option      | Effet                                                                                                                                                                                                                                                      |
+| ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--dry-run` | Tout lire et imprimer le plan ; rien n'est rebasé, fusionné ni poussé                                                                                                                                                                                      |
+| `--timeout` | Secondes dont chaque appel à l'outil de tickets, à la liste des pull requests ouvertes et à l'API GitHub dispose, un entier de 1 à 600 (15 par défaut ; l'API GitHub en a 30 au moins). Il ne borne pas git : un fetch et un push ont leurs propres bornes |
 
-| Code de sortie | Sens                                                                                                                                                                                                                       |
-| -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `0`            | Chaque ligne est sur la ligne qui la précède (synchronisée maintenant, ou déjà), ou c'était un essai à blanc qui peut aller de l'avant                                                                                     |
-| `2`            | Une règle l'a refusée, ou un conflit a arrêté la cascade à une ligne : ce qui a été poussé avant reste, et une relance reprend à partir de là                                                                              |
-| `1`            | Mauvais usage, ou elle n'a pas pu trancher (milestones, pull requests ouvertes, clone superficiel, git plus ancien que 2.38 en mode rebase), ou une étape a échoué (un push refusé, un lease perdu) : une relance continue |
+| Code de sortie | Sens                                                                                                                                                                                                                                                     |
+| -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `0`            | Chaque ligne est sur la ligne qui la précède (synchronisée maintenant, ou déjà), ou c'était un essai à blanc qui peut aller de l'avant                                                                                                                   |
+| `2`            | Une règle l'a refusée, un conflit a arrêté la cascade à une ligne (ce qui a été poussé avant reste, et une relance reprend à partir de là), ou une branche de ticket est entrée en conflit et vous est laissée (la ligne et les autres ont été poussées) |
+| `1`            | Mauvais usage, ou elle n'a pas pu trancher (milestones, pull requests ouvertes, branche par défaut d'origin, clone superficiel, git plus ancien que 2.38 en mode rebase), ou une étape a échoué (un push refusé, un lease perdu) : une relance continue  |
 
 La commande demande avant de s'exécuter dans Claude Code, et le hook de garde refuse à un agent délégué toutes ses formes sauf `--dry-run`. Le travail se fait dans un dépôt jetable : ce checkout et
 ses branches locales ne sont jamais touchés. Ce qui n'est jamais poussé, comment un conflit est rapporté et ce que font les autres clones ensuite sont dans
