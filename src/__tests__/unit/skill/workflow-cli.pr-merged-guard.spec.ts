@@ -231,6 +231,8 @@ exit 0
   return { dir, env, toolLogPath, ghLogPath, cleanup: () => rm(dir, { recursive: true, force: true }) }
 }
 
+type SandboxOptions = NonNullable<Parameters<typeof buildSandbox>[1]>
+
 async function runCli(args: string[], sandbox: { dir: string; env: NodeJS.ProcessEnv }, envOverrides: NodeJS.ProcessEnv = {}): Promise<{ stdout: string; stderr: string; code: number }> {
   try {
     const { stdout, stderr } = await execFileP(BASH, [CLI, ...args], {
@@ -692,16 +694,23 @@ describe('sf-workflow CLI — PR-merged guard', () => {
       expect(moves()).toEqual([])
     })
 
-    it('does not ignore a two-parent merge that carries the release commit as its first parent', async () => {
+    // One run of the CLI per test (see the custom patterns of #1435 below): two runs in one test spend twice the time budget
+    describe('a two-parent merge that carries the release commit as its first parent', () => {
       const reversed = commit(releaseMergeOid, 'b'.repeat(40))
-      const alone = await run([syncPr(821, secondMergeOid)], { [secondMergeOid]: reversed })
-      expect(alone.code).toBe(2)
-      expect(alone.stderr).toContain('whose second parent is the release commit')
-      await sandbox.cleanup()
-      const both = await run([syncPr(821, secondMergeOid), syncPr(820)], { [secondMergeOid]: reversed })
-      expect(both.code).toBe(2)
-      expect(both.stderr).toContain('2 of them merged it')
-      expect(moves()).toEqual([])
+
+      it('is not ignored when it is the only one: the refusal says the release commit must be the second parent', async () => {
+        const res = await run([syncPr(821, secondMergeOid)], { [secondMergeOid]: reversed })
+        expect(res.code).toBe(2)
+        expect(res.stderr).toContain('whose second parent is the release commit')
+        expect(moves()).toEqual([])
+      })
+
+      it('is not ignored beside another that merged the release commit: the two are ambiguous', async () => {
+        const res = await run([syncPr(821, secondMergeOid), syncPr(820)], { [secondMergeOid]: reversed })
+        expect(res.code).toBe(2)
+        expect(res.stderr).toContain('2 of them merged it')
+        expect(moves()).toEqual([])
+      })
     })
 
     it('fails closed when the merge commit of any of them cannot be read', async () => {
@@ -888,16 +897,18 @@ describe('sf-workflow CLI — PR-merged guard', () => {
         expect(doneMoves()).toHaveLength(1)
       })
 
-      it('reads a custom milestone pattern and a custom release pattern', async () => {
-        const branchNaming = { feature: 'feature/{N}-{description}', fix: 'fix/{N}-{description}', release: 'candidate/{version}', milestone: 'train/{version}', stream: 'work/{name}' }
-        sandbox = await buildSandbox('[]', { branchNaming, mergedPrListPayload: mergedInto('train/1.7.0'), milestone: 'v1.7.0' })
+      // One run of the CLI per test, as in every test of this file: a test that bundled the three runs spent three times the time
+      // budget of its siblings, and was the one that crossed it on a runner loaded by other pipelines (#1331: a red unit job)
+      const customNaming = { feature: 'feature/{N}-{description}', fix: 'fix/{N}-{description}', release: 'candidate/{version}', milestone: 'train/{version}', stream: 'work/{name}' }
+      const customLines: Array<[string, SandboxOptions]> = [
+        ['a milestone line', { mergedPrListPayload: mergedInto('train/1.7.0'), milestone: 'v1.7.0' }],
+        ['a release line', { mergedPrListPayload: mergedInto('candidate/1.7.0'), milestone: 'v1.7.0' }],
+        ['the line of a stream', { streams: [SKYLODE], labels: ['stream: skylode'], mergedPrListPayload: mergedInto('work/skylode') }]
+      ]
+      it.each(customLines)('reads the custom pattern of %s', async (_label, options) => {
+        sandbox = await buildSandbox('[]', { branchNaming: customNaming, ...options })
         expect((await runCli(['update-status', '42', 'Done'], sandbox)).code).toBe(0)
-        await sandbox.cleanup()
-        sandbox = await buildSandbox('[]', { branchNaming, mergedPrListPayload: mergedInto('candidate/1.7.0'), milestone: 'v1.7.0' })
-        expect((await runCli(['update-status', '42', 'Done'], sandbox)).code).toBe(0)
-        await sandbox.cleanup()
-        sandbox = await buildSandbox('[]', { branchNaming, streams: [SKYLODE], labels: ['stream: skylode'], mergedPrListPayload: mergedInto('work/skylode') })
-        expect((await runCli(['update-status', '42', 'Done'], sandbox)).code).toBe(0)
+        expect(doneMoves()).toHaveLength(1)
       })
 
       it('reads the branch of a milestone line by the pattern of the manifest, not by the default one', async () => {
