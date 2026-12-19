@@ -10,6 +10,8 @@ import {
   SCRATCH_DIRECTORY_PREFIX,
   RewriteRefusal,
   assertRewritable,
+  deleteBranchOnOrigin,
+  deleteLeasePushArgs,
   fastForwardPushArgs,
   forkPointOf,
   gitIsAtLeast,
@@ -257,6 +259,44 @@ describe('the arguments of a push', () => {
 
     it('refuses a commit that is not a full commit name', () => {
       for (const sha of ['', 'abc1234', 'origin/develop', `${SHA_A} --force`]) expect(() => newBranchPushArgs(url, { branch: 'feature/42-thing-1.7.0', sha }, creating)).toThrow(RewriteRefusal)
+    })
+  })
+
+  // #1440 — the push that deletes a line once it landed: an empty source and the lease of the commit that was found on the working branch, so that git itself
+  // refuses to delete a line that moved since. `--delete` stays forbidden for every other push; the deletion is the one the engine spells out itself.
+  describe('the push that deletes a line', () => {
+    const deleting = policyOf(['milestone/1.7.0'])
+
+    it('is an empty source under the lease of the commit that was checked: no --delete, no force and no "+"', () => {
+      const args = deleteLeasePushArgs(url, { branch: 'milestone/1.7.0', expected: SHA_A }, deleting)
+
+      expect(args).toEqual(['push', '--no-verify', '--porcelain', url, ':refs/heads/milestone/1.7.0', `--force-with-lease=refs/heads/milestone/1.7.0:${SHA_A}`])
+      expect(args.filter((arg) => arg === '--force' || arg === '-f' || arg === '--delete' || arg.startsWith('+') || arg === '--force-with-lease')).toEqual([])
+    })
+
+    it.each([
+      ['the working branch', 'develop'],
+      ['the release branch', 'master'],
+      ['a release line', 'rc-1.6.0'],
+      ['an option', '--delete'],
+      ['a refspec', '+milestone/1.7.0'],
+      ['a branch that was never listed', 'milestone/1.8.0']
+    ])('refuses %s, before git is asked anything', (_name, branch) => {
+      expect(() => deleteLeasePushArgs(url, { branch, expected: SHA_A }, deleting)).toThrow(RewriteRefusal)
+    })
+
+    it('refuses the default branch of origin and the PR target, whatever the caller lists', () => {
+      expect(() => deleteLeasePushArgs(url, { branch: 'stable', expected: SHA_A }, policyOf(['stable'], { defaultBranch: 'stable' }))).toThrow(RewriteRefusal)
+      expect(() => deleteLeasePushArgs(url, { branch: 'integration', expected: SHA_A }, policyOf(['integration'], { prTargetBranch: 'integration' }))).toThrow(RewriteRefusal)
+    })
+
+    it('refuses a deletion with no commit that was read, or with a name that is not one', () => {
+      for (const expected of ['', 'abc1234', 'origin/milestone/1.7.0', `${SHA_A} --force`])
+        expect(() => deleteLeasePushArgs(url, { branch: 'milestone/1.7.0', expected }, deleting)).toThrow(RewriteRefusal)
+    })
+
+    it('refuses a URL that git would read as an option, and an empty one', () => {
+      for (const bad of ['', '--receive-pack=evil']) expect(() => deleteLeasePushArgs(bad, { branch: 'milestone/1.7.0', expected: SHA_A }, deleting)).toThrow()
     })
   })
 })
@@ -923,6 +963,97 @@ describe('the engine on real git', () => {
 
         expect(asked).toBe(0)
         expect(originGit(['rev-parse', 'refs/heads/develop'])).toBe(sha('origin/develop'))
+      })
+    })
+
+    // #1440 — `line land` deletes a line once it is on the working branch, from the checkout and under the lease of the commit it checked
+    describe('the deletion of a line', () => {
+      const deletable = (): { tip: string; policy: RewritePolicy } => {
+        git(['checkout', '-q', '-b', 'milestone/1.7.0', 'develop'])
+        const tip = fixture.repo.commit('seven.txt')
+        git(['push', '-q', 'origin', 'milestone/1.7.0'])
+        git(['checkout', '-q', 'develop'])
+        git(['fetch', '-q', 'origin'])
+        return { tip, policy: policyOf(['milestone/1.7.0']) }
+      }
+      const refs = (): string => originGit(['for-each-ref', '--format=%(refname) %(objectname)', 'refs/heads'])
+
+      it('deletes the line on origin and no other ref, without a scratch repository and without moving the checkout', () => {
+        const { tip, policy } = deletable()
+        const before = refs()
+        const local = heads()
+
+        expect(deleteBranchOnOrigin(fixture.dir, { branch: 'milestone/1.7.0', expected: tip }, policy, { env: fixture.env })).toEqual({ ok: true })
+
+        expect(refs()).toBe(
+          before
+            .split('\n')
+            .filter((line) => !line.startsWith('refs/heads/milestone/1.7.0 '))
+            .join('\n')
+        )
+        expect(heads()).toBe(local)
+        expect(git(['branch', '--show-current'])).toBe('develop')
+        expect(scratchLeft()).toEqual([])
+      })
+
+      it('refuses, with the lease, a line that moved since it was checked, and deletes nothing', () => {
+        const { tip, policy } = deletable()
+        let asked = ''
+        const moved = (branch: string): void => {
+          asked = branch
+          git(['checkout', '-q', '--detach', 'origin/milestone/1.7.0'])
+          fixture.repo.commit('late.txt')
+          git(['push', '-q', 'origin', 'HEAD:refs/heads/milestone/1.7.0'])
+          git(['checkout', '-q', 'develop'])
+        }
+
+        const result = deleteBranchOnOrigin(fixture.dir, { branch: 'milestone/1.7.0', expected: tip }, policy, { env: fixture.env, beforePush: moved })
+
+        expect(asked).toBe('milestone/1.7.0')
+        expect(result).toMatchObject({ ok: false, kind: 'lease' })
+        expect(originGit(['rev-parse', 'refs/heads/milestone/1.7.0'])).not.toBe(tip)
+      })
+
+      it('says a line that is gone already is a failure of the lease, not a deletion', () => {
+        const { tip, policy } = deletable()
+        git(['push', '-q', 'origin', '--delete', 'milestone/1.7.0'])
+
+        expect(deleteBranchOnOrigin(fixture.dir, { branch: 'milestone/1.7.0', expected: tip }, policy, { env: fixture.env })).toMatchObject({ ok: false })
+      })
+
+      it('refuses a branch the policy forbids, and runs no git for it', () => {
+        const { tip } = deletable()
+        let asked = 0
+        const before = refs()
+
+        for (const branch of ['develop', 'master', 'rc-1.6.0', 'milestone/1.7.0']) {
+          const result = deleteBranchOnOrigin(fixture.dir, { branch, expected: tip }, policyOf([]), { env: fixture.env, beforePush: () => (asked += 1) })
+          expect(result).toMatchObject({ ok: false, kind: 'failed' })
+        }
+
+        expect(asked).toBe(0)
+        expect(refs()).toBe(before)
+      })
+
+      it('reports a rule of origin that refuses the deletion, with its words', () => {
+        const { tip, policy } = deletable()
+        const hook = path.join(fixture.repo.originDir, 'hooks', 'pre-receive')
+        mkdirSync(path.dirname(hook), { recursive: true })
+        writeFileSync(hook, '#!/bin/sh\necho "error: GH013: Cannot delete this protected ref." >&2\nexit 1\n')
+        chmodSync(hook, 0o755)
+
+        const result = deleteBranchOnOrigin(fixture.dir, { branch: 'milestone/1.7.0', expected: tip }, policy, { env: fixture.env })
+
+        expect(result).toMatchObject({ ok: false, kind: 'rejected' })
+        expect(result.ok ? '' : result.message).toContain('Cannot delete this protected ref')
+        expect(originGit(['rev-parse', 'refs/heads/milestone/1.7.0'])).toBe(tip)
+      })
+
+      it('refuses a repository with no origin', () => {
+        const { tip, policy } = deletable()
+        git(['remote', 'remove', 'origin'])
+
+        expect(deleteBranchOnOrigin(fixture.dir, { branch: 'milestone/1.7.0', expected: tip }, policy, { env: fixture.env })).toMatchObject({ ok: false, kind: 'failed' })
       })
     })
   })

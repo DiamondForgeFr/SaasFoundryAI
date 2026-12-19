@@ -187,6 +187,12 @@ export interface NewBranchPush {
   sha: string
 }
 
+export interface DeletePush {
+  branch: string
+  /** The commit origin has now, and that was found on the working branch (`line land`, #1440): the lease, so that a line that moved since is never deleted. */
+  expected: string
+}
+
 /** Arguments of a push that no caller may produce: they rewrite, delete or mirror without a lease on a commit that was read. */
 const FORBIDDEN_PUSH_FLAGS = /^(--force|-f|--mirror|--delete|-d|--prune|--no-force-with-lease|--force-if-includes|--tags|--all)(=|$)|^-[a-zA-Z]*f[a-zA-Z]*$/
 
@@ -281,6 +287,21 @@ export function newBranchPushArgs(url: string, ref: NewBranchPush, policy: Rewri
   assertRewritable(ref.branch, policy)
   assertObject(`the new commit of ${ref.branch}`, ref.sha)
   const args = ['push', '--no-verify', '--atomic', '--porcelain', url, `${ref.sha}:refs/heads/${ref.branch}`, `--force-with-lease=refs/heads/${ref.branch}:`]
+  assertSafePushArgs(args)
+  return args
+}
+
+/**
+ * The arguments of the push that deletes a line once it has landed (`line land`, #1440): the empty-source refspec `:refs/heads/<branch>` (never `--delete`,
+ * which `assertSafePushArgs` refuses for every other push) under `--force-with-lease=refs/heads/<branch>:<expected>`, so that git itself refuses to delete a
+ * line that has a commit nobody looked at since the one that was found on the working branch. The branch goes through `assertRewritable` like every other: the
+ * working branch, the PR target, the release branch, the default branch and every release line are never deleted, whatever the caller asks.
+ */
+export function deleteLeasePushArgs(url: string, ref: DeletePush, policy: RewritePolicy): string[] {
+  assertPushUrl(url)
+  assertRewritable(ref.branch, policy)
+  assertObject(`the expected commit of ${ref.branch}`, ref.expected)
+  const args = ['push', '--no-verify', '--porcelain', url, `:refs/heads/${ref.branch}`, `--force-with-lease=refs/heads/${ref.branch}:${ref.expected}`]
   assertSafePushArgs(args)
   return args
 }
@@ -873,22 +894,51 @@ export function openRewriteSession(options: OpenRewriteOptions): { ok: true; ses
 
     options.beforePush?.(refs.map((ref) => ref.branch))
     const pushed = runGit(projectRoot, ['-c', NO_HOOKS, ...args], { env: { ...baseEnv, GIT_TERMINAL_PROMPT: '0' }, bounds: NETWORK_BOUNDS })
-    if (pushed.status === 0) return { ok: true }
-    const rejected = splitLines(pushed.stdout).filter((line) => line.startsWith('!'))
-    const stale = rejected.some((line) => /stale info|fetch first|remote ref|lease/i.test(line))
-    const message = spawnFailure(pushed) || refusalMessage(pushed.stderr)
-    if (spawnFailure(pushed) !== '') return { ok: false, kind: 'failed', message }
-    if (stale) return { ok: false, kind: 'lease', message: `origin moved since it was read (${message})` }
-    // the commits a sync replays are new commits, and unsigned: a rule that wants every commit signed refuses them, and says so in its own words
-    const unsigned = /signature|signed|verified/i.test(`${message} ${pushed.stdout} ${pushed.stderr}`)
-    return {
-      ok: false,
-      kind: rejected.length > 0 ? 'rejected' : 'failed',
-      message: unsigned ? `${message} (the commits a sync replays are not signed: a rule that requires signed commits refuses them)` : message
-    }
+    return pushResultOf(pushed)
   }
 
   return { ok: true, session }
+}
+
+/** What a push that ran came to: done, refused because origin moved under the lease, refused by a rule of origin, or not run at all. */
+function pushResultOf(pushed: ReturnType<typeof runGit>): PushResult {
+  if (pushed.status === 0) return { ok: true }
+  const rejected = splitLines(pushed.stdout).filter((line) => line.startsWith('!'))
+  const stale = rejected.some((line) => /stale info|fetch first|remote ref|lease/i.test(line))
+  const message = spawnFailure(pushed) || refusalMessage(pushed.stderr)
+  if (spawnFailure(pushed) !== '') return { ok: false, kind: 'failed', message }
+  if (stale) return { ok: false, kind: 'lease', message: `origin moved since it was read (${message})` }
+  // the commits a sync replays are new commits, and unsigned: a rule that wants every commit signed refuses them, and says so in its own words
+  const unsigned = /signature|signed|verified/i.test(`${message} ${pushed.stdout} ${pushed.stderr}`)
+  return {
+    ok: false,
+    kind: rejected.length > 0 ? 'rejected' : 'failed',
+    message: unsigned ? `${message} (the commits a sync replays are not signed: a rule that requires signed commits refuses them)` : message
+  }
+}
+
+export interface DeleteBranchOptions extends GitCallOptions {
+  /** Called right before the push runs, with the branch it deletes: a spec uses it to move origin under the lease. */
+  beforePush?: (branch: string) => void
+}
+
+/**
+ * Deletes a line on origin (`line land`, #1440), from the checkout and with its configuration (credentials, SSH command, `url.*.insteadOf`), under the
+ * lease of the commit that was found on the working branch. Nothing is rewritten, so there is no scratch repository: the push deletes a ref and names no
+ * object. A line that moved since is refused by git (`kind: 'lease'`), and so is one a rule of origin protects from deletion (`kind: 'rejected'`).
+ */
+export function deleteBranchOnOrigin(projectRoot: string, ref: DeletePush, policy: RewritePolicy, options: DeleteBranchOptions = {}): PushResult {
+  const env = options.env ?? process.env
+  const url = readPushUrl(projectRoot, { env })
+  if (url === null) return { ok: false, kind: 'failed', message: `This repository has no remote called ${LINES_REMOTE} to push to.` }
+  let args: string[]
+  try {
+    args = deleteLeasePushArgs(url, ref, policy)
+  } catch (error) {
+    return { ok: false, kind: 'failed', message: error instanceof Error ? error.message : String(error) }
+  }
+  options.beforePush?.(ref.branch)
+  return pushResultOf(runGit(projectRoot, ['-c', NO_HOOKS, ...args], { env: { ...env, GIT_TERMINAL_PROMPT: '0' }, bounds: NETWORK_BOUNDS }))
 }
 
 /** The prefix of the scratch directories, for a spec that asserts none is left behind, and for the refs a killed run leaves. */
