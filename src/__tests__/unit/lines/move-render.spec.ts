@@ -1,8 +1,20 @@
+import chalk from 'chalk'
+
 import type { LineMovePlan } from '../../../lines/move'
 import { renderMoveOutcome, renderMovePlan, renderMoveRefusal } from '../../../lines/move-render'
 
 // #1439 — what a person reads of `sf workflow line move`: the plan before anything is done, a refusal, and the outcome of each step. What a title, a branch or a
 // label holds was written by whoever made it, so it reaches the terminal as plain text.
+
+// Without colour of its own the output can be read as text, and an escape character in it can only be one that came from the data. A run under a
+// terminal (the local CI of MoltenTerm is one, `FORCE_COLOR` is another) turns colour on, so the level is pinned, as `sync-render.spec.ts` does.
+const colourLevel = chalk.level
+beforeAll(() => {
+  chalk.level = 0
+})
+afterAll(() => {
+  chalk.level = colourLevel
+})
 
 // the escape character, as a code point: the source holds none
 const ESC = String.fromCodePoint(0x1b)
@@ -30,7 +42,7 @@ const PLAN: LineMovePlan = {
   warnings: ['pull request #50 is ready for review']
 }
 
-// chalk is off in a spec that does not ask for colour: what is compared is the text
+// chalk is pinned off above, whatever the terminal says: what is compared is the text
 const view = (over: Partial<Parameters<typeof renderMovePlan>[0]> = {}) => ({ plan: PLAN, repository: 'example/lines', targetSha: 'a'.repeat(40), trialSha: 'b'.repeat(40), dryRun: false, ...over })
 
 describe('renderMovePlan (#1439)', () => {
