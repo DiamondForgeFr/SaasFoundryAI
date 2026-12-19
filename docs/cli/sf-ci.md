@@ -84,7 +84,9 @@ It writes only when you validated that placement:
 - `--yes` is the validation, and `--dry-run` shows the placement and writes nothing, even with `--yes`;
 - at a terminal, the command asks (the default answer is no);
 - without a terminal and without `--yes`, it shows the placement, writes nothing and exits `2`. A coding agent shows the placement to you and passes `--yes` only on your answer: the permission prompt
-  of `--yes` is the second validation, and the guard hook refuses a real run to a delegated agent (`--dry-run` stays allowed).
+  of `--yes` is the second validation, and the guard hook refuses a real run to a delegated agent (`--dry-run` stays allowed);
+- `--json` never asks, at a terminal or not: its output is the preview, which a question would hold back. Without `--yes` it prints the preview with `"refused": true`, writes nothing and exits `2`;
+  `--dry-run --json` only shows it, and `--yes --json` writes it.
 
 The write goes through the same atomic, edit-detecting replacement as the other commands that write the manifest, and keeps every key outside `ci.policy` and `ci.placement`, `ci.overflow` included. If
 `ci` changed between the preview and the write, nothing is written (exit `1`).
@@ -113,8 +115,10 @@ listed in `ci.resources.machines`:
 
 **The manifest names a machine, it never locates or unlocks it.** It holds a label, a platform, a trust flag (whether secrets may go there) and what the owner commits, and never an address, a host
 name, a user, a key or a token: how to reach the machine stays on your computer, in your SSH configuration or the executor's own configuration, never in a repository other people clone. The schema
-refuses any other key of a machine, and the reader reports one (`sf ci placement`, `sf workflow validate`) without echoing its value. A label is at most 32 letters and digits joined by one `_` or `-`,
-never only digits, and has no dot, so a host name or an address cannot be one; `github` and `local` are reserved in any case.
+refuses any other key in `ci.resources`, wherever it sits (beside `github`, `local` and `machines`, in `github`, in `local`, which holds nothing, in a machine, in its commitment or in one of its
+windows), and the reader reports one (`sf ci placement`, `sf workflow validate`) by its name, without echoing its value, and reads the object without it. While one is reported, `sf ci policy set`
+writes nothing, so that the key is never written back with the placement. A label is at most 32 letters and digits joined by one `_` or `-`, never only digits, and has no dot, so a host name or an
+address cannot be one; `github` and `local` are reserved in any case.
 
 `sf ci resources list` prints the declared resources and what each machine commits:
 
@@ -210,12 +214,12 @@ documented with [the workflow system](../guide/workflow-system.md); the queue do
 
 ## Exit codes
 
-| Code | Meaning                                                                                                                                                                                             |
-| ---- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `N`  | The command's own exit code, passed through by `queue run`                                                                                                                                          |
-| `75` | No slot came in time (`--wait`), or none was free under `--no-wait`: the holders are named, and a retry keeps the place                                                                             |
-| `2`  | `policy set` said no on purpose: a resource that is not declared, a mode that is not `fixed`, a `ci` block that does not hold, or a placement that nobody validated (no `--yes`, no terminal)       |
-| `1`  | The command cannot be used: not a Git checkout, no `.saasfoundry.json` or not JSON, an unwritable queue directory, a bad argument, no command after `--`, or a `ci` block changed since the preview |
+| Code | Meaning                                                                                                                                                                                                       |
+| ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `N`  | The command's own exit code, passed through by `queue run`                                                                                                                                                    |
+| `75` | No slot came in time (`--wait`), or none was free under `--no-wait`: the holders are named, and a retry keeps the place                                                                                       |
+| `2`  | `policy set` said no on purpose: a resource that is not declared, a mode that is not `fixed`, a `ci` block that does not hold, or a placement that nobody validated (no `--yes`, and no terminal or `--json`) |
+| `1`  | The command cannot be used: not a Git checkout, no `.saasfoundry.json` or not JSON, an unwritable queue directory, a bad argument, no command after `--`, or a `ci` block changed since the preview           |
 
 `sf ci placement` and `sf ci resources list` exit `0` even when the block has issues: the default is read and the issues are shown.
 

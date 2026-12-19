@@ -9,7 +9,8 @@ import { policyJson, previewLines } from './placement-view'
  * `sf ci policy set fixed <resource>` (#1415, FR-CIP-001, AC-2): shows the placement the policy gives and writes it only after the developer
  * validated it. The placement is the developer's choice (UR-CIP-001), so a run that nobody validated writes nothing: with `--yes` (the flag is
  * the validation, and a permission prompt asks for it), or at a prompt where the answer is yes. Without a terminal and without `--yes` the
- * command shows the preview, refuses (exit 2) and says what to do. The logic is here, with the terminal, the prompt and the output injected, so
+ * command shows the preview, refuses (exit 2) and says what to do, and so it does for `--json` without `--yes` at a terminal, which never
+ * prompts (its output is the preview). The logic is here, with the terminal, the prompt and the output injected, so
  * that a spec drives every path; `src/commands/ci.ts` wires them to the process.
  */
 
@@ -97,6 +98,16 @@ export async function setCiPolicy(params: { root: string; mode: string; resource
         'not written: the developer validates the placement above.',
         2,
         'Read it, then run it again with --yes. An agent shows the preview to the developer and passes --yes only on their answer.'
+      )
+    }
+    // `--json` has no room for a question: the output is the preview, which a prompt would hold back until it is answered. At a terminal it
+    // is refused the way a run with no terminal is, with the preview printed first, so that the answer to a prompt is never asked blind.
+    if (options.json) {
+      show(false, true)
+      throw new CiPlacementError(
+        'not written: --json does not ask for a confirmation, so nobody validated the placement above.',
+        2,
+        'Read it, then run it again with --yes to write it, or without --json to be asked. --dry-run --json only shows it.'
       )
     }
     if (!(await deps.confirm(`Record this placement in .saasfoundry.json?`))) {

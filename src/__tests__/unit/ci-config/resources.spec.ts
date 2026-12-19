@@ -125,10 +125,13 @@ describe('readCiResources — what a manifest declares', () => {
     expect(reading.machines[1].commitment).toEqual({ maxCores: 1 })
   })
 
-  it('ignores a key of the block, of GitHub, of local and of a commitment that a later release adds: the schema is the one to refuse it', () => {
+  it('reports a key of the block, of GitHub, of local and of a commitment that a later release adds, and reads the rest without it', () => {
     const reading = read(manifest({ github: { plan: 'free', runners: 3 }, local: { cores: 8 }, farm: [], machines: [machine({ commitment: { maxCores: 2, sites: ['x'] } })] }))
-    expect(reading.issues).toEqual([])
-    expect(reading.machines[0].commitment).toEqual({ maxCores: 2 })
+    expect(reading.issues.map((issue) => issue.path).sort()).toEqual(
+      ['ci.resources.farm', 'ci.resources.github.runners', 'ci.resources.local.cores', 'ci.resources.machines[0].commitment.sites'].sort()
+    )
+    expect(reading.github).toEqual({ plan: 'free' })
+    expect(reading.machines).toEqual([{ label: 'mac-mini', platform: 'macos', trusted: true, commitment: { maxCores: 2 } }])
   })
 
   it('returns copies: the caller cannot change the manifest through the reading', () => {
@@ -315,6 +318,71 @@ describe('readCiResources — a block that does not hold', () => {
     it('keeps a control character of the key out of the message', () => {
       const [issue] = read(machines(machine({ '\u009bhost': 'x' }))).issues
       expect(issue.issue).not.toContain('\u009b')
+    })
+
+    // the same rule in every other object of the block (the reviewer of #1477 found `local`, `github` and a commitment accepting them silently)
+    describe('beside the resources, GitHub, this computer, a commitment and a window', () => {
+      const secret = 'value-that-must-not-be-echoed-0123456789'
+      const window = { days: ['mon'], from: '20:00', to: '07:00' }
+      const hostOf = (key: string) => ({ [key]: secret })
+
+      it.each([
+        ['the resources', 'host', manifest(hostOf('host')), 'ci.resources', 'ci.resources.host'],
+        ['GitHub', 'token', manifest({ github: { plan: 'pro', ...hostOf('token') } }), 'ci.resources.github', 'ci.resources.github.token'],
+        ['this computer', 'host', manifest({ local: hostOf('host') }), 'ci.resources.local', 'ci.resources.local.host'],
+        ['this computer', 'sshKey', manifest({ local: hostOf('sshKey') }), 'ci.resources.local', 'ci.resources.local.sshKey'],
+        ['a commitment', 'sshHost', machines(machine({ commitment: { maxCores: 2, ...hostOf('sshHost') } })), 'ci.resources.machines[0].commitment', 'ci.resources.machines[0].commitment.sshHost'],
+        ['a commitment', 'password', machines(machine({ commitment: hostOf('password') })), 'ci.resources.machines[0].commitment', 'ci.resources.machines[0].commitment.password'],
+        [
+          'a window of a commitment',
+          'password',
+          machines(machine({ commitment: { windows: [{ ...window, ...hostOf('password') }] } })),
+          'ci.resources.machines[0].commitment.windows[0]',
+          'ci.resources.machines[0].commitment.windows[0].password'
+        ]
+      ])('reports %s that carries %s: the key is named, the value never echoed, and the object is read without it', (_where, key, value, where, path) => {
+        const reading = read(value)
+        expect(reading.issues).toHaveLength(1)
+        expect(reading.issues[0].path).toBe(path)
+        expect(reading.issues[0].issue).toContain(`${where} carries "${key}", which the manifest never holds (`)
+        expect(reading.issues[0].issue).toContain('the key is ignored.')
+        expect(reading.issues[0].remediation).toContain('stays on your computer')
+        expect(JSON.stringify(reading)).not.toContain(secret)
+      })
+
+      it('keeps the machine usable, with the commitment it holds, and the plan of GitHub, when a key is reported beside them', () => {
+        const reading = read(
+          manifest({
+            github: { plan: 'team', ...hostOf('token') },
+            machines: [machine({ commitment: { maxCores: 2, windows: [{ ...window, ...hostOf('password') }], ...hostOf('sshHost') } })]
+          })
+        )
+        expect(reading.issues.map((issue) => issue.path).sort()).toEqual(
+          ['ci.resources.github.token', 'ci.resources.machines[0].commitment.sshHost', 'ci.resources.machines[0].commitment.windows[0].password'].sort()
+        )
+        expect(reading.github).toEqual({ plan: 'team' })
+        expect(reading.machines).toEqual([{ label: 'mac-mini', platform: 'macos', trusted: true, commitment: { maxCores: 2, windows: [window] } }])
+        expect(JSON.stringify(reading)).not.toContain(secret)
+      })
+
+      it('reports each key, in the order they are written, and nothing for the keys that are listed', () => {
+        const reading = read(manifest({ local: { first: 1, second: 2 }, github: { plan: 'free' }, machines: [] }))
+        expect(reading.issues.map((issue) => issue.path)).toEqual(['ci.resources.local.first', 'ci.resources.local.second'])
+      })
+
+      it('keeps a control character of the key out of the message and the path, wherever the key is', () => {
+        for (const value of [
+          manifest({ '\u009bhost': 'x' }),
+          manifest({ github: { '\u009bhost': 'x' } }),
+          manifest({ local: { '\u009bhost': 'x' } }),
+          machines(machine({ commitment: { '\u009bhost': 'x' } }))
+        ]) {
+          const [issue] = read(value).issues
+          expect(issue.issue).not.toContain('\u009b')
+          expect(issue.path).not.toContain('\u009b')
+          expect(issue.remediation).not.toContain('\u009b')
+        }
+      })
     })
   })
 
