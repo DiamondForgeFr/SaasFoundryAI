@@ -229,12 +229,44 @@ describe('sf ci placement, resources and policy through the compiled CLI (#1415)
       expect(await readFile(manifestPath(), 'utf8')).toBe(before)
     })
 
+    // AC-4, the case the review of #1477 reproduced against the build: an address or a credential beside the resources
+    it.each([
+      ['local', { local: { host: '10.0.0.5' } }, 'ci.resources.local carries "host"', 1],
+      ['github', { github: { token: '10.0.0.5' } }, 'ci.resources.github carries "token"', 1],
+      ['a commitment', { machines: [{ label: 'mac-mini', platform: 'macos', trusted: true, commitment: { sshHost: '10.0.0.5', password: '10.0.0.5' } }] }, 'carries "sshHost"', 2]
+    ])('refuses with exit 2 a key beside %s that the manifest never holds, names it, never echoes its value, and writes nothing', async (_where, resources, expected, count) => {
+      await writeManifest({ ci: { resources } })
+      const before = await readFile(manifestPath(), 'utf8')
+
+      const run = ci('policy', 'set', 'fixed', 'github', '--yes')
+
+      expect(run.status).toBe(2)
+      expect(run.stderr).toContain(expected)
+      expect(run.stdout + run.stderr).not.toContain('10.0.0.5')
+      expect(await readFile(manifestPath(), 'utf8')).toBe(before)
+
+      const placement = ci('placement', '--json')
+      expect(placement.status).toBe(0)
+      expect(JSON.parse(placement.stdout).issues).toHaveLength(count)
+      expect(placement.stdout).not.toContain('10.0.0.5')
+    })
+
     it('stops with exit 1 when the checkout has no manifest', async () => {
       await rm(manifestPath())
 
       const run = ci('policy', 'set', 'fixed', 'github', '--yes')
 
       expect(run.status).toBe(1)
+    })
+
+    it('refuses --json without --yes with exit 2, after printing the preview as refused, and writes nothing', async () => {
+      const before = await readFile(manifestPath(), 'utf8')
+
+      const run = ci('policy', 'set', 'fixed', 'github', '--json')
+
+      expect(run.status).toBe(2)
+      expect(JSON.parse(run.stdout)).toMatchObject({ policyVersion: 1, written: false, refused: true })
+      expect(await readFile(manifestPath(), 'utf8')).toBe(before)
     })
 
     it('gives a versioned object with --json and --dry-run', () => {

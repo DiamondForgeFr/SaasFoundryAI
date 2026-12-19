@@ -15,8 +15,10 @@ import { isObject, shown, type CiConfigIssue } from './config-issue'
  *
  * The block is optional and so is each key of it. The CLI does not run the schema at run time, so a hand-edited value that does not hold is
  * reported in `issues` and left out, never thrown: a machine with a field that does not hold is not used (never half-read, so that work does not
- * go to a machine the developer limited more than the manifest now says), except that a machine carrying a key it must not hold stays usable
- * without it, and the key is reported. A key of the block that a later release adds is ignored, which the schema is the one to refuse.
+ * go to a machine the developer limited more than the manifest now says), except that a key an object must not hold stays out of the reading and
+ * the object stays usable without it, and the key is reported. That is every object of the block: `resources`, `github`, `local`, a machine, its
+ * commitment and each window of it. The report names the key and never echoes its value, which may be a secret, and it blocks `sf ci policy set`,
+ * which would otherwise write the key back. A key that a later release adds is therefore reported too, until that release lists it.
  */
 
 /** `github`: the repository's own runners. */
@@ -44,9 +46,17 @@ export const CI_DAYS: readonly CiDay[] = ['mon', 'tue', 'wed', 'thu', 'fri', 'sa
 /** `HH:MM`, 24 hours, in the local time of the machine. */
 export const CI_WINDOW_TIME_PATTERN = /^([01][0-9]|2[0-3]):[0-5][0-9]$/
 
-/** The keys of a machine, and of its commitment, that this release knows. A machine with another key is reported, a commitment with another key is not. */
+/**
+ * The keys that this release knows in each object of `ci.resources`. Another key is reported (never read, never echoed) wherever it is: the
+ * manifest holds no address, user, key or token, and a later release that needs a key lists it here and in the schema.
+ */
+export const CI_RESOURCES_KEYS: readonly string[] = ['github', 'local', 'machines']
+export const CI_GITHUB_KEYS: readonly string[] = ['plan']
+/** `local` holds nothing: in a team the computer differs per developer. */
+export const CI_LOCAL_KEYS: readonly string[] = []
 export const CI_MACHINE_KEYS: readonly string[] = ['label', 'platform', 'arch', 'trusted', 'commitment']
 export const CI_COMMITMENT_KEYS: readonly string[] = ['maxCores', 'maxMemoryGb', 'maxDiskGb', 'windows', 'lowPriority']
+export const CI_WINDOW_KEYS: readonly string[] = ['days', 'from', 'to']
 
 export interface CiResourcesReading {
   /** What is known about GitHub. `github` is always a resource: the object may be empty. */
@@ -78,6 +88,21 @@ const LABEL_SHAPE = `at most ${CI_MACHINE_LABEL_MAX_LENGTH} letters and digits, 
 const isPositiveInteger = (value: unknown): value is number => typeof value === 'number' && Number.isInteger(value) && value >= 1
 const isPositiveNumber = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value) && value > 0
 
+/**
+ * Report each key of an object of the block that the manifest never holds there (AC-4: no address, host name, port, user, key or token). The
+ * key is named and never its value, which may be a secret; `plainText` and `shown` keep a control character of a hand-typed key out of the
+ * message. The key is only reported: the reading never carries it, so the caller reads the object as if it were not there.
+ */
+function reportUnlistedKeys(value: Record<string, unknown>, listed: readonly string[], path: string, what: string, issues: CiConfigIssue[]): void {
+  for (const key of Object.keys(value).filter((candidate) => !listed.includes(candidate))) {
+    issues.push({
+      path: `${path}.${plainText(key)}`,
+      issue: `${path} carries ${shown(key)}, which the manifest never holds (${what}): the key is ignored.`,
+      remediation: `Remove ${shown(key)} from ${path} in .saasfoundry.json. How to reach a machine (address, user, key, token) stays on your computer, in your SSH configuration or the executor's own configuration, never in the repository.`
+    })
+  }
+}
+
 /** The default reading: GitHub and this computer, nothing lent. */
 function defaults(issues: CiConfigIssue[] = []): CiResourcesReading {
   return { github: {}, machines: [], source: 'default', issues }
@@ -101,6 +126,7 @@ export function readCiResources(manifest: unknown): CiResourcesReading {
     })
     return defaults(issues)
   }
+  reportUnlistedKeys(block, CI_RESOURCES_KEYS, 'ci.resources', 'the resources are named, they are not located or unlocked', issues)
 
   const github: CiGithubResource = {}
   if (block.github !== undefined) {
@@ -110,23 +136,30 @@ export function readCiResources(manifest: unknown): CiResourcesReading {
         issue: `ci.resources.github is ${shown(block.github)}, which is not an object: the plan of GitHub is not stated.`,
         remediation: 'Make ci.resources.github an object such as { "plan": "free" } in .saasfoundry.json, or remove it.'
       })
-    } else if (block.github.plan !== undefined) {
-      if ((CI_GITHUB_PLANS as readonly unknown[]).includes(block.github.plan)) github.plan = block.github.plan as CiGithubResource['plan']
-      else
-        issues.push({
-          path: 'ci.resources.github.plan',
-          issue: `ci.resources.github.plan is ${shown(block.github.plan)}, which is not ${CI_GITHUB_PLANS.join(', ')}: the plan of GitHub is not stated.`,
-          remediation: `Set ci.resources.github.plan to ${CI_GITHUB_PLANS.join(', ')} in .saasfoundry.json, or remove it.`
-        })
+    } else {
+      reportUnlistedKeys(block.github, CI_GITHUB_KEYS, 'ci.resources.github', 'GitHub is named by its plan, it is not located or unlocked', issues)
+      if (block.github.plan !== undefined) {
+        if ((CI_GITHUB_PLANS as readonly unknown[]).includes(block.github.plan)) github.plan = block.github.plan as CiGithubResource['plan']
+        else
+          issues.push({
+            path: 'ci.resources.github.plan',
+            issue: `ci.resources.github.plan is ${shown(block.github.plan)}, which is not ${CI_GITHUB_PLANS.join(', ')}: the plan of GitHub is not stated.`,
+            remediation: `Set ci.resources.github.plan to ${CI_GITHUB_PLANS.join(', ')} in .saasfoundry.json, or remove it.`
+          })
+      }
     }
   }
 
-  if (block.local !== undefined && !isObject(block.local)) {
-    issues.push({
-      path: 'ci.resources.local',
-      issue: `ci.resources.local is ${shown(block.local)}, which is not an object: this computer is still a resource.`,
-      remediation: 'Make ci.resources.local an empty object, {}, in .saasfoundry.json, or remove it.'
-    })
+  if (block.local !== undefined) {
+    if (!isObject(block.local)) {
+      issues.push({
+        path: 'ci.resources.local',
+        issue: `ci.resources.local is ${shown(block.local)}, which is not an object: this computer is still a resource.`,
+        remediation: 'Make ci.resources.local an empty object, {}, in .saasfoundry.json, or remove it.'
+      })
+    } else {
+      reportUnlistedKeys(block.local, CI_LOCAL_KEYS, 'ci.resources.local', 'this computer is nothing but a name here, it differs per developer and is not located or unlocked', issues)
+    }
   }
 
   const machines: CiMachine[] = []
@@ -204,16 +237,10 @@ function readMachine(entry: unknown, index: number, seen: Set<string>, issues: C
       `Set ${base}.trusted to true when secrets (signing certificates, keys) may go to this machine, else false, in .saasfoundry.json.`
     )
   }
-  const committed = commitment === undefined ? undefined : readCommitment(commitment, `${base}.commitment`, problems)
+  const committed = commitment === undefined ? undefined : readCommitment(commitment, `${base}.commitment`, problems, issues)
 
   // an address or a credential is never recorded: the machine stays usable without the key, and the value is never echoed (it may be a secret)
-  for (const key of Object.keys(entry).filter((candidate) => !CI_MACHINE_KEYS.includes(candidate))) {
-    issues.push({
-      path: `${base}.${plainText(key)}`,
-      issue: `${base} carries ${shown(key)}, which the manifest never holds (a machine is named, it is not located or unlocked): the key is ignored.`,
-      remediation: `Remove ${shown(key)} from the machine in .saasfoundry.json. How to reach it (address, user, key, token) stays on your computer, in your SSH configuration or the executor's own configuration, never in the repository.`
-    })
-  }
+  reportUnlistedKeys(entry, CI_MACHINE_KEYS, base, 'a machine is named, it is not located or unlocked', issues)
 
   if (problems.length > 0) {
     issues.push(...problems)
@@ -230,13 +257,17 @@ function readMachine(entry: unknown, index: number, seen: Set<string>, issues: C
   }
 }
 
-/** The commitment of a machine, or `undefined` with a problem pushed when one of its values does not hold. */
-function readCommitment(value: unknown, path: string, problems: CiConfigIssue[]): CiCommitment | undefined {
+/**
+ * The commitment of a machine, or `undefined` with a problem pushed when one of its values does not hold. A key it must not hold goes to `issues`
+ * and not to `problems`: the machine stays usable without it, as for a key of the machine itself.
+ */
+function readCommitment(value: unknown, path: string, problems: CiConfigIssue[], issues: CiConfigIssue[]): CiCommitment | undefined {
   const unusable = (at: string, issue: string, remediation: string) => problems.push({ path: at, issue: `${issue}: this machine is not used.`, remediation })
   if (!isObject(value)) {
     unusable(path, `${path} is ${shown(value)}, which is not an object`, `Make ${path} an object such as { "maxCores": 4 } in .saasfoundry.json, or remove it.`)
     return undefined
   }
+  reportUnlistedKeys(value, CI_COMMITMENT_KEYS, path, 'a commitment caps what a machine gives, it does not locate or unlock it', issues)
 
   const commitment: CiCommitment = {}
   const before = problems.length
@@ -260,13 +291,13 @@ function readCommitment(value: unknown, path: string, problems: CiConfigIssue[])
       unusable(`${path}.lowPriority`, `${path}.lowPriority is ${shown(value.lowPriority)}, which is not true or false`, `Set ${path}.lowPriority to true or false in .saasfoundry.json, or remove it.`)
   }
   if (value.windows !== undefined) {
-    const windows = readWindows(value.windows, `${path}.windows`, unusable)
+    const windows = readWindows(value.windows, `${path}.windows`, unusable, issues)
     if (windows !== undefined) commitment.windows = windows
   }
   return problems.length > before ? undefined : commitment
 }
 
-function readWindows(value: unknown, path: string, unusable: (path: string, issue: string, remediation: string) => void): CiWindow[] | undefined {
+function readWindows(value: unknown, path: string, unusable: (path: string, issue: string, remediation: string) => void, issues: CiConfigIssue[]): CiWindow[] | undefined {
   const fix = `Make ${path} a list of windows such as { "days": ["mon", "tue"], "from": "20:00", "to": "07:00" } in .saasfoundry.json, or remove it.`
   if (!Array.isArray(value) || value.length === 0) {
     unusable(path, `${path} is ${shown(value)}, which is not a list of at least one window`, fix)
@@ -276,6 +307,7 @@ function readWindows(value: unknown, path: string, unusable: (path: string, issu
   let valid = true
   value.forEach((window, index) => {
     const at = `${path}[${index}]`
+    if (isObject(window)) reportUnlistedKeys(window, CI_WINDOW_KEYS, at, 'a window holds days, from and to, nothing that locates or unlocks a machine', issues)
     const days = isObject(window) ? window.days : undefined
     const holds =
       isObject(window) &&

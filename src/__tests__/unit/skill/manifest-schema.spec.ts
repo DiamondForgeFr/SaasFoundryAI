@@ -9,12 +9,16 @@ import {
   CI_ARCHES,
   CI_COMMITMENT_KEYS,
   CI_DAYS,
+  CI_GITHUB_KEYS,
   CI_GITHUB_PLANS,
+  CI_LOCAL_KEYS,
   CI_MACHINE_KEYS,
   CI_MACHINE_LABEL_MAX_LENGTH,
   CI_MACHINE_LABEL_PATTERN,
   CI_PLATFORMS,
   CI_RESERVED_RESOURCE_IDS,
+  CI_RESOURCES_KEYS,
+  CI_WINDOW_KEYS,
   CI_WINDOW_TIME_PATTERN
 } from '../../../ci/resources'
 import { TICKET_DELIVERY_DECISIONS } from '../../../harness/delegation'
@@ -895,6 +899,10 @@ describe('saasfoundry-manifest.schema.json — the CI resources, the placement a
     it('hold the same keys of a machine and of a commitment, and the same required ones', () => {
       expect(Object.keys(definitions.ciMachine.properties)).toEqual([...CI_MACHINE_KEYS])
       expect(Object.keys(definitions.ciCommitment.properties)).toEqual([...CI_COMMITMENT_KEYS])
+      expect(Object.keys(definitions.ciResources.properties)).toEqual([...CI_RESOURCES_KEYS])
+      expect(Object.keys(definitions.ciGithubResource.properties)).toEqual([...CI_GITHUB_KEYS])
+      expect(Object.keys(definitions.ciResources.properties.local.properties ?? {})).toEqual([...CI_LOCAL_KEYS])
+      expect(Object.keys(definitions.ciWindow.properties)).toEqual([...CI_WINDOW_KEYS])
       expect(definitions.ciMachine.required).toEqual(['label', 'platform', 'trusted'])
       expect(definitions.ciOverflow.required).toEqual(['to', 'when'])
       expect(definitions.ciPolicy.required).toEqual(['mode'])
@@ -942,6 +950,17 @@ describe('saasfoundry-manifest.schema.json — the CI resources, the placement a
       ['a machine labelled with a host name', withMachine({ label: 'ci.example.com' })],
       ['a machine that carries a host', withMachine({ host: '10.0.0.5' })],
       ['a machine that carries a token', withMachine({ token: 'x' })],
+      // AC-4: an address or a credential is refused wherever it is put in ci.resources, by the schema as by the reader (#1415)
+      ['resources that carry a host', withResources({ host: '10.0.0.5' })],
+      ['resources that carry a key a later release adds', withResources({ farm: [] })],
+      ['GitHub that carries a token', withResources({ github: { plan: 'free', token: 'x' } })],
+      ['GitHub that carries a key a later release adds', withResources({ github: { runners: 3 } })],
+      ['local that carries a host', withResources({ local: { host: '10.0.0.5' } })],
+      ['local that carries a key a later release adds', withResources({ local: { cores: 8 } })],
+      ['a commitment that carries an ssh host and a password', withCommitment({ maxCores: 2, sshHost: '10.0.0.5', password: 'x' })],
+      ['a commitment that carries a key a later release adds', withCommitment({ maxCores: 2, sites: ['x'] })],
+      ['a window that carries a password', withCommitment({ windows: [{ days: ['mon'], from: '20:00', to: '07:00', password: 'x' }] })],
+      ['a window that carries a time zone', withCommitment({ windows: [{ days: ['mon'], from: '20:00', to: '07:00', tz: 'UTC' }] })],
       ['a machine with a commitment that holds', withCommitment({ maxCores: 4, maxMemoryGb: 8, maxDiskGb: 40, lowPriority: true, windows: [{ days: ['mon'], from: '20:00', to: '07:00' }] })],
       ['a commitment with no core', withCommitment({ maxCores: 0 })],
       ['a commitment with a fraction of a core', withCommitment({ maxCores: 1.5 })],
@@ -992,10 +1011,6 @@ describe('saasfoundry-manifest.schema.json — the CI resources, the placement a
 
       it.each([
         ['a key of ci', withCi({ overflow: { to: 'github', when: 'loaded' }, runners: [] })],
-        ['a key of resources', withResources({ farm: [] })],
-        ['a key of GitHub', withResources({ github: { plan: 'free', runners: 3 } })],
-        ['a key of local', withResources({ local: { cores: 8 } })],
-        ['a key of a commitment', withCommitment({ maxCores: 2, sites: ['x'] })],
         ['a key of the overflow', withOverflow({ to: 'github', when: 'loaded', limit: 3 })],
         ['a key of the policy', withPolicy({ mode: 'fixed', limit: 3 })]
       ])('on %s that a later release adds: the reader ignores it, the schema refuses it', (_name, manifest) => {

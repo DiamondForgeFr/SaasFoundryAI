@@ -328,6 +328,29 @@ describe('sf ci policy set', () => {
     expect(await manifestText()).toBe(before)
   })
 
+  // AC-4, found by the review of #1477: an address or a credential beside the resources used to be accepted, and written back with the placement
+  it.each([
+    ['the resources', { resources: { host: 'SECRET' } }, 'ci.resources carries "host"'],
+    ['GitHub', { resources: { github: { token: 'SECRET' } } }, 'ci.resources.github carries "token"'],
+    ['this computer', { resources: { local: { host: 'SECRET' } } }, 'ci.resources.local carries "host"'],
+    ['a commitment', { resources: { machines: [machine({ commitment: { sshHost: 'SECRET', password: 'SECRET' } })] } }, 'ci.resources.machines[0].commitment carries "sshHost"'],
+    [
+      'a window',
+      { resources: { machines: [machine({ commitment: { windows: [{ days: ['mon'], from: '20:00', to: '07:00', password: 'SECRET' }] } })] } },
+      'ci.resources.machines[0].commitment.windows[0] carries "password"'
+    ]
+  ])('refuses a ci block with a key beside %s that the manifest never holds (exit 2): the key is named, the value is not echoed, nothing is written', async (_where, ci, expected) => {
+    await writeManifest({ ...base, ci })
+    const before = await manifestText()
+    const error = await refusal(set('github', { yes: true }, deps(false)))
+    expect(error.exitCode).toBe(2)
+    expect(error.message).toContain(expected)
+    expect(error.message).not.toContain('SECRET')
+    expect(error.remediation).toContain('sf workflow validate')
+    expect(output).toEqual([])
+    expect(await manifestText()).toBe(before)
+  })
+
   it('refuses a ci that is not an object (exit 2)', async () => {
     await writeManifest({ ...base, ci: 'github' })
     const error = await refusal(set('github', { yes: true }, deps(false)))
@@ -374,6 +397,38 @@ describe('sf ci policy set', () => {
       await writeManifest({ ...base, ci: DEFAULT_CI })
       await refusal(set('github', { json: true }, deps(false)))
       expect(lastJson()).toEqual(expect.objectContaining({ written: false, refused: true }))
+    })
+
+    // review of #1477: at a terminal, `--json` asked for a confirmation before it showed anything
+    it('never asks at a terminal: without --yes it prints the preview as refused, exits 2 and writes nothing', async () => {
+      await writeManifest({ ...base, ci: DEFAULT_CI })
+      const before = await manifestText()
+      const dependencies = deps(true, true)
+      const error = await refusal(set('github', { json: true }, dependencies))
+      expect(error.exitCode).toBe(2)
+      expect(error.message).toBe('not written: --json does not ask for a confirmation, so nobody validated the placement above.')
+      expect(error.remediation).toContain('--yes')
+      expect(error.remediation).toContain('without --json to be asked')
+      expect(dependencies.asked).toEqual([])
+      expect(output).toHaveLength(1)
+      expect(lastJson()).toEqual(expect.objectContaining({ written: false, refused: true }))
+      expect(await manifestText()).toBe(before)
+    })
+
+    it('shows the preview with --dry-run, and writes with --yes, at a terminal, without a question', async () => {
+      await writeManifest({ ...base, ci: DEFAULT_CI })
+      const before = await manifestText()
+      const dryRun = deps(true, true)
+      expect(await set('github', { json: true, dryRun: true }, dryRun)).toBe('previewed')
+      expect(lastJson()).toEqual(expect.objectContaining({ written: false }))
+      expect(lastJson().refused).toBeUndefined()
+      expect(await manifestText()).toBe(before)
+      output.length = 0
+      const yes = deps(true, true)
+      expect(await set('github', { json: true, yes: true }, yes)).toBe('written')
+      expect(lastJson()).toEqual(expect.objectContaining({ written: true }))
+      expect(dryRun.asked).toEqual([])
+      expect(yes.asked).toEqual([])
     })
 
     it('says unchanged when nothing changes', async () => {

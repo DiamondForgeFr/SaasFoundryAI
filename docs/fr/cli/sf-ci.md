@@ -84,7 +84,9 @@ Elle n'écrit que si vous avez validé ce placement :
 - `--yes` est la validation, et `--dry-run` montre le placement sans rien écrire, même avec `--yes` ;
 - devant un terminal, la commande demande (la réponse par défaut est non) ;
 - sans terminal et sans `--yes`, elle montre le placement, n'écrit rien et sort avec `2`. Un agent de code vous montre le placement et ne passe `--yes` que sur votre réponse : la demande de permission
-  de `--yes` est la seconde validation, et le hook de garde refuse l'exécution réelle à un agent délégué (`--dry-run` reste autorisé).
+  de `--yes` est la seconde validation, et le hook de garde refuse l'exécution réelle à un agent délégué (`--dry-run` reste autorisé) ;
+- `--json` ne demande jamais, devant un terminal ou non : sa sortie est l'aperçu, qu'une question retiendrait. Sans `--yes`, il affiche l'aperçu avec `"refused": true`, n'écrit rien et sort avec `2` ;
+  `--dry-run --json` se contente de le montrer, et `--yes --json` l'écrit.
 
 L'écriture passe par le même remplacement atomique, qui détecte une modification concurrente, que les autres commandes qui écrivent le manifeste, et garde toute clé hors de `ci.policy` et
 `ci.placement`, `ci.overflow` compris. Si `ci` a changé entre l'aperçu et l'écriture, rien n'est écrit (sortie `1`).
@@ -113,9 +115,11 @@ que vous prêtez est listée dans `ci.resources.machines` :
 
 **Le manifeste nomme une machine, il ne la localise ni ne la déverrouille jamais.** Il porte un label, une plateforme, un indicateur de confiance (les secrets peuvent-ils y aller) et ce que le
 propriétaire engage, et jamais une adresse, un nom d'hôte, un utilisateur, une clé ou un jeton : comment joindre la machine reste sur votre ordinateur, dans votre configuration SSH ou celle de
-l'exécuteur, jamais dans un dépôt que d'autres clonent. Le schéma refuse toute autre clé d'une machine, et le lecteur en signale une (`sf ci placement`, `sf workflow validate`) sans en répéter la
-valeur. Un label fait au plus 32 lettres et chiffres joints par un seul `_` ou `-`, jamais uniquement des chiffres, et n'a pas de point : un nom d'hôte ou une adresse ne peut donc pas en être un ;
-`github` et `local` sont réservés, quelle que soit la casse.
+l'exécuteur, jamais dans un dépôt que d'autres clonent. Le schéma refuse toute autre clé dans `ci.resources`, où qu'elle se trouve (à côté de `github`, `local` et `machines`, dans `github`, dans
+`local`, qui ne porte rien, dans une machine, dans son engagement ou dans l'une de ses fenêtres), et le lecteur en signale une (`sf ci placement`, `sf workflow validate`) par son nom, sans en répéter
+la valeur, et lit l'objet sans elle. Tant qu'une clé est signalée, `sf ci policy set` n'écrit rien, pour que la clé ne soit jamais réécrite avec le placement. Un label fait au plus 32 lettres et
+chiffres joints par un seul `_` ou `-`, jamais uniquement des chiffres, et n'a pas de point : un nom d'hôte ou une adresse ne peut donc pas en être un ; `github` et `local` sont réservés, quelle que
+soit la casse.
 
 `sf ci resources list` affiche les ressources déclarées et ce que chaque machine engage :
 
@@ -217,7 +221,7 @@ la signalent. C'est documenté dans [le système de workflow](../guide/workflow-
 | ---- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `N`  | Le code de sortie propre de la commande, transmis par `queue run`                                                                                                                                                                  |
 | `75` | Aucun créneau à temps (`--wait`), ou aucun libre avec `--no-wait` : les occupants sont nommés, et une nouvelle tentative garde la place                                                                                            |
-| `2`  | `policy set` a dit non volontairement : une ressource non déclarée, un mode qui n'est pas `fixed`, un bloc `ci` qui n'est pas valide, ou un placement que personne n'a validé (ni `--yes`, ni terminal)                            |
+| `2`  | `policy set` a dit non volontairement : une ressource non déclarée, un mode qui n'est pas `fixed`, un bloc `ci` qui n'est pas valide, ou un placement que personne n'a validé (pas de `--yes`, et pas de terminal ou `--json`)     |
 | `1`  | La commande ne peut pas servir : pas un checkout Git, pas de `.saasfoundry.json` ou pas du JSON, un répertoire de file non inscriptible, un argument invalide, pas de commande après `--`, ou un bloc `ci` modifié depuis l'aperçu |
 
 `sf ci placement` et `sf ci resources list` sortent avec `0` même quand le bloc a des problèmes : le défaut est lu et les problèmes sont affichés.

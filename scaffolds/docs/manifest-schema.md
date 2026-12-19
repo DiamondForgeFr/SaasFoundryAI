@@ -232,13 +232,16 @@ writes them (`sf ci placement` shows the result and why, `sf ci resources list` 
 - **A machine is named, never located or unlocked.** An entry holds a `label`, a `platform` (`linux`, `macos`, `windows`), a `trusted` flag (whether secrets such as signing keys may go there), an
   optional `arch` (`x64`, `arm64`) and an optional `commitment`: `maxCores`, `maxMemoryGb`, `maxDiskGb`, `lowPriority` and `windows`, a list of `{ days, from, to }` with `from` and `to` as `HH:MM` (a
   window may cross midnight). No address, host name, user, key or token is ever recorded: how to reach the machine stays in the developer's SSH configuration or the executor's own configuration, and a
-  repository other people clone never holds it. The schema refuses any other key of a machine.
+  repository other people clone never holds it. The schema refuses any other key in `ci.resources`, beside `github`, `local` and `machines` as in `github`, in `local` (which holds nothing), in a
+  machine, in its commitment and in a window of it.
 - **A label** is at most 32 letters and digits joined by one `_` or `-`, never only digits, and has no dot: a host name or an address cannot be one. `github` and `local` are reserved whatever the
   case, and two labels that differ only by case are the same label.
 - **A value that does not hold.** The CLI does not run the schema when it reads the manifest: a value that does not hold is reported (`sf ci placement`, `sf workflow validate`, with its remediation)
   and read as the default of its kind, and the stricter gate stays on this computer. A block that is not an object, or a machine that does not hold, is reported whole and never half-read. A key of a
-  machine that the schema does not know is reported by its name, never its value, and the machine stays usable. The schema and the reader part on purpose where draft-07 cannot say it: a resource that
-  is not declared, a duplicated label, a window whose `from` equals its `to`, the mode `auto`, and a key that a later release adds.
+  machine that the schema does not know, and so is a key of `ci.resources`, `github`, `local`, a commitment or a window of it, is reported by its name, never its value (it may be a secret): the object
+  stays usable without it, and `sf ci policy set` writes nothing while one is reported. The schema and the reader part on purpose where draft-07 cannot say it: a resource that is not declared, a
+  duplicated label, a window whose `from` equals its `to`, the mode `auto`, and a key that a later release adds to `ci`, `ci.policy` or `ci.overflow` (a key a later release needs in `ci.resources` is
+  listed in the reader and the schema by the ticket that ships it).
 
 ## CI overflow
 
