@@ -2,6 +2,7 @@ import { DEFAULT_MILESTONE_TIMEOUT_MS } from '../../../lines/milestones'
 import {
   CREATE_USAGE,
   GATE_USAGE,
+  LAND_USAGE,
   LINE_HELP,
   LINE_USAGE,
   MAX_TIMEOUT_SECONDS,
@@ -9,6 +10,7 @@ import {
   SYNC_USAGE,
   parseCreateArgs,
   parseGateArgs,
+  parseLandArgs,
   parseLineArgs,
   parseMoveArgs,
   parseSyncArgs
@@ -171,9 +173,9 @@ describe('GATE_USAGE and LINE_HELP', () => {
     expect(GATE_USAGE).toContain('It changes nothing.')
   })
 
-  it('prints the usage of `list` first, as it always did, then the gate, the creation, the sync and the move', () => {
+  it('prints the usage of `list` first, as it always did, then the gate, the creation, the sync, the move and the landing', () => {
     expect(LINE_HELP.startsWith(LINE_USAGE)).toBe(true)
-    expect(LINE_HELP).toBe(`${LINE_USAGE}\n\n${GATE_USAGE}\n\n${CREATE_USAGE}\n\n${SYNC_USAGE}\n\n${MOVE_USAGE}`)
+    expect(LINE_HELP).toBe(`${LINE_USAGE}\n\n${GATE_USAGE}\n\n${CREATE_USAGE}\n\n${SYNC_USAGE}\n\n${MOVE_USAGE}\n\n${LAND_USAGE}`)
   })
 })
 
@@ -385,8 +387,81 @@ describe('MOVE_USAGE', () => {
     expect(MOVE_USAGE).toContain('Exit 1')
   })
 
-  it('is part of the help of the line command, last', () => {
-    expect(LINE_HELP.endsWith(MOVE_USAGE)).toBe(true)
+  it('is part of the help of the line command, before the landing', () => {
+    expect(LINE_HELP.endsWith(`${MOVE_USAGE}\n\n${LAND_USAGE}`)).toBe(true)
     expect(LINE_HELP).toContain(SYNC_USAGE)
+  })
+})
+
+// #1440 (FR-LINES-009) — the arguments of `sf workflow line land`, before git or the ticket tool is asked anything.
+
+describe('parseLandArgs', () => {
+  const defaults = { dryRun: false, timeoutSeconds: DEFAULT_MILESTONE_TIMEOUT_MS / 1000 }
+
+  it.each([['1.7.0'], ['v1.7.0'], ['1.7.0-rc.1']])('reads the version %s as a milestone line', (version) => {
+    expect(parseLandArgs([version])).toEqual({ ok: true, options: { request: { kind: 'milestone', version }, ...defaults } })
+  })
+
+  it('reads a branch name as the branch of a line, whatever its pattern', () => {
+    expect(parseLandArgs(['milestone/1.7.0'])).toEqual({ ok: true, options: { request: { kind: 'branch', branch: 'milestone/1.7.0' }, ...defaults } })
+    expect(parseLandArgs(['rc-1.6.0'])).toMatchObject({ ok: true, options: { request: { kind: 'branch', branch: 'rc-1.6.0' } } })
+    expect(parseLandArgs(['stream/skylode'])).toMatchObject({ ok: true, options: { request: { kind: 'branch', branch: 'stream/skylode' } } })
+  })
+
+  it('reads --stream <name>, with the equals sign too', () => {
+    expect(parseLandArgs(['--stream', 'skylode'])).toEqual({ ok: true, options: { request: { kind: 'stream', name: 'skylode' }, ...defaults } })
+    expect(parseLandArgs(['--stream=skylode-2'])).toMatchObject({ ok: true, options: { request: { kind: 'stream', name: 'skylode-2' } } })
+  })
+
+  it('reads --dry-run, --timeout and --ticket in any order', () => {
+    expect(parseLandArgs(['--dry-run', '1.7.0'])).toMatchObject({ ok: true, options: { dryRun: true } })
+    expect(parseLandArgs(['1.7.0', '--timeout', '30', '--ticket', '1440'])).toMatchObject({ ok: true, options: { timeoutSeconds: 30, ticket: '1440' } })
+    expect(parseLandArgs(['--ticket=1440', '--timeout=45', '--stream', 'skylode', '--dry-run'])).toEqual({
+      ok: true,
+      options: { request: { kind: 'stream', name: 'skylode' }, ticket: '1440', dryRun: true, timeoutSeconds: 45 }
+    })
+  })
+
+  it.each([['0'], ['601'], ['1.5'], ['abc'], ['']])('refuses --timeout %p', (value) => {
+    const parsed = parseLandArgs(['1.7.0', '--timeout', value])
+    expect(parsed).toMatchObject({ ok: false, usage: false })
+    expect(parsed.ok ? '' : parsed.error).toContain(`from 1 to ${MAX_TIMEOUT_SECONDS}`)
+  })
+
+  it('refuses no line, two lines, a line and --stream, and --stream twice, with the usage', () => {
+    expect(parseLandArgs([])).toMatchObject({ ok: false, usage: true, error: expect.stringContaining('Name the line to land') })
+    expect(parseLandArgs(['1.7.0', '1.8.0'])).toMatchObject({ ok: false, usage: true, error: 'Unexpected argument for `sf workflow line land`: 1.8.0' })
+    expect(parseLandArgs(['1.7.0', '--stream', 'skylode'])).toMatchObject({ ok: false, usage: true, error: expect.stringContaining('--stream names the line') })
+    expect(parseLandArgs(['--stream', 'a', '--stream', 'b'])).toMatchObject({ ok: false, usage: true })
+  })
+
+  it('refuses an option it does not know, whatever looks like a force', () => {
+    for (const option of ['--force', '-f', '--delete', '--merge', '--yes']) {
+      expect(parseLandArgs(['1.7.0', option])).toMatchObject({ ok: false, usage: true, error: `Unknown option for \`sf workflow line land\`: ${option}` })
+    }
+  })
+
+  it('refuses a ticket that is no number, a stream name that is no name, and a line that is neither a version nor a branch name', () => {
+    for (const ticket of ['abc', '0', '01', '12 3', '1440; rm']) {
+      expect(parseLandArgs(['1.7.0', '--ticket', ticket])).toMatchObject({ ok: false, error: expect.stringContaining('--ticket takes the number of a ticket') })
+    }
+    for (const name of ['Skylode', 'a b', '-x', 'x/y']) expect(parseLandArgs(['--stream', name])).toMatchObject({ ok: false })
+    for (const target of ['a b', '-x', 'a..b', 'x\ny', '/x']) expect(parseLandArgs([target])).toMatchObject({ ok: false })
+  })
+
+  it('refuses an option that needs a value and has none', () => {
+    for (const option of ['--timeout', '--ticket', '--stream']) expect(parseLandArgs(['1.7.0', option])).toMatchObject({ ok: false })
+  })
+})
+
+describe('LAND_USAGE', () => {
+  it('names its operands and options, that nothing here merges, what --dry-run changes, and the three exit codes', () => {
+    expect(LAND_USAGE.split('\n')[0]).toBe('Usage: sf workflow line land <version|branch> [--ticket <id>] [--dry-run] [--timeout <s>]')
+    expect(LAND_USAGE).toContain('sf workflow line land --stream <name>')
+    expect(LAND_USAGE).toContain('never merges')
+    expect(LAND_USAGE).toContain('nothing is rebased, pushed, opened, retargeted or deleted')
+    expect(LAND_USAGE).toContain('Exit 0')
+    expect(LAND_USAGE).toContain('Exit 2')
+    expect(LAND_USAGE).toContain('Exit 1')
   })
 })
