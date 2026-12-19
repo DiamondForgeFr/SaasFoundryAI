@@ -836,10 +836,105 @@ rebased; a commit pushed straight onto the branch still does.
 - A pull request that resolves several tickets into a line moves the ticket of its branch only. The others are refused by name in the summary and the check fails, because the guards find a ticket's
   own pull request by its branch: deliver each with a pull request of its own.
 - A line brought onto another delivers no ticket. `sf workflow line sync` keeps the lines current by pushing them, with no pull request at all
-  ([Keeping the lines current](#keeping-the-lines-current)); a release line merged into the working branch and a milestone line landing on it are pull requests that belong to the landing of the lines,
-  and these checks leave them as they found them.
+  ([Keeping the lines current](#keeping-the-lines-current)); the landing of a milestone line or a stream on the working branch is a pull request that delivers no ticket either
+  ([Landing a line](#landing-a-line)): the review check validates it and the merge check skips it, each with a notice, and the release branch merged back is skipped the same way.
 - The Action runs the workflow CLI of the branch the pull request goes into. A line cut before this update therefore runs its own older CLI, which still refuses Done on a line: bring the line up to
   date with the working branch (`sf workflow line sync`), or run `update-status <ticket> Done` from a checkout that has the new CLI.
+
+### Landing a line
+
+When the milestone before a line has shipped, the line is the next one to reach the working branch: its commits become the working branch's, and its own branch is not needed any more.
+`sf workflow line land` does the part that is not a merge, and stops where the merge is the developer's.
+
+```bash
+sf workflow line land 1.7.0                  # bring milestone/1.7.0 current, open its landing pull request and wait; run it again after the merge
+sf workflow line land milestone/1.7.0        # the same, naming the branch (a version, with or without the v, or a branch name)
+sf workflow line land --stream skylode       # a stream is brought back the same way, outside the release order
+sf workflow line land 1.7.0 --ticket 1440    # name the ticket in the title of the landing pull request
+sf workflow line land 1.7.0 --dry-run        # read everything and print the plan: nothing is rebased, pushed, opened, retargeted or deleted
+sf workflow line land 1.7.0 --timeout 30     # seconds each call to the ticket tool and to the GitHub API may take, 1 to 600 (default 15; 30 at least for the GitHub API)
+```
+
+**The command never merges.** The working branch is protected by a ruleset that wants a pull request, and a merge is the developer's. So a landing takes two runs, with the merge between them:
+
+1. **First run.** It updates the line on the working branch (a plain rebase, or the working branch merged into the line when `workflow.lines.sync` is `merge`), pushes the line with a lease, opens a
+   **draft** pull request from the line into the working branch, and stops with exit status 0: `Line land: <line> waits for the merge of #N`. The report prints the command to merge it,
+   `gh pr merge <N> --merge` or `--rebase` according to `workflow.lines.land` (the GitHub button keeps the last method used, so it is named). Run the local pipeline on the line, take the pull request
+   out of draft, and merge it.
+2. **Second run.** The command finds that the line is on the working branch, retargets every open pull request that still goes into the line to the working branch, one by one and read back from the
+   forge, deletes the line on origin, and removes a stream from `workflow.lines.streams` of **this checkout**, without committing it. Then it says which lines are left, in order.
+3. **A third run** finds the line gone and the landing on the working branch, and answers `already`.
+
+**How the line reaches the working branch** is `workflow.lines.land` ([Line settings](#line-settings)). The command accepts what it finds, and warns when it differs from the setting:
+
+| `land`            | What the merge of the landing pull request does                                                                                        | How it is recognized                                                                          |
+| ----------------- | -------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| `merge` (default) | One merge commit on the working branch, which `git revert -m 1` undoes at once. The line is up to date first, so the merge is clean    | The tip of the line is the second parent of a merge commit of the working branch              |
+| `rebase`          | The working branch takes the commits of the line, in a linear history: it fast-forwards to the rebased line, or the forge replays them | Every patch of the line is on the working branch, by content, with other commit ids           |
+| (a squash)        | One commit that holds the whole line. Not what the setting asks for: the history of the line is lost, and the warning says so          | The merged pull request had the tip of the line as its head, and no patch is there one by one |
+
+A merge commit is accepted under `rebase` and a rebase under `merge`: a plain rebase would flatten a merge commit, so the command never rebases with `--rebase-merges`, and it does not ask the
+developer to redo a merge that is done.
+
+**What it refuses.** Every refusal prints what was found and what to do, and changes nothing:
+
+| Code                     | When                                                                                                                                                                                         |
+| ------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `not-a-line`             | the argument is no version, no stream name, and no branch of a line of this project (it matches no milestone, stream or release pattern)                                                     |
+| `working-branch`         | the argument is the working branch: it is where a line lands                                                                                                                                 |
+| `release-line`           | the argument is a release line: a release ships through its release pull request into the release branch, never through a landing, and its work comes back with the sync-back pull request   |
+| `line-not-on-origin`     | the line is not on origin and no merged pull request landed it on the working branch (the command looks for one): publish the line if it exists in this clone only, or check the name        |
+| `error-issue`            | the resolver found an error in the lines (a pattern overlap, due dates it cannot order): fix it first, `sf workflow line list` names the remedy                                              |
+| `milestones-unsupported` | the ticket tool of the project has no milestones: the release order cannot be known                                                                                                          |
+| `milestones-unreadable`  | the milestones could not be read (a failed call, `--no-network`): it cannot tell                                                                                                             |
+| `milestone-missing`      | no open milestone is titled for the version                                                                                                                                                  |
+| `milestone-duplicate`    | two open milestones are titled for the version                                                                                                                                               |
+| `milestone-of-stream`    | the milestone belongs to a stream: land the stream with `--stream`                                                                                                                           |
+| `earlier-milestone-open` | **a milestone before it in the release order is still open**: land the line once that version has shipped and its milestone is closed (the order is the resolver's: due date, then version)  |
+| `release-line-open`      | a release line is open: a release ships before a milestone line lands                                                                                                                        |
+| `release-not-synced`     | the release branch holds commits the working branch lacks: the release that shipped is not merged back. Merge the sync-back pull request first, with a merge commit                          |
+| `release-sync-unknown`   | git could not say whether the release branch is merged back                                                                                                                                  |
+| `stream-milestone-open`  | a stream still owns an open milestone: it has work in flight                                                                                                                                 |
+| `protection-refuses`     | a ruleset refuses force pushes on the line, and the final update is a rebase: the refusal names it, and what to do (let the line accept a force push with a lease, or set `sync` to `merge`) |
+| `deletion-refused`       | a ruleset forbids deleting the branch of the line: the landing would end with a line that cannot go. It names the ruleset                                                                    |
+| `moved-after-merge`      | the line has commits that were pushed after its landing pull request was merged: deleting it would lose them. Open a new landing pull request, or recover them by hand                       |
+| `forge-unread`           | the pull requests of the line could not be read (`gh` failed, or more than 100 answered and the list is cut): it cannot tell whether it landed. Exit status 1                                |
+| `ancestry-unknown`       | git could not say how the line and the working branch relate (a missing object, a failed command): run `git fetch origin` and again                                                          |
+| `default-branch-unknown` | the default branch of origin is unknown: the list of branches that are never pushed to would be missing a name                                                                               |
+| `shallow-clone`          | this clone is shallow: it does not hold the history of the lines (`git fetch --unshallow`)                                                                                                   |
+| `git-too-old`            | git is older than 2.29, which the command needs to bring the commits of the final update into this clone                                                                                     |
+
+**Where the work is done, and what is pushed.** The final update is made in a scratch repository, as `line sync` does it: this checkout, its branch, its index and its local branches are never touched,
+and no hook runs. The line is pushed with `--force-with-lease=refs/heads/<line>:<commit>` on the commit that was read, a fast-forward in merge mode, never `--force`. The deletion is the push of an
+empty source, `:refs/heads/<line>`, under the lease of the commit the command checked: a line that moved since is refused, not deleted. The working branch, the PR target, the release branch, the
+default branch of origin and the release lines are on the list that no option lifts. The forge is the one of origin's URL, named on every call, and nothing here reaches a merge endpoint. **A local
+branch of the line is left where it is**, and the report names the command to delete it.
+
+**The pull requests of the tickets.** The open pull requests into the line are listed in the plan. After the merge, each is retargeted to the working branch and its base read back from the forge. A
+rebased line no longer holds the commits those branches were cut from, so their branches **need a rebase** onto the working branch: the report says so. A retarget that fails stops the deletion (exit
+status 1) and a rerun finishes it: the line is never deleted while a pull request still goes into it. The tickets of those pull requests are not touched here: each reaches Done when its own pull
+request merges, on the working branch.
+
+**The landing pull request delivers no ticket.** Its title is `chore: land <line> on <working branch>` (`chore(#N): …` with `--ticket`), and its body holds no `Closes`, `Fixes` or `Resolves` line and
+no ticket number. The review check of the workflow validates it without moving a ticket (`Validated line landing pull request; no ticket transition is required.`) and **refuses one whose body holds a
+closing line**; the merge check skips it with a notice. A pull request from a line into another line is not a landing, and is left to the cascade as before.
+
+**A rerun finishes the rest.** Each step says what it did and is idempotent: a line that is current is `already`, a landing pull request that is open is reused, a pull request that goes into the
+working branch already is `already`, a line that is gone is `already`. The deletion comes last, and only after every retarget succeeded.
+
+**Exit codes.**
+
+| Code | Meaning                                                                                                                                                                                                                             |
+| ---- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `0`  | The landing pull request is open and waits for the merge, or the line landed and is deleted (or was), or this was a dry run that can go ahead                                                                                       |
+| `2`  | A rule refused it and nothing was changed (a milestone before it is open, a release line is open, the release is not merged back, a rule of the forge refuses the push or the deletion, the line grew after its merge)              |
+| `1`  | The command was misused, it could not tell (the forge, the milestones, the history), the final update conflicts, or a step failed after another succeeded: the report says what is in place, and the same command finishes the rest |
+
+**A conflict in the final update** stops the first run with exit status 1 before anything is pushed: the report names the files and the commands to resolve it by hand (a scratch repository holds no
+state, nothing is left to clean up). Fix it where you work, push the line, and run the command again.
+
+**Who runs it.** The session or the developer. In Claude Code the command asks before it runs, `--dry-run` included, and the guard hook refuses a delegated agent every form but `--dry-run`: an agent
+that finds a line that is done reports which one and lets the developer decide. After a landing, `sf workflow line sync` brings the next line onto the new working branch.
 
 ## Tool support
 

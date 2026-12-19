@@ -24,6 +24,7 @@ sf workflow [subcommand] [args...]
 | `line create`                    | Cut a milestone line, a stream line or the release line on origin and protect it; `--milestone`, `--stream`, `--freeze`, `--ticket`, `--label`, `--dry-run`                                                                      | -       |
 | `line sync`                      | Bring each line onto the line before it, nearest first, with its open ticket branches (rebase or merge, never the release line or the working branch); `--dry-run`, `--timeout`                                                  | -       |
 | `line move <ticket> <milestone>` | Move a ticket to the line of another milestone: set the milestone and retarget its open pull request, or apply its merged work again on a new branch of an earlier line, with a new draft pull request; `--dry-run`, `--timeout` | -       |
+| `line land <version\|branch>`    | Land a milestone line or a stream on the working branch: update it, open a draft landing pull request for you to merge, then retarget the pull requests into it and delete it; `--stream`, `--ticket`, `--dry-run`, `--timeout`  | -       |
 | `save <template>`                | Save current config as template                                                                                                                                                                                                  | -       |
 | `list`                           | List available workflow templates                                                                                                                                                                                                | -       |
 | `create <template>`              | Create a new workflow template                                                                                                                                                                                                   | -       |
@@ -290,6 +291,34 @@ is refused. It prints its plan before it acts, and `--dry-run` stops there. The 
 
 The command asks before it runs in Claude Code, and the guard hook refuses a delegated agent every form but `--dry-run`. What it does for each place the work can be, the refusals, and how a rerun
 finishes the rest are in [Moving a ticket to another line](/guide/workflow-system#moving-a-ticket-to-another-line).
+
+### Landing a line (`line land`)
+
+```bash
+sf workflow line land <version|branch> [--ticket <id>] [--dry-run] [--timeout <s>]
+sf workflow line land --stream <name> [--ticket <id>] [--dry-run] [--timeout <s>]
+```
+
+Land a milestone line, or a stream, on the working branch. `<version>` is `1.7.0`, `v1.7.0` or the branch itself (`milestone/1.7.0`). The command **never merges**: the working branch is protected by a
+pull request. The first run updates the line on the working branch (a rebase, or a merge when `workflow.lines.sync` is `merge`), pushes it with a lease, opens a **draft** landing pull request and
+stops, naming the `gh pr merge` command that `workflow.lines.land` asks for. After you merge it, the same command retargets the pull requests that still go into the line to the working branch and
+deletes the line. A milestone line is refused while a milestone before it is open or a release line is open; a stream is refused while a milestone it owns is open.
+
+| Option      | Effect                                                                                                                                                                                                              |
+| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--stream`  | Land the stream of that name instead of a version, outside the release order                                                                                                                                        |
+| `--ticket`  | Name a ticket in the title of the landing pull request (`chore(#<id>): land ...`); none is required                                                                                                                 |
+| `--dry-run` | Read everything and print the plan; nothing is rebased, pushed, opened, retargeted or deleted                                                                                                                       |
+| `--timeout` | Seconds each call to the ticket tool and to the GitHub API may take, a whole number from 1 to 600 (default 15; the GitHub API gets 30 at least). It does not bound git: a fetch and a push have bounds of their own |
+
+| Exit code | Meaning                                                                                                                                                                                                                  |
+| --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `0`       | The landing pull request is open and waits for your merge, or the line landed and is deleted (or was), or this was a dry run that can go ahead                                                                           |
+| `2`       | A rule refused it and nothing was changed (a milestone before it is open, a release line is open, the release is not merged back, a rule of the forge refuses the push or the deletion, the line grew after its merge)   |
+| `1`       | Misuse, or it could not tell (the forge, the milestones, the history), or the final update conflicts, or a step failed after another succeeded: the report says what is in place, and the same command finishes the rest |
+
+The command asks before it runs in Claude Code, and the guard hook refuses a delegated agent every form but `--dry-run`. The refusals, how the line reaches the working branch, what is pushed and how,
+and what the review and merge checks do with a landing pull request are in [Landing a line](/guide/workflow-system#landing-a-line).
 
 ## See Also
 
