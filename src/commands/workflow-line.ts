@@ -4,6 +4,7 @@ import { streamLabelError, type LineCreateRequest } from '../lines/create'
 import { runLineCreate } from '../lines/create-run'
 import { GATE_ACTIONS, GATE_TICKET_PATTERN, renderMilestoneGate, runMilestoneGate, type GateAction, type MilestoneGateRun } from '../lines/gate'
 import { DEFAULT_MILESTONE_TIMEOUT_MS } from '../lines/milestones'
+import { runLineMove } from '../lines/move-run'
 import { plainText, renderLines } from '../lines/render'
 import { readLines } from '../lines/resolve'
 import { STREAM_NAME_PATTERN } from '../lines/settings'
@@ -30,6 +31,10 @@ import type { SaaSFoundryManifest } from '../types'
  * `sf workflow line sync` (#1438, FR-LINES-007) brings each line onto the line before it, nearest first, and the open ticket branches along with
  * it: `0` when every line is current, `2` when a rule refused it or a conflict stopped the cascade (what was pushed before it stays, a rerun
  * goes on), `1` for a misuse, an unknown, or a step that failed. It prints its plan before it acts, and `--dry-run` stops there.
+ *
+ * `sf workflow line move` (#1439, FR-LINES-008) moves a ticket to the milestone of another line, and its work with it: an open pull request is retargeted, work that was
+ * merged on a later line is applied again on the earlier one, work that would ship earlier than its milestone is refused. `0` when the ticket is in the milestone and its
+ * work is on its way to the line, `2` when a rule refused it and nothing was changed, `1` for a misuse, an unknown, or a step that failed (every step is idempotent, a rerun finishes).
  */
 
 /** The longest a call to the ticket tool may be given: past it, nothing a person or a tool polls for is worth waiting on. */
@@ -96,8 +101,24 @@ export const SYNC_USAGE = [
   '  before stays; fix it, run the command again), or a ticket branch conflicted and was left for you. Exit 1: misuse, it could not tell, or a step failed (a rerun continues).'
 ].join('\n')
 
+export const MOVE_USAGE = [
+  'Usage: sf workflow line move <ticket> <milestone> [--dry-run] [--timeout <s>]',
+  '',
+  '  <ticket>     The number of the ticket to move (a GitHub issue)',
+  '  <milestone>  The version of the open milestone it goes to (1.8.0 or v1.8.0); its line is where the work of the ticket goes',
+  '  --dry-run    Read everything and print the plan: nothing is retargeted, pushed, opened or written (the cherry-pick is tried in a scratch repository, and thrown away)',
+  `  --timeout    Seconds each call to the ticket tool may take, 1 to ${MAX_TIMEOUT_SECONDS} (default ${DEFAULT_MILESTONE_TIMEOUT_MS / 1000}); a call that is not done is reported, not waited for.`,
+  '               It does not bound git: a fetch and a push have a bound of their own (120 s)',
+  '',
+  '  An open pull request is retargeted to the line of the milestone when the pull request there shows the commits of the ticket only. Work that was merged',
+  '  on a later line is cherry-picked onto a new branch of the earlier one, with a new draft pull request. Work that would ship earlier than its milestone',
+  '  is refused. The command never rewrites a branch: a rebase that a move needs is printed for you to run.',
+  '  Exit 0: the ticket is in the milestone and its work is on its way to the line (moved now, or already). Exit 2: a rule refused it and nothing was',
+  '  changed. Exit 1: misuse, it could not tell, or a step failed after another succeeded: the report says what is in place, and a rerun finishes the rest.'
+].join('\n')
+
 /** What `sf workflow line` and `sf workflow line help` print: every subcommand, the one that lists first. */
-export const LINE_HELP = `${LINE_USAGE}\n\n${GATE_USAGE}\n\n${CREATE_USAGE}\n\n${SYNC_USAGE}`
+export const LINE_HELP = `${LINE_USAGE}\n\n${GATE_USAGE}\n\n${CREATE_USAGE}\n\n${SYNC_USAGE}\n\n${MOVE_USAGE}`
 
 export interface LineListOptions {
   json: boolean
@@ -318,6 +339,84 @@ export function parseSyncArgs(args: string[]): ParsedSyncArgs {
   return { ok: true, options }
 }
 
+export interface LineMoveOptions {
+  ticket: string
+  /** The version as typed, `1.8.0` or `v1.8.0`. */
+  milestone: string
+  dryRun: boolean
+  timeoutSeconds: number
+}
+
+export type ParsedMoveArgs = { ok: true; options: LineMoveOptions } | { ok: false; error: string; usage: boolean }
+
+/** A GitHub issue number: the pull requests of a ticket are found on GitHub from it. */
+const MOVE_TICKET_PATTERN = /^[1-9][0-9]{0,8}$/
+
+/**
+ * The arguments after `sf workflow line move`: the ticket, then the milestone, with `--dry-run` and `--timeout` in any order. The ticket and the
+ * version are checked here, so that a misuse is known before git or the ticket tool is asked anything.
+ */
+export function parseMoveArgs(args: string[]): ParsedMoveArgs {
+  const fail = (error: string, usage = false): ParsedMoveArgs => ({ ok: false, error, usage })
+  let dryRun = false
+  let timeoutSeconds = DEFAULT_MILESTONE_TIMEOUT_MS / 1000
+  const positional: string[] = []
+  for (let index = 0; index < args.length; ) {
+    const arg = args[index]
+    if (arg === '--dry-run') {
+      dryRun = true
+      index += 1
+    } else if (arg === '--timeout' || arg.startsWith('--timeout=')) {
+      const { value, used } = optionValue(args, index, '--timeout')
+      index += used
+      const seconds = parseTimeout(value)
+      if (seconds === null) return fail(`--timeout takes a whole number of seconds from 1 to ${MAX_TIMEOUT_SECONDS}, got ${value === undefined ? 'nothing' : JSON.stringify(value)}.`)
+      timeoutSeconds = seconds
+    } else if (arg.startsWith('-')) {
+      return fail(`Unknown option for \`sf workflow line move\`: ${arg}`, true)
+    } else {
+      positional.push(arg)
+      index += 1
+    }
+  }
+  if (positional.length < 2) return fail('Name the ticket and the milestone it moves to: sf workflow line move <ticket> <milestone>.', true)
+  if (positional.length > 2) return fail(`Unexpected argument for \`sf workflow line move\`: ${positional[2]}`, true)
+  const [ticket, milestone] = positional
+  if (!MOVE_TICKET_PATTERN.test(ticket)) return fail(`${JSON.stringify(ticket)} is not the number of a ticket: name it by its number, such as 1439.`)
+  if (parseVersionTitle(milestone) === null) return fail(`${JSON.stringify(milestone)} is not a version: name the version of the milestone, such as 1.8.0 or v1.8.0.`)
+  return { ok: true, options: { ticket, milestone, dryRun, timeoutSeconds } }
+}
+
+/**
+ * `sf workflow line move …`: reads the ticket, its pull requests and the line of the milestone, prints what it is about to do, then does it step by step.
+ * Sets `process.exitCode`: 0 when the ticket is in the milestone and its work is on its way to the line, 2 when a rule refused it and nothing was changed,
+ * 1 for a misuse, an unknown, or a step that failed (a rerun finishes the rest).
+ */
+async function workflowLineMove(manifest: SaaSFoundryManifest, args: string[], projectRoot: string): Promise<void> {
+  const parsed = parseMoveArgs(args)
+  if (!parsed.ok) {
+    console.error(chalk.red(`\n❌ ${plainText(parsed.error)}\n`))
+    if (parsed.usage) console.error(`${MOVE_USAGE}\n`)
+    process.exitCode = 1
+    return
+  }
+
+  const { options } = parsed
+  try {
+    process.exitCode = await runLineMove({
+      projectRoot,
+      manifest,
+      ticket: options.ticket,
+      milestone: options.milestone,
+      dryRun: options.dryRun,
+      timeoutMs: options.timeoutSeconds * 1000
+    })
+  } catch (error) {
+    console.error(chalk.red(`\n❌ The ticket could not be moved: ${plainText(error instanceof Error ? error.message : String(error))}\n`))
+    process.exitCode = 1
+  }
+}
+
 /**
  * `sf workflow line sync …`: prints the plan of rewrites before it acts, then rebases or merges each line onto the line before it and pushes it.
  * Sets `process.exitCode`: 0 when every line is current, 2 when a rule refused it or a conflict stopped it, 1 for a misuse or a failed step.
@@ -414,6 +513,10 @@ export async function workflowLine(manifest: SaaSFoundryManifest, args: string[]
   }
   if (args[0] === 'sync') {
     await workflowLineSync(manifest, args.slice(1), projectRoot)
+    return
+  }
+  if (args[0] === 'move') {
+    await workflowLineMove(manifest, args.slice(1), projectRoot)
     return
   }
 

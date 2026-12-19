@@ -1,5 +1,18 @@
 import { DEFAULT_MILESTONE_TIMEOUT_MS } from '../../../lines/milestones'
-import { CREATE_USAGE, GATE_USAGE, LINE_HELP, LINE_USAGE, MAX_TIMEOUT_SECONDS, SYNC_USAGE, parseCreateArgs, parseGateArgs, parseLineArgs, parseSyncArgs } from '../../../commands/workflow-line'
+import {
+  CREATE_USAGE,
+  GATE_USAGE,
+  LINE_HELP,
+  LINE_USAGE,
+  MAX_TIMEOUT_SECONDS,
+  MOVE_USAGE,
+  SYNC_USAGE,
+  parseCreateArgs,
+  parseGateArgs,
+  parseLineArgs,
+  parseMoveArgs,
+  parseSyncArgs
+} from '../../../commands/workflow-line'
 
 // #1433 (FR-LINES-002) — the arguments of `sf workflow line list`, before anything is read.
 
@@ -158,9 +171,9 @@ describe('GATE_USAGE and LINE_HELP', () => {
     expect(GATE_USAGE).toContain('It changes nothing.')
   })
 
-  it('prints the usage of `list` first, as it always did, then the gate and the creation', () => {
+  it('prints the usage of `list` first, as it always did, then the gate, the creation, the sync and the move', () => {
     expect(LINE_HELP.startsWith(LINE_USAGE)).toBe(true)
-    expect(LINE_HELP).toBe(`${LINE_USAGE}\n\n${GATE_USAGE}\n\n${CREATE_USAGE}\n\n${SYNC_USAGE}`)
+    expect(LINE_HELP).toBe(`${LINE_USAGE}\n\n${GATE_USAGE}\n\n${CREATE_USAGE}\n\n${SYNC_USAGE}\n\n${MOVE_USAGE}`)
   })
 })
 
@@ -301,5 +314,79 @@ describe('SYNC_USAGE', () => {
     expect(SYNC_USAGE).toContain('Exit 0')
     expect(SYNC_USAGE).toContain('Exit 2')
     expect(SYNC_USAGE).toContain('Exit 1')
+  })
+})
+
+// #1439 (FR-LINES-008) — the arguments of `sf workflow line move`, before git, the ticket tool or the forge is asked anything.
+describe('parseMoveArgs', () => {
+  const defaults = { dryRun: false, timeoutSeconds: DEFAULT_MILESTONE_TIMEOUT_MS / 1000 }
+
+  it('reads the ticket and the version, with the version as it was typed', () => {
+    expect(parseMoveArgs(['1439', '1.8.0'])).toEqual({ ok: true, options: { ticket: '1439', milestone: '1.8.0', ...defaults } })
+    expect(parseMoveArgs(['42', 'v1.7.0-rc.1'])).toEqual({ ok: true, options: { ticket: '42', milestone: 'v1.7.0-rc.1', ...defaults } })
+  })
+
+  it('reads --dry-run, and --timeout in both spellings, before, between and after the operands', () => {
+    expect(parseMoveArgs(['--dry-run', '1439', '1.8.0'])).toMatchObject({ ok: true, options: { dryRun: true } })
+    expect(parseMoveArgs(['1439', '--timeout', '30', '1.8.0'])).toMatchObject({ ok: true, options: { ticket: '1439', milestone: '1.8.0', timeoutSeconds: 30 } })
+    expect(parseMoveArgs(['1439', '1.8.0', '--timeout=45', '--dry-run'])).toMatchObject({ ok: true, options: { dryRun: true, timeoutSeconds: 45 } })
+  })
+
+  it.each([['0'], ['601'], ['ten'], ['1.5'], ['-3'], ['']])('refuses --timeout %j: it is a whole number of seconds from 1 to the maximum', (value) => {
+    const parsed = parseMoveArgs(['1439', '1.8.0', '--timeout', value])
+
+    expect(parsed).toMatchObject({ ok: false, usage: false })
+    expect(parsed.ok ? '' : parsed.error).toContain(`from 1 to ${MAX_TIMEOUT_SECONDS}`)
+  })
+
+  it('refuses a missing operand with the usage, and a third one', () => {
+    for (const args of [[], ['1439'], ['--dry-run'], ['1439', '--dry-run']]) {
+      const parsed = parseMoveArgs(args)
+
+      expect(parsed).toMatchObject({ ok: false, usage: true })
+      expect(parsed.ok ? '' : parsed.error).toContain('Name the ticket and the milestone it moves to')
+    }
+    const third = parseMoveArgs(['1439', '1.8.0', 'extra'])
+    expect(third).toMatchObject({ ok: false, usage: true })
+    expect(third.ok ? '' : third.error).toContain('Unexpected argument for `sf workflow line move`: extra')
+  })
+
+  it('refuses an option it does not know, with the usage, and --force above all', () => {
+    for (const option of ['--force', '--json', '--no-verify', '-f', '--dry-run=no']) {
+      const parsed = parseMoveArgs(['1439', '1.8.0', option])
+
+      expect(parsed).toMatchObject({ ok: false, usage: true })
+      expect(parsed.ok ? '' : parsed.error).toContain(`Unknown option for \`sf workflow line move\`: ${option}`)
+    }
+  })
+
+  it.each([['#1439'], ['0'], ['01439'], ['abc'], ['1439.5'], ['1234567890'], ['1439/../x']])('refuses %j as a ticket: it is the number of an issue', (ticket) => {
+    const parsed = parseMoveArgs([ticket, '1.8.0'])
+
+    expect(parsed).toMatchObject({ ok: false, usage: false })
+    expect(parsed.ok ? '' : parsed.error).toContain('is not the number of a ticket')
+  })
+
+  it.each([['next'], ['1.8'], ['v'], ['milestone/1.8.0'], ['1.8.0 --force']])('refuses %j as a milestone: it is a version', (milestone) => {
+    const parsed = parseMoveArgs(['1439', milestone])
+
+    expect(parsed).toMatchObject({ ok: false, usage: false })
+    expect(parsed.ok ? '' : parsed.error).toContain('is not a version')
+  })
+})
+
+describe('MOVE_USAGE', () => {
+  it('names its operands and options, what --dry-run changes, the rule that it never rewrites a branch, and the three exit codes', () => {
+    expect(MOVE_USAGE.split('\n')[0]).toBe('Usage: sf workflow line move <ticket> <milestone> [--dry-run] [--timeout <s>]')
+    expect(MOVE_USAGE).toContain('nothing is retargeted, pushed, opened or written')
+    expect(MOVE_USAGE).toContain('never rewrites a branch')
+    expect(MOVE_USAGE).toContain('Exit 0')
+    expect(MOVE_USAGE).toContain('Exit 2')
+    expect(MOVE_USAGE).toContain('Exit 1')
+  })
+
+  it('is part of the help of the line command, last', () => {
+    expect(LINE_HELP.endsWith(MOVE_USAGE)).toBe(true)
+    expect(LINE_HELP).toContain(SYNC_USAGE)
   })
 })

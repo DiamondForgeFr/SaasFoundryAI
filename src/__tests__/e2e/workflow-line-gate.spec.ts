@@ -106,7 +106,7 @@ esac
       expect(run.stdout).toContain('REFUSED  The milestone "v1.6.0" still has 2 open tickets.')
       expect(run.stdout).toContain('#1450  Fix the gate  https://example.test/issues/1450')
       expect(run.stdout).toContain('#1451  Document it')
-      expect(run.stdout).toContain('move    Move it to the next milestone, v1.7.0: workflow-cli.sh milestone assign <ticket> v1.7.0')
+      expect(run.stdout).toContain('move    Move it to the next milestone, v1.7.0: sf workflow line move <ticket> v1.7.0')
       expect(run.stdout).toContain('cancel  Cancel it in the ticket tool (on GitHub, close it as not planned)')
       expect(run.stdout).toContain('finish  Finish it: deliver it through the workflow until it is Done.')
       expect(run.stdout).toContain('sf workflow line gate freeze 1.6.0')

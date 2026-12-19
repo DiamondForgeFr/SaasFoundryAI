@@ -137,6 +137,8 @@ function showUsage() {
   console.log('      [--ticket <id>] [--dry-run] [--timeout <s>]  The release ticket to leave out of the gate, print the plan and change nothing, or a time limit per call')
   console.log('  line sync                   Bring each line onto the line before it, nearest first, with its open ticket branches (rebase or merge, exit 0, 2 refused or conflict, 1 failed)')
   console.log('      [--dry-run] [--timeout <s>]  Print the plan and change nothing, or a time limit per call')
+  console.log('  line move <ticket> <ver>    Move a ticket to the line of another milestone: retarget its open pull request, or apply its merged work again (exit 0, 2 refused, 1 failed)')
+  console.log('      [--dry-run] [--timeout <s>]  Print the plan and change nothing, or a time limit per call')
   console.log('  save <name>                 Save as global template')
   console.log()
   console.log(chalk.bold('Global template commands:'))
