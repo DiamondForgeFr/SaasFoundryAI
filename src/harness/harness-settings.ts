@@ -72,6 +72,12 @@ export const HARNESS_ALLOWED_COMMANDS: readonly string[] = [
   // (no pattern is allowed for it), and `limit` writes the manifest, so it asks too (HARNESS_ASK_COMMANDS).
   'Bash(sf ci queue status)',
   'Bash(sf ci queue status *)',
+  // Where each kind of CI work runs and the declared resources (#1415): both only read the manifest. Never `sf ci placement *` or `sf ci resources *`, so a
+  // command a later ticket adds under them is not pre-approved: `sf ci policy set` writes the manifest and asks (HARNESS_ASK_COMMANDS).
+  'Bash(sf ci placement)',
+  'Bash(sf ci placement --json*)',
+  'Bash(sf ci resources list)',
+  'Bash(sf ci resources list *)',
   // Reading the declared dependency scan and the developer's scan choice changes nothing (#1386, #1387). The commands that record the
   // choice, or the answer to a difference in `.molten/project.json`, are the developer's: they are in HARNESS_ASK_COMMANDS.
   'Bash(sf security status)',
@@ -119,7 +125,11 @@ export const HARNESS_ASK_COMMANDS: readonly string[] = [
   ...LINE_ENTRY_POINTS.flatMap((entry) => LINE_WRITE_VERBS.map((verb) => `Bash(${entry} workflow line ${verb}*)`)),
   // The limit of full runs is written to the manifest (#1330): the developer records it, with `sf ci queue limit`.
   'Bash(sf ci queue limit*)',
-  'Bash(sf ci queue limit *)'
+  'Bash(sf ci queue limit *)',
+  // Where each kind of CI work runs is the developer's choice (#1415): `sf ci policy set` shows the placement and writes it to the manifest on their
+  // validation, so it asks, whatever its flags (a pattern cannot say "not `--dry-run`"), by each way a project runs its CLI. The guard hook refuses
+  // a real run to a delegated agent (`tool-call-guard.ts`).
+  ...LINE_ENTRY_POINTS.map((entry) => `Bash(${entry} ci policy set*)`)
 ]
 
 /**

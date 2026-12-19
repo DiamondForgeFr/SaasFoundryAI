@@ -106,6 +106,13 @@ const SECURITY_CHOICE_PATTERNS: readonly (readonly string[])[] = [
  */
 const LINE_WRITE_PATTERNS: readonly (readonly string[])[] = [['workflow', 'line']]
 
+/**
+ * What the CI policy rule needs it to mention (#1415): `sf ci policy set …` records where the project's CI runs, which the developer decides.
+ * One pair, `ci` then `policy`, in that order: a `--` or an option in between (`sf ci -- policy set`) and another entry point (`node bin/sf.js …`,
+ * `npx saasfoundryai …`) cannot slip past the filter. `sf ci placement` and `sf ci resources list` pay for no Node start.
+ */
+const CI_POLICY_PATTERNS: readonly (readonly string[])[] = [['ci', 'policy']]
+
 const pairPattern = (pieces: readonly string[]): string => `*${pieces.map((piece) => `'${piece}'`).join('*')}*`
 
 /**
@@ -121,7 +128,8 @@ const GUARD_PATTERNS = [
   ...SHELL_SHAPE_PATTERNS.map(pairPattern),
   ANSI_C_QUOTING_PATTERN,
   ...SECURITY_CHOICE_PATTERNS.map(pairPattern),
-  ...LINE_WRITE_PATTERNS.map(pairPattern)
+  ...LINE_WRITE_PATTERNS.map(pairPattern),
+  ...CI_POLICY_PATTERNS.map(pairPattern)
 ].join('|')
 
 /**
