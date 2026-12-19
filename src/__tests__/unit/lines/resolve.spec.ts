@@ -178,6 +178,13 @@ describe('a milestone line that comes before the working milestone', () => {
     expect(issueOf(report, 'line-out-of-order')).toMatchObject({ severity: 'warning', branches: ['milestone/1.7.0'], milestones: ['v1.7.0', 'v1.8.0'] })
   })
 
+  // #1440 — the remediation names the command that does it
+  it('names the command that lands it', () => {
+    const report = resolve({ branches: ['develop', 'rc-1.6.0', 'milestone/1.7.0'], milestones })
+
+    expect(issueOf(report, 'line-out-of-order').remediation).toContain('Land "milestone/1.7.0" on "develop" if it is done (sf workflow line land 1.7.0)')
+  })
+
   it('is not reported for a milestone line that comes after the working milestone', () => {
     expect(codes(resolve({ branches: ['develop', 'rc-1.6.0', 'milestone/1.8.0'], milestones }))).not.toContain('line-out-of-order')
   })
