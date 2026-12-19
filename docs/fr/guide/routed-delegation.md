@@ -76,11 +76,11 @@ Kimi Code exprime trois efforts, `low`, `high` et `max` : une surcharge à tout 
 
   C'est l'unique exception à « ne nommez jamais de modèle » : la session passe l'alias exactement comme la route l'imprime, et n'en compose jamais un.
 
-- **Déclarer les alias est votre affaire.** sf n'écrit jamais `~/.kimi-code`. Il lit les noms des clés de votre pool et, quand l'alias d'une route y manque, imprime sur stderr le TOML à coller ;
-  `sf agents enable`, `replace` et `refresh` impriment la même chose pour tous les alias de palier, dans un avertissement. Collez d'abord les tables `[models.<alias>]` (chacune porte le
-  `default_effort` de son alias, et le `provider` et la taille de contexte recopiés de votre entrée du même modèle quand il y en a une), puis les lignes sous votre table `[secondary_model.models]`
-  existante. Ne répétez pas cet en-tête. Si `[secondary_model].default_effort` est défini, il l'emporte sur l'effort de chaque alias : retirez-le pour laisser chaque alias à son propre effort. Avec un
-  pool d'une seule entrée, Kimi Code ne propose pas le paramètre `model` : gardez-en au moins deux.
+- **Déclarer les alias : `sf agents kimi-pool install`.** `sf agents route`, `enable`, `replace` et `refresh` lisent votre pool et, quand un alias manque, avertissent et nomment cette commande. Elle
+  ajoute les tables `[models.<alias>]` et les clés de pool manquantes à `~/.kimi-code/config.toml`, après une sauvegarde à côté du fichier, et demande avant d'écrire (`--dry-run` montre seulement le
+  changement ; `--yes` écrit sans demander). Elle ne modifie jamais une table existante, un fournisseur ou un identifiant, et refuse un modèle qui n'a pas sa propre entrée dans votre configuration. La
+  relancer ne change rien. Si elle refuse, collez l'extrait qu'affiche `sf agents route`. Si `[secondary_model].default_effort` est défini, il l'emporte sur l'effort de chaque alias : retirez-le pour
+  laisser chaque alias à son propre effort. Avec un pool d'une seule entrée, Kimi Code ne propose pas le paramètre `model` : gardez-en au moins deux.
 - **Sous-tâches du worktree courant seulement.** Kimi Code n'a pas d'outil de worktree que le harness utilise : une délégation à Kimi se limite donc à des sous-tâches du worktree courant, tant qu'une
   exécution de ticket entier dans un worktree n'est pas vérifiée. Chacun de ses agents de palier reçoit une sous-tâche et jamais un ticket entier, et la session livre le ticket elle-même. Quand une
   route est refusée, ou qu'une délégation ne peut pas démarrer, la session exécute l'étape elle-même : elle ne lance jamais le CLI d'un autre agent de code (`claude`, `codex` ou tout autre), ni une

@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from '../helpers/bounded-child'
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'fs/promises'
 import { tmpdir } from 'os'
 import { join, resolve } from 'path'
 
@@ -152,7 +152,7 @@ describe('compiled sf agents route (#930)', () => {
         expect(result.status).toBe(0)
         expect(result.stdout).toMatch(/^bug-fix → fix \(shipped\) kimi: k3\.1-pro, effort high, alias sf-k3-1-pro-high — provisional: .*\n$/)
         expect(result.stderr).toContain(`the model alias sf-k3-1-pro-high is not declared in ${join(kimiHome, 'config.toml')}`)
-        expect(result.stderr).toContain('sf never writes your Kimi Code configuration')
+        expect(result.stderr).toContain('Declare it with sf agents kimi-pool install')
         expect(result.stderr).toContain('[models.sf-k3-1-pro-high]')
         expect(result.stderr).toContain('model = "k3.1-pro"')
         expect(result.stderr).toContain('[models.sf-k3-1-pro-high.overrides]\ndefault_effort = "high"')
@@ -172,6 +172,43 @@ describe('compiled sf agents route (#930)', () => {
         expect(JSON.parse(json.stdout).routes[0]).toMatchObject({ alias: 'sf-k3-1-pro-high', aliasPool: 'present' })
         expect(json.stderr).toBe('')
         expect(await readFile(join(kimiHome, 'config.toml'), 'utf8')).toBe(before)
+      })
+
+      it('is declared by sf agents kimi-pool install: it writes the missing aliases once, backs the file up, and the route then reports present (#1331)', async () => {
+        const file = join(kimiHome, 'config.toml')
+        const KIMI_MODELS =
+          '[models.k3-base]\nprovider = "managed:kimi-code"\nmodel = "k3"\nmax_context_size = 1048576\n\n[models.k3-pro-base]\nprovider = "managed:kimi-code"\nmodel = "k3.1-pro"\nmax_context_size = 2000000\napi_key = "sk-do-not-print"\n'
+        await writeFile(file, KIMI_MODELS)
+        const install = (...args: string[]) =>
+          spawnSync(process.execPath, [join(ROOT, 'bin/sf.js'), 'agents', 'kimi-pool', 'install', ...args], { cwd: project, encoding: 'utf8', env: withKimiHome() })
+        const backups = async () => (await readdir(kimiHome)).filter((name) => name.endsWith('.bak'))
+
+        // no terminal to ask in, and no --yes: refused with exit 2, nothing written
+        expect(install().status).toBe(2)
+        expect(await readFile(file, 'utf8')).toBe(KIMI_MODELS)
+
+        // --dry-run prints the change and writes nothing
+        const dry = install('--dry-run')
+        expect(dry.status).toBe(0)
+        expect(dry.stdout).toContain('+[models.sf-k3-low]')
+        expect(await readFile(file, 'utf8')).toBe(KIMI_MODELS)
+        expect(await backups()).toEqual([])
+
+        const written = install('--yes')
+        expect(written.status).toBe(0)
+        expect(written.stdout).toContain('aliasPool: present')
+        expect(await backups()).toHaveLength(1)
+        expect(await readFile(file, 'utf8')).toContain('api_key = "sk-do-not-print"')
+        const afterFirst = await readFile(file, 'utf8')
+        const route = kimi('--task', 'terminal-ci', '--provider', 'kimi', '--json')
+        expect(JSON.parse(route.stdout).routes[0]).toMatchObject({ alias: 'sf-k3-1-pro-max', aliasPool: 'present' })
+        expect(route.stderr).toBe('')
+
+        // a second run changes nothing: no second backup, the same bytes
+        const again = install('--yes')
+        expect(again.stdout.trim()).toBe('aliasPool: present')
+        expect(await backups()).toHaveLength(1)
+        expect(await readFile(file, 'utf8')).toBe(afterFirst)
       })
 
       it('asks only for the alias of the route, adds its lines under the existing pool, and copies the provider and context size of the same model', async () => {

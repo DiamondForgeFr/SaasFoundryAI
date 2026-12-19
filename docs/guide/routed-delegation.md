@@ -73,11 +73,11 @@ Kimi Code expresses three efforts, `low`, `high` and `max`: an override at any o
 
   This is the one exception to "never name a model": the session passes the alias exactly as the route prints it, and never composes one.
 
-- **Declaring the aliases is yours.** sf never writes `~/.kimi-code`. It reads the key names of your pool and, when a route's alias is missing, prints on stderr the TOML to paste; `sf agents enable`,
-  `replace` and `refresh` print the same for every tier alias, as a warning. Paste the `[models.<alias>]` tables first (each carries the `default_effort` of its alias, and the `provider` and context
-  size copied from your entry of the same model when there is one), then the lines under your existing `[secondary_model.models]` table. Do not repeat that header. If
-  `[secondary_model].default_effort` is set, it outranks the effort of every alias: remove it to let each alias run at its own. With a one-entry pool Kimi Code does not offer the `model` parameter, so
-  keep at least two.
+- **Declaring the aliases: `sf agents kimi-pool install`.** `sf agents route`, `enable`, `replace` and `refresh` read your pool and, when an alias is missing, warn and name this command. It adds the
+  missing `[models.<alias>]` tables and pool keys to `~/.kimi-code/config.toml` after a backup next to the file, and asks first (`--dry-run` only shows the change; `--yes` writes without asking). It
+  never changes an existing table, a provider or a credential, and it refuses a model that has no entry of its own in your config. Running it again changes nothing. If it refuses, paste the snippet
+  that `sf agents route` prints. If `[secondary_model].default_effort` is set, it outranks the effort of every alias: remove it to let each alias run at its own. With a one-entry pool Kimi Code does
+  not offer the `model` parameter, so keep at least two.
 - **Sub-tasks in the current worktree only.** Kimi Code has no worktree tool the harness uses, so a delegation to it is limited to sub-tasks of the current worktree until a whole-ticket worktree run
   is verified. Each of its tier agents is handed a sub-task and never a whole ticket, and the session delivers the ticket itself. When a route is refused, or a delegation cannot start, the session
   runs the step itself: it never starts another coding agent's CLI (`claude`, `codex`, or any other) or a background session of another host to delegate anyway.
