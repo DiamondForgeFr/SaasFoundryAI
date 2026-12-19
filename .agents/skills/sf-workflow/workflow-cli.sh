@@ -1051,6 +1051,114 @@ content_behind_command() {
   echo "${behind} commit(s) of ${previous} missing from ${line} by content (${by_id} by commit id)"
 }
 
+# The pull requests of ticket $1 among the JSON list $2 of `gh pr list --json …`, as a JSON array (#1439): the ones whose head
+# follows the ticket's delivery naming, else the same-repository ones that resolve it, whatever branch they go into (the rule
+# of merged_prs_of_ticket). Returns 1 when the list is not one.
+own_prs_of_ticket() {
+  local ticket=$1 payload=$2
+  printf '%s' "$payload" | jq -c --arg t "$ticket" --slurpfile manifest .saasfoundry.json \
+    "${DELIVERY_BRANCH_JQ_DEFS}${PR_RESOLVES_JQ_DEFS}${PR_OWN_BRANCH_JQ_DEFS}"'
+    . as $payload
+    | ($manifest[0].workflow.prTargetBranch // $manifest[0].workflow.workingBranch // "develop") as $delivery_branch
+    | ($manifest[0].workflow.releaseBranch // $manifest[0].mainBranch // "master") as $release_branch
+    | [$manifest[0].workflow.branchNaming.feature // "feature/{N}-{description}",
+       $manifest[0].workflow.branchNaming.fix // "fix/{N}-{description}"] as $naming
+    | [$naming[] | ticket_pattern($t)] as $patterns
+    | if ($payload | type) != "array" then error("Expected PR array") else $payload end
+    | [.[] | select(own_branch_pr($patterns; $delivery_branch; $release_branch; true))] as $own
+    | if ($own | length) > 0 then $own
+      else [.[] | select(.isCrossRepository == false and .baseRefName != $release_branch and resolves_ticket($t))] end' 2>/dev/null
+}
+
+# `ticket-facts <ticket>`: what `sf workflow line move` reads of a ticket (#1439, FR-LINES-008), one JSON object on stdout:
+# the ticket (state, board status, issue type, milestone, labels), its open pull requests and its merged ones, with the head,
+# the base and, for a merged one, the patch id of its whole diff (`gh pr diff | git patch-id --stable`, null when it cannot be
+# computed), and its children that are not Done (with whether each lands on this ticket's branch: nature bundled-pr). Read-only. Exit 0 answered, 1 misuse or a read that failed (nothing on stdout: an empty answer would read as "no
+# pull request", which is a different one), 2 when the adapter has no ticket reads or no milestones.
+ticket_facts_command() {
+  local ticket=${1:-} issue milestone issue_type open_payload merged_payload open_own merged_own number patch_id numbers patches='{}'
+  local child_payload nature child_milestone children='[]'
+  if [[ ! "$ticket" =~ ^[1-9][0-9]*$ || $# -gt 1 ]]; then
+    echo "Usage: workflow-cli.sh ticket-facts <ticket-number>" >&2
+    return 1
+  fi
+  load_config
+  if ! ticket_edit_supported "$WORKFLOW_TOOL" || ! milestone_supported "$WORKFLOW_TOOL"; then
+    echo -e "${ERR_RED}The '${WORKFLOW_TOOL}' adapter does not read tickets and milestones for ticket-facts yet.${ERR_NC}" >&2
+    echo "Supported today: github-projects." >&2
+    return 2
+  fi
+  issue=$(route_to_tool "$WORKFLOW_TOOL" get-ticket "$ticket" --json 2>/dev/null) || {
+    echo -e "${ERR_RED}Error: #${ticket} could not be read.${ERR_NC}" >&2
+    return 1
+  }
+  milestone=$(route_to_tool "$WORKFLOW_TOOL" milestone of "$ticket" 2>/dev/null) || {
+    echo -e "${ERR_RED}Error: the milestone of #${ticket} could not be read (an adapter older than this workflow CLI may lack \`milestone of\`: run sf update).${ERR_NC}" >&2
+    return 1
+  }
+  # A type that cannot be read is no type: the Epic refusal is a courtesy, as in the guard that keeps an Epic out of AI testing
+  issue_type=$(get_ticket_issue_type "$ticket" 2>/dev/null) || issue_type=""
+  open_payload=$(gh pr list --state open --limit 1000 \
+    --json number,title,headRefName,baseRefName,isCrossRepository,isDraft,url,body,closingIssuesReferences 2>/dev/null </dev/null) || {
+    echo -e "${ERR_RED}Error: the open pull requests could not be read.${ERR_NC}" >&2
+    return 1
+  }
+  merged_payload=$(gh pr list --state merged --limit 1000 \
+    --json number,headRefName,baseRefName,isCrossRepository,body,closingIssuesReferences,mergedAt,mergeCommit 2>/dev/null </dev/null) || {
+    echo -e "${ERR_RED}Error: the merged pull requests could not be read.${ERR_NC}" >&2
+    return 1
+  }
+  open_own=$(own_prs_of_ticket "$ticket" "$open_payload") || {
+    echo -e "${ERR_RED}Error: the open pull requests are not a list this command reads.${ERR_NC}" >&2
+    return 1
+  }
+  merged_own=$(own_prs_of_ticket "$ticket" "$merged_payload") || {
+    echo -e "${ERR_RED}Error: the merged pull requests are not a list this command reads.${ERR_NC}" >&2
+    return 1
+  }
+  merged_own=$(printf '%s' "$merged_own" | jq -c '[.[] | select((.mergedAt | type) == "string" and (.mergeCommit.oid | type) == "string" and (.mergeCommit.oid | test("^[0-9a-f]{40}$")))] | sort_by(.mergedAt)') || return 1
+  numbers=$(printf '%s' "$merged_own" | jq -r '.[].number')
+  for number in $numbers; do
+    patch_id=$(gh pr diff "$number" 2>/dev/null </dev/null | git patch-id --stable 2>/dev/null | awk 'NR == 1 {print $1}')
+    [[ -n "$patch_id" ]] && patches=$(printf '%s' "$patches" | jq -c --arg n "$number" --arg p "$patch_id" '. + {($n): $p}')
+  done
+  # The children that are not Done: a child that lands its one commit on this ticket's branch (nature bundled-pr) moves with it
+  child_payload=$(route_to_tool "$WORKFLOW_TOOL" list-incomplete-children "$ticket" 2>/dev/null) || {
+    echo -e "${ERR_RED}Error: the child tickets of #${ticket} could not be read.${ERR_NC}" >&2
+    return 1
+  }
+  for number in $(printf '%s' "$child_payload" | jq -r 'if type == "array" then .[].number else error("Expected child issue array") end' 2>/dev/null); do
+    nature=$(get_ticket_nature_label "$number" 2>/dev/null) || {
+      echo -e "${ERR_RED}Error: the labels of child #${number} could not be read.${ERR_NC}" >&2
+      return 1
+    }
+    child_milestone=$(route_to_tool "$WORKFLOW_TOOL" milestone of "$number" 2>/dev/null) || {
+      echo -e "${ERR_RED}Error: the milestone of child #${number} could not be read.${ERR_NC}" >&2
+      return 1
+    }
+    children=$(printf '%s' "$children" | jq -c --argjson c "$(printf '%s' "$child_payload" | jq -c --argjson n "$number" '.[] | select(.number == $n)')" --arg nature "$nature" --arg milestone "$child_milestone" \
+      '. + [{number: ($c.number | tostring), title: ($c.title // ""), status: ($c.status // null), bundled: ($nature == "bundled-pr"), milestone: (if $milestone == "" then null else $milestone end)}]')
+  done
+  jq -cn --argjson issue "$issue" --arg milestone "$milestone" --arg type "$issue_type" --argjson open "$open_own" --argjson merged "$merged_own" --argjson patches "$patches" --argjson children "$children" '
+    {
+      ticket: {
+        number: ($issue.number | tostring),
+        title: ($issue.title // ""),
+        state: (($issue.state // "") | ascii_downcase),
+        status: ($issue.boardStatus // null),
+        issueType: (if $type == "" then null else $type end),
+        milestone: (if $milestone == "" then null else $milestone end),
+        labels: ($issue.labels // [])
+      },
+      openPullRequests: [$open[] | {number, title: (.title // ""), head: .headRefName, base: .baseRefName, draft: (.isDraft // false), crossRepository: (.isCrossRepository // false), url: (.url // "")}],
+      mergedPullRequests: [$merged[] | {number, head: .headRefName, base: .baseRefName, mergedAt, mergeCommit: .mergeCommit.oid, patchId: ($patches[(.number | tostring)] // null)}],
+      children: $children
+    }' || {
+    echo -e "${ERR_RED}Error: the facts of #${ticket} could not be put together.${ERR_NC}" >&2
+    return 1
+  }
+}
+
 # ───────────────────────────────────────────────────────────────────────────
 # The base of a ticket: the line it branches from and its pull request targets (#1434)
 # ───────────────────────────────────────────────────────────────────────────
@@ -1120,6 +1228,28 @@ ticket_streams() {
     ($labels | split("\n") | map(squash) | map(select(. != ""))) as $own
     | [streams[] | select((.label | squash | IN($own[])) or ($m != "" and ((.milestones | index($m)) != null)))]
     | map(.name) | unique | .[]' .saasfoundry.json 2>/dev/null
+}
+
+# After `milestone assign` (#1439): the ticket is in its new milestone, and its open pull request may still go into the line of the old one.
+# Says so on stderr and names the command that moves both. Best effort: what it cannot read is left unsaid, the assignment is done and the
+# status stays 0.
+warn_assign_leaves_work() {
+  local ticket=$1 name=$2 numbers number base verdict state expected
+  numbers=$(get_open_prs_for_ticket "$ticket" 2>/dev/null) || return 0
+  [[ -n "$numbers" ]] || return 0
+  number=${numbers%% *}
+  base=$(gh pr view "$number" --json baseRefName --jq .baseRefName 2>/dev/null </dev/null) || return 0
+  verdict=$(line_of_milestone "$name")
+  state=$(jq -r '.state' <<<"$verdict" 2>/dev/null) || return 0
+  case "$state" in
+    line) expected=$(jq -r '.branch' <<<"$verdict") ;;
+    working) expected=$(pr_target_branch) ;;
+    *) return 0 ;;
+  esac
+  [[ -n "$base" && -n "$expected" && "$base" != "$expected" ]] || return 0
+  echo -e "${ERR_YELLOW}⚠ #${ticket} is now in ${name}, whose line is ${expected}, and its open pull request #${number} still goes into ${base}: \`milestone assign\` moves the ticket only.${ERR_NC}" >&2
+  echo "  To move the ticket and its work together: sf workflow line move ${ticket} ${name}" >&2
+  return 0
 }
 
 # The branch a pull request goes to when no line says otherwise.
@@ -3209,6 +3339,11 @@ case "$COMMAND" in
     content_behind_command "$@"
     exit $?
     ;;
+  # Read-only: a ticket, its milestone and its pull requests as one JSON object, for `sf workflow line move` (#1439)
+  ticket-facts)
+    ticket_facts_command "$@"
+    exit $?
+    ;;
   # Read-only: the line a ticket branches from and opens its pull request against (#1434)
   base-branch)
     base_branch_command "$@"
@@ -3607,7 +3742,13 @@ case "$COMMAND" in
       exit 2
     fi
 
-    route_to_tool "$WORKFLOW_TOOL" milestone "$SUB" "$@"
+    if [[ "$SUB" == assign ]]; then
+      route_to_tool "$WORKFLOW_TOOL" milestone "$SUB" "$@" || exit $?
+      # `sf workflow line move` assigns milestones itself and says what it did
+      [[ "${SF_WORKFLOW_LINE_MOVE:-}" == "1" ]] || warn_assign_leaves_work "$1" "$2"
+    else
+      route_to_tool "$WORKFLOW_TOOL" milestone "$SUB" "$@"
+    fi
     ;;
 
   # label ensure <name> [--description <text>]: make sure a label exists (#1437). Prints `created` or `already` and
@@ -3927,6 +4068,8 @@ case "$COMMAND" in
     echo "Lines (read-only): where a ticket starts and where its pull request goes:"
     echo "  base-branch <ticket>         The branch the ticket branches from and its PR targets: the line of its stream or"
     echo "                               milestone, else the working branch (the reason is on stderr)"
+    echo "  ticket-facts <ticket>        The ticket, its milestone and its open and merged pull requests, as JSON (what"
+    echo "                               'sf workflow line move' reads)"
     echo ""
     echo "Complexity commands:"
     echo "  detect-complexity <ticket>   Auto-suggest complexity level"
@@ -3989,7 +4132,7 @@ case "$COMMAND" in
   *)
     echo -e "${RED}Error: Unknown command '${COMMAND}'${NC}"
     echo ""
-    echo "Available commands: status, next, validate, help, work-present, content-behind, base-branch, detect-complexity, retag, prepare, test, bootstrap, create-ticket, create-subtask, create-epic, add-to-project, update-status, create-pr, ready-pr, draft-pr, local-ci-gate, sync-pr-review, ai-status, list, get-labels, label, set-ui, clear-ui, record-ui-validation, get-ui-validation, get-ticket, edit-ticket, comment, inspect-srs-tickets, link-subtask, unlink-subtask, transition-drafting"
+    echo "Available commands: status, next, validate, help, work-present, content-behind, base-branch, ticket-facts, detect-complexity, retag, prepare, test, bootstrap, create-ticket, create-subtask, create-epic, add-to-project, update-status, create-pr, ready-pr, draft-pr, local-ci-gate, sync-pr-review, ai-status, list, get-labels, label, set-ui, clear-ui, record-ui-validation, get-ui-validation, get-ticket, edit-ticket, comment, inspect-srs-tickets, link-subtask, unlink-subtask, transition-drafting"
     echo "Run 'workflow-cli.sh help' for usage details"
     exit 1
     ;;

@@ -197,6 +197,11 @@ describe('harness installer', () => {
         ['sf workflow line sync', 'asks'],
         ['sf workflow line sync --dry-run', 'asks'],
         ['sf workflow line sync --timeout 30', 'asks'],
+        // #1439 — moving a ticket to another milestone's line changes a milestone and a pull request and pushes a branch: it asks, the dry run included
+        ['sf workflow line move 1439 1.8.0', 'asks'],
+        ['sf workflow line move 1439 1.8.0 --dry-run', 'asks'],
+        ['npx saasfoundryai workflow line move 1439 1.8.0', 'asks'],
+        ['node bin/sf.js workflow line move 1439 1.8.0', 'asks'],
         // #1438 — the other ways a project runs its CLI ask on the same terms: a pattern names the program as it is written
         ['saasfoundryai workflow line sync', 'asks'],
         ['npx saasfoundryai workflow line sync --dry-run', 'asks'],

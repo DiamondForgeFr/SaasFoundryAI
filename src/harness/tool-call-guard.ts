@@ -33,6 +33,7 @@ export type GuardRule =
   | 'nature-at-creation'
   | 'line-create'
   | 'line-sync'
+  | 'line-move'
   | 'primary-checkout'
   | 'shell-substitution'
   | 'shell-compound'
@@ -492,7 +493,7 @@ interface LineWrite {
  * only reads and prints the plan: it is the way an agent finds out what the command would do, and it stays allowed.
  *
  * One row per command, so that a later command of the family is one more row, a rule name and a wording, and not another function:
- * `line create` (#1437) and `line sync` (#1438) today; `line move` (#1439) and `line land` (#1440) add theirs.
+ * `line create` (#1437), `line sync` (#1438) and `line move` (#1439) today; `line land` (#1440) adds its own.
  */
 const LINE_WRITES: readonly LineWrite[] = [
   {
@@ -506,6 +507,12 @@ const LINE_WRITES: readonly LineWrite[] = [
     rule: 'line-sync',
     reason:
       "a delegated agent never syncs the lines: rebasing or merging the milestone and stream lines and the open ticket branches, and pushing them to origin (a rebase rewrites what other clones hold, under a lease), is the developer's, made in the coordinating session (sf workflow line sync). Stop, report which line is behind, and ask. To read what it would do, run it with --dry-run: that prints the plan and changes nothing."
+  },
+  {
+    verb: 'move',
+    rule: 'line-move',
+    reason:
+      "a delegated agent never moves a ticket to another milestone's line: changing the milestone of a ticket, retargeting its pull request, and pushing a new branch with its merged work applied again on an earlier line are the developer's, made in the coordinating session (sf workflow line move). Stop, report which milestone the ticket belongs to, and ask. To read what it would do, run it with --dry-run: that prints the plan and changes nothing."
   }
 ]
 
@@ -577,6 +584,7 @@ function reasonFor(finding: Finding, host: GuardHost): string {
       return `${HEAD} a delegated agent never decides the nature of a ticket (--nature internal or bundled-pr skips Human Testing): that is the developer's call, made in the coordinating session. Create the ticket without it and report. For the SRS ticket gate, --internal marks an internal task and skips no testing step.`
     case 'line-create':
     case 'line-sync':
+    case 'line-move':
       return `${HEAD} ${LINE_WRITES.find((entry) => entry.rule === finding.rule)?.reason ?? 'a delegated agent never changes a line on origin: stop, report and ask the developer.'}`
   }
 }

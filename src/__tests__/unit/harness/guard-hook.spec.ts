@@ -287,6 +287,15 @@ describe('the filter of the hook line lets through every call the guard refuses 
       'node bin/sf.js workflow line sync',
       './node_modules/.bin/saasfoundryai workflow line sync'
     ],
+    'line-move': [
+      'sf workflow line move 1439 1.8.0',
+      'sf workflow line move 1439 v1.8.0 --timeout 30',
+      'sf workflow -- line move 1439 1.8.0',
+      'sf workflow line -- move 1439 1.8.0',
+      'npx saasfoundryai workflow line move 1439 1.8.0',
+      'node bin/sf.js workflow line move 1439 1.8.0',
+      './node_modules/.bin/saasfoundryai workflow line move 1439 1.8.0'
+    ],
     'primary-checkout': ['git checkout feature/x', 'git switch feature/x', 'git stash'],
     'shell-substitution': ['kill $(lsof -tiTCP:4325 -sTCP:LISTEN)', 'echo `date`'],
     'shell-compound': ['for p in 4322 4323; do curl -s "localhost:$p"; done', '(cd x; ls)'],
@@ -333,7 +342,7 @@ describe('the filter of the hook line lets through every call the guard refuses 
   })
 
   it('lets the read-only line commands through to the guard, which allows them', () => {
-    for (const command of ['sf workflow line list', 'sf workflow line gate freeze 1.6.0', 'sf workflow line sync --dry-run']) {
+    for (const command of ['sf workflow line list', 'sf workflow line gate freeze 1.6.0', 'sf workflow line sync --dry-run', 'sf workflow line move 1439 1.8.0 --dry-run']) {
       expect(reachesTheGuard(command)).toBe(true)
       expect(guard(command)).toBeUndefined()
     }

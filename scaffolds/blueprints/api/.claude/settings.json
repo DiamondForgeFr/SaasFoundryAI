@@ -101,12 +101,16 @@
       "Bash(sf security declare * --molten*)",
       "Bash(sf workflow line create*)",
       "Bash(sf workflow line sync*)",
+      "Bash(sf workflow line move*)",
       "Bash(saasfoundryai workflow line create*)",
       "Bash(saasfoundryai workflow line sync*)",
+      "Bash(saasfoundryai workflow line move*)",
       "Bash(npx saasfoundryai workflow line create*)",
       "Bash(npx saasfoundryai workflow line sync*)",
+      "Bash(npx saasfoundryai workflow line move*)",
       "Bash(node bin/sf.js workflow line create*)",
       "Bash(node bin/sf.js workflow line sync*)",
+      "Bash(node bin/sf.js workflow line move*)",
       "Bash(sf ci queue limit*)",
       "Bash(sf ci queue limit *)"
     ]
