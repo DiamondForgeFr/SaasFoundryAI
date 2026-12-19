@@ -584,11 +584,17 @@ describe('the engine on real git', () => {
   })
 
   describe('the push', () => {
-    it('pushes a line and its tickets together, each under its lease, and moves no remote-tracking ref of the checkout', () => {
+    it('pushes a line and its tickets together, each under its lease, and moves no remote-tracking ref but the ones of what it pushed', () => {
       const { base } = train()
       const line = sha('origin/milestone/1.7.0')
       const ticket = sha('origin/feature/1-x')
-      const tracking = git(['for-each-ref', '--format=%(refname) %(objectname)', 'refs/remotes/origin'])
+      const trackingRefs = (): Record<string, string> =>
+        Object.fromEntries(
+          git(['for-each-ref', '--format=%(refname) %(objectname)', 'refs/remotes/origin'])
+            .split('\n')
+            .map((row) => row.split(' ') as [string, string])
+        )
+      const tracking = trackingRefs()
       const rewriting = open(['milestone/1.7.0', 'feature/1-x'])
       rewriting.seed('milestone/1.7.0', line)
       const rebased = rewriting.rebase({ branch: 'milestone/1.7.0', onto: sha('origin/develop'), upstream: base })
@@ -606,7 +612,15 @@ describe('the engine on real git', () => {
       expect(originGit(['rev-parse', 'refs/heads/milestone/1.7.0'])).toBe(lineTip)
       expect(originGit(['rev-parse', 'refs/heads/feature/1-x'])).toBe(ticketTip)
       expect(originGit(['rev-parse', 'refs/heads/develop'])).toBe(sha('origin/develop'))
-      expect(git(['for-each-ref', '--format=%(refname) %(objectname)', 'refs/remotes/origin'])).toBe(tracking)
+      // The push goes to a URL, and whether git then also moves the remote-tracking ref of a branch it pushed depends on its version: the git of
+      // the CI (2.56) does when the URL is the one of a configured remote, the ones before do not. Either way the ref is left where it was or put on
+      // the commit that was pushed (which the caller's fetch would do), and no other ref of the remote moves, none appears and none goes.
+      const after = trackingRefs()
+      expect(Object.keys(after).sort()).toEqual(Object.keys(tracking).sort())
+      const pushedTips: Record<string, string> = { 'refs/remotes/origin/milestone/1.7.0': lineTip, 'refs/remotes/origin/feature/1-x': ticketTip }
+      for (const [ref, was] of Object.entries(tracking)) {
+        expect([was, pushedTips[ref]].filter((value) => value !== undefined)).toContain(after[ref])
+      }
       // the objects are on origin for real, not only reachable through the scratch repository that is about to go
       rewriting.close()
       expect(originGit(['cat-file', '-t', ticketTip])).toBe('commit')
