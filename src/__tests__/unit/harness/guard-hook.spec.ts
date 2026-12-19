@@ -25,6 +25,14 @@ import { spawnSync } from '../../helpers/bounded-child'
 // #1106 — the PreToolUse hook that refuses an agent's own bypass of a guard: the line the host runs, how it is
 // added to a Codex hooks file, and how `sf status` reads its state.
 
+// #1478 — the filter of the hook line is a function that matches a text against the patterns, called on the payload and on a copy of it without
+// its quotes and backslashes: `FILTER_FUNCTION` opens it, `FILTER_CALLS` closes it and makes the two calls.
+const FILTER_FUNCTION = 'm() { case "$1" in '
+const FILTER_CALLS = `) return 0;; esac; return 1; }; m "$p" || m "$(printf %s "$p" | LC_ALL=C tr -d '\\047\\042\\134')" || exit 0`
+
+/** A command with the filter the releases up to v1.5.0 had (one `case` on the payload), to compare it with the line a release shipped. */
+const withTheFilterOfV150 = (command: string): string => command.replace(FILTER_FUNCTION, 'case "$p" in ').replace(FILTER_CALLS, ') ;; *) exit 0;; esac')
+
 describe('guardCommand', () => {
   it('is one line for each host, and only the host differs', () => {
     expect(CLAUDE_GUARD_COMMAND).toContain('agents guard --host claude-code')
@@ -35,11 +43,11 @@ describe('guardCommand', () => {
   })
 
   it('leaves before Node starts unless the payload mentions what a refused call needs', () => {
-    expect(CLAUDE_GUARD_COMMAND.startsWith('p=$(cat); case "$p" in ')).toBe(true)
+    expect(CLAUDE_GUARD_COMMAND.startsWith(`p=$(cat); ${FILTER_FUNCTION}`)).toBe(true)
     for (const word of ['SF_WORKFLOW_BYPASS_', 'skip-local-ci', 'delegation', 'ready', 'merge', 'addLabels']) expect(CLAUDE_GUARD_COMMAND).toContain(`*${word}*`)
     // the nature label is matched whatever its case
     expect(CLAUDE_GUARD_COMMAND).toContain('*[Nn][Aa][Tt][Uu][Rr][Ee]*')
-    expect(CLAUDE_GUARD_COMMAND).toContain('*) exit 0;; esac')
+    expect(CLAUDE_GUARD_COMMAND).toContain(`${FILTER_CALLS}; d=`)
   })
 
   // #1332 — a plain `git checkout <branch>` or `git stash` holds none of the characters above: the filter names them
@@ -71,10 +79,20 @@ describe('guardCommand', () => {
   })
 
   it('keeps the filter ahead of everything else: nothing runs before the case, and the case is one alternation', () => {
-    const filter = CLAUDE_GUARD_COMMAND.slice(0, CLAUDE_GUARD_COMMAND.indexOf(' esac') + 5)
-    expect(filter.startsWith('p=$(cat); case "$p" in ')).toBe(true)
-    expect(filter.endsWith(') ;; *) exit 0;; esac')).toBe(true)
-    expect(CLAUDE_GUARD_COMMAND.indexOf('node "$d/bin/sf.js"')).toBeGreaterThan(CLAUDE_GUARD_COMMAND.indexOf('esac'))
+    const filter = CLAUDE_GUARD_COMMAND.slice(0, CLAUDE_GUARD_COMMAND.indexOf(FILTER_CALLS) + FILTER_CALLS.length)
+    expect(filter.startsWith(`p=$(cat); ${FILTER_FUNCTION}`)).toBe(true)
+    expect(filter.split('esac')).toHaveLength(2)
+    expect(CLAUDE_GUARD_COMMAND.indexOf('node "$d/bin/sf.js"')).toBeGreaterThan(filter.length)
+    expect(CLAUDE_GUARD_COMMAND.indexOf('d="${CLAUDE_PROJECT_DIR:-.}"')).toBeGreaterThan(filter.length)
+  })
+
+  // #1478 — a shell drops the quotes and the backslashes of a word, a literal pattern does not: the filter matches the payload, then a copy
+  // without them, in plain POSIX sh (one `tr` with octal escapes, nothing that only bash or zsh has)
+  it('matches the payload, then a copy of it without its quotes and backslashes, with what every POSIX sh has', () => {
+    expect(CLAUDE_GUARD_COMMAND).toContain(`m "$p" || m "$(printf %s "$p" | LC_ALL=C tr -d '\\047\\042\\134')" || exit 0;`)
+    // the machinery around the patterns: no `${p//x/}`, `[[ ]]`, here-string, `local` or `function`
+    const machinery = CLAUDE_GUARD_COMMAND.slice(CLAUDE_GUARD_COMMAND.indexOf(') return 0;; esac'), CLAUDE_GUARD_COMMAND.indexOf(FILTER_CALLS) + FILTER_CALLS.length)
+    for (const bashOnly of ['${p//', '${p/', '[[ ', '<<<', 'local ', 'function ']) expect(machinery).not.toContain(bashOnly)
   })
 
   it('runs the CLI the project resolves, never a bare sf, and always exits 0', () => {
@@ -211,8 +229,8 @@ describe('the guard commands v1.4.0 shipped (#1387)', () => {
     expect(commands(JSON.parse(result.content), 'PreToolUse')).toEqual([CODEX_GUARD_COMMAND])
   })
 
-  it('differs from today command only by the pairs the filter learned', () => {
-    const today = CLAUDE_GUARD_COMMAND.replace("|*'security'*'scan'*|*'security'*'declare'*|*'workflow'*'line'*", '')
+  it('differs from today command only by the pairs the filter learned, and by what it matches them against (#1478)', () => {
+    const today = withTheFilterOfV150(CLAUDE_GUARD_COMMAND).replace("|*'security'*'scan'*|*'security'*'declare'*|*'workflow'*'line'*", '')
     expect(today).toBe(V1_4_0_GUARD_COMMANDS[0])
   })
 })
@@ -246,8 +264,8 @@ describe('the guard commands v1.5.0 shipped (#1438)', () => {
     expect(commands(JSON.parse(result.content), 'PreToolUse')).toEqual([CODEX_GUARD_COMMAND])
   })
 
-  it('differs from today command only by the pair the filter learned', () => {
-    const today = CLAUDE_GUARD_COMMAND.replace("|*'workflow'*'line'*", '')
+  it('differs from today command only by the pair the filter learned, and by what it matches the pairs against (#1478)', () => {
+    const today = withTheFilterOfV150(CLAUDE_GUARD_COMMAND).replace("|*'workflow'*'line'*", '')
     expect(today).toBe(V1_5_0_GUARD_COMMANDS[0])
   })
 })
@@ -305,7 +323,7 @@ describe('the filter of the hook line lets through every call the guard refuses 
     'shell-heredoc-write': ['cat <<EOF > notes.md\nx\nEOF']
   }
 
-  const filter = CLAUDE_GUARD_COMMAND.slice(0, CLAUDE_GUARD_COMMAND.indexOf(' esac') + ' esac'.length)
+  const filter = CLAUDE_GUARD_COMMAND.slice(0, CLAUDE_GUARD_COMMAND.indexOf(FILTER_CALLS) + FILTER_CALLS.length)
   const payload = (command: string): string =>
     JSON.stringify({ session_id: 's1', hook_event_name: 'PreToolUse', cwd: WORKTREE, agent_id: 'agent-a1', tool_name: 'Bash', tool_input: { command }, tool_use_id: 'toolu_1' })
 
@@ -351,6 +369,128 @@ describe('the filter of the hook line lets through every call the guard refuses 
   it('names the pair of words of the line rules, in that order', () => {
     expect(CLAUDE_GUARD_COMMAND).toContain("*'workflow'*'line'*")
     expect(CODEX_GUARD_COMMAND).toContain("*'workflow'*'line'*")
+  })
+
+  // #1478 — a shell takes the quotes and the backslashes out of a word: `pol''icy`, `li\ne`, `"line"` and `'ci' 'policy'` run what `policy`, `line` and
+  // `ci policy` run, and a literal pattern sees none of them. The filter matches the payload, then a copy of it without them, on every pattern.
+  describe('a word written with a quote or a backslash inside (#1478)', () => {
+    /** The patterns of the filter, read from the line itself and split on the `|` outside single quotes (`*'||'*` is one of them). */
+    const patterns = (): string[] => {
+      const found: string[] = []
+      let current = ''
+      let quoted = false
+      for (const char of CLAUDE_GUARD_COMMAND.slice(CLAUDE_GUARD_COMMAND.indexOf(FILTER_FUNCTION) + FILTER_FUNCTION.length, CLAUDE_GUARD_COMMAND.indexOf(FILTER_CALLS))) {
+        if (char === "'") quoted = !quoted
+        if (char === '|' && !quoted) {
+          found.push(current)
+          current = ''
+        } else {
+          current += char
+        }
+      }
+      return [...found, current]
+    }
+    /** The texts a pattern needs, in that order: `*'ci'*'policy'*` needs `ci` then `policy`, `*merge*` needs `merge`, the nature pattern needs `nature` in any case. */
+    const piecesOf = (glob: string): string[] => {
+      const quoted = [...glob.matchAll(/'([^']*)'/g)].map((match) => match[1])
+      return quoted.length > 0 ? quoted : [glob.slice(1, -1).replace(/\[(.)(.)\]/g, (_all, letter: string) => letter.toLowerCase())]
+    }
+    /** A piece with a word of two letters or more can be written with a quote inside; `;`, `&&`, `$(` and the JSON newline (`\n`) cannot. */
+    const hasAWord = (piece: string): boolean => /[A-Za-z]{2,}/.test(piece)
+    const inside = (piece: string, mark: string): string => `${piece.slice(0, Math.floor(piece.length / 2))}${mark}${piece.slice(Math.floor(piece.length / 2))}`
+    const escaped = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+
+    /** The ways to write a word, as a shell reads them all the same. The two first leave a literal pattern nothing to match on the raw payload. */
+    const TRICKS: Record<string, (text: string) => string> = {
+      "an empty pair of quotes inside the word (pol''icy)": (text) => inside(text, "''"),
+      'a backslash inside the word (li\\ne)': (text) => inside(text, '\\'),
+      'the word in double quotes ("line")': (text) => `"${text}"`,
+      "each word in single quotes ('ci' 'policy')": (text) => `'${text}'`
+    }
+
+    /** One pattern alone, so that another pattern cannot be the one that lets the call through: the filter of the line, with this pattern as its only one. */
+    const alone = (glob: string): string => `p=$(cat); ${FILTER_FUNCTION}${glob}${FILTER_CALLS}; echo reached`
+    const aloneOnTheRawPayload = (glob: string): string => `p=$(cat); ${FILTER_FUNCTION}${glob}) return 0;; esac; return 1; }; m "$p" && echo reached; exit 0`
+    const reaches = (script: string, command: string): boolean => {
+      const run = spawnSync('sh', ['-c', script], { encoding: 'utf8', input: payload(command) })
+      expect(run.status).toBe(0)
+      return run.stdout === 'reached\n'
+    }
+    /** What a call that needs the pattern looks like, the filler words holding none of it. */
+    const callFor = (glob: string, write: (text: string) => string): string => {
+      const pieces = piecesOf(glob).map((piece) => (hasAWord(piece) ? write(piece) : piece))
+      return `run ${pieces.join(' with ')} now`
+    }
+    /** The patterns on the JSON of the payload itself, not on the text of a command (`&"` before the closing quote, `":"(`, `","-`): other specs write those. */
+    const inTheJson = (glob: string): boolean => glob.includes('"')
+    const wordPatterns = (): string[] => patterns().filter((glob) => !inTheJson(glob))
+
+    it('reads the patterns of the line, the same as the line holds them', () => {
+      expect(patterns().length).toBeGreaterThan(40)
+      expect(patterns()).toContain("*'workflow'*'line'*")
+      expect(patterns()).toContain("*'\\n'*")
+      expect(patterns()).toContain('*[Nn][Aa][Tt][Uu][Rr][Ee]*')
+      expect(patterns().map(piecesOf)).toContainEqual(['workflow', 'line'])
+      expect(patterns().map(piecesOf)).toContainEqual(['nature'])
+    })
+
+    it('has fillers that match no pattern, so that a call reaches the guard for the pattern it is written for', () => {
+      expect(reachesTheGuard('run with now')).toBe(false)
+    })
+
+    // One spec per pattern, so that a pattern added to the line is checked without a line added here
+    it.each(wordPatterns().map((glob): [string] => [glob]))('lets %s through as written, and with a quote or a backslash inside its words', (glob) => {
+      const asWritten = (text: string): string => text
+      expect({ trick: 'as written', reached: reaches(alone(glob), callFor(glob, asWritten)) }).toEqual({ trick: 'as written', reached: true })
+      if (!piecesOf(glob).some(hasAWord)) return
+      for (const [trick, write] of Object.entries(TRICKS)) expect({ trick, reached: reaches(alone(glob), callFor(glob, write)) }).toEqual({ trick, reached: true })
+    })
+
+    // Without the copy, the payload alone is what the line matched before: the first two tricks hide a word from a literal pattern, which is the defect
+    it.each(
+      wordPatterns()
+        .filter((glob) => piecesOf(glob).some(hasAWord))
+        .map((glob): [string] => [glob])
+    )('is not matched by %s on the raw payload when a word has a quote or a backslash inside', (glob) => {
+      for (const trick of Object.keys(TRICKS).slice(0, 2)) expect({ trick, reached: reaches(aloneOnTheRawPayload(glob), callFor(glob, TRICKS[trick])) }).toEqual({ trick, reached: false })
+    })
+
+    /** The words a call of this rule is found by: each is written with the trick inside, once, wherever it first stands in the sample. */
+    const written = (command: string, trick: (text: string) => string): string =>
+      [
+        ...new Set(
+          patterns()
+            .flatMap(piecesOf)
+            .flatMap((piece) => piece.match(/[A-Za-z][A-Za-z0-9_-]+/g) ?? [])
+        )
+      ].reduce((text, word) => text.replace(new RegExp(escaped(word), 'i'), (found) => trick(found)), command)
+
+    // The words of each sample are written the way a shell reads as the same word: the guard then refuses the same rule, and the line lets it through
+    it.each(Object.entries(REFUSED).flatMap(([rule, commands]) => commands.map((command): [string, string] => [rule, command])))(
+      '%s: reaches the guard, which still refuses %s, with quotes or a backslash inside its words',
+      (rule, command) => {
+        for (const [trick, write] of Object.entries(TRICKS)) {
+          const quoted = written(command, write)
+          expect({ trick, quoted, reached: reachesTheGuard(quoted), rule: guard(quoted)?.rule }).toEqual({ trick, quoted, reached: true, rule })
+        }
+      }
+    )
+
+    it('still leaves before the guard starts for a call that has quotes and backslashes and none of the words', () => {
+      for (const command of [
+        `git commit -m "fix: it's done"`,
+        `grep -rn 'foo\\.bar' src`,
+        `echo "a \\"quoted\\" word"`,
+        `find . -name '*.ts' -not -path './node_modules/*'`,
+        `sed -i '' 's/a/b/' notes.md`,
+        `jq -r '.[] | .name' f.json`,
+        `npm run test -- --grep "a title"`,
+        `sf workflow 'show'`,
+        `sf ci 'queue' "status"`
+      ]) {
+        expect({ command, reached: reachesTheGuard(command) }).toEqual({ command, reached: false })
+      }
+    })
   })
 })
 

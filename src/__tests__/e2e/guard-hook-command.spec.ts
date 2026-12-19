@@ -22,7 +22,8 @@ describe('the PreToolUse guard hook of .claude/settings.json, run through sh -c'
 
   const payload = (toolCommand: string, cwd: string, extra: Record<string, unknown> = {}) =>
     JSON.stringify({ session_id: 's1', hook_event_name: 'PreToolUse', cwd, tool_name: 'Bash', tool_input: { command: toolCommand }, tool_use_id: 'toolu_1', ...extra })
-  const hook = (input: string, env: NodeJS.ProcessEnv = { CLAUDE_PROJECT_DIR: ROOT }, cwd = ROOT) => spawnSync('sh', ['-c', command], { cwd, encoding: 'utf8', input, env: { ...cleanEnv, ...env } })
+  const hook = (input: string, env: NodeJS.ProcessEnv = { CLAUDE_PROJECT_DIR: ROOT }, cwd = ROOT, shell = 'sh') =>
+    spawnSync(shell, ['-c', command], { cwd, encoding: 'utf8', input, env: { ...cleanEnv, ...env } })
   const decision = (stdout: string) => JSON.parse(stdout).hookSpecificOutput as { hookEventName: string; permissionDecision: string; permissionDecisionReason: string }
 
   beforeAll(async () => {
@@ -81,6 +82,47 @@ describe('the PreToolUse guard hook of .claude/settings.json, run through sh -c'
     const allowed = hook(payload(toolCommand, empty))
     expect(allowed.status).toBe(0)
     expect(allowed.stdout).toBe('')
+  })
+
+  // #1478 — a shell takes the quotes and the backslashes out of a word, so `pol''icy` and `li\ne` are `policy` and `line` to it and to the guard, and to nothing
+  // the filter in front of the guard matched: the real line, under every POSIX shell this machine has, refuses what it let through before
+  describe('a word written with a quote or a backslash inside', () => {
+    const shells = ['sh', 'dash', 'bash'].filter((shell) => spawnSync(shell, ['-c', 'exit 0']).status === 0)
+
+    it('has the shells to run the line under', () => {
+      expect(shells).toContain('sh')
+    })
+
+    describe.each(shells)('under %s', (shell) => {
+      it.each([
+        ['a line sync', "sf workflow li''ne sync", 'never syncs the lines'],
+        ['a line sync, a backslash inside a word', 'sf wor\\kflow line sync', 'never syncs the lines'],
+        ['a line sync, a word in double quotes', 'sf workflow "line" sync', 'never syncs the lines'],
+        ['a line create, every word in single quotes', "'sf' 'workflow' 'line' 'create' --milestone 1.8.0", 'never creates a line'],
+        ['a line create, a quote pair in the verb', "sf workflow line cre''ate --milestone 1.8.0", 'never creates a line'],
+        ['a line move', "sf workflow l'i'ne move 1439 1.8.0", 'never moves a ticket'],
+        ['a line move through node', "node bin/sf.js work''flow line move 1439 1.8.0", 'never moves a ticket'],
+        ['a security choice', "sf secu''rity scan keep", "never chooses the project's dependency scan"],
+        ['the delegation consent', 'sf agents deleg\\ation allow', 'never records the delegation consent'],
+        ['a merge', "gh pr mer''ge 12", 'never merges a pull request'],
+        ['a pull request marked ready', 'gh pr rea\\dy 12', 'never marks a pull request ready'],
+        ['a bypass variable', "SF_WORKFLOW_BYP''ASS_X=1 prog", 'SF_WORKFLOW_BYPASS_X'],
+        ['the skip flag of the local CI', '.claude/skills/sf-workflow/workflow-cli.sh update-status 1 "AI testing" --skip-lo""cal-ci x', '--skip-local-ci'],
+        ['a nature label', "gh issue edit 1 --add-label natu''re:internal", 'nature label']
+      ])('refuses %s in a worktree of an agent', (_name, toolCommand, said) => {
+        const refused = hook(payload(toolCommand, worktree), { CLAUDE_PROJECT_DIR: ROOT }, ROOT, shell)
+
+        expect(refused.status).toBe(0)
+        expect(refused.stderr).toBe('')
+        expect(decision(refused.stdout)).toMatchObject({ permissionDecision: 'deny', permissionDecisionReason: expect.stringContaining(said) })
+      })
+
+      it('refuses an inline interpreter whose name has a quote inside, from the repository root', () => {
+        const refused = hook(payload('no\'\'de -e "x"', ROOT), { CLAUDE_PROJECT_DIR: ROOT }, ROOT, shell)
+
+        expect(decision(refused.stdout)).toMatchObject({ permissionDecision: 'deny', permissionDecisionReason: expect.stringContaining('inline script') })
+      })
+    })
   })
 
   it('refuses a merge from a subagent whatever its directory', () => {
@@ -234,7 +276,14 @@ describe('the PreToolUse guard hook of .claude/settings.json, run through sh -c'
         ['a gh command', 'gh pr view 12'],
         ['a command with a description about loops', 'rg "for loop" src'],
         ['a workflow command that is not a line', 'sf workflow show'],
-        ['the workflow script', '.claude/skills/sf-workflow/workflow-cli.sh status 1106']
+        ['the workflow script', '.claude/skills/sf-workflow/workflow-cli.sh status 1106'],
+        // #1478 — the filter reads a copy without quotes and backslashes too: quoting a word that no pattern needs still starts nothing
+        ['a commit message with quotes', `git commit -m "fix: it's done"`],
+        ['a grep with a backslash and single quotes', `grep -rn 'foo\\.bar' src`],
+        ['a find with a quoted glob', `find . -name '*.ts' -not -path './node_modules/*'`],
+        ['a quoted word of a workflow command', `sf workflow 'show'`],
+        ['quoted words of a gh command', `gh pr "view" 12 --json 'title,body' --jq '.title'`],
+        ['a quoted word of a ci command', `sf ci "queue" 'status'`]
       ])('does not start it for %s', async (_name, toolCommand) => {
         expect(await starts(toolCommand)).toBe(false)
       })
@@ -262,7 +311,15 @@ describe('the PreToolUse guard hook of .claude/settings.json, run through sh -c'
         ['a line sync', 'sf workflow line sync'],
         ['a line create', 'sf workflow line create --milestone 1.8.0'],
         ['a line sync through node', 'node bin/sf.js workflow line sync'],
-        ['a line sync with a double dash', 'sf workflow -- line sync']
+        ['a line sync with a double dash', 'sf workflow -- line sync'],
+        // #1478 — a word with a quote or a backslash inside holds none of the text a pattern names, and the shell runs the command all the same
+        ['a line sync with a quote pair in a word', "sf workflow li''ne sync"],
+        ['a line sync with a backslash in a word', 'sf wor\\kflow line sync'],
+        ['a line create with every word quoted', `'sf' "workflow" 'line' create`],
+        ['a merge with a quote pair in a word', "gh pr mer''ge 12"],
+        ['a bypass with a quote pair in a word', "SF_WORKFLOW_BYP''ASS_X=1 prog"],
+        ['a security choice with a backslash in a word', 'sf secu\\rity scan keep'],
+        ['an interpreter with a quote pair in its name', `no''de -e "x"`]
       ])('starts it for %s', async (_name, toolCommand) => {
         expect(await starts(toolCommand)).toBe(true)
       })
