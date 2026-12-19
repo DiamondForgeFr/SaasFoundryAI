@@ -61,6 +61,41 @@ export async function declareStream(projectRoot: string, name: string, label: st
   }
 }
 
+export type StreamUndeclareState = 'removed' | 'absent' | 'failed'
+
+export interface StreamUndeclareResult {
+  state: StreamUndeclareState
+  /** Why it failed, as one line; `null` otherwise. */
+  message: string | null
+}
+
+/**
+ * Removes the stream `name` from `workflow.lines.streams` of the manifest at `projectRoot` (`line land --stream`, #1440): once its branch is gone, an entry that is
+ * left makes `line list` report a missing stream branch for good. The mirror of `declareStream`, with the same guarantees: the file is written through the locked,
+ * safely-opened path, re-checked inside the lock, left byte for byte when there is nothing to remove (`absent`), and never committed. The other entries, and the
+ * other keys of the manifest, are kept as they are.
+ */
+export async function undeclareStream(projectRoot: string, name: string): Promise<StreamUndeclareResult> {
+  try {
+    await mutateProjectManifestSafe(projectRoot, (manifest) => {
+      const root = manifest as unknown as Record<string, unknown>
+      const workflow = root.workflow
+      if (!isRecord(workflow)) throw new NothingToWrite()
+      const lines = workflow.lines
+      if (!isRecord(lines)) throw new NothingToWrite()
+      const streams = lines.streams
+      if (!Array.isArray(streams)) throw new NothingToWrite()
+      const kept = streams.filter((entry) => !(isRecord(entry) && entry.name === name))
+      if (kept.length === streams.length) throw new NothingToWrite()
+      root.workflow = { ...workflow, lines: { ...lines, streams: kept } }
+    })
+    return { state: 'removed', message: null }
+  } catch (error) {
+    if (error instanceof NothingToWrite) return { state: 'absent', message: null }
+    return { state: 'failed', message: firstLine(error instanceof Error ? error.message : String(error)) || 'the manifest could not be written' }
+  }
+}
+
 export type StreamLabelState = 'created' | 'already' | 'skipped' | 'failed'
 
 export interface StreamLabelResult {
