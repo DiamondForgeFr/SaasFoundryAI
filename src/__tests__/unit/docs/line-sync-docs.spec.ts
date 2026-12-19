@@ -46,7 +46,12 @@ const GUIDES = [
     nothingRebased: 'nothing is rebased, merged or pushed',
     scratch: 'scratch repository',
     reset: 'git reset --hard origin/<branch>',
-    versionNote: 'It needs git 2.38 or later'
+    versionNote: 'It needs git 2.38 or later',
+    unsigned: 'are not signed',
+    cliUnsigned: 'are not signed',
+    mergeFix: 'in merge mode',
+    stackedWords: 'a stack',
+    headingOfCodes: '**The exit codes, and what stops it before anything is pushed.**'
   },
   {
     name: 'the French workflow system guide',
@@ -61,80 +66,131 @@ const GUIDES = [
     nothingRebased: 'rien n’est rebasé, fusionné ni poussé',
     scratch: 'dépôt de travail jetable',
     reset: 'git reset --hard origin/<branch>',
-    versionNote: 'Il faut git 2.38 ou plus récent'
+    versionNote: 'Il faut git 2.38 ou plus récent',
+    unsigned: 'ne sont pas signés',
+    cliUnsigned: 'ne sont pas signés',
+    mergeFix: 'en mode merge',
+    stackedWords: 'une pile',
+    headingOfCodes: '**Les codes de sortie, et ce qui l’arrête avant tout push.**'
   }
 ]
 
-describe.each(GUIDES)('$name', ({ heading, done, cli, cliHeading, prefix, never, nearest, nothingRebased, scratch, reset, versionNote, file }) => {
-  const page = read(file)
-  const text = section(page, heading)
+describe.each(GUIDES)(
+  '$name',
+  ({ heading, done, cli, cliHeading, prefix, never, nearest, nothingRebased, scratch, reset, versionNote, file, unsigned, cliUnsigned, mergeFix, stackedWords, headingOfCodes }) => {
+    const page = read(file)
+    const text = section(page, heading)
 
-  it('has the section, with the command, its options and the dry run', () => {
-    expect(page).toContain(`\n${heading}\n`)
-    expect(text).toContain('sf workflow line sync')
-    expect(text).toContain('`--dry-run`')
-    expect(text).toContain('--timeout 30')
-    expect(text).toContain(nothingRebased)
-  })
+    it('has the section, with the command, its options and the dry run', () => {
+      expect(page).toContain(`\n${heading}\n`)
+      expect(text).toContain('sf workflow line sync')
+      expect(text).toContain('`--dry-run`')
+      expect(text).toContain('--timeout 30')
+      expect(text).toContain(nothingRebased)
+    })
 
-  it('says which lines are never written, and that the cascade goes nearest first', () => {
-    expect(text.split(never).length - 1).toBe(2)
-    expect(text).toContain('`rc-{version}`')
-    expect(text).toContain(`**${nearest}**`)
-  })
+    it('says which lines are never written, and that the cascade goes nearest first', () => {
+      expect(text.split(never).length - 1).toBe(2)
+      expect(text).toContain('`rc-{version}`')
+      expect(text).toContain(`**${nearest}**`)
+    })
 
-  it('names the two modes of `workflow.lines.sync`, and the git version a rebase needs', () => {
-    expect(text).toContain('`workflow.lines.sync`')
-    expect(text).toContain('`rebase`')
-    expect(text).toContain('`merge`')
-    expect(text).toContain('`git rebase --update-refs`')
-    expect(text).toContain(versionNote)
-    expect(text).toContain(`${MIN_GIT_FOR_UPDATE_REFS.major}.${MIN_GIT_FOR_UPDATE_REFS.minor}`)
-  })
+    it('names the two modes of `workflow.lines.sync`, and the git version a rebase needs', () => {
+      expect(text).toContain('`workflow.lines.sync`')
+      expect(text).toContain('`rebase`')
+      expect(text).toContain('`merge`')
+      expect(text).toContain('`git rebase --update-refs`')
+      expect(text).toContain(versionNote)
+      expect(text).toContain(`${MIN_GIT_FOR_UPDATE_REFS.major}.${MIN_GIT_FOR_UPDATE_REFS.minor}`)
+    })
 
-  it('says how a rewrite is pushed: an explicit lease on the commit that was read, never --force, atomic, and a list no option lifts', () => {
-    expect(text).toContain('--force-with-lease=refs/heads/<branch>:<commit>')
-    expect(text).toContain('`--force`')
-    expect(text).toContain('`--atomic`')
-    for (const never of ['`rc-*`', '`workflow.branchNaming.release`']) expect(text).toContain(never)
-  })
+    it('says how a rewrite is pushed: an explicit lease on the commit that was read, never --force, atomic, and a list no option lifts', () => {
+      expect(text).toContain('--force-with-lease=refs/heads/<branch>:<commit>')
+      expect(text).toContain('`--force`')
+      expect(text).toContain('`--atomic`')
+      for (const never of ['`rc-*`', '`workflow.branchNaming.release`']) expect(text).toContain(never)
+    })
 
-  it('says the work is done in a scratch repository, and what it leaves in this clone while it runs', () => {
-    expect(text).toContain(scratch)
-    expect(text).toContain(`\`${PRIVATE_REF_NAMESPACE}/…\``)
-  })
+    it('says the work is done in a scratch repository, and what it leaves in this clone while it runs', () => {
+      expect(text).toContain(scratch)
+      expect(text).toContain(`\`${PRIVATE_REF_NAMESPACE}/…\``)
+    })
 
-  it('says what other clones do after a rebase, and what a conflict does', () => {
-    expect(text).toContain(reset)
-    expect(text).toContain('git rebase --onto origin/<branch> <old commit>')
-    expect(text).toContain('`already`')
-  })
+    it('says what other clones do after a rebase, and what a conflict does', () => {
+      expect(text).toContain(reset)
+      expect(text).toContain('git rebase --onto origin/<branch> <old commit>')
+      expect(text).toContain('`already`')
+    })
 
-  it('names the three exit codes', () => {
-    for (const code of ['`0`', '`1`', '`2`']) expect(text).toContain(`| ${code}`)
-  })
+    it('names the three exit codes', () => {
+      for (const code of ['`0`', '`1`', '`2`']) expect(text).toContain(`| ${code}`)
+    })
 
-  it('names the ticket branches that are left by hand', () => {
-    expect(text).toContain('gh pr list')
-  })
+    it('names the ticket branches that are left by hand', () => {
+      expect(text).toContain('gh pr list')
+    })
 
-  it('is linked from the limits of "Done and review on a line", at an anchor that exists', () => {
-    const limits = section(page, done)
-    expect(limits).toContain('`sf workflow line sync`')
-    expect(limits).toContain(`(#${slug(heading)})`)
-    expect(page).toContain(`\n${heading}\n`)
-  })
+    // #1438 review — what a person has to know to trust the command with ticket branches
+    it('says which heads are rewritten (the naming of the tickets), which are left by hand, and that a stack goes with its base', () => {
+      expect(text).toContain('`workflow.branchNaming`')
+      expect(text).toContain('`feature/{N}-…`')
+      expect(text).toContain('`fix/{N}-…`')
+      expect(text).toContain(stackedWords)
+      expect(text).toContain('`restacked`')
+      expect(text).toContain('`origin/<line>`')
+      expect(text).toContain('500')
+    })
 
-  it('has its entry in the CLI reference, with the usage, and links the guide at an anchor that exists', () => {
-    const reference = read(cli)
-    const entry = section(reference, cliHeading)
-    expect(entry).toContain('sf workflow line sync [--dry-run] [--timeout <s>]')
-    expect(entry).toContain('`--force-with-lease`')
-    for (const code of ['`0`', '`1`', '`2`']) expect(entry).toContain(`| ${code}`)
-    expect(entry).toContain(`(${prefix}#${slug(heading)})`)
-    expect(reference).toMatch(/\| `line sync`\s+\|/)
-  })
-})
+    it('says what a conflict does on a line and on a ticket branch, in each mode, and that a ticket left for you makes the exit status 2', () => {
+      expect(text).toContain('`Left for you`')
+      expect(text).toContain('git rebase --onto origin/<line before> <old commit> <line>')
+      expect(text).toContain(mergeFix)
+      expect(text).toContain('git merge origin/<line before>')
+      expect(text).toContain('git push origin HEAD:<line>')
+    })
+
+    it('says the commits are not signed, and what to do for a line whose ruleset requires signatures', () => {
+      expect(text).toContain(unsigned)
+      expect(text).toContain('`commit.gpgsign`')
+      expect(text).toContain('`merge`')
+    })
+
+    it('says how the default branch is found, that a push under a lease is also the one of a merge, and that a push URL that looks like an option is refused', () => {
+      expect(text).toContain('refs/remotes/origin/HEAD')
+      expect(text).toContain('git ls-remote --symref origin HEAD')
+      expect(text).toContain('git remote set-head origin --auto')
+      expect(text).toContain('`-`')
+    })
+
+    it('says what --timeout bounds, and what it does not', () => {
+      expect(text).toContain('`gh pr list`')
+      expect(text).toContain('`gh api`')
+      expect(text).toContain('30')
+    })
+
+    it('has a heading for the exit codes that says it also lists the one of a clean run', () => {
+      expect(text).toContain(headingOfCodes)
+    })
+
+    it('is linked from the limits of "Done and review on a line", at an anchor that exists', () => {
+      const limits = section(page, done)
+      expect(limits).toContain('`sf workflow line sync`')
+      expect(limits).toContain(`(#${slug(heading)})`)
+      expect(page).toContain(`\n${heading}\n`)
+    })
+
+    it('has its entry in the CLI reference, with the usage, and links the guide at an anchor that exists', () => {
+      const reference = read(cli)
+      const entry = section(reference, cliHeading)
+      expect(entry).toContain('sf workflow line sync [--dry-run] [--timeout <s>]')
+      expect(entry).toContain('`--force-with-lease`')
+      expect(entry).toContain(cliUnsigned)
+      for (const code of ['`0`', '`1`', '`2`']) expect(entry).toContain(`| ${code}`)
+      expect(entry).toContain(`(${prefix}#${slug(heading)})`)
+      expect(reference).toMatch(/\| `line sync`\s+\|/)
+    })
+  }
+)
 
 describe('the usage the CLI prints and the reference', () => {
   it('print the usage line that the reference gives, and the three exit codes', () => {

@@ -247,19 +247,19 @@ sf workflow line sync [--dry-run] [--timeout <s>]
 ```
 
 Bring each line onto the line before it, nearest first (the working branch, milestone +1, milestone +2, the streams), with the open ticket branches that follow a rebased line. `workflow.lines.sync`
-chooses how: `rebase` (default) replays the line with `git rebase --update-refs` and pushes it with an explicit `--force-with-lease`, `merge` merges the line before into it and pushes a fast-forward.
-The release line and the working branch are never written. It prints its plan before it acts, and `--dry-run` stops there.
+chooses how: `rebase` (default) replays the line with `git rebase --update-refs` and pushes it with an explicit `--force-with-lease`, `merge` merges the line before into it and pushes a fast-forward
+under the same lease. The release line and the working branch are never written. It prints its plan before it acts, and `--dry-run` stops there. The commits it replays are not signed.
 
-| Option      | Effect                                                                                   |
-| ----------- | ---------------------------------------------------------------------------------------- |
-| `--dry-run` | Read everything and print the plan; nothing is rebased, merged or pushed                 |
-| `--timeout` | Seconds each call to the ticket tool may take, a whole number from 1 to 600 (default 15) |
+| Option      | Effect                                                                                                                                                                                                                                                     |
+| ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--dry-run` | Read everything and print the plan; nothing is rebased, merged or pushed                                                                                                                                                                                   |
+| `--timeout` | Seconds each call to the ticket tool, to the list of the open pull requests and to the GitHub API may take, a whole number from 1 to 600 (default 15; the GitHub API gets 30 at least). It does not bound git: a fetch and a push have bounds of their own |
 
-| Exit code | Meaning                                                                                                                                                                                                      |
-| --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `0`       | Every line is on the line before it (synced now, or already), or this was a dry run that can go ahead                                                                                                        |
-| `2`       | A rule refused it, or a conflict stopped the cascade at one line: what was pushed before it stays, and a rerun goes on from there                                                                            |
-| `1`       | Misuse, or it could not tell (milestones, open pull requests, a shallow clone, git older than 2.38 in rebase mode), or a step failed (a push refused, a lease lost): a rerun continues from what is in place |
+| Exit code | Meaning                                                                                                                                                                                                                                    |
+| --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `0`       | Every line is on the line before it (synced now, or already), or this was a dry run that can go ahead                                                                                                                                      |
+| `2`       | A rule refused it, a conflict stopped the cascade at one line (what was pushed before it stays, and a rerun goes on from there), or a ticket branch conflicted and was left for you (the line and the others were pushed)                  |
+| `1`       | Misuse, or it could not tell (milestones, open pull requests, the default branch of origin, a shallow clone, git older than 2.38 in rebase mode), or a step failed (a push refused, a lease lost): a rerun continues from what is in place |
 
 The command asks before it runs in Claude Code, and the guard hook refuses a delegated agent every form but `--dry-run`. The work is done in a scratch repository, so this checkout and its local
 branches are never touched. What is never pushed to, how a conflict is reported and what the other clones do afterwards are in
