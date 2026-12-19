@@ -484,7 +484,7 @@ export function resolveLines(input: ResolveInput): LinesReport {
         issue(
           'line-out-of-order',
           `Milestone line "${line.branch}" (${line.release!.milestone.title}) comes before the milestone of the working branch (${working.milestone.title}) in the release order, yet it is listed after "${workingBranch}".`,
-          `Land "${line.branch}" on "${workingBranch}" if it is done, or fix the due date of ${line.release!.milestone.title} or ${working.milestone.title} on the forge so that the order is the one you ship in.`,
+          `Land "${line.branch}" on "${workingBranch}" if it is done (sf workflow line land ${line.release!.version.text}), or fix the due date of ${line.release!.milestone.title} or ${working.milestone.title} on the forge so that the order is the one you ship in.`,
           { branches: [line.branch], milestones: [line.release!.milestone.title, working.milestone.title] }
         )
       )

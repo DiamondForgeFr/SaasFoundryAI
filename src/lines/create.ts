@@ -165,8 +165,8 @@ function baseMissing(base: string, refs: BranchRef[]): ReturnType<typeof refuse>
   )
 }
 
-/** The open milestone of a version, or the refusal that says why none stands for it. */
-function milestoneOf(milestones: MilestoneRead, version: string, settings: LineSettings): { ok: true; milestone: Milestone } | ReturnType<typeof refuse> {
+/** The open milestone of a version, or the refusal that says why none stands for it (`line land`, #1440, refuses exactly what a creation refuses). */
+export function milestoneOf(milestones: MilestoneRead, version: string, settings: LineSettings): { ok: true; milestone: Milestone } | ReturnType<typeof refuse> {
   if (!milestones.ok) {
     if (milestones.reason === 'unsupported' && milestones.remediation === undefined) {
       return refuse(
