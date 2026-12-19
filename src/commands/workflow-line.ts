@@ -4,9 +4,12 @@ import { streamLabelError, type LineCreateRequest } from '../lines/create'
 import { runLineCreate } from '../lines/create-run'
 import { GATE_ACTIONS, GATE_TICKET_PATTERN, renderMilestoneGate, runMilestoneGate, type GateAction, type MilestoneGateRun } from '../lines/gate'
 import { DEFAULT_MILESTONE_TIMEOUT_MS } from '../lines/milestones'
+import type { LineLandRequest } from '../lines/land'
+import { runLineLand } from '../lines/land-run'
 import { runLineMove } from '../lines/move-run'
 import { plainText, renderLines } from '../lines/render'
 import { readLines } from '../lines/resolve'
+import { isPlainBranchName } from '../lines/rewrite'
 import { STREAM_NAME_PATTERN } from '../lines/settings'
 import { runLineSync } from '../lines/sync-run'
 import { parseVersionTitle } from '../lines/version'
@@ -35,6 +38,11 @@ import type { SaaSFoundryManifest } from '../types'
  * `sf workflow line move` (#1439, FR-LINES-008) moves a ticket to the milestone of another line, and its work with it: an open pull request is retargeted, work that was
  * merged on a later line is applied again on the earlier one, work that would ship earlier than its milestone is refused. `0` when the ticket is in the milestone and its
  * work is on its way to the line, `2` when a rule refused it and nothing was changed, `1` for a misuse, an unknown, or a step that failed (every step is idempotent, a rerun finishes).
+ *
+ * `sf workflow line land` (#1440, FR-LINES-009) brings a milestone line, or a stream, onto the working branch once the milestone before it has shipped: it brings the
+ * line current, opens a draft landing pull request and stops (it never merges); run again after the developer merged it, it retargets the pull requests that still
+ * go into the line and deletes the line. `0` when the pull request waits for the merge or the line landed, `2` when a rule refused it and nothing was changed, `1` for
+ * a misuse, an unknown, a conflict of the final update, or a step that failed (a rerun finishes the rest).
  */
 
 /** The longest a call to the ticket tool may be given: past it, nothing a person or a tool polls for is worth waiting on. */
@@ -117,8 +125,28 @@ export const MOVE_USAGE = [
   '  changed. Exit 1: misuse, it could not tell, or a step failed after another succeeded: the report says what is in place, and a rerun finishes the rest.'
 ].join('\n')
 
+export const LAND_USAGE = [
+  'Usage: sf workflow line land <version|branch> [--ticket <id>] [--dry-run] [--timeout <s>]',
+  '       sf workflow line land --stream <name> [--ticket <id>] [--dry-run] [--timeout <s>]',
+  '',
+  '  <version>    The milestone line to land (1.7.0, v1.7.0 or milestone/1.7.0): refused until every milestone before it has shipped and no release line is open',
+  '  --stream     The stream to bring back onto the working branch, the same way (a stream is outside the release order)',
+  '  --ticket     Names a ticket in the title of the landing pull request (chore(#<id>): land ...); none is required',
+  '  --dry-run    Read everything and print the plan: nothing is rebased, pushed, opened, retargeted or deleted',
+  `  --timeout    Seconds each call to the ticket tool and to the GitHub API may take, 1 to ${MAX_TIMEOUT_SECONDS} (default ${DEFAULT_MILESTONE_TIMEOUT_MS / 1000}, and 30 for the GitHub API); a call that is not done is reported, not waited for.`,
+  '               It does not bound git: a fetch and a push have a bound of their own (120 s), a rebase 10 minutes',
+  '',
+  '  The command never merges and never writes the working branch, which a pull request protects. Run it, merge the landing pull request it opens (a draft) with the',
+  '  method it names (workflow.lines.land: a merge commit, or a rebase), then run it again: it checks the merge, retargets the pull requests that still go into the',
+  '  line to the working branch, and deletes the line (with a lease on the commit it checked). The final update of the line on the working branch is a rebase, or a',
+  '  merge when workflow.lines.sync is merge, pushed with a lease from a scratch repository: this checkout and its branches are not touched.',
+  '  Exit 0: the landing pull request is open and waits for your merge, the line landed and is deleted (or was), or the plan was printed (--dry-run). Exit 2: a rule',
+  '  refused it and nothing was changed (a milestone before it is open, a release line is open, the release is not merged back, a rule of the forge refuses the',
+  '  push or the deletion, the line grew after its merge). Exit 1: misuse, it could not tell, the final update conflicts, or a step failed (a rerun finishes the rest).'
+].join('\n')
+
 /** What `sf workflow line` and `sf workflow line help` print: every subcommand, the one that lists first. */
-export const LINE_HELP = `${LINE_USAGE}\n\n${GATE_USAGE}\n\n${CREATE_USAGE}\n\n${SYNC_USAGE}\n\n${MOVE_USAGE}`
+export const LINE_HELP = `${LINE_USAGE}\n\n${GATE_USAGE}\n\n${CREATE_USAGE}\n\n${SYNC_USAGE}\n\n${MOVE_USAGE}\n\n${LAND_USAGE}`
 
 export interface LineListOptions {
   json: boolean
@@ -387,6 +415,97 @@ export function parseMoveArgs(args: string[]): ParsedMoveArgs {
   return { ok: true, options: { ticket, milestone, dryRun, timeoutSeconds } }
 }
 
+export interface LineLandOptions {
+  request: LineLandRequest
+  /** The ticket named in the title of the landing pull request; none is required. */
+  ticket?: string
+  dryRun: boolean
+  timeoutSeconds: number
+}
+
+export type ParsedLandArgs = { ok: true; options: LineLandOptions } | { ok: false; error: string; usage: boolean }
+
+/**
+ * The arguments after `sf workflow line land`: a version or the name of a branch, or `--stream <name>`, with `--ticket`, `--dry-run` and `--timeout` in any
+ * order. A version, a branch name and a stream name are checked here, so that a misuse is known before git or the ticket tool is asked anything.
+ */
+export function parseLandArgs(args: string[]): ParsedLandArgs {
+  const fail = (error: string, usage = false): ParsedLandArgs => ({ ok: false, error, usage })
+  let dryRun = false
+  let timeoutSeconds = DEFAULT_MILESTONE_TIMEOUT_MS / 1000
+  let stream: string | undefined
+  let ticket: string | undefined
+  const positional: string[] = []
+  for (let index = 0; index < args.length; ) {
+    const arg = args[index]
+    const named = (name: string): boolean => arg === name || arg.startsWith(`${name}=`)
+    if (arg === '--dry-run') {
+      dryRun = true
+      index += 1
+    } else if (named('--timeout')) {
+      const { value, used } = optionValue(args, index, '--timeout')
+      index += used
+      const seconds = parseTimeout(value)
+      if (seconds === null) return fail(`--timeout takes a whole number of seconds from 1 to ${MAX_TIMEOUT_SECONDS}, got ${value === undefined ? 'nothing' : JSON.stringify(value)}.`)
+      timeoutSeconds = seconds
+    } else if (named('--stream') || named('--ticket')) {
+      const name = named('--stream') ? '--stream' : '--ticket'
+      const { value, used } = optionValue(args, index, name)
+      index += used
+      if (value === undefined || value === '') return fail(`${name} takes a value, got ${value === undefined ? 'nothing' : JSON.stringify(value)}.`)
+      if (name === '--stream') {
+        if (stream !== undefined) return fail('--stream was given twice: land one line at a time.', true)
+        stream = value
+      } else {
+        if (!MOVE_TICKET_PATTERN.test(value)) return fail(`--ticket takes the number of a ticket, such as 1440, got ${JSON.stringify(value)}.`)
+        ticket = value
+      }
+    } else if (arg.startsWith('-')) {
+      return fail(`Unknown option for \`sf workflow line land\`: ${arg}`, true)
+    } else {
+      positional.push(arg)
+      index += 1
+    }
+  }
+  const common = { ...(ticket === undefined ? {} : { ticket }), dryRun, timeoutSeconds }
+  if (stream !== undefined) {
+    if (positional.length > 0) return fail('--stream names the line: give it no version or branch as well.', true)
+    if (!STREAM_NAME_PATTERN.test(stream)) {
+      return fail(`${JSON.stringify(stream)} is not a stream name: use lower-case letters and digits, joined by one ".", "_" or "-", such as skylode or skylode-2.`)
+    }
+    return { ok: true, options: { request: { kind: 'stream', name: stream }, ...common } }
+  }
+  if (positional.length === 0) return fail('Name the line to land: a version (1.7.0), the branch of a line (milestone/1.7.0) or --stream <name>.', true)
+  if (positional.length > 1) return fail(`Unexpected argument for \`sf workflow line land\`: ${positional[1]}`, true)
+  const [target] = positional
+  if (parseVersionTitle(target) !== null) return { ok: true, options: { request: { kind: 'milestone', version: target }, ...common } }
+  if (!isPlainBranchName(target)) return fail(`${JSON.stringify(target)} is neither a version nor a branch name: name the version of the milestone, such as 1.7.0, or its branch.`)
+  return { ok: true, options: { request: { kind: 'branch', branch: target }, ...common } }
+}
+
+/**
+ * `sf workflow line land …`: prepares the line, opens the draft landing pull request and stops; run again after the developer merged it, it retargets what
+ * still goes into the line and deletes it. Sets `process.exitCode`: 0 when the pull request waits for the merge, the line landed, or the plan was printed,
+ * 2 when a rule refused it and nothing was changed, 1 for a misuse, an unknown, a conflict of the final update, or a step that failed (a rerun finishes).
+ */
+async function workflowLineLand(manifest: SaaSFoundryManifest, args: string[], projectRoot: string): Promise<void> {
+  const parsed = parseLandArgs(args)
+  if (!parsed.ok) {
+    console.error(chalk.red(`\n❌ ${plainText(parsed.error)}\n`))
+    if (parsed.usage) console.error(`${LAND_USAGE}\n`)
+    process.exitCode = 1
+    return
+  }
+
+  const { options } = parsed
+  try {
+    process.exitCode = await runLineLand({ projectRoot, manifest, request: options.request, ticket: options.ticket, dryRun: options.dryRun, timeoutMs: options.timeoutSeconds * 1000 })
+  } catch (error) {
+    console.error(chalk.red(`\n❌ The line could not be landed: ${plainText(error instanceof Error ? error.message : String(error))}\n`))
+    process.exitCode = 1
+  }
+}
+
 /**
  * `sf workflow line move …`: reads the ticket, its pull requests and the line of the milestone, prints what it is about to do, then does it step by step.
  * Sets `process.exitCode`: 0 when the ticket is in the milestone and its work is on its way to the line, 2 when a rule refused it and nothing was changed,
@@ -517,6 +636,10 @@ export async function workflowLine(manifest: SaaSFoundryManifest, args: string[]
   }
   if (args[0] === 'move') {
     await workflowLineMove(manifest, args.slice(1), projectRoot)
+    return
+  }
+  if (args[0] === 'land') {
+    await workflowLineLand(manifest, args.slice(1), projectRoot)
     return
   }
 

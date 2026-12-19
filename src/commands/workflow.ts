@@ -139,6 +139,8 @@ function showUsage() {
   console.log('      [--dry-run] [--timeout <s>]  Print the plan and change nothing, or a time limit per call')
   console.log('  line move <ticket> <ver>    Move a ticket to the line of another milestone: retarget its open pull request, or apply its merged work again (exit 0, 2 refused, 1 failed)')
   console.log('      [--dry-run] [--timeout <s>]  Print the plan and change nothing, or a time limit per call')
+  console.log('  line land <ver|branch>      Land a line on the working branch through a draft pull request you merge, then retarget its pull requests and delete it (exit 0, 2 refused, 1 failed)')
+  console.log('      [--stream <name>] [--ticket <id>] [--dry-run] [--timeout <s>]  A stream instead of a version, a ticket for the title, print the plan and change nothing, or a time limit per call')
   console.log('  save <name>                 Save as global template')
   console.log()
   console.log(chalk.bold('Global template commands:'))
