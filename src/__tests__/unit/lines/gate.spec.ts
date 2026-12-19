@@ -95,7 +95,7 @@ describe('judgeMilestoneGate', () => {
     it('names the next milestone in the release order in the move instruction', () => {
       const [move] = judge({ openTickets: tickets(ticket('1450')) }).waysOut
 
-      expect(move.instruction).toBe('Move it to the next milestone, v1.7.0: workflow-cli.sh milestone assign <ticket> v1.7.0')
+      expect(move.instruction).toBe('Move it to the next milestone, v1.7.0: sf workflow line move <ticket> v1.7.0')
     })
 
     it('reads the release order from the due dates, not from the titles', () => {
@@ -108,7 +108,7 @@ describe('judgeMilestoneGate', () => {
     it('names no next milestone when none comes after: another milestone, then', () => {
       const [move] = judge({ milestones: milestonesRead(milestone('v1.6.0', '2026-12-31')), openTickets: tickets(ticket('1')) }).waysOut
 
-      expect(move.instruction).toBe('Move it to another milestone: workflow-cli.sh milestone assign <ticket> <another milestone>')
+      expect(move.instruction).toBe('Move it to another milestone: sf workflow line move <ticket> <version>')
     })
 
     it('skips a milestone that comes before, a closed one, a stream one and a version with two open milestones', () => {
@@ -138,7 +138,7 @@ describe('judgeMilestoneGate', () => {
 
       const [move] = judge({ milestones, openTickets: tickets(ticket('1')) }).waysOut
 
-      expect(move.instruction).toBe('Move it to the next milestone, v1.8.0: workflow-cli.sh milestone assign <ticket> v1.8.0')
+      expect(move.instruction).toBe('Move it to the next milestone, v1.8.0: sf workflow line move <ticket> v1.8.0')
     })
 
     it('quotes, in the command that asks again, a branch the shell would split, and drops what a terminal would act on', () => {
@@ -313,7 +313,7 @@ describe('renderMilestoneGate', () => {
     expect(text).toContain('  #1450  Fix the gate  https://example.test/issues/1450')
     expect(text).toContain('  #1451  Document it\n')
     expect(text).toContain('For each ticket, one of:')
-    expect(text).toContain('  move    Move it to the next milestone, v1.7.0: workflow-cli.sh milestone assign <ticket> v1.7.0')
+    expect(text).toContain('  move    Move it to the next milestone, v1.7.0: sf workflow line move <ticket> v1.7.0')
     expect(text).toContain('  cancel  Cancel it in the ticket tool')
     expect(text).toContain('  finish  Finish it: deliver it through the workflow until it is Done.')
     expect(text).toContain('→ Move, cancel or finish each of them, then run the gate again: sf workflow line gate freeze 1.6.0')

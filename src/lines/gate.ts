@@ -184,9 +184,10 @@ function excludedTickets(tickets: OpenTicket[], releaseTicket: string | undefine
 function waysOut(next: string | null): WayOut[] {
   // `next` is the title of a milestone that names a version, so it holds letters, digits and `.`, `-`, `+` only: no shell reads it
   const moveTo = next === null ? 'another milestone' : `the next milestone, ${plainText(next)}`
-  const target = next === null ? '<another milestone>' : plainText(next)
+  const target = next === null ? '<version>' : plainText(next)
+  // `line move` changes the milestone and takes the work of the ticket to the line of that milestone (#1439): `milestone assign` alone leaves it on the line it was on
   return [
-    { kind: 'move', instruction: `Move it to ${moveTo}: workflow-cli.sh milestone assign <ticket> ${target}` },
+    { kind: 'move', instruction: `Move it to ${moveTo}: sf workflow line move <ticket> ${target}` },
     { kind: 'cancel', instruction: 'Cancel it in the ticket tool (on GitHub, close it as not planned): a cancelled ticket is no longer open.' },
     { kind: 'finish', instruction: 'Finish it: deliver it through the workflow until it is Done.' }
   ]
