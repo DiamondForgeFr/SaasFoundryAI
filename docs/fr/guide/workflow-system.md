@@ -745,7 +745,8 @@ sf workflow line move 1439 1.8.0 --timeout 30 # secondes dont chaque appel à l'
 la milestone est la milestone active. `--timeout` borne les appels à l’outil de tickets et à la forge, pas git : un fetch et un push ont leurs propres bornes.
 
 **Ce qu’elle fait** dépend de l’endroit où se trouve le travail du ticket. Le travail se retrouve par son contenu (`workflow-cli.sh work-present`), sur la plus ancienne ligne qui le contient : une
-ligne rebasée depuis la fusion répond donc quand même.
+ligne rebasée depuis la fusion répond donc quand même. Les pull requests du ticket sont listées sur le dépôt, 1 000 au plus : quand autant reviennent, celle du ticket peut être au-delà, et la commande
+dit qu’elle ne peut pas répondre (code de sortie 1) au lieu de ne déplacer que la milestone.
 
 | Le travail du ticket                                                                                               | Ce que fait la commande                                                                                                                                                                                                                                                                                    |
 | ------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -770,8 +771,12 @@ jamais déplacé), jamais avec `--force`, et jamais vers une ligne, la branche d
 
 **Le ticket et ses enfants.**
 
-- Un ticket fermé ou en Done repasse en AI testing (`workflow-cli.sh update-status`, qui rouvre l’issue quand elle quitte Done), pour que la porte de la milestone le compte à nouveau : son travail est
-  de nouveau dans une pull request. Un refus de cette transition (une garde regarde la branche sur laquelle elle s’exécute) est rapporté avec la commande à lancer à la main.
+- Un ticket fermé ou en Done repasse en AI testing, pour que la porte de la milestone le compte à nouveau : son travail est de nouveau dans une pull request. La milestone est posée d’abord, puis le
+  ticket est rouvert : `workflow-cli.sh update-status` s’exécute depuis un worktree du dossier temporaire qui a la nouvelle branche extraite au commit poussé, parce que les gardes de ce statut
+  regardent la branche sur laquelle elles s’exécutent (depuis ce checkout, elles trouveraient la tête fusionnée à côté de la nouvelle branche, ou la branche d’un autre ticket, et refuseraient).
+  L’adaptateur rouvre une issue fermée dès que le statut visé n’est pas Done, et la commande relit l’issue : une étape qui la laisse fermée a échoué. Une branche locale de ce nom que ce clone a déjà
+  n’est utilisée que si elle est au commit poussé, et n’est jamais déplacée. Un refus de cette transition laisse le travail, la milestone et le commentaire en place, et est rapporté avec la commande à
+  lancer à la main : relancez le déplacement, il termine le reste.
 - Les enfants ouverts qui atterrissent sur la branche du ticket (`nature:bundled-pr`) changent de milestone avec lui. Les autres enfants gardent la leur et sont listés : chacun a sa propre ligne.
 - Un commentaire sur le ticket consigne le déplacement. C’est au mieux : un commentaire qui ne peut pas être posté est un avertissement, pas un échec.
 

@@ -102,6 +102,11 @@ export interface WorkflowCliCallOptions {
   env?: NodeJS.ProcessEnv
   /** Bounds a call to the ticket tool; `work-present` reads git as well and is given at least `PRESENCE_TIMEOUT_MS`. */
   timeoutMs: number
+  /**
+   * A file with the `mergedPullRequests` of the facts of the ticket (`work-present --merged-from`): the lines are asked one after the other, and each answer would
+   * list the merged pull requests of the whole repository again.
+   */
+  mergedFile?: string
 }
 
 const scriptOf = (projectRoot: string): string => path.join(projectRoot, WORKFLOW_SKILL_DIR, 'workflow-cli.sh')
@@ -146,7 +151,7 @@ export async function readTicketFacts(projectRoot: string, ticket: string, optio
 export async function readPresence(projectRoot: string, ticket: string, branch: string, options: WorkflowCliCallOptions): Promise<LinePresence> {
   const script = scriptOf(projectRoot)
   if (!existsSync(script)) return { branch, verdict: 'unknown' }
-  const outcome = await runWorkflowCli(script, ['work-present', ticket, branch], {
+  const outcome = await runWorkflowCli(script, ['work-present', ticket, branch, ...(options.mergedFile === undefined ? [] : ['--merged-from', options.mergedFile])], {
     cwd: projectRoot,
     env: options.env ?? process.env,
     timeoutMs: Math.max(options.timeoutMs, PRESENCE_TIMEOUT_MS),

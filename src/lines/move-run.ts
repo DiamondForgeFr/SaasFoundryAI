@@ -25,7 +25,7 @@ import {
   type LinePresence
 } from './move'
 import { PRESENCE_TIMEOUT_MS, readPresenceUpTo, readTicketFacts } from './move-facts'
-import { fetchPushed, moveGitReads, withDetachedWorktree } from './move-git'
+import { fetchPushed, moveGitReads, withBranchWorktree, withDetachedWorktree } from './move-git'
 import { renderMoveOutcome, renderMovePlan, renderMoveRefusal, type MoveStepResult } from './move-render'
 import { firstGithubRepository, type GhApi } from './protection'
 import { plainText } from './render'
@@ -163,7 +163,18 @@ export async function runLineMove(options: LineMoveRunOptions, deps: LineMoveDep
   const patterns = deliveryPatterns(manifest)
   const replacementOf = (head: string): boolean => facts.mergedPullRequests.some((merged) => moveBranchName(merged.head, parsedVersion.text) === head)
   const needsPresence = facts.mergedPullRequests.length > 0 && facts.openPullRequests.every((pr) => replacementOf(pr.head))
-  const presence: LinePresence[] | null = needsPresence ? await readPresenceUpTo(projectRoot, ticket, order, { env, timeoutMs }) : null
+  let presence: LinePresence[] | null = null
+  if (needsPresence) {
+    // the merged pull requests were read with the facts: each line is asked about them, and none asks the forge for the list of the repository again
+    const holder = mkdtempSync(path.join(deps.tempRoot ?? tmpdir(), 'sf-line-move-facts-'))
+    try {
+      const mergedFile = path.join(holder, 'merged.json')
+      writeFileSync(mergedFile, JSON.stringify(facts.mergedPullRequests))
+      presence = await readPresenceUpTo(projectRoot, ticket, order, { env, timeoutMs, mergedFile })
+    } finally {
+      rmSync(holder, { recursive: true, force: true })
+    }
+  }
 
   // ---- what to do about it
   const gitReads = moveGitReads(projectRoot, git)
@@ -300,15 +311,18 @@ async function runSteps(context: StepsContext): Promise<number> {
     }
   }
 
+  /** The commit the new branch is at on origin: the one this run pushed, or the one a rerun finds. */
+  const pushedSha = (): string | null => {
+    if (trialSha !== null) return trialSha
+    if (plan.branch === null) return null
+    const found = originSha(projectRoot, plan.branch.name, { env })
+    return found.ok ? found.sha : null
+  }
+
   const pullRequest = async (): Promise<MoveStepResult> => {
     if (plan.branch === null || line === null) return { id: 'pull-request', state: 'skipped', detail: 'no pull request to open' }
     if (plan.replacement !== null) return { id: 'pull-request', state: 'already', detail: `pull request #${plan.replacement.number} goes from ${plan.branch.name} into ${line} already` }
-    const sha =
-      trialSha ??
-      (() => {
-        const found = originSha(projectRoot, plan.branch.name, { env })
-        return found.ok ? found.sha : null
-      })()
+    const sha = pushedSha()
     if (sha === null) return { id: 'pull-request', state: 'failed', detail: `${plan.branch.name} is not a commit this clone knows: fetch origin, then run the command again` }
     const opened = await withDetachedWorktree(projectRoot, sha, (dir) => call(['create-pr', ticket, '--draft', '--head', plan.branch!.name, '--base', line], dir), { env, tempRoot: deps.tempRoot })
     if (!opened.ok) return { id: 'pull-request', state: 'failed', detail: `no checkout to open the pull request from: ${opened.error}` }
@@ -318,11 +332,63 @@ async function runSteps(context: StepsContext): Promise<number> {
     return { id: 'pull-request', state: 'done', detail: `draft pull request from ${plan.branch.name} into ${line} opened${url === undefined ? '' : `: ${url}`}` }
   }
 
+  /** Whether the issue of the ticket is open on the forge, as the ticket tool reads it; `null` when it cannot be told. */
+  const issueIsOpen = async (): Promise<boolean | null> => {
+    const outcome = await call(['get-ticket', ticket, '--json'])
+    if (outcome.kind !== 'exit' || outcome.code !== 0) return null
+    try {
+      const state = (JSON.parse(outcome.stdout) as { state?: unknown }).state
+      const normalised = typeof state === 'string' ? state.trim().toLowerCase() : ''
+      return normalised === 'open' ? true : normalised === 'closed' ? false : null
+    } catch {
+      return null
+    }
+  }
+
+  let reopenFailed = false
   const reopen = async (): Promise<MoveStepResult> => {
-    const outcome = await call(['update-status', ticket, plan.reopenStatus])
-    if (outcome.kind === 'exit' && outcome.code === 0) return { id: 'ticket', state: 'done', detail: `#${ticket} reopened and moved to ${plan.reopenStatus}` }
-    todo.push(`Move the ticket yourself, from the checkout of its branch: workflow-cli.sh update-status ${ticket} "${plan.reopenStatus}" (the guards of that status look at the branch they run on).`)
-    return { id: 'ticket', state: 'failed', detail: said(outcome) }
+    // What the guards of AI Testing read is the branch they run on, so the call is made from a worktree on the new branch, at the commit that was pushed: from the checkout of
+    // the developer they would find the merged head next to the new branch (several branches), another ticket's branch, or the branch of an agent, and refuse
+    const branchName = plan.branch?.name ?? null
+    const byHand = (): void => {
+      reopenFailed = true
+      const command = `workflow-cli.sh update-status ${ticket} ${shellWord(plan.reopenStatus)}`
+      todo.push(
+        branchName === null
+          ? `Move the ticket yourself: ${command}.`
+          : `Move the ticket yourself, from a checkout of its branch (the guards of that status look at the branch they run on): git fetch origin, then git worktree add <a new folder> ${shellWord(branchName)}, then, in that folder, ${command}.`
+      )
+    }
+    const sha = pushedSha()
+    if (branchName !== null && sha === null) {
+      byHand()
+      return { id: 'ticket', state: 'failed', detail: `${branchName} is not a commit this clone knows: fetch origin, then run the command again` }
+    }
+    const made =
+      branchName !== null && sha !== null
+        ? await withBranchWorktree(projectRoot, branchName, sha, (dir) => call(['update-status', ticket, plan.reopenStatus], dir), { env, tempRoot: deps.tempRoot })
+        : { ok: true as const, value: await call(['update-status', ticket, plan.reopenStatus]) }
+    if (!made.ok) {
+      byHand()
+      return { id: 'ticket', state: 'failed', detail: `no checkout of ${branchName} to move the ticket from: ${made.error}` }
+    }
+    const outcome = made.value
+    if (outcome.kind !== 'exit' || outcome.code !== 0) {
+      byHand()
+      return { id: 'ticket', state: 'failed', detail: said(outcome) }
+    }
+    // the status moved: the issue must be open too, because the milestone gate counts open tickets only
+    const open = await issueIsOpen()
+    if (open !== true) {
+      reopenFailed = true
+      todo.push(`Reopen the issue yourself: gh issue reopen ${ticket}.`)
+      return {
+        id: 'ticket',
+        state: 'failed',
+        detail: open === false ? `#${ticket} is at ${plan.reopenStatus} but its issue is still closed` : `#${ticket} is at ${plan.reopenStatus}, and whether its issue is open could not be read back`
+      }
+    }
+    return { id: 'ticket', state: 'done', detail: `#${ticket} reopened and moved to ${plan.reopenStatus}` }
   }
 
   const milestone = async (): Promise<MoveStepResult> => {
@@ -361,7 +427,8 @@ async function runSteps(context: StepsContext): Promise<number> {
         `- Work: ${plan.work}`,
         ...(plan.target.line === null ? [] : [`- Line: ${plan.source === null ? 'none' : plan.source} → ${plan.target.line}`]),
         ...(plan.branch === null ? [] : [`- Branch: ${plan.branch.name}`]),
-        ...(plan.children.moving.length > 0 ? [`- Bundled children moved with it: ${plan.children.moving.map((child) => `#${child.number}`).join(', ')}`] : [])
+        ...(plan.children.moving.length > 0 ? [`- Bundled children moved with it: ${plan.children.moving.map((child) => `#${child.number}`).join(', ')}`] : []),
+        ...(reopenFailed ? [`- Still to do: the ticket is not reopened yet (workflow-cli.sh update-status ${ticket} ${shellWord(plan.reopenStatus)}, from a checkout of its branch).`] : [])
       ].join('\n')
       writeFileSync(file, `${body}\n`)
       const outcome = await call(['comment', ticket, file])
@@ -374,8 +441,9 @@ async function runSteps(context: StepsContext): Promise<number> {
   }
 
   const runners: Record<string, () => Promise<MoveStepResult> | MoveStepResult> = { retarget, branch, 'pull-request': pullRequest, ticket: reopen, milestone, children, comment }
-  // the work comes first, and nothing that moves the ticket follows a step of it that failed: a ticket in the new milestone with its work on the old line is the state this command exists to prevent
-  const work = new Set(['retarget', 'branch', 'pull-request', 'ticket'])
+  // the work comes first, and nothing that moves the ticket follows a step of it that failed: a ticket in the new milestone with its work on the old line is the state this command exists to prevent.
+  // The reopening is not of the work: it comes after the milestone, and a refused one leaves the work and the milestone where they are, with the command to run by hand: the rerun finishes it
+  const work = new Set(['retarget', 'branch', 'pull-request'])
   for (const step of plan.steps) {
     if (blocked !== null && step.id !== 'comment') {
       results.push({ id: step.id, state: 'skipped', detail: `not attempted: ${blocked}` })

@@ -724,7 +724,8 @@ sf workflow line move 1439 1.8.0 --timeout 30 # seconds each call to the ticket 
 milestone is the active one. `--timeout` bounds the calls to the ticket tool and the forge, not git: a fetch and a push have a bound of their own.
 
 **What it does** depends on where the work of the ticket is. The work is found by its content (`workflow-cli.sh work-present`), on the earliest line that holds it, so a line that was rebased since the
-merge still answers.
+merge still answers. The pull requests of the ticket are listed from the repository, 1,000 at most: when that many come back, the one of the ticket may be beyond them, and the command says it cannot
+tell (exit status 1) instead of moving the milestone alone.
 
 | The work of the ticket                                                                                | What the command does                                                                                                                                                                                                                                                                     |
 | ----------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -748,8 +749,11 @@ this checkout, its branch and its files are not touched.
 
 **The ticket and its children.**
 
-- A ticket that is closed or Done goes back to AI testing (`workflow-cli.sh update-status`, which reopens the issue when it leaves Done), so that the milestone gate counts it again: its work is in a
-  pull request again. A refusal of that transition (a guard looks at the branch it runs on) is reported with the command to run by hand.
+- A ticket that is closed or Done goes back to AI testing, so that the milestone gate counts it again: its work is in a pull request again. The milestone is set first, then the ticket is reopened:
+  `workflow-cli.sh update-status` runs from a worktree of the temporary directory that has the new branch checked out at the pushed commit, because the guards of that status look at the branch they
+  run on (from this checkout they would find the merged head next to the new branch, or another ticket's branch, and refuse). The adapter reopens a closed issue whenever the status it moves to is not
+  Done, and the command reads the issue back: a step that leaves it closed has failed. A local branch of that name that this clone already has is used only when it is at the pushed commit, and is
+  never moved. A refusal of that transition leaves the work, the milestone and the comment in place, and is reported with the command to run by hand: run the move again and it finishes the rest.
 - The open children that land on the branch of the ticket (`nature:bundled-pr`) change milestone with it. The other children keep theirs and are listed: each has its own line.
 - A comment on the ticket records the move. It is best effort: a comment that cannot be posted is a warning, not a failure.
 

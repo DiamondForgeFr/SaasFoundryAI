@@ -1,7 +1,7 @@
 import { existsSync } from 'fs'
 
 import type { MoveMergedPullRequest } from '../../../lines/move'
-import { fetchPushed, moveGitReads, patchIdsOf, withDetachedWorktree } from '../../../lines/move-git'
+import { fetchPushed, moveGitReads, patchIdsOf, withBranchWorktree, withDetachedWorktree } from '../../../lines/move-git'
 import { linesRepo, type LinesRepo } from '../../helpers/lines-git-fixture'
 
 // #1439 — the git side of `sf workflow line move`, on a real repository with a real (bare) origin. What it reads is the refs of origin as the clone holds them:
@@ -234,6 +234,113 @@ describe('the git side of sf workflow line move (#1439)', () => {
       expect(await withDetachedWorktree(fixture.dir, 'develop', async () => 'x', options())).toEqual({ ok: false, error: '"develop" is not a full commit name' })
       expect(await withDetachedWorktree(fixture.dir, '--detach', async () => 'x', options())).toMatchObject({ ok: false })
       expect(await withDetachedWorktree(fixture.dir, 'f'.repeat(40), async () => 'x', options())).toMatchObject({ ok: false })
+    })
+  })
+
+  // the guards of AI Testing look at the branch they run on: the checkout the ticket is reopened from is on the new branch, at the commit that was pushed
+  describe('withBranchWorktree', () => {
+    const worktrees = (): number =>
+      git(['worktree', 'list', '--porcelain'])
+        .split('\n')
+        .filter((entry) => entry.startsWith('worktree ')).length
+    const heads = (): string => git(['for-each-ref', '--format=%(refname) %(objectname)', 'refs/heads'])
+    /** The new branch as the move leaves it: pushed to origin, and not a branch of this clone. */
+    const pushedOnly = (): string => {
+      const made = branchWith('feature/42-thing-1.7.0', 'develop', 'ticket.txt')
+      git(['branch', '-q', '-D', 'feature/42-thing-1.7.0'])
+      return made
+    }
+
+    it('runs on a local branch of that name, not detached, at the commit; then removes the worktree and the branch it made', async () => {
+      const made = pushedOnly()
+      const before = heads()
+      let seen = ''
+      const result = await withBranchWorktree(
+        fixture.dir,
+        'feature/42-thing-1.7.0',
+        made,
+        async (dir) => {
+          seen = dir
+          expect(git(['symbolic-ref', '--short', '-q', 'HEAD'], dir)).toBe('feature/42-thing-1.7.0')
+          expect(git(['rev-parse', 'HEAD'], dir)).toBe(made)
+          expect(git(['status', '--porcelain'], dir)).toBe('')
+          return 'used'
+        },
+        options()
+      )
+      expect(result).toEqual({ ok: true, value: 'used' })
+      expect(existsSync(seen)).toBe(false)
+      expect(worktrees()).toBe(1)
+      expect(heads()).toBe(before)
+      expect(git(['rev-parse', '--abbrev-ref', 'HEAD'])).toBe('develop')
+      expect(git(['status', '--porcelain'])).toBe('')
+    })
+
+    it('removes the branch it made when what runs in it throws, and passes the failure on', async () => {
+      const made = pushedOnly()
+      const before = heads()
+      await expect(
+        withBranchWorktree(
+          fixture.dir,
+          'feature/42-thing-1.7.0',
+          made,
+          async () => {
+            throw new Error('update-status failed')
+          },
+          options()
+        )
+      ).rejects.toThrow('update-status failed')
+      expect(worktrees()).toBe(1)
+      expect(heads()).toBe(before)
+    })
+
+    it('uses a local branch of that name that is at the commit as it is, and leaves it there', async () => {
+      const made = pushedOnly()
+      git(['branch', 'feature/42-thing-1.7.0', made])
+      const before = heads()
+      const result = await withBranchWorktree(fixture.dir, 'feature/42-thing-1.7.0', made, async (dir) => git(['symbolic-ref', '--short', '-q', 'HEAD'], dir), options())
+      expect(result).toEqual({ ok: true, value: 'feature/42-thing-1.7.0' })
+      expect(heads()).toBe(before)
+      expect(worktrees()).toBe(1)
+    })
+
+    it('never moves a local branch of that name that is at another commit: it is refused', async () => {
+      const made = pushedOnly()
+      git(['branch', 'feature/42-thing-1.7.0', 'develop'])
+      const before = heads()
+      let ran = false
+      const result = await withBranchWorktree(
+        fixture.dir,
+        'feature/42-thing-1.7.0',
+        made,
+        async () => {
+          ran = true
+          return 'x'
+        },
+        options()
+      )
+      expect(result).toMatchObject({ ok: false, error: expect.stringContaining('is left as it is') })
+      expect(ran).toBe(false)
+      expect(heads()).toBe(before)
+      expect(worktrees()).toBe(1)
+    })
+
+    it('refuses a branch another checkout has, and leaves the branch and that checkout alone', async () => {
+      const made = pushedOnly()
+      git(['branch', 'feature/42-thing-1.7.0', made])
+      git(['switch', '-q', 'feature/42-thing-1.7.0'])
+      const result = await withBranchWorktree(fixture.dir, 'feature/42-thing-1.7.0', made, async () => 'x', options())
+      expect(result).toMatchObject({ ok: false })
+      expect(git(['rev-parse', '--abbrev-ref', 'HEAD'])).toBe('feature/42-thing-1.7.0')
+      expect(worktrees()).toBe(1)
+    })
+
+    it('refuses what is not a full commit name, and a name that is no plain branch', async () => {
+      const made = pushedOnly()
+      expect(await withBranchWorktree(fixture.dir, 'feature/42-thing-1.7.0', 'develop', async () => 'x', options())).toEqual({ ok: false, error: '"develop" is not a full commit name' })
+      expect(await withBranchWorktree(fixture.dir, '--detach', made, async () => 'x', options())).toMatchObject({ ok: false })
+      expect(await withBranchWorktree(fixture.dir, 'refs/heads/x', made, async () => 'x', options())).toMatchObject({ ok: false })
+      expect(await withBranchWorktree(fixture.dir, 'feature/42-thing-1.7.0', 'f'.repeat(40), async () => 'x', options())).toMatchObject({ ok: false })
     })
   })
 

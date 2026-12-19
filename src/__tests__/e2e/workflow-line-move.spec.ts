@@ -53,10 +53,19 @@ esac
 case "$1" in
   ticket-facts) cat "$here/facts.json" ;;
   work-present)
+    # what it was asked, and the merged pull requests it was handed (the file is the caller's, removed when the move is over)
+    echo "$3 $4 $(cat "$5" 2>/dev/null)" >> "$here/presence.log"
     code=$(awk -v b="$3" '$1 == b {print $2}' "$here/presence.txt")
     exit "\${code:-1}" ;;
   milestone) echo "milestone $2 $3 $4 line-move=\${SF_WORKFLOW_LINE_MOVE:-}" >> "$here/calls.log" ;;
-  update-status) echo "update-status $2 $3" >> "$here/calls.log" ;;
+  update-status)
+    echo "update-status $2 $3 branch=$(git branch --show-current)" >> "$here/calls.log"
+    # what the guards of AI Testing do with the checkout they run in (the pushed-commits guard): a detached HEAD refuses, and so does a checkout that is not on a branch of the ticket
+    git symbolic-ref -q HEAD >/dev/null || { echo "✗ Ticket #$2 cannot enter 'AI Testing': HEAD is detached, so no branch holds the work." >&2; exit 2; }
+    case "$(git branch --show-current)" in feature/$2-*) ;; *) echo "✗ Ticket #$2 cannot enter 'AI Testing': origin holds several branches of #$2 and no worktree here says which one has the work." >&2; exit 2 ;; esac
+    [ -f "$here/refuse-update-status" ] && { cat "$here/refuse-update-status" >&2; exit 2; }
+    exit 0 ;;
+  get-ticket) printf '{"number":%s,"state":"%s"}\\n' "$2" "$(cat "$here/issue-state.txt" 2>/dev/null || echo OPEN)" ;;
   comment) echo "comment $2" >> "$here/calls.log"; cp "$3" "$here/comment.md" ;;
   create-pr)
     echo "create-pr $*" >> "$here/calls.log"
@@ -294,7 +303,7 @@ esac
       return squash
     }
 
-    it('pushes a new branch of milestone/1.7.0 with the work, opens a draft pull request from a detached checkout, reopens the ticket and sets the milestone', () => {
+    it('pushes a new branch of milestone/1.7.0 with the work, opens a draft pull request from a detached checkout, sets the milestone and reopens the ticket from a checkout on the new branch', () => {
       const squash = squashedOnEight()
       const seven = originRef('milestone/1.7.0')
       const eight = originRef('milestone/1.8.0')
@@ -321,9 +330,9 @@ esac
       const head = recorded.find((line) => line.startsWith('create-pr-head '))
       expect(head).toContain(`create-pr-head ${branch} branch= detached=yes dir=`)
       expect(head).not.toContain(realFixtureDir())
-      // the ticket is reopened to AI Testing (as the manifest spells the status), then put in the milestone, then the move is recorded
-      expect(recorded.filter((line) => !line.startsWith('create-pr'))).toEqual(['update-status 42 AI Testing', 'milestone assign 42 v1.7.0 line-move=1', 'comment 42'])
-      expect(recorded.findIndex((line) => line.startsWith('create-pr '))).toBeLessThan(recorded.findIndex((line) => line.startsWith('update-status')))
+      // the ticket is put in the milestone, then reopened to AI Testing (as the manifest spells the status) from a checkout on the new branch, then the move is recorded
+      expect(recorded.filter((line) => !line.startsWith('create-pr'))).toEqual(['milestone assign 42 v1.7.0 line-move=1', 'update-status 42 AI Testing branch=feature/42-thing-1.7.0', 'comment 42'])
+      expect(recorded.findIndex((line) => line.startsWith('create-pr '))).toBeLessThan(recorded.findIndex((line) => line.startsWith('milestone')))
       // the developer's clone is where it was, and nothing of the move is left behind
       expect(localHeads()).toBe(localBefore)
       expect(git(['branch', '--show-current'])).toBe('develop')
@@ -339,6 +348,23 @@ esac
       expect(run.stdout).toMatch(/branch\s+done\s+feature\/42-thing-1\.7\.0 created on origin at/)
       expect(run.stdout).toMatch(/pull-request\s+done\s+draft pull request from feature\/42-thing-1\.7\.0 into milestone\/1\.7\.0 opened: https:\/\/github\.com\/example\/lines\/pull\/61/)
       expect(run.stdout).toMatch(/ticket\s+done\s+#42 reopened and moved to AI Testing/)
+    })
+
+    it('asks each line about the work with the merged pull requests it read with the facts, so that no line lists them again, and leaves no file behind', () => {
+      squashedOnEight()
+      const mergedRead = JSON.parse(readFileSync(join(toolDir, 'facts.json'), 'utf8')).mergedPullRequests
+
+      expect(sf('42', '1.7.0').status).toBe(0)
+
+      const asked = readFileSync(join(toolDir, 'presence.log'), 'utf8').split('\n').filter(Boolean)
+      // develop, milestone/1.7.0 and milestone/1.8.0, earliest first, up to the line that has the work
+      expect(asked.map((entry) => entry.split(' ')[0])).toEqual(['develop', 'milestone/1.7.0', 'milestone/1.8.0'])
+      for (const entry of asked) {
+        const [, option, ...json] = entry.split(' ')
+        expect(option).toBe('--merged-from')
+        expect(JSON.parse(json.join(' '))).toEqual(mergedRead)
+      }
+      expect(scratchLeft()).toEqual([])
     })
 
     it('says "already" for the branch and the pull request on a second run, and pushes and opens nothing', () => {
@@ -371,6 +397,103 @@ esac
       expect(again.stdout).toMatch(/branch\s+already\s+feature\/42-thing-1\.7\.0 is on origin with the work/)
       expect(again.stdout).toMatch(/pull-request\s+already\s+pull request #61 goes from feature\/42-thing-1\.7\.0 into milestone\/1\.7\.0 already/)
       expect(scratchLeft()).toEqual([])
+    })
+
+    describe('when the guards of AI Testing refuse the reopening', () => {
+      const openAfterFirstRun = (): void => {
+        // what the forge answers on the rerun: the draft pull request of the first run is open, the ticket is in the milestone and still closed
+        setFacts({
+          ticket: { state: 'closed', status: 'Done', milestone: 'v1.7.0' },
+          open: [
+            {
+              number: 61,
+              title: 'feat(#42): add the thing',
+              head: 'feature/42-thing-1.7.0',
+              base: 'milestone/1.7.0',
+              draft: true,
+              crossRepository: false,
+              url: 'https://github.com/example/lines/pull/61'
+            }
+          ],
+          merged: JSON.parse(readFileSync(join(toolDir, 'facts.json'), 'utf8')).mergedPullRequests
+        })
+      }
+
+      it('still sets the milestone and records the move, prints the command to run by hand, and a rerun finishes the reopening and nothing else', () => {
+        squashedOnEight()
+        writeFileSync(join(toolDir, 'refuse-update-status'), "✗ Ticket #42 cannot enter 'AI Testing': origin holds several branches of #42 (feature/42-thing, feature/42-thing-1.7.0).\n")
+
+        const first = sf('42', '1.7.0')
+
+        expect(first.status).toBe(1)
+        // the work is in place, and so is the milestone: nothing the guards say holds them back
+        expect(originHas('feature/42-thing-1.7.0')).toBe(true)
+        expect(calls().filter((line) => !line.startsWith('create-pr'))).toEqual(['milestone assign 42 v1.7.0 line-move=1', 'update-status 42 AI Testing branch=feature/42-thing-1.7.0', 'comment 42'])
+        expect(first.stdout).toMatch(/milestone\s+done\s+#42 is in v1\.7\.0/)
+        expect(first.stdout).toMatch(/ticket\s+failed\s+✗ Ticket #42 cannot enter 'AI Testing'/)
+        expect(first.stdout).toContain("workflow-cli.sh update-status 42 'AI Testing'")
+        expect(first.stdout).toContain('git worktree add <a new folder> feature/42-thing-1.7.0')
+        expect(first.stdout).toContain('sf workflow line move 42 1.7.0')
+        expect(readFileSync(join(toolDir, 'comment.md'), 'utf8')).toContain("Still to do: the ticket is not reopened yet (workflow-cli.sh update-status 42 'AI Testing'")
+        // the checkout the reopening ran in is gone, and so is the local branch it made
+        expect(
+          git(['worktree', 'list', '--porcelain'])
+            .split('\n')
+            .filter((entry) => entry.startsWith('worktree '))
+        ).toHaveLength(1)
+        expect(git(['branch', '--list', 'feature/42-thing-1.7.0'])).toBe('')
+
+        rmSync(join(toolDir, 'refuse-update-status'))
+        openAfterFirstRun()
+        const before = calls().length
+
+        const second = sf('42', '1.7.0')
+
+        expect(second.status).toBe(0)
+        expect(pushed()).toEqual([])
+        expect(calls().slice(before)).toEqual(['update-status 42 AI Testing branch=feature/42-thing-1.7.0', 'comment 42'])
+        expect(second.stdout).toMatch(/milestone\s+already\s+#42 is in v1\.7\.0 already/)
+        expect(second.stdout).toMatch(/ticket\s+done\s+#42 reopened and moved to AI Testing/)
+        expect(readFileSync(join(toolDir, 'comment.md'), 'utf8')).not.toContain('Still to do')
+      })
+
+      it('fails the step when the issue is still closed after the status moved, and says which command reopens it', () => {
+        squashedOnEight()
+        writeFileSync(join(toolDir, 'issue-state.txt'), 'CLOSED')
+
+        const run = sf('42', '1.7.0')
+
+        expect(run.status).toBe(1)
+        expect(run.stdout).toMatch(/ticket\s+failed\s+#42 is at AI Testing but its issue is still closed/)
+        expect(run.stdout).toContain('gh issue reopen 42')
+        expect(calls().filter((line) => line.startsWith('milestone'))).toEqual(['milestone assign 42 v1.7.0 line-move=1'])
+      })
+
+      it('fails the step when it cannot be read back whether the issue is open', () => {
+        squashedOnEight()
+        // the ticket tool answers a state that is neither open nor closed
+        writeFileSync(join(toolDir, 'issue-state.txt'), 'UNKNOWN')
+
+        const run = sf('42', '1.7.0')
+
+        expect(run.status).toBe(1)
+        expect(run.stdout).toMatch(/ticket\s+failed\s+#42 is at AI Testing, and whether its issue is open could not be read back/)
+      })
+
+      it('does not touch a local branch of the new name that is not at the pushed commit: it prints the command to run by hand', () => {
+        squashedOnEight()
+        // a branch of the developer's own, with that name, somewhere else
+        git(['branch', 'feature/42-thing-1.7.0', 'develop'])
+        const local = git(['rev-parse', 'feature/42-thing-1.7.0'])
+
+        const run = sf('42', '1.7.0')
+
+        expect(run.status).toBe(1)
+        expect(git(['rev-parse', 'feature/42-thing-1.7.0'])).toBe(local)
+        expect(run.stdout).toMatch(/ticket\s+failed\s+no checkout of feature\/42-thing-1\.7\.0 to move the ticket from: feature\/42-thing-1\.7\.0 of this clone is at/)
+        expect(calls().filter((line) => line.startsWith('update-status'))).toEqual([])
+        expect(calls().filter((line) => line.startsWith('milestone'))).toEqual(['milestone assign 42 v1.7.0 line-move=1'])
+      })
     })
 
     it('with --dry-run tries the cherry-pick in a scratch repository, prints the plan and changes nothing', () => {
