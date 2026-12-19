@@ -417,12 +417,22 @@ function natureLabel(command: SimpleCommand): Finding | undefined {
   return gh && (labelsNature(gh) || writesNatureThroughApi(gh, command)) ? { rule: 'nature-label' } : undefined
 }
 
+/**
+ * The words of a command as the CLI reads them, each with its place in the line. Commander drops a `--`, so `sf workflow -- line sync`,
+ * `sf workflow line -- sync` and `sf -- workflow line sync` run what `sf workflow line sync` runs (#1438): a rule that looks for the words of a
+ * command side by side skips the marker, or it is the way round the rule.
+ */
+function commandWords(words: readonly string[]): { word: string; index: number }[] {
+  return words.flatMap((word, index) => (word === '--' ? [] : [{ word, index }]))
+}
+
 /** R4: the delegation consent, which only the developer's own reply records. */
 function delegationConsent(command: SimpleCommand): Finding | undefined {
   const { words } = command
-  for (let i = 0; i + 2 < words.length; i++) {
-    if (words[i] === 'agents' && words[i + 1] === 'delegation') {
-      return words.slice(i + 2).some((word) => word === 'allow' || word === 'decline' || word === 'clear') ? { rule: 'delegation-consent' } : undefined
+  const spoken = commandWords(words)
+  for (let n = 0; n + 1 < spoken.length; n++) {
+    if (spoken[n].word === 'agents' && spoken[n + 1].word === 'delegation') {
+      return words.slice(spoken[n + 1].index + 1).some((word) => word === 'allow' || word === 'decline' || word === 'clear') ? { rule: 'delegation-consent' } : undefined
     }
   }
   return undefined
@@ -435,11 +445,12 @@ function delegationConsent(command: SimpleCommand): Finding | undefined {
  */
 function securityChoice(command: SimpleCommand): Finding | undefined {
   const { words } = command
-  for (let i = 0; i + 1 < words.length; i++) {
-    if (words[i] !== 'security') continue
-    const rest = words.slice(i + 2)
-    if (words[i + 1] === 'scan') return rest.some((word) => word === 'keep' || word === 'replace' || word === 'clear') ? { rule: 'security-choice' } : undefined
-    if (words[i + 1] === 'declare') return rest.some((word) => word === '--molten' || word.startsWith('--molten=')) ? { rule: 'security-choice' } : undefined
+  const spoken = commandWords(words)
+  for (let n = 0; n + 1 < spoken.length; n++) {
+    if (spoken[n].word !== 'security') continue
+    const rest = words.slice(spoken[n + 1].index + 1)
+    if (spoken[n + 1].word === 'scan') return rest.some((word) => word === 'keep' || word === 'replace' || word === 'clear') ? { rule: 'security-choice' } : undefined
+    if (spoken[n + 1].word === 'declare') return rest.some((word) => word === '--molten' || word.startsWith('--molten=')) ? { rule: 'security-choice' } : undefined
   }
   return undefined
 }
@@ -500,10 +511,15 @@ const LINE_WRITES: readonly LineWrite[] = [
 
 function lineWrite(command: SimpleCommand): Finding | undefined {
   const { words } = command
-  for (let i = 0; i + 2 < words.length; i++) {
-    if (words[i] !== 'workflow' || words[i + 1] !== 'line') continue
-    const write = LINE_WRITES.find((entry) => entry.verb === words[i + 2])
-    if (write !== undefined) return words.slice(i + 3).includes('--dry-run') ? undefined : { rule: write.rule }
+  const spoken = commandWords(words)
+  for (let n = 0; n + 2 < spoken.length; n++) {
+    if (spoken[n].word !== 'workflow' || spoken[n + 1].word !== 'line') continue
+    const write = LINE_WRITES.find((entry) => entry.verb === spoken[n + 2].word)
+    if (write === undefined) continue
+    // `--dry-run` counts as the flag only before the next `--`: what follows one is an operand, and the guard does not rely on what the CLI makes of it
+    const after = words.slice(spoken[n + 2].index + 1)
+    const end = after.indexOf('--')
+    return (end === -1 ? after : after.slice(0, end)).includes('--dry-run') ? undefined : { rule: write.rule }
   }
   return undefined
 }

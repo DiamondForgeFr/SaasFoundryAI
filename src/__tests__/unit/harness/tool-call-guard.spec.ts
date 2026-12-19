@@ -225,7 +225,24 @@ describe('evaluateToolCall', () => {
       ['line-sync', 'node', 'node bin/sf.js workflow line sync'],
       ['line-sync', 'the installed binary', './node_modules/.bin/saasfoundryai workflow line sync'],
       ['line-sync', 'a flag that only looks like the dry run', 'sf workflow line sync --dry-run=no'],
-      ['line-sync', 'a dry run named as the value of another option', 'sf workflow line sync --timeout=--dry-run']
+      ['line-sync', 'a dry run named as the value of another option', 'sf workflow line sync --timeout=--dry-run'],
+      // #1438 — Commander drops a `--`, so the words of a command need not be side by side in the line: every gap is a way round a rule that reads them so
+      ['delegation-consent', 'a double dash after agents', 'sf agents -- delegation allow'],
+      ['delegation-consent', 'a double dash before the action', 'sf agents delegation -- decline'],
+      ['delegation-consent', 'a double dash at the root', 'sf -- agents delegation allow'],
+      ['security-choice', 'a double dash after security', 'sf security -- scan keep'],
+      ['security-choice', 'a double dash before the action', 'sf security scan -- replace'],
+      ['security-choice', 'a double dash before the Molten choice', 'sf security declare -- --molten replace'],
+      ['line-create', 'a double dash after workflow', 'sf workflow -- line create --milestone 1.8.0'],
+      ['line-create', 'a double dash before the verb', 'sf workflow line -- create --milestone 1.8.0'],
+      ['line-create', 'a double dash before the options', 'sf workflow line create -- --milestone 1.8.0'],
+      ['line-create', 'a double dash through npx', 'npx saasfoundryai workflow -- line create --stream skylode'],
+      ['line-sync', 'a double dash after workflow', 'sf workflow -- line sync'],
+      ['line-sync', 'a double dash before the verb', 'sf workflow line -- sync'],
+      ['line-sync', 'a double dash at the root', 'sf -- workflow line sync'],
+      ['line-sync', 'a double dash in every gap', 'sf -- workflow -- line -- sync'],
+      ['line-sync', 'a dry run that follows a double dash is an operand', 'sf workflow line sync -- --dry-run'],
+      ['line-sync', 'a double dash through node', 'node bin/sf.js workflow -- line sync']
     ]
 
     it.each(cases)('refuses %s (%s) from a delegated agent', (expected, _name, command) => {
@@ -272,6 +289,8 @@ describe('evaluateToolCall', () => {
       ['the plan of a sync', 'sf workflow line sync --dry-run'],
       ['the plan of a sync, the option first', 'sf workflow line sync --timeout 30 --dry-run'],
       ['the plan of a sync through npx', 'npx saasfoundryai workflow line sync --dry-run'],
+      ['the plan of a sync after a double dash that comes first', 'sf workflow -- line sync --dry-run'],
+      ['the plan of a create after a double dash at the root', 'sf -- workflow line create --milestone 1.8.0 --dry-run'],
       ['text that mentions the sync', 'git log --grep="workflow line sync"'],
       ['another sync', 'sf workflow sync my-template'],
       ['another subcommand of line', 'sf workflow line help'],
