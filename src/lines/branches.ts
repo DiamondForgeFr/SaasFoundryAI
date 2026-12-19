@@ -1,6 +1,7 @@
 import { spawnSync } from 'node:child_process'
 
 import { LOCAL_PROBE_BOUNDS } from '../utils/local-probe-bounds'
+import { NO_PROMPT_ENV } from './git-call'
 
 /**
  * The branches the lines are read from (#1433, FR-LINES-002): the local branches and the ones of `origin`, as git has them.
@@ -49,7 +50,7 @@ const firstLine = (text: string): string => text.trim().split('\n')[0] ?? ''
 /** The branches of the repository `cwd` is in, or why they cannot be read. */
 export function readBranches(cwd: string, options: ReadBranchesOptions = {}): BranchesResult {
   const run = (args: string[], bounds: { timeout: number; killSignal: 'SIGKILL' } = LOCAL_PROBE_BOUNDS) =>
-    spawnSync('git', args, { cwd, env: options.env ?? process.env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], ...bounds })
+    spawnSync('git', args, { cwd, env: { ...(options.env ?? process.env), ...NO_PROMPT_ENV }, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], ...bounds })
 
   const inside = run(['rev-parse', '--is-inside-work-tree'])
   if (inside.error !== undefined && (inside.error as NodeJS.ErrnoException).code === 'ENOENT') return { ok: false, error: 'git is not installed or not on the PATH' }

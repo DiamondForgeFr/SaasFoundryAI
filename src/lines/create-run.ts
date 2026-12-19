@@ -7,7 +7,7 @@ import { renderCreateOutcome, renderCreatePlan, renderRefusal, type PlannedStep,
 import { fetchBranch, originSha, originUrls, pushNewBranch } from './cut'
 import { renderMilestoneGate, runMilestoneGate } from './gate'
 import { workflowCliMilestoneSource, type MilestoneRead, type MilestoneSource } from './milestones'
-import { applyProtection, firstGithubRepository, ghApiIn, readProtection, type GhApi, type ProtectionInput, type ProtectionOutcome } from './protection'
+import { applyProtection, firstGithubRepository, ghApiIn, ghTimeoutFor, readProtection, type GhApi, type ProtectionInput, type ProtectionOutcome } from './protection'
 import { plainText } from './render'
 import { readLines, workingBranchOf } from './resolve'
 import { readLineSettings, readReleasePattern } from './settings'
@@ -150,7 +150,7 @@ export async function runLineCreate(options: LineCreateRunOptions, deps: LineCre
   }
   const repository = firstGithubRepository(originUrls(projectRoot, { env }), env)
   const protectionInput: ProtectionInput = {
-    api: deps.gh ?? ghApiIn(projectRoot, env),
+    api: deps.gh ?? ghApiIn(projectRoot, env, ghTimeoutFor(timeoutMs)),
     repository,
     branch: plan.branch,
     kind: plan.lineKind,

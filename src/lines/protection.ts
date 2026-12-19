@@ -207,10 +207,17 @@ function effectiveFrom(raw: unknown): EffectiveRule[] {
 
 // ---- gh -----------------------------------------------------------------------------------------------------------------------
 
-const GH_TIMEOUT_MS = 30_000
+/** How long a call to the GitHub API may take when `--timeout` asks for less: a ruleset read or written is not a call to cut short (#1438). */
+export const GH_TIMEOUT_MS = 30_000
 
-/** `gh` in `cwd`, bounded in time. A failure carries what `gh` said on both of its outputs, since the forge answers its reason on one and `gh` its summary on the other. */
-export function ghApiIn(cwd: string, env: NodeJS.ProcessEnv = process.env): GhApi {
+/** The bound of a call to the GitHub API under `--timeout <s>`: what was asked, but never less than `GH_TIMEOUT_MS`. */
+export const ghTimeoutFor = (timeoutMs: number): number => Math.max(timeoutMs, GH_TIMEOUT_MS)
+
+/**
+ * `gh` in `cwd`, bounded in time (`timeoutMs`, 30 s by default). A failure carries what `gh` said on both of its outputs, since the forge
+ * answers its reason on one and `gh` its summary on the other.
+ */
+export function ghApiIn(cwd: string, env: NodeJS.ProcessEnv = process.env, timeoutMs: number = GH_TIMEOUT_MS): GhApi {
   return (args, input) =>
     new Promise((resolve, reject) => {
       let child: ReturnType<typeof spawn>
@@ -231,8 +238,8 @@ export function ghApiIn(cwd: string, env: NodeJS.ProcessEnv = process.env): GhAp
       }
       const timer = setTimeout(() => {
         child.kill('SIGKILL')
-        finish(() => reject(new Error(`gh did not answer within ${GH_TIMEOUT_MS / 1000} s`)))
-      }, GH_TIMEOUT_MS)
+        finish(() => reject(new Error(`gh did not answer within ${Number((timeoutMs / 1000).toFixed(1))} s`)))
+      }, timeoutMs)
       child.stdout?.setEncoding('utf8')
       child.stderr?.setEncoding('utf8')
       child.stdout?.on('data', (chunk: string) => {

@@ -94,7 +94,7 @@ describe('renderSyncPlan', () => {
     expect(text).toContain('git reset --hard origin/<branch>')
   })
 
-  it('says a merge is a fast-forward with no lease, and does not tell other clones to reset', () => {
+  it('says a merge is a fast-forward under the lease of the commit it read, and does not tell other clones to reset', () => {
     const plan = rebasePlan({
       mode: 'merge',
       steps: [step({ line: 'develop', kind: 'working', action: 'check' }), step({ line: 'milestone/1.7.0', kind: 'milestone', action: 'merge', before: 'develop' })],
@@ -105,10 +105,34 @@ describe('renderSyncPlan', () => {
 
     expect(text).toContain('Line sync: merge')
     expect(text).toMatch(/milestone\/1\.7\.0\s+merge develop\s+aaaaaaa -> new merge commit/)
-    expect(text).toContain('fast-forward, with no force and no lease')
+    expect(text).toContain('as a fast-forward, with no force, and with the lease of the commit read above')
     expect(text).not.toContain('Other clones')
-    expect(text).not.toContain('--force-with-lease')
+    expect(text).not.toContain('--force-with-lease=<branch>:<commit read above>')
     expect(text).toContain('sync is merge: each line gets a merge commit.')
+  })
+
+  // #1438 L2 — a line that holds the line before it, whose tickets are on its old commits, is a restack: the line is not rewritten, its tickets are
+  it('plans a restack for a line that is current and whose ticket branches are on its old commits, and a stacked pull request by hand', () => {
+    const plan = rebasePlan({
+      steps: [
+        step({ line: 'develop', kind: 'working', action: 'check' }),
+        step({
+          line: 'milestone/1.7.0',
+          kind: 'milestone',
+          action: 'restack',
+          before: 'develop',
+          tickets: [{ pr: 11, head: 'feature/11-a', sha: sha('c'), draft: false, title: 'Add the export', builtOn: sha('7') }],
+          byHand: [{ pr: 13, head: 'feature/13-c', reason: 'stacked', detail: 'its pull request is into feature/11-a, not into milestone/1.7.0: restack it yourself after feature/11-a moved' }]
+        })
+      ],
+      rewrites: ['feature/11-a']
+    })
+    const text = renderSyncPlan(view(plan))
+
+    expect(text).toMatch(/milestone\/1\.7\.0\s+already on develop; 1 ticket branch built on its old commits moves onto it/)
+    expect(text).toMatch(/moves\s+#11 feature\/11-a\s+ccccccc -> new/)
+    expect(text).toMatch(/by hand\s+#13 feature\/13-c\s+its pull request is into feature\/11-a/)
+    expect(text).toContain('feature/11-a')
   })
 
   it('prints nothing about rewrites when every line is current', () => {
@@ -246,6 +270,73 @@ describe('renderSyncOutcome', () => {
 
     expect(text).toContain('Line sync: stopped')
     expect(text).toContain('A rerun finishes the rest')
+  })
+
+  // #1438 L3 — the instructions of a merge conflict are the ones of a merge: merge origin/<line before>, commit, push it as a fast-forward
+  it('tells a merge conflict to merge, commit and push the merge, never to rebase or to continue a rebase', () => {
+    const results: SyncStepResult[] = [
+      {
+        line: 'milestone/1.7.0',
+        state: 'conflict',
+        detail: 'milestone/1.7.0 conflicts when develop is merged into it: a.txt',
+        pushed: [],
+        conflict: { branch: 'milestone/1.7.0', onto: 'develop', files: ['a.txt'], commit: sha('e'), subject: 'fix: the develop fix', oldSha: null }
+      }
+    ]
+    const text = renderSyncOutcome({ mode: 'merge', results })
+
+    expect(text).toContain('Conflict on milestone/1.7.0 (develop merged into it)')
+    expect(text).toContain('merging eeeeeee fix: the develop fix  (the tip of develop)')
+    expect(text).toContain('git merge origin/develop')
+    expect(text).toContain('git commit (the merge)')
+    expect(text).toContain('git push origin HEAD:milestone/1.7.0')
+    expect(text).not.toContain('git rebase')
+    expect(text).not.toContain('reflog')
+    expect(text).not.toContain('--force-with-lease')
+  })
+
+  // #1438 L1 — a ticket branch that conflicts does not stop the line: the line and the other tickets are pushed, and the person is told what is left,
+  // with a command that is valid now (the line is on origin, so origin/<line> is the new one)
+  it('says done but a ticket branch is left, with the command that moves it onto the line that is on origin now', () => {
+    const results: SyncStepResult[] = [
+      {
+        line: 'milestone/1.7.0',
+        state: 'rebased',
+        detail: 'rebased onto develop, with 1 ticket branch; 1 left for you (conflict)',
+        pushed: [
+          { branch: 'milestone/1.7.0', from: sha('a'), to: sha('d') },
+          { branch: 'feature/11-a', from: sha('c'), to: sha('9') }
+        ],
+        left: [{ pr: 12, branch: 'feature/12-b', onto: 'milestone/1.7.0', files: ['a.txt'], commit: sha('e'), subject: 'feat: the twelfth', oldSha: sha('a') }]
+      }
+    ]
+    const text = renderSyncOutcome({ mode: 'rebase', results })
+
+    expect(text).toContain('Line sync: done, but a ticket branch is left for you')
+    expect(text).not.toContain('Line sync: stopped')
+    expect(text).toContain('Left for you: feature/12-b (#12) conflicts when replayed onto milestone/1.7.0')
+    expect(text).toContain('files   a.txt')
+    expect(text).toContain('milestone/1.7.0 and its other ticket branches are on origin')
+    // the old commit the ticket was built on is the one before the line was rewritten: the replay is by that base, so only the ticket's own commits move
+    expect(text).toContain(`git rebase --onto origin/milestone/1.7.0 ${sha('a')}`)
+    expect(text).toContain('git worktree add <path> -b fix-feature-12-b origin/feature/12-b')
+    expect(text).not.toContain('Nothing of milestone/1.7.0 was pushed')
+  })
+
+  // #1438 L2 — the restack of the tickets of a line that is already current
+  it('says restacked for a line that was already current and whose ticket branches moved onto it', () => {
+    const results: SyncStepResult[] = [
+      {
+        line: 'milestone/1.7.0',
+        state: 'restacked',
+        detail: 'already on develop; 1 ticket branch moved onto it',
+        pushed: [{ branch: 'feature/11-a', from: sha('c'), to: sha('9') }]
+      }
+    ]
+    const text = renderSyncOutcome({ mode: 'rebase', results })
+
+    expect(text).toMatch(/milestone\/1\.7\.0\s+restacked\s+already on develop; 1 ticket branch moved onto it/)
+    expect(text).toContain('feature/11-a   ccccccc -> 9999999')
   })
 
   it('prints a branch, a file and a commit subject that hold a control character as plain text', () => {

@@ -68,6 +68,37 @@ export function rewritePolicyFor(manifest: unknown, input: { defaultBranch: stri
   }
 }
 
+/** The ticket branch patterns of a project that names none: the two the harness itself generates. */
+const DEFAULT_TICKET_BRANCH_PATTERNS: readonly string[] = ['feature/{N}-{description}', 'fix/{N}-{description}']
+
+const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+
+/**
+ * Whether a branch is named like the branch of a ticket (`workflow.branchNaming`, the patterns that carry a ticket number `{N}`:
+ * `feature/{N}-{description}`, `fix/{N}-{description}`). A pull request from any other branch (a bot's, a person's own) is not a ticket
+ * of the line: the sync lists it and does not rewrite what it was not told is a ticket branch. The patterns of the manifest replace the
+ * defaults when it has any with a number.
+ */
+export function ticketBranchMatcher(manifest: unknown): (branch: string) => boolean {
+  const workflow = isRecord(manifest) && isRecord(manifest.workflow) ? manifest.workflow : {}
+  const naming = isRecord(workflow.branchNaming) ? workflow.branchNaming : {}
+  const own = Object.values(naming).filter((value): value is string => typeof value === 'string' && value.includes('{N}'))
+  const patterns = own.length > 0 ? own : DEFAULT_TICKET_BRANCH_PATTERNS
+  const expressions = patterns.map(
+    (pattern) =>
+      new RegExp(
+        `^${pattern
+          .split(/(\{[A-Za-z]+\})/)
+          .map((part) => (part === '{N}' ? '\\d+' : /^\{[A-Za-z]+\}$/.test(part) ? '.+' : escapeRegExp(part)))
+          .join('')}$`
+      )
+  )
+  return (branch) => expressions.some((expression) => expression.test(branch))
+}
+
+/** `ticketBranchMatcher` for a project that names no pattern. */
+export const isDefaultTicketBranch = ticketBranchMatcher(undefined)
+
 export const REWRITE_REFUSAL_CODES = ['invalid-name', 'protected', 'not-rewritable'] as const
 export type RewriteRefusalCode = (typeof REWRITE_REFUSAL_CODES)[number]
 
@@ -144,10 +175,18 @@ export interface LeasePush {
 export interface FastForwardPush {
   branch: string
   sha: string
+  /** The commit origin has now, as read after the fetch: the lease, so that a merge is pushed only onto the line that was read, never onto one that moved since. */
+  expected: string
 }
 
 /** Arguments of a push that no caller may produce: they rewrite, delete or mirror without a lease on a commit that was read. */
 const FORBIDDEN_PUSH_FLAGS = /^(--force|-f|--mirror|--delete|-d|--prune|--no-force-with-lease|--force-if-includes|--tags|--all)(=|$)|^-[a-zA-Z]*f[a-zA-Z]*$/
+
+/** The URL a push goes to is not an option: a remote whose URL starts with `-` would be read by git as one (`--receive-pack=<command>` runs a command). */
+function assertPushUrl(url: string): void {
+  if (url === '' || url.startsWith('-'))
+    throw new RewriteRefusal('invalid-name', url, `The URL origin pushes to (${JSON.stringify(url)}) starts with "-" or is empty: git would read it as an option, and a line sync never pushes there.`)
+}
 
 /** The last gate before a push: whatever built the arguments, none of them may force without a lease, delete or mirror. */
 function assertSafePushArgs(args: string[]): void {
@@ -169,6 +208,7 @@ function assertObject(name: string, sha: string): void {
  */
 export function leasePushArgs(url: string, refs: LeasePush[], policy: RewritePolicy): string[] {
   if (refs.length === 0) throw new RewriteRefusal('invalid-name', '', 'A push of no ref.')
+  assertPushUrl(url)
   const seen = new Set<string>()
   for (const ref of refs) {
     assertRewritable(ref.branch, policy)
@@ -190,17 +230,30 @@ export function leasePushArgs(url: string, refs: LeasePush[], policy: RewritePol
   return args
 }
 
-/** The arguments of a push that only ever moves a branch forward: git itself refuses anything else, with no lease and no force. */
+/**
+ * The arguments of a push that only ever moves a branch forward: git itself refuses anything else (no force, no `+`). Each ref still carries
+ * the lease on the commit that was read, so that a merge is never pushed onto a line that moved since (the lease and the fast-forward rule are two checks, not one).
+ */
 export function fastForwardPushArgs(url: string, refs: FastForwardPush[], policy: RewritePolicy): string[] {
   if (refs.length === 0) throw new RewriteRefusal('invalid-name', '', 'A push of no ref.')
+  assertPushUrl(url)
   const seen = new Set<string>()
   for (const ref of refs) {
     assertRewritable(ref.branch, policy)
     assertObject(`the new commit of ${ref.branch}`, ref.sha)
+    assertObject(`the expected commit of ${ref.branch}`, ref.expected)
     if (seen.has(ref.branch)) throw new RewriteRefusal('invalid-name', ref.branch, `${ref.branch} is in the push twice.`)
     seen.add(ref.branch)
   }
-  const args = ['push', '--no-verify', '--atomic', '--porcelain', url, ...refs.map((ref) => `${ref.sha}:refs/heads/${ref.branch}`)]
+  const args = [
+    'push',
+    '--no-verify',
+    '--atomic',
+    '--porcelain',
+    url,
+    ...refs.map((ref) => `${ref.sha}:refs/heads/${ref.branch}`),
+    ...refs.map((ref) => `--force-with-lease=refs/heads/${ref.branch}:${ref.expected}`)
+  ]
   assertSafePushArgs(args)
   return args
 }
@@ -216,6 +269,9 @@ export function gitVersion(cwd: string, options: GitCallOptions = {}): { major: 
 
 /** `git rebase --update-refs` exists from git 2.38; `--empty=drop` from 2.26. */
 export const MIN_GIT_FOR_UPDATE_REFS = { major: 2, minor: 38 } as const
+
+/** Bringing the rewritten commits into the checkout runs `git fetch --no-write-fetch-head`, which exists from git 2.29: a merge sync needs that much, a rebase sync more. */
+export const MIN_GIT_FOR_PUBLISH = { major: 2, minor: 29 } as const
 
 export const gitIsAtLeast = (version: { major: number; minor: number } | null, minimum: { major: number; minor: number }): boolean =>
   version !== null && (version.major > minimum.major || (version.major === minimum.major && version.minor >= minimum.minor))
@@ -234,6 +290,22 @@ export function readDefaultBranch(cwd: string, options: GitCallOptions = {}): st
   return name.startsWith(prefix) && name.length > prefix.length ? name.slice(prefix.length) : null
 }
 
+/**
+ * The default branch origin names, asked of origin itself (`git ls-remote --symref origin HEAD`) for a clone that has no
+ * `refs/remotes/origin/HEAD` (`git init` and `git remote add` leave none). `null` when origin does not say: the caller fails closed.
+ */
+export function readDefaultBranchFromOrigin(cwd: string, options: GitCallOptions = {}): string | null {
+  const run = runGit(cwd, ['ls-remote', '--symref', LINES_REMOTE, 'HEAD'], { ...options, bounds: NETWORK_BOUNDS })
+  if (run.status !== 0) return null
+  const match = /^ref:\s+refs\/heads\/(\S+)\s+HEAD$/m.exec(run.stdout)
+  return match === null ? null : match[1]
+}
+
+/** The default branch of origin as this clone knows it, else as origin says it; `null` when neither can tell. */
+export function resolveDefaultBranch(cwd: string, options: GitCallOptions = {}): string | null {
+  return readDefaultBranch(cwd, options) ?? readDefaultBranchFromOrigin(cwd, options)
+}
+
 /** Where a push goes: the URL origin pushes to, with `url.*.insteadOf` applied. */
 export function readPushUrl(cwd: string, options: GitCallOptions = {}): string | null {
   const run = runGit(cwd, ['remote', 'get-url', '--push', LINES_REMOTE], options)
@@ -246,6 +318,28 @@ export function isAncestor(cwd: string, ancestor: string, descendant: string, op
   const run = runGit(cwd, ['merge-base', '--is-ancestor', ancestor, descendant], options)
   if (run.status === 0) return true
   return run.status === 1 ? false : null
+}
+
+/**
+ * Which of `commits` no other of them reaches (`git merge-base --independent`): the tips of a stack of branches, in one call. A commit
+ * another one holds is stacked under it. `null` when git cannot tell.
+ */
+export function independentOf(cwd: string, commits: string[], options: GitCallOptions = {}): Set<string> | null {
+  if (commits.length === 0) return new Set()
+  const run = runGit(cwd, ['merge-base', '--independent', ...commits], options)
+  if (run.status !== 0) return null
+  return new Set(splitLines(run.stdout))
+}
+
+/**
+ * The commit `commit` was built on among the earlier incarnations of `ref`, from the reflog of `ref` in this clone
+ * (`git merge-base --fork-point`): after `ref` was rewritten, a branch that was built on its old commits has its fork point on the old
+ * commit, which the rewritten `ref` no longer holds. `null` when there is none (no reflog, nothing in it that `commit` holds).
+ */
+export function forkPointOf(cwd: string, ref: string, commit: string, options: GitCallOptions = {}): string | null {
+  const run = runGit(cwd, ['merge-base', '--fork-point', ref, commit], options)
+  const sha = run.status === 0 ? run.stdout.trim() : ''
+  return OBJECT_NAME.test(sha) ? sha : null
 }
 
 /** How many commits `line` has over `before` by content (what a rebase would replay, patch-equal commits and merges left out); `null` when git cannot tell. */
@@ -268,7 +362,28 @@ export interface LocalWorktree {
   branch: string | null
 }
 
-/** The worktrees of this clone, the primary one first, with the branch each has checked out. */
+/**
+ * The branch a worktree is in the middle of rebasing: during a rebase HEAD is detached, so `git worktree list` says no branch, and the
+ * branch is only in `rebase-merge/head-name` or `rebase-apply/head-name` of the worktree's git directory. `null` when it is in none.
+ */
+function rebasingBranch(path_: string, options: GitCallOptions): string | null {
+  const gitDir = runGit(path_, ['rev-parse', '--absolute-git-dir'], options)
+  if (gitDir.status !== 0) return null
+  for (const kind of ['rebase-merge', 'rebase-apply']) {
+    try {
+      const name = readFileSync(path.join(gitDir.stdout.trim(), kind, 'head-name'), 'utf8').trim()
+      if (name.startsWith('refs/heads/')) return name.slice('refs/heads/'.length)
+    } catch {
+      // no rebase of this kind in progress
+    }
+  }
+  return null
+}
+
+/**
+ * The worktrees of this clone, the primary one first, with the branch each has checked out. A worktree in the middle of a rebase has the
+ * branch it is rebasing: it is somebody's work in progress as much as one that is on the branch, and the sync leaves it alone.
+ */
 export function readWorktrees(cwd: string, options: GitCallOptions = {}): LocalWorktree[] | null {
   const run = runGit(cwd, ['worktree', 'list', '--porcelain'], options)
   if (run.status !== 0) return null
@@ -281,6 +396,9 @@ export function readWorktrees(cwd: string, options: GitCallOptions = {}): LocalW
     } else if (line.startsWith('branch ') && current !== null) {
       current.branch = line.slice('branch '.length).replace(/^refs\/heads\//, '')
     }
+  }
+  for (const worktree of worktrees) {
+    if (worktree.branch === null) worktree.branch = rebasingBranch(worktree.path, options)
   }
   return worktrees
 }
@@ -371,8 +489,26 @@ const alive = (pid: unknown): boolean => {
 }
 
 /**
- * What a killed run left: scratch repositories of this checkout whose process is gone (or that are a day old), and the temporary refs of
- * runs whose scratch repository does not exist any more. Never touches another checkout's, nor a run that is still going.
+ * The repository a checkout belongs to: its common git directory, the same for the primary checkout and for every linked worktree (a run in
+ * a worktree must prune what a run in the primary checkout left, and the refs `refs/sf-line-sync/` it prunes are the repository's, not the
+ * worktree's). The path of the checkout is the fallback when git cannot tell.
+ */
+function repositoryOf(projectRoot: string, env: NodeJS.ProcessEnv | undefined): string {
+  const run = runGit(projectRoot, ['rev-parse', '--path-format=absolute', '--git-common-dir'], { env })
+  const found = run.status === 0 ? run.stdout.trim() : ''
+  if (found !== '') {
+    try {
+      return realpathSync(found)
+    } catch {
+      return found
+    }
+  }
+  return projectRoot
+}
+
+/**
+ * What a killed run left: scratch repositories of this repository whose process is gone (or that are a day old), and the temporary refs of
+ * runs whose scratch repository does not exist any more. Never touches another repository's, nor a run that is still going.
  */
 export function pruneStaleRewrites(projectRoot: string, options: { tempRoot?: string; env?: NodeJS.ProcessEnv; now?: number } = {}): void {
   const root = options.tempRoot ?? tmpdir()
@@ -383,12 +519,13 @@ export function pruneStaleRewrites(projectRoot: string, options: { tempRoot?: st
   } catch {
     entries = []
   }
+  const repository = repositoryOf(projectRoot, options.env)
   const live = new Set<string>()
   for (const name of entries) {
     const dir = path.join(root, name)
     try {
-      const marker = JSON.parse(readFileSync(path.join(dir, MARKER), 'utf8')) as { projectRoot?: unknown; pid?: unknown; createdAt?: unknown }
-      if (marker.projectRoot !== projectRoot) continue
+      const marker = JSON.parse(readFileSync(path.join(dir, MARKER), 'utf8')) as { repository?: unknown; pid?: unknown; createdAt?: unknown }
+      if (marker.repository !== repository) continue
       const age = typeof marker.createdAt === 'number' ? now - marker.createdAt : Number.POSITIVE_INFINITY
       if (alive(marker.pid) && age < STALE_AFTER_MS) {
         live.add(name.slice(SCRATCH_PREFIX.length))
@@ -413,7 +550,12 @@ const withoutRepositoryVariables = (env: NodeJS.ProcessEnv): NodeJS.ProcessEnv =
   return clean
 }
 
-/** The configuration a scratch git runs with, so that nothing of the user's own changes what a rebase does to a line, and nothing waits for an editor. */
+/**
+ * The configuration a scratch git runs with, so that nothing of the user's own changes what a rebase does to a line, and nothing waits for an
+ * editor, a signer or a background job. `commit.gpgsign=false` is the one that matters most: a signer that fails (a locked agent, no key on
+ * this machine) stops a rebase at its first commit with no file in conflict, and one that prompts holds it until its bound. The commits a
+ * sync replays are therefore **not signed** (the docs say so, and a refusal of origin for it names it).
+ */
 const SCRATCH_CONFIG = [
   'rebase.autoSquash=false',
   'rebase.autoStash=false',
@@ -421,8 +563,21 @@ const SCRATCH_CONFIG = [
   'rerere.enabled=false',
   'core.editor=true',
   'advice.detachedHead=false',
-  'init.defaultBranch=sf-line-sync'
+  'init.defaultBranch=sf-line-sync',
+  'commit.gpgsign=false',
+  'tag.gpgsign=false',
+  'gc.auto=0',
+  'maintenance.auto=false',
+  'core.fsmonitor=false'
 ]
+
+/**
+ * What a scratch git reads of the machine: not the system configuration, not the user's global one (a `commit.gpgsign=true`, a `rebase.*`,
+ * an `includeIf` that names a signer), and no LFS download while a file is checked out. The identity of the commits is copied from the
+ * checkout into `-c`, so it does not depend on the global file; `GIT_CONFIG_GLOBAL` is read by git 2.32 and later, and the `-c` entries above
+ * carry what matters for the older ones.
+ */
+const SCRATCH_ENVIRONMENT: NodeJS.ProcessEnv = { GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: devNull, GIT_LFS_SKIP_SMUDGE: '1' }
 
 /**
  * Opens the scratch repository of one run. `ok: false` says why it cannot be opened (a shallow clone, no push URL, git too old to be read).
@@ -444,6 +599,7 @@ export function openRewriteSession(options: OpenRewriteOptions): { ok: true; ses
   if (objectsDir === '' || !existsSync(objectsDir)) return { ok: false, error: 'The object store of this clone cannot be found.' }
   const pushUrl = readPushUrl(projectRoot, { env: baseEnv })
   if (pushUrl === null) return { ok: false, error: `This repository has no remote called ${LINES_REMOTE} to push to.` }
+  if (pushUrl.startsWith('-')) return { ok: false, error: `The URL origin pushes to starts with "-": git would read it as an option, and a line sync never pushes there.` }
 
   // the identity of the commits a rebase makes is the one of the checkout: its own configuration, which the scratch repository does not read
   const identity = ['user.name', 'user.email'].flatMap((key) => {
@@ -460,10 +616,23 @@ export function openRewriteSession(options: OpenRewriteOptions): { ok: true; ses
     return { ok: false, error: `The scratch directory of the rewrite could not be made: ${error instanceof Error ? error.message : String(error)}` }
   }
   const run = path.basename(dir).slice(SCRATCH_PREFIX.length)
-  // the scratch directory holds the repository (`repo`) and the marker that says whose it is
+  // the scratch directory holds the repository (`repo`) and the marker that says whose it is: the marker is written first, so that a run killed
+  // at any later point leaves a directory the next run knows to be its own and removes
   const work = path.join(dir, 'repo')
+  try {
+    writeFileSync(path.join(dir, MARKER), JSON.stringify({ repository: repositoryOf(projectRoot, baseEnv), projectRoot, pid: process.pid, createdAt: Date.now() }))
+  } catch (error) {
+    rmSync(dir, { recursive: true, force: true })
+    return { ok: false, error: `The scratch repository of the rewrite could not be made: ${error instanceof Error ? error.message : String(error)}` }
+  }
   const config = [NO_HOOKS, ...SCRATCH_CONFIG, ...identity]
-  const scratchEnv: NodeJS.ProcessEnv = { ...withoutRepositoryVariables(baseEnv), GIT_EDITOR: 'true', GIT_SEQUENCE_EDITOR: 'true', GIT_TERMINAL_PROMPT: '0' }
+  const scratchEnv: NodeJS.ProcessEnv = {
+    ...withoutRepositoryVariables(baseEnv),
+    ...SCRATCH_ENVIRONMENT,
+    GIT_EDITOR: 'true',
+    GIT_SEQUENCE_EDITOR: 'true',
+    GIT_TERMINAL_PROMPT: '0'
+  }
   const scratch = (args: string[], bounds = WORKTREE_BOUNDS) => runGit(work, [...config.flatMap((entry) => ['-c', entry]), ...args], { env: scratchEnv, bounds })
   const privateRefs = new Set<string>()
   let closed = false
@@ -482,7 +651,6 @@ export function openRewriteSession(options: OpenRewriteOptions): { ok: true; ses
     if (initialised.status !== 0) throw new Error(refusalMessage(initialised.stderr) || spawnFailure(initialised) || 'git init failed')
     mkdirSync(path.join(work, '.git', 'objects', 'info'), { recursive: true })
     writeFileSync(path.join(work, '.git', 'objects', 'info', 'alternates'), `${objectsDir}\n`)
-    writeFileSync(path.join(dir, MARKER), JSON.stringify({ projectRoot, pid: process.pid, createdAt: Date.now() }))
   } catch (error) {
     close()
     return { ok: false, error: `The scratch repository of the rewrite could not be made: ${error instanceof Error ? error.message : String(error)}` }
@@ -560,7 +728,8 @@ export function openRewriteSession(options: OpenRewriteOptions): { ok: true; ses
         if (!inProgress) return { kind: 'failed', message: failure(rebased, 'git rebase failed') }
         const conflict = conflictOf('REBASE_HEAD')
         scratch(['rebase', '--abort'])
-        if (conflict.files.length === 0 && conflict.commit === null) return { kind: 'failed', message: failure(rebased, 'git rebase stopped') }
+        // a stop with no file in conflict is not one: a signer, a hook or a filter refused, and git's own words say which
+        if (conflict.files.length === 0) return { kind: 'failed', message: failure(rebased, 'git rebase stopped') }
         return { kind: 'conflict', ...conflict }
       }
       const after = heads()
@@ -588,6 +757,8 @@ export function openRewriteSession(options: OpenRewriteOptions): { ok: true; ses
         if (!existsSync(path.join(work, '.git', 'MERGE_HEAD'))) return { kind: 'failed', message: failure(merged, 'git merge failed') }
         const conflict = conflictOf('MERGE_HEAD')
         scratch(['merge', '--abort'])
+        if (conflict.files.length === 0) return { kind: 'failed', message: failure(merged, 'git merge stopped') }
+        // `commit` is the commit being merged in (the tip of the line before): a merge conflicts as a whole, there is no one commit that does not apply
         return { kind: 'conflict', ...conflict }
       }
       const done = tip(request.branch)
@@ -636,7 +807,13 @@ export function openRewriteSession(options: OpenRewriteOptions): { ok: true; ses
     const message = spawnFailure(pushed) || refusalMessage(pushed.stderr)
     if (spawnFailure(pushed) !== '') return { ok: false, kind: 'failed', message }
     if (stale) return { ok: false, kind: 'lease', message: `origin moved since it was read (${message})` }
-    return { ok: false, kind: rejected.length > 0 ? 'rejected' : 'failed', message }
+    // the commits a sync replays are new commits, and unsigned: a rule that wants every commit signed refuses them, and says so in its own words
+    const unsigned = /signature|signed|verified/i.test(`${message} ${pushed.stdout} ${pushed.stderr}`)
+    return {
+      ok: false,
+      kind: rejected.length > 0 ? 'rejected' : 'failed',
+      message: unsigned ? `${message} (the commits a sync replays are not signed: a rule that requires signed commits refuses them)` : message
+    }
   }
 
   return { ok: true, session }
