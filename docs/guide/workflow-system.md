@@ -574,6 +574,105 @@ file is written back as plain two-space JSON, so run the formatter of the projec
 that needs a line reports which one and lets the developer decide, and may read what it would do with `--dry-run`. The release of this repository is unchanged: the release line is still cut by the
 release pipeline once `sf workflow line gate freeze` has passed. `sf workflow line create --freeze` is the way for a project that cuts its own release branch.
 
+### Keeping the lines current
+
+A line is cut from the line before it and then lives on its own, so it falls behind: the working branch takes fixes, milestone +1 does not have them, milestone +2 has neither those nor the new work of
+milestone +1. `sf workflow line sync` brings each line back onto the line before it, **nearest first**, so that milestone +2 goes onto the new milestone +1 and not onto the old one.
+
+```bash
+sf workflow line sync                 # print the plan, then bring each line onto the line before it and push it
+sf workflow line sync --dry-run       # read everything and print the plan: nothing is rebased, merged or pushed
+sf workflow line sync --timeout 30    # seconds each call to the ticket tool and to the GitHub API may take, 1 to 600 (default 15; 30 at least for the GitHub API), as for `line list`
+```
+
+`--timeout` bounds the calls that wait on a service: the ticket tool, the list of the open pull requests (`gh pr list`) and the reads of the repository and its rulesets (`gh api`, never less than 30
+seconds). It does not bound git: a fetch or a push has a bound of its own (two minutes), and a rebase ten.
+
+| Line                          | Brought onto                                                          | Written                                                                                                                |
+| ----------------------------- | --------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| release line (`rc-{version}`) | -                                                                     | **Never.** A release line takes fixes through reviewed pull requests, and nothing rewrites it                          |
+| working branch                | -                                                                     | **Never.** Only a reviewed pull request changes it. The plan only says whether the fixes of the release line are on it |
+| milestone lines               | the line before it in release order, the working branch for the first | Yes: rebased or merged, then pushed                                                                                    |
+| streams                       | the working branch                                                    | Yes: rebased or merged, then pushed                                                                                    |
+
+A line that already holds the line before it is left alone (`already`), unless the line before it is rewritten in the same run: the next one follows it. A line that exists in this clone only is
+refused, because the lines are kept current from what origin has. A line that is `already` current can still have ticket branches built on the commits it had **before** it was rewritten (a run that
+stopped after the line was fixed by hand): those follow it (`restacked`, below).
+
+**How a line is brought onto the other** is `workflow.lines.sync` ([Line settings](#line-settings)):
+
+| `sync`             | What happens to a line                                                                                                                                                                                                                                                                                                                                |
+| ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `rebase` (default) | The line is replayed onto the new line before it with `git rebase --update-refs`: a commit that the line before already holds by content is dropped, so a fix cherry-picked onto the line is not applied twice. The **open ticket branches** of this repository move with it (below), and the line is pushed with a lease. It needs git 2.38 or later |
+| `merge`            | The line before it is merged into the line with a merge commit, and pushed as a fast-forward, under the lease on the commit that was read: nothing is rewritten. No ticket branch is touched: they merge their line when they need it                                                                                                                 |
+
+**The ticket branches.** In rebase mode a ticket branch built on a line would be left on the old commits when the line is rewritten. The head of each open pull request of this repository into a
+rebased line is rebased onto the new line and pushed with it, a draft included. A pull request whose base is itself the head of another pull request (a stack) goes with the branch it is stacked on,
+the base first, so the stack is still a stack on origin; one stacked on a branch that is not moved is listed by hand, with the branch it waits for. A head is left alone, and listed **by hand** in the
+plan, when:
+
+- it is in a fork (this repository holds no such branch);
+- its name is not that of a ticket branch (`workflow.branchNaming`: the patterns with a ticket number, `feature/{N}-…` and `fix/{N}-…` by default), so that a bot's branch or a person's own is never
+  rewritten;
+- origin no longer has the commit the pull request showed (somebody pushed since);
+- it is checked out in a worktree of this clone, or that worktree is in the middle of a rebase (git calls its HEAD detached, and it is somebody's work in progress);
+- it is a branch that is never rewritten.
+
+A line that is `already` current, whose ticket branches were cut from the commits it had before it was rewritten, moves those branches onto it and pushes only them (`restacked`): this clone finds them
+in the reflog of `origin/<line>`, so it is the clone that ran the sync, or fetched the rewritten line, that knows. The list of the open pull requests is read through `gh pr list`: a project whose
+ticket tool is not GitHub, a call that fails, or a repository with more than 500 open pull requests (the list would be cut) refuses a rebase (exit status 1) instead of leaving the tickets behind.
+
+**The plan.** Nothing is changed before the plan is printed, and `--dry-run` stops there. The command fetches origin (which moves only the remote-tracking branches of this clone), reads the lines, the
+milestones, the open pull requests and, on GitHub, the rulesets of the repository, then prints one row per line (`release line, never rewritten`, `working branch, never rewritten`,
+`already on <line>`, `rebase onto <line>` with the commit it replaces and the number of commits it replays, or `merge <line>`), the tickets that move with it, the tickets left by hand, the branches
+that are pushed, and the warnings. A warning says when the release line holds fixes that the working branch lacks (open a pull request from the release line into the working branch and merge it with a
+merge commit: this command never writes either of them).
+
+**Where the work is done.** In a scratch repository in the temporary directory of the machine, which reads the commits of this clone and holds no branch but the ones of the run. This checkout, its
+branch, its index and its local branches are never touched, and no hook runs. (A worktree of this clone would share its branches, and `git rebase --update-refs` would move every local branch that sits
+in the range it replays: that is why it is not used.) The commits it makes are pushed from this clone, with its credentials, and the scratch repository and the temporary references it leaves in this
+clone (`refs/sf-line-sync/…`) are removed when the run ends; a run that was killed leaves them, and the next run removes them.
+
+**What is pushed, and how.** Every branch of a run is checked against a list that no option lifts: never the working branch, the PR target, the release branch, the default branch of origin, a release
+line (`rc-*` and `workflow.branchNaming.release`), or a branch that the plan does not name. The default branch of origin is the one this clone recorded (`refs/remotes/origin/HEAD`), else the one
+origin names (`git ls-remote --symref origin HEAD`): when neither says, a sync that has something to rewrite refuses (exit status 1) rather than push with a name missing from that list
+(`git remote set-head origin --auto` records it). A rewrite is pushed with `--force-with-lease=refs/heads/<branch>:<commit>` on the commit that was read just before, never `--force` and never the bare
+lease that a background fetch can make succeed, and a line and its tickets are pushed in one `--atomic` push: all of them or none. A merge is pushed as a fast-forward, under the same lease: a line
+that somebody moved since it was read is refused even when the push would still be a fast-forward. A push URL that starts with `-`, which git would read as an option, is refused. A push that origin or
+a rule refuses leaves everything where it was, and a rerun tries again.
+
+**The commits a sync replays are not signed.** The scratch repository reads nothing of your own git configuration (not `commit.gpgsign`, not a signer, not a `rebase.*` setting): a signer that fails or
+that prompts would stop a rebase with no file in conflict. A ruleset that requires signed commits therefore refuses the push, and the report says so in its own words; set `sync` to `merge` for such a
+line, or rebase it by hand.
+
+**A conflict on a line** stops the cascade at that line (exit status 2): the report names the line, the commit and the files, the lines before it that were pushed stay pushed, and nothing after it is
+tried. Fix it where you work: fetch, replay the line onto the new line before it (`git rebase --onto origin/<line before> <old commit> <line>`; in merge mode `git merge origin/<line before>`, then
+`git commit`, then `git push origin HEAD:<line>`, which is a fast-forward), push it, and run `sf workflow line sync` again. The lines before it answer `already`, and the cascade goes on from there. A
+scratch repository holds no state: nothing of the conflict is left to clean up.
+
+**A conflict on a ticket branch** does not stop the line: the line and the other tickets are pushed, the ticket that conflicts is left where it is (it is still on the old commits of its line) and
+listed as `Left for you`, with the files, the commit, and the command that replays it from the commit it was built on onto the line, which is on origin by now. The cascade goes on, and the command
+exits with status 2 so that nobody takes the run for a clean one. Once the ticket is fixed and pushed, the next run has nothing left to do; if it is not, the next run tries it again (this clone finds
+it in the reflog of `origin/<line>`).
+
+**After a rebase, the other clones.** A rewritten branch has new commits, so every clone that has it resets it: `git fetch origin`, then `git reset --hard origin/<branch>`, or
+`git rebase --onto origin/<branch> <old commit> <their branch>` to carry what they have not pushed. This clone is told which of its local branches hold commits origin does not have, and which are
+checked out in a worktree: they are left as they are. The report ends with the command that puts each pushed branch back where it was, under the lease on the commit it was pushed at.
+
+**The exit codes, and what stops it before anything is pushed.**
+
+| Code | Meaning                                                                                                                                                                                                                                                                                                                                                                                               |
+| ---- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `0`  | Every line is on the line before it (synced now, or `already`), or the command was a dry run that can go ahead                                                                                                                                                                                                                                                                                        |
+| `2`  | A rule refused it, a conflict stopped it, or a ticket branch conflicted and was left for you. A rule: an error in the lines, a milestone line out of order, a ticket tool that lists no milestones, a line that is not on origin, or a ruleset that refuses force pushes on a line that would be rebased (`sync: merge` never forces, so it is not asked)                                             |
+| `1`  | The command was misused, or it could not tell (milestones unreadable, open pull requests unreadable or more than 500 in rebase mode, ancestry or worktrees unknown, the default branch of origin unknown, a shallow clone, git older than 2.38 in rebase mode, no `origin`), or a step failed (a push refused, a lease lost): the report says what is in place and the same command finishes the rest |
+
+The rulesets are read as `line create` reads them. A ruleset that is not ours is never edited: the refusal names it, with where it comes from, and what to do (exclude the lines from it, or set `sync`
+to `merge`). A ruleset of ours left from `sync: merge` is named too: `sf workflow line create --milestone <version>` removes it.
+
+**Who runs it.** The session or the developer. In Claude Code the command asks before it runs, `--dry-run` included, and the guard hook refuses a delegated agent every form but `--dry-run`: an agent
+that finds a line behind reports which one and lets the developer decide, and may read what the sync would do with `--dry-run`.
+
 ### Branching a ticket from its line
 
 A ticket's work starts from the line it belongs to, and its pull request goes back into that line. `workflow-cli.sh base-branch <ticket>` names the branch: it prints it on stdout, says why on stderr
@@ -649,10 +748,11 @@ rebased; a commit pushed straight onto the branch still does.
 
 - A pull request that resolves several tickets into a line moves the ticket of its branch only. The others are refused by name in the summary and the check fails, because the guards find a ticket's
   own pull request by its branch: deliver each with a pull request of its own.
-- A line brought onto another (a release line merged into the next milestone line, a milestone line landing on the working branch) delivers no ticket. Those pull requests belong to the cascade and the
-  landing of the lines, and these checks leave them as they found them.
+- A line brought onto another delivers no ticket. `sf workflow line sync` keeps the lines current by pushing them, with no pull request at all
+  ([Keeping the lines current](#keeping-the-lines-current)); a release line merged into the working branch and a milestone line landing on it are pull requests that belong to the landing of the lines,
+  and these checks leave them as they found them.
 - The Action runs the workflow CLI of the branch the pull request goes into. A line cut before this update therefore runs its own older CLI, which still refuses Done on a line: bring the line up to
-  date with the working branch, or run `update-status <ticket> Done` from a checkout that has the new CLI.
+  date with the working branch (`sf workflow line sync`), or run `update-status <ticket> Done` from a checkout that has the new CLI.
 
 ## Tool support
 

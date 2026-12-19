@@ -16,8 +16,11 @@ import {
   V1_2_0_GUARD_COMMANDS,
   V1_3_0_GUARD_COMMANDS,
   V1_4_0_GUARD_COMMANDS,
+  V1_5_0_GUARD_COMMANDS,
   withCodexGuard
 } from '../../../harness/guard-hook'
+import { evaluateToolCall, type GuardRule } from '../../../harness/tool-call-guard'
+import { spawnSync } from '../../helpers/bounded-child'
 
 // #1106 — the PreToolUse hook that refuses an agent's own bypass of a guard: the line the host runs, how it is
 // added to a Codex hooks file, and how `sf status` reads its state.
@@ -208,9 +211,137 @@ describe('the guard commands v1.4.0 shipped (#1387)', () => {
     expect(commands(JSON.parse(result.content), 'PreToolUse')).toEqual([CODEX_GUARD_COMMAND])
   })
 
-  it('differs from today command only by the two pairs the filter learned', () => {
-    const today = CLAUDE_GUARD_COMMAND.replace("|*'security'*'scan'*|*'security'*'declare'*", '')
+  it('differs from today command only by the pairs the filter learned', () => {
+    const today = CLAUDE_GUARD_COMMAND.replace("|*'security'*'scan'*|*'security'*'declare'*|*'workflow'*'line'*", '')
     expect(today).toBe(V1_4_0_GUARD_COMMANDS[0])
+  })
+})
+
+describe('the guard commands v1.5.0 shipped (#1438)', () => {
+  const V150 = join(__dirname, '../../fixtures/harness/v1.5.0')
+  const commands = (config: { hooks: Record<string, { hooks: { command: string }[] }[]> }, event: string) =>
+    config.hooks[event].flatMap((group) => group.hooks.map((hook) => hook.command)).filter((command) => command.includes('agents guard'))
+
+  it('are the golden bytes of the tag, and are not today command', async () => {
+    const claude = JSON.parse(await readFile(join(V150, 'claude-settings.json'), 'utf8'))
+    const codex = JSON.parse(await readFile(join(V150, 'codex-hooks.json'), 'utf8'))
+    expect(commands(claude, 'PreToolUse')).toEqual([V1_5_0_GUARD_COMMANDS[0]])
+    expect(commands(codex, 'PreToolUse')).toEqual([V1_5_0_GUARD_COMMANDS[1]])
+    expect(V1_5_0_GUARD_COMMANDS).not.toContain(CLAUDE_GUARD_COMMAND)
+    expect(V1_5_0_GUARD_COMMANDS).not.toContain(CODEX_GUARD_COMMAND)
+  })
+
+  it('are legacy commands a merge replaces, in a Claude settings file and in a Codex hooks file', () => {
+    for (const command of V1_5_0_GUARD_COMMANDS) {
+      expect(isLegacyGuardCommand(command)).toBe(true)
+      expect(HARNESS_SUPERSEDED_HOOKS.supersedes(command)).toBe(true)
+      expect(isLegacyGuardCommand(`${command} # mine`)).toBe(false)
+    }
+    const rendered = renderHarnessSettings(JSON.stringify({ hooks: { PreToolUse: [{ matcher: 'Bash|PowerShell', hooks: [{ type: 'command', command: V1_5_0_GUARD_COMMANDS[0], timeout: 10 }] }] } }))
+    if ('error' in rendered) throw new Error(rendered.error)
+    expect(commands(JSON.parse(rendered.content), 'PreToolUse')).toEqual([CLAUDE_GUARD_COMMAND])
+    const result = withCodexGuard(JSON.stringify({ hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: V1_5_0_GUARD_COMMANDS[1], timeout: 10 }] }] } }))
+    if ('error' in result) throw new Error(result.error)
+    expect(result.added).toBe(true)
+    expect(commands(JSON.parse(result.content), 'PreToolUse')).toEqual([CODEX_GUARD_COMMAND])
+  })
+
+  it('differs from today command only by the pair the filter learned', () => {
+    const today = CLAUDE_GUARD_COMMAND.replace("|*'workflow'*'line'*", '')
+    expect(today).toBe(V1_5_0_GUARD_COMMANDS[0])
+  })
+})
+
+// #1438 — the filter of the hook line leaves before Node starts unless the payload mentions what a refused call needs. A rule whose words it did not
+// list never ran: `sf workflow line sync` was refused by the guard and let through by the line in front of it. This runs the real filter, in a real
+// shell, on the payload of every call the guard refuses, so that a rule added without the words it needs fails here and not in a developer's session.
+describe('the filter of the hook line lets through every call the guard refuses (#1438)', () => {
+  const PRIMARY = '/work/project'
+  const WORKTREE = `${PRIMARY}/.claude/worktrees/agent-a1`
+
+  /** The calls each rule refuses, in the forms an agent writes them: a rule with no sample here is a type error, so a new rule brings its own. */
+  const REFUSED: Record<GuardRule, string[]> = {
+    'bypass-variable': ['SF_WORKFLOW_BYPASS_COMPLEXITY_GUARD=1 echo hi', 'SF_WORKFLOW_BYPASS_PR_MERGED_GUARD=1 SF_WORKFLOW_BYPASS_REASON="hotfix" git status'],
+    'skip-local-ci': ['.claude/skills/sf-workflow/workflow-cli.sh update-status 42 "Human testing" --skip-local-ci x'],
+    'nature-label': ['gh issue edit 1106 --add-label nature:internal', 'gh issue edit 1106 --add-label NATURE:INTERNAL'],
+    'delegation-consent': ['sf agents delegation allow', 'sf agents -- delegation decline', 'npx saasfoundryai agents delegation clear'],
+    'security-choice': ['sf security scan keep', 'sf security -- scan replace', 'node bin/sf.js security declare --molten replace'],
+    'ready-pr': ['.claude/skills/sf-workflow/workflow-cli.sh ready-pr 1106', 'gh pr ready 12'],
+    merge: ['gh pr merge 12 --squash', 'gh api -X PUT repos/o/r/pulls/12/merge'],
+    'nature-at-creation': ['.claude/skills/sf-tool-github-projects/github-projects-cli.sh create-ticket task "T" --nature internal'],
+    'line-create': [
+      'sf workflow line create --milestone 1.8.0',
+      'sf workflow -- line create --milestone 1.8.0',
+      'sf workflow line create -- --milestone 1.8.0',
+      'npx saasfoundryai workflow line create --stream skylode',
+      'node bin/sf.js workflow line create --freeze',
+      './node_modules/.bin/saasfoundryai workflow line create --freeze --ticket 1437'
+    ],
+    'line-sync': [
+      'sf workflow line sync',
+      'sf workflow line sync --timeout 30',
+      'sf workflow -- line sync',
+      'sf workflow line -- sync',
+      'sf -- workflow line sync',
+      'npx saasfoundryai workflow line sync',
+      'node bin/sf.js workflow line sync',
+      './node_modules/.bin/saasfoundryai workflow line sync'
+    ],
+    'primary-checkout': ['git checkout feature/x', 'git switch feature/x', 'git stash'],
+    'shell-substitution': ['kill $(lsof -tiTCP:4325 -sTCP:LISTEN)', 'echo `date`'],
+    'shell-compound': ['for p in 4322 4323; do curl -s "localhost:$p"; done', '(cd x; ls)'],
+    'shell-chain': ['cd apps/site && npm install', 'a; b', 'a || b'],
+    'shell-background': ['sleep 5 &'],
+    'shell-inline-script': ['node -e "console.log(1)"', 'python3 -c "print(1)"', 'bash -c "a"'],
+    'shell-heredoc-write': ['cat <<EOF > notes.md\nx\nEOF']
+  }
+
+  const filter = CLAUDE_GUARD_COMMAND.slice(0, CLAUDE_GUARD_COMMAND.indexOf(' esac') + ' esac'.length)
+  const payload = (command: string): string =>
+    JSON.stringify({ session_id: 's1', hook_event_name: 'PreToolUse', cwd: WORKTREE, agent_id: 'agent-a1', tool_name: 'Bash', tool_input: { command }, tool_use_id: 'toolu_1' })
+
+  /** Whether the line goes on to start the guard: the shell ran the whole filter and did not leave at its `exit 0`. */
+  const reachesTheGuard = (command: string): boolean => {
+    const run = spawnSync('sh', ['-c', `${filter}; echo reached`], { encoding: 'utf8', input: payload(command) })
+    expect(run.status).toBe(0)
+    return run.stdout === 'reached\n'
+  }
+
+  const guard = (command: string) => evaluateToolCall({ host: 'claude-code', toolName: 'Bash', command, cwd: WORKTREE, agentId: 'agent-a1', workingBranch: 'develop', checkoutOf: () => 'primary' })
+
+  it('has its sample refused by the guard, so that the table cannot say a call is refused when it is not', () => {
+    for (const [rule, commands] of Object.entries(REFUSED) as [GuardRule, string[]][]) {
+      for (const command of commands) expect({ command, rule: guard(command)?.rule }).toEqual({ command, rule })
+    }
+  })
+
+  it.each(Object.entries(REFUSED).flatMap(([rule, commands]) => commands.map((command): [string, string] => [rule, command])))('reaches the guard for %s: %s', (_rule, command) => {
+    expect(reachesTheGuard(command)).toBe(true)
+  })
+
+  // A payload that leaves is not worth a Node start: the filter stays a filter, and the pair it learned is not a word of every call
+  it.each([
+    'npm test',
+    'git status --short',
+    'sf workflow show',
+    'sf workflow list',
+    '.claude/skills/sf-workflow/workflow-cli.sh status 1106',
+    'sf status --agent-friendly --no-network',
+    'git log --oneline -5'
+  ])('leaves before the guard starts for %s', (command) => {
+    expect(reachesTheGuard(command)).toBe(false)
+  })
+
+  it('lets the read-only line commands through to the guard, which allows them', () => {
+    for (const command of ['sf workflow line list', 'sf workflow line gate freeze 1.6.0', 'sf workflow line sync --dry-run']) {
+      expect(reachesTheGuard(command)).toBe(true)
+      expect(guard(command)).toBeUndefined()
+    }
+  })
+
+  it('names the pair of words of the line rules, in that order', () => {
+    expect(CLAUDE_GUARD_COMMAND).toContain("*'workflow'*'line'*")
+    expect(CODEX_GUARD_COMMAND).toContain("*'workflow'*'line'*")
   })
 })
 

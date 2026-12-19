@@ -2,22 +2,41 @@ import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import path from 'path'
 
-import { ghPullRequestSource, groupByBase, offlinePullRequestSource, parsePullRequests, unsupportedPullRequestSource, type LinePullRequest } from '../../../lines/pull-requests'
+import { ghPullRequestSource, groupByBase, LIST_LIMIT, offlinePullRequestSource, parsePullRequests, unsupportedPullRequestSource, type LinePullRequest } from '../../../lines/pull-requests'
 
 // #1442 (FR-LINES-011) — the open pull requests of the lines: one call to the forge for the whole repository, only with the network, and
 // a forge that does not answer leaves them unread with the reason, never an error.
 
-const pr = (number: number, base: string, draft = false): LinePullRequest => ({ number, title: `title ${number}`, base, draft, url: `https://example.test/pull/${number}` })
+const SHA = 'a'.repeat(40)
+const pr = (number: number, base: string, draft = false): LinePullRequest => ({
+  number,
+  title: `title ${number}`,
+  base,
+  head: `feature/${number}-x`,
+  headSha: SHA,
+  crossRepository: false,
+  draft,
+  url: `https://example.test/pull/${number}`
+})
 const answer = (...entries: Array<Record<string, unknown>>): string => JSON.stringify(entries)
-const valid = { number: 12, title: 'Add the thing', baseRefName: 'develop', isDraft: false, url: 'https://example.test/pull/12' }
+const valid = {
+  number: 12,
+  title: 'Add the thing',
+  baseRefName: 'develop',
+  headRefName: 'feature/12-add-the-thing',
+  headRefOid: SHA,
+  isCrossRepository: false,
+  isDraft: false,
+  url: 'https://example.test/pull/12'
+}
 
 describe('parsePullRequests', () => {
-  it('reads the contract of gh pr list --json number,title,baseRefName,isDraft,url', () => {
-    expect(parsePullRequests(answer(valid, { ...valid, number: 13, isDraft: true, baseRefName: 'rc-1.6.0' }))).toEqual({
+  it('reads the contract of gh pr list --json, with the head of each pull request (#1438)', () => {
+    expect(parsePullRequests(answer(valid, { ...valid, number: 13, isDraft: true, baseRefName: 'rc-1.6.0', isCrossRepository: true }))).toEqual({
       ok: true,
       pullRequests: [
-        { number: 12, title: 'Add the thing', base: 'develop', draft: false, url: 'https://example.test/pull/12' },
-        { number: 13, title: 'Add the thing', base: 'rc-1.6.0', draft: true, url: 'https://example.test/pull/12' }
+        { number: 12, title: 'Add the thing', base: 'develop', head: 'feature/12-add-the-thing', headSha: SHA, crossRepository: false, draft: false, url: 'https://example.test/pull/12' },
+        { number: 13, title: 'Add the thing', base: 'rc-1.6.0', head: 'feature/12-add-the-thing', headSha: SHA, crossRepository: true, draft: true, url: 'https://example.test/pull/12' }
       ]
     })
   })
@@ -34,6 +53,11 @@ describe('parsePullRequests', () => {
     ['a number that is no whole number', answer({ ...valid, number: 1.5 }), 'pull request 1 has no number'],
     ['a pull request without a title', answer({ ...valid, title: undefined }), 'has no title'],
     ['a pull request without a base', answer({ ...valid, baseRefName: '' }), 'has no base branch'],
+    ['a pull request without a head branch', answer({ ...valid, headRefName: '' }), 'has no head branch'],
+    ['a pull request whose head branch is not text', answer({ ...valid, headRefName: 7 }), 'has no head branch'],
+    ['a pull request without a head commit', answer({ ...valid, headRefOid: undefined }), 'has no head commit'],
+    ['a head commit that is no object name', answer({ ...valid, headRefOid: 'not-a-sha' }), 'has no head commit'],
+    ['a pull request that does not say whether its head is in a fork', answer({ ...valid, isCrossRepository: 'no' }), 'does not say whether its head is in a fork'],
     ['a pull request that does not say whether it is a draft', answer({ ...valid, isDraft: 'no' }), 'does not say whether it is a draft']
   ])('refuses %s, and says what is wrong', (_name, output, detail) => {
     const parsed = parsePullRequests(output)
@@ -91,8 +115,34 @@ describe('ghPullRequestSource', () => {
 
     const read = await ghPullRequestSource(dir, { env }).listOpen()
 
-    expect(read).toEqual({ ok: true, pullRequests: [{ number: 12, title: 'Add the thing', base: 'develop', draft: false, url: 'https://example.test/pull/12' }] })
-    expect(calls()).toEqual(['pr list --state open --limit 500 --json number,title,baseRefName,isDraft,url'])
+    expect(read).toEqual({
+      ok: true,
+      pullRequests: [{ number: 12, title: 'Add the thing', base: 'develop', head: 'feature/12-add-the-thing', headSha: SHA, crossRepository: false, draft: false, url: 'https://example.test/pull/12' }]
+    })
+    // one more than the limit is asked for, so that a list that was cut shows
+    expect(calls()).toEqual([`pr list --state open --limit ${LIST_LIMIT + 1} --json number,title,baseRefName,headRefName,headRefOid,isCrossRepository,isDraft,url`])
+  })
+
+  // #1438 — a list that holds more than the limit was cut, and the oldest pull requests are missing: a sync that moved the tickets it knows
+  // would leave the others on the old commits of a rewritten line, so it is a failed read and not a short list
+  it('reads a list that was cut at the limit as a failure', async () => {
+    const many = Array.from({ length: LIST_LIMIT + 1 }, (_, index) => ({ ...valid, number: index + 1 }))
+    withGh(`printf '%s' '${answer(...many)}'`)
+
+    expect(await ghPullRequestSource(dir, { env }).listOpen()).toEqual({
+      ok: false,
+      reason: 'failed',
+      detail: `the repository has more than ${LIST_LIMIT} open pull requests, and the list is cut`
+    })
+  })
+
+  it('reads a list of exactly the limit as complete', async () => {
+    const full = Array.from({ length: LIST_LIMIT }, (_, index) => ({ ...valid, number: index + 1 }))
+    withGh(`printf '%s' '${answer(...full)}'`)
+
+    const read = await ghPullRequestSource(dir, { env }).listOpen()
+
+    expect(read.ok).toBe(true)
   })
 
   it('reads a failure as unread with what gh said, never as an error', async () => {

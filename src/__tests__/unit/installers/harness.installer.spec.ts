@@ -193,6 +193,18 @@ describe('harness installer', () => {
         ['sf workflow line create --stream skylode --label stream:skylode', 'asks'],
         ['sf workflow line create --freeze --ticket 1437', 'asks'],
         ['sf workflow line create --milestone 1.8.0 --dry-run', 'asks'],
+        // #1438 — keeping the lines current rewrites branches on origin: it asks on the same terms
+        ['sf workflow line sync', 'asks'],
+        ['sf workflow line sync --dry-run', 'asks'],
+        ['sf workflow line sync --timeout 30', 'asks'],
+        // #1438 — the other ways a project runs its CLI ask on the same terms: a pattern names the program as it is written
+        ['saasfoundryai workflow line sync', 'asks'],
+        ['npx saasfoundryai workflow line sync --dry-run', 'asks'],
+        ['node bin/sf.js workflow line sync', 'asks'],
+        ['saasfoundryai workflow line create --milestone 1.8.0', 'asks'],
+        ['npx saasfoundryai workflow line create --stream skylode', 'asks'],
+        ['node bin/sf.js workflow line create --freeze', 'asks'],
+        ['saasfoundryai workflow line list', 'asks (no rule)'],
         ['sf workflow line list --json', 'allowed'],
         ['sf workflow line gate freeze 1.6.0', 'allowed']
       ])('%s: %s', (command, expected) => {

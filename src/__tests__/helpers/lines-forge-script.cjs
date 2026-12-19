@@ -106,8 +106,17 @@ function answer(body) {
   process.exit(0)
 }
 
+// `gh pr list --state open --limit <n> --json <fields>` (#1438): the open pull requests of `state.pullRequests`, each already shaped as `gh`
+// prints it; `fail: 'pr-list'` makes the call fail, as a token that cannot read the pull requests does.
+if (args[0] === 'pr' && args[1] === 'list') {
+  log(dir, 'gh.log', 'LIST pr')
+  const listed = readState(dir)
+  if (listed.fail === 'pr-list') fail(403, 'Resource not accessible by personal access token')
+  answer(listed.pullRequests || [])
+}
+
 if (args[0] !== 'api') {
-  process.stderr.write(`lines-forge-stub: only "gh api" is played, got ${JSON.stringify(args)}\n`)
+  process.stderr.write(`lines-forge-stub: only "gh api" and "gh pr list" are played, got ${JSON.stringify(args)}\n`)
   process.exit(3)
 }
 
