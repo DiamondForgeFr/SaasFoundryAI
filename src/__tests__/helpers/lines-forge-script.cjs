@@ -75,6 +75,17 @@ if (process.argv[2] === '--pre-receive') {
     // whether a rule that refuses force pushes already covers the ref when it is pushed: a spec reads it to know what came first
     const refuses = effectiveRules(state, ref).some((rule) => rule.type === 'non_fast_forward')
     log(dir, 'hook.log', `${ZERO.test(oldSha) ? 'create' : ZERO.test(newSha) ? 'delete' : 'update'} ${ref} protected=${refuses ? 'yes' : 'no'}`)
+    // the `pull_request` rule of the working branch (#1440): no push reaches it, only the merge of a pull request, which a spec plays with `developerMerges` (it moves
+    // the ref on the bare origin itself, as the forge does, and no push is involved). The CLI pushing the working branch fails here, and the log says it tried.
+    if ((state.requirePullRequest || []).includes(ref.slice('refs/heads/'.length))) {
+      process.stderr.write(`error: GH013: Repository rule violations found for ${ref}.\n- Changes must be made through a pull request.\n`)
+      process.exit(1)
+    }
+    // a rule that forbids deleting the ref (the `deletion` rule of a ruleset)
+    if (ZERO.test(newSha) && effectiveRules(state, ref).some((rule) => rule.type === 'deletion')) {
+      process.stderr.write(`error: GH013: Repository rule violations found for ${ref}.\n- Cannot delete this protected ref.\n`)
+      process.exit(1)
+    }
     if (ZERO.test(oldSha) || ZERO.test(newSha)) continue
     if (!refuses) continue
     const ancestor = spawnSync('git', ['merge-base', '--is-ancestor', oldSha, newSha])
@@ -108,11 +119,30 @@ function answer(body) {
 
 // `gh pr list --state open --limit <n> --json <fields>` (#1438): the open pull requests of `state.pullRequests`, each already shaped as `gh`
 // prints it; `fail: 'pr-list'` makes the call fail, as a token that cannot read the pull requests does.
+// `--state`, `--head`, `--base` and `--limit` are honoured as `gh` does (#1440), and `state` and `mergeCommit` are answered for every pull request: a state that is
+// not `open` is how the landing of a line finds the pull request that was merged. A call that names a repository must name this one.
 if (args[0] === 'pr' && args[1] === 'list') {
   log(dir, 'gh.log', 'LIST pr')
   const listed = readState(dir)
   if (listed.fail === 'pr-list') fail(403, 'Resource not accessible by personal access token')
-  answer((listed.pullRequests || []).filter((pullRequest) => (pullRequest.state || 'OPEN') === 'OPEN'))
+  const option = (name) => (args.indexOf(name) === -1 ? null : args[args.indexOf(name) + 1])
+  const repoOption = option('--repo')
+  if (repoOption !== null && repoOption !== REPOSITORY) {
+    process.stderr.write(`lines-forge-stub: gh pr list must name --repo ${REPOSITORY}, got ${JSON.stringify(repoOption)}\n`)
+    process.exit(3)
+  }
+  const wanted = (option('--state') || 'open').toLowerCase()
+  const head = option('--head')
+  const base = option('--base')
+  const limit = option('--limit') === null ? Infinity : Number(option('--limit'))
+  const shaped = (listed.pullRequests || []).map((pullRequest) => ({ state: 'OPEN', mergeCommit: null, ...pullRequest }))
+  answer(
+    shaped
+      .filter((pullRequest) => wanted === 'all' || pullRequest.state.toLowerCase() === wanted)
+      .filter((pullRequest) => head === null || pullRequest.headRefName === head)
+      .filter((pullRequest) => base === null || pullRequest.baseRefName === base)
+      .slice(0, limit)
+  )
 }
 
 // `gh pr view <n> --repo example/lines --json <fields>` and `gh pr edit <n> --repo example/lines --base <branch>` (#1439): the pull request of
@@ -190,6 +220,42 @@ const adminOnly = () => {
 }
 
 if (rest === '' && method === 'GET') answer({ full_name: REPOSITORY, permissions: { admin: state.admin !== false, push: true, pull: true } })
+
+// `POST repos/example/lines/pulls` (#1440): opens a pull request, as a draft when the body says so. The head is read on the bare origin the hook is installed on,
+// as the forge reads it; there is no merge endpoint, and a call to one is a defect of the caller.
+if (rest === '/pulls' && method === 'POST') {
+  if (state.fail === 'pr-create') fail(422, 'Validation Failed')
+  const request = JSON.parse(body)
+  if (!state.originDir) {
+    process.stderr.write('lines-forge-stub: the origin of the stub is not known: install the hook first\n')
+    process.exit(3)
+  }
+  const resolved = spawnSync('git', ['--git-dir', state.originDir, 'rev-parse', '--verify', '--quiet', `refs/heads/${request.head}^{commit}`], { encoding: 'utf8' })
+  if (resolved.status !== 0) fail(422, 'Validation Failed: head branch not found')
+  const pulls = state.pullRequests || []
+  const number = Math.max(state.nextPull || 200, ...pulls.map((pullRequest) => pullRequest.number + 1))
+  state.nextPull = number + 1
+  const created = {
+    number,
+    title: request.title,
+    baseRefName: request.base,
+    headRefName: request.head,
+    headRefOid: resolved.stdout.trim(),
+    isCrossRepository: false,
+    isDraft: request.draft === true,
+    url: `https://github.com/${REPOSITORY}/pull/${number}`,
+    state: 'OPEN',
+    mergeCommit: null,
+    body: request.body
+  }
+  state.pullRequests = [...pulls, created]
+  writeState(dir, state)
+  answer({ number, html_url: created.url, draft: created.isDraft, state: 'open' })
+}
+if (/^\/pulls\/\d+\/merge$/.test(rest)) {
+  process.stderr.write(`lines-forge-stub: a merge endpoint was called (${method} ${endpoint}): nothing but the developer merges\n`)
+  process.exit(3)
+}
 
 if (rest.startsWith('/rulesets')) {
   const match = /^\/rulesets(?:\/(\d+))?(?:\?.*)?$/.exec(rest)

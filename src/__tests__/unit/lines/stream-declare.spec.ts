@@ -2,7 +2,7 @@ import { chmod, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 
-import { declareStream, ensureStreamLabel, streamLabelDescription } from '../../../lines/stream-declare'
+import { declareStream, ensureStreamLabel, streamLabelDescription, undeclareStream } from '../../../lines/stream-declare'
 
 // #1437 (FR-LINES-006) — what a stream line needs besides its branch: its manifest entry, and the label its tickets carry
 
@@ -126,6 +126,76 @@ describe('declareStream', () => {
     await declareStream(root, 'skylode', 'stream:skylode')
 
     expect((await readdir(root)).sort()).toEqual(['.saasfoundry.json'])
+  })
+})
+
+// #1440 — a stream that landed has no branch any more: its entry leaves the manifest of the checkout, which is not committed
+describe('undeclareStream', () => {
+  let root: string
+  const manifestPath = () => path.join(root, '.saasfoundry.json')
+  const write = (value: unknown, raw = false) => writeFile(manifestPath(), raw ? String(value) : `${JSON.stringify(value, null, 2)}\n`)
+  const read = async () => JSON.parse(await readFile(manifestPath(), 'utf8')) as Record<string, unknown>
+
+  beforeEach(async () => {
+    root = await mkdtemp(path.join(tmpdir(), 'sf-stream-undeclare-'))
+  })
+  afterEach(() => rm(root, { recursive: true, force: true }))
+
+  it('removes the entry, and keeps the other streams, sync, land and every other key', async () => {
+    await write({
+      version: '1',
+      workflow: {
+        tool: 'github-projects',
+        lines: {
+          sync: 'merge',
+          land: 'rebase',
+          streams: [
+            { name: 'api', label: 'stream:api', milestones: ['v2'] },
+            { name: 'skylode', label: 'stream:skylode' }
+          ]
+        }
+      },
+      language: { srs: 'en' }
+    })
+
+    expect(await undeclareStream(root, 'skylode')).toEqual({ state: 'removed', message: null })
+
+    expect(await read()).toEqual({
+      version: '1',
+      workflow: { tool: 'github-projects', lines: { sync: 'merge', land: 'rebase', streams: [{ name: 'api', label: 'stream:api', milestones: ['v2'] }] } },
+      language: { srs: 'en' }
+    })
+  })
+
+  it('leaves an empty list of streams when it was the only one', async () => {
+    await write({ workflow: { lines: { streams: [{ name: 'skylode', label: 'stream:skylode' }] } } })
+
+    await undeclareStream(root, 'skylode')
+
+    expect(await read()).toEqual({ workflow: { lines: { streams: [] } } })
+  })
+
+  it.each([
+    ['a stream that is not declared', { workflow: { lines: { streams: [{ name: 'api', label: 'stream:api' }] } } }],
+    ['no streams', { workflow: { lines: {} } }],
+    ['no lines', { workflow: {} }],
+    ['no workflow', { version: '1' }]
+  ])('says "absent" for %s, and leaves the file byte for byte', async (_name, manifest) => {
+    await write(manifest)
+    const before = await readFile(manifestPath(), 'utf8')
+
+    expect(await undeclareStream(root, 'skylode')).toEqual({ state: 'absent', message: null })
+
+    expect(await readFile(manifestPath(), 'utf8')).toBe(before)
+  })
+
+  it('fails, and changes nothing, on a manifest that is not JSON or that is missing', async () => {
+    await write('{ nope', true)
+    expect(await undeclareStream(root, 'skylode')).toMatchObject({ state: 'failed' })
+    expect(await readFile(manifestPath(), 'utf8')).toBe('{ nope')
+
+    await rm(manifestPath())
+    expect(await undeclareStream(root, 'skylode')).toMatchObject({ state: 'failed' })
   })
 })
 

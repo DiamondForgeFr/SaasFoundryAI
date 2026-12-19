@@ -4,6 +4,8 @@ import { tmpdir } from 'os'
 import path from 'path'
 
 import type { GhApi } from '../../lines/protection'
+import { execFileSync } from './bounded-child'
+import { sandboxGitEnv } from './pushed-git-sandbox'
 
 /**
  * The forge of the specs of `sf workflow line create` (#1437): a `gh` that answers for one repository, `example/lines`, from a
@@ -38,8 +40,12 @@ export interface StubPullRequest {
   isCrossRepository: boolean
   isDraft: boolean
   url: string
-  /** `OPEN` when absent. `gh pr list` lists the open ones only; `gh pr view` answers for any (#1439). */
+  /** `OPEN` when absent. `gh pr list --state open` lists the open ones only, `--state all` and `merged` the others (#1440); `gh pr view` answers for any (#1439). */
   state?: 'OPEN' | 'MERGED' | 'CLOSED'
+  /** The commit a merge made on the base, once the pull request is merged (#1440). */
+  mergeCommit?: { oid: string } | null
+  /** The body the pull request was opened with (#1440). */
+  body?: string
 }
 
 export interface ForgeState {
@@ -48,13 +54,18 @@ export interface ForgeState {
   /**
    * Makes the forge refuse: `admin` and `plan` refuse every write (a token with no admin, a plan with no rulesets), `read-plan`
    * refuses to list the rulesets, `read-rules` refuses the rules of a branch, `pr-list` refuses to list the pull requests (#1438); `pr-view` and
-   * `pr-edit` refuse to read and to retarget a pull request, and `pr-edit-ignored` answers that it retargeted one and does not (#1439).
+   * `pr-edit` refuse to read and to retarget a pull request, and `pr-edit-ignored` answers that it retargeted one and does not (#1439);
+   * `pr-create` refuses to open one (#1440).
    */
-  fail: 'admin' | 'plan' | 'read-plan' | 'read-rules' | 'pr-list' | 'pr-view' | 'pr-edit' | 'pr-edit-ignored' | null
+  fail: 'admin' | 'plan' | 'read-plan' | 'read-rules' | 'pr-list' | 'pr-view' | 'pr-edit' | 'pr-edit-ignored' | 'pr-create' | null
   nextId: number
   rulesets: Required<Ruleset>[]
   /** The open pull requests `gh pr list` answers with (#1438); none when absent. */
   pullRequests?: StubPullRequest[]
+  /** The bare origin the hook is installed on: where the stub reads the head of a pull request it opens, and where `developerMerges` merges (#1440). */
+  originDir?: string
+  /** The branches no push may reach, as the `pull_request` rule of a working branch says: only the merge of a pull request moves them (#1440). */
+  requirePullRequest?: string[]
 }
 
 export interface ForgeStub {
@@ -127,12 +138,80 @@ export const ghCalls = (stub: ForgeStub): string[] => logLines(path.join(stub.di
 /** Every ref a push touched on the origin, as `create|update|delete <ref> protected=yes|no`: `yes` when a rule that refuses force pushes covered the ref at that moment. */
 export const hookLog = (stub: ForgeStub): string[] => logLines(path.join(stub.dir, 'hook.log'))
 
-/** Makes the bare origin refuse, as the forge does, a push that is not a fast-forward on a ref that an active ruleset gives `non_fast_forward`. */
+/**
+ * Makes the bare origin refuse, as the forge does, a push that is not a fast-forward on a ref that an active ruleset gives `non_fast_forward`, a deletion on a ref
+ * that has a `deletion` rule, and any push to a branch of `requirePullRequest` (#1440). The origin is recorded in the state, for the pull requests the stub opens.
+ */
 export function installOriginHook(stub: ForgeStub, originDir: string): void {
   const hooks = path.join(originDir, 'hooks')
   mkdirSync(hooks, { recursive: true })
   writeFileSync(path.join(hooks, 'pre-receive'), `#!/bin/sh\nexec "${process.execPath}" "${SCRIPT}" --pre-receive "${stub.dir}"\n`)
   chmodSync(path.join(hooks, 'pre-receive'), 0o755)
+  writeFileSync(path.join(stub.dir, 'state.json'), JSON.stringify({ ...forgeState(stub), originDir }))
+}
+
+/** The branches only the merge of a pull request moves, as the `pull_request` rule of the working branch says: a push to one is refused by the origin, and logged. */
+export function requirePullRequestFor(stub: ForgeStub, ...branches: string[]): void {
+  writeFileSync(path.join(stub.dir, 'state.json'), JSON.stringify({ ...forgeState(stub), requirePullRequest: branches }))
+}
+
+export const MERGE_METHODS = ['merge', 'rebase', 'squash', 'fast-forward'] as const
+export type MergeMethod = (typeof MERGE_METHODS)[number]
+
+/** What the forge does for a developer who merges a pull request on the bare origin: how its refs and its pull requests change. */
+export interface DeveloperMerge {
+  /** The commit the merge made on the base (for a fast-forward, the head itself). */
+  sha: string
+}
+
+/**
+ * The developer merging a pull request of the stub, as GitHub does it, on the bare origin and **without a push** (no hook runs, nothing is logged): the base
+ * moves to a merge commit (`merge`), to the commits of the head replayed under another committer (`rebase`: new ids, the same patches), to one commit holding the
+ * whole change (`squash`) or to the head itself (`fast-forward`, where the forge allows it). The pull request becomes merged and names its merge commit. With
+ * `deleteHead` the head branch is deleted, and the open pull requests whose base was that branch go to the base of the merged one, as the forge retargets them.
+ */
+export function developerMerges(stub: ForgeStub, number: number, method: MergeMethod, options: { deleteHead?: boolean } = {}): DeveloperMerge {
+  const state = forgeState(stub)
+  const pull = state.pullRequests?.find((entry) => entry.number === number)
+  if (pull === undefined || state.originDir === undefined) throw new Error(`pull request #${number} is not on the stub, or its origin is unknown`)
+  const originDir = state.originDir
+  const env = sandboxGitEnv()
+  const githubEnv = { ...env, GIT_COMMITTER_NAME: 'GitHub', GIT_COMMITTER_EMAIL: 'noreply@github.com' }
+  const holder = mkdtempSync(path.join(tmpdir(), 'sf-forge-merge-'))
+  const run = (args: string[], cwd: string, environment: NodeJS.ProcessEnv = env): string =>
+    execFileSync('git', args, { cwd, env: environment, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
+  try {
+    run(['clone', '-q', originDir, holder], tmpdir())
+    run(['checkout', '-q', pull.baseRefName], holder)
+    const head = `origin/${pull.headRefName}`
+    if (method === 'merge') run(['merge', '--no-ff', '-q', '-m', `Merge pull request #${number} from example/${pull.headRefName}`, head], holder, githubEnv)
+    else if (method === 'fast-forward') run(['merge', '--ff-only', '-q', head], holder)
+    else if (method === 'squash') {
+      run(['merge', '--squash', '-q', head], holder)
+      run(['commit', '-q', '-m', `${pull.title} (#${number})`], holder, githubEnv)
+    } else {
+      for (const commit of run(['rev-list', '--reverse', '--no-merges', `${pull.baseRefName}..${head}`], holder)
+        .split('\n')
+        .filter(Boolean)) {
+        run(['cherry-pick', '--allow-empty', commit], holder, githubEnv)
+      }
+    }
+    const sha = run(['rev-parse', 'HEAD'], holder)
+    // the objects go into the bare origin by a fetch, which runs no hook, and the base moves by hand: what the forge does when it merges
+    run(['--git-dir', originDir, 'fetch', '-q', holder, `HEAD:refs/forge-merge/${number}`], tmpdir())
+    run(['--git-dir', originDir, 'update-ref', `refs/heads/${pull.baseRefName}`, sha], tmpdir())
+    run(['--git-dir', originDir, 'update-ref', '-d', `refs/forge-merge/${number}`], tmpdir())
+    const merged = { ...pull, state: 'MERGED' as const, mergeCommit: { oid: sha } }
+    const retargeted = (state.pullRequests ?? []).map((entry) => {
+      if (entry.number === number) return merged
+      return options.deleteHead === true && entry.baseRefName === pull.headRefName && (entry.state ?? 'OPEN') === 'OPEN' ? { ...entry, baseRefName: pull.baseRefName } : entry
+    })
+    if (options.deleteHead === true) run(['--git-dir', originDir, 'update-ref', '-d', `refs/heads/${pull.headRefName}`], tmpdir())
+    writeFileSync(path.join(stub.dir, 'state.json'), JSON.stringify({ ...state, pullRequests: retargeted }))
+    return { sha }
+  } finally {
+    rmSync(holder, { recursive: true, force: true })
+  }
 }
 
 /** The environment of a process that reaches the stub as `gh`: no token of the machine, an empty `gh` configuration. */
