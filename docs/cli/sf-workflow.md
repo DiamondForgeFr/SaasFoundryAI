@@ -10,24 +10,25 @@ sf workflow [subcommand] [args...]
 
 ## Options
 
-| Flag                            | Description                                                                                                                                                                     | Default |
-| ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------- |
-| `show`                          | Show current workflow configuration                                                                                                                                             | -       |
-| `use <template>`                | Apply a workflow template, keeping the current board; `--project-url <url>` attaches one, `--create-board` creates a GitHub Projects one                                        | -       |
-| `set-working-branch <branch>`   | Set the working branch for git workflow; a PR target that followed it follows it again                                                                                          | -       |
-| `set-pr-target-branch <branch>` | Set the branch pull requests target                                                                                                                                             | -       |
-| `set-local-ci <context...>`     | Record the commit statuses that must be green before review (the local CI gate); `--from-molten`, `--none` or `--clear` instead of a list                                       | -       |
-| `set-ai-rules`                  | Configure AI development rules                                                                                                                                                  | -       |
-| `validate`                      | Validate workflow configuration                                                                                                                                                 | -       |
-| `line list`                     | Find the release line, the working branch, the milestone lines and the streams, in the order they ship in; `--json`, `--no-network`, `--fetch`, `--timeout`                     | -       |
-| `line gate <freeze\|release>`   | Check that the milestone of a line holds no open ticket before its release branch is cut or released; `--ticket`, `--json`, `--timeout`                                         | -       |
-| `line create`                   | Cut a milestone line, a stream line or the release line on origin and protect it; `--milestone`, `--stream`, `--freeze`, `--ticket`, `--label`, `--dry-run`                     | -       |
-| `line sync`                     | Bring each line onto the line before it, nearest first, with its open ticket branches (rebase or merge, never the release line or the working branch); `--dry-run`, `--timeout` | -       |
-| `save <template>`               | Save current config as template                                                                                                                                                 | -       |
-| `list`                          | List available workflow templates                                                                                                                                               | -       |
-| `create <template>`             | Create a new workflow template                                                                                                                                                  | -       |
-| `delete <template>`             | Delete a workflow template                                                                                                                                                      | -       |
-| `show-template <template>`      | Show a specific template                                                                                                                                                        | -       |
+| Flag                             | Description                                                                                                                                                                                                                      | Default |
+| -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------- |
+| `show`                           | Show current workflow configuration                                                                                                                                                                                              | -       |
+| `use <template>`                 | Apply a workflow template, keeping the current board; `--project-url <url>` attaches one, `--create-board` creates a GitHub Projects one                                                                                         | -       |
+| `set-working-branch <branch>`    | Set the working branch for git workflow; a PR target that followed it follows it again                                                                                                                                           | -       |
+| `set-pr-target-branch <branch>`  | Set the branch pull requests target                                                                                                                                                                                              | -       |
+| `set-local-ci <context...>`      | Record the commit statuses that must be green before review (the local CI gate); `--from-molten`, `--none` or `--clear` instead of a list                                                                                        | -       |
+| `set-ai-rules`                   | Configure AI development rules                                                                                                                                                                                                   | -       |
+| `validate`                       | Validate workflow configuration                                                                                                                                                                                                  | -       |
+| `line list`                      | Find the release line, the working branch, the milestone lines and the streams, in the order they ship in; `--json`, `--no-network`, `--fetch`, `--timeout`                                                                      | -       |
+| `line gate <freeze\|release>`    | Check that the milestone of a line holds no open ticket before its release branch is cut or released; `--ticket`, `--json`, `--timeout`                                                                                          | -       |
+| `line create`                    | Cut a milestone line, a stream line or the release line on origin and protect it; `--milestone`, `--stream`, `--freeze`, `--ticket`, `--label`, `--dry-run`                                                                      | -       |
+| `line sync`                      | Bring each line onto the line before it, nearest first, with its open ticket branches (rebase or merge, never the release line or the working branch); `--dry-run`, `--timeout`                                                  | -       |
+| `line move <ticket> <milestone>` | Move a ticket to the line of another milestone: set the milestone and retarget its open pull request, or apply its merged work again on a new branch of an earlier line, with a new draft pull request; `--dry-run`, `--timeout` | -       |
+| `save <template>`                | Save current config as template                                                                                                                                                                                                  | -       |
+| `list`                           | List available workflow templates                                                                                                                                                                                                | -       |
+| `create <template>`              | Create a new workflow template                                                                                                                                                                                                   | -       |
+| `delete <template>`              | Delete a workflow template                                                                                                                                                                                                       | -       |
+| `show-template <template>`       | Show a specific template                                                                                                                                                                                                         | -       |
 
 ## Examples
 
@@ -264,6 +265,31 @@ under the same lease. The release line and the working branch are never written.
 The command asks before it runs in Claude Code, and the guard hook refuses a delegated agent every form but `--dry-run`. The work is done in a scratch repository, so this checkout and its local
 branches are never touched. What is never pushed to, how a conflict is reported and what the other clones do afterwards are in
 [Keeping the lines current](/guide/workflow-system#keeping-the-lines-current).
+
+### Moving a ticket to another line (`line move`)
+
+```bash
+sf workflow line move <ticket> <milestone> [--dry-run] [--timeout <s>]
+```
+
+Move a ticket to the line of another milestone, with its work. `<ticket>` is the number of the issue, `<milestone>` the version of an open milestone (`1.8.0` or `v1.8.0`). An open pull request is
+retargeted to the line of the milestone, its base read back from the forge, when the pull request there shows the commits of the ticket only. Work that was merged as one squash commit on a later line
+is cherry-picked onto a new branch of the earlier one, with a new draft pull request; the ticket goes back to AI testing if it was closed or Done. Work that would ship earlier than its milestone says
+is refused. It prints its plan before it acts, and `--dry-run` stops there. The command never rewrites a branch: a rebase that a move needs is printed for you to run.
+
+| Option      | Effect                                                                                                                                                       |
+| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `--dry-run` | Read everything and print the plan; nothing is retargeted, pushed, opened or written (the cherry-pick is tried in a scratch repository and thrown away)      |
+| `--timeout` | Seconds each call to the ticket tool may take, a whole number from 1 to 600 (default 15). It does not bound git: a fetch and a push have bounds of their own |
+
+| Exit code | Meaning                                                                                                                                                                    |
+| --------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `0`       | The ticket is in the milestone and its work is on its way to the line (moved now, or already), or this was a dry run that can go ahead                                     |
+| `2`       | A rule refused it and nothing was changed (including a cherry-pick that conflicts, which is found before anything is pushed)                                               |
+| `1`       | Misuse, or it could not tell (and nothing was changed), or a step failed after another succeeded: the report says what is in place, and the same command finishes the rest |
+
+The command asks before it runs in Claude Code, and the guard hook refuses a delegated agent every form but `--dry-run`. What it does for each place the work can be, the refusals, and how a rerun
+finishes the rest are in [Moving a ticket to another line](/guide/workflow-system#moving-a-ticket-to-another-line).
 
 ## See Also
 

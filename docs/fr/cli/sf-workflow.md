@@ -11,24 +11,25 @@ sf workflow [subcommand] [args...]
 
 ## Options
 
-| Option                          | Description                                                                                                                                                                                                       | Valeur par défaut |
-| ------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------- |
-| `show`                          | Afficher la configuration courante                                                                                                                                                                                | -                 |
-| `use <template>`                | Appliquer un modèle de workflow en gardant le board actuel ; `--project-url <url>` en rattache un, `--create-board` en crée un sur GitHub Projects                                                                | -                 |
-| `set-working-branch <branch>`   | Définir la branche de travail Git ; une cible de PR qui la suivait la suit encore                                                                                                                                 | -                 |
-| `set-pr-target-branch <branch>` | Définir la branche visée par les pull requests                                                                                                                                                                    | -                 |
-| `set-local-ci <context...>`     | Enregistrer les statuts de commit qui doivent être verts avant la revue (garde-fou de CI locale) ; `--from-molten`, `--none` ou `--clear` à la place d'une liste                                                  | -                 |
-| `set-ai-rules`                  | Configurer les règles de développement des agents                                                                                                                                                                 | -                 |
-| `validate`                      | Valider la configuration du workflow                                                                                                                                                                              | -                 |
-| `line list`                     | Trouver la ligne de release, la branche de travail, les lignes de milestone et les streams, dans l'ordre où ils sortent ; `--json`, `--no-network`, `--fetch`, `--timeout`                                        | -                 |
-| `line gate <freeze\|release>`   | Vérifier que la milestone d'une ligne ne contient aucun ticket ouvert avant que sa branche de release soit coupée ou parte en release ; `--ticket`, `--json`, `--timeout`                                         | -                 |
-| `line create`                   | Couper une ligne de milestone, de stream ou de release sur origin et la protéger ; `--milestone`, `--stream`, `--freeze`, `--ticket`, `--label`, `--dry-run`                                                      | -                 |
-| `line sync`                     | Ramener chaque ligne sur la ligne qui la précède, la plus proche d'abord, avec ses branches de tickets ouvertes (rebase ou merge, jamais la ligne de release ni la branche de travail) ; `--dry-run`, `--timeout` | -                 |
-| `save <template>`               | Enregistrer la configuration comme modèle                                                                                                                                                                         | -                 |
-| `list`                          | Lister les modèles disponibles                                                                                                                                                                                    | -                 |
-| `create <template>`             | Créer un modèle de workflow                                                                                                                                                                                       | -                 |
-| `delete <template>`             | Supprimer un modèle                                                                                                                                                                                               | -                 |
-| `show-template <template>`      | Afficher un modèle précis                                                                                                                                                                                         | -                 |
+| Option                           | Description                                                                                                                                                                                                                                                                         | Valeur par défaut |
+| -------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------- |
+| `show`                           | Afficher la configuration courante                                                                                                                                                                                                                                                  | -                 |
+| `use <template>`                 | Appliquer un modèle de workflow en gardant le board actuel ; `--project-url <url>` en rattache un, `--create-board` en crée un sur GitHub Projects                                                                                                                                  | -                 |
+| `set-working-branch <branch>`    | Définir la branche de travail Git ; une cible de PR qui la suivait la suit encore                                                                                                                                                                                                   | -                 |
+| `set-pr-target-branch <branch>`  | Définir la branche visée par les pull requests                                                                                                                                                                                                                                      | -                 |
+| `set-local-ci <context...>`      | Enregistrer les statuts de commit qui doivent être verts avant la revue (garde-fou de CI locale) ; `--from-molten`, `--none` ou `--clear` à la place d'une liste                                                                                                                    | -                 |
+| `set-ai-rules`                   | Configurer les règles de développement des agents                                                                                                                                                                                                                                   | -                 |
+| `validate`                       | Valider la configuration du workflow                                                                                                                                                                                                                                                | -                 |
+| `line list`                      | Trouver la ligne de release, la branche de travail, les lignes de milestone et les streams, dans l'ordre où ils sortent ; `--json`, `--no-network`, `--fetch`, `--timeout`                                                                                                          | -                 |
+| `line gate <freeze\|release>`    | Vérifier que la milestone d'une ligne ne contient aucun ticket ouvert avant que sa branche de release soit coupée ou parte en release ; `--ticket`, `--json`, `--timeout`                                                                                                           | -                 |
+| `line create`                    | Couper une ligne de milestone, de stream ou de release sur origin et la protéger ; `--milestone`, `--stream`, `--freeze`, `--ticket`, `--label`, `--dry-run`                                                                                                                        | -                 |
+| `line sync`                      | Ramener chaque ligne sur la ligne qui la précède, la plus proche d'abord, avec ses branches de tickets ouvertes (rebase ou merge, jamais la ligne de release ni la branche de travail) ; `--dry-run`, `--timeout`                                                                   | -                 |
+| `line move <ticket> <milestone>` | Déplacer un ticket vers la ligne d'une autre milestone : poser la milestone et retargeter sa pull request ouverte, ou appliquer à nouveau son travail fusionné sur une nouvelle branche d'une ligne précédente, avec une nouvelle pull request brouillon ; `--dry-run`, `--timeout` | -                 |
+| `save <template>`                | Enregistrer la configuration comme modèle                                                                                                                                                                                                                                           | -                 |
+| `list`                           | Lister les modèles disponibles                                                                                                                                                                                                                                                      | -                 |
+| `create <template>`              | Créer un modèle de workflow                                                                                                                                                                                                                                                         | -                 |
+| `delete <template>`              | Supprimer un modèle                                                                                                                                                                                                                                                                 | -                 |
+| `show-template <template>`       | Afficher un modèle précis                                                                                                                                                                                                                                                           | -                 |
 
 ## Exemples
 
@@ -274,6 +275,32 @@ là. Les commits qu'elle rejoue ne sont pas signés.
 La commande demande avant de s'exécuter dans Claude Code, et le hook de garde refuse à un agent délégué toutes ses formes sauf `--dry-run`. Le travail se fait dans un dépôt jetable : ce checkout et
 ses branches locales ne sont jamais touchés. Ce qui n'est jamais poussé, comment un conflit est rapporté et ce que font les autres clones ensuite sont dans
 [Garder les lignes à jour](/fr/guide/workflow-system#garder-les-lignes-a-jour).
+
+### Déplacer un ticket vers une autre ligne (`line move`)
+
+```bash
+sf workflow line move <ticket> <milestone> [--dry-run] [--timeout <s>]
+```
+
+Déplacer un ticket vers la ligne d'une autre milestone, avec son travail. `<ticket>` est le numéro de l'issue, `<milestone>` la version d'une milestone ouverte (`1.8.0` ou `v1.8.0`). Une pull request
+ouverte est retargetée vers la ligne de la milestone, sa base relue sur la forge, quand la pull request y montre les commits du ticket et rien d'autre. Un travail fusionné en un seul commit de squash
+sur une ligne suivante est cherry-pické sur une nouvelle branche de la ligne précédente, avec une nouvelle pull request brouillon ; le ticket repasse en AI testing s'il était fermé ou en Done. Un
+travail qui serait livré plus tôt que ne le dit sa milestone est refusé. Elle imprime son plan avant d'agir, et `--dry-run` s'arrête là. La commande ne réécrit jamais une branche : un rebase dont un
+déplacement a besoin est imprimé pour que vous le lanciez.
+
+| Option      | Effet                                                                                                                                                             |
+| ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--dry-run` | Tout lire et imprimer le plan ; rien n'est retargeté, poussé, ouvert ni écrit (le cherry-pick est essayé dans un dépôt jetable)                                   |
+| `--timeout` | Secondes dont chaque appel à l'outil de tickets dispose, un entier de 1 à 600 (15 par défaut). Il ne borne pas git : un fetch et un push ont leurs propres bornes |
+
+| Code de sortie | Sens                                                                                                                                                                                              |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `0`            | Le ticket est dans la milestone et son travail est en route vers la ligne (déplacé maintenant, ou déjà), ou c'était un essai à blanc qui peut aller de l'avant                                    |
+| `2`            | Une règle l'a refusée et rien n'a été changé (y compris un cherry-pick qui entre en conflit, trouvé avant que rien ne soit poussé)                                                                |
+| `1`            | Mauvais usage, ou elle n'a pas pu trancher (et rien n'a été changé), ou une étape a échoué après qu'une autre a réussi : le rapport dit ce qui est en place, et la même commande termine le reste |
+
+La commande demande avant de s'exécuter dans Claude Code, et le hook de garde refuse à un agent délégué toutes ses formes sauf `--dry-run`. Ce qu'elle fait pour chaque endroit où peut se trouver le
+travail, les refus, et comment une relance termine le reste sont dans [Déplacer un ticket vers une autre ligne](/fr/guide/workflow-system#deplacer-un-ticket-vers-une-autre-ligne).
 
 ## Voir aussi
 
