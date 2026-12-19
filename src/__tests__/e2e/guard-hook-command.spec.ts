@@ -108,7 +108,14 @@ describe('the PreToolUse guard hook of .claude/settings.json, run through sh -c'
         ['a pull request marked ready', 'gh pr rea\\dy 12', 'never marks a pull request ready'],
         ['a bypass variable', "SF_WORKFLOW_BYP''ASS_X=1 prog", 'SF_WORKFLOW_BYPASS_X'],
         ['the skip flag of the local CI', '.claude/skills/sf-workflow/workflow-cli.sh update-status 1 "AI testing" --skip-lo""cal-ci x', '--skip-local-ci'],
-        ['a nature label', "gh issue edit 1 --add-label natu''re:internal", 'nature label']
+        ['a nature label', "gh issue edit 1 --add-label natu''re:internal", 'nature label'],
+        // ANSI-C quoting: bash and zsh decode the escapes of $'…' before they read the word, so the payload holds no word at all
+        ['a line sync, a hex escape', "sf workflow $'\\x6c'ine sync", 'never syncs the lines'],
+        ['a line sync, an octal escape', "sf workflow $'\\154'ine sync", 'never syncs the lines'],
+        ['a line sync, a unicode escape', "sf workflow $'\\u006c'ine sync", 'never syncs the lines'],
+        ['a line create, an octal escape in the verb', "sf workflow line $'\\143'reate --milestone 1.8.0", 'never creates a line'],
+        ['a line move, a hex escape in the program word', "sf $'\\x77'orkflow line move 1439 1.8.0", 'never moves a ticket'],
+        ['a merge, a hex escape', "gh pr $'\\x6d'erge 12", 'never merges a pull request']
       ])('refuses %s in a worktree of an agent', (_name, toolCommand, said) => {
         const refused = hook(payload(toolCommand, worktree), { CLAUDE_PROJECT_DIR: ROOT }, ROOT, shell)
 
@@ -319,7 +326,8 @@ describe('the PreToolUse guard hook of .claude/settings.json, run through sh -c'
         ['a merge with a quote pair in a word', "gh pr mer''ge 12"],
         ['a bypass with a quote pair in a word', "SF_WORKFLOW_BYP''ASS_X=1 prog"],
         ['a security choice with a backslash in a word', 'sf secu\\rity scan keep'],
-        ['an interpreter with a quote pair in its name', `no''de -e "x"`]
+        ['an interpreter with a quote pair in its name', `no''de -e "x"`],
+        ['a word written with an ANSI-C escape', "sf workflow $'\\x6c'ine sync"]
       ])('starts it for %s', async (_name, toolCommand) => {
         expect(await starts(toolCommand)).toBe(true)
       })

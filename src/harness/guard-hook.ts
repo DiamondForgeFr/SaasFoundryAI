@@ -24,8 +24,8 @@ import type { ClaudeHooksConfig } from '../utils/claude-settings'
  *    between cannot slip past it. It matches the raw payload, then a copy with every quote and backslash taken off
  *    (#1478): the shell drops them from a word, so `pol''icy`, `li\ne`, `"line"` and `'ci' 'policy'` are `policy`,
  *    `line` and `ci policy` to the shell and to the guard, and a literal word would never see them. The characters
- *    that only the raw payload holds (`\n`, `&"`, `":"(`) are matched there. A payload that passes costs one fast
- *    Node start, and the guard decides;
+ *    that only the raw payload holds (`\n`, `&"`, `":"(`) are matched there, and so is `$'` (ANSI-C quoting, which
+ *    the shell decodes: `$'\x6c'ine` is `line`). A payload that passes costs one fast Node start, and the guard decides;
  * 2. runs the CLI the **project** resolves: `node_modules/.bin/saasfoundryai`, then this repository's own `bin/sf.js`
  *    when the project is SaaSFoundryAI itself and `dist/` is built, then `saasfoundryai` on the PATH. `bin/sf.js`
  *    runs `agents guard --host <host>` through a dedicated entry that loads only the guard, not the whole CLI;
@@ -108,10 +108,18 @@ const LINE_WRITE_PATTERNS: readonly (readonly string[])[] = [['workflow', 'line'
 
 const pairPattern = (pieces: readonly string[]): string => `*${pieces.map((piece) => `'${piece}'`).join('*')}*`
 
+/**
+ * ANSI-C quoting (#1478): bash and zsh read `$'\x6c'ine`, `$'\154'ine` and `$'l'ine` as `line`, but the payload holds `\x6c`, and a copy without its
+ * quotes holds `$x6cine`: no word either pattern could match. Any payload with `$'` reaches the guard, which decodes the string before it reads the
+ * words. The `'` of the text is escaped, since the other patterns are single-quoted.
+ */
+const ANSI_C_QUOTING_PATTERN = "*\\$\\'*"
+
 const GUARD_PATTERNS = [
   ...ESCAPE_HATCH_PATTERNS,
   ...PRIMARY_CHECKOUT_PATTERNS,
   ...SHELL_SHAPE_PATTERNS.map(pairPattern),
+  ANSI_C_QUOTING_PATTERN,
   ...SECURITY_CHOICE_PATTERNS.map(pairPattern),
   ...LINE_WRITE_PATTERNS.map(pairPattern)
 ].join('|')

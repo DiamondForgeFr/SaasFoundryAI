@@ -962,18 +962,20 @@ needs: `;`, `&&`, `||`, a newline (`\n` in the JSON), `$(`, a backtick, `<<`, `<
 a shell (`| bash`). The filter is a deliberate superset: a plain command, a pipe and a redirection pay for no process, a payload that passes it only costs one fast Node start, and no keyword is
 matched (`for`, `if`), because the description of a call is prose. A shell drops the quotes and the backslashes of a word, so `pol''icy`, `li\ne`, `"line"` and `'ci' 'policy'` run what `policy`,
 `line` and `ci policy` run, and no pattern written as a literal would see them: the filter matches the payload, then a copy of it with every quote and backslash taken off (one `tr`, a few
-milliseconds, only when the payload does not already match; plain POSIX `sh`). The characters that only the raw JSON holds (`\n`, a `&` before the closing quote) are matched on the payload. Then it
-runs the CLI the project resolves: `node_modules/.bin/saasfoundryai`, then this repository's own `bin/sf.js` when `dist/` is built, then `saasfoundryai` on the PATH. `bin/sf.js` answers
-`agents guard --host <claude-code|codex>` through a dedicated entry that loads only the guard (no commander, no other command, not the ledger), so a refused call costs a Node start, tens of
-milliseconds, where the whole CLI takes about half a second to a second; any other form (`--help`, an unknown host) is the full CLI. With no CLI, or one that lacks `agents guard`, the call goes
-through; a CLI that lacks it exits non-zero, and the hook writes one line on stderr and an entry of stage `cli` in the capture error log, which `sf status` counts. A project updated to this release
-but reaching an older CLI is not checked for the shape of a line, and each call that reaches that CLI costs the full CLI: upgrade it (`sf status` says so).
+milliseconds, only when the payload does not already match; plain POSIX `sh`). The characters that only the raw JSON holds (`\n`, a `&` before the closing quote) are matched on the payload. An ANSI-C
+string (`$'\x6c'ine`, `$'\154'ine`, `$'l'ine`) holds no word at all in either text, so the two characters `$'` also let a payload through, and the guard decodes the escapes (`\xHH`, `\nnn`, `\uHHHH`,
+`\UHHHHHHHH`, `\cX`, `\n`…) before it reads the words: a `$'` that is not ANSI-C quoting (`grep 'x$'`) costs one Node start too. Then it runs the CLI the project resolves:
+`node_modules/.bin/saasfoundryai`, then this repository's own `bin/sf.js` when `dist/` is built, then `saasfoundryai` on the PATH. `bin/sf.js` answers `agents guard --host <claude-code|codex>` through
+a dedicated entry that loads only the guard (no commander, no other command, not the ledger), so a refused call costs a Node start, tens of milliseconds, where the whole CLI takes about half a second
+to a second; any other form (`--help`, an unknown host) is the full CLI. With no CLI, or one that lacks `agents guard`, the call goes through; a CLI that lacks it exits non-zero, and the hook writes
+one line on stderr and an entry of stage `cli` in the capture error log, which `sf status` counts. A project updated to this release but reaching an older CLI is not checked for the shape of a line,
+and each call that reaches that CLI costs the full CLI: upgrade it (`sf status` says so).
 
 **Limits, stated plainly.** The hook is a guardrail against the ordinary path the refusals used to teach, not a security boundary.
 
-- It reads the command the agent wrote. A bypass written into a script that is then run, built through a variable (`pol${x}icy`), written with an escape sequence the shell expands (`$'\x70olicy'`) or
-  decoded at run time is not seen: quotes and backslashes are read, expansions are not. `update-status` still announces every hatch it honours on the ticket, and `workflow-cli.sh` and
-  `github-projects-cli.sh` refuse a hatch, `--skip-local-ci` and `ready-pr` themselves when they run in a delegated worktree.
+- It reads the command the agent wrote. A bypass written into a script that is then run, built through a variable (`pol${x}icy`) or decoded at run time is not seen: quotes, backslashes and ANSI-C
+  strings are read, expansions are not. `update-status` still announces every hatch it honours on the ticket, and `workflow-cli.sh` and `github-projects-cli.sh` refuse a hatch, `--skip-local-ci` and
+  `ready-pr` themselves when they run in a delegated worktree.
 - It covers the Bash tool (and PowerShell). A GitHub MCP tool that adds a label is not covered.
 - Claude Code reads its settings when a session starts: a session that is already running keeps its old hooks. A developer can switch hooks off (`disableAllHooks`).
 - Codex runs a project hook only once the `.codex/` layer and the hook's text are trusted. `sf update` says when it added the hook: review and trust it with `/hooks`. A Codex subagent carries no agent

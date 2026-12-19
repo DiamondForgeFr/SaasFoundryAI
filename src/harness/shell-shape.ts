@@ -60,6 +60,57 @@ export interface ShapeOptions {
 export const WRAPPERS = new Set(['env', 'sudo', 'doas', 'command', 'exec', 'nohup', 'nice', 'ionice', 'stdbuf', 'setsid', 'timeout', 'xargs', 'builtin', 'caffeinate', 'unbuffer', 'time'])
 export const SHELLS = new Set(['bash', 'sh', 'zsh', 'dash', 'ksh'])
 
+/** The escapes of an ANSI-C string that stand for one character. */
+const ANSI_C_ESCAPES: Readonly<Record<string, string>> = { a: '\x07', b: '\b', e: '\x1b', E: '\x1b', f: '\f', n: '\n', r: '\r', t: '\t', v: '\v', '\\': '\\', "'": "'", '"': '"', '?': '?' }
+
+/**
+ * The text of an ANSI-C quoted string, `$'…'` (bash, zsh and ksh), read from `from`, the index just after the opening `$'` (#1478). The shell turns
+ * its escapes into characters before it reads the word, so `sf workflow $'\x6c'ine sync` runs `sf workflow line sync`: `\xHH` and `\nnn` (octal) give a
+ * byte, `\uHHHH` and `\UHHHHHHHH` a code point, `\cX` a control character, and `\a \b \e \E \f \n \r \t \v \\ \' \" \?` their character. An escape the
+ * shell does not know stays as it was written, `\x` and `\u` without a digit too. A `\'` does not close the string, and a NUL ends the text the shell
+ * keeps. `end` is the index of the closing quote, or the length of the input when there is none.
+ */
+export function readAnsiCString(input: string, from: number): { text: string; end: number } {
+  let text = ''
+  let ended = false
+  let i = from
+  for (; i < input.length && input[i] !== "'"; i++) {
+    let piece = input[i]
+    if (piece === '\\' && i + 1 < input.length) {
+      const next = input[i + 1]
+      const digits = (pattern: RegExp, length: number): string => pattern.exec(input.slice(i + 2, i + 2 + length))?.[0] ?? ''
+      let code: number | undefined
+      if (next in ANSI_C_ESCAPES) {
+        piece = ANSI_C_ESCAPES[next]
+        i += 1
+      } else if (/[0-7]/.test(next)) {
+        const octal = /^[0-7]{1,3}/.exec(input.slice(i + 1, i + 4))?.[0] ?? next
+        code = parseInt(octal, 8) % 256
+        i += octal.length
+      } else if (next === 'x' || next === 'u' || next === 'U') {
+        const hex = digits(/^[0-9A-Fa-f]+/, next === 'x' ? 2 : next === 'u' ? 4 : 8)
+        if (hex === '') {
+          piece = `\\${next}`
+          i += 1
+        } else {
+          code = parseInt(hex, 16)
+          i += 1 + hex.length
+        }
+      } else if (next === 'c' && i + 2 < input.length) {
+        code = input.charCodeAt(i + 2) % 32
+        i += 2
+      } else {
+        piece = `\\${next}`
+        i += 1
+      }
+      if (code !== undefined) piece = code === 0 ? '' : code > 0x10ffff ? '' : String.fromCodePoint(code)
+      if (code === 0) ended = true
+    }
+    if (!ended) text += piece
+  }
+  return { text, end: i }
+}
+
 // ───────────────────────────────────────────────────────────────────────────
 // Reading a simple command
 // ───────────────────────────────────────────────────────────────────────────
@@ -540,11 +591,10 @@ class Lexer {
       } else if (c === '$') {
         const next = s[i + 1]
         if (next === "'") {
-          let j = i + 2
-          for (; j < s.length && s[j] !== "'"; j++) if (s[j] === '\\') j++
-          text += s.slice(i + 2, j)
+          const ansi = readAnsiCString(s, i + 2)
+          text += ansi.text
           quoted = true
-          i = j + 1
+          i = ansi.end + 1
         } else if (next === '(' && s[i + 2] === '(') {
           const end = this.arithmetic(i)
           text += s.slice(i, end)

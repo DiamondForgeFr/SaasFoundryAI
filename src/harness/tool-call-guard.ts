@@ -17,7 +17,7 @@ import { posix } from 'path'
 
 import { getSkillDirectory, type HookProvider } from './agent-registry'
 import type { CheckoutKind } from './checkout-kind'
-import { analyzeShellShape, SHELLS, squash, WRAPPERS, type ShapeAnalysis, type ShapeFinding, type ShapeKind } from './shell-shape'
+import { analyzeShellShape, readAnsiCString, SHELLS, squash, WRAPPERS, type ShapeAnalysis, type ShapeFinding, type ShapeKind } from './shell-shape'
 
 /** The hosts whose hooks the harness installs: the agents whose profile declares `capabilities.hooks`. */
 export type GuardHost = HookProvider
@@ -100,7 +100,8 @@ interface PendingHeredoc {
 const COMMAND_SEPARATORS = new Set([';', '&', '|', '\n', '(', ')', '`'])
 
 /**
- * Split a command line into simple commands, respecting single quotes, double quotes and backslashes. It does not
+ * Split a command line into simple commands, respecting single quotes, double quotes, backslashes and ANSI-C strings
+ * (`$'\x6c'` is `l`: the escapes are decoded, #1478). It does not
  * expand `$(…)` or variables: an unquoted `$(…)` is cut at its parentheses, so its content is read as commands of
  * its own, and inside double quotes it is text. Redirections and their targets are dropped. A heredoc body
  * belongs to the command that opened it, and a here-string is read the same way.
@@ -153,6 +154,12 @@ export function parseShell(input: string): SimpleCommand[] {
       current += input.slice(i + 1, stop)
       started = true
       i = stop
+    } else if (c === '$' && input[i + 1] === "'") {
+      // `$'\x6c'ine` is `line` to bash and zsh (#1478)
+      const ansi = readAnsiCString(input, i + 2)
+      current += ansi.text
+      started = true
+      i = ansi.end
     } else if (c === '"') {
       started = true
       for (i++; i < input.length && input[i] !== '"'; i++) {

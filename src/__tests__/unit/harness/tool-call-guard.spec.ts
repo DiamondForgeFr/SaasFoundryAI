@@ -708,3 +708,82 @@ describe('evaluateToolCall: the shell shape rule', () => {
     })
   })
 })
+
+// #1478 — bash and zsh decode the escapes of an ANSI-C string, `$'…'`, before they read the word: `sf workflow $'\x6c'ine sync` runs `sf workflow line sync`.
+// The guard reads the word the shell runs, so the rule that refuses the plain command refuses this one.
+describe('ANSI-C quoting', () => {
+  const words = (input: string): string[][] => parseShell(input).map((command) => command.words)
+
+  describe("parseShell decodes the escapes of $'…'", () => {
+    it.each([
+      ['hex', "sf workflow $'\\x6c'ine sync", ['sf', 'workflow', 'line', 'sync']],
+      ['hex, one digit', "echo $'\\x6'", ['echo', '\x06']],
+      ['hex, a digit too many', "echo $'\\x6cc'", ['echo', 'lc']],
+      ['octal', "sf workflow $'\\154'ine sync", ['sf', 'workflow', 'line', 'sync']],
+      ['octal, one digit', "echo $'\\7'", ['echo', '\x07']],
+      ['octal, past 255', "echo $'\\777'", ['echo', '\u00ff']],
+      ['unicode, four digits', "sf workflow $'\\u006c'ine sync", ['sf', 'workflow', 'line', 'sync']],
+      ['unicode, one digit', "echo $'\\u6'", ['echo', '\x06']],
+      ['unicode, eight digits', "sf workflow $'\\U0000006c'ine sync", ['sf', 'workflow', 'line', 'sync']],
+      ['unicode, beyond the first plane', "echo $'\\U0001F600'", ['echo', '\u{1F600}']],
+      ['control character', "echo $'\\cA'", ['echo', '\x01']],
+      ['the single-character escapes', "echo $'\\a\\b\\e\\E\\f\\n\\r\\t\\v\\\\\\'\\\"\\?'", ['echo', '\x07\b\x1b\x1b\f\n\r\t\v\\\'"?']],
+      ['an escape the shell does not know, kept as written', "echo $'\\q'", ['echo', '\\q']],
+      ['hex and unicode without a digit, kept as written', "echo $'\\xg\\ug'", ['echo', '\\xg\\ug']],
+      ['a NUL, which ends the text the shell keeps', "echo $'ab\\x00cd'", ['echo', 'ab']],
+      ['an escaped quote, which does not close the string', "echo $'it\\'s; not a chain'", ['echo', "it's; not a chain"]]
+    ])('%s', (_form, input, expected) => {
+      expect(words(input)).toEqual([expected])
+    })
+
+    it('puts the decoded text in the word it stands in, before and after', () => {
+      expect(words("sf workflow $'\\x6c'ine sync")).toEqual([['sf', 'workflow', 'line', 'sync']])
+      expect(words("sf $'\\167'orkflow $'\\154\\151\\156\\145' $'syn'$'\\143'")).toEqual([['sf', 'workflow', 'line', 'sync']])
+      expect(words("sf $'\\x77or'kflow line")).toEqual([['sf', 'workflow', 'line']])
+    })
+
+    it('reads an unterminated string to the end of the line', () => {
+      expect(words("echo $'a\\x62")).toEqual([['echo', 'ab']])
+    })
+
+    it('does not decode text in double quotes, after a backslash, or in single quotes: there the shell does not', () => {
+      expect(words('echo "$\'\\x6c\'"')).toEqual([['echo', "$'\\x6c'"]])
+      expect(words("echo '$'\\''\\x6c'")).toEqual([['echo', "$'\\x6c"]])
+      expect(words("echo \\$'\\x6c'")).toEqual([['echo', '$\\x6c']])
+    })
+  })
+
+  describe('evaluateToolCall refuses what the decoded words say', () => {
+    it.each([
+      ['hex', "sf workflow $'\\x6c'ine sync", 'line-sync'],
+      ['octal', "sf workflow $'\\154'ine sync", 'line-sync'],
+      ['unicode', "sf workflow $'\\u006c'ine sync", 'line-sync'],
+      ['a long unicode escape', "sf workflow $'\\U0000006c'ine sync", 'line-sync'],
+      ['every character of the word', "sf workflow $'\\x6c\\x69\\x6e\\x65' sync", 'line-sync'],
+      ['the verb of a creation', "sf workflow line $'\\x63'reate --milestone 1.8.0", 'line-create'],
+      ['the verb of a move, in octal', "sf workflow line $'\\155'ove 1439 1.8.0", 'line-move'],
+      ['the program word', "sf $'\\167'orkflow line sync", 'line-sync'],
+      ['a merge', "gh pr $'\\x6d'erge 12", 'merge'],
+      ['a ready', "gh pr $'\\u0072'eady 12", 'ready-pr'],
+      ['the consent', "sf agents $'\\x64'elegation allow", 'delegation-consent'],
+      ['a security choice', "sf $'\\163'ecurity scan keep", 'security-choice'],
+      ['a bypass variable', "SF_WORKFLOW_BYPASS_$'\\x58'=1 prog", 'bypass-variable'],
+      ['a skip flag', `${WORKFLOW} update-status 1 "AI testing" --skip-local-$'\\143'i x`, 'skip-local-ci'],
+      ['a nature label', "gh issue edit 1 --add-label $'\\x6e'ature:internal", 'nature-label']
+    ])('%s', (_form, command, expected) => {
+      expect(rule(delegated(command))).toBe(expected)
+    })
+
+    it('leaves the dry run of a decoded command alone, as it does the plain one', () => {
+      expect(rule(delegated("sf workflow $'\\x6c'ine sync --dry-run"))).toBeUndefined()
+      expect(rule(delegated("sf workflow $'\\x6c'ine list"))).toBeUndefined()
+    })
+
+    it('reads the interpreter whose name is decoded, for the shell shape rule too', () => {
+      const shape = (command: string): GuardRule | undefined => rule(call(command, { shellShape: 'refuse' }))
+      expect(shape("$'\\x6e'ode -e 'x'")).toBe('shell-inline-script')
+      expect(shape("$'\\160'ython3 -c 'x'")).toBe('shell-inline-script')
+      expect(shape("echo $'a;b $(x)'")).toBeUndefined()
+    })
+  })
+})
