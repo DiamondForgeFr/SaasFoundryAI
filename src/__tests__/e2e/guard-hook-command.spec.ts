@@ -67,6 +67,9 @@ describe('the PreToolUse guard hook of .claude/settings.json, run through sh -c'
     ['sf workflow line -- sync'],
     ['sf -- workflow line sync'],
     ['sf workflow line create -- --milestone 1.8.0'],
+    ['sf workflow line move 1439 1.8.0'],
+    ['node bin/sf.js workflow line move 1439 1.8.0'],
+    ['sf workflow -- line move 1439 1.8.0'],
     ['sf agents -- delegation allow']
   ])('refuses %s in a worktree of an agent, and allows it from a primary checkout', (toolCommand) => {
     const refused = hook(payload(toolCommand, worktree))
@@ -96,6 +99,7 @@ describe('the PreToolUse guard hook of .claude/settings.json, run through sh -c'
     // #1438 — the plan of a line and the commands that only read stay allowed to an agent
     ['sf workflow line sync --dry-run'],
     ['sf workflow line create --milestone 1.8.0 --dry-run'],
+    ['sf workflow line move 1439 1.8.0 --dry-run'],
     ['sf workflow line list --json'],
     ['sf workflow line gate freeze 1.6.0']
   ])('stays silent on %s', (toolCommand) => {

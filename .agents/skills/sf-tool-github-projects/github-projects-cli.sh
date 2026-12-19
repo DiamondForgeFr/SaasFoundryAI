@@ -1363,8 +1363,11 @@ cmd_update_status() {
   local status_name=$2
   load_project_schema
 
-  local item_id option_id
-  item_id=$(get_project_item_id "$ticket")
+  # One read gives the item and the status the ticket leaves: a ticket that was Done and goes back to work is reopened below (#1439)
+  local item_id option_id info previous
+  info=$(query_project_item "$ticket") || info=""
+  item_id=$(printf '%s' "$info" | jq -r '.itemId // ""' 2>/dev/null)
+  previous=$(printf '%s' "$info" | jq -r '.status // ""' 2>/dev/null)
   if [ -z "$item_id" ]; then
     echo -e "${ERR_RED}Error: Ticket #${ticket} is not on project board ${PROJECT_NUMBER}${ERR_NC}" >&2
     exit 1
@@ -1400,6 +1403,20 @@ cmd_update_status() {
         exit 1
       fi
       echo -e "${GREEN}✓ Issue #${ticket} closed${NC}"
+    fi
+  elif [ "$(printf '%s' "$previous" | tr '[:upper:]' '[:lower:]')" = "done" ]; then
+    # The other half of that rule (#1439): a ticket that leaves Done is open again. Its work is back in a pull request (a move to an earlier
+    # line applies it again there), and the milestone gate counts open tickets only.
+    local reopened
+    reopened=$(gh issue view "$ticket" --json state --jq .state 2>/dev/null) || reopened=""
+    if [ "$reopened" = "CLOSED" ]; then
+      gh issue reopen "$ticket" >/dev/null 2>&1 || true
+      reopened=$(gh issue view "$ticket" --json state --jq .state 2>/dev/null) || reopened=""
+      if [ "$reopened" != "OPEN" ]; then
+        echo -e "${ERR_RED}✗ #${ticket} left Done on the board but its issue is still closed (state: ${reopened:-unknown}). Reopen it: gh issue reopen ${ticket}${ERR_NC}" >&2
+        exit 1
+      fi
+      echo -e "${GREEN}✓ Issue #${ticket} reopened${NC}"
     fi
   fi
 }

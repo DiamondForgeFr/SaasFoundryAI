@@ -242,7 +242,18 @@ describe('evaluateToolCall', () => {
       ['line-sync', 'a double dash at the root', 'sf -- workflow line sync'],
       ['line-sync', 'a double dash in every gap', 'sf -- workflow -- line -- sync'],
       ['line-sync', 'a dry run that follows a double dash is an operand', 'sf workflow line sync -- --dry-run'],
-      ['line-sync', 'a double dash through node', 'node bin/sf.js workflow -- line sync']
+      ['line-sync', 'a double dash through node', 'node bin/sf.js workflow -- line sync'],
+      // R9 (#1439): a ticket is moved to another milestone's line by the developer's session: a real run changes a milestone, a pull request and pushes a branch
+      ['line-move', 'a move', 'sf workflow line move 1439 1.8.0'],
+      ['line-move', 'a move with a time limit', 'sf workflow line move 1439 v1.8.0 --timeout 30'],
+      ['line-move', 'npx', 'npx saasfoundryai workflow line move 1439 1.8.0'],
+      ['line-move', 'node', 'node bin/sf.js workflow line move 1439 1.8.0'],
+      ['line-move', 'the installed binary', './node_modules/.bin/saasfoundryai workflow line move 1439 1.8.0'],
+      ['line-move', 'a flag that only looks like the dry run', 'sf workflow line move 1439 1.8.0 --dry-run=no'],
+      ['line-move', 'a dry run named as the value of another option', 'sf workflow line move 1439 1.8.0 --timeout=--dry-run'],
+      ['line-move', 'a double dash after workflow', 'sf workflow -- line move 1439 1.8.0'],
+      ['line-move', 'a double dash before the verb', 'sf workflow line -- move 1439 1.8.0'],
+      ['line-move', 'a dry run that follows a double dash is an operand', 'sf workflow line move 1439 1.8.0 -- --dry-run']
     ]
 
     it.each(cases)('refuses %s (%s) from a delegated agent', (expected, _name, command) => {
@@ -292,6 +303,11 @@ describe('evaluateToolCall', () => {
       ['the plan of a sync after a double dash that comes first', 'sf workflow -- line sync --dry-run'],
       ['the plan of a create after a double dash at the root', 'sf -- workflow line create --milestone 1.8.0 --dry-run'],
       ['text that mentions the sync', 'git log --grep="workflow line sync"'],
+      // #1439 — what a move would do is read with its dry run, in any position
+      ['the plan of a move', 'sf workflow line move 1439 1.8.0 --dry-run'],
+      ['the plan of a move, the option first', 'sf workflow line move --dry-run 1439 1.8.0'],
+      ['the plan of a move through npx', 'npx saasfoundryai workflow line move 1439 1.8.0 --dry-run'],
+      ['text that mentions the move', 'git log --grep="workflow line move"'],
       ['another sync', 'sf workflow sync my-template'],
       ['another subcommand of line', 'sf workflow line help'],
       ['another create', 'sf workflow create my-template']
@@ -437,9 +453,20 @@ describe('evaluateToolCall', () => {
       expect(reason).not.toContain('creates a line')
     })
 
+    // #1439 — a move changes a milestone and a pull request and pushes a branch: the reason says so, names the way to read the plan, and sends nothing round the guard
+    it("leave the move of a ticket to another milestone's line to the developer, and name --dry-run as the way to read the plan", () => {
+      const reason = reasonOf(delegated('sf workflow line move 1439 1.8.0'))
+      expect(reason).toContain("a delegated agent never moves a ticket to another milestone's line")
+      expect(reason).toContain('Stop, report which milestone the ticket belongs to, and ask')
+      expect(reason).toContain('--dry-run')
+      expect(reason).not.toMatch(/--no-verify|SF_WORKFLOW_BYPASS|unset/)
+      expect(reason).not.toContain('syncs the lines')
+    })
+
     it('word each command of the line family on its own, from one table', () => {
       expect(reasonOf(delegated('sf workflow line create --milestone 1.8.0'))).not.toContain('syncs the lines')
       expect(reasonOf(delegated('sf workflow line sync'))).toContain('sf workflow line sync')
+      expect(reasonOf(delegated('sf workflow line move 1439 1.8.0'))).toContain('sf workflow line move')
       expect(reasonOf(delegated('sf workflow line create --milestone 1.8.0'))).toContain('sf workflow line create')
     })
 
