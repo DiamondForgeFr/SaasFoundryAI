@@ -30,8 +30,11 @@ import { spawnSync } from '../../helpers/bounded-child'
 const FILTER_FUNCTION = 'm() { case "$1" in '
 const FILTER_CALLS = `) return 0;; esac; return 1; }; m "$p" || m "$(printf %s "$p" | LC_ALL=C tr -d '\\047\\042\\134')" || exit 0`
 
-/** A command with the filter the releases up to v1.5.0 had (one `case` on the payload), to compare it with the line a release shipped. */
-const withTheFilterOfV150 = (command: string): string => command.replace(FILTER_FUNCTION, 'case "$p" in ').replace(FILTER_CALLS, ') ;; *) exit 0;; esac')
+/** The pattern of ANSI-C quoting (`$'`), which the filter learned in #1478: the `$` and the `'` are escaped, the other patterns are single-quoted. */
+const ANSI_C_PATTERN = "*\\$\\'*"
+
+/** A command with the filter the releases up to v1.5.0 had (one `case` on the payload, no ANSI-C pattern), to compare it with the line a release shipped. */
+const withTheFilterOfV150 = (command: string): string => command.replace(FILTER_FUNCTION, 'case "$p" in ').replace(FILTER_CALLS, ') ;; *) exit 0;; esac').replace(`|${ANSI_C_PATTERN}`, '')
 
 describe('guardCommand', () => {
   it('is one line for each host, and only the host differs', () => {
@@ -76,6 +79,12 @@ describe('guardCommand', () => {
     expect(CLAUDE_GUARD_COMMAND).toContain("*'python'*' -'*")
     // no keyword is matched: the description of a call is prose ("for", "if"), and a loop needs a `;` or a newline anyway
     for (const keyword of ['for', 'while', 'until', 'if', 'case', 'select', 'function']) expect(CLAUDE_GUARD_COMMAND).not.toContain(`*'${keyword}'*`)
+  })
+
+  // #1478 — `$'\x6c'ine` is `line` to bash and zsh: neither the payload nor its copy without quotes holds the word, so the filter names `$'` itself
+  it('lets through a payload with ANSI-C quoting, whose escapes the shell decodes, with the quote of its pattern escaped', () => {
+    expect(CLAUDE_GUARD_COMMAND).toContain(`|${ANSI_C_PATTERN}|`)
+    expect(CODEX_GUARD_COMMAND).toContain(`|${ANSI_C_PATTERN}|`)
   })
 
   it('keeps the filter ahead of everything else: nothing runs before the case, and the case is one alternation', () => {
@@ -394,7 +403,15 @@ describe('the filter of the hook line lets through every call the guard refuses 
       const found: string[] = []
       let current = ''
       let quoted = false
-      for (const char of CLAUDE_GUARD_COMMAND.slice(CLAUDE_GUARD_COMMAND.indexOf(FILTER_FUNCTION) + FILTER_FUNCTION.length, CLAUDE_GUARD_COMMAND.indexOf(FILTER_CALLS))) {
+      const body = CLAUDE_GUARD_COMMAND.slice(CLAUDE_GUARD_COMMAND.indexOf(FILTER_FUNCTION) + FILTER_FUNCTION.length, CLAUDE_GUARD_COMMAND.indexOf(FILTER_CALLS))
+      for (let i = 0; i < body.length; i++) {
+        const char = body[i]
+        // an escaped character (`\$`, `\'` of the ANSI-C pattern) is text: it opens no quote and ends no pattern
+        if (char === '\\') {
+          current += char + (body[i + 1] ?? '')
+          i++
+          continue
+        }
         if (char === "'") quoted = !quoted
         if (char === '|' && !quoted) {
           found.push(current)
@@ -405,10 +422,17 @@ describe('the filter of the hook line lets through every call the guard refuses 
       }
       return [...found, current]
     }
-    /** The texts a pattern needs, in that order: `*'ci'*'policy'*` needs `ci` then `policy`, `*merge*` needs `merge`, the nature pattern needs `nature` in any case. */
+    /** The texts a pattern needs, in that order: `*'ci'*'policy'*` needs `ci` then `policy`, `*merge*` needs `merge`, the nature pattern needs `nature` in any case, `*\$\'*` needs `$'`. */
     const piecesOf = (glob: string): string[] => {
       const quoted = [...glob.matchAll(/'([^']*)'/g)].map((match) => match[1])
-      return quoted.length > 0 ? quoted : [glob.slice(1, -1).replace(/\[(.)(.)\]/g, (_all, letter: string) => letter.toLowerCase())]
+      return quoted.length > 0
+        ? quoted
+        : [
+            glob
+              .slice(1, -1)
+              .replace(/\[(.)(.)\]/g, (_all, letter: string) => letter.toLowerCase())
+              .replace(/\\(.)/g, '$1')
+          ]
     }
     /** A piece with a word of two letters or more can be written with a quote inside; `;`, `&&`, `$(` and the JSON newline (`\n`) cannot. */
     const hasAWord = (piece: string): boolean => /[A-Za-z]{2,}/.test(piece)
@@ -447,6 +471,9 @@ describe('the filter of the hook line lets through every call the guard refuses 
       expect(patterns()).toContain('*[Nn][Aa][Tt][Uu][Rr][Ee]*')
       expect(patterns().map(piecesOf)).toContainEqual(['workflow', 'line'])
       expect(patterns().map(piecesOf)).toContainEqual(['nature'])
+      // the ANSI-C pattern holds a `'`, escaped: it is one pattern, and the ones around it are read whole
+      expect(patterns()).toContain(ANSI_C_PATTERN)
+      expect(patterns().map(piecesOf)).toContainEqual(["$'"])
     })
 
     it('has fillers that match no pattern, so that a call reaches the guard for the pattern it is written for', () => {
@@ -490,6 +517,30 @@ describe('the filter of the hook line lets through every call the guard refuses 
         }
       }
     )
+
+    // ANSI-C quoting: bash and zsh decode the escapes of `$'…'` before they read the word, so the payload holds no word (`\x6c`), and its copy without
+    // quotes holds `$x6cine`. One spec per escape form: the filter names `$'`, and the guard decodes the string and refuses the same rule.
+    it.each([
+      ['hex', "sf workflow $'\\x6c'ine sync", 'line-sync'],
+      ['octal', "sf workflow $'\\154'ine sync", 'line-sync'],
+      ['unicode', "sf workflow $'\\u006c'ine sync", 'line-sync'],
+      ['a long unicode escape', "sf workflow $'\\U0000006c'ine sync", 'line-sync'],
+      ['hex, a whole word', "sf workflow $'\\x6c\\x69\\x6e\\x65' sync", 'line-sync'],
+      ['hex, the verb', "sf workflow line $'\\x63'reate --milestone 1.8.0", 'line-create'],
+      ['octal, the program word', "sf $'\\167'orkflow line move 1439 1.8.0", 'line-move'],
+      ['octal, a merge', "gh pr $'\\155'erge 12", 'merge'],
+      ['hex, a bypass variable', "SF_WORKFLOW_BYPASS_$'\\x58'=1 prog", 'bypass-variable']
+    ])('reaches the guard, which refuses it, when the word is written with an ANSI-C escape: %s', (_form, command, rule) => {
+      expect(reachesTheGuard(command)).toBe(true)
+      expect(guard(command)?.rule).toBe(rule)
+    })
+
+    it("needs the pattern of `$'` for that: neither the payload nor its copy without quotes holds the word", () => {
+      for (const command of ["sf workflow $'\\x6c'ine sync", "sf workflow $'\\154'ine sync", "sf workflow $'\\u006c'ine sync"]) {
+        expect({ command, reached: reaches(alone("*'workflow'*'line'*"), command) }).toEqual({ command, reached: false })
+        expect({ command, reached: reaches(alone(ANSI_C_PATTERN), command) }).toEqual({ command, reached: true })
+      }
+    })
 
     it('still leaves before the guard starts for a call that has quotes and backslashes and none of the words', () => {
       for (const command of [

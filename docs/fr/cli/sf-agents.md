@@ -1020,7 +1020,9 @@ dont une ligne qui n'est pas une commande simple a besoin : `;`, `&&`, `||`, un 
 paient aucun processus, une charge qui le franchit ne coûte qu'un démarrage rapide de Node, et aucun mot-clé n'est cherché (`for`, `if`), car la description d'un appel est de la prose. Un shell retire
 les guillemets et les barres obliques inverses d'un mot : `pol''icy`, `li\ne`, `"line"` et `'ci' 'policy'` lancent ce que lancent `policy`, `line` et `ci policy`, et aucun motif écrit en littéral ne
 les verrait. Le filtre compare donc la charge, puis une copie d'elle sans aucun guillemet ni barre oblique inverse (un `tr`, quelques millisecondes, seulement quand la charge ne correspond pas déjà ;
-`sh` POSIX simple). Les caractères que seul le JSON brut contient (`\n`, un `&` avant le guillemet fermant) sont cherchés dans la charge. Puis elle lance le CLI que le projet résout :
+`sh` POSIX simple). Les caractères que seul le JSON brut contient (`\n`, un `&` avant le guillemet fermant) sont cherchés dans la charge. Une chaîne ANSI-C (`$'\x6c'ine`, `$'\154'ine`, `$'l'ine`) ne
+contient aucun mot, ni dans l'une ni dans l'autre de ces deux versions : les deux caractères `$'` laissent donc aussi passer une charge, et le garde décode les échappements (`\xHH`, `\nnn`, `\uHHHH`,
+`\UHHHHHHHH`, `\cX`, `\n`…) avant de lire les mots. Un `$'` qui n'est pas une chaîne ANSI-C (`grep 'x$'`) coûte aussi un démarrage de Node. Puis elle lance le CLI que le projet résout :
 `node_modules/.bin/saasfoundryai`, puis le `bin/sf.js` de ce dépôt quand `dist/` est construit, puis `saasfoundryai` dans le PATH. `bin/sf.js` répond à `agents guard --host <claude-code|codex>` par
 une entrée dédiée qui ne charge que le garde (ni commander, ni une autre commande, ni le registre) : un appel refusé coûte un démarrage de Node, quelques dizaines de millisecondes, là où le CLI
 complet prend une demi-seconde à une seconde ; toute autre forme (`--help`, un hôte inconnu) est le CLI complet. Sans CLI, ou avec un CLI qui n'a pas `agents guard`, l'appel passe ; un CLI qui ne l'a
@@ -1029,9 +1031,9 @@ mais qui atteint un CLI plus ancien n'est pas contrôlé sur la forme d'une lign
 
 **Les limites, dites franchement.** Le hook est un garde-corps contre le chemin ordinaire que les refus enseignaient, pas une frontière de sécurité.
 
-- Il lit la commande que l'agent a écrite. Un contournement écrit dans un script qui est ensuite lancé, construit par une variable (`pol${x}icy`), écrit avec une séquence d'échappement que le shell
-  développe (`$'\x70olicy'`) ou décodé à l'exécution n'est pas vu : les guillemets et les barres obliques inverses sont lus, pas les expansions. `update-status` annonce toujours chaque échappatoire
-  qu'il honore sur le ticket, et `workflow-cli.sh` et `github-projects-cli.sh` refusent eux-mêmes une échappatoire, `--skip-local-ci` et `ready-pr` quand ils s'exécutent dans un worktree délégué.
+- Il lit la commande que l'agent a écrite. Un contournement écrit dans un script qui est ensuite lancé, construit par une variable (`pol${x}icy`) ou décodé à l'exécution n'est pas vu : les guillemets,
+  les barres obliques inverses et les chaînes ANSI-C sont lus, pas les expansions. `update-status` annonce toujours chaque échappatoire qu'il honore sur le ticket, et `workflow-cli.sh` et
+  `github-projects-cli.sh` refusent eux-mêmes une échappatoire, `--skip-local-ci` et `ready-pr` quand ils s'exécutent dans un worktree délégué.
 - Il couvre l'outil Bash (et PowerShell). Un outil MCP GitHub qui ajoute un label n'est pas couvert.
 - Claude Code lit ses réglages au démarrage d'une session : une session déjà en cours garde ses anciens hooks. Un développeur peut désactiver les hooks (`disableAllHooks`).
 - Codex n'exécute un hook de projet que lorsque la couche `.codex/` et le texte du hook sont approuvés. `sf update` dit quand il a ajouté le hook : relisez-le et approuvez-le avec `/hooks`. Un
