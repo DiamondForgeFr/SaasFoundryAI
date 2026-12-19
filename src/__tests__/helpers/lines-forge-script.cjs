@@ -112,11 +112,48 @@ if (args[0] === 'pr' && args[1] === 'list') {
   log(dir, 'gh.log', 'LIST pr')
   const listed = readState(dir)
   if (listed.fail === 'pr-list') fail(403, 'Resource not accessible by personal access token')
-  answer(listed.pullRequests || [])
+  answer((listed.pullRequests || []).filter((pullRequest) => (pullRequest.state || 'OPEN') === 'OPEN'))
+}
+
+// `gh pr view <n> --repo example/lines --json <fields>` and `gh pr edit <n> --repo example/lines --base <branch>` (#1439): the pull request of
+// `state.pullRequests` with that number. The repository is explicit (a call that names another one, or none, is a defect of the caller). `fail:
+// 'pr-view'` and `fail: 'pr-edit'` make the call fail; `fail: 'pr-edit-ignored'` makes `edit` answer success without changing the base, as a forge
+// that did not take the change does, so that a caller which reads the base back is told apart from one that does not.
+if (args[0] === 'pr' && (args[1] === 'view' || args[1] === 'edit')) {
+  const verb = args[1]
+  const number = Number(args[2])
+  const repoAt = args.indexOf('--repo')
+  const repo = repoAt === -1 ? null : args[repoAt + 1]
+  log(dir, 'gh.log', `${verb.toUpperCase()} pr ${args[2]}`)
+  if (repo !== REPOSITORY) {
+    process.stderr.write(`lines-forge-stub: gh pr ${verb} must name --repo ${REPOSITORY}, got ${JSON.stringify(repo)}\n`)
+    process.exit(3)
+  }
+  const current = readState(dir)
+  if (current.fail === `pr-${verb}`) fail(500, 'Server Error')
+  const pullRequest = (current.pullRequests || []).find((entry) => entry.number === number)
+  if (!pullRequest) {
+    process.stderr.write(`GraphQL: Could not resolve to a PullRequest with the number of ${number}. (repository.pullRequest)\n`)
+    process.exit(1)
+  }
+  if (verb === 'view') {
+    answer({ state: pullRequest.state || 'OPEN', baseRefName: pullRequest.baseRefName, isCrossRepository: pullRequest.isCrossRepository === true })
+  }
+  const baseAt = args.indexOf('--base')
+  if (baseAt === -1 || !args[baseAt + 1]) {
+    process.stderr.write('lines-forge-stub: gh pr edit is played with --base only\n')
+    process.exit(3)
+  }
+  if (current.fail !== 'pr-edit-ignored') {
+    pullRequest.baseRefName = args[baseAt + 1]
+    writeState(dir, current)
+  }
+  process.stdout.write(`https://github.com/${REPOSITORY}/pull/${number}\n`)
+  process.exit(0)
 }
 
 if (args[0] !== 'api') {
-  process.stderr.write(`lines-forge-stub: only "gh api" and "gh pr list" are played, got ${JSON.stringify(args)}\n`)
+  process.stderr.write(`lines-forge-stub: only "gh api", "gh pr list", "gh pr view" and "gh pr edit" are played, got ${JSON.stringify(args)}\n`)
   process.exit(3)
 }
 
