@@ -306,13 +306,27 @@ Le wrapper donne à son enfant la variable d'environnement `SAASFOUNDRY_CI_QUEUE
 script npm qui appelle la file n'attend pas après lui-même. Ne placez pas le wrapper dans un job de pipeline : un job lancé par MoltenTerm n'hérite pas de la variable, il attendrait donc un créneau
 que l'exécution qui l'entoure peut détenir.
 
+## Le garde
+
+Le hook de garde rend la file contraignante pour un agent délégué (#1471). Hors de `sf ci queue run --`, il refuse `npm test`, `npm run test:pre-push`, `npm run test:full`, `npm run test:docker*` (pas
+`npm run test:docker:list`, qui ne fait qu'afficher une voie) et `molten ci run`, et le refus nomme la forme avec file de la commande que l'agent a tapée :
+
+```text
+sf ci queue run --ticket <n> -- npm run test:pre-push
+```
+
+La même commande derrière `sf ci queue run --` est autorisée, de même que la session et le développeur dans le checkout principal. Aucune échappatoire n'est ajoutée : un agent qui ne peut pas attendre
+un créneau s'arrête et le dit. Ce qui est refusé, la façon dont une ligne est lue, ce que la ligne du hook coûte à une commande ordinaire et ce que la règle ne voit pas se trouvent dans
+[le hook de garde](./sf-agents.md#une-execution-complete-hors-de-la-file).
+
 ## Limites connues
 
 - Une exécution lancée depuis l'interface MoltenTerm n'est pas comptée.
-- Un `npm test` du développeur tapé hors du wrapper n'est pas compté.
+- Un `npm test` du développeur tapé hors du wrapper n'est pas compté : le garde ne le refuse qu'à un agent délégué.
 - Les autres projets de la même machine ne sont pas comptés : la limite est par clone.
 - La suite Jest complète du hook de pré-commit ne passe pas par la file : un commit ne doit pas attendre un agent.
-- Le respect de la limite repose sur les documents de statut et sur le wrapper : un garde qui refuse une suite complète non mise en file ne fait pas partie de cette version.
+- Le garde lit la commande qu'un agent a écrite, pour `npm` et `molten` : un script qui lance les suites à l'intérieur (`bash scripts/check.sh`), `npx jest` sans chemin, `pnpm test` et les scripts
+  qu'il ne nomme pas (`npm run test:unit`) ne sont pas refusés.
 
 ## Dépassement distant
 

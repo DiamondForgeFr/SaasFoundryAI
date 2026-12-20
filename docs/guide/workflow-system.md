@@ -132,7 +132,8 @@ A recorded list is pinned: a job added to `.molten/project.json` afterwards is n
 `sf workflow show` and `sf status` print the effective list and where it comes from.
 
 **Full runs are queued.** Several delegated agents in one clone run their full suites through `sf ci queue run`: at most `modules.harness.tests.maxConcurrentFullRuns` at once (one by default), the
-heavy local validation first, and a green run on the same clean tree is reused rather than rerun. The queue is plain files in the Git directory of the clone; see [`sf ci`](../cli/sf-ci.md).
+heavy local validation first, and a green run on the same clean tree is reused rather than rerun. The queue is plain files in the Git directory of the clone, and the guard hook refuses a delegated
+agent's full run started outside it, naming the queued form; see [`sf ci`](../cli/sf-ci.md).
 
 **Where each kind of CI work runs is declared.** `ci.placement` in `.saasfoundry.json` says, for the agent's tests, the pull-request-ready check, the nightly suites and the release builds, whether
 they run on GitHub, on this computer or on a machine you lend (`ci.resources`). A project that records nothing runs as it did before; `sf ci placement` shows where each kind runs and why, and

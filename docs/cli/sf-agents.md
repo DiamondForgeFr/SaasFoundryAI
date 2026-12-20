@@ -860,15 +860,39 @@ by hand only to test a hook.
 and, **for a delegated agent only**, that is a tool event with an `agent_id` (Claude Code adds it to every event fired inside a subagent), or a call whose working directory, `cd` or `git -C` target is
 under `.claude/worktrees/` or `.codex/worktrees/`:
 
-| Rule               | The call                                                                       |
-| ------------------ | ------------------------------------------------------------------------------ |
-| Delegation consent | `sf agents delegation allow\|decline\|clear`, whichever way the CLI is spelled |
-| Pull request ready | `ready-pr` of either script, and `gh pr ready` (not `--undo`)                  |
-| Merge              | `gh pr merge`, and `gh api …/pulls/<n>/merge`                                  |
-| Nature at creation | `github-projects-cli.sh create-ticket … --nature internal\|bundled-pr`         |
+| Rule               | The call                                                                                                                                                     |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Delegation consent | `sf agents delegation allow\|decline\|clear`, whichever way the CLI is spelled                                                                               |
+| Pull request ready | `ready-pr` of either script, and `gh pr ready` (not `--undo`)                                                                                                |
+| Merge              | `gh pr merge`, and `gh api …/pulls/<n>/merge`                                                                                                                |
+| Nature at creation | `github-projects-cli.sh create-ticket … --nature internal\|bundled-pr`                                                                                       |
+| Full test run      | `npm test`, `npm run test:pre-push\|test:full\|test:docker*` and `molten ci run`, outside `sf ci queue run --` ([below](#a-full-test-run-outside-the-queue)) |
 
 The same calls from the primary checkout are allowed: the session and the developer run them. The command is read the way a shell reads it: quotes, `;` `&&` `|` and newlines, `bash -c '…'`, `eval`,
 `env`, heredocs and here-strings are looked into, to three levels. It does not expand `$(…)` in a string or a variable.
+
+### A full test run outside the queue
+
+`sf ci queue run -- <command>` ([`sf ci`](./sf-ci.md)) keeps the full test runs of a clone to its limit (`modules.harness.tests.maxConcurrentFullRuns`, one by default), and until #1471 that held only
+for the agents that followed the docs. For a delegated agent, the hook now refuses the commands that start a full run when they are not behind the queue:
+
+- `npm test`, whatever follows it (`npm test -- <spec>` too), and its short forms `npm t` and `npm tst`; `npm run test`, `npm run-script test`;
+- `npm run test:pre-push` and `npm run test:full`;
+- `npm run test:docker` and every `npm run test:docker:<lane>` (`normal`, `full`, `scenario`, `images`), except `npm run test:docker:list`, which only prints a lane;
+- `molten ci run …`, the Molten pipeline.
+
+The refusal names the queued form of the command the agent typed, `sf ci queue run --ticket <n> -- npm run test:pre-push`, and `sf ci queue status` for who holds the slots. It adds no escape hatch: an
+agent that cannot wait for a slot stops and says so.
+
+- **Allowed:** the same command behind `sf ci queue run --`, whichever way the CLI is spelled (`sf`, `npx saasfoundryai`, `node bin/sf.js`, the installed binary), `--help`, and everything the rule
+  does not name: `npm run build`, `npm run lint`, `npm run test:unit`, `npm run test:staged`, `npx jest <path>`, `molten ci status`.
+- **Who:** the same callers as the rules above, a delegated agent only. The session and the developer, in the primary checkout, run the suites as they wish. A call that runs in a worktree of an agent
+  counts as delegated whoever makes it, so the session that builds a trivial change in a worktree of its own queues its full runs too.
+- **How it is read:** like every rule, the way a shell reads it: quotes, backslashes and ANSI-C strings (`np''m test`, `"npm" test`, `$'\x6e\x70\x6d' test`), `env`, `time`, `nohup`, `timeout 3600`,
+  `nice -n 10`, `bash -c '…'`, and an option between npm and its command (`npm --prefix web test`, `npm -w api run test:full`).
+- **Limits:** the rule reads `npm` and `molten` only. It reads the command, not what a script does once it runs: `bash scripts/check.sh`, `npx jest` with no path, `pnpm test` and a project script that
+  runs the suites inside are not seen. A single spec is run with `npx jest <path>` or the project's own unit script, which no rule names; `npm test -- <spec>` is refused like any `npm test`, because a
+  path after `--` does not tell a spec from a pattern that matches every spec. A project that wants another script queued has to put it behind the wrapper itself.
 
 ### The primary checkout
 
@@ -959,17 +983,20 @@ does the same. Run either from the primary checkout.
 **The hook line.** It is a shell line, not a bare `sf`, for the reasons [the capture hook](#capture-and-signals) is. It reads the payload and leaves before Node starts unless the raw JSON of the
 payload mentions `SF_WORKFLOW_BYPASS_`, `skip-local-ci`, `nature` (in any case), `addLabels`, `delegation`, `ready` or `merge`, or one of the characters and flags a line that is not one plain command
 needs: `;`, `&&`, `||`, a newline (`\n` in the JSON), `$(`, a backtick, `<<`, `<(`, a background `&`, an interpreter flag (`node -`, `python … -`, `sh -`, `eval `, `deno eval`), or a script piped into
-a shell (`| bash`). The filter is a deliberate superset: a plain command, a pipe and a redirection pay for no process, a payload that passes it only costs one fast Node start, and no keyword is
-matched (`for`, `if`), because the description of a call is prose. A shell drops the quotes and the backslashes of a word, so `pol''icy`, `li\ne`, `"line"` and `'ci' 'policy'` run what `policy`,
-`line` and `ci policy` run, and no pattern written as a literal would see them: the filter matches the payload, then a copy of it with every quote and backslash taken off (one `tr`, a few
-milliseconds, only when the payload does not already match; plain POSIX `sh`). The characters that only the raw JSON holds (`\n`, a `&` before the closing quote) are matched on the payload. An ANSI-C
-string (`$'\x6c'ine`, `$'\154'ine`, `$'l'ine`) holds no word at all in either text, so the two characters `$'` also let a payload through, and the guard decodes the escapes (`\xHH`, `\nnn`, `\uHHHH`,
-`\UHHHHHHHH`, `\cX`, `\n`…) before it reads the words: a `$'` that is not ANSI-C quoting (`grep 'x$'`) costs one Node start too. Then it runs the CLI the project resolves:
-`node_modules/.bin/saasfoundryai`, then this repository's own `bin/sf.js` when `dist/` is built, then `saasfoundryai` on the PATH. `bin/sf.js` answers `agents guard --host <claude-code|codex>` through
-a dedicated entry that loads only the guard (no commander, no other command, not the ledger), so a refused call costs a Node start, tens of milliseconds, where the whole CLI takes about half a second
-to a second; any other form (`--help`, an unknown host) is the full CLI. With no CLI, or one that lacks `agents guard`, the call goes through; a CLI that lacks it exits non-zero, and the hook writes
-one line on stderr and an entry of stage `cli` in the capture error log, which `sf status` counts. A project updated to this release but reaching an older CLI is not checked for the shape of a line,
-and each call that reaches that CLI costs the full CLI: upgrade it (`sf status` says so).
+a shell (`| bash`), or, for [the full test run rule](#a-full-test-run-outside-the-queue) (#1471), `npm` followed by `test`, `npm t` (the short form of `npm test`, matched as written with one space: a
+looser pattern would let nearly every `npm` call through) or `molten` followed by `run`. The filter is a deliberate superset: a plain command, a pipe and a redirection pay for no process, a payload
+that passes it only costs one fast Node start, and no keyword is matched (`for`, `if`), because the description of a call is prose. A shell drops the quotes and the backslashes of a word, so
+`pol''icy`, `li\ne`, `"line"` and `'ci' 'policy'` run what `policy`, `line` and `ci policy` run, and no pattern written as a literal would see them: the filter matches the payload, then a copy of it
+with every quote and backslash taken off (one `tr`, a few milliseconds, only when the payload does not already match; plain POSIX `sh`). The characters that only the raw JSON holds (`\n`, a `&` before
+the closing quote) are matched on the payload. An ANSI-C string (`$'\x6c'ine`, `$'\154'ine`, `$'\u006c'ine`) holds no word at all in either text, so the two characters `$'` also let a payload through,
+and the guard decodes the escapes (`\xHH`, `\nnn`, `\uHHHH`, `\UHHHHHHHH`, `\cX`, `\n`…) before it reads the words: a `$'` that is not ANSI-C quoting (`grep 'x$'`) costs one Node start too. What the
+full test run patterns cost an ordinary command: `npm run build`, `npm install`, `npm run lint`, `molten ci status` and every plain `git` or `gh` call still leave before Node starts, while
+`npm run test:unit`, `npm run test:staged`, `npm install some-test-lib` and `npm test --help` pay for one Node start and the guard allows them: about 60 to 90 ms measured on a laptop, where a bare
+Node start is about 45 ms. Then it runs the CLI the project resolves: `node_modules/.bin/saasfoundryai`, then this repository's own `bin/sf.js` when `dist/` is built, then `saasfoundryai` on the PATH.
+`bin/sf.js` answers `agents guard --host <claude-code|codex>` through a dedicated entry that loads only the guard (no commander, no other command, not the ledger), so a refused call costs a Node
+start, tens of milliseconds, where the whole CLI takes about half a second to a second; any other form (`--help`, an unknown host) is the full CLI. With no CLI, or one that lacks `agents guard`, the
+call goes through; a CLI that lacks it exits non-zero, and the hook writes one line on stderr and an entry of stage `cli` in the capture error log, which `sf status` counts. A project updated to this
+release but reaching an older CLI is not checked for the shape of a line, and each call that reaches that CLI costs the full CLI: upgrade it (`sf status` says so).
 
 **Limits, stated plainly.** The hook is a guardrail against the ordinary path the refusals used to teach, not a security boundary.
 
@@ -981,7 +1008,7 @@ and each call that reaches that CLI costs the full CLI: upgrade it (`sf status` 
 - Codex runs a project hook only once the `.codex/` layer and the hook's text are trusted. `sf update` says when it added the hook: review and trust it with `/hooks`. A Codex subagent carries no agent
   id, so the delegated-only rules apply there to a call in a recognised worktree path.
 - It reads the text of the call, not what a script does once it runs: `node script.js` is a plain command whatever the script holds, and a program that wraps another one the lexer does not know
-  (`find … -exec sh -c '…' \;`, `ssh host 'a && b'`) is not looked into.
+  (`find … -exec sh -c '…' \;`, `ssh host 'a && b'`, `sf ci queue run -- <command>`) is not looked into.
 - `sf status` reports the state on the `routing:` line for each declared agent, naming the CLI the hook reaches when it cannot run it (`guard enforced`, `guard declared`,
   `guard hook declared but the CLI it reaches (…) cannot run sf agents guard`, `guard hook missing`, `guard not enforced`, and `guard unavailable (<reason>)` for a tool whose profile declares no
   hooks, such as Kimi Code) and ending with the mode (`shell shape: refuse`, or `warn`, or `off`), and the `guardHook` precondition **fails** when that CLI cannot run the hook, and warns when it is
