@@ -1,5 +1,6 @@
 import chalk from 'chalk'
 
+import { prReadyGateSummary } from '../ci/pr-ready-gate'
 import { describeCliVersion } from '../cli-channel'
 import { agentsWith, capabilityLimitation, findAgentProfile, getAgentProfile } from '../harness/agent-registry'
 import { CAPTURE_ERROR_WINDOW_DAYS } from '../harness/capture-errors'
@@ -187,6 +188,15 @@ export function localCiSummary(localCi: StatusLocalCi): string {
   return `MoltenTerm pipeline (${localCi.jobs} job${localCi.jobs === 1 ? '' : 's'})`
 }
 
+/**
+ * The pull-request-ready gate on one line (#1417): the check the placement names. A report built before the placement (or by a caller that did not
+ * resolve it) says what it always said, the local statuses.
+ */
+function gateSummary(report: Pick<StatusReport, 'localCiGate' | 'prReadyGate'>): string {
+  if (report.prReadyGate) return prReadyGateSummary(report.prReadyGate)
+  return report.localCiGate ? localCiGateSummary(report.localCiGate) : ''
+}
+
 /** How a repository's `.molten/project.json` stands against the declared scan, in a few words; `no-file` says nothing (it is not an issue). */
 function moltenScanText(entry: StatusMoltenScan): string | undefined {
   switch (entry.state) {
@@ -280,7 +290,7 @@ export function renderHuman(payload: RenderPayload): string {
     lines.push(`${chalk.gray('Git:')} ${report.git.branch ?? 'detached'}${unborn}${dirty}${tracking}`)
   }
   if (report.localCi) lines.push(`${chalk.gray('local-ci:')} ${localCiSummary(report.localCi)}`)
-  if (report.localCiGate) lines.push(`${chalk.gray('local-ci gate:')} ${localCiGateSummary(report.localCiGate)}`)
+  if (report.localCiGate) lines.push(`${chalk.gray('local-ci gate:')} ${gateSummary(report)}`)
   if (report.dependencyScan) lines.push(`${chalk.gray('dependency-scan:')} ${dependencyScanSummary(report.dependencyScan)}`)
   if (report.installedSkills.length > 0) {
     lines.push(`${chalk.gray('Skills:')} ${report.installedSkills.join(', ')}`)
@@ -345,6 +355,8 @@ export function renderJson(payload: RenderPayload): string {
     localCi: report.localCi ?? null,
     // Additive (#1104): the commit statuses the local CI gate requires and where that list comes from, null unless the workflow tool is github-projects
     localCiGate: report.localCiGate ?? null,
+    // Additive (#1417): the pull-request-ready gate the placement gives (the local statuses or the required checks of the base branch on GitHub), null unless the workflow tool is github-projects
+    prReadyGate: report.prReadyGate ?? null,
     // Additive (#1386): the dependency scan the project declares in its manifest and in .molten/project.json, null without a manifest
     dependencyScan: report.dependencyScan ?? null,
     // Additive (#1103): the CLI that produced the report and, in the CLI's own repository, how its build stands.
@@ -413,7 +425,7 @@ export function renderAgentFriendly(payload: RenderPayload): string {
     lines.push(`- git: ${report.git.branch ?? 'detached'} (${state})`)
   }
   if (report.localCi) lines.push(`- local-ci: ${localCiSummary(report.localCi)}`)
-  if (report.localCiGate) lines.push(`- local-ci-gate: ${localCiGateSummary(report.localCiGate)}`)
+  if (report.localCiGate) lines.push(`- local-ci-gate: ${gateSummary(report)}`)
   if (report.dependencyScan) lines.push(`- dependency-scan: ${dependencyScanSummary(report.dependencyScan)}`)
   if (report.installedSkills.length > 0) {
     lines.push(`- skills: ${report.installedSkills.join(', ')}`)

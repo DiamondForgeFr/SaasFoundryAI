@@ -7,15 +7,14 @@ import inquirer from 'inquirer'
 
 import { recordQueueLimit } from '../harness/agent-support'
 import { resolveGitRoot } from '../harness/git-agent-scope'
-import { localCiGateSummary, resolveLocalCiGate } from '../local-ci-gate'
 import { readCiPlacement } from '../ci/placement'
+import { prReadyGateSummary, resolvePrReadyGate } from '../ci/pr-ready-gate'
 import { CiPlacementError, readProjectManifest } from '../ci/placement-record'
 import { issueLines, placementJson, placementLines, resourcesJsonView, resourcesLines } from '../ci/placement-view'
 import { setCiPolicy, type PolicySetOptions } from '../ci/policy-set'
 import { contextOf, readRepositoryFacts } from '../ci/repo-context'
 import { QUEUE_LIMIT_DEFAULT, QUEUE_LIMIT_MAX, QUEUE_LIMIT_MIN, readQueueLimit, type QueueLimitReading } from '../ci/queue-limit'
 import { gitOutput, isQueueStage, QUEUE_STAGES, QueueError, queueDirFor, queueStatus, runQueued, systemQueueHost, type QueueDeps, type QueueStage } from '../ci/queue'
-import type { SaaSFoundryManifest } from '../types'
 
 /**
  * `sf ci`: the CI commands of the project. `sf ci queue` (#1330) keeps the full test runs of delegated agents within the limit
@@ -167,8 +166,7 @@ export async function placementCommand(options: { json?: boolean } = {}): Promis
     console.log(JSON.stringify(placementJson(reading, facts), null, 2))
     return
   }
-  const gate = resolveLocalCiGate(root, typeof manifest === 'object' && manifest !== null ? (manifest as SaaSFoundryManifest) : null)
-  console.log(placementLines(reading, localCiGateSummary(gate), facts).join('\n'))
+  console.log(placementLines(reading, prReadyGateSummary(resolvePrReadyGate(root, manifest)), facts).join('\n'))
   if (reading.issues.length > 0) console.log(chalk.yellow(issueLines(reading.issues).join('\n')))
 }
 

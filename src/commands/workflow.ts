@@ -23,9 +23,10 @@ import { assertGitBranchName } from '../run'
 import { assertBoardUrl, boardRemediation, isMissingBoard } from '../utils/workflow-board'
 import { getRemoteUrl } from '../utils/git-info'
 import { LOCAL_PROBE_BOUNDS } from '../utils/local-probe-bounds'
-import { AGENT_LOCAL_CI_CONTEXT, localCiGateSummary, moltenPublishesToGithub, moltenStatusContexts, resolveLocalCiGate } from '../local-ci-gate'
+import { AGENT_LOCAL_CI_CONTEXT, moltenPublishesToGithub, moltenStatusContexts } from '../local-ci-gate'
 import { readLineSettings } from '../lines/settings'
 import { readCiPlacement } from '../ci/placement'
+import { prReadyGateSummary, resolvePrReadyGate } from '../ci/pr-ready-gate'
 import { localPlatformOf } from '../ci/repo-context'
 import { workflowLine } from './workflow-line'
 import { MOLTEN_PROJECT_FILE } from '../molten-pipeline'
@@ -175,11 +176,13 @@ function showWorkflowConfig(manifest: SaaSFoundryManifest) {
   console.log(chalk.bold('Working branch:'), chalk.cyan(workflow.workingBranch))
   console.log(chalk.bold('PR target branch:'), workflow.prTargetBranch)
   console.log(chalk.bold('Require code review:'), workflow.requireCodeReview ? 'Yes' : 'No')
-  // The statuses the local CI gate requires before review, and where that list comes from (#1104)
-  const gate = resolveLocalCiGate(process.cwd(), manifest)
-  const gateColour = 'error' in gate ? chalk.red : gate.unrequiredMoltenStatuses ? chalk.yellow : (text: string) => text
-  console.log(chalk.bold('Local CI gate:'), gateColour(localCiGateSummary(gate)))
-  if (!('error' in gate) && gate.source !== 'manifest-none') {
+  // The check that makes a pull request ready, where the placement puts it: the statuses the local CI gate requires before review and where that
+  // list comes from (#1104), or the required checks of the base branch on GitHub (#1417)
+  const prReady = resolvePrReadyGate(process.cwd(), manifest)
+  const gate = prReady.statuses
+  const gateColour = gate === undefined ? (text: string) => text : 'error' in gate ? chalk.red : gate.unrequiredMoltenStatuses ? chalk.yellow : (text: string) => text
+  console.log(chalk.bold(prReady.mode === 'forge' ? 'Pull-request-ready gate:' : 'Local CI gate:'), gateColour(prReadyGateSummary(prReady)))
+  if (gate !== undefined && !('error' in gate) && gate.source !== 'manifest-none') {
     for (const context of gate.requiredStatuses) console.log(chalk.gray(`  - ${context}`))
   }
 
