@@ -5,7 +5,7 @@ import { andList, isObject, orList, shown, type CiConfigIssue } from './config-i
 import { CI_KIND_LABELS, CI_KINDS } from './kinds'
 import { readCiNeeds } from './needs'
 import { readCiOverflow } from './overflow'
-import { CI_RESOURCE_GITHUB, CI_RESOURCE_LOCAL, declaredResourceIds, readCiResources, type CiResourcesReading } from './resources'
+import { CI_RESOURCE_GITHUB, CI_RESOURCE_LOCAL, declaredResourceIds, readCiResources, reportUnlistedKeys, type CiResourcesReading } from './resources'
 
 /**
  * Where each kind of work runs (#1415, FR-CIP-001, DS-CIP-002): `ci.placement` of `.saasfoundry.json` records, for each kind, the
@@ -41,6 +41,13 @@ export const DEFAULT_CI_PLACEMENT: Readonly<Record<CiKind, CiResourceId>> = {
 }
 
 export const CI_POLICY_MODES: readonly CiPolicyMode[] = ['fixed', 'auto']
+
+/**
+ * The keys this release knows in `ci` and in `ci.policy` (#1479). Another key is reported by its name, never read and never echoed, and it blocks
+ * `sf ci policy set`, which would otherwise write it back: a later release that needs a key lists it here and in the schema.
+ */
+export const CI_KEYS: readonly string[] = ['resources', 'needs', 'policy', 'placement', 'overflow']
+export const CI_POLICY_KEYS: readonly string[] = ['mode', 'resource']
 
 /** The reason a placement is shown with when nobody chose it. */
 const AS_BEFORE = 'as before the placement existed'
@@ -139,7 +146,10 @@ export interface CiPlacementReading {
    */
   forkPullRequests: PlacedKind | null
   overflow: CiOverflow | null
-  /** Every value that does not hold, in `ci.resources`, `ci.needs`, `ci.policy`, `ci.placement` and `ci.overflow`, in that order, with where the placement stands against the constraints. */
+  /**
+   * Every value that does not hold, in `ci` itself (a key it never holds), `ci.resources`, `ci.needs`, `ci.policy`, `ci.placement` and `ci.overflow`, in
+   * that order, with where the placement stands against the constraints.
+   */
   issues: CiConfigIssue[]
 }
 
@@ -162,6 +172,8 @@ function readPolicy(ci: Record<string, unknown>, declared: readonly string[], is
     })
     return { mode: 'fixed' }
   }
+  // a key the policy never holds is reported and left out: the mode and the resource are still read
+  reportUnlistedKeys(block, CI_POLICY_KEYS, 'ci.policy', 'a policy holds a mode and a resource', issues, false)
   if (block.mode === 'auto') {
     issues.push({
       path: 'ci.policy.mode',
@@ -279,6 +291,7 @@ function stateIssue(path: string, issue: string, remediation: string): CiConfigI
 export function readCiPlacement(manifest: unknown, options: CiPlacementOptions = {}): CiPlacementReading {
   const issues: CiConfigIssue[] = []
   const ci = isObject(manifest) ? manifest.ci : undefined
+  if (isObject(ci)) reportUnlistedKeys(ci, CI_KEYS, 'ci', 'the ci block names resources and says where the work runs, it holds no address or credential', issues)
   const resources = readCiResources(manifest)
   issues.push(...resources.issues)
   const needs = readCiNeeds(manifest)
@@ -424,8 +437,8 @@ export function planFixedPolicy(reading: CiPlacementReading, resource: string, c
 }
 
 /**
- * The `ci` block after a policy is set: the keys of the current block as written (`overflow`, `needs` and whatever a later release added), the
- * resources as recorded or, when none are, the default, then the policy and the placement. A project that migration 005 has not reached is
+ * The `ci` block after a policy is set: the keys of the current block as written (`overflow` and `needs`: a key of `CI_KEYS` only, since
+ * `sf ci policy set` refuses a block with any other, #1479), the resources as recorded or, when none are, the default, then the policy and the placement. A project that migration 005 has not reached is
  * written with the default resources too, so the migration leaves the block alone.
  */
 export function nextCiBlock(current: unknown, plan: Extract<FixedPolicyPlan, { ok: true }>): Record<string, unknown> {

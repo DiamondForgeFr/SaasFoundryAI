@@ -42,6 +42,7 @@ describe('readCiOverflow — a manifest that declares no overflow', () => {
   it.each([
     ['no ci block', manifest()],
     ['an empty ci block', manifest({})],
+    // (the key itself is reported by readCiPlacement, the reader of the whole block)
     ['a ci block with a key a later release adds', manifest({ futureKey: [] })],
     ['a ci block that declares only resources', manifest({ resources: { machines: [machine('mac-mini')] } })],
     ['a manifest that is not an object', 'cli'],
@@ -70,8 +71,22 @@ describe('readCiOverflow — the overflow this release accepts', () => {
     expect(readCiOverflow(lending([label, 'other'], label))).toEqual({ overflow: { to: label, when: 'loaded' }, issues: [] })
   })
 
-  it('ignores a key of the overflow that a later release adds: the schema is the one to refuse it', () => {
-    expect(readCiOverflow(overflow({ to: 'github', when: 'loaded', limit: 3 }))).toEqual({ overflow: { to: 'github', when: 'loaded' }, issues: [] })
+  // #1479: a key the overflow never holds used to be ignored, and `sf ci policy set` wrote it back with the placement
+  it('reports a key of the overflow that it never holds, by its name and never its value, and still reads to and when', () => {
+    const reading = readCiOverflow(overflow({ to: 'github', when: 'loaded', host: 'SECRET' }))
+    expect(reading.overflow).toEqual({ to: 'github', when: 'loaded' })
+    expect(reading.issues).toHaveLength(1)
+    expect(reading.issues[0]).toMatchObject({ path: 'ci.overflow.host', kind: 'key' })
+    expect(reading.issues[0].issue).toBe(
+      'ci.overflow carries "host", which the manifest never holds (an overflow names where the jobs may go and when, it does not locate or unlock a machine): the key is ignored.'
+    )
+    expect(JSON.stringify(reading.issues)).not.toContain('SECRET')
+  })
+
+  it('reports a key it never holds beside an overflow that does not hold, before the issue that makes it unusable', () => {
+    const reading = readCiOverflow(overflow({ to: 'nowhere', when: 'loaded', limit: 3 }))
+    expect(reading.overflow).toBeNull()
+    expect(reading.issues.map((issue) => issue.path)).toEqual(['ci.overflow.limit', 'ci.overflow.to'])
   })
 
   it('returns a copy: the caller cannot change the manifest through it', () => {

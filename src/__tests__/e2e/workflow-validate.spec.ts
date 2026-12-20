@@ -115,6 +115,17 @@ describe('sf workflow validate through the compiled CLI', () => {
       expect(run.stdout).toContain('Set ci.overflow.to to github in .saasfoundry.json, or remove ci.overflow.')
     })
 
+    // #1479: a key the overflow never holds used to be ignored here
+    it('fails on a key the overflow never holds, names it, and never echoes its value', async () => {
+      await writeManifest(tempDir, withCi({ overflow: { to: 'github', when: 'loaded', host: '10.0.0.5' } }))
+
+      const run = validate()
+
+      expect(run.status).toBe(1)
+      expect(run.stdout).toContain('ci.overflow carries "host", which the manifest never holds')
+      expect(run.stdout + run.stderr).not.toContain('10.0.0.5')
+    })
+
     it('accepts a machine label that ci.resources declares', async () => {
       await writeManifest(tempDir, withCi({ resources: { github: {}, local: {}, machines: [{ label: 'mac-mini', platform: 'macos', trusted: true }] }, overflow: { to: 'mac-mini', when: 'loaded' } }))
 

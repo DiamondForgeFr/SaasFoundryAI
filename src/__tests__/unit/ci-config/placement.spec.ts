@@ -200,6 +200,42 @@ describe('readCiPlacement — a value that does not hold', () => {
     expect(reading.issues).toEqual([expect.objectContaining({ path: 'ci.policy.resource', issue: expect.stringContaining('which is not a declared resource (github, local)') })])
   })
 
+  // #1479: a key that `ci` or `ci.policy` never holds used to be read without a word, and `sf ci policy set` wrote it back
+  it.each([
+    ['ci', manifest({ ...defaultCiBlock(), token: 'SECRET' }), 'ci.token', 'ci carries "token", which the manifest never holds ('],
+    [
+      'ci.policy',
+      manifest({ policy: { mode: 'fixed', resource: 'github', host: 'SECRET' } }),
+      'ci.policy.host',
+      'ci.policy carries "host", which the manifest never holds (a policy holds a mode and a resource)'
+    ]
+  ])('reports a key that %s never holds by its name, never its value, as a key issue, and reads the rest of the block as if it were not there', (_where, value, path, text) => {
+    const reading = readCiPlacement(value)
+    expect(reading.issues).toEqual([expect.objectContaining({ path, kind: 'key', issue: expect.stringContaining(text) })])
+    expect(JSON.stringify(reading)).not.toContain('SECRET')
+  })
+
+  it('still reads the policy beside a key it never holds', () => {
+    const reading = readCiPlacement(manifest({ policy: { mode: 'fixed', resource: 'github', limit: 3 }, placement: { agentTests: 'github', prReady: 'github', nightly: 'github', release: 'github' } }))
+    expect(reading.policy).toEqual({ mode: 'fixed', resource: 'github' })
+    for (const placed of reading.kinds) expect(placed.reason).toEqual({ type: 'policy', detail: 'fixed on github' })
+  })
+
+  it('lists a key of ci first, then the issues of the resources, the policy, the placement and the overflow, each key of the overflow before its values', () => {
+    const reading = readCiPlacement(
+      manifest({ resources: { github: { plan: 'gold' } }, policy: { mode: 'auto', limit: 3 }, placement: { release: 'nowhere' }, overflow: { to: 'github', when: 'never', host: 'x' }, runners: [] })
+    )
+    expect(reading.issues.map((issue) => issue.path)).toEqual([
+      'ci.runners',
+      'ci.resources.github.plan',
+      'ci.policy.limit',
+      'ci.policy.mode',
+      'ci.placement.release',
+      'ci.overflow.host',
+      'ci.overflow.when'
+    ])
+  })
+
   it('lists the issues of the resources, then of the policy and the placement, then of the overflow', () => {
     const reading = readCiPlacement(manifest({ resources: { github: { plan: 'gold' } }, policy: { mode: 'auto' }, placement: { release: 'nowhere' }, overflow: { to: 'github', when: 'never' } }))
     expect(reading.issues.map((issue) => issue.path)).toEqual(['ci.resources.github.plan', 'ci.policy.mode', 'ci.placement.release', 'ci.overflow.when'])

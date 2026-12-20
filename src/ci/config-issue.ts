@@ -10,13 +10,15 @@ import { plainText } from '../lines/render'
  *
  * `kind` says what the issue is about (#1416). `shape` (the default) is a value that does not hold: it blocks `sf ci policy set`, which would
  * otherwise write beside it. `state` describes where the recorded placement stands against the constraints (a kind no resource can take, a
- * recorded value that is no longer what the policy gives): that is what `sf ci policy set` exists to fix, so it never blocks it.
+ * recorded value that is no longer what the policy gives): that is what `sf ci policy set` exists to fix, so it never blocks it. `key` is a key
+ * the manifest never holds where it is (#1479): it blocks `sf ci policy set` wherever it is, `ci.overflow` included, since the command writes
+ * the rest of the block back as it was recorded, the key with it.
  */
 export interface CiConfigIssue {
   path: string
   issue: string
   remediation: string
-  kind?: 'shape' | 'state'
+  kind?: 'shape' | 'state' | 'key'
 }
 
 export const isObject = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value)

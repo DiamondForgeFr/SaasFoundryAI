@@ -426,7 +426,11 @@ describe('sf ci policy set', () => {
       'a window',
       { resources: { machines: [machine({ commitment: { windows: [{ days: ['mon'], from: '20:00', to: '07:00', password: 'SECRET' }] } })] } },
       'ci.resources.machines[0].commitment.windows[0] carries "password"'
-    ]
+    ],
+    // #1479: the rest of the block, written back as recorded, the overflow included although the command does not change it
+    ['ci itself', { ...DEFAULT_CI, token: 'SECRET' }, 'ci carries "token"'],
+    ['the policy', { ...DEFAULT_CI, policy: { mode: 'fixed', host: 'SECRET' } }, 'ci.policy carries "host"'],
+    ['the overflow', { ...DEFAULT_CI, overflow: { to: 'github', when: 'loaded', host: 'SECRET' } }, 'ci.overflow carries "host"']
   ])('refuses a ci block with a key beside %s that the manifest never holds (exit 2): the key is named, the value is not echoed, nothing is written', async (_where, ci, expected) => {
     await writeManifest({ ...base, ci })
     const before = await manifestText()

@@ -251,6 +251,19 @@ describe('sf ci placement, resources and policy through the compiled CLI (#1415)
       expect(placement.stdout).not.toContain('10.0.0.5')
     })
 
+    // #1479: the same refusal for a key of ci itself, of the policy and of the overflow, which the command would otherwise write back as recorded
+    it('refuses with exit 2 a key that ci, its policy or its overflow never holds, names each, never echoes a value, and writes nothing', async () => {
+      await writeManifest({ ci: { ...DEFAULT_CI, token: '10.0.0.5', policy: { mode: 'fixed', host: '10.0.0.5' }, overflow: { to: 'github', when: 'loaded', host: '10.0.0.5' } } })
+      const before = await readFile(manifestPath(), 'utf8')
+
+      const run = ci('policy', 'set', 'fixed', 'github', '--yes')
+
+      expect(run.status).toBe(2)
+      for (const expected of ['ci carries "token"', 'ci.policy carries "host"', 'ci.overflow carries "host"']) expect(run.stderr).toContain(expected)
+      expect(run.stdout + run.stderr).not.toContain('10.0.0.5')
+      expect(await readFile(manifestPath(), 'utf8')).toBe(before)
+    })
+
     it('stops with exit 1 when the checkout has no manifest', async () => {
       await rm(manifestPath())
 
