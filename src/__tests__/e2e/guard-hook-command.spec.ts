@@ -85,7 +85,38 @@ describe('the PreToolUse guard hook of .claude/settings.json, run through sh -c'
     ['npm --prefix web test'],
     ['timeout 3600 npm run test:full'],
     ['molten ci run origin/feature/1471-x'],
-    ['molten --json ci run origin/feature/1471-x']
+    ['molten --json ci run origin/feature/1471-x'],
+    // #1471 — the aliases of npm test behind an option or an extra space, and a tab: the filter used to leave before Node started for every one of these
+    ['npm -s t'],
+    ['npm -w api t'],
+    ['npm  t'],
+    ['npm --silent tst'],
+    ['npm it'],
+    ['npm -s cit'],
+    ['npm sit'],
+    ['npm install-test'],
+    ['npm\tt'],
+    ['npm --color always test'],
+    // #1471 — a wrapper whose options take a value, npx and npm exec
+    ['env -u FOO npm test'],
+    ['sudo -u me npm test'],
+    ['timeout -s KILL 600 npm test'],
+    ['xargs -I {} npm test'],
+    ['npx npm test'],
+    ['npm exec -- npm test'],
+    // #1471 — the queue starts the command it is given, so what it starts is read as a command of its own: a merge, a pull request marked ready…
+    ['sf ci queue run --ticket 1 -- gh pr merge 1483'],
+    ['sf ci queue run -- gh pr ready 1483'],
+    ['node bin/sf.js ci queue run --ticket 1471 -- gh pr merge 1483'],
+    ['npx saasfoundryai ci queue run -- gh pr merge 1483'],
+    ['sf ci queue run --ticket 1471 -- .claude/skills/sf-workflow/workflow-cli.sh ready-pr 1471'],
+    ['sf ci queue run --ticket 1 -- sf agents delegation allow'],
+    ['sf ci queue run --ticket 1 -- sf workflow line sync'],
+    // #1471 — the limit of the queue is the developer's
+    ['sf ci queue limit 9'],
+    ['sf ci queue limit default'],
+    ['node bin/sf.js ci queue limit 4'],
+    ['sf ci -- queue limit 4']
   ])('refuses %s in a worktree of an agent, and allows it from a primary checkout', (toolCommand) => {
     const refused = hook(payload(toolCommand, worktree))
     expect(refused.status).toBe(0)
@@ -140,7 +171,21 @@ describe('the PreToolUse guard hook of .claude/settings.json, run through sh -c'
         ['a full test run, a hex escape in npm', "$'\\x6e\\x70\\x6d' test", 'never starts a full test run outside the queue'],
         ['a full test run, an octal escape in the command', "npm $'\\164'est", 'never starts a full test run outside the queue'],
         ['the Molten pipeline, a quote pair in the verb', "molten ci ru''n origin/feature/1471-x", 'never starts a full test run outside the queue'],
-        ['the Molten pipeline, a backslash in the program', 'mol\\ten ci run origin/feature/1471-x', 'never starts a full test run outside the queue']
+        ['the Molten pipeline, a backslash in the program', 'mol\\ten ci run origin/feature/1471-x', 'never starts a full test run outside the queue'],
+        ['a full test run, an alias behind an option, a quote pair in npm', "np''m -s t", 'never starts a full test run outside the queue'],
+        ['a full test run, an alias behind an option and its value, a backslash in npm', 'n\\pm -w api t', 'never starts a full test run outside the queue'],
+        ['a full test run, an alias, a quote pair in the alias', "npm  t''st", 'never starts a full test run outside the queue'],
+        ['a full test run, a tab before the short form, a quote pair in npm', "np''m\tt", 'never starts a full test run outside the queue'],
+        ['a full test run, a tab before the short form, a backslash in npm', 'n\\pm\tt', 'never starts a full test run outside the queue'],
+        ['a full test run, a wrapper option that takes a value, a quote pair in npm', "env -u FOO np''m test", 'never starts a full test run outside the queue'],
+        // #1471 — the queue hides nothing: what it starts is read, written the ways a shell reads as the same words
+        ['a merge through the queue, a quote pair in the verb', "sf ci queue run -- gh pr mer''ge 12", 'never merges a pull request'],
+        ['a merge through the queue, a quote pair in the queue', "sf ci que''ue run -- gh pr merge 12", 'never merges a pull request'],
+        ['a pull request marked ready through the queue, a backslash', 'sf ci queue run -- gh pr rea\\dy 12', 'never marks a pull request ready'],
+        ['the queue limit, a quote pair in the verb', "sf ci queue li''mit 9", 'never changes the limit of full test runs at once'],
+        ['the queue limit, a backslash in the word', 'sf ci queue li\\mit 9', 'never changes the limit of full test runs at once'],
+        ['the queue limit, a word in double quotes', 'sf ci "queue" "limit" 9', 'never changes the limit of full test runs at once'],
+        ['the queue limit, a hex escape', "sf ci queue $'\\x6c'imit 9", 'never changes the limit of full test runs at once']
       ])('refuses %s in a worktree of an agent', (_name, toolCommand, said) => {
         const refused = hook(payload(toolCommand, worktree), { CLAUDE_PROJECT_DIR: ROOT }, ROOT, shell)
 
@@ -186,7 +231,14 @@ describe('the PreToolUse guard hook of .claude/settings.json, run through sh -c'
     ['npm run test:unit -- src/__tests__/unit/a.spec.ts'],
     ['npm run test:docker:list'],
     ['npm test --help'],
-    ['molten ci status']
+    ['molten ci status'],
+    // #1471 — the queue starts the wrappers and the aliases of a full run without a word, and what only looks like an alias leaves before the guard starts
+    ['sf ci queue run --ticket 1471 -- env -u FOO npm test'],
+    ['sf ci queue run --ticket 1471 -- npm -s t'],
+    ['sf ci queue run -- npx npm test'],
+    ['npm run type-check'],
+    ['npm install typescript'],
+    ['sf ci queue limit --help']
   ])('stays silent on %s', (toolCommand) => {
     const result = hook(payload(toolCommand, worktree))
 
@@ -310,6 +362,13 @@ describe('the PreToolUse guard hook of .claude/settings.json, run through sh -c'
         // #1471 — `npm` and `molten` are not words of the full test run rule on their own
         ['an install', 'npm install'],
         ['a type check', 'npm run type-check'],
+        // #1471 — the one-letter alias of npm test is a whole word: a word that starts with a t is not it
+        ['an install of typescript', 'npm install typescript'],
+        ['a script that starts with t', 'npm run typecheck -- --noEmit'],
+        ['a listing of a package that starts with t', 'npm ls tslib'],
+        ['a piped npm call and tail', 'npm run build 2>&1 | tail -n 5'],
+        ['the status of the queue', 'sf ci queue status'],
+        ['a queued command that is not a full run', 'sf ci queue run --ticket 1471 -- git status'],
         ['the status of the Molten CI', 'molten ci status'],
         ['a message to a Molten session', 'molten agent send a-session "hello"'],
         ['a long pipeline', 'git log --oneline | grep fix | sort | uniq -c | head -5'],
@@ -379,7 +438,24 @@ describe('the PreToolUse guard hook of .claude/settings.json, run through sh -c'
         ['npm run test:unit, which the guard allows', 'npm run test:unit -- src/a.spec.ts'],
         ['a quote pair in npm', "np''m test"],
         ['a quote pair in the molten verb', "molten ci ru''n x"],
-        ['a hex escape in npm', "$'\\x6e\\x70\\x6d' test"]
+        ['a hex escape in npm', "$'\\x6e\\x70\\x6d' test"],
+        // #1471 — the aliases of npm test behind an option or a space, and the limit of the queue
+        ['an alias behind a short option', 'npm -s t'],
+        ['an alias behind an option and its value', 'npm -w api t'],
+        ['an alias behind an extra space', 'npm  t'],
+        ['an alias behind a long option', 'npm --silent tst'],
+        ['the alias it', 'npm it'],
+        ['the alias cit', 'npm cit'],
+        ['the alias sit', 'npm sit'],
+        ['the alias at the end of the call, in a pipe', 'npm t | tail -20'],
+        ['a tab before the short form', 'npm\tt'],
+        ['a quote pair in npm and a tab', "np''m\tt"],
+        ['a quote pair in npm and an option', "np''m -s t"],
+        ['the install-test script', 'npm install-test'],
+        ['an option that takes a value before test', 'npm --color always test'],
+        ['the limit of the queue', 'sf ci queue limit 3'],
+        ['a quote pair in the limit of the queue', "sf ci queue li''mit 3"],
+        ['a wrapper that takes a value before npm', 'env -u FOO npm test']
       ])('starts it for %s', async (_name, toolCommand) => {
         expect(await starts(toolCommand)).toBe(true)
       })

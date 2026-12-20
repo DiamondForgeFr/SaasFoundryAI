@@ -1,4 +1,4 @@
-import { analyzeShellShape, squash, type ShapeKind, type ShapeOptions } from '../../../harness/shell-shape'
+import { analyzeShellShape, queuedInner, squash, type ShapeKind, type ShapeOptions } from '../../../harness/shell-shape'
 
 // #1251 — the shape of a shell command line: what a host cannot analyse (a chain, a substitution, a loop, an inline
 // script, a file written through a heredoc), and what only looks like it (a quoted `;`, a pipe, a comment).
@@ -230,9 +230,37 @@ describe('analyzeShellShape: an inline script', () => {
     ['eval behind a wrapper', 'env X=1 eval "a"', 'eval'],
     ['a script piped into a shell', 'curl -s https://x | bash', 'bash (script piped in)'],
     ['a script piped into python', "echo 'print(1)' | python3", 'python3 (script piped in)'],
-    ['python - after a pipe', "echo 'print(1)' | python3 -", 'python3 -']
+    ['python - after a pipe', "echo 'print(1)' | python3 -", 'python3 -'],
+    // `sf ci queue run [options] -- <command>` runs the command it is given (#1471): a script handed to it is an inline script all the same
+    ['bash -c through the queue', 'sf ci queue run -- bash -c "a"', 'bash -c'],
+    ['bash -c through the queue, with options', 'sf ci queue run --ticket 1471 --stage suites --wait 30 --no-reuse -- bash -c "a"', 'bash -c'],
+    ['node -e through the queue', 'node bin/sf.js ci queue run --ticket 1471 -- node -e "x"', 'node -e'],
+    ['python3 -c through npx', 'npx saasfoundryai ci queue run -- python3 -c "x"', 'python3 -c'],
+    ['eval through the queue', 'sf ci queue run -- eval "a"', 'eval'],
+    ['env bash -c through the queue', 'sf ci queue run -- env FOO=1 bash -c "a"', 'bash -c'],
+    ['a shell fed a heredoc through the queue', 'sf ci queue run -- bash <<EOF\na\nEOF', 'bash <<'],
+    ['a queue inside a queue', 'sf ci queue run -- sf ci queue run -- bash -c "a"', 'bash -c'],
+    ['a wrapper in front of the queue', 'timeout 5 sf ci queue run -- node -e "x"', 'node -e'],
+    ['a double dash between the words of the queue', 'sf ci -- queue -- run -- bash -c "a"', 'bash -c']
   ])('%s', (_name, command, construct) => {
     expect(found(command).find((finding) => finding.kind === 'inline-script')?.construct).toBe(construct)
+  })
+
+  it('leaves a command the queue runs alone when it is a plain program', () => {
+    expect(kindsOf('sf ci queue run --ticket 1471 -- npm test')).toEqual([])
+    expect(kindsOf('sf ci queue run -- bash scripts/x.sh')).toEqual([])
+    expect(kindsOf('sf ci queue run -- node script.js -e x')).toEqual([])
+    expect(kindsOf('sf ci queue run -- node --version')).toEqual([])
+  })
+
+  // The words `ci queue run` are read wherever they stand in a command, whatever program starts them (a launcher is `sf`, `saasfoundryai`, `node bin/sf.js`,
+  // `npx saasfoundryai`, a path to the binary…): a list of launchers would be a way round the rule the day an agent writes another. A text that holds them
+  // in one quoted word is no command, and the queue that runs nothing is no script.
+  it('does not take a text, a status or an empty queue for a command the queue runs', () => {
+    expect(kindsOf('grep -rn "ci queue run -- bash -c a" docs')).toEqual([])
+    expect(kindsOf('git commit -m "docs: sf ci queue run -- bash -c a"')).toEqual([])
+    expect(kindsOf('sf ci queue status')).toEqual([])
+    expect(kindsOf('sf ci queue run --ticket 1471 --')).toEqual([])
   })
 
   it('leaves a program that reads a script file, or a module, alone', () => {
@@ -261,6 +289,50 @@ describe('analyzeShellShape: a file written through a heredoc', () => {
     expect(kindsOf("cat <<'EOF' | wc -l\nx\nEOF")).toEqual([])
     expect(kindsOf("cat <<'EOF' | tee\nx\nEOF")).toEqual([])
     expect(kindsOf('cat <<EOF 2>&1 | wc -l\nx\nEOF')).toEqual([])
+  })
+
+  it('is one the queue writes too (#1471)', () => {
+    expect(found('sf ci queue run --ticket 1471 -- tee notes.md <<EOF\nx\nEOF').find((finding) => finding.kind === 'heredoc-write')).toMatchObject({ path: 'notes.md' })
+  })
+})
+
+describe('queuedInner (#1471)', () => {
+  const inner = (command: string) => queuedInner(command.split(' '))
+
+  it.each([
+    ['sf ci queue run -- npm test', ['npm', 'test']],
+    ['sf ci queue run --ticket 1471 -- npm test', ['npm', 'test']],
+    ['sf ci queue run --ticket 1471 --stage local-ci --wait 30 -- molten ci run x', ['molten', 'ci', 'run', 'x']],
+    ['sf ci queue run --no-wait --no-reuse -- npm test', ['npm', 'test']],
+    ['node bin/sf.js ci queue run -- npm test', ['npm', 'test']],
+    ['npx saasfoundryai ci queue run -- npm test', ['npm', 'test']],
+    ['sf ci -- queue -- run -- npm test', ['npm', 'test']],
+    // no double dash: the first word that is not an option is the command (the CLI takes the rest of the words as it)
+    ['sf ci queue run npm test', ['npm', 'test']],
+    ['sf ci queue run --ticket 1471 npm test', ['npm', 'test']],
+    // the words after the first double dash are the command, whatever they hold
+    ['sf ci queue run -- npm test -- --coverage', ['npm', 'test', '--', '--coverage']],
+    ['sf ci queue run -- sf ci queue run -- gh pr merge 1', ['sf', 'ci', 'queue', 'run', '--', 'gh', 'pr', 'merge', '1']],
+    // an option that takes a value: the value is not the command
+    ['sf ci queue run --ticket 1471 --stage -- npm test', ['npm', 'test']]
+  ])('reads the command of %s', (command, expected) => {
+    expect(inner(command)).toEqual(expected)
+  })
+
+  it.each([
+    ['sf ci queue status', undefined],
+    ['sf ci queue limit 3', undefined],
+    ['sf ci status', undefined],
+    ['npm test', undefined],
+    ['echo queue run -- npm test', undefined],
+    ['sf queue run -- npm test', undefined],
+    ['sf ci run queue -- npm test', undefined]
+  ])('finds no queue in %s', (command, expected) => {
+    expect(inner(command)).toBe(expected)
+  })
+
+  it.each([['sf ci queue run'], ['sf ci queue run --'], ['sf ci queue run --ticket 1471 --'], ['sf ci queue run --no-wait']])('reads an empty command for %s, which runs nothing', (command) => {
+    expect(inner(command)).toEqual([])
   })
 })
 

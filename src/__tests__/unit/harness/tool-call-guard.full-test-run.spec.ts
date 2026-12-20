@@ -65,7 +65,50 @@ describe('the guard and a full test run outside the queue', () => {
     ['an ANSI-C hex escape in npm', "$'\\x6e\\x70\\x6d' test"],
     ['an ANSI-C octal escape in the command', "npm $'\\164'est"],
     ['an ANSI-C escape in the program of Molten', "$'\\x6d'olten ci run origin/feature/1471-x"],
-    ['a quote pair in the molten verb', "molten ci ru''n origin/feature/1471-x"]
+    ['a quote pair in the molten verb', "molten ci ru''n origin/feature/1471-x"],
+    // the other aliases of npm test, which install first (npm it, cit and sit), and the one letter alias behind an option
+    ['the alias it', 'npm it'],
+    ['the alias cit', 'npm cit'],
+    ['the alias sit', 'npm sit'],
+    ['install-test', 'npm install-test'],
+    ['install-ci-test', 'npm install-ci-test'],
+    ['clean-install-test', 'npm clean-install-test'],
+    ['t behind a short option', 'npm -s t'],
+    ['t behind an option and its value', 'npm -w api t'],
+    ['t behind an extra space', 'npm  t'],
+    ['tst behind a long option', 'npm --silent tst'],
+    // the options npm reads a value for, which the guard does not know all of: it reads the call both ways
+    ['a value for --color', 'npm --color always test'],
+    ['a value for --node-options', 'npm --node-options x test'],
+    ['a value for --node-options before run', 'npm --node-options --max-old-space-size=4096 run test:full'],
+    ['two options and values before the command', 'npm --color always --loglevel silent test'],
+    // the wrappers whose options take a value, which hid the program from the guard
+    ['env -u', 'env -u FOO npm test'],
+    ['env -i with assignments', 'env -i CI=1 PATH=/usr/bin npm test'],
+    ['sudo -u', 'sudo -u me npm test'],
+    ['sudo -E, a flag with no value', 'sudo -E npm test'],
+    ['sudo -n, a flag with no value', 'sudo -n npm run test:full'],
+    ['timeout -s', 'timeout -s KILL 600 npm test'],
+    ['timeout -k', 'timeout -k 5 3600 npm test'],
+    ['xargs -I', 'xargs -I {} npm test'],
+    ['xargs -n', 'xargs -n 1 npm run test:full'],
+    ['nice -n', 'nice -n 10 npm test'],
+    ['ionice -c', 'ionice -c 3 npm test'],
+    ['stdbuf -o', 'stdbuf -oL npm test'],
+    ['two wrappers', 'env -u FOO timeout -s KILL 600 npm test'],
+    ['a wrapper before molten', 'sudo -u me molten ci run origin/feature/1471-x'],
+    // npx and npm exec start the program they are given
+    ['npx', 'npx npm test'],
+    ['npx with options', 'npx --yes npm run test:full'],
+    ['npx with a package', 'npx -p npm@10 npm test'],
+    ['npx and a double dash', 'npx -- npm test'],
+    ['npx molten', 'npx molten ci run origin/feature/1471-x'],
+    ['npx --call', "npx -c 'npm test'"],
+    ['npm exec', 'npm exec -- npm test'],
+    ['npm x', 'npm x -- npm run test:pre-push'],
+    ['npm exec with an option', 'npm exec --yes -- npm test'],
+    ['npm exec molten', 'npm exec -- molten ci run origin/feature/1471-x'],
+    ['npm exec with no double dash', 'npm exec npm test']
   ]
 
   it.each(refused)('refuses %s from a delegated agent', (_name, command) => {
@@ -168,7 +211,13 @@ describe('the guard and a full test run outside the queue', () => {
       ['another Molten command', 'molten agent send ci-run'],
       ['a Molten word that is one argument', 'molten "ci run"'],
       ['the queue itself', 'sf ci queue status'],
-      ['the queue limit', 'sf ci queue limit 2'],
+      ['the help of the queue limit', 'sf ci queue limit --help'],
+      ['an install of a package named like an alias', 'npm install t'],
+      ['view of a package named like an alias', 'npm view it version'],
+      ['npm with an option that is not a command', 'npm --silent install typescript'],
+      ['npm exec of another program', 'npm exec -- jest src/a.spec.ts'],
+      ['npx of another program', 'npx -y typescript tsc --noEmit'],
+      ['a wrapper around another program', 'env -u FOO timeout -s KILL 600 npm run build'],
       ['text that mentions the command', 'git log --grep="npm test"'],
       ['a commit message', 'git commit -m "docs: run npm test through the queue"'],
       ['a grep', 'grep -rn "npm test" docs'],
@@ -192,7 +241,48 @@ describe('the guard and a full test run outside the queue', () => {
 
     it('keeps the arguments and the options of the command in the queued form', () => {
       expect(reasonOf(delegated('npm --prefix web test -- --coverage'))).toContain('`sf ci queue run --ticket <n> -- npm --prefix web test -- --coverage`')
-      expect(reasonOf(delegated('env CI=1 molten ci run origin/feature/1471-x --force'))).toContain('`sf ci queue run --ticket <n> -- molten ci run origin/feature/1471-x --force`')
+      expect(reasonOf(delegated('molten ci run origin/feature/1471-x --force'))).toContain('`sf ci queue run --ticket <n> -- molten ci run origin/feature/1471-x --force`')
+    })
+
+    // The queued form is copied as it stands (#1471): the wrappers and the assignments the agent wrote stay in it, a word that needs quoting is quoted,
+    // and a command that is too long is not cut in the middle of a word
+    it('keeps the wrapper and the assignments the agent wrote, so that the queued form can be copied as it stands', () => {
+      expect(reasonOf(delegated('env CI=1 molten ci run origin/feature/1471-x --force'))).toContain('`sf ci queue run --ticket <n> -- env CI=1 molten ci run origin/feature/1471-x --force`')
+      expect(reasonOf(delegated('timeout 3600 npm run test:pre-push'))).toContain('`sf ci queue run --ticket <n> -- timeout 3600 npm run test:pre-push`')
+      expect(reasonOf(delegated('nice -n 10 npm test'))).toContain('`sf ci queue run --ticket <n> -- nice -n 10 npm test`')
+      expect(reasonOf(delegated('sudo -u me npm test'))).toContain('`sf ci queue run --ticket <n> -- sudo -u me npm test`')
+    })
+
+    it('gives an assignment in front of the command to env, since the queue runs a program, not a shell line', () => {
+      expect(reasonOf(delegated('CI=1 npm test'))).toContain('`sf ci queue run --ticket <n> -- env CI=1 npm test`')
+      expect(reasonOf(delegated('CI=1 NODE_ENV=test npm run test:full'))).toContain('`sf ci queue run --ticket <n> -- env CI=1 NODE_ENV=test npm run test:full`')
+    })
+
+    it('quotes the words of the command that a shell would read otherwise', () => {
+      expect(reasonOf(delegated('npm test -- --grep "a b"'))).toContain("`sf ci queue run --ticket <n> -- npm test -- --grep 'a b'`")
+      expect(reasonOf(delegated("npm test -- --grep 'it'\\''s'"))).toContain("-- --grep 'it'\\''s'`")
+      expect(reasonOf(delegated('npm test -- src/**/*.spec.ts'))).toContain("-- 'src/**/*.spec.ts'`")
+    })
+
+    it('reads the queued form from the command a wrapper starts, not from the wrapper alone', () => {
+      expect(reasonOf(delegated('env -u FOO npm test'))).toContain('`sf ci queue run --ticket <n> -- env -u FOO npm test`')
+      expect(reasonOf(delegated('npx npm test'))).toContain('`sf ci queue run --ticket <n> -- npx npm test`')
+    })
+
+    it('does not cut a long command in the middle: it says to put the queue in front of it, as it stands', () => {
+      const long = `npm run test:docker:scenario -- ${'x'.repeat(400)}`
+      const reason = reasonOf(delegated(long))
+      expect(reason).toContain('put `sf ci queue run --ticket <n> --` in front of the command')
+      expect(reason).not.toContain('sf ci queue run --ticket <n> -- npm run test:docker:scenario')
+      // the part of the command that the message quotes is a cut one, and is not offered as the form to copy
+      expect(reason).not.toMatch(/`sf ci queue run --ticket <n> -- [^`]*…/)
+    })
+
+    it('copies the whole of a long command that is short enough to write out', () => {
+      const args = Array.from({ length: 8 }, (_value, index) => `--option-${index}=value-number-${index}`).join(' ')
+      const command = `npm test -- ${args}`
+      expect(command.length).toBeGreaterThan(160)
+      expect(reasonOf(delegated(command))).toContain(`\`sf ci queue run --ticket <n> -- ${command}\``)
     })
 
     it('says the same on Codex', () => {

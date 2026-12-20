@@ -33,8 +33,12 @@ const FILTER_CALLS = `) return 0;; esac; return 1; }; m "$p" || m "$(printf %s "
 /** The pattern of ANSI-C quoting (`$'`), which the filter learned in #1478: the `$` and the `'` are escaped, the other patterns are single-quoted. */
 const ANSI_C_PATTERN = "*\\$\\'*"
 
-/** The patterns of the full test run rule (#1471), which come last in the filter: v1.5.0 and the releases before it had none. */
-const FULL_RUN_FILTER = "|*'npm'*'test'*|*'npm t'*|*'molten'*'run'*"
+/**
+ * The patterns of the full test run rule and of the queue limit rule (#1471), which come last in the filter: v1.5.0 and the releases before it had none.
+ * `npm` then `test`; `npm` then an alias of `npm test` after a space (`tst`, `it`, `cit`, `sit`); a tab (`\t` in the JSON) alone; `molten` then `run`; `npm`
+ * then the alias `t` as a whole word (a space before it, a character that is not of a word after it); `queue` then `limit`.
+ */
+const FULL_RUN_FILTER = "|*'npm'*'test'*|*'npm'*' tst'*|*'npm'*' it'*|*'npm'*' cit'*|*'npm'*' sit'*|*'\\t'*|*'molten'*'run'*|*'npm'*' t'[!A-Za-z0-9_:.-]*|*'queue'*'limit'*"
 
 /** A command with the filter the releases up to v1.5.0 had (one `case` on the payload, no ANSI-C pattern), to compare it with the line a release shipped. */
 const withTheFilterOfV150 = (command: string): string => command.replace(FILTER_FUNCTION, 'case "$p" in ').replace(FILTER_CALLS, ') ;; *) exit 0;; esac').replace(`|${ANSI_C_PATTERN}`, '')
@@ -303,6 +307,7 @@ describe('the filter of the hook line lets through every call the guard refuses 
       'npx saasfoundryai ci policy set fixed github --yes',
       'node bin/sf.js ci policy set fixed github --yes'
     ],
+    'queue-limit': ['sf ci queue limit 9', 'sf ci -- queue limit default', 'sf ci queue -- limit 4', 'npx saasfoundryai ci queue limit 4', 'node bin/sf.js ci queue limit 4'],
     'full-test-run': [
       'npm test',
       'npm t',
@@ -316,7 +321,24 @@ describe('the filter of the hook line lets through every call the guard refuses 
       'timeout 3600 npm run test:full',
       'molten ci run origin/feature/1471-x',
       'molten --json ci run origin/feature/1471-x',
-      'molten ci -- run origin/feature/1471-x'
+      'molten ci -- run origin/feature/1471-x',
+      // the aliases of npm test, behind an option or an extra space, and the wrappers whose options take a value
+      'npm -s t',
+      'npm -w api t',
+      'npm  t',
+      'npm --silent tst',
+      'npm it',
+      'npm -s cit',
+      'npm sit',
+      'npm install-test',
+      'npm --color always test',
+      'npm\tt',
+      'env -u FOO npm test',
+      'sudo -u me npm test',
+      'timeout -s KILL 600 npm test',
+      'xargs -I {} npm test',
+      'npx npm test',
+      'npm exec -- npm test'
     ],
     'ready-pr': ['.claude/skills/sf-workflow/workflow-cli.sh ready-pr 1106', 'gh pr ready 12'],
     merge: ['gh pr merge 12 --squash', 'gh api -X PUT repos/o/r/pulls/12/merge'],
@@ -435,16 +457,27 @@ describe('the filter of the hook line lets through every call the guard refuses 
   // #1471 — a delegated agent runs a full test run through `sf ci queue run --`, and the guard refuses it bare: the filter has to name the words of
   // `npm test`, `npm run test:*`, `npm t` and `molten ci run`, or the rule never runs
   describe('the full test run rule (#1471)', () => {
-    it('names the words of the commands it refuses, in that order, and the short form of npm test', () => {
+    it('names the words of the commands it refuses, in that order, and the aliases of npm test', () => {
       for (const command of [CLAUDE_GUARD_COMMAND, CODEX_GUARD_COMMAND]) {
         expect(command).toContain("*'npm'*'test'*")
-        expect(command).toContain("*'npm t'*")
         expect(command).toContain("*'molten'*'run'*")
+        // the aliases of npm test: after any option or space, a word that starts with the alias, and `t`, which is one letter, as a whole word
+        for (const alias of ['tst', 'it', 'cit', 'sit']) expect(command).toContain(`*'npm'*' ${alias}'*`)
+        expect(command).toContain("*'npm'*' t'[!A-Za-z0-9_:.-]*")
+        // a tab, which the shell reads as a space, on its own: the copy without the backslashes turns a JSON tab into the letter t
+        expect(command).toContain("|*'\\t'*|")
       }
       // `molten` alone and `npm` alone are not words of the rule: `molten agent send`, `npm install` and `npm run build` leave before Node starts
       expect(CLAUDE_GUARD_COMMAND).not.toContain('*npm*')
       expect(CLAUDE_GUARD_COMMAND).not.toContain('*molten*')
-      expect(CLAUDE_GUARD_COMMAND).not.toContain("*'npm'*'t'*")
+      // the one-letter alias is never matched as a prefix: `npm run type-check` and `npm install typescript` have a word that starts with `t`
+      expect(CLAUDE_GUARD_COMMAND).not.toContain("*'npm'*' t'*")
+      expect(CLAUDE_GUARD_COMMAND).not.toContain("*'npm t'*")
+    })
+
+    it('names the words of the queue limit rule, in that order', () => {
+      for (const command of [CLAUDE_GUARD_COMMAND, CODEX_GUARD_COMMAND]) expect(command).toContain("*'queue'*'limit'*")
+      expect(CLAUDE_GUARD_COMMAND).not.toContain('*queue*')
     })
 
     it.each([
@@ -460,9 +493,40 @@ describe('the filter of the hook line lets through every call the guard refuses 
       ['molten ci run origin/feature/1471-x'],
       ['molten --json ci run origin/feature/1471-x'],
       ['sf ci queue run --ticket 1471 -- npm test'],
-      ['sf ci queue run --ticket 1471 --stage local-ci -- molten ci run origin/feature/1471-x']
+      ['sf ci queue run --ticket 1471 --stage local-ci -- molten ci run origin/feature/1471-x'],
+      ['sf ci queue limit 2']
     ])('lets %s through to the guard', (command) => {
       expect(reachesTheGuard(command)).toBe(true)
+    })
+
+    // The one-letter alias of npm test is matched as a whole word, behind whatever stands between npm and it: an option, an option and its value, an extra
+    // space, a tab, a quote, a pipe or the end of the call
+    it.each([
+      ['npm -s t'],
+      ['npm -w api t'],
+      ['npm  t'],
+      ['npm   t'],
+      ['npm --silent t'],
+      ['npm --silent tst'],
+      ['npm -s it'],
+      ['npm --loglevel silent cit'],
+      ['npm sit --if-present'],
+      ['npm\tt'],
+      ['npm -s\tt'],
+      ['npm t | tail -20'],
+      ['npm t|tail -20'],
+      ['npm t>out.log'],
+      ['npm t --'],
+      ["npm 't'"],
+      ['npm "t"'],
+      ["npm -s 't' -- --coverage"],
+      ['npm t\nnpm run lint'],
+      ['npm --color always test'],
+      ['npm exec -- npm test'],
+      ['npx npm test']
+    ])('lets the alias call %j through to the guard, which refuses it', (command) => {
+      expect(reachesTheGuard(command)).toBe(true)
+      expect({ command, rule: guard(command)?.rule }).toEqual({ command, rule: 'full-test-run' })
     })
 
     it('has the guard allow the queued form, and the commands that only look like a full run, after the Node start they cost', () => {
@@ -492,17 +556,18 @@ describe('the filter of the hook line lets through every call the guard refuses 
       ['molten ci status'],
       ['molten agent send a-session "hello"'],
       ['sf ci queue status'],
-      ['sf ci queue limit 2']
+      ['sf ci queue run --ticket 1471 -- git status']
     ])('leaves before the guard starts for %s', (command) => {
       expect(reachesTheGuard(command)).toBe(false)
     })
 
-    // The short form is matched as written: a looser pattern (`npm` then `t`) would let every `npm run type-check` through
-    it('lets `npm t` through only as written, with one space, and says so', () => {
-      expect(reachesTheGuard('npm t')).toBe(true)
-      expect(reachesTheGuard('npm   t')).toBe(false)
-      expect(guard('npm   t')?.rule).toBe('full-test-run')
-    })
+    // The one-letter alias is a whole word: a looser pattern (`npm` then ` t`) would let every `npm run type-check` and `npm install typescript` through
+    it.each([['npm run type-check'], ['npm install typescript'], ['npm run typecheck -- --noEmit'], ['npm ls tslib'], ['npm run build 2>&1 | tail -n 5'], ['npm view tsc version']])(
+      'leaves before the guard starts for %s, which holds a word that starts with t',
+      (command) => {
+        expect(reachesTheGuard(command)).toBe(false)
+      }
+    )
   })
 
   // #1478 — a shell takes the quotes and the backslashes out of a word: `pol''icy`, `li\ne`, `"line"` and `'ci' 'policy'` run what `policy`, `line` and
