@@ -33,7 +33,7 @@ sf ci queue limit <n|default>
 | `resources list` | Lists GitHub, this computer and the machines you lend, with what each commits. `--json` gives the same as a versioned object                                 | Allowed                                                          |
 | `queue run`      | Waits for a slot, runs the command, releases the slot and exits with the command's code                                                                      | Asks: it runs any command                                        |
 | `queue status`   | Prints the limit and where it comes from, the holders, the line in order and the last green runs. `--json` gives the same as a versioned object              | Allowed                                                          |
-| `queue limit`    | Records N in `modules.harness.tests.maxConcurrentFullRuns` of `.saasfoundry.json`. `default` removes the key, which means one run at a time                  | Asks: it writes the manifest                                     |
+| `queue limit`    | Records N in `modules.harness.tests.maxConcurrentFullRuns` of `.saasfoundry.json`. `default` removes the key, which means one run at a time                  | Asks, and the guard hook refuses it to a delegated agent         |
 
 ## Placement
 
@@ -309,6 +309,10 @@ sf ci queue run --ticket <n> -- npm run test:pre-push
 
 The same command behind `sf ci queue run --` is allowed, and so are the session and the developer in the primary checkout. No escape hatch is added: an agent that cannot wait for a slot stops and says
 so. What is refused, how a line is read, what the hook line costs an ordinary command, and what the rule does not see are in [the guard hook](./sf-agents.md#a-full-test-run-outside-the-queue).
+
+The wrapper hides nothing from the guard. The command it starts is read as a command of its own, with every rule of the hook: `sf ci queue run -- gh pr merge 12`, `… -- gh pr ready 12`, a nature
+label, `ready-pr`, `--skip-local-ci` or a bypass variable are refused behind it as they are bare, and so is `sf ci queue limit <n|default>`, which is the developer's to run
+([what the queue starts](./sf-agents.md#what-the-queue-starts-is-read-too)).
 
 ## Known gaps
 
