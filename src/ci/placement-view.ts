@@ -42,6 +42,8 @@ const windowText = (window: { days: string[]; from: string; to: string }): strin
 /** A machine on one line: its platform, architecture and trust, then what its owner commits. */
 export function machineText(machine: CiMachine): string {
   const parts: string[] = [machine.arch ? `${machine.platform} ${machine.arch}` : machine.platform, machine.trusted ? 'trusted' : 'not trusted']
+  // an executor drives a machine unless it says otherwise (#1417): only the other way is worth a word
+  if (machine.via === 'runner') parts.push('self-hosted runner')
   const commitment = machine.commitment
   if (commitment?.maxCores !== undefined) parts.push(`${commitment.maxCores} core${commitment.maxCores === 1 ? '' : 's'} at most`)
   if (commitment?.maxMemoryGb !== undefined) parts.push(`${commitment.maxMemoryGb} GB memory at most`)

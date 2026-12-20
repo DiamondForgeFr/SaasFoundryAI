@@ -1,5 +1,5 @@
 import { plainText } from '../lines/render'
-import type { CiArch, CiCommitment, CiDay, CiGithubResource, CiMachine, CiPlatform, CiResourceId, CiWindow } from '../types'
+import type { CiArch, CiCommitment, CiDay, CiGithubResource, CiMachine, CiMachineVia, CiPlatform, CiResourceId, CiWindow } from '../types'
 import { isObject, shown, type CiConfigIssue } from './config-issue'
 
 /**
@@ -43,6 +43,10 @@ export const CI_MACHINE_LABEL_MAX_LENGTH = 32
 export const CI_GITHUB_PLANS: readonly NonNullable<CiGithubResource['plan']>[] = ['free', 'pro', 'team', 'enterprise']
 export const CI_PLATFORMS: readonly CiPlatform[] = ['linux', 'macos', 'windows']
 export const CI_ARCHES: readonly CiArch[] = ['x64', 'arm64']
+/** How a machine is driven (#1417): by an executor over SSH, which is the default, or as a self-hosted runner of the repository. */
+export const CI_MACHINE_VIAS: readonly CiMachineVia[] = ['executor', 'runner']
+/** What the pull-request-ready gate reads of a machine that does not say how it is driven. */
+export const CI_MACHINE_VIA_DEFAULT: CiMachineVia = 'executor'
 export const CI_DAYS: readonly CiDay[] = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun']
 /** `HH:MM`, 24 hours, in the local time of the machine. */
 export const CI_WINDOW_TIME_PATTERN = /^([01][0-9]|2[0-3]):[0-5][0-9]$/
@@ -55,7 +59,7 @@ export const CI_RESOURCES_KEYS: readonly string[] = ['github', 'local', 'machine
 export const CI_GITHUB_KEYS: readonly string[] = ['plan', 'trusted']
 /** `local` holds nothing: in a team the computer differs per developer. */
 export const CI_LOCAL_KEYS: readonly string[] = []
-export const CI_MACHINE_KEYS: readonly string[] = ['label', 'platform', 'arch', 'trusted', 'commitment']
+export const CI_MACHINE_KEYS: readonly string[] = ['label', 'platform', 'arch', 'trusted', 'commitment', 'via']
 export const CI_COMMITMENT_KEYS: readonly string[] = ['maxCores', 'maxMemoryGb', 'maxDiskGb', 'windows', 'lowPriority']
 export const CI_WINDOW_KEYS: readonly string[] = ['days', 'from', 'to']
 
@@ -210,7 +214,7 @@ function readMachine(entry: unknown, index: number, seen: Set<string>, issues: C
     return undefined
   }
 
-  const { label, platform, arch, trusted, commitment } = entry
+  const { label, platform, arch, trusted, commitment, via } = entry
 
   if (!isMachineLabel(label)) {
     unusable(
@@ -249,6 +253,15 @@ function readMachine(entry: unknown, index: number, seen: Set<string>, issues: C
       `Set ${base}.trusted to true when secrets (signing certificates, keys) may go to this machine, else false, in .saasfoundry.json.`
     )
   }
+  // how the machine is driven decides which checks the pull-request-ready gate reads (#1417): a value that does not hold drops the machine, as a
+  // platform does, so that the gate never reads a machine as an executor's or a runner's by guessing
+  if (via !== undefined && !(CI_MACHINE_VIAS as readonly unknown[]).includes(via)) {
+    unusable(
+      `${base}.via`,
+      `${base}.via is ${shown(via)}, which is not ${CI_MACHINE_VIAS.join(' or ')}`,
+      `Set ${base}.via to ${CI_MACHINE_VIAS.join(' or ')} in .saasfoundry.json, or remove it (an executor drives the machine).`
+    )
+  }
   const committed = commitment === undefined ? undefined : readCommitment(commitment, `${base}.commitment`, problems, issues)
 
   // an address or a credential is never recorded: the machine stays usable without the key, and the value is never echoed (it may be a secret)
@@ -265,7 +278,8 @@ function readMachine(entry: unknown, index: number, seen: Set<string>, issues: C
     platform: platform as CiPlatform,
     ...(arch !== undefined ? { arch: arch as CiArch } : {}),
     trusted: trusted as boolean,
-    ...(committed !== undefined ? { commitment: committed } : {})
+    ...(committed !== undefined ? { commitment: committed } : {}),
+    ...(via !== undefined ? { via: via as CiMachineVia } : {})
   }
 }
 
