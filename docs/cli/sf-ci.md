@@ -192,10 +192,11 @@ known about them: the plan of the repository's owner (`free`, `pro`, `team` or `
 
 **The manifest names a machine, it never locates or unlocks it.** It holds a label, a platform, a trust flag (whether secrets may go there) and what the owner commits, and never an address, a host
 name, a user, a key or a token: how to reach the machine stays on your computer, in your SSH configuration or the executor's own configuration, never in a repository other people clone. The schema
-refuses any other key in `ci.resources`, wherever it sits (beside `github`, `local` and `machines`, in `github`, in `local`, which holds nothing, in a machine, in its commitment or in one of its
-windows), and the reader reports one (`sf ci placement`, `sf workflow validate`) by its name, without echoing its value, and reads the object without it. While one is reported, `sf ci policy set`
-writes nothing, so that the key is never written back with the placement. A label is at most 32 letters and digits joined by one `_` or `-`, never only digits, and has no dot, so a host name or an
-address cannot be one; `github` and `local` are reserved in any case.
+refuses any other key in the `ci` block, wherever it sits (in `ci` itself beside `resources`, `needs`, `policy`, `placement` and `overflow`, in `ci.policy`, in `ci.overflow`, in a need, beside
+`github`, `local` and `machines`, in `github`, in `local`, which holds nothing, in a machine, in its commitment or in one of its windows), and the reader reports one (`sf ci placement`,
+`sf workflow validate`) by its name, without echoing its value, and reads the object without it. While one is reported, `sf ci policy set` writes nothing (exit `2`), so that the key is never written
+back with the placement. A label is at most 32 letters and digits joined by one `_` or `-`, never only digits, and has no dot, so a host name or an address cannot be one; `github` and `local` are
+reserved in any case.
 
 `sf ci resources list` prints the declared resources and what each machine commits:
 
