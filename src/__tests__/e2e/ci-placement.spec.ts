@@ -1,8 +1,8 @@
 import { spawnSync } from '../helpers/bounded-child'
 import { readFileSync } from 'fs'
-import { mkdtemp, readFile, rm, writeFile } from 'fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'fs/promises'
 import { tmpdir } from 'os'
-import { join, resolve } from 'path'
+import { delimiter, join, resolve } from 'path'
 import Ajv from 'ajv'
 import addFormats from 'ajv-formats'
 
@@ -274,6 +274,141 @@ describe('sf ci placement, resources and policy through the compiled CLI (#1415)
 
       expect(run.status).toBe(0)
       expect(JSON.parse(run.stdout)).toMatchObject({ policyVersion: 1, written: false })
+    })
+  })
+
+  // #1416 (FR-CIP-002) — the hard constraints through the compiled CLI. The visibility of the repository comes from GitHub, so a `gh` that answers (or that
+  // does not) is put first on the PATH of the child: no spec asks GitHub anything, and nothing here depends on the account of whoever runs it.
+  describe('the hard constraints (#1416)', () => {
+    const shim = async (body: string) => {
+      const dir = join(tempDir, 'shim')
+      await mkdir(dir, { recursive: true })
+      await writeFile(join(dir, 'gh'), `#!/bin/sh\n${body}\n`, { mode: 0o755 })
+      return dir
+    }
+    const withGh = async (body: string, ...args: string[]) => {
+      const dir = await shim(body)
+      return spawnSync(process.execPath, [join(CLI_ROOT, 'bin/sf.js'), 'ci', ...args], {
+        cwd: tempDir,
+        encoding: 'utf8',
+        env: { ...process.env, SF_SKILL_NO_WARN: '1', PATH: `${dir}${delimiter}${process.env.PATH ?? ''}` }
+      })
+    }
+    const answering = (visibility: string) => `echo ${visibility}`
+    const unreachable = 'echo "none of the git remotes configured for this repository point to a known GitHub host" >&2\nexit 1'
+    const machines = [
+      { label: 'mac-mini', platform: 'macos', arch: 'arm64', trusted: false },
+      { label: 'mac-studio', platform: 'macos', arch: 'arm64', trusted: true }
+    ]
+    const signing = { release: { secrets: true, platform: 'macos' } }
+    const withNeeds = (extra: Record<string, unknown> = {}) => ({ ci: { ...DEFAULT_CI, resources: { github: {}, local: {}, machines }, needs: signing, ...extra } })
+
+    // AC-1
+    it('puts the pull requests from a fork of a public repository on GitHub, and says what it read', async () => {
+      const run = await withGh(answering('public'), 'placement')
+
+      expect(run.status).toBe(0)
+      expect(run.stdout).toMatch(/from a fork\s+github\s+constraint: fork-pr-public: a pull request from a fork of a public repository/)
+      expect(run.stdout).toContain('Repository: public (read from GitHub)')
+    })
+
+    it('shows no fork row on a private repository', async () => {
+      const run = await withGh(answering('private'), 'placement')
+
+      expect(run.status).toBe(0)
+      expect(run.stdout).not.toContain('from a fork')
+      expect(run.stdout).toContain('Repository: private (read from GitHub)')
+    })
+
+    it('treats a repository it cannot read as public, says so, and still exits 0', async () => {
+      const run = await withGh(unreachable, 'placement', '--json')
+
+      expect(run.status).toBe(0)
+      const view = JSON.parse(run.stdout)
+      expect(view.context).toMatchObject({ visibilitySource: 'unknown' })
+      expect(view.forkPullRequests).toMatchObject({ resource: 'github', reason: { type: 'constraint' } })
+      expect(view.forkPullRequests.reason.detail).toContain('visibility not read: treated as public')
+    })
+
+    // AC-2
+    it('moves a release that signs to the trusted machine of the platform, and names the constraint, before it writes anything', async () => {
+      await writeManifest(withNeeds())
+      const before = await readFile(manifestPath(), 'utf8')
+
+      const run = await withGh(answering('private'), 'policy', 'set', 'fixed', 'mac-mini', '--dry-run')
+
+      expect(run.status).toBe(0)
+      expect(run.stdout).toMatch(/release builds\s+mac-studio\s+\(.*constraint: secrets-trusted: this work needs secrets, and mac-mini is not trusted; moved from mac-mini\)/)
+      expect(await readFile(manifestPath(), 'utf8')).toBe(before)
+    })
+
+    it('writes the placement as resolved, and the manifest still validates against the schema with the needs and the trust of GitHub', async () => {
+      await writeManifest(withNeeds({ resources: { github: { plan: 'free', trusted: false }, local: {}, machines } }))
+
+      const run = await withGh(answering('private'), 'policy', 'set', 'fixed', 'mac-mini', '--yes')
+
+      expect(run.status).toBe(0)
+      const written = await manifest()
+      expect(written.ci.placement).toEqual({ agentTests: 'mac-mini', prReady: 'mac-mini', nightly: 'mac-mini', release: 'mac-studio' })
+      expect(written.ci.needs).toEqual(signing)
+      expect(JSON.stringify(written)).not.toContain('fork')
+      expect(validate(written)).toBe(true)
+    })
+
+    it('keeps a release that signs on GitHub when the project says GitHub keeps its secrets', async () => {
+      await writeManifest(withNeeds({ resources: { github: { trusted: true }, local: {}, machines } }))
+
+      const run = await withGh(answering('private'), 'policy', 'set', 'fixed', 'github', '--yes')
+
+      expect(run.status).toBe(0)
+      expect((await manifest()).ci.placement.release).toBe('github')
+    })
+
+    it('refuses with exit 2, after the preview, a policy that leaves a kind no resource, writes nothing, and says what to declare', async () => {
+      await writeManifest({ ci: { ...DEFAULT_CI, needs: signing } })
+      const before = await readFile(manifestPath(), 'utf8')
+
+      const run = await withGh(answering('private'), 'policy', 'set', 'fixed', 'github', '--yes')
+
+      expect(run.status).toBe(2)
+      expect(run.stdout).toMatch(/release builds\s+none\s+\(.*unplaced: secrets-trusted:/)
+      expect(run.stderr).toContain('release builds cannot be placed')
+      expect(run.stderr).toContain('Declare a trusted macos machine in ci.resources.machines, or set ci.resources.github.trusted to true')
+      expect(await readFile(manifestPath(), 'utf8')).toBe(before)
+    })
+
+    it('refuses it as JSON too, with the kinds that cannot be placed, and prints nothing else', async () => {
+      await writeManifest({ ci: { ...DEFAULT_CI, needs: signing } })
+
+      const run = await withGh(answering('private'), 'policy', 'set', 'fixed', 'github', '--dry-run', '--json')
+
+      expect(run.status).toBe(2)
+      expect(JSON.parse(run.stdout)).toMatchObject({ policyVersion: 1, written: false, refused: true, unplaced: ['release'] })
+    })
+
+    // AC-3
+    it('names the constraint that moved a kind on every read of the placement it recorded, and reports no issue', async () => {
+      await writeManifest(withNeeds({ placement: { agentTests: 'mac-mini', prReady: 'mac-mini', nightly: 'mac-mini', release: 'mac-studio' }, policy: { mode: 'fixed', resource: 'mac-mini' } }))
+
+      const run = await withGh(answering('private'), 'placement', '--json')
+
+      expect(run.status).toBe(0)
+      const view = JSON.parse(run.stdout)
+      expect(view.issues).toEqual([])
+      expect(view.kinds.find((kind: { kind: string }) => kind.kind === 'release')).toMatchObject({
+        resource: 'mac-studio',
+        reason: { type: 'constraint', detail: 'secrets-trusted: this work needs secrets, and mac-mini is not trusted; moved from mac-mini' }
+      })
+    })
+
+    it('reports a recorded kind that no longer meets the constraints, and shows where they put it now', async () => {
+      await writeManifest(withNeeds({ placement: { agentTests: 'mac-mini', prReady: 'mac-mini', nightly: 'mac-mini', release: 'mac-mini' }, policy: { mode: 'fixed', resource: 'mac-mini' } }))
+
+      const run = await withGh(answering('private'), 'placement')
+
+      expect(run.status).toBe(0)
+      expect(run.stdout).toMatch(/release builds\s+mac-studio/)
+      expect(run.stdout).toContain('ci.placement.release is "mac-mini", which is not what fixed on mac-mini gives now (mac-studio)')
     })
   })
 })

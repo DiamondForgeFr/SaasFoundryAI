@@ -641,3 +641,54 @@ describe('workflowConfigIssues: where each kind of CI work runs (#1415)', () => 
     expect(issues.filter((i) => i.issue.startsWith('ci is "x", which is not an object'))).toHaveLength(1)
   })
 })
+
+// #1416 — the hard constraints reach the same reader: what each kind needs is validated, and a kind that no resource can take, or a recorded one the
+// constraints no longer give, is reported once with what to declare. The validation asks GitHub nothing: the visibility only matters to a fork.
+describe('workflowConfigIssues: the hard constraints (#1416)', () => {
+  const BASE = { tool: 'github-projects', projectUrl: 'https://github.com/orgs/FakeOrg/projects/9', workingBranch: 'develop', prTargetBranch: 'develop' }
+  const issuesFor = (ci: unknown) => workflowConfigIssues({ ...SOLO_MANIFEST, workflow: BASE, ci } as unknown as Parameters<typeof workflowConfigIssues>[0])
+  const mac = (label: string, trusted: boolean) => ({ label, platform: 'macos', arch: 'arm64', trusted })
+  const PLACEMENT = { agentTests: 'mac-mini', prReady: 'mac-mini', nightly: 'mac-mini', release: 'mac-studio' }
+
+  it('finds nothing to say about a need that holds and a placement that already follows it', () => {
+    expect(
+      issuesFor({
+        resources: { github: {}, local: {}, machines: [mac('mac-mini', false), mac('mac-studio', true)] },
+        needs: { release: { secrets: true, platform: 'macos' } },
+        policy: { mode: 'fixed', resource: 'mac-mini' },
+        placement: PLACEMENT
+      })
+    ).toEqual([])
+  })
+
+  it('names a need that does not hold, with its remediation, once, and reads the kind as needing nothing', () => {
+    const issues = issuesFor({ needs: { release: { secrets: 'yes', platform: 'solaris' } } })
+    expect(issues.map((i) => i.issue)).toEqual([expect.stringContaining('ci.needs.release.secrets is "yes"'), expect.stringContaining('ci.needs.release.platform is "solaris"')])
+    expect(issues[0].remediation).toContain('ci.needs.release.secrets')
+  })
+
+  it('names a kind no resource can take once, with what to declare', () => {
+    const issues = issuesFor({ needs: { release: { secrets: true } }, placement: { release: 'github' } })
+    expect(issues).toHaveLength(1)
+    expect(issues[0].issue).toContain('release builds cannot be placed: secrets-trusted: this work needs secrets, and GitHub is not trusted')
+    expect(issues[0].remediation).toContain('Declare a trusted machine in ci.resources.machines, or set ci.resources.github.trusted to true')
+  })
+
+  it('names a recorded kind that the constraints no longer give, and says what to run', () => {
+    const issues = issuesFor({
+      resources: { github: {}, local: {}, machines: [mac('mac-mini', false), mac('mac-studio', true)] },
+      needs: { release: { secrets: true } },
+      policy: { mode: 'fixed', resource: 'mac-mini' },
+      placement: { ...PLACEMENT, release: 'mac-mini' }
+    })
+    expect(issues).toHaveLength(1)
+    expect(issues[0].issue).toContain('ci.placement.release is "mac-mini", which is not what fixed on mac-mini gives now (mac-studio)')
+    expect(issues[0].remediation).toContain('sf ci policy set fixed mac-mini')
+  })
+
+  it('never reports a fork pull request: it is no part of the manifest, and the validation does not ask GitHub', () => {
+    expect(
+      issuesFor({ resources: { github: {}, local: {} }, policy: { mode: 'fixed', resource: 'local' }, placement: { agentTests: 'local', prReady: 'local', nightly: 'local', release: 'local' } })
+    ).toEqual([])
+  })
+})
