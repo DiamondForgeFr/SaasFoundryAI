@@ -2797,83 +2797,111 @@ local_ci_ran_where() {
 #   a machine an executor drives     statuses mode: the same statuses, published by the executor from that machine
 #   github, or a machine registered  forge mode: the required status checks of the base branch on GitHub, read for the
 #   as a self-hosted runner          exact head (forge_checks_gate)
-# A placement that cannot be read, or names a resource that is not usable, falls back to local with a warning, the stricter
-# gate. This is the shell twin of src/ci/pr-ready-gate.ts (resolvePrReadyGate): the two are kept equal by the specs that
-# run both on the same fixtures. The script reads the manifest with jq alone, so that a project without the CLI gets the
-# same gate.
+#
+# The placement is read through the CLI (`sf ci placement --json`), never from the manifest alone: the reader applies the
+# constraints of the CI to what is recorded, and the manifest keeps the old value while it reports that a recorded placement
+# no longer holds (a machine that stopped being trusted, a kind no resource can take). While the reader reports such a state
+# issue the gate refuses (PR_READY_STATE, refuse_pr_ready_state), and it never guesses where the check was meant to run. A
+# manifest with no `ci` block is not asked: absence is the placement of before the placement existed, this computer, and no
+# constraint reads it. A placement that cannot be read (no CLI, a CLI that fails, an answer this gate does not know) or that
+# the reader reports as a value that does not hold falls back to local with a warning, the stricter gate.
+#
+# A pull request from a fork never reaches this gate: read_branch_pr and resolve_ticket_pr_on_origin refuse a pull request that
+# does not come from this repository, whatever the placement, so that no status from this computer or from a lent machine is
+# ever read for one. This is the shell twin of src/ci/pr-ready-gate.ts (resolvePrReadyGate), which reads the same placement in
+# process: the specs run both on the same fixtures.
 # ───────────────────────────────────────────────────────────────────────────
 PR_READY_RESOURCE=local   # github | local | <machine label>
 PR_READY_MODE=statuses    # statuses | forge
 PR_READY_VIA=""           # executor | runner, when the resource is a machine
 PR_READY_OVERFLOW=""      # the usable ci.overflow.to, or empty
-PR_READY_RECORDED=""      # "recorded" when ci.placement.prReady holds a usable value
+PR_READY_RECORDED=""      # "recorded" when .saasfoundry.json records a placement the reader could use
 PR_READY_NOTE=""          # why the placement fell back to local, or empty
+PR_READY_STATE=""         # one `path<TAB>issue<TAB>remediation` line per state issue the reader reports: the gate refuses while there is one
+PR_READY_CLI=()
+
+# The CLI the project resolves, in the order of workflow-cli.sh (resolve_sf_cli): fills PR_READY_CLI and returns 0, or
+# returns 1 with it empty when the project has none.
+resolve_pr_ready_cli() {
+  PR_READY_CLI=()
+  if [[ -x "./node_modules/.bin/saasfoundryai" ]]; then
+    PR_READY_CLI=("./node_modules/.bin/saasfoundryai")
+  elif [[ -x "./node_modules/.bin/sf" ]]; then
+    PR_READY_CLI=("./node_modules/.bin/sf")
+  elif [[ -f "./bin/sf.js" ]] && grep -q '"name": "saasfoundryai-cli"' ./package.json 2>/dev/null; then
+    PR_READY_CLI=(node "./bin/sf.js")
+  elif command -v saasfoundryai >/dev/null 2>&1; then
+    PR_READY_CLI=(saasfoundryai)
+  else
+    return 1
+  fi
+}
 
 # Sets the PR_READY_* variables above. Never fails: a manifest that cannot be read leaves the defaults, and local_ci_gate
 # says so when it reads the same file, so that nothing weakens.
 resolve_pr_ready_placement() {
-  local out
-  PR_READY_RESOURCE=local PR_READY_MODE=statuses PR_READY_VIA="" PR_READY_OVERFLOW="" PR_READY_RECORDED="" PR_READY_NOTE=""
+  local json out line index=0 has_ci
+  PR_READY_RESOURCE=local PR_READY_MODE=statuses PR_READY_VIA="" PR_READY_OVERFLOW="" PR_READY_RECORDED="" PR_READY_NOTE="" PR_READY_STATE=""
+  has_ci=$(jq -r 'if type == "object" and has("ci") then "yes" else "no" end' .saasfoundry.json 2>/dev/null) || return 0
+  [[ "$has_ci" == yes ]] || return 0
+  if ! resolve_pr_ready_cli; then
+    PR_READY_NOTE="The placement of the pull-request-ready check was not read: no SaaSFoundryAI CLI was found (node_modules/.bin/saasfoundryai, bin/sf.js or saasfoundryai on the PATH), so the gate checks the local CI."
+    return 0
+  fi
+  json=$("${PR_READY_CLI[@]}" ci placement --json 2>/dev/null </dev/null) || {
+    PR_READY_NOTE="The placement of the pull-request-ready check was not read: sf ci placement --json failed, so the gate checks the local CI."
+    return 0
+  }
+  # what `sf ci placement --json` says (placementVersion 1), one field per line: the resource, the mode, how a machine is
+  # driven, the overflow target, whether a placement is recorded, the note of a placement that does not hold, then one
+  # tab-separated line per state issue (everything printable ASCII: a label, a path or a remediation is hand-edited text)
   out=$(jq -r '
-    def obj: type == "object";
-    def one_of($set): . as $v | any($set[]; . == $v);
     def printable: tostring | explode | map(select(. >= 32 and . < 127)) | implode;
-    def shown: (tojson | printable) as $t | if ($t | length) > 40 then $t[0:40] + "..." else $t end;
-    def label_ok: type == "string" and length <= 32 and test("^(?![0-9]+$)[A-Za-z0-9]+([_-][A-Za-z0-9]+)*$");
-    def pos_int: type == "number" and . >= 1 and . == floor;
-    def pos_num: type == "number" and . > 0;
-    def time_ok: type == "string" and test("^([01][0-9]|2[0-3]):[0-5][0-9]$");
-    def window_ok:
-      obj
-      and (.days | type == "array" and length > 0 and all(.[]; one_of(["mon", "tue", "wed", "thu", "fri", "sat", "sun"])) and ((unique | length) == length))
-      and (.from | time_ok) and (.to | time_ok) and (.from != .to);
-    def commitment_ok:
-      obj
-      and ((has("maxCores") | not) or (.maxCores | pos_int))
-      and ((has("maxMemoryGb") | not) or (.maxMemoryGb | pos_num))
-      and ((has("maxDiskGb") | not) or (.maxDiskGb | pos_num))
-      and ((has("lowPriority") | not) or (.lowPriority | type == "boolean"))
-      and ((has("windows") | not) or (.windows | type == "array" and length > 0 and all(.[]; window_ok)));
-    # a machine the reader of src/ci/resources.ts keeps: never half-read, and a label no earlier machine took
-    def machine_ok($seen):
-      obj
-      and (.label | label_ok)
-      and ((.label | ascii_downcase) as $l | $l != "github" and $l != "local" and (any($seen[]; . == $l) | not))
-      and (.platform | one_of(["linux", "macos", "windows"]))
-      and ((has("arch") | not) or (.arch | one_of(["x64", "arm64"])))
-      and (.trusted | type == "boolean")
-      and ((has("via") | not) or (.via | one_of(["executor", "runner"])))
-      and ((has("commitment") | not) or (.commitment | commitment_ok));
-    def fallback($what): {resource: "local", note: ($what + ": the gate checks the local CI (sf ci placement says why).")};
-
-    (if type == "object" then . else {} end) as $m
-    | ($m | has("ci")) as $has_ci
-    | $m.ci as $ci
-    | (if ($ci | obj) then $ci else null end) as $c
-    | (if $c != null and ($c.resources | obj) and ($c.resources.machines | type == "array") then $c.resources.machines else [] end) as $entries
-    | (reduce $entries[] as $e ({seen: [], ok: []};
-        . as $acc
-        | if ($e | machine_ok($acc.seen)) then .seen += [$e.label | ascii_downcase] | .ok += [$e] else . end) | .ok) as $machines
-    | (if $c != null and ($c.placement | obj) then $c.placement else null end) as $pl
-    | (if $c != null and ($c.overflow | obj) then $c.overflow else null end) as $ov
-    | (if $ov != null and $ov.when == "loaded" and ($ov.to | type == "string") and ($ov.to == "github" or any($machines[]; .label == $ov.to)) then $ov.to else "" end) as $overflow
-    | (if $has_ci and $c == null then fallback("ci is " + ($ci | shown) + ", which is not an object")
-       elif $c != null and ($c | has("placement")) and $pl == null then fallback("ci.placement is " + ($c.placement | shown) + ", which is not an object")
-       elif $pl == null or ($pl | has("prReady") | not) then {resource: "local", recorded: false}
-       elif ($pl.prReady | type) != "string" then fallback("ci.placement.prReady is " + ($pl.prReady | shown) + ", which is not a declared resource")
-       elif $pl.prReady == "github" or $pl.prReady == "local" then {resource: $pl.prReady, recorded: true}
-       elif any($machines[]; .label == $pl.prReady) then
-         ([$machines[] | select(.label == $pl.prReady)][0]) as $mach
-         | {resource: $pl.prReady, via: ($mach.via // "executor"), recorded: true}
-       else fallback("ci.placement.prReady is " + ($pl.prReady | shown) + ", which is not a declared resource") end) as $r
-    | (if $r.resource == "github" or ($r.via // "") == "runner" then "forge" else "statuses" end) as $mode
-    | [$r.resource, $mode, ($r.via // ""), $overflow, (if ($r.recorded // false) then "recorded" else "" end), ($r.note // "")]
-    | .[]' .saasfoundry.json 2>/dev/null) || return 0
-  { IFS= read -r PR_READY_RESOURCE; IFS= read -r PR_READY_MODE; IFS= read -r PR_READY_VIA; IFS= read -r PR_READY_OVERFLOW; IFS= read -r PR_READY_RECORDED; IFS= read -r PR_READY_NOTE; } <<<"$out" || true
+    def text: printable | if length > 400 then .[0:400] + "..." else . end;
+    def one_of($set): . as $v | any($set[]; . == $v);
+    if (type == "object" and .placementVersion == 1 and (.kinds | type) == "array") | not then empty else
+      . as $p
+      | ([$p.kinds[] | select(type == "object" and .kind == "prReady")] | .[0]) as $k
+      | if $k == null then empty else
+        (if ($p.issues | type) == "array" then [$p.issues[] | select(type == "object")] else [] end) as $issues
+        | ($issues | map(select(.kind == "state"))) as $state
+        | ([$issues[] | select(.kind != "state" and ((.path // "") | one_of(["ci", "ci.placement", "ci.placement.prReady"])))] | .[0]) as $fallback
+        | (if ($k.resource | type) == "string" then $k.resource else null end) as $res
+        | (if $res == null then [{path: "ci.placement.prReady", issue: "The pull-request-ready check cannot be placed: no resource can take it.", remediation: "Run sf ci placement to see which constraint leaves it none."}] else [] end) as $unplaced
+        | ((if ($p.resources.machines | type) == "array" then $p.resources.machines else [] end) | map(select(type == "object" and .label == $res)) | .[0]) as $machine
+        | (if $machine != null then ($machine.via // "executor") else "" end) as $via
+        | (if ($p.overflow | type) == "object" and ($p.overflow.to | type) == "string" then $p.overflow.to else "" end) as $overflow
+        | ($res // "local") as $resource
+        | (if $resource == "github" or $via == "runner" then "forge" else "statuses" end) as $mode
+        | ([$resource, $mode, $via, $overflow,
+            (if $p.source == "manifest" and $fallback == null then "recorded" else "" end),
+            (if $fallback != null then ($fallback.issue | text) + " The gate checks the local CI (sf ci placement says why)." else "" end)]
+           + (($state + $unplaced) | map([(.path // "" | text), (.issue // "" | text), (.remediation // "" | text)] | join("\t"))))
+        | .[]
+      end
+    end' <<<"$json" 2>/dev/null) || out=""
+  if [[ -z "$out" ]]; then
+    PR_READY_NOTE="The placement of the pull-request-ready check was not read: sf ci placement --json gave an answer this gate does not know, so the gate checks the local CI."
+    return 0
+  fi
+  while IFS= read -r line; do
+    case $index in
+      0) PR_READY_RESOURCE=$line ;;
+      1) PR_READY_MODE=$line ;;
+      2) PR_READY_VIA=$line ;;
+      3) PR_READY_OVERFLOW=$line ;;
+      4) PR_READY_RECORDED=$line ;;
+      5) PR_READY_NOTE=$line ;;
+      *) [[ -z "$line" ]] || PR_READY_STATE+="${line}"$'\n' ;;
+    esac
+    index=$((index + 1))
+  done <<<"$out"
   if [[ -z "$PR_READY_RESOURCE" || ( "$PR_READY_MODE" != statuses && "$PR_READY_MODE" != forge ) ]]; then
-    PR_READY_RESOURCE=local PR_READY_MODE=statuses PR_READY_VIA="" PR_READY_OVERFLOW="" PR_READY_RECORDED="" PR_READY_NOTE=""
+    PR_READY_RESOURCE=local PR_READY_MODE=statuses PR_READY_VIA="" PR_READY_OVERFLOW="" PR_READY_RECORDED="" PR_READY_STATE=""
+    PR_READY_NOTE="The placement of the pull-request-ready check was not read: sf ci placement --json gave an answer this gate does not know, so the gate checks the local CI."
   fi
 }
+
 
 # Whether a green status may say what it says of where it ran, given where the check is placed (#1417, rule P). The
 # description is the publisher's word: it is read to refuse and never to accept, so that a head is never made green by
@@ -2989,6 +3017,11 @@ pr_ready_gate() {
   LOCAL_CI_SKIPPED=false
   resolve_pr_ready_placement
   [[ -z "$PR_READY_NOTE" ]] || echo -e "${ERR_YELLOW}⚠ ${PR_READY_NOTE}${ERR_NC}" >&2
+  # the reader says the recorded placement no longer holds: nothing is checked until it is fixed, as nothing says where the check runs
+  if [[ -n "$PR_READY_STATE" && -z "$LOCAL_CI_SKIP_REASON" ]]; then
+    refuse_pr_ready_state "$1" "${3:-}" "${4:-}"
+    return 1
+  fi
   if [[ "$PR_READY_MODE" == forge ]]; then
     forge_checks_gate "$@"
   else
@@ -2996,9 +3029,28 @@ pr_ready_gate() {
   fi
 }
 
-# What the callers call the gate in their own refusal: "the local CI gate" as it always was, the pull-request-ready gate in forge mode.
+# The refusal while `sf ci placement` reports where the recorded placement stands against the constraints (#1417): a machine
+# that stopped being trusted, a kind no resource can take. The manifest keeps the old value, so the gate does not read the
+# placement from it, and it does not guess where the check was meant to run: it names what the reader says and where to look.
+refuse_pr_ready_state() {
+  local head=$1 branch=${2:-} pr=${3:-} where="" path issue remediation
+  [[ -n "$branch" ]] && where=" (${branch}"
+  [[ -n "$where" && -n "$pr" ]] && where+=", PR #${pr}"
+  [[ -n "$where" ]] && where+=")"
+  echo -e "${ERR_RED}✗ The pull-request-ready check cannot be checked on ${head:0:8}${where}: the placement recorded in .saasfoundry.json no longer holds against the constraints of the CI.${ERR_NC}" >&2
+  while IFS=$'\t' read -r path issue remediation; do
+    [[ -n "$issue" ]] || continue
+    echo "    ${issue}" >&2
+    [[ -z "$remediation" ]] || echo "      ${remediation}" >&2
+  done <<<"$PR_READY_STATE"
+  echo "  Run sf ci placement to see where each kind stands: the gate does not guess where the check was meant to run." >&2
+  developer_hatch_line "Local CI guard"
+}
+
+# What the callers call the gate in their own refusal: "the local CI gate" as it always was, the pull-request-ready gate in forge mode
+# and when the placement does not hold.
 pr_ready_gate_name() {
-  if [[ "$PR_READY_MODE" == forge ]]; then printf '%s' "pull-request-ready gate"; else printf '%s' "local CI gate"; fi
+  if [[ "$PR_READY_MODE" == forge || -n "$PR_READY_STATE" ]]; then printf '%s' "pull-request-ready gate"; else printf '%s' "local CI gate"; fi
 }
 
 # Forge mode (#1417): the verdict of each check the base branch requires, from what GitHub reports of the exact head. The

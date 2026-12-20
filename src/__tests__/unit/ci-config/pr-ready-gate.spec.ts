@@ -2,11 +2,13 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 
+import { readCiPlacement, type CiPlacementReading } from '../../../ci/placement'
 import { prReadyGateRemedy, prReadyGateSummary, resolvePrReadyGate } from '../../../ci/pr-ready-gate'
 
-// #1417 (FR-CIP-003) — which check makes a pull request ready is read from `ci.placement.prReady`. The shell gate has its own reader of the
-// manifest (`resolve_pr_ready_placement`, run against this one in github-projects-cli.pr-ready-placement.spec.ts); this spec is the contract
-// of the TypeScript side, which `sf status`, `sf workflow show` and `sf ci placement` print.
+// #1417 (FR-CIP-003) — which check makes a pull request ready is read from `ci.placement.prReady`. The shell gate reads the same placement
+// through the CLI (`sf ci placement --json`, `resolve_pr_ready_placement`, run against this one in
+// github-projects-cli.pr-ready-placement.spec.ts); this spec is the contract of the TypeScript side, which `sf status`, `sf workflow show` and
+// `sf ci placement` print.
 
 const machine = (extra: Record<string, unknown> = {}) => ({ label: 'mac-mini', platform: 'macos', trusted: true, ...extra })
 const placed = (prReady: unknown, rest: Record<string, unknown> = {}) => ({ ci: { placement: { prReady }, ...rest } })
@@ -146,6 +148,74 @@ describe('resolvePrReadyGate (#1417)', () => {
         expect(resolvePrReadyGate(root, placed(prReady)).mode).toBe('statuses')
       }
     })
+  })
+})
+
+describe('the manifest is not authoritative on its own: the gate follows the reader (#1417)', () => {
+  let root: string
+
+  beforeEach(() => {
+    root = mkdtempSync(path.join(tmpdir(), 'sf-pr-ready-gate-state-'))
+  })
+  afterEach(() => rmSync(root, { recursive: true, force: true }))
+
+  const stale = {
+    path: 'ci.placement.prReady',
+    issue: 'ci.placement.prReady is "mac-mini", which a constraint refuses (secrets-trusted: mac-mini is not trusted): the pull-request-ready check runs on github.',
+    remediation: 'Set ci.placement.prReady to github in .saasfoundry.json, or choose where the work runs with sf ci policy set fixed <resource>.',
+    kind: 'state'
+  }
+  /** The reading of a manifest, with what a reader that knows the constraints says on top of it. */
+  const reading = (manifest: unknown, issues: unknown[] = [], placement: Record<string, unknown> = {}): CiPlacementReading => {
+    const base = readCiPlacement(manifest)
+    return { ...base, issues: [...base.issues, ...(issues as CiPlacementReading['issues'])], placement: { ...base.placement, ...placement } as CiPlacementReading['placement'] }
+  }
+
+  it('reports no state issue for a manifest the reader finds consistent', () => {
+    for (const manifest of [{}, placed('local'), placed('github'), onMachine(), onMachine({ via: 'runner' })]) {
+      expect(resolvePrReadyGate(root, withStatuses(manifest)).stateIssues).toEqual([])
+    }
+  })
+
+  it('lists what the reader reports of where the recorded placement stands, with how to fix it, and refuses', () => {
+    const manifest = withStatuses(onMachine())
+    const gate = resolvePrReadyGate(root, manifest, reading(manifest, [stale, { ...stale, path: 'ci.placement.nightly', issue: 'The nightly full suites cannot be placed.' }]))
+    expect(gate.stateIssues).toEqual([
+      { path: stale.path, issue: stale.issue, remediation: stale.remediation },
+      { path: 'ci.placement.nightly', issue: 'The nightly full suites cannot be placed.', remediation: stale.remediation }
+    ])
+    expect(prReadyGateSummary(gate)).toBe('refused: the placement recorded in .saasfoundry.json no longer holds against the constraints of the CI (sf ci placement says why)')
+  })
+
+  it('does not mistake a state issue about the pull-request-ready check for a value that does not hold: nothing falls back', () => {
+    const manifest = withStatuses(placed('local'))
+    const gate = resolvePrReadyGate(root, manifest, reading(manifest, [stale]))
+    expect(gate.fallback).toBeUndefined()
+    expect(gate.recorded).toBe(true)
+    expect(gate.stateIssues).toHaveLength(1)
+  })
+
+  it('still falls back for a value that does not hold, which the reader reports as a shape issue', () => {
+    const manifest = withStatuses(placed('local'))
+    const gate = resolvePrReadyGate(root, manifest, reading(manifest, [{ ...stale, kind: 'shape' }]))
+    expect(gate.fallback).toBe(stale.issue)
+    expect(gate.recorded).toBe(false)
+    expect(gate.stateIssues).toEqual([])
+  })
+
+  it('refuses a check the reader leaves no resource, and reads it as local meanwhile', () => {
+    const manifest = withStatuses(placed('github'))
+    const gate = resolvePrReadyGate(root, manifest, reading(manifest, [], { prReady: null }))
+    expect(gate).toMatchObject({ resource: 'local', mode: 'statuses' })
+    expect(gate.stateIssues).toEqual([
+      { path: 'ci.placement.prReady', issue: 'The pull-request-ready check cannot be placed: no resource can take it.', remediation: 'Run sf ci placement to see which constraint leaves it none.' }
+    ])
+    expect(prReadyGateSummary(gate)).toMatch(/^refused: /)
+  })
+
+  it('reads the placement of the reading it is given, not the one the manifest records', () => {
+    const manifest = withStatuses(placed('local'))
+    expect(resolvePrReadyGate(root, manifest, reading(manifest, [], { prReady: 'github' }))).toMatchObject({ resource: 'github', mode: 'forge' })
   })
 })
 

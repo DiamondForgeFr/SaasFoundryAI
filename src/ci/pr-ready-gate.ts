@@ -1,8 +1,8 @@
 import { localCiGateSummary, resolveLocalCiGate, type LocalCiGateResult } from '../local-ci-gate'
 import { readMoltenCiJobs } from '../molten-pipeline'
 import type { CiMachineVia, CiResourceId, SaaSFoundryManifest } from '../types'
-import { isObject } from './config-issue'
-import { readCiPlacement } from './placement'
+import { isObject, type CiConfigIssue } from './config-issue'
+import { readCiPlacement, type CiPlacementReading } from './placement'
 import { CI_MACHINE_VIA_DEFAULT, CI_RESOURCE_GITHUB, CI_RESOURCE_LOCAL } from './resources'
 
 /**
@@ -18,9 +18,14 @@ import { CI_MACHINE_VIA_DEFAULT, CI_RESOURCE_GITHUB, CI_RESOURCE_LOCAL } from '.
  * | a machine registered as a runner (`via` runner)| `forge`    | the same                                                                        |
  *
  * A placement that cannot be used (a `prReady` that is not a string or not a declared resource, a machine the reader drops, a `ci` or a
- * `ci.placement` that is not an object) falls back to `local`, the stricter gate, with the reason in `fallback`. The shell gate reads the
- * manifest with `jq` alone (`resolve_pr_ready_placement`), so that a project without the CLI gets the same gate: the two are kept equal by
- * `github-projects-cli.pr-ready-placement.spec.ts`, which runs both on the same fixtures.
+ * `ci.placement` that is not an object) falls back to `local`, the stricter gate, with the reason in `fallback`.
+ *
+ * **The manifest is not authoritative on its own.** The placement is the one the reader gives (`readCiPlacement`), which applies the
+ * constraints of the CI to what is recorded: a recorded placement that no longer holds (a machine that stopped being trusted, a kind no
+ * resource can take) is reported as a `state` issue while the manifest keeps its old value. The gate then refuses (`stateIssues`) and does
+ * not guess where the check was meant to run. The shell gate does not read `ci.placement` from the manifest either: it asks
+ * `sf ci placement --json` (`resolve_pr_ready_placement`), and the two are kept equal by `github-projects-cli.pr-ready-placement.spec.ts`,
+ * which runs both on the same fixtures. A pull request from a fork never reaches the gate: the shell refuses it before it reads any evidence.
  *
  * This is also the one place the words of the gate come from for what renders them (`sf status`, `sf workflow show`, `sf ci placement`).
  */
@@ -39,28 +44,53 @@ export interface PrReadyGate {
   overflow: string | null
   /** Where a required status may say it ran (rule P of the shell gate); empty in `forge` mode, where GitHub says where each check ran. */
   allowedProvenance: string[]
-  /** Whether `ci.placement.prReady` holds a usable value: when it is not recorded the placement is the default, as before the placement existed. */
+  /** Whether `.saasfoundry.json` records a placement the reader could use: when it records none, the placement is the default, as before the placement existed. */
   recorded: boolean
   /** Why the placement fell back to `local`, when it did. */
   fallback?: string
+  /**
+   * Where the recorded placement stands against the constraints of the CI, when it no longer holds (the `state` issues of the reader, and a
+   * check that no resource can take): the gate refuses while there is one, whatever the mode.
+   */
+  stateIssues: PrReadyStateIssue[]
+}
+
+/** One thing the reader reports about where the recorded placement stands, with how to fix it. */
+export interface PrReadyStateIssue {
+  path: string
+  issue: string
+  remediation: string
 }
 
 /** The paths of the issues of `readCiPlacement` that make the gate fall back to the local statuses. */
 const FALLBACK_PATHS = ['ci', 'ci.placement', 'ci.placement.prReady']
 
-/** The gate the manifest places, with the statuses it requires when they are statuses. `manifest` is whatever was parsed from `.saasfoundry.json`. */
-export function resolvePrReadyGate(projectRoot: string, manifest: unknown): PrReadyGate {
-  const reading = readCiPlacement(manifest)
-  const fallback = reading.issues.find((issue) => FALLBACK_PATHS.includes(issue.path))
-  const resource = reading.placement.prReady
+/** The kind of an issue (`readCiPlacement` of #1416 says `state` or `shape`); an issue with no kind is a value that does not hold. */
+const isStateIssue = (issue: CiConfigIssue): boolean => (issue as { kind?: unknown }).kind === 'state'
+
+/**
+ * The gate the placement gives, with the statuses it requires when they are statuses. `manifest` is whatever was parsed from
+ * `.saasfoundry.json`, and `reading` the placement read from it (what `sf ci placement --json` says), which a caller that read the
+ * repository too (the visibility, the platform of this computer) passes in.
+ */
+export function resolvePrReadyGate(projectRoot: string, manifest: unknown, reading: CiPlacementReading = readCiPlacement(manifest)): PrReadyGate {
+  const fallback = reading.issues.find((issue) => !isStateIssue(issue) && FALLBACK_PATHS.includes(issue.path))
+  // a kind that no resource can take has no resource (`null`): the gate has nowhere to read it, and the reader says why in a state issue
+  const placedOn = reading.placement.prReady as CiResourceId | null
+  const resource = placedOn ?? CI_RESOURCE_LOCAL
   const machine = reading.resources.machines.find((candidate) => candidate.label === resource)
   const via = machine === undefined ? undefined : (machine.via ?? CI_MACHINE_VIA_DEFAULT)
   const mode: PrReadyGateMode = resource === CI_RESOURCE_GITHUB || via === 'runner' ? 'forge' : 'statuses'
   const overflow = reading.overflow?.to ?? null
   const manifestObject = isObject(manifest) ? (manifest as unknown as SaaSFoundryManifest) : null
-  const ci = isObject(manifest) ? manifest.ci : undefined
-  const placement = isObject(ci) ? ci.placement : undefined
-  const recorded = fallback === undefined && isObject(placement) && placement.prReady !== undefined
+  const stateIssues: PrReadyStateIssue[] = reading.issues.filter(isStateIssue).map(({ path, issue, remediation }) => ({ path, issue, remediation }))
+  if (placedOn === null) {
+    stateIssues.push({
+      path: 'ci.placement.prReady',
+      issue: 'The pull-request-ready check cannot be placed: no resource can take it.',
+      remediation: 'Run sf ci placement to see which constraint leaves it none.'
+    })
+  }
 
   return {
     resource,
@@ -69,8 +99,9 @@ export function resolvePrReadyGate(projectRoot: string, manifest: unknown): PrRe
     ...(mode === 'statuses' ? { statuses: resolveLocalCiGate(projectRoot, manifestObject) } : {}),
     overflow,
     allowedProvenance: allowedProvenance(mode, resource, overflow),
-    recorded,
-    ...(fallback !== undefined ? { fallback: fallback.issue } : {})
+    recorded: fallback === undefined && reading.source === 'manifest',
+    ...(fallback !== undefined ? { fallback: fallback.issue } : {}),
+    stateIssues
   }
 }
 
@@ -83,6 +114,7 @@ function allowedProvenance(mode: PrReadyGateMode, resource: CiResourceId, overfl
 
 /** The gate on one line, for `sf status`, `sf workflow show` and `sf ci placement`. */
 export function prReadyGateSummary(gate: PrReadyGate): string {
+  if (gate.stateIssues.length > 0) return 'refused: the placement recorded in .saasfoundry.json no longer holds against the constraints of the CI (sf ci placement says why)'
   const note = gate.fallback === undefined ? '' : `; the placement cannot be used, so the local CI is checked (${gate.fallback})`
   if (gate.mode === 'forge') {
     return gate.via === 'runner'

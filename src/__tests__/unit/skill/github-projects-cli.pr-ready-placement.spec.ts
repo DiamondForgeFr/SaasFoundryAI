@@ -7,6 +7,7 @@ import path from 'node:path'
 import { promisify } from 'node:util'
 
 import { resolvePrReadyGate } from '../../../ci/pr-ready-gate'
+import { installPlacementCli, placementCliEnv, writePlacement } from '../../helpers/placement-cli'
 
 const exec = promisify(execFile)
 const CLI = path.resolve(__dirname, '../../../../.claude/skills/sf-tool-github-projects/github-projects-cli.sh')
@@ -92,21 +93,30 @@ describe('github-projects-cli pull-request-ready gate: it follows the placement 
     JSON.stringify({ state: 'success', sha: 'x', total_count: entries.length, statuses: entries.map((entry) => ({ id: 1, created_at: '2026-12-20T10:00:00Z', ...entry })) })
   const ok = (context: string, description?: string | null): Published => ({ context, state: 'success', ...(description === undefined ? {} : { description }) })
 
-  /** The manifest of the project: the workflow, a required list of local statuses, and the `ci` block the test names. */
-  const manifest = async (ci?: unknown, localCi: unknown = { requiredStatuses: ['local-unit', 'local-lint'] }) =>
-    writeFile(
-      path.join(work, '.saasfoundry.json'),
-      JSON.stringify({
-        workflow: {
-          workingBranch: 'develop',
-          prTargetBranch: 'develop',
-          releaseBranch: 'master',
-          branchNaming: { feature: 'feature/{N}-{description}', fix: 'fix/{N}-{description}', release: 'rc-{version}' },
-          ...(localCi === null ? {} : { localCi })
-        },
-        ...(ci === undefined ? {} : { ci })
-      })
-    )
+  /**
+   * The manifest of the project: the workflow, a required list of local statuses, and the `ci` block the test names. The gate reads the
+   * placement through the CLI (`sf ci placement --json`), so the stand-in CLI of the sandbox answers with what the real reader says of
+   * this manifest, which `answering` may change: that is how a test makes the reader report what the manifest alone does not say.
+   */
+  const manifest = async (ci?: unknown, localCi: unknown = { requiredStatuses: ['local-unit', 'local-lint'] }, answering?: (placement: Record<string, unknown>) => Record<string, unknown>) => {
+    const content = {
+      workflow: {
+        workingBranch: 'develop',
+        prTargetBranch: 'develop',
+        releaseBranch: 'master',
+        branchNaming: { feature: 'feature/{N}-{description}', fix: 'fix/{N}-{description}', release: 'rc-{version}' },
+        ...(localCi === null ? {} : { localCi })
+      },
+      ...(ci === undefined ? {} : { ci })
+    }
+    await writeFile(path.join(work, '.saasfoundry.json'), JSON.stringify(content))
+    writePlacement(root, content, answering)
+  }
+  /** What a reader that knows the constraints of #1416 says when the recorded placement no longer holds against them. */
+  const stateIssue = (path: string, issue: string, remediation: string) => ({ path, issue, remediation, kind: 'state' })
+  const reporting =
+    (...issues: Array<ReturnType<typeof stateIssue>>) =>
+    (placement: Record<string, unknown>): Record<string, unknown> => ({ ...placement, issues: [...(placement.issues as unknown[]), ...issues] })
   const placed = (prReady: unknown, rest: Record<string, unknown> = {}) => ({ placement: { prReady }, ...rest })
   const machine = (extra: Record<string, unknown> = {}) => ({ label: 'mac-mini', platform: 'macos', trusted: true, ...extra })
   const onMachine = (extra: Record<string, unknown> = {}, rest: Record<string, unknown> = {}) => placed('mac-mini', { resources: { github: {}, local: {}, machines: [machine(extra)] }, ...rest })
@@ -171,9 +181,12 @@ esac
 `
     writeFileSync(path.join(root, 'bin', 'gh'), gh)
     chmodSync(path.join(root, 'bin', 'gh'), 0o755)
+    // the CLI of the project (`saasfoundryai` on the PATH): it answers `ci placement --json` with what the test prepared (`manifest`)
+    installPlacementCli(path.join(root, 'bin'))
     env = {
       ...process.env,
       PATH: `${path.join(root, 'bin')}:${process.env.PATH}`,
+      ...placementCliEnv(root),
       GH_REPO: 'FakeOrg/FakeRepo',
       GIT_CONFIG_GLOBAL: '/dev/null',
       GIT_CONFIG_NOSYSTEM: '1',
@@ -687,7 +700,9 @@ esac
   })
 
   describe('a placement that cannot be used falls back to the local statuses, with a warning', () => {
-    const warning = (what: string) => `⚠ ${what}: the gate checks the local CI (sf ci placement says why).`
+    // what the reader says is wrong with the value, then what the gate does about it
+    const warning = (what: string) => `⚠ ${what}`
+    const gateChecksLocal = 'The gate checks the local CI (sf ci placement says why).'
 
     it.each([
       ['a prReady that names no declared resource', placed('mac-mini'), warning('ci.placement.prReady is "mac-mini", which is not a declared resource')],
@@ -706,6 +721,7 @@ esac
       expect(result.code).toBe(0)
       expect(result.stdout).toContain('✓ Local CI green on')
       expect(result.stderr).toContain(message)
+      expect(result.stderr).toContain(gateChecksLocal)
       expect(calls()).not.toContain('rules/branches')
     })
 
@@ -737,17 +753,234 @@ esac
     })
   })
 
-  // The shell reads the manifest with jq, and the CLI reads it with src/ci/pr-ready-gate.ts (`sf status`, `sf workflow show`, `sf ci placement`):
-  // on the same manifest the two must name the same check, or the CLI would show one gate and the script would apply another
-  describe('the shell and src/ci/pr-ready-gate.ts read the same manifest the same way', () => {
+  // The manifest is not authoritative on its own: the reader (`readCiPlacement`, which `sf ci placement --json` prints) applies the constraints
+  // of the CI to what is recorded, and the manifest keeps its old value while the reader reports that it no longer holds (a machine that
+  // stopped being trusted, a kind no resource can take). The gate asks the reader, and refuses while it reports such a state.
+  describe('the placement is read through the CLI, and the gate refuses while the reader says it no longer holds', () => {
+    const statuses = combined(ok('local-unit'), ok('local-lint'))
+    const stale = stateIssue(
+      'ci.placement.prReady',
+      'ci.placement.prReady is "mac-mini", which a constraint refuses (secrets-trusted: this work needs secrets, and mac-mini is not trusted): the pull-request-ready check runs on github.',
+      'Set ci.placement.prReady to github in .saasfoundry.json, or choose where the work runs with sf ci policy set fixed <resource>.'
+    )
+    /** What the reader says when it puts the pull-request-ready check on `resource`, whatever the manifest records. */
+    const puttingItOn =
+      (resource: string | null) =>
+      (placement: Record<string, unknown>): Record<string, unknown> => ({
+        ...placement,
+        kinds: (placement.kinds as Array<Record<string, unknown>>).map((placed) => (placed.kind === 'prReady' ? { ...placed, resource } : placed))
+      })
+    const evidenceOnMachine = combined(ok('local-unit', 'ran on mac-mini'), ok('local-lint', 'ran on mac-mini'))
+
+    it('asks sf ci placement --json when the manifest records a ci block', async () => {
+      await manifest(placed('local'))
+      const result = await gate({ COMBINED: statuses })
+      expect(result.code).toBe(0)
+      expect(calls()).toContain('saasfoundryai ci placement --json')
+    })
+
+    it('does not ask when the manifest has no ci block: nothing recorded places the check where it ran before the placement existed', async () => {
+      await manifest(undefined)
+      const result = await gate({ COMBINED: statuses })
+      expect(result.code).toBe(0)
+      expect(calls()).not.toContain('saasfoundryai')
+    })
+
+    it('follows what the reader says, not what the manifest records', async () => {
+      // the manifest still says GitHub, the reader moved the check to this computer: the statuses are the gate, and no required check is read
+      await manifest(placed('github'), undefined, puttingItOn('local'))
+      const result = await gate({ ...forge([checkRun()]), COMBINED: statuses })
+      expect(result.code).toBe(0)
+      expect(result.stdout).toContain('✓ Local CI green on')
+      expect(calls()).not.toContain('rules/branches')
+    })
+
+    it('reads a machine the reader says is a runner as a runner, whatever the manifest says of how it is driven', async () => {
+      await manifest(onMachine(), undefined, (placement) => ({
+        ...placement,
+        resources: { ...(placement.resources as Record<string, unknown>), machines: [{ label: 'mac-mini', platform: 'macos', trusted: true, via: 'runner' }] }
+      }))
+      const result = await gate(forge([checkRun()]))
+      expect(result.code).toBe(0)
+      expect(result.stdout).toContain('(placed on mac-mini, a self-hosted runner)')
+    })
+
+    it.each([
+      ['GitHub', placed('github'), forge([checkRun()])],
+      ['this computer', placed('local'), { COMBINED: statuses }],
+      ['a machine an executor drives', onMachine(), { COMBINED: evidenceOnMachine }],
+      ['a self-hosted runner', onMachine({ via: 'runner' }), forge([checkRun()])]
+    ])('refuses a head of a check placed on %s, however green its evidence, while the reader reports a state issue', async (_name, ci, data) => {
+      await manifest(ci, undefined, reporting(stale))
+      const result = await gate(data as NodeJS.ProcessEnv)
+      expect(result.code).not.toBe(0)
+      expect(result.stderr).toContain(
+        `✗ The pull-request-ready check cannot be checked on ${head().slice(0, 8)} (feature/42-work, PR #123): the placement recorded in .saasfoundry.json no longer holds against the constraints of the CI.`
+      )
+      expect(result.stderr).toContain(`    ${stale.issue}\n      ${stale.remediation}\n`)
+      expect(result.stderr).toContain('  Run sf ci placement to see where each kind stands: the gate does not guess where the check was meant to run.')
+      expect(result.stderr).toContain('an escape hatch is theirs to apply')
+      expect(result.stderr).toContain('Pull request #123 has not passed the pull-request-ready gate.')
+      // nothing is read of the head, and nothing is marked
+      expect(calls()).not.toContain('/status?per_page=100')
+      expect(calls()).not.toContain('rules/branches')
+      expect(calls()).not.toContain('check-runs')
+    })
+
+    it('keeps the pull request a draft: ready-pr stops on it', async () => {
+      await manifest(placed('github'), undefined, reporting(stale))
+      const result = await run(['ready-pr', '42'], forge([checkRun()]))
+      expect(result.code).not.toBe(0)
+      expect(result.stderr).toContain('Pull request #123 stays a draft')
+      expect(calls()).not.toContain('pr ready')
+    })
+
+    it('does not open a pull request for review on it either', async () => {
+      await manifest(placed('github'), undefined, reporting(stale))
+      const result = await run(['create-pr', '42'], { ...forge([checkRun()]), PRS: '[]' })
+      expect(result.code).not.toBe(0)
+      expect(result.stderr).toContain('no longer holds against the constraints of the CI')
+      expect(calls()).not.toContain('pr create')
+    })
+
+    it('names every state issue the reader reports, whichever kind of work it is about', async () => {
+      const nightly = stateIssue(
+        'ci.placement.nightly',
+        'The nightly full suites cannot be placed: no declared resource is trusted.',
+        'Declare a trusted machine in ci.resources.machines, then run sf ci policy set fixed <resource> again.'
+      )
+      await manifest(placed('local'), undefined, reporting(nightly, stale))
+      const result = await gate({ COMBINED: statuses })
+      expect(result.code).not.toBe(0)
+      expect(result.stderr).toContain(`    ${nightly.issue}\n      ${nightly.remediation}\n`)
+      expect(result.stderr).toContain(`    ${stale.issue}\n      ${stale.remediation}\n`)
+    })
+
+    it('refuses a check that no resource can take, which the reader reports with no resource', async () => {
+      await manifest(placed('github'), undefined, puttingItOn(null))
+      const result = await gate(forge([checkRun()]))
+      expect(result.code).not.toBe(0)
+      expect(result.stderr).toContain('    The pull-request-ready check cannot be placed: no resource can take it.')
+      expect(result.stderr).toContain('      Run sf ci placement to see which constraint leaves it none.')
+      expect(calls()).not.toContain('rules/branches')
+    })
+
+    it('tells a value that does not hold (the local statuses are checked, with a warning) from a state issue (nothing is checked)', async () => {
+      const shape = { ...stateIssue('ci.placement.prReady', 'ci.placement.prReady is 7, which is not a declared resource.', 'Set it.'), kind: 'shape' }
+      await manifest(placed('local'), undefined, reporting(shape))
+      const result = await gate({ COMBINED: statuses })
+      expect(result.code).toBe(0)
+      expect(result.stderr).toContain('⚠ ci.placement.prReady is 7, which is not a declared resource. The gate checks the local CI')
+    })
+
+    it('lets the developer skip the gate, with a reason, as with any other state of it', async () => {
+      await manifest(placed('local'), undefined, reporting(stale))
+      const result = await run(['ready-pr', '42', '--skip-local-ci', 'machine retired'])
+      expect(result.code).toBe(0)
+      expect(result.stderr).toContain('⚠ Local CI gate skipped: machine retired')
+      expect(calls()).toContain('pr comment 123 --body Local CI gate skipped: machine retired')
+    })
+
+    it('shows the state issue as text only: no control character or bidirectional override of a hand-edited value reaches the terminal', async () => {
+      const hostile = stateIssue('ci.placement.prReady', `ci.placement.prReady is "x\u001b[31m‮\n", which is not what it should be.`, `Fix\u001b]0;title\u0007 it.`)
+      await manifest(placed('local'), undefined, reporting(hostile))
+      const result = await gate({ COMBINED: statuses })
+      expect(result.code).not.toBe(0)
+      expect(result.stderr).not.toMatch(CONTROL)
+      expect(result.stderr).toContain('is "x[31m", which is not what it should be.')
+    })
+
+    describe('when the reader cannot be asked, the stricter gate applies, with a warning', () => {
+      it.each([
+        ['fails', { CLI_MODE: 'fail' }, 'sf ci placement --json failed, so the gate checks the local CI.'],
+        ['answers something that is not JSON', { CLI_MODE: 'garbage' }, 'sf ci placement --json gave an answer this gate does not know, so the gate checks the local CI.']
+      ])('when sf ci placement --json %s', async (_name, change, warning) => {
+        await manifest(placed('github'))
+        const result = await gate({ ...change, COMBINED: statuses })
+        expect(result.code).toBe(0)
+        expect(result.stdout).toContain('✓ Local CI green on')
+        expect(result.stderr).toContain(`⚠ The placement of the pull-request-ready check was not read: ${warning}`)
+        expect(calls()).not.toContain('rules/branches')
+      })
+
+      it('does not open the forge gate on a placement it could not read: the statuses are still required', async () => {
+        await manifest(placed('github'))
+        const result = await gate({ ...forge([checkRun()]), CLI_MODE: 'fail', COMBINED: combined() })
+        expect(result.code).not.toBe(0)
+        expect(result.stderr).toContain('    local-unit: missing')
+      })
+
+      it.each([
+        ['a version of the answer it does not know', (placement: Record<string, unknown>) => ({ ...placement, placementVersion: 2 })],
+        ['an answer with no kinds', (placement: Record<string, unknown>) => ({ ...placement, kinds: 'none' })],
+        [
+          'an answer with no pull-request-ready check',
+          (placement: Record<string, unknown>) => ({ ...placement, kinds: (placement.kinds as Array<Record<string, unknown>>).filter((placed) => placed.kind !== 'prReady') })
+        ]
+      ])('when it gets %s', async (_name, answering) => {
+        await manifest(placed('github'), undefined, answering)
+        const result = await gate({ COMBINED: statuses })
+        expect(result.code).toBe(0)
+        expect(result.stderr).toContain('gave an answer this gate does not know')
+        expect(calls()).not.toContain('rules/branches')
+      })
+    })
+  })
+
+  // A pull request from a fork never runs on this computer or on a machine lent to the CI: its code comes from outside the project. The
+  // harness never delivers one (a delivery pull request comes from this repository), so it is refused before the gate, whatever the placement,
+  // and no status published from this computer or from a lent machine is ever read for it.
+  describe('a pull request from a fork never gets evidence read for it', () => {
+    const forked = () => ({ PRS: JSON.stringify([pr({ isCrossRepository: true })]) })
+
+    it.each([
+      ['this computer', placed('local'), { COMBINED: combined(ok('local-unit'), ok('local-lint')) }],
+      ['a machine an executor drives', onMachine(), { COMBINED: combined(ok('local-unit', 'ran on mac-mini'), ok('local-lint', 'ran on mac-mini')) }],
+      ['a self-hosted runner', onMachine({ via: 'runner' }), forge([checkRun()])],
+      ['GitHub', placed('github'), forge([checkRun()])]
+    ])('refuses it whatever its evidence says, when the check is placed on %s', async (_name, ci, data) => {
+      await manifest(ci)
+      for (const args of [
+        ['local-ci-gate', '42'],
+        ['ready-pr', '42']
+      ]) {
+        const result = await run(args, { ...(data as NodeJS.ProcessEnv), ...forked() })
+        expect(result.code).not.toBe(0)
+        expect(result.stderr).toContain('delivery PR must come from this repository')
+      }
+      expect(calls()).not.toContain('/status?per_page=100')
+      expect(calls()).not.toContain('check-runs')
+      expect(calls()).not.toContain('rules/branches')
+      expect(calls()).not.toContain('saasfoundryai')
+      expect(calls()).not.toContain('pr ready')
+    })
+
+    it('refuses it by number as well, from a checkout that is not the ticket branch', async () => {
+      await manifest(placed('github'))
+      git('checkout', '-b', 'scratch')
+      const result = await run(['local-ci-gate', '42', '--pr', '123'], { ...forge([checkRun()]), ...forked() })
+      expect(result.code).not.toBe(0)
+      expect(calls()).not.toContain('check-runs')
+      expect(calls()).not.toContain('rules/branches')
+    })
+  })
+
+  // The shell reads the placement through the CLI (`sf ci placement --json`), and `sf status`, `sf workflow show` and `sf ci placement` read it
+  // with src/ci/pr-ready-gate.ts: on the same manifest the two must name the same check, or the CLI would show one gate and the script would
+  // apply another
+  describe('the shell and src/ci/pr-ready-gate.ts read the same placement the same way', () => {
+    /** The two functions that read the placement, as the script holds them. */
+    const readerOf = (file: string): string => {
+      const source = readFileSync(file, 'utf8')
+      const functions = ['resolve_pr_ready_cli', 'resolve_pr_ready_placement'].map((name) => new RegExp(`^${name}\\(\\) \\{\\n[\\s\\S]*?^\\}\\n`, 'm').exec(source)?.[0])
+      if (functions.some((body) => body === undefined)) throw new Error('the functions that read the placement were not found in the script')
+      return `PR_READY_CLI=()\n${functions.join('\n')}`
+    }
     const resolveInShell = (): string[] => {
-      const source = readFileSync(CLI, 'utf8')
-      const body = /^resolve_pr_ready_placement\(\) \{\n[\s\S]*?^\}\n/m.exec(source)
-      if (body === null) throw new Error('resolve_pr_ready_placement was not found in the script')
       const probe = path.join(root, 'probe.sh')
       writeFileSync(
         probe,
-        `#!/bin/bash\nset -e\n${body[0]}\nresolve_pr_ready_placement\nprintf '%s\\n' "$PR_READY_RESOURCE" "$PR_READY_MODE" "$PR_READY_VIA" "$PR_READY_OVERFLOW" "$PR_READY_RECORDED" "$PR_READY_NOTE"\n`
+        `#!/bin/bash\nset -e\n${readerOf(CLI)}\nresolve_pr_ready_placement\nprintf '%s\\n' "$PR_READY_RESOURCE" "$PR_READY_MODE" "$PR_READY_VIA" "$PR_READY_OVERFLOW" "$PR_READY_RECORDED" "$PR_READY_NOTE"\n`
       )
       return execFileSync('/bin/bash', [probe], { cwd: work, env, encoding: 'utf8' }).split('\n').slice(0, 6)
     }
@@ -859,9 +1092,7 @@ esac
     })
 
     it('is the one the template of the harness ships: the dogfood copy and the template hold the same reading', () => {
-      const read = (file: string) => /^resolve_pr_ready_placement\(\) \{\n[\s\S]*?^\}\n/m.exec(readFileSync(file, 'utf8'))?.[0]
-      expect(read(CLI)).toBeDefined()
-      expect(read(CLI)).toBe(read(TEMPLATE))
+      expect(readerOf(CLI)).toBe(readerOf(TEMPLATE))
     })
   })
 })
