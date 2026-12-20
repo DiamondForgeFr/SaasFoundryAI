@@ -275,13 +275,26 @@ limit silently.
 The wrapper gives its child the environment variable `SAASFOUNDRY_CI_QUEUE_SLOT`. A nested `sf ci queue run` that sees its parent's live token runs at once, so an npm script that calls the queue does
 not wait for itself. Do not put the wrapper inside a pipeline job: a job run by MoltenTerm does not inherit the variable, so it would wait for a slot that the run around it may hold.
 
+## The guard
+
+The guard hook makes the queue binding for a delegated agent (#1471). Outside `sf ci queue run --`, it refuses `npm test`, `npm run test:pre-push`, `npm run test:full`, `npm run test:docker*` (not
+`npm run test:docker:list`, which only prints a lane) and `molten ci run`, and the refusal names the queued form of the command the agent typed:
+
+```text
+sf ci queue run --ticket <n> -- npm run test:pre-push
+```
+
+The same command behind `sf ci queue run --` is allowed, and so are the session and the developer in the primary checkout. No escape hatch is added: an agent that cannot wait for a slot stops and says
+so. What is refused, how a line is read, what the hook line costs an ordinary command, and what the rule does not see are in [the guard hook](./sf-agents.md#a-full-test-run-outside-the-queue).
+
 ## Known gaps
 
 - A run started from the MoltenTerm interface is not counted.
-- A developer's own `npm test` typed outside the wrapper is not counted.
+- A developer's own `npm test` typed outside the wrapper is not counted: the guard refuses it to a delegated agent only.
 - Other projects on the same machine are not counted: the limit is per clone.
 - The pre-commit hook's full Jest run does not queue: a commit must not wait for an agent.
-- Enforcement is by the status docs and the wrapper: a guard that refuses an unqueued full run is not in this release.
+- The guard reads the command an agent wrote, for `npm` and `molten`: a script that runs the suites inside (`bash scripts/check.sh`), `npx jest` with no path, `pnpm test` and the scripts it does not
+  name (`npm run test:unit`) are not refused.
 
 ## Remote overflow
 

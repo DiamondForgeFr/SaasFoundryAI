@@ -138,7 +138,7 @@ le pipeline. `sf workflow show` et `sf status` affichent la liste effective et s
 
 **Les suites complètes passent par une file.** Plusieurs agents délégués dans un même clone lancent leurs suites complètes par `sf ci queue run` : au plus `modules.harness.tests.maxConcurrentFullRuns`
 à la fois (un par défaut), la validation locale lourde d'abord, et une exécution verte sur le même arbre propre est réutilisée au lieu d'être relancée. La file est faite de fichiers simples dans le
-répertoire Git du clone ; voir [`sf ci`](../cli/sf-ci.md).
+répertoire Git du clone, et le hook de garde refuse à un agent délégué une exécution complète lancée hors de la file, en nommant la forme avec file ; voir [`sf ci`](../cli/sf-ci.md).
 
 **L'endroit où tourne chaque sorte de travail de CI est déclaré.** `ci.placement` dans `.saasfoundry.json` dit, pour les tests de l'agent, la vérification « PR prête », les suites de nuit et les
 builds de release, s'ils tournent sur GitHub, sur cet ordinateur ou sur une machine que vous prêtez (`ci.resources`). Un projet qui n'enregistre rien tourne comme avant ; `sf ci placement` montre où
