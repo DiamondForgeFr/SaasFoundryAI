@@ -237,9 +237,26 @@ garde son nom, `local-ci-gate`.
 | Une machine pilotée par un exécuteur (`via` absent, ou `executor`)             | Les mêmes statuts                                               | L'exécuteur l'a publié depuis cette machine (`ran on <label>`)                         | La machine et la commande qui y lance les jobs                                |
 | `github`, ou une machine enregistrée comme runner auto-hébergé (`via: runner`) | Les vérifications obligatoires de la branche de base sur GitHub | GitHub la rapporte verte pour le commit de tête exact, et une exécution qui l'a validé | Le placement, la vérification et `gh workflow run <workflow> --ref <branche>` |
 
-Un `prReady` inutilisable (pas une chaîne, pas une ressource déclarée, une machine qui ne tient pas, un `ci` ou un `ci.placement` qui n'est pas un objet) se replie sur cet ordinateur, la porte la plus
-stricte, avec une ligne d'avertissement, et `sf ci placement` dit pourquoi. Un projet qui n'enregistre rien tourne comme avant le placement : les statuts de cet ordinateur, chaque ligne que la porte
-affichait inchangée. `--skip-local-ci "<raison>"` saute la porte placée quel que soit son mode, est tracé sur la pull request et reste à appliquer par le développeur.
+**La porte interroge le lecteur du placement, pas le manifeste seul.** Le manifeste garde la valeur qui a été enregistrée, et le lecteur (`sf ci placement --json`) est celui qui lui applique les
+contraintes de la CI. Le script lance cette commande dès que `.saasfoundry.json` a un bloc `ci` (sans lui, la vérification tourne là où elle tournait avant le placement, et rien n'est demandé). Tant
+que le lecteur signale que le placement enregistré ne tient plus face aux contraintes (une machine qui n'est plus de confiance, une vérification qu'aucune ressource ne peut porter : une anomalie
+d'état `state` de `sf ci placement`), la porte refuse, nomme ce que dit le lecteur et comment le corriger, et ne lit ni statut ni vérification : elle ne devine pas où la vérification devait tourner.
+
+```text
+✗ The pull-request-ready check cannot be checked on 3f2a9c1e (feature/42-work, PR #123): the placement recorded in .saasfoundry.json no longer holds against the constraints of the CI.
+    ci.placement.prReady is "mac-mini", which a constraint refuses (secrets-trusted: this work needs secrets, and mac-mini is not trusted): the pull-request-ready check runs on github.
+      Set ci.placement.prReady to github in .saasfoundry.json, or choose where the work runs with sf ci policy set fixed <resource>.
+  Run sf ci placement to see where each kind stands: the gate does not guess where the check was meant to run.
+```
+
+Un `prReady` inutilisable (pas une chaîne, pas une ressource déclarée, une machine qui ne tient pas, un `ci` ou un `ci.placement` qui n'est pas un objet), ou un lecteur qu'on ne peut pas interroger
+(aucune CLI trouvée, une commande qui échoue, une réponse que la porte ne connaît pas), se replie sur cet ordinateur, la porte la plus stricte, avec une ligne d'avertissement, et `sf ci placement` dit
+pourquoi. Un projet qui n'enregistre rien tourne comme avant le placement : les statuts de cet ordinateur, chaque ligne que la porte affichait inchangée. `--skip-local-ci "<raison>"` saute la porte
+placée quel que soit son mode, est tracé sur la pull request et reste à appliquer par le développeur.
+
+**Une pull request venue d'un fork n'atteint jamais la porte.** Son code vient de l'extérieur du projet : il ne tourne jamais sur cet ordinateur ni sur une machine prêtée à la CI, quoi que dise
+`ci.placement.prReady`. Une pull request de livraison vient de ce dépôt, et `ready-pr`, `draft-pr` et `local-ci-gate` s'arrêtent sur une autre (`delivery PR must come from this repository`) avant de
+lire le moindre statut ou la moindre vérification. Aucune preuve publiée depuis cet ordinateur ou depuis une machine prêtée n'est lue pour elle.
 
 #### Les statuts locaux
 

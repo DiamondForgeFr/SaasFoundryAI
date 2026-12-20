@@ -249,7 +249,7 @@ writes them (`sf ci placement` shows the result and why, `sf ci resources list` 
 - **`ci.placement` is authoritative only while `sf ci placement` reports no `state` issue.** The manifest keeps the resource it was written with, so a machine that stopped being trusted, or a need
   added since, leaves a recorded resource that a constraint now refuses. The reader reports it as an issue of kind `state` and shows where the work runs instead. A reader that routes work runs
   `sf ci placement --json`, takes `kinds[].resource` and `forkPullRequests`, and refuses to route when an issue has `"kind": "state"` or a resource is `null`; the raw `jq` above is for a look at the
-  manifest, not for a decision.
+  manifest, not for a decision. The pull-request-ready gate of the harness reads it this way, and refuses while the reader reports that the recorded placement no longer holds.
 - **Hard constraints** (`sf ci placement` names the one that moved a kind). A pull request from a fork of a public repository runs on GitHub-hosted runners only (the visibility is read from GitHub,
   and a repository that cannot be read is treated as public). A kind with `ci.needs.<kind>.secrets` set to `true` goes only to this computer, to a machine with `trusted: true`, or to GitHub when
   `ci.resources.github.trusted` is `true`; `local` always counts as trusted for secrets, and in a team it is whichever computer drives the ticket. A kind with a `platform` (and an `arch`) goes only to

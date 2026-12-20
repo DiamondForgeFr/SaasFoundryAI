@@ -76,13 +76,13 @@ Le `(gate: ...)` à côté de la vérification « PR prête » dit quelle vérif
 | `github`                                                          | `the required checks of the base branch on GitHub (ci.placement.prReady: github)`                  |
 | Une machine enregistrée comme runner auto-hébergé (`via: runner`) | `the required checks of the base branch on GitHub, run on mac-mini, a self-hosted runner (...)`    |
 
-Un placement que la porte ne peut pas utiliser montre les statuts locaux et dit pourquoi sur la même ligne. Voir
-[La porte de la pull request prête](/fr/workflow/github-integration#la-porte-de-la-pull-request-prete) pour ce que lit chaque porte et ce que nomme un refus. `sf status` et `sf workflow show`
-affichent la même ligne.
+Un placement que la porte ne peut pas utiliser montre les statuts locaux et dit pourquoi sur la même ligne. Un placement enregistré qui ne tient plus face aux contraintes de la CI montre
+`refused: ...` : la porte refuse tant qu'il n'est pas corrigé. Voir [La porte de la pull request prête](/fr/workflow/github-integration#la-porte-de-la-pull-request-prete) pour ce que lit chaque porte
+et ce que nomme un refus. `sf status` et `sf workflow show` affichent la même ligne.
 
 `--json` est versionné (`placementVersion`) et porte la politique, les ressources, les `needs` (besoins), ce que les contraintes ont lu (`context` : la visibilité et d'où elle vient, la plateforme de
 cet ordinateur), chaque sorte avec sa raison (sa `resource` vaut `null` quand aucune ressource ne peut la prendre), `forkPullRequests` (où tournent les PR d'un fork, ou `null`), le dépassement et les
-problèmes.
+problèmes. C'est ce que lit la porte de la pull request prête du harnais, plutôt que `ci.placement` dans le manifeste.
 
 ## Contraintes
 

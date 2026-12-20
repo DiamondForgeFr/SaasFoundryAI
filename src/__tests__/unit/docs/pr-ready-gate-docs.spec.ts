@@ -91,6 +91,26 @@ describe.each([
     expect(page).toContain('Placed on: this computer, and ci.overflow declares no usable target (ci.placement.prReady; sf ci placement shows it).')
   })
 
+  it('says the gate asks the reader of the placement, refuses while it reports a state issue, and the script prints the words of that refusal', () => {
+    const text = flat(file)
+    const gate = script()
+    expect(text).toContain('`sf ci placement --json`')
+    expect(text).toContain('`state`')
+    for (const words of [
+      'the placement recorded in .saasfoundry.json no longer holds against the constraints of the CI.',
+      'Run sf ci placement to see where each kind stands: the gate does not guess where the check was meant to run.'
+    ]) {
+      expect(page).toContain(words)
+      expect(gate).toContain(words)
+    }
+    expect(gate).toContain('ci placement --json')
+  })
+
+  it('says a pull request from a fork never reaches the gate, and the script refuses it with the words the page quotes', () => {
+    expect(flat(file)).toContain('delivery PR must come from this repository')
+    expect(script()).toContain('delivery PR must come from this repository')
+  })
+
   it('no longer says that what a status states is not compared with ci.overflow', () => {
     expect(flat(file)).not.toMatch(/not compared|ne compare pas cela/)
   })

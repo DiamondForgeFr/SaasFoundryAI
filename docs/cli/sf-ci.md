@@ -75,11 +75,13 @@ apply:
 | `github`                                                     | `the required checks of the base branch on GitHub (ci.placement.prReady: github)`                |
 | A machine registered as a self-hosted runner (`via: runner`) | `the required checks of the base branch on GitHub, run on mac-mini, a self-hosted runner (...)`  |
 
-A placement the gate cannot use shows the local statuses and says why on the same line. See [The pull-request-ready gate](/workflow/github-integration#the-pull-request-ready-gate) for what each gate
-reads and what a refusal names. `sf status` and `sf workflow show` print the same line.
+A placement the gate cannot use shows the local statuses and says why on the same line. A recorded placement that no longer holds against the constraints of the CI shows `refused: ...`: the gate
+refuses until it is fixed. See [The pull-request-ready gate](/workflow/github-integration#the-pull-request-ready-gate) for what each gate reads and what a refusal names. `sf status` and
+`sf workflow show` print the same line.
 
 `--json` is versioned (`placementVersion`) and carries the policy, the resources, the `needs`, what the constraints were read against (`context`: the visibility and where it came from, the platform of
 this computer), each kind with its reason (its `resource` is `null` when no resource can take it), `forkPullRequests` (where the pull requests from a fork run, or `null`), the overflow and the issues.
+It is what the pull-request-ready gate of the harness reads, rather than `ci.placement` in the manifest.
 
 ## Constraints
 
