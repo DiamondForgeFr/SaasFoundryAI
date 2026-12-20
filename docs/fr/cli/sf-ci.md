@@ -220,11 +220,11 @@ statuts locaux et la seconde comme les vérifications obligatoires de GitHub. Un
 
 **Le manifeste nomme une machine, il ne la localise ni ne la déverrouille jamais.** Il porte un label, une plateforme, un indicateur de confiance (les secrets peuvent-ils y aller) et ce que le
 propriétaire engage, et jamais une adresse, un nom d'hôte, un utilisateur, une clé ou un jeton : comment joindre la machine reste sur votre ordinateur, dans votre configuration SSH ou celle de
-l'exécuteur, jamais dans un dépôt que d'autres clonent. Le schéma refuse toute autre clé dans `ci.resources`, où qu'elle se trouve (à côté de `github`, `local` et `machines`, dans `github`, dans
-`local`, qui ne porte rien, dans une machine, dans son engagement ou dans l'une de ses fenêtres), et le lecteur en signale une (`sf ci placement`, `sf workflow validate`) par son nom, sans en répéter
-la valeur, et lit l'objet sans elle. Tant qu'une clé est signalée, `sf ci policy set` n'écrit rien, pour que la clé ne soit jamais réécrite avec le placement. Un label fait au plus 32 lettres et
-chiffres joints par un seul `_` ou `-`, jamais uniquement des chiffres, et n'a pas de point : un nom d'hôte ou une adresse ne peut donc pas en être un ; `github` et `local` sont réservés, quelle que
-soit la casse.
+l'exécuteur, jamais dans un dépôt que d'autres clonent. Le schéma refuse toute autre clé dans le bloc `ci`, où qu'elle se trouve (dans `ci` lui-même à côté de `resources`, `needs`, `policy`,
+`placement` et `overflow`, dans `ci.policy`, dans `ci.overflow`, dans un besoin, à côté de `github`, `local` et `machines`, dans `github`, dans `local`, qui ne porte rien, dans une machine, dans son
+engagement ou dans l'une de ses fenêtres), et le lecteur en signale une (`sf ci placement`, `sf workflow validate`) par son nom, sans en répéter la valeur, et lit l'objet sans elle. Tant qu'une clé
+est signalée, `sf ci policy set` n'écrit rien (sortie `2`), pour que la clé ne soit jamais réécrite avec le placement. Un label fait au plus 32 lettres et chiffres joints par un seul `_` ou `-`,
+jamais uniquement des chiffres, et n'a pas de point : un nom d'hôte ou une adresse ne peut donc pas en être un ; `github` et `local` sont réservés, quelle que soit la casse.
 
 `sf ci resources list` affiche les ressources déclarées et ce que chaque machine engage :
 
