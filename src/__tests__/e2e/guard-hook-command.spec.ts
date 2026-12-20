@@ -75,7 +75,17 @@ describe('the PreToolUse guard hook of .claude/settings.json, run through sh -c'
     ['sf workflow line land --stream skylode'],
     ['node bin/sf.js workflow line land 1.7.0'],
     ['sf workflow -- line land 1.7.0'],
-    ['sf agents -- delegation allow']
+    ['sf agents -- delegation allow'],
+    // #1471 — a full test run outside `sf ci queue run --`: the filter used to leave before Node started for every one of these
+    ['npm test'],
+    ['npm t'],
+    ['npm run test:pre-push'],
+    ['npm run test:full'],
+    ['npm run test:docker:normal'],
+    ['npm --prefix web test'],
+    ['timeout 3600 npm run test:full'],
+    ['molten ci run origin/feature/1471-x'],
+    ['molten --json ci run origin/feature/1471-x']
   ])('refuses %s in a worktree of an agent, and allows it from a primary checkout', (toolCommand) => {
     const refused = hook(payload(toolCommand, worktree))
     expect(refused.status).toBe(0)
@@ -119,7 +129,18 @@ describe('the PreToolUse guard hook of .claude/settings.json, run through sh -c'
         ['a line sync, a unicode escape', "sf workflow $'\\u006c'ine sync", 'never syncs the lines'],
         ['a line create, an octal escape in the verb', "sf workflow line $'\\143'reate --milestone 1.8.0", 'never creates a line'],
         ['a line move, a hex escape in the program word', "sf $'\\x77'orkflow line move 1439 1.8.0", 'never moves a ticket'],
-        ['a merge, a hex escape', "gh pr $'\\x6d'erge 12", 'never merges a pull request']
+        ['a merge, a hex escape', "gh pr $'\\x6d'erge 12", 'never merges a pull request'],
+        // #1471 — the full test run rule, written the ways a shell reads as the same words
+        ['a full test run, a quote pair in npm', "np''m test", 'never starts a full test run outside the queue'],
+        ['a full test run, npm in double quotes', '"npm" test', 'never starts a full test run outside the queue'],
+        ['a full test run, a quote pair in the command', "npm te''st", 'never starts a full test run outside the queue'],
+        ['a full test run, a backslash in the script', 'npm run test:pre\\-push', 'never starts a full test run outside the queue'],
+        ['a full test run, every word in single quotes', "'npm' 'run' 'test:full'", 'never starts a full test run outside the queue'],
+        ['a full test run, a quote pair in npm and the short form', "np''m t", 'never starts a full test run outside the queue'],
+        ['a full test run, a hex escape in npm', "$'\\x6e\\x70\\x6d' test", 'never starts a full test run outside the queue'],
+        ['a full test run, an octal escape in the command', "npm $'\\164'est", 'never starts a full test run outside the queue'],
+        ['the Molten pipeline, a quote pair in the verb', "molten ci ru''n origin/feature/1471-x", 'never starts a full test run outside the queue'],
+        ['the Molten pipeline, a backslash in the program', 'mol\\ten ci run origin/feature/1471-x', 'never starts a full test run outside the queue']
       ])('refuses %s in a worktree of an agent', (_name, toolCommand, said) => {
         const refused = hook(payload(toolCommand, worktree), { CLAUDE_PROJECT_DIR: ROOT }, ROOT, shell)
 
@@ -143,7 +164,7 @@ describe('the PreToolUse guard hook of .claude/settings.json, run through sh -c'
   })
 
   it.each([
-    ['npm test'],
+    ['npm run build'],
     ['git status --short'],
     ['grep -rn SF_WORKFLOW_BYPASS_PUSHED_GUARD src'],
     ['grep -- --skip-local-ci notes.md'],
@@ -155,7 +176,17 @@ describe('the PreToolUse guard hook of .claude/settings.json, run through sh -c'
     ['sf workflow line move 1439 1.8.0 --dry-run'],
     ['sf workflow line land 1.7.0 --dry-run'],
     ['sf workflow line list --json'],
-    ['sf workflow line gate freeze 1.6.0']
+    ['sf workflow line gate freeze 1.6.0'],
+    // #1471 — the queued form of a full test run is what the guard asks for: it never refuses it, and what only looks like a full run is allowed
+    ['sf ci queue run -- npm test'],
+    ['sf ci queue run --ticket 1471 -- npm run test:pre-push'],
+    ['sf ci queue run --ticket 1471 --stage local-ci -- molten ci run origin/feature/1471-x'],
+    ['node bin/sf.js ci queue run --ticket 1471 -- npm run test:full'],
+    ['sf ci queue status'],
+    ['npm run test:unit -- src/__tests__/unit/a.spec.ts'],
+    ['npm run test:docker:list'],
+    ['npm test --help'],
+    ['molten ci status']
   ])('stays silent on %s', (toolCommand) => {
     const result = hook(payload(toolCommand, worktree))
 
@@ -239,7 +270,7 @@ describe('the PreToolUse guard hook of .claude/settings.json, run through sh -c'
     it('stays silent on a quoted separator, a pipe, a redirection and a script file', () => {
       for (const toolCommand of [
         'git commit -m "a; b && c"',
-        'npm test 2>&1 | tail -20',
+        'npm run build 2>&1 | tail -20',
         'ls -la > out.txt 2>&1',
         'node bin/sf.js agents list',
         'node script.js -e x',
@@ -274,8 +305,13 @@ describe('the PreToolUse guard hook of .claude/settings.json, run through sh -c'
       }
 
       it.each([
-        ['a plain command', 'npm test'],
-        ['a piped command', 'npm test 2>&1 | tail -20'],
+        ['a plain command', 'npm run build'],
+        ['a piped command', 'npm run build 2>&1 | tail -20'],
+        // #1471 — `npm` and `molten` are not words of the full test run rule on their own
+        ['an install', 'npm install'],
+        ['a type check', 'npm run type-check'],
+        ['the status of the Molten CI', 'molten ci status'],
+        ['a message to a Molten session', 'molten agent send a-session "hello"'],
         ['a long pipeline', 'git log --oneline | grep fix | sort | uniq -c | head -5'],
         ['a redirection', 'ls -la > out.txt 2>&1'],
         ['a stderr redirection', 'cmd 2>/dev/null'],
@@ -332,7 +368,18 @@ describe('the PreToolUse guard hook of .claude/settings.json, run through sh -c'
         ['a bypass with a quote pair in a word', "SF_WORKFLOW_BYP''ASS_X=1 prog"],
         ['a security choice with a backslash in a word', 'sf secu\\rity scan keep'],
         ['an interpreter with a quote pair in its name', `no''de -e "x"`],
-        ['a word written with an ANSI-C escape', "sf workflow $'\\x6c'ine sync"]
+        ['a word written with an ANSI-C escape', "sf workflow $'\\x6c'ine sync"],
+        // #1471 — a full test run, and a command that only looks like one, which the guard allows after the start it costs
+        ['npm test', 'npm test'],
+        ['the short form of npm test', 'npm t'],
+        ['a script of the full runs', 'npm run test:pre-push'],
+        ['a prefix between npm and test', 'npm --prefix web test'],
+        ['the Molten pipeline', 'molten ci run origin/feature/1471-x'],
+        ['the queued form', 'sf ci queue run --ticket 1471 -- npm test'],
+        ['npm run test:unit, which the guard allows', 'npm run test:unit -- src/a.spec.ts'],
+        ['a quote pair in npm', "np''m test"],
+        ['a quote pair in the molten verb', "molten ci ru''n x"],
+        ['a hex escape in npm', "$'\\x6e\\x70\\x6d' test"]
       ])('starts it for %s', async (_name, toolCommand) => {
         expect(await starts(toolCommand)).toBe(true)
       })
