@@ -240,9 +240,26 @@ sets it), and the gate reads it, so the rule and the refusal always name the che
 | A machine an executor drives (`via` absent, or `executor`)                | The same statuses                                       | The executor published it from that machine (`ran on <label>`)                 | The machine and the command that runs the jobs there                     |
 | `github`, or a machine registered as a self-hosted runner (`via: runner`) | The required status checks of the base branch on GitHub | GitHub reports it green for the exact head, and a run that validated it        | The placement, the check and `gh workflow run <workflow> --ref <branch>` |
 
-A `prReady` that cannot be used (not a string, not a declared resource, a machine that does not hold, a `ci` or `ci.placement` that is not an object) falls back to this computer, the stricter gate,
-with one warning line, and `sf ci placement` says why. A project that records nothing runs as it did before the placement existed: the statuses of this computer, every line the gate printed unchanged.
-`--skip-local-ci "<reason>"` skips the placed gate whatever its mode, is recorded on the pull request, and stays the developer's to apply.
+**The gate asks the reader of the placement, not the manifest alone.** The manifest keeps the value that was recorded, and the reader (`sf ci placement --json`) is the one that applies the constraints
+of the CI to it. The script runs that command whenever `.saasfoundry.json` has a `ci` block (with none, the check runs where it ran before the placement existed, and nothing is asked). While the
+reader reports that the recorded placement no longer holds against the constraints (a machine that stopped being trusted, a check that no resource can take: a `state` issue of `sf ci placement`), the
+gate refuses, names what the reader says and how to fix it, and reads no status and no check: it does not guess where the check was meant to run.
+
+```text
+✗ The pull-request-ready check cannot be checked on 3f2a9c1e (feature/42-work, PR #123): the placement recorded in .saasfoundry.json no longer holds against the constraints of the CI.
+    ci.placement.prReady is "mac-mini", which a constraint refuses (secrets-trusted: this work needs secrets, and mac-mini is not trusted): the pull-request-ready check runs on github.
+      Set ci.placement.prReady to github in .saasfoundry.json, or choose where the work runs with sf ci policy set fixed <resource>.
+  Run sf ci placement to see where each kind stands: the gate does not guess where the check was meant to run.
+```
+
+A `prReady` that cannot be used (not a string, not a declared resource, a machine that does not hold, a `ci` or `ci.placement` that is not an object), or a reader that cannot be asked (no CLI found, a
+command that fails, an answer the gate does not know), falls back to this computer, the stricter gate, with one warning line, and `sf ci placement` says why. A project that records nothing runs as it
+did before the placement existed: the statuses of this computer, every line the gate printed unchanged. `--skip-local-ci "<reason>"` skips the placed gate whatever its mode, is recorded on the pull
+request, and stays the developer's to apply.
+
+**A pull request from a fork never reaches the gate.** Its code comes from outside the project, so it never runs on this computer or on a machine lent to the CI, whatever `ci.placement.prReady` says:
+a delivery pull request comes from this repository, and `ready-pr`, `draft-pr` and `local-ci-gate` stop on one (`delivery PR must come from this repository`) before they read any status or any check.
+No evidence published from this computer or from a lent machine is read for it.
 
 #### The local statuses
 
