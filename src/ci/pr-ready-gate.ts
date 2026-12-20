@@ -3,6 +3,7 @@ import { readMoltenCiJobs } from '../molten-pipeline'
 import type { CiMachineVia, CiResourceId, SaaSFoundryManifest } from '../types'
 import { isObject, type CiConfigIssue } from './config-issue'
 import { readCiPlacement, type CiPlacementReading } from './placement'
+import { localPlatformOf } from './repo-context'
 import { CI_MACHINE_VIA_DEFAULT, CI_RESOURCE_GITHUB, CI_RESOURCE_LOCAL } from './resources'
 
 /**
@@ -65,15 +66,15 @@ export interface PrReadyStateIssue {
 /** The paths of the issues of `readCiPlacement` that make the gate fall back to the local statuses. */
 const FALLBACK_PATHS = ['ci', 'ci.placement', 'ci.placement.prReady']
 
-/** The kind of an issue (`readCiPlacement` of #1416 says `state` or `shape`); an issue with no kind is a value that does not hold. */
-const isStateIssue = (issue: CiConfigIssue): boolean => (issue as { kind?: unknown }).kind === 'state'
+/** The kind of an issue: `state` says where the recorded placement stands against the constraints, anything else is a value that does not hold. */
+const isStateIssue = (issue: CiConfigIssue): boolean => issue.kind === 'state'
 
 /**
  * The gate the placement gives, with the statuses it requires when they are statuses. `manifest` is whatever was parsed from
  * `.saasfoundry.json`, and `reading` the placement read from it (what `sf ci placement --json` says), which a caller that read the
- * repository too (the visibility, the platform of this computer) passes in.
+ * repository too (the visibility) passes in. Without one, the placement is read against the platform of this computer, and no network.
  */
-export function resolvePrReadyGate(projectRoot: string, manifest: unknown, reading: CiPlacementReading = readCiPlacement(manifest)): PrReadyGate {
+export function resolvePrReadyGate(projectRoot: string, manifest: unknown, reading: CiPlacementReading = readCiPlacement(manifest, { context: { localPlatform: localPlatformOf() } })): PrReadyGate {
   const fallback = reading.issues.find((issue) => !isStateIssue(issue) && FALLBACK_PATHS.includes(issue.path))
   // a kind that no resource can take has no resource (`null`): the gate has nowhere to read it, and the reader says why in a state issue
   const placedOn = reading.placement.prReady as CiResourceId | null
@@ -84,7 +85,8 @@ export function resolvePrReadyGate(projectRoot: string, manifest: unknown, readi
   const overflow = reading.overflow?.to ?? null
   const manifestObject = isObject(manifest) ? (manifest as unknown as SaaSFoundryManifest) : null
   const stateIssues: PrReadyStateIssue[] = reading.issues.filter(isStateIssue).map(({ path, issue, remediation }) => ({ path, issue, remediation }))
-  if (placedOn === null) {
+  // the reader says why a kind has no resource in an issue of its own: the gate adds its own sentence only when the reader said nothing about the check
+  if (placedOn === null && !stateIssues.some((stateIssue) => stateIssue.path === 'ci.placement.prReady')) {
     stateIssues.push({
       path: 'ci.placement.prReady',
       issue: 'The pull-request-ready check cannot be placed: no resource can take it.',

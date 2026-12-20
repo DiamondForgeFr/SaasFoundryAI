@@ -865,6 +865,19 @@ esac
       expect(calls()).not.toContain('rules/branches')
     })
 
+    it('says it once when the reader already says why the check has no resource', async () => {
+      const unplaced = stateIssue(
+        'ci.placement.prReady',
+        'The pull-request-ready check cannot be placed: this work needs secrets, and no declared resource is trusted.',
+        'Declare a trusted machine in ci.resources.machines, then run sf ci policy set fixed <resource> again.'
+      )
+      await manifest(placed('github'), undefined, (placement) => reporting(unplaced)(puttingItOn(null)(placement)))
+      const result = await gate(forge([checkRun()]))
+      expect(result.code).not.toBe(0)
+      expect(result.stderr).toContain(`    ${unplaced.issue}\n      ${unplaced.remediation}\n`)
+      expect(result.stderr).not.toContain('no resource can take it')
+    })
+
     it('tells a value that does not hold (the local statuses are checked, with a warning) from a state issue (nothing is checked)', async () => {
       const shape = { ...stateIssue('ci.placement.prReady', 'ci.placement.prReady is 7, which is not a declared resource.', 'Set it.'), kind: 'shape' }
       await manifest(placed('local'), undefined, reporting(shape))

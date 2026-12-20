@@ -166,7 +166,7 @@ export async function placementCommand(options: { json?: boolean } = {}): Promis
     console.log(JSON.stringify(placementJson(reading, facts), null, 2))
     return
   }
-  console.log(placementLines(reading, prReadyGateSummary(resolvePrReadyGate(root, manifest)), facts).join('\n'))
+  console.log(placementLines(reading, prReadyGateSummary(resolvePrReadyGate(root, manifest, reading)), facts).join('\n'))
   if (reading.issues.length > 0) console.log(chalk.yellow(issueLines(reading.issues).join('\n')))
 }
 

@@ -2867,7 +2867,7 @@ resolve_pr_ready_placement() {
         | ($issues | map(select(.kind == "state"))) as $state
         | ([$issues[] | select(.kind != "state" and ((.path // "") | one_of(["ci", "ci.placement", "ci.placement.prReady"])))] | .[0]) as $fallback
         | (if ($k.resource | type) == "string" then $k.resource else null end) as $res
-        | (if $res == null then [{path: "ci.placement.prReady", issue: "The pull-request-ready check cannot be placed: no resource can take it.", remediation: "Run sf ci placement to see which constraint leaves it none."}] else [] end) as $unplaced
+        | (if $res == null and ($state | map(select(.path == "ci.placement.prReady")) | length) == 0 then [{path: "ci.placement.prReady", issue: "The pull-request-ready check cannot be placed: no resource can take it.", remediation: "Run sf ci placement to see which constraint leaves it none."}] else [] end) as $unplaced
         | ((if ($p.resources.machines | type) == "array" then $p.resources.machines else [] end) | map(select(type == "object" and .label == $res)) | .[0]) as $machine
         | (if $machine != null then ($machine.via // "executor") else "" end) as $via
         | (if ($p.overflow | type) == "object" and ($p.overflow.to | type) == "string" then $p.overflow.to else "" end) as $overflow
