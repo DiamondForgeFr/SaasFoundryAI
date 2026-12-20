@@ -25,7 +25,12 @@ describe.each([
     absence: 'absence means it needs nothing, so a project that declares nothing is placed exactly as before',
     neverRecorded: 'derived from the visibility of the repository and never recorded',
     unread: 'the repository is treated as public',
-    nothingWrites: 'No command writes `ci.needs` or `github.trusted`'
+    nothingWrites: 'No command writes `ci.needs` or `github.trusted`',
+    ownOnly: "**`ci.placement.prReady` is where the project's own pull requests run, and only those.**",
+    authoritative: '**`ci.placement` is authoritative only while `sf ci placement` reports no `state` issue.**',
+    refuse: 'refuses to route when an issue has `"kind": "state"` or a resource is `null`',
+    localTrusted: '`local` always counts as trusted for secrets',
+    pushRemote: 'named by its push remote'
   },
   {
     name: 'the French CLI page of sf ci',
@@ -37,9 +42,14 @@ describe.each([
     absence: "l'absence signifie qu'elle n'a besoin de rien : un projet qui ne déclare rien est donc placé exactement comme avant",
     neverRecorded: 'déduit de la visibilité du dépôt et jamais enregistré',
     unread: 'le dépôt est traité comme public',
-    nothingWrites: "Aucune commande n'écrit `ci.needs` ni `github.trusted`"
+    nothingWrites: "Aucune commande n'écrit `ci.needs` ni `github.trusted`",
+    ownOnly: "**`ci.placement.prReady` est l'endroit où tournent les PR propres du projet, et elles seules.**",
+    authoritative: '**`ci.placement` ne fait foi que tant que `sf ci placement` ne signale aucun problème `state`.**',
+    refuse: 'refuse d\'aiguiller quand un problème porte `"kind": "state"` ou qu\'une ressource vaut `null`',
+    localTrusted: '`local` compte toujours comme de confiance pour les secrets',
+    pushRemote: 'nommé par son remote de push'
   }
-])('$name', ({ file, heading, anchor, fork, unplaced, absence, neverRecorded, unread, nothingWrites }) => {
+])('$name', ({ file, heading, anchor, fork, unplaced, absence, neverRecorded, unread, nothingWrites, ownOnly, authoritative, refuse, localTrusted, pushRemote }) => {
   const page = read(file)
   const text = flat(file)
 
@@ -58,6 +68,22 @@ describe.each([
     expect(text).toContain(neverRecorded)
     expect(text).toContain(unread)
     expect(page).toContain('from a fork')
+  })
+
+  it("says ci.placement.prReady is the placement of the project's own pull requests only, and where to read where a fork's run", () => {
+    expect(text).toContain(ownOnly)
+    expect(page).toContain('`forkPullRequests`')
+  })
+
+  it('says ci.placement is authoritative only while no state issue is reported, and that a reader refuses to route on one', () => {
+    expect(text).toContain(authoritative)
+    expect(text).toContain(refuse)
+    expect(page).toContain('`sf ci placement --json`')
+  })
+
+  it('says the repository that is asked is the one the project pushes to, and that local counts as trusted for secrets', () => {
+    expect(text).toContain(pushRemote)
+    expect(text).toContain(localTrusted)
   })
 
   it('says what a kind needs is declared in ci.needs, that absence changes nothing, and that no command writes it', () => {
@@ -135,6 +161,25 @@ describe.each([
   it('says a fork of a public repository runs on GitHub-hosted runners, and that an unreadable repository is public', () => {
     expect(text).toContain('runs on GitHub-hosted runners only')
     expect(text).toContain('treated as public')
+  })
+
+  it('says ci.placement.prReady is the placement of the own pull requests only: a fork never follows it, and the fork row is read from sf ci placement --json', () => {
+    expect(text).toContain("**`ci.placement.prReady` is the placement of the project's own pull requests only.**")
+    expect(text).toContain('always runs on GitHub-hosted runners, whatever is recorded')
+    expect(text).toContain('never written to the manifest')
+    expect(text).toContain('`forkPullRequests`')
+    expect(text).toContain('never from `ci.placement.prReady`')
+  })
+
+  it('says ci.placement is authoritative only while sf ci placement reports no state issue, and what a reader that routes work does', () => {
+    expect(text).toContain('**`ci.placement` is authoritative only while `sf ci placement` reports no `state` issue.**')
+    expect(text).toContain('`sf ci placement --json`')
+    expect(text).toContain('refuses to route when an issue has `"kind": "state"` or a resource is `null`')
+  })
+
+  it('says local always counts as trusted for secrets, and in a team it is whichever computer drives the ticket', () => {
+    expect(text).toContain('`local` always counts as trusted for secrets')
+    expect(text).toContain('whichever computer drives the ticket')
   })
 })
 

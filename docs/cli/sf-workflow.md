@@ -109,7 +109,10 @@ and the milestone and stream patterns of `workflow.branchNaming`): the CLI reads
 overflows" and every CI job stays on this computer ([statuses from a remote run](/workflow/github-integration#statuses-from-a-remote-run)). The rest of the `ci` block (`resources`, `needs`, `policy`
 and `placement`) is reported in the same words as by `sf ci placement`, once, with or without a `workflow` block: a value that does not hold is read as the default of its kind
 ([`sf ci`](/cli/sf-ci#placement)). A kind of work that the [hard constraints](/cli/sf-ci#constraints) leave no resource to run on, and a recorded placement that is no longer what they give, are
-reported there too, with what to declare or to record again. The validation reads the platform of the computer it runs on and asks GitHub nothing.
+reported there too, with what to declare or to record again. The validation reads the platform of the computer it runs on and asks GitHub nothing. So its answer can depend on the computer: a kind that
+names a platform and is placed on `local` meets that platform only on a computer that has it, and is reported on another one (a CI runner, a teammate's machine); place such a kind on GitHub or on a
+declared machine to get the same answer everywhere. That the pull requests from a fork have nowhere to run is a finding of `sf ci placement` alone, which is the one that reads the visibility of the
+repository.
 
 ### Switching templates (`use`)
 

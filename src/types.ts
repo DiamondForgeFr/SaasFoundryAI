@@ -336,8 +336,11 @@ export interface CiConfig {
   needs?: Partial<Record<CiKind, CiKindNeeds>>
   policy?: CiPolicy
   /**
-   * For each kind of work, the resource it runs on: the placement as resolved (a kind that a constraint moved is recorded where it was moved
-   * to). Read by the bash gate with jq (`.ci.placement.prReady // "local"`).
+   * For each kind of the project's own work, the resource it runs on: the placement as resolved (a kind that a constraint moved is recorded where
+   * it was moved to). It is the placement of the project's own pull requests only: a pull request from a fork of a public repository always runs on
+   * GitHub-hosted runners, whatever is recorded here (the reading derives that, `forkPullRequests`, and never records it). It is authoritative only
+   * while `sf ci placement` reports no issue of kind `state`: a recorded resource that a constraint now refuses stays in the manifest until
+   * `sf ci policy set` records the placement again. A reader that routes work takes the resolved resources from `sf ci placement --json`.
    */
   placement?: Partial<Record<CiKind, CiResourceId>>
   overflow?: CiOverflow

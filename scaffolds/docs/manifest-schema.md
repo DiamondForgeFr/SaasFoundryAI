@@ -25,8 +25,8 @@ jq -r '.workflow.branchNaming.stream // "stream/{name}"'      .saasfoundry.json 
 # CI overflow — absent means nothing overflows (see "CI overflow" below)
 jq -c '.ci.overflow // null'                                  .saasfoundry.json  # { "to": "github", "when": "loaded" }: where the jobs may go when this computer is loaded
 
-# CI placement — absent means the default shown (see "CI placement" below)
-jq -r '.ci.placement.prReady // "local"'                      .saasfoundry.json  # github | local | <machine label>: where the pull-request-ready check runs
+# CI placement — absent means the default shown (see "CI placement" below); trust it only while `sf ci placement` reports no "state" issue
+jq -r '.ci.placement.prReady // "local"'                      .saasfoundry.json  # github | local | <machine label>: where the check of the project's own pull requests runs (a fork's never follow it)
 jq -r '.ci.placement.agentTests // "local"'                   .saasfoundry.json  # where an agent's tests run while it codes
 jq -r '.ci.placement.nightly // "github"'                     .saasfoundry.json  # where the nightly full suites run
 jq -r '.ci.placement.release // "github"'                     .saasfoundry.json  # where the release builds run
@@ -226,7 +226,7 @@ writes them (`sf ci placement` shows the result and why, `sf ci resources list` 
 | `ci.needs.<kind>`                                             | `{ secrets?, platform?, arch? }`                   | no need                              | What a kind of work needs of the resource it runs on: secrets, a platform (`linux`, `macos`, `windows`), an architecture (`x64`, `arm64`) |
 | `ci.policy.mode`                                              | `fixed`, `auto`                                    | `fixed`                              | How the placement is chosen. The schema accepts `auto`; the CLI refuses it until a later release                                          |
 | `ci.policy.resource`                                          | `github`, `local`, a declared machine label        | none                                 | The resource every kind of work runs on under `fixed`                                                                                     |
-| `ci.placement.agentTests`, `.prReady`, `.nightly`, `.release` | `github`, `local`, a declared machine label        | `local`, `local`, `github`, `github` | Where each kind of work runs                                                                                                              |
+| `ci.placement.agentTests`, `.prReady`, `.nightly`, `.release` | `github`, `local`, a declared machine label        | `local`, `local`, `github`, `github` | Where each kind of the project's own work runs. A fork's pull requests never follow it                                                    |
 
 - **Absent means the default of its kind.** The defaults are what the project did before the placement existed: the agent's tests and the pull-request-ready check on this computer, the nightly suites
   and the release builds on GitHub. `sf new` and `sf update` record them (migration `005-declare-ci-placement`, manifest version 5), and a manifest that has not been migrated yet reads the same
@@ -240,13 +240,20 @@ writes them (`sf ci placement` shows the result and why, `sf ci resources list` 
   machine, in its commitment and in a window of it.
 - **A label** is at most 32 letters and digits joined by one `_` or `-`, never only digits, and has no dot: a host name or an address cannot be one. `github` and `local` are reserved whatever the
   case, and two labels that differ only by case are the same label.
+- **`ci.placement.prReady` is the placement of the project's own pull requests only.** A pull request from a fork of a public repository always runs on GitHub-hosted runners, whatever is recorded:
+  that rule is derived from the visibility of the repository on every read and never written to the manifest. `sf ci placement --json` says where those pull requests run (`forkPullRequests`), and a
+  reader that routes `pull_request` jobs takes it from there, never from `ci.placement.prReady`.
+- **`ci.placement` is authoritative only while `sf ci placement` reports no `state` issue.** The manifest keeps the resource it was written with, so a machine that stopped being trusted, or a need
+  added since, leaves a recorded resource that a constraint now refuses. The reader reports it as an issue of kind `state` and shows where the work runs instead. A reader that routes work runs
+  `sf ci placement --json`, takes `kinds[].resource` and `forkPullRequests`, and refuses to route when an issue has `"kind": "state"` or a resource is `null`; the raw `jq` above is for a look at the
+  manifest, not for a decision.
 - **Hard constraints** (`sf ci placement` names the one that moved a kind). A pull request from a fork of a public repository runs on GitHub-hosted runners only (the visibility is read from GitHub,
   and a repository that cannot be read is treated as public). A kind with `ci.needs.<kind>.secrets` set to `true` goes only to this computer, to a machine with `trusted: true`, or to GitHub when
-  `ci.resources.github.trusted` is `true`. A kind with a `platform` (and an `arch`) goes only to a resource that has it. **Absent means no need**: a project that declares no need is placed exactly as
-  before, and `ci.needs` and `ci.resources.github.trusted` are written by hand only, no command writes them. The placement the manifest records is the one resolved with these constraints, so
-  `ci.placement` can name a resource other than the policy's when a constraint moved a kind. The schema and the reader do not run the same checks here: the schema holds the shape of `ci.needs` (the
-  four kinds, the three keys, their values), while the reader also reports a recorded value that is no longer what the constraints give (an issue of its own that never stops `sf ci policy set`), and a
-  kind no resource can take, which is placed on none.
+  `ci.resources.github.trusted` is `true`; `local` always counts as trusted for secrets, and in a team it is whichever computer drives the ticket. A kind with a `platform` (and an `arch`) goes only to
+  a resource that has it. **Absent means no need**: a project that declares no need is placed exactly as before, and `ci.needs` and `ci.resources.github.trusted` are written by hand only, no command
+  writes them. The placement the manifest records is the one resolved with these constraints, so `ci.placement` can name a resource other than the policy's when a constraint moved a kind. The schema
+  and the reader do not run the same checks here: the schema holds the shape of `ci.needs` (the four kinds, the three keys, their values), while the reader also reports a recorded value that is no
+  longer what the constraints give (an issue of its own that never stops `sf ci policy set`), and a kind no resource can take, which is placed on none.
 - **A value that does not hold.** The CLI does not run the schema when it reads the manifest: a value that does not hold is reported (`sf ci placement`, `sf workflow validate`, with its remediation)
   and read as the default of its kind, and the stricter gate stays on this computer. A block that is not an object, or a machine that does not hold, is reported whole and never half-read. A key of a
   machine that the schema does not know, and so is a key of `ci.resources`, `github`, `local`, a commitment or a window of it, is reported by its name, never its value (it may be a secret): the object

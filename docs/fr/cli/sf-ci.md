@@ -83,7 +83,14 @@ placement montré et écrit est celui où aucune d'elles n'est enfreinte. Chacun
 
 **La ligne du fork.** Les PR d'un fork ne sont pas une sorte de travail que l'on place : c'est la vérification « PR prête » exécutée sur du code qui n'est pas le vôtre. `sf ci placement` montre où
 elles tournent à côté de cette vérification (`from a fork`), déduit de la visibilité du dépôt et jamais enregistré. Il ne montre rien sur un dépôt privé ou interne, et rien quand la vérification
-tourne déjà sur GitHub. Quand la visibilité ne peut pas être lue (pas de `gh`, pas de remote, pas d'accès, pas de réponse en dix secondes), le dépôt est traité comme public : la lecture sûre.
+tourne déjà sur GitHub. Quand la visibilité ne peut pas être lue (pas de `gh`, pas de remote, pas d'accès, pas de réponse en dix secondes), le dépôt est traité comme public : la lecture sûre. Le dépôt
+interrogé est celui vers lequel le projet pousse, nommé par son remote de push (jamais celui que `gh` choisirait par défaut, qui dans un fork peut être l'amont) ; un remote de push qui n'est pas un
+dépôt GitHub ne donne lieu à aucune question.
+
+**`ci.placement.prReady` est l'endroit où tournent les PR propres du projet, et elles seules.** Une PR d'un fork d'un dépôt public tourne toujours sur les runners hébergés par GitHub, quoi qu'il soit
+enregistré : la règle est déduite à chaque lecture et jamais écrite dans le manifeste, si bien qu'un script qui aiguille les jobs `pull_request` doit prendre la ligne du fork dans
+`sf ci placement --json` (`forkPullRequests`), jamais dans `ci.placement.prReady`. Quand la vérification a besoin de secrets et que GitHub ne les garde pas, la ligne du fork vaut `none` et le
+placement le dit par un problème à part : ces PR n'ont nulle part où tourner, et c'est `ci.resources.github.trusted` ou `ci.needs.prReady.secrets` qu'il faut changer.
 
 **Ce dont une sorte a besoin** se déclare dans `ci.needs`, par sorte de travail, et l'absence signifie qu'elle n'a besoin de rien : un projet qui ne déclare rien est donc placé exactement comme avant
 :
@@ -96,8 +103,8 @@ tourne déjà sur GitHub. Quand la visibilité ne peut pas être lue (pas de `gh
 
 `secrets` vaut `true` quand le travail utilise des secrets (un certificat de signature, une clé), `platform` vaut `linux`, `macos` ou `windows`, et `arch` vaut `x64` ou `arm64`.
 `ci.resources.github.trusted` dit que le projet garde les secrets de ses jobs dans les secrets chiffrés de GitHub ; l'absence signifie non, si bien qu'un job qui utilise des secrets ne va sur GitHub
-que par un choix que vous avez enregistré. Aucune commande n'écrit `ci.needs` ni `github.trusted` : ce sont des déclarations sur votre projet, que vous faites dans `.saasfoundry.json`, et
-`sf workflow validate` les vérifie.
+que par un choix que vous avez enregistré. `local` compte toujours comme de confiance pour les secrets : c'est votre propre ordinateur, ce qui dans une équipe veut dire celui qui conduit le ticket.
+Aucune commande n'écrit `ci.needs` ni `github.trusted` : ce sont des déclarations sur votre projet, que vous faites dans `.saasfoundry.json`, et `sf workflow validate` les vérifie.
 
 **Où va une sorte quand une contrainte refuse sa ressource.** Une seule recherche, quelles que soient les contraintes : la première ressource qui les satisfait toutes l'emporte. Elle regarde d'abord
 où la contrainte qui refuse envoie (GitHub, pour les PR d'un fork), puis les machines que vous avez déclarées, dans l'ordre, puis GitHub. Elle ne choisit jamais cet ordinateur, qui est l'endroit où
@@ -120,6 +127,10 @@ Le manifeste enregistre le placement tel qu'il est résolu, et `sf ci placement`
 contraintes donnent (une machine a cessé d'être de confiance, un besoin a été ajouté) est signalée par un problème à part, montrée là où les contraintes la mettent maintenant, et `sf ci policy set`
 l'enregistre de nouveau. Un tel problème décrit l'état du manifeste, il n'arrête donc jamais cette commande ; un problème sur un `ci.needs`, un `ci.resources` ou un `ci.policy` qui n'est pas valide,
 si.
+
+**`ci.placement` ne fait foi que tant que `sf ci placement` ne signale aucun problème `state`.** Tant que `sf ci policy set` ne l'a pas enregistré de nouveau, le manifeste garde la ressource avec
+laquelle il a été écrit, qu'une contrainte refuse maintenant. Un script qui aiguille du travail lance `sf ci placement --json`, y prend `kinds[].resource` et `forkPullRequests`, et refuse d'aiguiller
+quand un problème porte `"kind": "state"` ou qu'une ressource vaut `null`. Lire `.ci.placement` avec `jq` sert à regarder le manifeste, pas à décider.
 
 ## Politique
 
