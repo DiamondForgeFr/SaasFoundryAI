@@ -6,6 +6,8 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
 
+import { installPlacementCli, placementCliEnv, writePlacement } from '../../helpers/placement-cli'
+
 const exec = promisify(execFile)
 const CLI = path.resolve(__dirname, '../../../../.claude/skills/sf-tool-github-projects/github-projects-cli.sh')
 const AGENT_CONTEXT = 'AI testing / Local CI'
@@ -57,21 +59,22 @@ describe('github-projects-cli local CI gate: where each status ran (#1456)', () 
     })
   // `localCi` is the list the gate requires: null leaves it out, so that the agent's own status is the one required. `extra` replaces the
   // `ci` block, which declares the overflow `github` unless a test says otherwise.
-  const manifest = async (extra: Record<string, unknown> = {}, localCi: unknown = { requiredStatuses: ['local-unit', 'local-lint'] }) =>
-    writeFile(
-      path.join(work, '.saasfoundry.json'),
-      JSON.stringify({
-        workflow: {
-          workingBranch: 'develop',
-          prTargetBranch: 'develop',
-          releaseBranch: 'master',
-          branchNaming: { feature: 'feature/{N}-{description}', fix: 'fix/{N}-{description}', release: 'rc-{version}' },
-          ...(localCi === null ? {} : { localCi })
-        },
-        ci: { overflow: { to: 'github', when: 'loaded' } },
-        ...extra
-      })
-    )
+  const manifest = async (extra: Record<string, unknown> = {}, localCi: unknown = { requiredStatuses: ['local-unit', 'local-lint'] }) => {
+    const content = {
+      workflow: {
+        workingBranch: 'develop',
+        prTargetBranch: 'develop',
+        releaseBranch: 'master',
+        branchNaming: { feature: 'feature/{N}-{description}', fix: 'fix/{N}-{description}', release: 'rc-{version}' },
+        ...(localCi === null ? {} : { localCi })
+      },
+      ci: { overflow: { to: 'github', when: 'loaded' } },
+      ...extra
+    }
+    await writeFile(path.join(work, '.saasfoundry.json'), JSON.stringify(content))
+    // the gate reads the placement through the CLI of the project, which answers with what the reader says of this manifest
+    writePlacement(root, content)
+  }
   const ok = (context: string, description?: string | null): Published => ({ context, state: 'success', ...(description === undefined ? {} : { description }) })
 
   async function run(args: string[], changes: NodeJS.ProcessEnv = {}) {
@@ -110,9 +113,11 @@ esac
 `
     writeFileSync(path.join(root, 'bin', 'gh'), gh)
     chmodSync(path.join(root, 'bin', 'gh'), 0o755)
+    installPlacementCli(path.join(root, 'bin'))
     env = {
       ...process.env,
       PATH: `${path.join(root, 'bin')}:${process.env.PATH}`,
+      ...placementCliEnv(root),
       GH_REPO: 'FakeOrg/FakeRepo',
       GIT_CONFIG_GLOBAL: '/dev/null',
       GIT_CONFIG_NOSYSTEM: '1',
