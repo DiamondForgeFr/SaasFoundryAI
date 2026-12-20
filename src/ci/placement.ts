@@ -1,6 +1,9 @@
 import { plainText } from '../lines/render'
-import type { CiConfig, CiKind, CiOverflow, CiPolicy, CiPolicyMode, CiResourceId } from '../types'
-import { isObject, orList, shown, type CiConfigIssue } from './config-issue'
+import type { CiConfig, CiKind, CiKindNeeds, CiOverflow, CiPolicy, CiPolicyMode, CiResourceId } from '../types'
+import { CI_CONSTRAINTS, type PlacementConstraint, type PlacementContext } from './constraints'
+import { andList, isObject, orList, shown, type CiConfigIssue } from './config-issue'
+import { CI_KIND_LABELS, CI_KINDS } from './kinds'
+import { readCiNeeds } from './needs'
 import { readCiOverflow } from './overflow'
 import { CI_RESOURCE_GITHUB, CI_RESOURCE_LOCAL, declaredResourceIds, readCiResources, type CiResourcesReading } from './resources'
 
@@ -10,25 +13,24 @@ import { CI_RESOURCE_GITHUB, CI_RESOURCE_LOCAL, declaredResourceIds, readCiResou
  * `sf ci policy set fixed <resource>` puts every kind on one resource, whatever the visibility of the repository. `auto`, where the
  * placement follows the repository and the machines, comes with the next release and is refused by the CLI.
  *
+ * **The hard constraints (#1416, FR-CIP-002)** win over any policy: a pull request from a fork of a public repository never runs on a lent
+ * machine or on this computer, a job that uses secrets runs only where they may go, a platform-bound job runs only on its platform
+ * (`constraints.ts`). `resolvePlacement` is the one function that applies them, and `ci.placement` records the placement **as resolved**: a kind
+ * that a constraint moved is recorded where it was moved to, so that a reader of the manifest (the bash gate, a workflow) reads what runs without
+ * evaluating a constraint. The reader re-derives the reason, so that `sf ci placement` still names the constraint that moved a kind.
+ *
  * **Absence is today's behaviour** (AC-3), which is a map and not one resource: the agent's tests while coding and the pull-request-ready
  * check run on this computer, the nightly full suites and the release builds run on GitHub. The block is optional and so is each key of it,
  * so a project that `sf update` has not reached, a hand edit and the bash gate still meet its absence. Migration 005 records the default so
- * that the developer sees it where it is changed; the three writers (the migration, `sf new` and legacy adoption) share `defaultCiBlock`.
+ * that the developer sees it where it is changed; the three writers (the migration, `sf new` and legacy adoption) share `defaultCiBlock`. With
+ * no `ci.needs` no constraint but the one on fork pull requests applies, so a kind never moves.
  *
  * Like `readCiOverflow`, the reader never throws: a block that does not hold is reported in `issues` and read as the default, which keeps the
  * pull-request-ready check on this computer, the stricter gate.
  */
 
-/** The kinds of work, in the order they are shown. */
-export const CI_KINDS: readonly CiKind[] = ['agentTests', 'prReady', 'nightly', 'release']
-
-/** How a kind is named to the developer. */
-export const CI_KIND_LABELS: Readonly<Record<CiKind, string>> = {
-  agentTests: 'agent tests while coding',
-  prReady: 'pull-request-ready check',
-  nightly: 'nightly full suites',
-  release: 'release builds'
-}
+export { CI_KIND_LABELS, CI_KINDS }
+export type { PlacementConstraint, PlacementContext }
 
 /** Where each kind ran before the placement existed: the one value migration 005, `sf new`, legacy adoption and the readers all use. */
 export const DEFAULT_CI_PLACEMENT: Readonly<Record<CiKind, CiResourceId>> = {
@@ -43,12 +45,15 @@ export const CI_POLICY_MODES: readonly CiPolicyMode[] = ['fixed', 'auto']
 /** The reason a placement is shown with when nobody chose it. */
 const AS_BEFORE = 'as before the placement existed'
 
-/** The `ci` keys the default records, in this order. `overflow` is not among them: absent, nothing overflows. */
+/** How the pull requests from a fork are named in a view: they are not a kind of work, they are the pull-request-ready check of another origin. */
+export const FORK_PR_LABEL = 'from a fork'
+
+/** The `ci` keys the default records, in this order. `overflow` and `needs` are not among them: absent, nothing overflows and nothing is needed. */
 export function defaultCiBlock(): Required<Pick<CiConfig, 'resources' | 'policy' | 'placement'>> {
   return { resources: { github: {}, local: {} }, policy: { mode: 'fixed' }, placement: { ...DEFAULT_CI_PLACEMENT } }
 }
 
-/** Why a kind runs where it does: the policy, the default, or (from #1416) the constraint that forced it. */
+/** Why a kind runs where it does: the policy, the default, the constraint that forced it, or the constraint that left it no resource. */
 export interface PlacementReason {
   type: 'policy' | 'default' | 'constraint' | 'unplaced'
   detail: string
@@ -62,56 +67,86 @@ export interface PlacedKind {
   reason: PlacementReason
 }
 
-/** What a constraint may look at about the repository (#1416 fills it in). */
-export interface PlacementContext {
-  visibility?: 'public' | 'private' | 'internal'
-  isForkPr?: boolean
+/** The constraints that refuse a resource for a kind, each with its reason, in the order of the constraints. */
+function refusals(kind: CiKind, resource: CiResourceId, context: PlacementContext, constraints: readonly PlacementConstraint[]): { id: string; reason: string }[] {
+  const refused: { id: string; reason: string }[] = []
+  for (const constraint of constraints) {
+    const verdict = constraint.check(kind, resource, context)
+    if (verdict !== undefined && !verdict.ok) refused.push({ id: constraint.id, reason: verdict.reason })
+  }
+  return refused
 }
 
-export interface ConstraintVerdict {
-  /** The resource the kind goes to instead, or `null` when none can take it. */
-  resource: CiResourceId | null
-  reason: string
+/** The first constraint that refuses `resource` for `kind`, or `undefined` when none does. */
+export function firstRefusal(
+  kind: CiKind,
+  resource: CiResourceId,
+  context: PlacementContext,
+  constraints: readonly PlacementConstraint[] = CI_CONSTRAINTS
+): { id: string; reason: string } | undefined {
+  return refusals(kind, resource, context, constraints)[0]
 }
 
 /**
- * A hard constraint on a placement (#1416: a release that needs secrets never goes to a machine that is not trusted, a pull request from a
- * fork never runs on this computer). `apply` says nothing (`undefined`) when the constraint does not concern the kind. #1415 resolves with
- * none, and leaves the seam.
+ * Where a kind goes when a constraint refuses its resource. A constraint that names where it sends work (`targets`) decides the candidates
+ * (the intersection of the targets of every constraint that refused). Otherwise they are the machines the project declares, in the order
+ * declared, then GitHub: **never this computer**, because a constraint never moves work onto the computer the agents work on.
  */
-export interface PlacementConstraint {
-  id: string
-  apply(kind: CiKind, resource: CiResourceId, context: PlacementContext): ConstraintVerdict | undefined
+function candidatesFor(kind: CiKind, refused: readonly PlacementConstraint[], context: PlacementContext): CiResourceId[] {
+  const named = refused.map((constraint) => constraint.targets?.(kind, context)).filter((targets): targets is CiResourceId[] => targets !== undefined)
+  if (named.length > 0) return named.reduce((common, targets) => common.filter((candidate) => targets.includes(candidate)))
+  return [...(context.resources?.machines ?? []).map((machine) => machine.label), CI_RESOURCE_GITHUB]
 }
 
-/** Apply the constraints, in order, to a wanted placement: the one function that decides where a kind runs and why. */
+function resolveKind(placed: PlacedKind, context: PlacementContext, constraints: readonly PlacementConstraint[]): PlacedKind {
+  if (placed.resource === null) return placed
+  const from = placed.resource
+  const refused = refusals(placed.kind, from, context, constraints)
+  if (refused.length === 0) return placed
+  const first = refused[0]
+  const refusing = constraints.filter((constraint) => refused.some((verdict) => verdict.id === constraint.id))
+  const to = candidatesFor(placed.kind, refusing, context).find((candidate) => candidate !== from && refusals(placed.kind, candidate, context, constraints).length === 0)
+  if (to !== undefined) return { ...placed, resource: to, reason: { type: 'constraint', detail: `${first.id}: ${first.reason}; moved from ${from}` } }
+  const requires = constraints.map((constraint) => constraint.requires?.(placed.kind, context)).filter((text): text is string => text !== undefined)
+  const meets = requires.length > 0 ? `no declared resource is ${andList(requires)}` : 'no declared resource meets it'
+  return { ...placed, resource: null, reason: { type: 'unplaced', detail: `${first.id}: ${first.reason}; ${meets}` } }
+}
+
+/**
+ * Apply the constraints to a wanted placement: the one function that decides where a kind runs and why. A kind whose resource satisfies every
+ * constraint stays. One that a constraint refuses goes to the first candidate that satisfies **all** of them (so that a move made for one
+ * constraint can never land on a resource that breaks another), with the constraint as its reason, or is left with no resource and the reason
+ * says why.
+ */
 export function resolvePlacement(wanted: readonly PlacedKind[], context: PlacementContext = {}, constraints: readonly PlacementConstraint[] = []): PlacedKind[] {
-  return wanted.map((placed) => {
-    let current = placed
-    for (const constraint of constraints) {
-      if (current.resource === null) break
-      const verdict = constraint.apply(current.kind, current.resource, context)
-      if (verdict === undefined || verdict.resource === current.resource) continue
-      current =
-        verdict.resource === null
-          ? { ...current, resource: null, reason: { type: 'unplaced', detail: verdict.reason } }
-          : { ...current, resource: verdict.resource, reason: { type: 'constraint', detail: verdict.reason } }
-    }
-    return current
-  })
+  return wanted.map((placed) => resolveKind(placed, context, constraints))
 }
 
 export interface CiPlacementReading {
   /** `manifest` when `ci` records resources, a policy or a placement, `default` when it records none of them. */
   source: 'manifest' | 'default'
   resources: CiResourcesReading
+  /** What each kind needs (`ci.needs`): the kinds that state a need. */
+  needs: Partial<Record<CiKind, CiKindNeeds>>
   policy: CiPolicy
-  /** For each kind, the resource it runs on: the recorded value when it holds, else the default. */
-  placement: Record<CiKind, CiResourceId>
+  /** For each kind, the resource it runs on once the constraints are applied, or `null` when none can take it. A reader never reads a resource for a kind that has none. */
+  placement: Record<CiKind, CiResourceId | null>
   kinds: PlacedKind[]
+  /**
+   * Where a pull request from a fork of the repository runs, when it is not where the pull-request-ready check runs: the fork rule moves it to
+   * GitHub-hosted runners (or leaves it no resource). `null` when the check already runs there, or when the repository is known not to be public.
+   * Derived, never recorded.
+   */
+  forkPullRequests: PlacedKind | null
   overflow: CiOverflow | null
-  /** Every value that does not hold, in `ci.resources`, `ci.policy`, `ci.placement` and `ci.overflow`, in that order. */
+  /** Every value that does not hold, in `ci.resources`, `ci.needs`, `ci.policy`, `ci.placement` and `ci.overflow`, in that order, with where the placement stands against the constraints. */
   issues: CiConfigIssue[]
+}
+
+/** What `readCiPlacement` takes beside the manifest: what is read where the placement is read, and the constraints to apply (the hard ones by default). */
+export interface CiPlacementOptions {
+  context?: PlacementContext
+  constraints?: readonly PlacementConstraint[]
 }
 
 /** The policy a manifest records, and what in it does not hold. */
@@ -193,15 +228,42 @@ function readRecordedPlacement(ci: Record<string, unknown>, declared: readonly s
   return recorded
 }
 
+/** What to do when no declared resource can take a kind: the sentence that follows "Declare". */
+export function unplacedRemediation(kind: CiKind, context: PlacementContext): string {
+  const need = context.needs?.[kind]
+  const machine = ['a', need?.secrets === true ? 'trusted' : '', need?.platform ?? '', need?.arch ?? '', 'machine in ci.resources.machines'].filter((word) => word !== '').join(' ')
+  const github = need?.secrets === true ? ', or set ci.resources.github.trusted to true when the secrets are kept in GitHub' : ''
+  return `Declare ${machine}${github}`
+}
+
+/**
+ * Where a pull request from a fork runs, when it is not where the pull-request-ready check runs: the check resolved again as the check of a pull
+ * request from a fork. `null` when the check already runs there (on GitHub, or the repository is known not to be public) or runs nowhere.
+ */
+function forkPullRequestsOf(kinds: readonly PlacedKind[], facts: PlacementContext, constraints: readonly PlacementConstraint[]): PlacedKind | null {
+  const prReady = kinds.find((placed) => placed.kind === 'prReady')
+  if (prReady === undefined || prReady.resource === null || prReady.resource === CI_RESOURCE_GITHUB) return null
+  const [forked] = resolvePlacement([{ ...prReady, label: FORK_PR_LABEL }], { ...facts, isForkPr: true }, constraints)
+  return forked.resource === prReady.resource ? null : forked
+}
+
+/** A state issue: where the recorded placement stands against the constraints. It never blocks `sf ci policy set`, which is what fixes it. */
+function stateIssue(path: string, issue: string, remediation: string): CiConfigIssue {
+  return { path, issue, remediation, kind: 'state' }
+}
+
 /**
  * The placement a manifest declares: for each kind, the resource it runs on and why. `manifest` is whatever was parsed from
- * `.saasfoundry.json`: the reader never throws, and a value that does not hold is reported and read as the default for that kind.
+ * `.saasfoundry.json`: the reader never throws, and a value that does not hold is reported and read as the default for that kind. The
+ * constraints apply to what is recorded, with what the caller read about the repository and this computer (`options.context`: pure, no network).
  */
-export function readCiPlacement(manifest: unknown): CiPlacementReading {
+export function readCiPlacement(manifest: unknown, options: CiPlacementOptions = {}): CiPlacementReading {
   const issues: CiConfigIssue[] = []
   const ci = isObject(manifest) ? manifest.ci : undefined
   const resources = readCiResources(manifest)
   issues.push(...resources.issues)
+  const needs = readCiNeeds(manifest)
+  issues.push(...needs.issues)
   const declared = declaredResourceIds(resources)
 
   let policy: CiPolicy = { mode: 'fixed' }
@@ -213,22 +275,81 @@ export function readCiPlacement(manifest: unknown): CiPlacementReading {
     if (ci.resources !== undefined || ci.policy !== undefined || ci.placement !== undefined) source = 'manifest'
   }
 
-  const wanted: PlacedKind[] = CI_KINDS.map((kind) => {
+  const constraints = options.constraints ?? CI_CONSTRAINTS
+  const facts: PlacementContext = { ...options.context, resources, needs: needs.needs }
+  const own: PlacementContext = { ...facts, isForkPr: false }
+
+  // What `sf ci policy set fixed <resource>` would record now: the policy's resource, resolved.
+  const fromPolicy =
+    policy.resource === undefined
+      ? undefined
+      : resolvePlacement(
+          CI_KINDS.map((kind) => ({ kind, label: CI_KIND_LABELS[kind], resource: policy.resource as string, reason: { type: 'policy' as const, detail: `fixed on ${policy.resource}` } })),
+          own,
+          constraints
+        )
+
+  const stale: CiConfigIssue[] = []
+  const kinds = CI_KINDS.map((kind): PlacedKind => {
     const value = recorded[kind]
+    const planned = fromPolicy?.find((placed) => placed.kind === kind)
+    // The recorded value is what the policy gives (the constraint that moved the kind is the reason): the placement as `sf ci policy set` wrote it.
+    if (value !== undefined && planned !== undefined && planned.resource === value) return planned
+
     const base = { kind, label: CI_KIND_LABELS[kind] }
-    if (value === undefined) return { ...base, resource: DEFAULT_CI_PLACEMENT[kind], reason: { type: 'default', detail: AS_BEFORE } }
-    if (policy.resource !== undefined) {
-      return { ...base, resource: value, reason: { type: 'policy', detail: value === policy.resource ? `fixed on ${policy.resource}` : 'recorded in ci.placement' } }
+    const start = value ?? DEFAULT_CI_PLACEMENT[kind]
+    const reason: PlacementReason =
+      value === undefined
+        ? { type: 'default', detail: AS_BEFORE }
+        : policy.resource !== undefined
+          ? { type: 'policy', detail: value === policy.resource ? `fixed on ${policy.resource}` : 'recorded in ci.placement' }
+          : value === DEFAULT_CI_PLACEMENT[kind]
+            ? { type: 'default', detail: AS_BEFORE }
+            : { type: 'policy', detail: 'recorded in ci.placement' }
+    const placed = resolveKind({ ...base, resource: start, reason }, own, constraints)
+
+    const path = `ci.placement.${kind}`
+    if (value !== undefined && planned !== undefined && placed.resource !== null) {
+      // (a kind that no resource can take is reported once, below, whatever the policy gave)
+      const gives = planned.resource === null ? 'no resource can take it' : planned.resource
+      stale.push(
+        stateIssue(
+          path,
+          `${path} is ${shown(value)}, which is not what fixed on ${policy.resource} gives now (${gives}): a hand edit, or a machine, a need or a constraint changed since it was written.`,
+          `Run sf ci policy set fixed ${policy.resource} again to record the placement as it is now, or set ${path} by hand.`
+        )
+      )
+    } else if (placed.resource !== null && placed.resource !== start) {
+      const refusal = firstRefusal(kind, start, own, constraints)
+      stale.push(
+        stateIssue(
+          path,
+          `${path} is ${shown(start)}${value === undefined ? ' (the default of its kind)' : ''}, which a constraint refuses (${refusal?.id}: ${refusal?.reason}): the ${CI_KIND_LABELS[kind]} run on ${placed.resource}.`,
+          `Set ${path} to ${placed.resource} in .saasfoundry.json, or choose where the work runs with sf ci policy set fixed <resource>.`
+        )
+      )
     }
-    return { ...base, resource: value, reason: value === DEFAULT_CI_PLACEMENT[kind] ? { type: 'default', detail: AS_BEFORE } : { type: 'policy', detail: 'recorded in ci.placement' } }
+    return placed
   })
-  const kinds = resolvePlacement(wanted)
+  for (const placed of kinds) {
+    if (placed.resource !== null) continue
+    stale.push(
+      stateIssue(
+        `ci.placement.${placed.kind}`,
+        `${placed.label} cannot be placed: ${placed.reason.detail}.`,
+        `${unplacedRemediation(placed.kind, own)}, then run sf ci policy set fixed <resource> again.`
+      )
+    )
+  }
+  issues.push(...stale)
+
+  const forkPullRequests = forkPullRequestsOf(kinds, facts, constraints)
 
   const overflow = readCiOverflow(manifest)
   issues.push(...overflow.issues)
 
-  const placement = Object.fromEntries(kinds.map((placed) => [placed.kind, placed.resource ?? DEFAULT_CI_PLACEMENT[placed.kind]])) as Record<CiKind, CiResourceId>
-  return { source, resources, policy, placement, kinds, overflow: overflow.overflow, issues }
+  const placement = Object.fromEntries(kinds.map((placed) => [placed.kind, placed.resource])) as Record<CiKind, CiResourceId | null>
+  return { source, resources, needs: needs.needs, policy, placement, kinds, forkPullRequests, overflow: overflow.overflow, issues }
 }
 
 /** What a placement change does to one kind. */
@@ -238,38 +359,53 @@ export interface PlacementChange {
   from: CiResourceId | null
   to: CiResourceId | null
   changed: boolean
+  /** Why, when a constraint moved the kind or left it no resource: what a preview shows beside the move. Absent when nobody forced it. */
+  reason?: PlacementReason
 }
 
 /** For each kind, where it runs before and after: what the preview of a change shows, and what later tickets use to see which kinds moved. */
 export function diffPlacement(before: readonly PlacedKind[], after: readonly PlacedKind[]): PlacementChange[] {
   return CI_KINDS.map((kind) => {
     const from = before.find((placed) => placed.kind === kind)?.resource ?? null
-    const to = after.find((placed) => placed.kind === kind)?.resource ?? null
-    return { kind, label: CI_KIND_LABELS[kind], from, to, changed: from !== to }
+    const next = after.find((placed) => placed.kind === kind)
+    const to = next?.resource ?? null
+    const forced = next !== undefined && (next.reason.type === 'constraint' || next.reason.type === 'unplaced')
+    return { kind, label: CI_KIND_LABELS[kind], from, to, changed: from !== to, ...(forced ? { reason: next.reason } : {}) }
   })
 }
 
 export type FixedPolicyPlan =
-  | { ok: true; policy: CiPolicy; placement: Record<CiKind, CiResourceId>; kinds: PlacedKind[]; changes: PlacementChange[] }
+  | { ok: true; policy: CiPolicy; placement: Record<CiKind, CiResourceId>; kinds: PlacedKind[]; changes: PlacementChange[]; forkPullRequests: PlacedKind | null }
   | { ok: false; reason: 'undeclared'; declared: CiResourceId[] }
+  /** The constraints leave a kind no resource: nothing can be written, and the preview still says why. */
+  | { ok: false; reason: 'unplaced'; unplaced: PlacedKind[]; kinds: PlacedKind[]; changes: PlacementChange[]; forkPullRequests: PlacedKind | null; context: PlacementContext }
 
 /**
- * The placement `sf ci policy set fixed <resource>` writes: every kind on the resource, then the constraints (#1416) applied by the one
- * function that resolves a placement. The resource must be declared: GitHub, this computer or a machine of `ci.resources.machines`.
+ * The placement `sf ci policy set fixed <resource>` writes: every kind on the resource, then the hard constraints applied by the one function
+ * that resolves a placement (a kind that a constraint moves is written where it was moved to). The resource must be declared: GitHub, this
+ * computer or a machine of `ci.resources.machines`. A kind that no declared resource can take refuses the plan.
  */
-export function planFixedPolicy(reading: CiPlacementReading, resource: string, context: PlacementContext = {}, constraints: readonly PlacementConstraint[] = []): FixedPolicyPlan {
+export function planFixedPolicy(reading: CiPlacementReading, resource: string, context: PlacementContext = {}, constraints: readonly PlacementConstraint[] = CI_CONSTRAINTS): FixedPolicyPlan {
   const declared = declaredResourceIds(reading.resources)
   if (!declared.includes(resource)) return { ok: false, reason: 'undeclared', declared }
+  const facts: PlacementContext = { ...context, resources: reading.resources, needs: reading.needs }
+  const own: PlacementContext = { ...facts, isForkPr: false }
   const wanted: PlacedKind[] = CI_KINDS.map((kind) => ({ kind, label: CI_KIND_LABELS[kind], resource, reason: { type: 'policy', detail: `fixed on ${resource}` } }))
-  const kinds = resolvePlacement(wanted, context, constraints)
-  const placement = Object.fromEntries(kinds.map((placed) => [placed.kind, placed.resource ?? resource])) as Record<CiKind, CiResourceId>
-  return { ok: true, policy: { mode: 'fixed', resource }, placement, kinds, changes: diffPlacement(reading.kinds, kinds) }
+  const kinds = resolvePlacement(wanted, own, constraints)
+  const changes = diffPlacement(reading.kinds, kinds)
+
+  const forkPullRequests = forkPullRequestsOf(kinds, facts, constraints)
+
+  const unplaced = kinds.filter((placed) => placed.resource === null)
+  if (unplaced.length > 0) return { ok: false, reason: 'unplaced', unplaced, kinds, changes, forkPullRequests, context: own }
+  const placement = Object.fromEntries(kinds.map((placed) => [placed.kind, placed.resource])) as Record<CiKind, CiResourceId>
+  return { ok: true, policy: { mode: 'fixed', resource }, placement, kinds, changes, forkPullRequests }
 }
 
 /**
- * The `ci` block after a policy is set: the keys of the current block as written (`overflow` and whatever a later release added), the resources
- * as recorded or, when none are, the default, then the policy and the placement. A project that migration 005 has not reached is written with the
- * default resources too, so the migration leaves the block alone.
+ * The `ci` block after a policy is set: the keys of the current block as written (`overflow`, `needs` and whatever a later release added), the
+ * resources as recorded or, when none are, the default, then the policy and the placement. A project that migration 005 has not reached is
+ * written with the default resources too, so the migration leaves the block alone.
  */
 export function nextCiBlock(current: unknown, plan: Extract<FixedPolicyPlan, { ok: true }>): Record<string, unknown> {
   const base = isObject(current) ? current : {}

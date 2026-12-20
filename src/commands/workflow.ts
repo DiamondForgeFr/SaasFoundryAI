@@ -26,6 +26,7 @@ import { LOCAL_PROBE_BOUNDS } from '../utils/local-probe-bounds'
 import { AGENT_LOCAL_CI_CONTEXT, localCiGateSummary, moltenPublishesToGithub, moltenStatusContexts, resolveLocalCiGate } from '../local-ci-gate'
 import { readLineSettings } from '../lines/settings'
 import { readCiPlacement } from '../ci/placement'
+import { localPlatformOf } from '../ci/repo-context'
 import { workflowLine } from './workflow-line'
 import { MOLTEN_PROJECT_FILE } from '../molten-pipeline'
 import { workflowStatusNames } from '../status/render'
@@ -716,7 +717,9 @@ export function workflowConfigIssues(manifest: SaaSFoundryManifest): WorkflowCon
   const workflow = manifest.workflow
   // The CI resources, the placement and where the jobs may overflow (#1415, #1456) live beside the workflow block, not in it: a value that
   // does not hold is read as its default ("nothing overflows" for `ci.overflow`) and is reported whether or not a workflow is configured.
-  const overflowIssues = readCiPlacement(manifest).issues.map(({ issue, remediation }) => ({ issue, remediation }))
+  // A kind that no declared resource can take is reported here too (#1416): the platform of this computer is read, with no network, so that a
+  // release kept on this computer is not reported as unplaceable; the visibility of the repository is not, since only a fork pull request reads it.
+  const overflowIssues = readCiPlacement(manifest, { context: { localPlatform: localPlatformOf() } }).issues.map(({ issue, remediation }) => ({ issue, remediation }))
   if (!workflow)
     return [
       { issue: 'No workflow configuration found', remediation: 'Create a template with `sf workflow create <name>` (it asks for the tool), then apply it with `sf workflow use <name>`.' },

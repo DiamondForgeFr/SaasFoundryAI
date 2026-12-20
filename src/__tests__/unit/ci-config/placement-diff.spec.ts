@@ -109,12 +109,14 @@ describe('diffPlacement', () => {
   })
 })
 
-// The seam of #1416: a constraint moves a kind, and its reason shows
+// The seam of #1416: a constraint is a predicate, and one search puts a kind where every constraint is satisfied; the reason shows
 describe('resolvePlacement', () => {
   const wanted = CI_KINDS.map((kind) => placed(kind, 'local'))
-  const toGithub = (kinds: PlacedKind['kind'][]): PlacementConstraint => ({
-    id: 'secrets-stay-on-trusted',
-    apply: (kind, resource) => (kinds.includes(kind) && resource === 'local' ? { resource: 'github', reason: 'a release needs secrets' } : undefined)
+  const machines = (...labels: string[]) => ({ github: {}, machines: labels.map((label) => ({ label, platform: 'macos' as const, trusted: true })), source: 'manifest' as const, issues: [] })
+  /** `release` may not stay on this computer: only a resource named in `ok` satisfies it. */
+  const only = (id: string, ok: string[], kinds: PlacedKind['kind'][] = ['release']): PlacementConstraint => ({
+    id,
+    check: (kind, resource) => (kinds.includes(kind) ? (ok.includes(resource) ? { ok: true } : { ok: false, reason: `${id} refuses ${resource}` }) : undefined)
   })
 
   it('returns the wanted placement untouched when there is no constraint', () => {
@@ -122,38 +124,94 @@ describe('resolvePlacement', () => {
     expect(resolvePlacement(wanted, {}, [])).toEqual(wanted)
   })
 
-  it('moves the kind a constraint concerns, and gives its reason; the others stay', () => {
-    const resolved = resolvePlacement(wanted, {}, [toGithub(['release'])])
-    expect(resolved.find((one) => one.kind === 'release')).toEqual({ kind: 'release', label: 'release builds', resource: 'github', reason: { type: 'constraint', detail: 'a release needs secrets' } })
+  it('moves the kind a constraint refuses to the first resource that satisfies it, and gives its reason; the others stay', () => {
+    const resolved = resolvePlacement(wanted, { resources: machines('box') }, [only('on-box', ['box'])])
+    expect(resolved.find((one) => one.kind === 'release')).toEqual({
+      kind: 'release',
+      label: 'release builds',
+      resource: 'box',
+      reason: { type: 'constraint', detail: 'on-box: on-box refuses local; moved from local' }
+    })
     expect(resolved.filter((one) => one.kind !== 'release')).toEqual(wanted.filter((one) => one.kind !== 'release'))
   })
 
-  it('says a kind is unplaced when a constraint leaves it no resource, and stops asking the constraints after it', () => {
-    const none: PlacementConstraint = { id: 'none', apply: () => ({ resource: null, reason: 'no resource is trusted' }) }
-    const never = jest.fn()
-    const resolved = resolvePlacement(wanted.slice(0, 1), {}, [none, { id: 'after', apply: never }])
-    expect(resolved[0]).toEqual({ ...wanted[0], resource: null, reason: { type: 'unplaced', detail: 'no resource is trusted' } })
-    expect(never).not.toHaveBeenCalled()
+  it('looks at the declared machines in the order declared, then GitHub, and never at this computer', () => {
+    const refuseLocal: PlacementConstraint = { id: 'not-here', check: (_kind, resource) => (resource === 'local' ? { ok: false, reason: 'not here' } : { ok: true }) }
+    const resolve = (...labels: string[]) =>
+      resolvePlacement([placed('release', 'github')], { resources: machines(...labels) }, [
+        { id: 'not-github', check: (_k, resource) => (resource === 'github' ? { ok: false, reason: 'no' } : { ok: true }) },
+        refuseLocal
+      ])
+    expect(resolve('b', 'a')[0].resource).toBe('b')
+    expect(resolve('a', 'b')[0].resource).toBe('a')
+    // with nothing declared, the only other candidate is GitHub, which the first constraint refuses: this computer is never one
+    expect(resolve()[0]).toMatchObject({ resource: null, reason: { type: 'unplaced' } })
   })
 
-  it('hands the constraint the context, and applies the constraints in order', () => {
+  it('never moves a kind, for a constraint, onto a resource that breaks another one', () => {
+    // the sequential seam of #1415 moved the kind for the first constraint to `a`, which the second constraint refuses
+    const resolved = resolvePlacement([placed('release', 'local')], { resources: machines('a', 'b') }, [only('first', ['a', 'b']), only('second', ['b'])])
+    expect(resolved[0].resource).toBe('b')
+    expect(resolved[0].reason.detail).toBe('first: first refuses local; moved from local')
+  })
+
+  it('goes where the constraints that refused send it, the intersection of their targets', () => {
+    const sendTo = (id: string, targets: string[]): PlacementConstraint => ({
+      id,
+      check: (_k, resource) => (resource === 'local' ? { ok: false, reason: `${id} says no` } : { ok: true }),
+      targets: () => targets
+    })
+    const resolve = (...constraints: PlacementConstraint[]) => resolvePlacement([placed('prReady', 'local')], { resources: machines('box') }, constraints)[0]
+    expect(resolve(sendTo('one', ['box', 'github']), sendTo('two', ['github', 'other']))).toMatchObject({ resource: 'github' })
+    expect(resolve(sendTo('one', ['box']))).toMatchObject({ resource: 'box' })
+    expect(resolve(sendTo('one', ['box']), sendTo('two', ['github']))).toMatchObject({ resource: null, reason: { type: 'unplaced' } })
+  })
+
+  it('says a kind is unplaced when no candidate satisfies every constraint, with the first reason and what a resource would have to be', () => {
+    const none: PlacementConstraint = { id: 'none', check: () => ({ ok: false, reason: 'no resource is trusted' }), requires: () => 'trusted' }
+    const other: PlacementConstraint = { id: 'other', check: () => ({ ok: true }), requires: () => 'macos' }
+    const [one] = resolvePlacement(wanted.slice(0, 1), { resources: machines('box') }, [none, other])
+    expect(one).toEqual({ ...wanted[0], resource: null, reason: { type: 'unplaced', detail: 'none: no resource is trusted; no declared resource is trusted and macos' } })
+  })
+
+  it('leaves a kind with no resource alone', () => {
+    const [one] = resolvePlacement([placed('release', null)], {}, [only('x', [])])
+    expect(one.resource).toBeNull()
+  })
+
+  it('hands the constraint the context, once for the wanted resource and once for each candidate', () => {
     const seen: unknown[] = []
-    const first: PlacementConstraint = { id: 'first', apply: (kind, resource, context) => (seen.push(context), { resource: 'github', reason: 'first' }) }
-    const second: PlacementConstraint = { id: 'second', apply: (_kind, resource) => (seen.push(resource), undefined) }
-    const [one] = resolvePlacement(wanted.slice(0, 1), { visibility: 'public', isForkPr: true }, [first, second])
-    expect(seen).toEqual([{ visibility: 'public', isForkPr: true }, 'github'])
-    expect(one.reason).toEqual({ type: 'constraint', detail: 'first' })
+    const spy: PlacementConstraint = {
+      id: 'spy',
+      check: (_kind, resource, context) => (seen.push([resource, context.visibility, context.isForkPr]), resource === 'local' ? { ok: false, reason: 'no' } : { ok: true })
+    }
+    resolvePlacement(wanted.slice(0, 1), { visibility: 'public', isForkPr: true, resources: machines('box') }, [spy])
+    expect(seen).toEqual([
+      ['local', 'public', true],
+      ['box', 'public', true]
+    ])
   })
 
-  it('leaves a kind alone when the constraint confirms the resource it is on', () => {
-    const confirm: PlacementConstraint = { id: 'confirm', apply: (_kind, resource) => ({ resource, reason: 'fine' }) }
-    expect(resolvePlacement(wanted, {}, [confirm])).toEqual(wanted)
+  it('leaves a kind alone when the constraint says nothing about it, or confirms the resource it is on', () => {
+    const silent: PlacementConstraint = { id: 'silent', check: () => undefined }
+    const confirm: PlacementConstraint = { id: 'confirm', check: () => ({ ok: true }) }
+    expect(resolvePlacement(wanted, {}, [silent, confirm])).toEqual(wanted)
   })
 
   it('applies to a policy: planFixedPolicy writes where the constraint put the kind, and shows why', () => {
-    const plan = planFixedPolicy(readCiPlacement(manifest()), 'local', {}, [toGithub(['release', 'nightly'])])
+    const plan = planFixedPolicy(readCiPlacement(manifest({ resources: { machines: [machine('box')] } })), 'local', {}, [only('on-box', ['box', 'github'], ['release', 'nightly'])])
     if (!plan.ok) throw new Error('unexpected')
-    expect(plan.placement).toEqual({ agentTests: 'local', prReady: 'local', nightly: 'github', release: 'github' })
+    expect(plan.placement).toEqual({ agentTests: 'local', prReady: 'local', nightly: 'box', release: 'box' })
     expect(plan.kinds.filter((one) => one.reason.type === 'constraint').map((one) => one.kind)).toEqual(['nightly', 'release'])
+    expect(plan.changes.find((change) => change.kind === 'release')).toMatchObject({ from: 'github', to: 'box', changed: true, reason: { type: 'constraint' } })
+    expect(plan.changes.find((change) => change.kind === 'agentTests')).not.toHaveProperty('reason')
+  })
+
+  it('refuses a policy that leaves a kind no resource: nothing to write, and the kinds that cannot be placed are named', () => {
+    const plan = planFixedPolicy(readCiPlacement(manifest()), 'local', {}, [only('on-box', ['box'], ['release'])])
+    expect(plan.ok).toBe(false)
+    if (plan.ok || plan.reason !== 'unplaced') throw new Error('unexpected')
+    expect(plan.unplaced.map((one) => one.kind)).toEqual(['release'])
+    expect(plan.changes.find((change) => change.kind === 'release')).toMatchObject({ to: null, changed: true, reason: { type: 'unplaced' } })
   })
 })

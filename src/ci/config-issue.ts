@@ -5,11 +5,18 @@ import { plainText } from '../lines/render'
  * run the schema at run time, so a hand-edited value that does not hold is reported, never thrown, and read as the safe default.
  */
 
-/** A hand-edited value a reader could not use: where it is, what is wrong with it, and how to fix it. */
+/**
+ * A hand-edited value a reader could not use: where it is, what is wrong with it, and how to fix it.
+ *
+ * `kind` says what the issue is about (#1416). `shape` (the default) is a value that does not hold: it blocks `sf ci policy set`, which would
+ * otherwise write beside it. `state` describes where the recorded placement stands against the constraints (a kind no resource can take, a
+ * recorded value that is no longer what the policy gives): that is what `sf ci policy set` exists to fix, so it never blocks it.
+ */
 export interface CiConfigIssue {
   path: string
   issue: string
   remediation: string
+  kind?: 'shape' | 'state'
 }
 
 export const isObject = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -28,4 +35,10 @@ export function shown(value: unknown): string {
 export function orList(items: readonly string[]): string {
   if (items.length <= 1) return items.join('')
   return `${items.slice(0, -1).join(', ')} or ${items[items.length - 1]}`
+}
+
+/** `a`, `a and b`, `a, b and c`. */
+export function andList(items: readonly string[]): string {
+  if (items.length <= 1) return items.join('')
+  return `${items.slice(0, -1).join(', ')} and ${items[items.length - 1]}`
 }

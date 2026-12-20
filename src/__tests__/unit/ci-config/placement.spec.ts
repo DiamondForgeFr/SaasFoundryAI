@@ -1,4 +1,5 @@
-import { CI_KIND_LABELS, CI_KINDS, DEFAULT_CI_PLACEMENT, defaultCiBlock, readCiPlacement } from '../../../ci/placement'
+import type { CiKindNeeds } from '../../../types'
+import { CI_KIND_LABELS, CI_KINDS, DEFAULT_CI_PLACEMENT, defaultCiBlock, nextCiBlock, planFixedPolicy, readCiPlacement, unplacedRemediation } from '../../../ci/placement'
 
 // #1415 (FR-CIP-001, AC-1, AC-3) — where each kind of work runs. A manifest without the block reads as today's behaviour: the agent's tests and
 // the pull-request-ready check on this computer, the nightly suites and the release builds on GitHub. A value that does not hold is reported and
@@ -88,6 +89,15 @@ describe('readCiPlacement — what a manifest records', () => {
   it('reads a placement that differs from the fixed policy as recorded, and says so', () => {
     const reading = readCiPlacement(manifest({ policy: { mode: 'fixed', resource: 'local' }, placement: { agentTests: 'local', prReady: 'local', nightly: 'github', release: 'local' } }))
     expect(reading.kinds.map((placed) => placed.reason.detail)).toEqual(['fixed on local', 'fixed on local', 'recorded in ci.placement', 'fixed on local'])
+    // a kind that differs from what the policy gives is a state to repair, which sf ci policy set does (#1416): reported, and never blocking it
+    expect(reading.issues).toEqual([
+      expect.objectContaining({
+        path: 'ci.placement.nightly',
+        kind: 'state',
+        issue: 'ci.placement.nightly is "github", which is not what fixed on local gives now (local): a hand edit, or a machine, a need or a constraint changed since it was written.',
+        remediation: 'Run sf ci policy set fixed local again to record the placement as it is now, or set ci.placement.nightly by hand.'
+      })
+    ])
   })
 
   it('reads a placement on a declared machine', () => {
@@ -209,5 +219,273 @@ describe('readCiPlacement — a value that does not hold', () => {
     ]) {
       expect(() => readCiPlacement(value)).not.toThrow()
     }
+  })
+})
+
+// #1416 (FR-CIP-002) — the hard constraints, read back. The manifest records the placement as resolved (a kind that a constraint moved is recorded where
+// it was moved to), and the reader re-derives why, so that `sf ci placement` names every constraint that moved a kind (AC-3).
+describe('readCiPlacement — the hard constraints', () => {
+  const mac = (label: string, extra: Record<string, unknown> = {}) => ({ label, platform: 'macos', arch: 'arm64', trusted: true, ...extra })
+  const SIGNING = { release: { secrets: true, platform: 'macos' } }
+  const TWO_MACS = { machines: [mac('mac-mini', { trusted: false }), mac('mac-studio')] }
+  const written = (ci: Record<string, unknown>, resource: string, context = {}) => {
+    const plan = planFixedPolicy(readCiPlacement(manifest(ci), { context }), resource, context)
+    if (!plan.ok) throw new Error('unexpected')
+    return nextCiBlock(ci, plan)
+  }
+
+  describe('absence is today', () => {
+    // a manifest that declares no need places every kind exactly as before #1416, whatever is read about the repository
+    it.each([
+      ['no ci block', manifest()],
+      ['the default block', manifest(defaultCiBlock())],
+      ['a policy on GitHub, recorded', manifest({ policy: { mode: 'fixed', resource: 'github' }, placement: { agentTests: 'github', prReady: 'github', nightly: 'github', release: 'github' } })],
+      [
+        'a policy on a machine, recorded',
+        manifest({
+          resources: { machines: [mac('mac-mini', { trusted: false })] },
+          policy: { mode: 'fixed', resource: 'mac-mini' },
+          placement: { agentTests: 'mac-mini', prReady: 'mac-mini', nightly: 'mac-mini', release: 'mac-mini' }
+        })
+      ],
+      ['a placement that differs per kind', manifest({ resources: { machines: [mac('mac-mini')] }, placement: { prReady: 'github', nightly: 'mac-mini' } })]
+    ])('resolves %s as it would with no constraint at all', (_name, value) => {
+      const none = readCiPlacement(value, { constraints: [] })
+      for (const visibility of [undefined, 'public', 'private', 'internal'] as const) {
+        const reading = readCiPlacement(value, { context: { visibility, localPlatform: { platform: 'linux', arch: 'x64' } } })
+        expect(reading.kinds).toEqual(none.kinds)
+        expect(reading.placement).toEqual(none.placement)
+        expect(reading.issues).toEqual(none.issues)
+      }
+    })
+
+    it('does not change what a manifest without a policy resource, or without a placement, shows', () => {
+      expect(readCiPlacement(manifest(), { context: { visibility: 'public' } }).kinds.map((placed) => placed.reason.type)).toEqual(['default', 'default', 'default', 'default'])
+    })
+  })
+
+  describe('AC-3: every constraint that moved a kind is named', () => {
+    it('re-derives the constraint from what the policy wrote: a kind recorded on its target says it was moved, from where, and why', () => {
+      const ci = { resources: TWO_MACS, needs: SIGNING }
+      const reading = readCiPlacement(manifest(written(ci, 'mac-mini')))
+      const release = reading.kinds.find((placed) => placed.kind === 'release')
+      expect(release).toMatchObject({ resource: 'mac-studio', reason: { type: 'constraint' } })
+      expect(release?.reason.detail).toBe('secrets-trusted: this work needs secrets, and mac-mini is not trusted; moved from mac-mini')
+      expect(reading.kinds.filter((placed) => placed.kind !== 'release').map((placed) => placed.reason)).toEqual(Array(3).fill({ type: 'policy', detail: 'fixed on mac-mini' }))
+      expect(reading.placement).toEqual({ agentTests: 'mac-mini', prReady: 'mac-mini', nightly: 'mac-mini', release: 'mac-studio' })
+      expect(reading.issues).toEqual([])
+    })
+
+    it('names the constraint that sent each kind: the platform, the secrets, or both, on the first that refused', () => {
+      const ci = {
+        resources: { machines: [mac('linux-box', { platform: 'linux', trusted: true }), mac('mac-mini', { trusted: false }), mac('mac-studio')] },
+        needs: { release: { secrets: true, platform: 'macos' }, nightly: { platform: 'macos' } }
+      }
+      const reading = readCiPlacement(manifest(written(ci, 'linux-box')))
+      const detail = (kind: string) => reading.kinds.find((placed) => placed.kind === kind)?.reason.detail
+      expect(detail('nightly')).toBe('platform-match: this work runs only on macos, and linux-box is linux arm64; moved from linux-box')
+      expect(detail('release')).toBe('platform-match: this work runs only on macos, and linux-box is linux arm64; moved from linux-box')
+      // moved to mac-mini for the platform would have broken the secrets, which the one search sees: both kinds went to the trusted mac
+      expect(reading.placement).toMatchObject({ nightly: 'mac-mini', release: 'mac-studio' })
+    })
+
+    it('says a kind is where it is because of the policy, not a constraint, when nothing moved it', () => {
+      const ci = { resources: { machines: [mac('mac-studio')] }, needs: SIGNING }
+      const reading = readCiPlacement(manifest(written(ci, 'mac-studio')))
+      expect(reading.kinds.map((placed) => placed.reason.type)).toEqual(['policy', 'policy', 'policy', 'policy'])
+    })
+
+    it('shows the fork pull requests on GitHub, as a row that is derived and never recorded', () => {
+      const ci = { resources: { machines: [mac('mac-studio')] } }
+      const recorded = written(ci, 'mac-studio', { visibility: 'public' })
+      expect(recorded.placement).toEqual({ agentTests: 'mac-studio', prReady: 'mac-studio', nightly: 'mac-studio', release: 'mac-studio' })
+      expect(JSON.stringify(recorded)).not.toContain('fork')
+      const reading = readCiPlacement(manifest(recorded), { context: { visibility: 'public' } })
+      expect(reading.forkPullRequests).toEqual({
+        kind: 'prReady',
+        label: 'from a fork',
+        resource: 'github',
+        reason: { type: 'constraint', detail: expect.stringContaining('fork-pr-public: a pull request from a fork of a public repository') }
+      })
+      expect(reading.forkPullRequests?.reason.detail).toMatch(/; moved from mac-studio$/)
+      // the kinds themselves are untouched by it: the check of the repository own pull requests stays where it was put
+      expect(reading.placement.prReady).toBe('mac-studio')
+    })
+
+    it.each([
+      ['a private repository', { visibility: 'private' as const }],
+      ['an internal repository', { visibility: 'internal' as const }]
+    ])('shows no fork pull requests row on %s', (_name, context) => {
+      expect(readCiPlacement(manifest(defaultCiBlock()), { context }).forkPullRequests).toBeNull()
+    })
+
+    it('shows the fork row on a repository whose visibility was not read, and says so', () => {
+      expect(readCiPlacement(manifest(defaultCiBlock())).forkPullRequests?.reason.detail).toContain('visibility not read: treated as public')
+    })
+
+    it('shows no fork row when the check already runs on GitHub, or runs nowhere', () => {
+      expect(readCiPlacement(manifest({ policy: { mode: 'fixed', resource: 'github' }, placement: { prReady: 'github' } })).forkPullRequests).toBeNull()
+      const none = readCiPlacement(manifest({ resources: { machines: [mac('mac-mini', { trusted: false })] }, needs: { prReady: { secrets: true } }, placement: { prReady: 'mac-mini' } }))
+      expect(none.placement.prReady).toBeNull()
+      expect(none.forkPullRequests).toBeNull()
+    })
+
+    it('leaves the fork row unplaced when GitHub cannot take the check the project declared a need for', () => {
+      const reading = readCiPlacement(manifest({ resources: { machines: [mac('mac-studio')] }, needs: { prReady: { secrets: true } }, placement: { prReady: 'mac-studio' } }))
+      expect(reading.placement.prReady).toBe('mac-studio')
+      expect(reading.forkPullRequests).toMatchObject({ resource: null, reason: { type: 'unplaced' } })
+      expect(reading.forkPullRequests?.reason.detail).toContain('no declared resource is GitHub-hosted and trusted')
+      // the fork row is a statement about a kind of pull request, not a defect of the manifest: never an issue
+      expect(reading.issues).toEqual([])
+    })
+
+    it('ignores a fork the caller says the placement is about: it is the placement of the repository own work, with the fork row beside it', () => {
+      const reading = readCiPlacement(manifest(defaultCiBlock()), { context: { visibility: 'public', isForkPr: true } })
+      expect(reading.placement).toEqual(DEFAULT_CI_PLACEMENT)
+    })
+
+    it('reads what each kind needs and what GitHub keeps from the manifest, whatever the caller puts in the context', () => {
+      const reading = readCiPlacement(manifest({ resources: { github: { trusted: true } }, needs: { release: { secrets: true } } }), {
+        context: { needs: { release: { secrets: false } }, resources: { github: {}, machines: [] } }
+      })
+      expect(reading.needs).toEqual({ release: { secrets: true } })
+      expect(reading.placement.release).toBe('github')
+      expect(reading.issues).toEqual([])
+    })
+  })
+
+  describe('AC-2: a kind that signs', () => {
+    it('stays on GitHub when the project says GitHub keeps its secrets, and only then', () => {
+      expect(readCiPlacement(manifest({ resources: { github: { trusted: true } }, needs: SIGNING })).placement.release).toBe('github')
+      for (const github of [{}, { trusted: false }]) {
+        const reading = readCiPlacement(manifest({ resources: { github }, needs: SIGNING }))
+        expect(reading.placement.release).toBeNull()
+        expect(reading.kinds.find((placed) => placed.kind === 'release')?.reason.type).toBe('unplaced')
+      }
+    })
+
+    it('stays on this computer when it is the platform the need names, and not otherwise', () => {
+      const ci = { placement: { release: 'local' }, needs: SIGNING }
+      expect(readCiPlacement(manifest(ci), { context: { localPlatform: { platform: 'macos', arch: 'arm64' } } }).placement.release).toBe('local')
+      expect(readCiPlacement(manifest(ci), { context: { localPlatform: { platform: 'linux', arch: 'x64' } } }).placement.release).toBeNull()
+      expect(readCiPlacement(manifest(ci)).placement.release).toBeNull()
+    })
+
+    it('is placed only on a trusted machine of the matching platform, and on none of the others', () => {
+      const ci = {
+        resources: { machines: [mac('linux-trusted', { platform: 'linux' }), mac('mac-untrusted', { trusted: false }), mac('mac-trusted')] },
+        needs: SIGNING,
+        placement: { release: 'linux-trusted' }
+      }
+      const reading = readCiPlacement(manifest(ci))
+      expect(reading.placement.release).toBe('mac-trusted')
+    })
+
+    it('names the kind as unplaceable, in an issue of its own that does not block the policy command, with what to declare', () => {
+      const reading = readCiPlacement(manifest({ resources: { machines: [mac('mac-mini', { trusted: false })] }, needs: SIGNING, placement: { release: 'mac-mini' } }))
+      expect(reading.placement.release).toBeNull()
+      expect(reading.issues).toEqual([
+        {
+          path: 'ci.placement.release',
+          kind: 'state',
+          issue: 'release builds cannot be placed: secrets-trusted: this work needs secrets, and mac-mini is not trusted; no declared resource is trusted and macos.',
+          remediation:
+            'Declare a trusted macos machine in ci.resources.machines, or set ci.resources.github.trusted to true when the secrets are kept in GitHub, then run sf ci policy set fixed <resource> again.'
+        }
+      ])
+    })
+
+    it('never gives a reader a resource for a kind that has none: the placement map keeps null, never the default', () => {
+      const reading = readCiPlacement(manifest({ needs: SIGNING }))
+      expect(reading.placement).toEqual({ agentTests: 'local', prReady: 'local', nightly: 'github', release: null })
+    })
+  })
+
+  describe('a recorded placement that is no longer what the constraints give', () => {
+    it('reports a machine that stopped being trusted, shows the kind where the constraints put it now, and tells how to record it', () => {
+      const trusted = { resources: { machines: [mac('mac-mini'), mac('mac-studio')] }, needs: SIGNING }
+      const recorded = written(trusted, 'mac-mini') // everything on mac-mini, which was trusted
+      const turned = { ...recorded, resources: { machines: [mac('mac-mini', { trusted: false }), mac('mac-studio')] } }
+      const reading = readCiPlacement(manifest(turned))
+      expect(reading.placement.release).toBe('mac-studio')
+      expect(reading.kinds.find((placed) => placed.kind === 'release')?.reason.detail).toContain('moved from mac-mini')
+      expect(reading.issues).toEqual([
+        {
+          path: 'ci.placement.release',
+          kind: 'state',
+          issue: 'ci.placement.release is "mac-mini", which is not what fixed on mac-mini gives now (mac-studio): a hand edit, or a machine, a need or a constraint changed since it was written.',
+          remediation: 'Run sf ci policy set fixed mac-mini again to record the placement as it is now, or set ci.placement.release by hand.'
+        }
+      ])
+      // and the command that repairs it writes what the reading shows
+      expect(written(turned, 'mac-mini').placement).toEqual({ agentTests: 'mac-mini', prReady: 'mac-mini', nightly: 'mac-mini', release: 'mac-studio' })
+    })
+
+    it('reports a need added after the placement was written', () => {
+      const recorded = written({ resources: TWO_MACS }, 'mac-mini')
+      const reading = readCiPlacement(manifest({ ...recorded, needs: SIGNING }))
+      expect(reading.issues.map((issue) => issue.path)).toEqual(['ci.placement.release'])
+      expect(reading.placement.release).toBe('mac-studio')
+    })
+
+    it('reports a recorded kind that a constraint refuses when no policy chose a resource: it runs where the constraints put it, which the manifest does not say', () => {
+      const reading = readCiPlacement(manifest({ resources: TWO_MACS, needs: SIGNING, placement: { release: 'mac-mini' } }))
+      expect(reading.placement.release).toBe('mac-studio')
+      expect(reading.issues).toEqual([
+        {
+          path: 'ci.placement.release',
+          kind: 'state',
+          issue: 'ci.placement.release is "mac-mini", which a constraint refuses (secrets-trusted: this work needs secrets, and mac-mini is not trusted): the release builds run on mac-studio.',
+          remediation: 'Set ci.placement.release to mac-studio in .saasfoundry.json, or choose where the work runs with sf ci policy set fixed <resource>.'
+        }
+      ])
+    })
+
+    it('reports the default of a kind the same way when it is refused', () => {
+      const reading = readCiPlacement(manifest({ resources: TWO_MACS, needs: SIGNING }))
+      // release defaults to GitHub, which is not trusted: it runs on the first machine that is
+      expect(reading.placement.release).toBe('mac-studio')
+      expect(reading.issues[0].issue).toContain('ci.placement.release is "github" (the default of its kind), which a constraint refuses')
+    })
+
+    it('does not report a policy that the manifest follows', () => {
+      const ci = { resources: TWO_MACS, needs: SIGNING }
+      expect(readCiPlacement(manifest(written(ci, 'mac-studio'))).issues).toEqual([])
+      // a policy on GitHub, where the release cannot stay: the manifest records it on the trusted mac, and that is what the policy gives
+      const onGithub = readCiPlacement(manifest(written(ci, 'github')))
+      expect(onGithub.issues).toEqual([])
+      expect(onGithub.kinds.find((placed) => placed.kind === 'release')?.reason.detail).toBe(
+        'secrets-trusted: this work needs secrets, and GitHub is not trusted (ci.resources.github.trusted is not true); moved from github'
+      )
+    })
+
+    it('lists the issues of the needs after the resources and before the policy and the placement, and the states after the placement', () => {
+      const reading = readCiPlacement(
+        manifest({
+          resources: { github: { plan: 'gold' } },
+          needs: { release: { secrets: 'yes' } },
+          policy: { mode: 'auto' },
+          placement: { nightly: 'nowhere' },
+          overflow: { to: 'github', when: 'never' }
+        })
+      )
+      expect(reading.issues.map((issue) => issue.path)).toEqual(['ci.resources.github.plan', 'ci.needs.release.secrets', 'ci.policy.mode', 'ci.placement.nightly', 'ci.overflow.when'])
+      expect(reading.issues.map((issue) => issue.kind)).toEqual([undefined, undefined, undefined, undefined, undefined])
+    })
+  })
+
+  describe('the remediation of a kind no resource can take', () => {
+    it.each([
+      [{ secrets: true, platform: 'macos' }, 'Declare a trusted macos machine in ci.resources.machines, or set ci.resources.github.trusted to true when the secrets are kept in GitHub'],
+      [{ secrets: true }, 'Declare a trusted machine in ci.resources.machines, or set ci.resources.github.trusted to true when the secrets are kept in GitHub'],
+      [
+        { secrets: true, platform: 'windows', arch: 'x64' },
+        'Declare a trusted windows x64 machine in ci.resources.machines, or set ci.resources.github.trusted to true when the secrets are kept in GitHub'
+      ],
+      [{ platform: 'linux' }, 'Declare a linux machine in ci.resources.machines'],
+      [{}, 'Declare a machine in ci.resources.machines']
+    ])('for the need %j', (need, expected) => {
+      expect(unplacedRemediation('release', { needs: { release: need as CiKindNeeds } })).toBe(expected)
+    })
   })
 })
