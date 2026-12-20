@@ -247,6 +247,23 @@ function forkPullRequestsOf(kinds: readonly PlacedKind[], facts: PlacementContex
   return forked.resource === prReady.resource ? null : forked
 }
 
+/**
+ * The issue for pull requests from a fork that have nowhere to run (the check needs secrets, and GitHub, the only place a fork's pull request may
+ * run, is not trusted): said once, where the placement is read with the visibility asked, never when the repository is known not to be public.
+ * The validation of the manifest asks GitHub nothing, so it does not say it.
+ */
+function forkPullRequestsIssue(fork: PlacedKind | null, facts: PlacementContext): CiConfigIssue | undefined {
+  if (fork === null || fork.resource !== null) return undefined
+  if (facts.visibility !== 'public' && !(facts.visibility === undefined && facts.visibilityAsked === true)) return undefined
+  // GitHub hosts every platform, so the one thing that leaves a fork's pull request nowhere to run is a check that needs secrets where GitHub is not trusted with them
+  const unread = facts.visibility === undefined ? ' (visibility not read: treated as public)' : ''
+  return stateIssue(
+    'ci.placement.prReady',
+    `Pull requests from a fork cannot be placed: they run on GitHub-hosted runners only, and the pull-request-ready check needs secrets while GitHub is not trusted (ci.resources.github.trusted is not true)${unread}.`,
+    `Set ci.resources.github.trusted to true when the secrets of the pull-request-ready check are kept in GitHub (a fork's pull requests run there only), or remove ci.needs.prReady.secrets when it uses none.`
+  )
+}
+
 /** A state issue: where the recorded placement stands against the constraints. It never blocks `sf ci policy set`, which is what fixes it. */
 function stateIssue(path: string, issue: string, remediation: string): CiConfigIssue {
   return { path, issue, remediation, kind: 'state' }
@@ -341,9 +358,11 @@ export function readCiPlacement(manifest: unknown, options: CiPlacementOptions =
       )
     )
   }
-  issues.push(...stale)
 
   const forkPullRequests = forkPullRequestsOf(kinds, facts, constraints)
+  const forkIssue = forkPullRequestsIssue(forkPullRequests, facts)
+  if (forkIssue !== undefined) stale.push(forkIssue)
+  issues.push(...stale)
 
   const overflow = readCiOverflow(manifest)
   issues.push(...overflow.issues)

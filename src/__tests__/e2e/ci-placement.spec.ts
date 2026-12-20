@@ -280,12 +280,17 @@ describe('sf ci placement, resources and policy through the compiled CLI (#1415)
   // #1416 (FR-CIP-002) — the hard constraints through the compiled CLI. The visibility of the repository comes from GitHub, so a `gh` that answers (or that
   // does not) is put first on the PATH of the child: no spec asks GitHub anything, and nothing here depends on the account of whoever runs it.
   describe('the hard constraints (#1416)', () => {
+    // the repository is the one the project pushes to: the shim records what it was asked, and the fake remote names a repository that does not exist
+    beforeEach(() => {
+      spawnSync('git', ['remote', 'add', 'origin', 'https://github.com/acme/widgets.git'], { cwd: tempDir, encoding: 'utf8' })
+    })
     const shim = async (body: string) => {
       const dir = join(tempDir, 'shim')
       await mkdir(dir, { recursive: true })
-      await writeFile(join(dir, 'gh'), `#!/bin/sh\n${body}\n`, { mode: 0o755 })
+      await writeFile(join(dir, 'gh'), `#!/bin/sh\necho "$@" > "$(dirname "$0")/asked.txt"\n${body}\n`, { mode: 0o755 })
       return dir
     }
+    const asked = () => readFile(join(tempDir, 'shim', 'asked.txt'), 'utf8')
     const withGh = async (body: string, ...args: string[]) => {
       const dir = await shim(body)
       return spawnSync(process.execPath, [join(CLI_ROOT, 'bin/sf.js'), 'ci', ...args], {
@@ -312,6 +317,24 @@ describe('sf ci placement, resources and policy through the compiled CLI (#1415)
       expect(run.stdout).toContain('Repository: public (read from GitHub)')
     })
 
+    it('asks GitHub about the repository the project pushes to, by its name, never through the placeholder gh resolves with its own default', async () => {
+      const run = await withGh(answering('public'), 'placement')
+
+      expect(run.status).toBe(0)
+      expect((await asked()).trim()).toBe('api --hostname github.com repos/acme/widgets --jq .visibility')
+    })
+
+    it('asks nobody, and treats the repository as public, when the push remote is not a GitHub repository', async () => {
+      spawnSync('git', ['remote', 'set-url', 'origin', 'https://git.example.com/acme/widgets.git'], { cwd: tempDir, encoding: 'utf8' })
+
+      const run = await withGh(answering('private'), 'placement')
+
+      expect(run.status).toBe(0)
+      await expect(asked()).rejects.toThrow()
+      expect(run.stdout).toContain('Repository: visibility not read')
+      expect(run.stdout).toMatch(/from a fork\s+github/)
+    })
+
     it('shows no fork row on a private repository', async () => {
       const run = await withGh(answering('private'), 'placement')
 
@@ -328,6 +351,19 @@ describe('sf ci placement, resources and policy through the compiled CLI (#1415)
       expect(view.context).toMatchObject({ visibilitySource: 'unknown' })
       expect(view.forkPullRequests).toMatchObject({ resource: 'github', reason: { type: 'constraint' } })
       expect(view.forkPullRequests.reason.detail).toContain('visibility not read: treated as public')
+    })
+
+    it('says in the issues, as a state issue, that the pull requests from a fork of a public repository have nowhere to run when the check needs secrets and GitHub does not keep them', async () => {
+      await writeManifest({
+        ci: { ...DEFAULT_CI, resources: { github: {}, local: {}, machines }, needs: { prReady: { secrets: true } }, placement: { ...DEFAULT_CI.placement, prReady: 'mac-studio' } }
+      })
+
+      const run = await withGh(answering('public'), 'placement', '--json')
+
+      expect(run.status).toBe(0)
+      const view = JSON.parse(run.stdout)
+      expect(view.forkPullRequests).toMatchObject({ resource: null, reason: { type: 'unplaced' } })
+      expect(view.issues).toEqual([expect.objectContaining({ path: 'ci.placement.prReady', kind: 'state', issue: expect.stringContaining('Pull requests from a fork cannot be placed') })])
     })
 
     // AC-2

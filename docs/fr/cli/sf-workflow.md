@@ -111,7 +111,9 @@ le lit alors comme « rien ne déborde » et chaque job de CI reste sur cet ordi
 Le reste du bloc `ci` (`resources`, `needs`, `policy` et `placement`) est signalé dans les mêmes mots que par `sf ci placement`, une seule fois, avec ou sans bloc `workflow` : une valeur qui ne tient
 pas est lue comme le défaut de sa sorte ([`sf ci`](/fr/cli/sf-ci#placement)). Une sorte de travail que les [contraintes dures](/fr/cli/sf-ci#contraintes) laissent sans ressource où tourner, et un
 placement enregistré qui n'est plus ce qu'elles donnent, y sont signalés aussi, avec ce qu'il faut déclarer ou enregistrer de nouveau. La validation lit la plateforme de l'ordinateur sur lequel elle
-tourne et ne demande rien à GitHub.
+tourne et ne demande rien à GitHub. Sa réponse peut donc dépendre de l'ordinateur : une sorte qui nomme une plateforme et qui est placée sur `local` ne rencontre cette plateforme que sur un ordinateur
+qui l'a, et est signalée sur un autre (un runner de CI, la machine d'un collègue) ; placez une telle sorte sur GitHub ou sur une machine déclarée pour obtenir partout la même réponse. Que les PR d'un
+fork n'aient nulle part où tourner est une constatation de `sf ci placement` seul, qui est le seul à lire la visibilité du dépôt.
 
 ### Changer de modèle (`use`)
 

@@ -1,5 +1,7 @@
 import { execFile } from 'node:child_process'
 
+import { LINES_REMOTE } from '../lines/branches'
+import { parseGithubRemote, type GithubRepository } from '../lines/protection'
 import type { CiArch, CiPlatform } from '../types'
 import type { LocalPlatform, PlacementContext, RepositoryVisibility } from './constraints'
 
@@ -8,13 +10,24 @@ import type { LocalPlatform, PlacementContext, RepositoryVisibility } from './co
  * the platform of this computer. `readCiPlacement` stays pure: this file is the one that looks, and the callers (`sf ci placement`,
  * `sf ci policy set`) hand the result to it. The GitHub answer is never recorded in the manifest, and never an error: a repository with no
  * GitHub remote, no `gh`, no access or no answer within the time is "not read", which the rule on fork pull requests treats as public.
+ *
+ * The repository that is asked is the one the project pushes to: its owner and name come from the URL of the push remote and are passed to `gh`
+ * explicitly. The placeholder `{owner}/{repo}` is never used, because `gh` resolves it through `gh repo set-default`, which in a fork can name
+ * the upstream: the visibility of someone else's repository would then decide where a pull request from a fork runs. A remote that is not a
+ * GitHub repository gets no question at all.
  */
 
 /** Runs `gh` with the given arguments in the project and resolves its standard output. */
 export type GhRunner = (args: string[]) => Promise<string>
 
+/** Runs `git` with the given arguments in the project and resolves its standard output. */
+export type GitRunner = (args: string[]) => Promise<string>
+
 /** How long `gh` has to answer. A slow network must not hold `sf ci placement`. */
 export const VISIBILITY_TIMEOUT_MS = 10_000
+
+/** How long `git` has to name the push remote: it reads the local configuration only. */
+const REMOTE_TIMEOUT_MS = 10_000
 
 export interface RepositoryFacts {
   /** The visibility GitHub answered, or `undefined` when it was not read. */
@@ -31,12 +44,40 @@ function ghIn(cwd: string): GhRunner {
     })
 }
 
+function gitIn(cwd: string): GitRunner {
+  return (args) =>
+    new Promise((resolve, reject) => {
+      execFile('git', args, { cwd, timeout: REMOTE_TIMEOUT_MS, killSignal: 'SIGKILL', maxBuffer: 1024 * 1024 }, (error, stdout) => (error ? reject(error) : resolve(String(stdout))))
+    })
+}
+
 const VISIBILITIES: readonly RepositoryVisibility[] = ['public', 'private', 'internal']
 
-/** The visibility of the repository `cwd` belongs to, or `undefined` when GitHub did not say. */
-export async function readVisibility(cwd: string, gh: GhRunner = ghIn(cwd)): Promise<RepositoryVisibility | undefined> {
+/**
+ * The GitHub repository the project pushes to, from the URL of its push remote (`git remote get-url --push`, which expands `insteadOf` and
+ * `pushurl`, then the URL as configured), or `null` when that remote is not one. The URL is never printed: it may carry a credential.
+ */
+export async function readPushRepository(cwd: string, git: GitRunner = gitIn(cwd), env: NodeJS.ProcessEnv = process.env): Promise<GithubRepository | null> {
+  for (const args of [
+    ['remote', 'get-url', '--push', LINES_REMOTE],
+    ['config', '--get', `remote.${LINES_REMOTE}.url`]
+  ]) {
+    try {
+      const repository = parseGithubRemote(await git(args), env)
+      if (repository !== null) return repository
+    } catch {
+      // no such remote, or no git: the next way of naming it, then "not read"
+    }
+  }
+  return null
+}
+
+/** The visibility of the repository the project pushes to, or `undefined` when GitHub did not say, or when the push remote is not a GitHub repository. */
+export async function readVisibility(cwd: string, gh: GhRunner = ghIn(cwd), git: GitRunner = gitIn(cwd), env: NodeJS.ProcessEnv = process.env): Promise<RepositoryVisibility | undefined> {
+  const repository = await readPushRepository(cwd, git, env)
+  if (repository === null) return undefined
   try {
-    const answer = (await gh(['api', 'repos/{owner}/{repo}', '--jq', '.visibility'])).trim().toLowerCase()
+    const answer = (await gh(['api', '--hostname', repository.host, `repos/${repository.owner}/${repository.repo}`, '--jq', '.visibility'])).trim().toLowerCase()
     return VISIBILITIES.find((visibility) => visibility === answer)
   } catch {
     return undefined
@@ -55,8 +96,8 @@ export function localPlatformOf(platform: string = process.platform, arch: strin
 }
 
 /** What is known about the repository and this computer, for a placement. Never throws and never waits longer than `VISIBILITY_TIMEOUT_MS`. */
-export async function readRepositoryFacts(params: { cwd: string; gh?: GhRunner; platform?: string; arch?: string }): Promise<RepositoryFacts> {
-  const visibility = await readVisibility(params.cwd, params.gh)
+export async function readRepositoryFacts(params: { cwd: string; gh?: GhRunner; git?: GitRunner; env?: NodeJS.ProcessEnv; platform?: string; arch?: string }): Promise<RepositoryFacts> {
+  const visibility = await readVisibility(params.cwd, params.gh, params.git, params.env)
   const localPlatform = localPlatformOf(params.platform, params.arch)
   return { ...(visibility !== undefined ? { visibility } : {}), source: visibility !== undefined ? 'github' : 'unknown', ...(localPlatform !== undefined ? { localPlatform } : {}) }
 }
@@ -64,5 +105,9 @@ export async function readRepositoryFacts(params: { cwd: string; gh?: GhRunner; 
 /** The part of the facts a constraint reads. */
 export function contextOf(facts: RepositoryFacts | undefined): PlacementContext {
   if (facts === undefined) return {}
-  return { ...(facts.visibility !== undefined ? { visibility: facts.visibility } : {}), ...(facts.localPlatform !== undefined ? { localPlatform: facts.localPlatform } : {}) }
+  return {
+    visibilityAsked: true,
+    ...(facts.visibility !== undefined ? { visibility: facts.visibility } : {}),
+    ...(facts.localPlatform !== undefined ? { localPlatform: facts.localPlatform } : {})
+  }
 }

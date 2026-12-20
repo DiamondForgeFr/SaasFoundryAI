@@ -81,7 +81,13 @@ one where none of them is broken. Each is named when it moves a kind, so that no
 
 **The fork row.** A fork's pull requests are not a kind of work you place: they are the pull-request-ready check run on code that is not yours. `sf ci placement` shows where they run beside that check
 (`from a fork`), derived from the visibility of the repository and never recorded. It shows nothing on a private or internal repository, and nothing when the check already runs on GitHub. When the
-visibility cannot be read (no `gh`, no remote, no access, no answer in ten seconds), the repository is treated as public: the safe reading.
+visibility cannot be read (no `gh`, no remote, no access, no answer in ten seconds), the repository is treated as public: the safe reading. The repository that is asked is the one the project pushes
+to, named by its push remote (never the one `gh` would pick by default, which in a fork can be the upstream); a push remote that is not a GitHub repository gets no question.
+
+**`ci.placement.prReady` is where the project's own pull requests run, and only those.** A pull request from a fork of a public repository always runs on GitHub-hosted runners, whatever is recorded:
+the rule is derived on every read and never written to the manifest, so a script that routes `pull_request` jobs must take the fork row from `sf ci placement --json` (`forkPullRequests`), never from
+`ci.placement.prReady`. When the check needs secrets and GitHub does not keep them, the fork row is `none` and the placement says so in an issue of its own: those pull requests have nowhere to run,
+and either `ci.resources.github.trusted` or `ci.needs.prReady.secrets` is what to change.
 
 **What a kind needs** is declared in `ci.needs`, per kind of work, and absence means it needs nothing, so a project that declares nothing is placed exactly as before:
 
@@ -92,8 +98,9 @@ visibility cannot be read (no `gh`, no remote, no access, no answer in ten secon
 ```
 
 `secrets` is `true` when the work uses secrets (a signing certificate, a key), `platform` is `linux`, `macos` or `windows`, and `arch` is `x64` or `arm64`. `ci.resources.github.trusted` says that the
-project keeps the secrets of its jobs in GitHub's encrypted secrets; absent means no, so a job that uses secrets goes to GitHub only by a choice you recorded. No command writes `ci.needs` or
-`github.trusted`: they are statements about your project, which you make in `.saasfoundry.json`, and `sf workflow validate` checks them.
+project keeps the secrets of its jobs in GitHub's encrypted secrets; absent means no, so a job that uses secrets goes to GitHub only by a choice you recorded. `local` always counts as trusted for
+secrets: it is your own computer, which in a team means whichever computer drives the ticket. No command writes `ci.needs` or `github.trusted`: they are statements about your project, which you make
+in `.saasfoundry.json`, and `sf workflow validate` checks them.
 
 **Where a kind goes when a constraint refuses its resource.** One search, whatever the constraints: the first resource that meets all of them wins. It looks first at where the refusing constraint
 points (GitHub, for a fork's pull requests), then at the machines you declared, in order, then at GitHub. It never picks this computer, which is where you are, not a place to send work to. A move for
@@ -114,6 +121,10 @@ Writes ci.policy and ci.placement in .saasfoundry.json.
 The manifest records the placement as resolved, and `sf ci placement` finds the constraint again on every read, so it keeps naming it. A recorded kind that is no longer what the constraints give (a
 machine stopped being trusted, a need was added) is reported as an issue of its own, shown where the constraints put it now, and `sf ci policy set` records it again. Such an issue describes the state
 of the manifest, so it never stops that command; an issue about a `ci.needs`, `ci.resources` or `ci.policy` that does not hold does.
+
+**`ci.placement` is authoritative only while `sf ci placement` reports no `state` issue.** Until `sf ci policy set` records it again, the manifest keeps the resource it was written with, which a
+constraint now refuses. A script that routes work runs `sf ci placement --json`, takes `kinds[].resource` and `forkPullRequests` from it, and refuses to route when an issue has `"kind": "state"` or a
+resource is `null`. Reading `.ci.placement` with `jq` is for a look at the manifest, not for a decision.
 
 ## Policy
 

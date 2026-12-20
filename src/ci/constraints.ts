@@ -29,6 +29,11 @@ export interface LocalPlatform {
 export interface PlacementContext {
   /** The visibility of the repository. Absent: not read, and read as public by the rule on fork pull requests. */
   visibility?: RepositoryVisibility
+  /**
+   * The caller tried to read the visibility, so an absent `visibility` means GitHub did not say (treated as public). Absent: nobody asked (the
+   * validation of the manifest asks GitHub nothing), and what only a public repository makes a problem is not reported.
+   */
+  visibilityAsked?: boolean
   /** The placement is the one of a pull request from a fork of the repository. */
   isForkPr?: boolean
   /** The platform of the computer that reads the placement. Absent: this computer meets no platform need. */

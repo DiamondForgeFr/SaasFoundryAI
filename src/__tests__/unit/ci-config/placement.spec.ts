@@ -335,8 +335,54 @@ describe('readCiPlacement — the hard constraints', () => {
       expect(reading.placement.prReady).toBe('mac-studio')
       expect(reading.forkPullRequests).toMatchObject({ resource: null, reason: { type: 'unplaced' } })
       expect(reading.forkPullRequests?.reason.detail).toContain('no declared resource is GitHub-hosted and trusted')
-      // the fork row is a statement about a kind of pull request, not a defect of the manifest: never an issue
+      // nobody asked what the visibility is (the validation of the manifest asks GitHub nothing): the row says it, and no issue is raised for it
       expect(reading.issues).toEqual([])
+    })
+
+    describe('a fork pull request that has nowhere to run is reported, never left silent', () => {
+      const ci = { resources: { machines: [mac('mac-studio')] }, needs: { prReady: { secrets: true } }, placement: { prReady: 'mac-studio' } }
+      const forkIssue = {
+        path: 'ci.placement.prReady',
+        kind: 'state',
+        issue: expect.stringMatching(/^Pull requests from a fork cannot be placed: they run on GitHub-hosted runners only, and the pull-request-ready check needs secrets while GitHub is not trusted/),
+        remediation: expect.stringContaining('Set ci.resources.github.trusted to true when the secrets of the pull-request-ready check are kept in GitHub')
+      }
+
+      it.each([
+        ['a public repository', { visibility: 'public' as const, visibilityAsked: true }],
+        ['a repository whose visibility was asked and not read, which is read as public', { visibilityAsked: true }]
+      ])('says so, as a state issue that never blocks sf ci policy set, on %s', (_name, context) => {
+        const reading = readCiPlacement(manifest(ci), { context })
+        expect(reading.forkPullRequests).toMatchObject({ resource: null, reason: { type: 'unplaced' } })
+        expect(reading.issues).toEqual([forkIssue])
+      })
+
+      it.each([
+        ['a private repository', { visibility: 'private' as const, visibilityAsked: true }],
+        ['an internal repository', { visibility: 'internal' as const, visibilityAsked: true }]
+      ])('says nothing on %s, where a fork pull request is no concern of the rule', (_name, context) => {
+        const reading = readCiPlacement(manifest(ci), { context })
+        expect(reading.forkPullRequests).toBeNull()
+        expect(reading.issues).toEqual([])
+      })
+
+      it('says nothing when GitHub is trusted with the secrets: the fork pull requests run there', () => {
+        const trusted = { ...ci, resources: { github: { trusted: true }, machines: [mac('mac-studio')] } }
+        const reading = readCiPlacement(manifest(trusted), { context: { visibility: 'public', visibilityAsked: true } })
+        expect(reading.forkPullRequests).toMatchObject({ resource: 'github' })
+        expect(reading.issues).toEqual([])
+      })
+
+      it('says nothing for a check that needs no secrets', () => {
+        const reading = readCiPlacement(manifest({ resources: { machines: [mac('mac-studio')] }, placement: { prReady: 'mac-studio' } }), { context: { visibility: 'public', visibilityAsked: true } })
+        expect(reading.forkPullRequests).toMatchObject({ resource: 'github' })
+        expect(reading.issues).toEqual([])
+      })
+
+      it('puts it after the issues of the placement, and before those of the overflow', () => {
+        const reading = readCiPlacement(manifest({ ...ci, overflow: { to: 'github', when: 'never' } }), { context: { visibility: 'public', visibilityAsked: true } })
+        expect(reading.issues.map((issue) => issue.path)).toEqual(['ci.placement.prReady', 'ci.overflow.when'])
+      })
     })
 
     it('ignores a fork the caller says the placement is about: it is the placement of the repository own work, with the fork row beside it', () => {
@@ -419,6 +465,28 @@ describe('readCiPlacement — the hard constraints', () => {
       ])
       // and the command that repairs it writes what the reading shows
       expect(written(turned, 'mac-mini').placement).toEqual({ agentTests: 'mac-mini', prReady: 'mac-mini', nightly: 'mac-mini', release: 'mac-studio' })
+    })
+
+    // The manifest keeps the resource that a constraint now refuses: it is `ci.placement` that is stale, and only the reading knows. A reader of the
+    // manifest alone would route the work to a machine that is not trusted, so the state issue is what tells it not to (kind "state").
+    it('keeps the violating resource in the manifest, and carries the state issue that says it no longer holds: m1 holds the release, then m1 is untrusted and the release needs secrets', () => {
+      const m1 = (trusted: boolean) => ({ machines: [mac('m1', { trusted })] })
+      const before = { resources: m1(true), policy: { mode: 'fixed', resource: 'm1' }, placement: { agentTests: 'm1', prReady: 'm1', nightly: 'm1', release: 'm1' } }
+      expect(readCiPlacement(manifest(before)).issues).toEqual([])
+
+      const after = { ...before, resources: m1(false), needs: { release: { secrets: true } } }
+      expect((after.placement as Record<string, string>).release).toBe('m1')
+      const reading = readCiPlacement(manifest(after))
+      expect(reading.placement.release).toBeNull()
+      const states = reading.issues.filter((issue) => issue.kind === 'state')
+      expect(states).toEqual([expect.objectContaining({ path: 'ci.placement.release', kind: 'state' })])
+      expect(reading.issues.filter((issue) => issue.kind !== 'state')).toEqual([])
+    })
+
+    it('carries the state issue when the placement is recorded and no policy chose a resource, so a reader can tell that ci.placement is not to be trusted', () => {
+      const reading = readCiPlacement(manifest({ resources: { machines: [mac('m1', { trusted: false }), mac('m2')] }, needs: { release: { secrets: true } }, placement: { release: 'm1' } }))
+      expect(reading.placement.release).toBe('m2')
+      expect(reading.issues.map((issue) => [issue.path, issue.kind])).toEqual([['ci.placement.release', 'state']])
     })
 
     it('reports a need added after the placement was written', () => {
