@@ -45,10 +45,11 @@ export type PolicySetOutcome = 'written' | 'unchanged' | 'previewed' | 'declined
 /**
  * Why the placement cannot be previewed: a part of the block does not hold. Overflow is left out, which this command does not change, and so is
  * what describes where the recorded placement stands against the constraints (a kind no resource can take, a recorded value that is no longer what
- * the policy gives): that is what this command exists to fix.
+ * the policy gives): that is what this command exists to fix. A key the manifest never holds blocks wherever it is, `ci.overflow` included (#1479):
+ * the command writes the rest of the block back as recorded, so it would write the key, which may be a secret, back with it.
  */
 function blockingIssues(reading: ReturnType<typeof readCiPlacement>) {
-  return reading.issues.filter((issue) => !issue.path.startsWith('ci.overflow') && issue.kind !== 'state')
+  return reading.issues.filter((issue) => issue.kind === 'key' || (!issue.path.startsWith('ci.overflow') && issue.kind !== 'state'))
 }
 
 /**

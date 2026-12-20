@@ -4,8 +4,8 @@ import Ajv from 'ajv'
 import addFormats from 'ajv-formats'
 
 import { CI_NEEDS_KEYS } from '../../../ci/needs'
-import { CI_OVERFLOW_CONDITIONS, CI_OVERFLOW_GITHUB, CI_OVERFLOW_TARGET_MAX_LENGTH, CI_OVERFLOW_TARGET_PATTERN } from '../../../ci/overflow'
-import { CI_KINDS, CI_POLICY_MODES, defaultCiBlock, readCiPlacement } from '../../../ci/placement'
+import { CI_OVERFLOW_CONDITIONS, CI_OVERFLOW_GITHUB, CI_OVERFLOW_KEYS, CI_OVERFLOW_TARGET_MAX_LENGTH, CI_OVERFLOW_TARGET_PATTERN } from '../../../ci/overflow'
+import { CI_KEYS, CI_KINDS, CI_POLICY_KEYS, CI_POLICY_MODES, defaultCiBlock, readCiPlacement } from '../../../ci/placement'
 import {
   CI_ARCHES,
   CI_COMMITMENT_KEYS,
@@ -954,6 +954,10 @@ describe('saasfoundry-manifest.schema.json — the CI resources, the placement a
       expect(Object.keys(definitions.ciResources.properties.local.properties ?? {})).toEqual([...CI_LOCAL_KEYS])
       expect(Object.keys(definitions.ciWindow.properties)).toEqual([...CI_WINDOW_KEYS])
       expect(Object.keys(definitions.ciKindNeeds.properties)).toEqual([...CI_NEEDS_KEYS])
+      // #1479: ci itself, the policy and the overflow, so that every object of the block has its list
+      expect(Object.keys(definitions.ciConfig.properties)).toEqual([...CI_KEYS])
+      expect(Object.keys(definitions.ciPolicy.properties)).toEqual([...CI_POLICY_KEYS])
+      expect(Object.keys(definitions.ciOverflow.properties)).toEqual([...CI_OVERFLOW_KEYS])
       expect(definitions.ciMachine.required).toEqual(['label', 'platform', 'trusted'])
       expect(definitions.ciOverflow.required).toEqual(['to', 'when'])
       expect(definitions.ciPolicy.required).toEqual(['mode'])
@@ -1044,7 +1048,14 @@ describe('saasfoundry-manifest.schema.json — the CI resources, the placement a
       ['an architecture that is none of the two', withNeeds({ release: { arch: 'arm' } })],
       ['a need that carries an address', withNeeds({ release: { host: '10.0.0.5' } })],
       ['a trust flag of GitHub', withResources({ github: { trusted: true } })],
-      ['a trust flag of GitHub that is a string', withResources({ github: { trusted: 'yes' } })]
+      ['a trust flag of GitHub that is a string', withResources({ github: { trusted: 'yes' } })],
+      // #1479: a key that ci, the policy or the overflow never holds, which the reader used to ignore
+      ['a key of ci that a later release adds', withCi({ overflow: { to: 'github', when: 'loaded' }, runners: [] })],
+      ['a ci block that carries a token', withCi({ ...defaultCiBlock(), token: 'x' })],
+      ['a key of the overflow that a later release adds', withOverflow({ to: 'github', when: 'loaded', limit: 3 })],
+      ['an overflow that carries a host', withOverflow({ to: 'github', when: 'loaded', host: '10.0.0.5' })],
+      ['a key of the policy that a later release adds', withPolicy({ mode: 'fixed', limit: 3 })],
+      ['a policy that carries a token', withPolicy({ mode: 'fixed', resource: 'github', token: 'x' })]
     ])('agree on %s', (_, manifest) => {
       expect(readCiPlacement(manifest).issues.length === 0).toBe(validate(manifest))
     })
@@ -1077,15 +1088,6 @@ describe('saasfoundry-manifest.schema.json — the CI resources, the placement a
       it('on a name that is declared: the reader takes it, with the same shape the schema holds', () => {
         const manifest = withCi({ resources: declared, policy: { mode: 'fixed', resource: 'mac-mini' }, placement: { prReady: 'mac-mini' }, overflow: { to: 'mac-mini', when: 'loaded' } })
         expect(validate(manifest)).toBe(true)
-        expect(readCiPlacement(manifest).issues).toEqual([])
-      })
-
-      it.each([
-        ['a key of ci', withCi({ overflow: { to: 'github', when: 'loaded' }, runners: [] })],
-        ['a key of the overflow', withOverflow({ to: 'github', when: 'loaded', limit: 3 })],
-        ['a key of the policy', withPolicy({ mode: 'fixed', limit: 3 })]
-      ])('on %s that a later release adds: the reader ignores it, the schema refuses it', (_name, manifest) => {
-        expect(validate(manifest)).toBe(false)
         expect(readCiPlacement(manifest).issues).toEqual([])
       })
     })

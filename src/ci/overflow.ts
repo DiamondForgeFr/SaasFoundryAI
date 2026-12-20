@@ -1,6 +1,6 @@
 import type { CiOverflow, CiOverflowCondition } from '../types'
 import { isObject, orList, shown, type CiConfigIssue } from './config-issue'
-import { CI_MACHINE_LABEL_MAX_LENGTH, CI_MACHINE_LABEL_PATTERN, CI_RESOURCE_GITHUB, CI_RESOURCE_LOCAL, isMachineLabel, readCiResources } from './resources'
+import { CI_MACHINE_LABEL_MAX_LENGTH, CI_MACHINE_LABEL_PATTERN, CI_RESOURCE_GITHUB, CI_RESOURCE_LOCAL, isMachineLabel, readCiResources, reportUnlistedKeys } from './resources'
 
 /**
  * `ci.overflow` of `.saasfoundry.json` (#1456, FR-CIP-001): where the jobs of the local CI may run when this computer is
@@ -29,6 +29,9 @@ export const CI_OVERFLOW_TARGET_PATTERN = CI_MACHINE_LABEL_PATTERN
 /** The longest target, in the schema as in the reader. */
 export const CI_OVERFLOW_TARGET_MAX_LENGTH = CI_MACHINE_LABEL_MAX_LENGTH
 
+/** The keys `ci.overflow` holds (#1479). Another key is reported by its name and never echoed; the overflow stays usable without it. */
+export const CI_OVERFLOW_KEYS: readonly string[] = ['to', 'when']
+
 /** A hand-edited value the reader could not use: where it is, what is wrong with it, and how to fix it. */
 export type CiOverflowIssue = CiConfigIssue
 
@@ -44,9 +47,10 @@ const STAYS_LOCAL = 'nothing overflows, every job stays on this computer'
  * The overflow a manifest declares, or `null` when it declares none or none that holds. `manifest` is whatever was parsed
  * from `.saasfoundry.json`, so the block may not be what the schema says (hand-edited): the reader never throws, and an
  * unusable block is reported whole, never half-read, so that the jobs stay local rather than go somewhere the developer
- * did not mean. A key of `ci` or of `ci.overflow` that a later release adds is ignored here, which the schema is the one to
- * refuse (as `readLineSettings` does for `workflow.lines`). An absent key is no issue. The machines `to` may name are the usable
- * ones of `ci.resources.machines`: a machine that does not hold is reported by `readCiResources`, not again here.
+ * did not mean. A key of `ci.overflow` that is not `to` or `when` is reported by its name (#1479), never echoed, and left out:
+ * the overflow stays usable without it, and the issue blocks `sf ci policy set`, which would write it back. A key of `ci` itself is
+ * reported by `readCiPlacement`. An absent key is no issue. The machines `to` may name are the usable ones of
+ * `ci.resources.machines`: a machine that does not hold is reported by `readCiResources`, not again here.
  */
 export function readCiOverflow(manifest: unknown): CiOverflowReading {
   const issues: CiOverflowIssue[] = []
@@ -71,6 +75,10 @@ export function readCiOverflow(manifest: unknown): CiOverflowReading {
     })
     return { overflow: null, issues }
   }
+
+  // a key the overflow never holds goes to `issues` but does not make the overflow unusable: `to` and `when` are read without it
+  const stray: CiOverflowIssue[] = []
+  reportUnlistedKeys(block, CI_OVERFLOW_KEYS, 'ci.overflow', 'an overflow names where the jobs may go and when, it does not locate or unlock a machine', stray)
 
   const { to, when } = block
   const unusable = (path: string, issue: string, remediation: string) => issues.push({ path, issue: `${issue}: ${STAYS_LOCAL}.`, remediation })
@@ -112,6 +120,6 @@ export function readCiOverflow(manifest: unknown): CiOverflowReading {
     )
   }
 
-  if (issues.length > 0) return { overflow: null, issues }
-  return { overflow: { to: to as string, when: when as CiOverflowCondition }, issues }
+  if (issues.length > 0) return { overflow: null, issues: [...stray, ...issues] }
+  return { overflow: { to: to as string, when: when as CiOverflowCondition }, issues: stray }
 }

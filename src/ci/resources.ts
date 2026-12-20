@@ -18,7 +18,7 @@ import { isObject, shown, type CiConfigIssue } from './config-issue'
  * reported in `issues` and left out, never thrown: a machine with a field that does not hold is not used (never half-read, so that work does not
  * go to a machine the developer limited more than the manifest now says), except that a key an object must not hold stays out of the reading and
  * the object stays usable without it, and the key is reported. That is every object of the block: `resources`, `github`, `local`, a machine, its
- * commitment and each window of it. The report names the key and never echoes its value, which may be a secret, and it blocks `sf ci policy set`,
+ * commitment and each window of it, and beyond it `ci` itself, `ci.policy`, a need and `ci.overflow` (#1479), through `reportUnlistedKeys`. The report names the key and never echoes its value, which may be a secret, and it blocks `sf ci policy set`,
  * which would otherwise write the key back. A key that a later release adds is therefore reported too, until that release lists it.
  */
 
@@ -101,7 +101,8 @@ export function reportUnlistedKeys(value: Record<string, unknown>, listed: reado
       issue: `${path} carries ${shown(key)}, which the manifest never holds (${what}): the key is ignored.`,
       remediation: `Remove ${shown(key)} from ${path} in .saasfoundry.json.${
         reach ? " How to reach a machine (address, user, key, token) stays on your computer, in your SSH configuration or the executor's own configuration, never in the repository." : ''
-      }`
+      }`,
+      kind: 'key'
     })
   }
 }
