@@ -920,9 +920,11 @@ travail, le `cd` ou la cible de `git -C` est sous `.claude/worktrees/` ou `.code
 | Fusion                       | `gh pr merge`, et `gh api …/pulls/<n>/merge`                                                                                                                        |
 | Nature à la création         | `github-projects-cli.sh create-ticket … --nature internal\|bundled-pr`                                                                                              |
 | Exécution complète des tests | `npm test`, `npm run test:pre-push\|test:full\|test:docker*` et `molten ci run`, hors de `sf ci queue run --` ([plus bas](#une-execution-complete-hors-de-la-file)) |
+| Limite de la file            | `sf ci queue limit <n\|default>`, qui fixe combien d'exécutions complètes des tests un clone accepte à la fois ([plus bas](#la-limite-de-la-file))                  |
 
 Les mêmes appels depuis le checkout principal sont permis : la session et le développeur les lancent. La commande est lue comme un shell la lit : guillemets, `;` `&&` `|` et sauts de ligne,
-`bash -c '…'`, `eval`, `env`, heredocs et here-strings sont examinés, sur trois niveaux. Elle ne développe ni `$(…)` dans une chaîne, ni une variable.
+`bash -c '…'`, `eval`, `env`, heredocs et here-strings sont examinés, sur trois niveaux. La commande que lance `sf ci queue run -- <commande>` est lue aussi, comme une commande à part entière
+([plus bas](#ce-que-la-file-lance-est-lu-aussi)). Elle ne développe ni `$(…)` dans une chaîne, ni une variable.
 
 ### Une exécution complète hors de la file
 
@@ -931,24 +933,52 @@ Les mêmes appels depuis le checkout principal sont permis : la session et le d�
 la file :
 
 - `npm test`, quoi qu'il suive (`npm test -- <spec>` aussi), et ses formes courtes `npm t` et `npm tst` ; `npm run test`, `npm run-script test` ;
+- les scripts de npm qui installent d'abord puis lancent `test` : `npm install-test` (`npm it`), `npm install-ci-test` (`npm cit`) et `npm clean-install-test` (`npm sit`) ;
 - `npm run test:pre-push` et `npm run test:full` ;
 - `npm run test:docker` et chaque `npm run test:docker:<voie>` (`normal`, `full`, `scenario`, `images`), sauf `npm run test:docker:list`, qui ne fait qu'afficher une voie ;
 - `molten ci run …`, le pipeline Molten.
 
-Le refus nomme la forme avec file de la commande que l'agent a tapée, `sf ci queue run --ticket <n> -- npm run test:pre-push`, et `sf ci queue status` pour voir qui détient les créneaux. Il n'ajoute
-aucune échappatoire : un agent qui ne peut pas attendre un créneau s'arrête et le dit.
+Le refus nomme la forme avec file de la commande que l'agent a tapée, `sf ci queue run --ticket <n> -- npm run test:pre-push`, et `sf ci queue status` pour voir qui détient les créneaux. La forme avec
+file se copie telle quelle : le wrapper et les affectations que l'agent a écrits y restent (`timeout 3600 npm test` devient `sf ci queue run --ticket <n> -- timeout 3600 npm test`, et `CI=1 npm test`
+devient `… -- env CI=1 npm test`, puisque la file lance un programme, pas une ligne de shell), un mot qui demande des guillemets est mis entre guillemets, et une commande trop longue pour être répétée
+n'est pas coupée : le refus dit de placer `sf ci queue run --ticket <n> --` devant elle. Il n'ajoute aucune échappatoire : un agent qui ne peut pas attendre un créneau s'arrête et le dit.
 
 - **Autorisé :** la même commande derrière `sf ci queue run --`, quelle que soit la façon d'écrire le CLI (`sf`, `npx saasfoundryai`, `node bin/sf.js`, le binaire installé), `--help`, et tout ce que
   la règle ne nomme pas : `npm run build`, `npm run lint`, `npm run test:unit`, `npm run test:staged`, `npx jest <chemin>`, `molten ci status`.
 - **Qui :** les mêmes appelants que les règles ci-dessus, un agent délégué seulement. La session et le développeur, dans le checkout principal, lancent les suites comme ils veulent. Un appel qui
   s'exécute dans un worktree d'agent compte comme délégué quel que soit son auteur : la session qui construit un changement trivial dans un worktree à elle met donc aussi ses exécutions complètes en
   file.
-- **Comment c'est lu :** comme toute règle, de la façon dont un shell le lit : guillemets, barres obliques inverses et chaînes ANSI-C (`np''m test`, `"npm" test`, `$'\x6e\x70\x6d' test`), `env`,
-  `time`, `nohup`, `timeout 3600`, `nice -n 10`, `bash -c '…'`, et une option entre npm et sa commande (`npm --prefix web test`, `npm -w api run test:full`).
+- **Comment c'est lu :** comme toute règle, de la façon dont un shell le lit : guillemets, barres obliques inverses et chaînes ANSI-C (`np''m test`, `"npm" test`, `$'\x6e\x70\x6d' test`),
+  `bash -c '…'`, et les wrappers qui lancent un autre programme, avec les options de chacun qui prennent une valeur : `env -u FOO npm test`, `sudo -u me npm test`, `timeout -s KILL 600 npm test`,
+  `nice -n 10 …`, `xargs -I {} npm test`, `nohup`, `time`. Une option entre npm et sa commande est lue aussi (`npm --prefix web test`, `npm -w api run test:full`, `npm -s t`) : les options de npm qui
+  prennent une valeur et que le garde ne liste pas (`npm --color always test`) sont lues des deux façons, comme un drapeau et comme une option avec valeur, et l'appel est refusé si l'une des lectures
+  est une exécution complète. `npx npm test` et `npm exec -- npm test` lancent le programme qu'on leur donne, et sont lus comme lui.
 - **Limites :** la règle ne lit que `npm` et `molten`. Elle lit la commande, pas ce qu'un script fait une fois lancé : `bash scripts/check.sh`, `npx jest` sans chemin, `pnpm test` et un script du
   projet qui lance les suites à l'intérieur ne sont pas vus. Une seule spec se lance avec `npx jest <chemin>` ou le script unitaire du projet, qu'aucune règle ne nomme ; `npm test -- <spec>` est
   refusé comme tout `npm test`, car un chemin après `--` ne distingue pas une spec d'un motif qui les désigne toutes. Un projet qui veut mettre un autre script en file doit le placer lui-même derrière
   le wrapper.
+
+### Ce que la file lance est lu aussi
+
+`sf ci queue run [--ticket <n>] [--stage <nom>] [--wait <min>] [--no-wait] [--no-reuse] -- <commande>` lance la commande qu'on lui donne, sans shell. Un garde qui ne lirait que le premier programme
+d'une ligne prendrait la file pour l'appel entier, et la file cacherait tout ce qui la suit à chacune des règles ci-dessus : la forme que demande le refus serait un moyen de contourner le garde. Le
+hook lit donc la commande que la file lance (les mots après le premier `--`, ou à partir du premier mot qui n'est pas une option de la file) **comme une commande à part entière**, en plus de la ligne,
+et chaque règle s'y applique pour les mêmes appelants. Pour un agent délégué, `sf ci queue run -- gh pr merge 12`, `… -- gh pr ready 12`, `… -- gh issue edit 1 --add-label nature:internal`,
+`… -- <workflow-cli.sh> ready-pr 1471`, `… -- <workflow-cli.sh> update-status … --skip-local-ci`, `… -- env SF_WORKFLOW_BYPASS_NATURE_GUARD=1 true` et `… -- bash -c "gh pr merge 12"` sont refusés
+comme la commande seule, quelle que soit la façon d'écrire le CLI (`sf`, `saasfoundryai`, `node bin/sf.js`, `npx saasfoundryai`, le binaire installé), derrière un wrapper (`timeout`, `env`, `nohup`),
+et quand une file en lance une autre. Ce que la file lance est aussi le seul endroit où une exécution complète des tests est permise : un `npm test` avec file, ou un `bash -c "npm test"` avec file,
+n'est pas refusé. La règle de forme du shell lit de la même façon : `sf ci queue run -- bash -c '…'` est un script en ligne, comme `bash -c '…'`.
+
+Les mots `ci queue run` sont lus où qu'ils se trouvent dans une commande, quel que soit le programme qui les lance : une liste de lanceurs serait un moyen de contourner la règle le jour où un agent en
+écrit un autre. Un texte qui les contient dans un seul mot entre guillemets (`grep -rn "ci queue run -- gh pr merge" docs`) n'est pas une commande. Une chaîne de files est lue jusqu'à une profondeur
+que borne le garde (une ligne écrite pour faire grossir la lecture n'est pas lue au-delà, et ce qu'il a lu avant est toujours refusé).
+
+### La limite de la file
+
+`sf ci queue limit <n|default>` enregistre `modules.harness.tests.maxConcurrentFullRuns`, le nombre d'exécutions complètes des tests qu'un clone accepte à la fois : combien d'exécutions cet ordinateur
+accepte, c'est au développeur de le dire, et un agent délégué qui l'augmenterait lèverait la limite à laquelle il est tenu. Pour un agent délégué, le hook le refuse, comme il refuse les autres choix
+qui reviennent au développeur (`sf ci policy set`), et il nomme `sf ci queue status` pour voir qui détient les créneaux. `sf ci queue limit --help`, `sf ci queue status` et `sf ci queue run …` sont
+permis, de même que la session et le développeur dans le checkout principal.
 
 ### Le checkout principal
 
@@ -1043,23 +1073,26 @@ quel hôte, le terminal du développeur fait la même chose. Lancez l'un ou l'au
 **La ligne du hook.** C'est une ligne de shell, pas un `sf` nu, pour les raisons qui valent pour [le hook de capture](#capture-et-signaux). Elle lit la charge et sort avant que Node ne démarre, sauf
 si le JSON brut de la charge mentionne `SF_WORKFLOW_BYPASS_`, `skip-local-ci`, `nature` (quelle que soit la casse), `addLabels`, `delegation`, `ready` ou `merge`, ou l'un des caractères et options
 dont une ligne qui n'est pas une commande simple a besoin : `;`, `&&`, `||`, un saut de ligne (`\n` dans le JSON), `$(`, un accent grave, `<<`, `<(`, un `&` d'arrière-plan, une option d'interpréteur
-(`node -`, `python … -`, `sh -`, `eval `, `deno eval`) ou un script envoyé dans un shell (`| bash`), ou, pour [la règle de l'exécution complète des tests](#une-execution-complete-hors-de-la-file)
-(#1471), `npm` suivi de `test`, `npm t` (la forme courte de `npm test`, cherchée telle qu'écrite, avec une seule espace : un motif plus lâche laisserait passer presque tout appel à `npm`) ou `molten`
-suivi de `run`. Le filtre est volontairement un sur-ensemble : une commande simple, un tube et une redirection ne paient aucun processus, une charge qui le franchit ne coûte qu'un démarrage rapide de
-Node, et aucun mot-clé n'est cherché (`for`, `if`), car la description d'un appel est de la prose. Un shell retire les guillemets et les barres obliques inverses d'un mot : `pol''icy`, `li\ne`,
-`"line"` et `'ci' 'policy'` lancent ce que lancent `policy`, `line` et `ci policy`, et aucun motif écrit en littéral ne les verrait. Le filtre compare donc la charge, puis une copie d'elle sans aucun
-guillemet ni barre oblique inverse (un `tr`, quelques millisecondes, seulement quand la charge ne correspond pas déjà ; `sh` POSIX simple). Les caractères que seul le JSON brut contient (`\n`, un `&`
-avant le guillemet fermant) sont cherchés dans la charge. Une chaîne ANSI-C (`$'\x6c'ine`, `$'\154'ine`, `$'\u006c'ine`) ne contient aucun mot, ni dans l'une ni dans l'autre de ces deux versions : les
-deux caractères `$'` laissent donc aussi passer une charge, et le garde décode les échappements (`\xHH`, `\nnn`, `\uHHHH`, `\UHHHHHHHH`, `\cX`, `\n`…) avant de lire les mots. Un `$'` qui n'est pas une
-chaîne ANSI-C (`grep 'x$'`) coûte aussi un démarrage de Node. Ce que les motifs de l'exécution complète des tests coûtent à une commande ordinaire : `npm run build`, `npm install`, `npm run lint`,
-`molten ci status` et tout appel simple à `git` ou `gh` sortent toujours avant que Node ne démarre, tandis que `npm run test:unit`, `npm run test:staged`, `npm install une-lib-test` et
-`npm test --help` paient un démarrage de Node et le garde les autorise : environ 60 à 90 ms mesurées sur un portable, là où un démarrage de Node nu prend environ 45 ms. Puis elle lance le CLI que le
-projet résout : `node_modules/.bin/saasfoundryai`, puis le `bin/sf.js` de ce dépôt quand `dist/` est construit, puis `saasfoundryai` dans le PATH. `bin/sf.js` répond à
-`agents guard --host <claude-code|codex>` par une entrée dédiée qui ne charge que le garde (ni commander, ni une autre commande, ni le registre) : un appel refusé coûte un démarrage de Node, quelques
-dizaines de millisecondes, là où le CLI complet prend une demi-seconde à une seconde ; toute autre forme (`--help`, un hôte inconnu) est le CLI complet. Sans CLI, ou avec un CLI qui n'a pas
-`agents guard`, l'appel passe ; un CLI qui ne l'a pas sort avec un code non nul, et le hook écrit une ligne sur stderr et une entrée d'étape `cli` dans le journal des erreurs de capture, que
-`sf status` compte. Un projet mis à jour vers cette version mais qui atteint un CLI plus ancien n'est pas contrôlé sur la forme d'une ligne, et chaque appel qui atteint ce CLI coûte le CLI complet :
-mettez-le à jour (`sf status` le dit).
+(`node -`, `python … -`, `sh -`, `eval `, `deno eval`) ou un script envoyé dans un shell (`| bash`), ou, pour [la règle de l'exécution complète des tests](#une-execution-complete-hors-de-la-file) et
+[la règle de la limite de la file](#la-limite-de-la-file) (#1471), `npm` suivi de `test`, `npm` suivi de ` tst`, ` it`, ` cit` ou ` sit` (les alias de `npm test` et de ses variantes avec installation,
+qui ne contiennent pas `test`), `npm` suivi de ` t` comme mot entier (une espace avant le `t`, un caractère qui ne fait pas partie d'un mot après lui : `npm -s t`, `npm -w api t`, `npm  t` et
+`npm t | tail` passent, alors que `npm run type-check` et `npm install typescript`, dont les mots commencent seulement par un `t`, ne passent pas), une tabulation (`\t` dans le JSON : aucune commande
+d'agent n'en a besoin, et la copie de la charge sans ses barres obliques inverses transformerait `npm\tt` en `npmtt`), `molten` suivi de `run`, ou `queue` suivi de `limit`. Les mots entre les deux
+morceaux d'une paire ne sont pas cherchés : une option ou un `--` entre eux ne peut donc pas passer. Le filtre est volontairement un sur-ensemble : une commande simple, un tube et une redirection ne
+paient aucun processus, une charge qui le franchit ne coûte qu'un démarrage rapide de Node, et aucun mot-clé n'est cherché (`for`, `if`), car la description d'un appel est de la prose. Un shell retire
+les guillemets et les barres obliques inverses d'un mot : `pol''icy`, `li\ne`, `"line"` et `'ci' 'policy'` lancent ce que lancent `policy`, `line` et `ci policy`, et aucun motif écrit en littéral ne
+les verrait. Le filtre compare donc la charge, puis une copie d'elle sans aucun guillemet ni barre oblique inverse (un `tr`, quelques millisecondes, seulement quand la charge ne correspond pas déjà ;
+`sh` POSIX simple). Les caractères que seul le JSON brut contient (`\n`, un `&` avant le guillemet fermant) sont cherchés dans la charge. Une chaîne ANSI-C (`$'\x6c'ine`, `$'\154'ine`, `$'\u006c'ine`)
+ne contient aucun mot, ni dans l'une ni dans l'autre de ces deux versions : les deux caractères `$'` laissent donc aussi passer une charge, et le garde décode les échappements (`\xHH`, `\nnn`,
+`\uHHHH`, `\UHHHHHHHH`, `\cX`, `\n`…) avant de lire les mots. Un `$'` qui n'est pas une chaîne ANSI-C (`grep 'x$'`) coûte aussi un démarrage de Node. Ce que les motifs de l'exécution complète des
+tests coûtent à une commande ordinaire : `npm run build`, `npm install`, `npm run lint`, `npm run type-check`, `molten ci status`, `sf ci queue status` et tout appel simple à `git` ou `gh` sortent
+toujours avant que Node ne démarre, tandis que `npm run test:unit`, `npm run test:staged`, `npm install une-lib-test` et `npm test --help` paient un démarrage de Node et le garde les autorise :
+environ 60 à 90 ms mesurées sur un portable, là où un démarrage de Node nu prend environ 45 ms. Puis elle lance le CLI que le projet résout : `node_modules/.bin/saasfoundryai`, puis le `bin/sf.js` de
+ce dépôt quand `dist/` est construit, puis `saasfoundryai` dans le PATH. `bin/sf.js` répond à `agents guard --host <claude-code|codex>` par une entrée dédiée qui ne charge que le garde (ni commander,
+ni une autre commande, ni le registre) : un appel refusé coûte un démarrage de Node, quelques dizaines de millisecondes, là où le CLI complet prend une demi-seconde à une seconde ; toute autre forme
+(`--help`, un hôte inconnu) est le CLI complet. Sans CLI, ou avec un CLI qui n'a pas `agents guard`, l'appel passe ; un CLI qui ne l'a pas sort avec un code non nul, et le hook écrit une ligne sur
+stderr et une entrée d'étape `cli` dans le journal des erreurs de capture, que `sf status` compte. Un projet mis à jour vers cette version mais qui atteint un CLI plus ancien n'est pas contrôlé sur la
+forme d'une ligne, et chaque appel qui atteint ce CLI coûte le CLI complet : mettez-le à jour (`sf status` le dit).
 
 **Les limites, dites franchement.** Le hook est un garde-corps contre le chemin ordinaire que les refus enseignaient, pas une frontière de sécurité.
 
@@ -1071,7 +1104,8 @@ mettez-le à jour (`sf status` le dit).
 - Codex n'exécute un hook de projet que lorsque la couche `.codex/` et le texte du hook sont approuvés. `sf update` dit quand il a ajouté le hook : relisez-le et approuvez-le avec `/hooks`. Un
   sous-agent Codex ne porte pas d'identifiant d'agent : les règles réservées aux agents délégués s'y appliquent à un appel dans un chemin de worktree reconnu.
 - Il lit le texte de l'appel, pas ce qu'un script fait une fois lancé : `node script.js` est une commande simple quel que soit le contenu du script, et un programme qui en enveloppe un autre que
-  l'analyseur ne connaît pas (`find … -exec sh -c '…' \;`, `ssh hôte 'a && b'`, `sf ci queue run -- <commande>`) n'est pas examiné.
+  l'analyseur ne connaît pas (`find … -exec sh -c '…' \;`, `ssh hôte 'a && b'`) n'est pas examiné. `sf ci queue run -- <commande>` n'en fait pas partie : la commande qu'il lance est lue comme une
+  commande à part entière, avec [chaque règle ci-dessus](#ce-que-la-file-lance-est-lu-aussi).
 - `sf status` rapporte l'état sur la ligne `routing:` pour chaque agent déclaré, en nommant le CLI qu'atteint le hook quand celui-ci ne sait pas l'exécuter (`guard enforced`, `guard declared`,
   `guard hook declared but the CLI it reaches (…) cannot run sf agents guard`, `guard hook missing`, `guard not enforced`, et `guard unavailable (<raison>)` pour un outil dont le profil ne déclare
   aucun hook, comme Kimi Code) et en finissant par le mode (`shell shape: refuse`, ou `warn`, ou `off`), et la précondition `guardHook` **échoue** quand ce CLI ne sait pas exécuter le hook, et avertit

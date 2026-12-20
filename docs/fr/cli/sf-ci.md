@@ -33,7 +33,7 @@ sf ci queue limit <n|default>
 | `resources list` | Liste GitHub, cet ordinateur et les machines que vous prêtez, avec ce que chacune engage. `--json` donne la même chose sous forme d'objet versionné                         | Autorisé                                                          |
 | `queue run`      | Attend un créneau, lance la commande, libère le créneau et sort avec le code de la commande                                                                                 | Demande : elle lance n'importe quelle commande                    |
 | `queue status`   | Affiche la limite et son origine, les occupants, la file dans l'ordre et les dernières exécutions vertes. `--json` donne la même chose sous forme d'objet versionné         | Autorisé                                                          |
-| `queue limit`    | Enregistre N dans `modules.harness.tests.maxConcurrentFullRuns` de `.saasfoundry.json`. `default` retire la clé, ce qui signifie une exécution à la fois                    | Demande : elle écrit le manifeste                                 |
+| `queue limit`    | Enregistre N dans `modules.harness.tests.maxConcurrentFullRuns` de `.saasfoundry.json`. `default` retire la clé, ce qui signifie une exécution à la fois                    | Demande, et le hook de garde la refuse à un agent délégué         |
 
 ## Placement
 
@@ -296,6 +296,10 @@ sf ci queue run --ticket <n> -- npm run test:pre-push
 La même commande derrière `sf ci queue run --` est autorisée, de même que la session et le développeur dans le checkout principal. Aucune échappatoire n'est ajoutée : un agent qui ne peut pas attendre
 un créneau s'arrête et le dit. Ce qui est refusé, la façon dont une ligne est lue, ce que la ligne du hook coûte à une commande ordinaire et ce que la règle ne voit pas se trouvent dans
 [le hook de garde](./sf-agents.md#une-execution-complete-hors-de-la-file).
+
+Le wrapper ne cache rien au garde. La commande qu'il lance est lue comme une commande à part entière, avec chaque règle du hook : `sf ci queue run -- gh pr merge 12`, `… -- gh pr ready 12`, un label
+de nature, `ready-pr`, `--skip-local-ci` ou une variable de contournement sont refusés derrière lui comme ils le sont seuls, et `sf ci queue limit <n|default>` aussi, qui revient au développeur
+([ce que la file lance](./sf-agents.md#ce-que-la-file-lance-est-lu-aussi)).
 
 ## Limites connues
 
