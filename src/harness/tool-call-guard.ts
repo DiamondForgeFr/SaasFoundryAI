@@ -29,6 +29,7 @@ export type GuardRule =
   | 'delegation-consent'
   | 'security-choice'
   | 'ci-policy'
+  | 'full-test-run'
   | 'ready-pr'
   | 'merge'
   | 'nature-at-creation'
@@ -299,13 +300,16 @@ function invokedScript(words: string[], depth = 0): string | undefined {
   return undefined
 }
 
-/** The program of a command, behind its assignments and wrappers (`env`, `sudo`…). */
+/** A duration or a count a wrapper takes, which is not the command it runs: `timeout 3600 npm test`, `nice -n 10 npm test` (#1471). */
+const WRAPPER_NUMBER = /^\d+(\.\d+)?[smhd]?$/
+
+/** The program of a command, behind its assignments and wrappers (`env`, `sudo`, `timeout 600`…). */
 function programOf(words: string[]): { program: string; args: string[] } | undefined {
   const { rest } = splitPrefix(words)
   let index = 0
   while (index < rest.length && WRAPPERS.has(basename(rest[index]))) {
     index++
-    while (index < rest.length && (rest[index].startsWith('-') || ASSIGNMENT.test(rest[index]))) index++
+    while (index < rest.length && (rest[index].startsWith('-') || ASSIGNMENT.test(rest[index]) || WRAPPER_NUMBER.test(rest[index]))) index++
   }
   return index < rest.length ? { program: basename(rest[index]), args: rest.slice(index + 1) } : undefined
 }
@@ -402,7 +406,7 @@ type HatchRule = Exclude<GuardRule, `shell-${string}` | 'primary-checkout'>
 
 interface Finding {
   rule: HatchRule
-  /** What the reason quotes: the variable that is set. */
+  /** What the reason quotes: the variable that is set, or the command that was run. */
   detail?: string
 }
 
@@ -482,6 +486,67 @@ function ciPolicy(command: SimpleCommand): Finding | undefined {
     return (end === -1 ? after : after.slice(0, end)).includes('--dry-run') ? undefined : { rule: 'ci-policy' }
   }
   return undefined
+}
+
+/** The npm options that take the next word as their value when it is written apart (`npm --prefix web test`, `npm -w api run test:full`). */
+const NPM_VALUE_OPTIONS = new Set(['--prefix', '-C', '--workspace', '-w', '--cache', '--userconfig', '--globalconfig', '--loglevel', '--registry', '--script-shell'])
+/** The npm commands that run the `test` script (`t` and `tst` are its aliases), and the ones that run a script by name (`rum` and `urn` are aliases of `run-script`). */
+const NPM_TEST_COMMANDS = new Set(['test', 't', 'tst'])
+const NPM_RUN_COMMANDS = new Set(['run', 'run-script', 'rum', 'urn'])
+
+/** The words of `args` up to the first `--`: what the program itself reads, before the arguments it hands to the script or the child it starts. */
+function beforeDashes(args: string[]): string[] {
+  const end = args.indexOf('--')
+  return end === -1 ? args : args.slice(0, end)
+}
+
+/**
+ * A package script that is a full test run (#1471): the suites (`test`), the exact lane of a pull request (`test:pre-push`), the whole local validation
+ * (`test:full`) and the Docker lifecycle lanes (`test:docker*`), except `test:docker:list`, which only prints a lane. `test:unit`, `test:staged` and
+ * the other scripts of a project are not named: a project that wants them queued puts them behind `sf ci queue run --` itself.
+ */
+function isFullRunScript(script: string | undefined): boolean {
+  if (script === undefined) return false
+  return script === 'test' || script === 'test:pre-push' || script === 'test:full' || (script.startsWith('test:docker') && script !== 'test:docker:list')
+}
+
+/** The first two operands of an `npm` command: its command, then the script `run` is given. The words after `--` are the script's. */
+function npmOperands(args: string[]): string[] {
+  const operands: string[] = []
+  for (let i = 0; i < args.length && operands.length < 2; i++) {
+    if (args[i] === '--') break
+    if (NPM_VALUE_OPTIONS.has(args[i])) i++
+    else if (!args[i].startsWith('-')) operands.push(args[i])
+  }
+  return operands
+}
+
+/** `npm test`, whatever its arguments, and `npm run <full run script>`. Asking npm for its help runs nothing. */
+function fullNpmRun(args: string[]): boolean {
+  if (asksForHelp(beforeDashes(args))) return false
+  const [command, script] = npmOperands(args)
+  return NPM_TEST_COMMANDS.has(command) || (NPM_RUN_COMMANDS.has(command) && isFullRunScript(script))
+}
+
+/** `molten ci run …`: `ci` and `run` side by side, as the CLI reads them (it drops a `--`, like `commandWords`). */
+function fullMoltenRun(args: string[]): boolean {
+  if (asksForHelp(beforeDashes(args))) return false
+  const spoken = commandWords(args).map(({ word }) => word)
+  return spoken.some((word, n) => word === 'ci' && spoken[n + 1] === 'run')
+}
+
+/**
+ * R10: a full test run started outside the queue (#1471). Several delegated agents each run the full suites and the local CI at the end of AI
+ * Testing, and two or three of them at once on one computer slow each other down. `sf ci queue run -- <command>` (#1330) keeps them to the limit of
+ * the clone, so a delegated agent runs these commands through it and never bare: `npm test`, `npm run test:pre-push`, `npm run test:full`,
+ * `npm run test:docker*` and `molten ci run`. The queued form is a command of `sf`, whose arguments are not a command of their own for this rule, so
+ * it is allowed as it stands. The session and the developer, in the primary checkout, run them as they wish.
+ */
+function unqueuedFullRun(command: SimpleCommand): Finding | undefined {
+  const found = programOf(command.words)
+  if (!found) return undefined
+  const full = found.program === 'npm' ? fullNpmRun(found.args) : found.program === 'molten' ? fullMoltenRun(found.args) : false
+  return full ? { rule: 'full-test-run', detail: squash([found.program, ...found.args].join(' '), 160) } : undefined
 }
 
 /** R5: a pull request marked ready, by the script or by `gh`. Returning it to draft (`--undo`) is allowed. */
@@ -566,7 +631,7 @@ function lineWrite(command: SimpleCommand): Finding | undefined {
 }
 
 const EVERYWHERE = [bypassVariable, skipLocalCi, natureLabel]
-const DELEGATED_ONLY = [delegationConsent, securityChoice, ciPolicy, readyPr, mergePr, natureAtCreation, lineWrite]
+const DELEGATED_ONLY = [delegationConsent, securityChoice, ciPolicy, unqueuedFullRun, readyPr, mergePr, natureAtCreation, lineWrite]
 
 /** Whether a path lies in a worktree an agent was given: `.claude/worktrees/…` or `.codex/worktrees/…`. */
 const inWorktree = (path: string | undefined): boolean => path !== undefined && WORKTREE_PATH.test(`${path}/`)
@@ -612,6 +677,8 @@ function reasonFor(finding: Finding, host: GuardHost): string {
       return `${HEAD} a delegated agent never chooses the project's dependency scan: whether the project keeps its own scan or uses the harness's (sf security scan keep|replace|clear), and which declaration stands when .molten/project.json differs (sf security declare --molten …), is the developer's decision, because it installs or removes a CI workflow. Stop, report what was found (sf security scan status) and ask the developer. If they decide, ${developerPath(host)}.`
     case 'ci-policy':
       return `${HEAD} a delegated agent never records where the CI runs: putting every kind of work (the agent's tests, the pull-request-ready check, the nightly suites, the release builds) on one resource (sf ci policy set) is the developer's choice, because it changes the gate and the workflows of the project. Stop, show the placement (sf ci policy set fixed <resource> --dry-run prints it and writes nothing) to the developer and ask. If they decide, ${developerPath(host)}.`
+    case 'full-test-run':
+      return `${HEAD} a delegated agent never starts a full test run outside the queue: \`${finding.detail ?? 'the command'}\` keeps the machine busy for as long as the suites run, and several agents doing that at once in one clone slow every run down. Run it through the queue, which waits for a free slot and reuses a green run of the same tree: \`sf ci queue run --ticket <n> -- ${finding.detail ?? '<command>'}\`. \`sf ci queue status\` shows who holds the slots.`
     case 'ready-pr':
       return `${HEAD} a delegated agent never marks a pull request ready: on a ticket that goes through Human Testing the developer takes it out of draft, and on one that does not the coordinating session does. Stop with the ticket in AI Testing and the pull request in draft, and report.`
     case 'merge':
@@ -883,7 +950,8 @@ function shellShapeDecision(call: ToolCall, mode: 'refuse' | 'warn'): GuardDecis
  * Rules 1 to 3 (a bypass variable, `--skip-local-ci`, a nature label) hold everywhere. Rules 4 to 7 (the delegation
  * consent, `ready-pr`, a merge, a nature at creation) hold only for a delegated agent: a call that carries an
  * `agentId`, or that runs in a worktree of `.claude/worktrees/` or `.codex/worktrees/`, by its working directory or
- * by a `cd`/`git -C` in the command. From the primary checkout, the session and the developer run them.
+ * by a `cd`/`git -C` in the command. From the primary checkout, the session and the developer run them. The same holds for the
+ * rules of `sf security`, `sf ci policy set`, `sf workflow line` and, since #1471, for a full test run outside `sf ci queue run --`.
  *
  * The primary checkout rule comes next (#1332), for every caller: a `git switch`, a `git checkout` that changes branch
  * or a `git stash` that moves changes, run in the primary checkout of the clone rather than a linked worktree, is

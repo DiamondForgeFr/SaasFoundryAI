@@ -25,7 +25,9 @@ import type { ClaudeHooksConfig } from '../utils/claude-settings'
  *    (#1478): the shell drops them from a word, so `pol''icy`, `li\ne`, `"line"` and `'ci' 'policy'` are `policy`,
  *    `line` and `ci policy` to the shell and to the guard, and a literal word would never see them. The characters
  *    that only the raw payload holds (`\n`, `&"`, `":"(`) are matched there, and so is `$'` (ANSI-C quoting, which
- *    the shell decodes: `$'\x6c'ine` is `line`). A payload that passes costs one fast Node start, and the guard decides;
+ *    the shell decodes: `$'\x6c'ine` is `line`). `npm`…`test`, `npm t` and `molten`…`run` let a payload through too (#1471): a full test run
+ *    outside the queue is refused by the guard, and a command that only looks like one (`npm run test:unit`) is allowed after the same start. A
+ *    payload that passes costs one fast Node start, and the guard decides;
  * 2. runs the CLI the **project** resolves: `node_modules/.bin/saasfoundryai`, then this repository's own `bin/sf.js`
  *    when the project is SaaSFoundryAI itself and `dist/` is built, then `saasfoundryai` on the PATH. `bin/sf.js`
  *    runs `agents guard --host <host>` through a dedicated entry that loads only the guard, not the whole CLI;
@@ -113,10 +115,19 @@ const LINE_WRITE_PATTERNS: readonly (readonly string[])[] = [['workflow', 'line'
  */
 const CI_POLICY_PATTERNS: readonly (readonly string[])[] = [['ci', 'policy']]
 
+/**
+ * What the full test run rule needs it to mention (#1471): `npm test`, `npm run test:pre-push|full|docker*` and `molten ci run`, which a delegated agent runs
+ * through `sf ci queue run --`. Two pairs and a text: `npm` then `test` (also `npm --prefix web test` and `npm run test:full`), `molten` then `run` (the
+ * words between them are not matched), and `npm t`, the short form of `npm test` (`npm tst` too), which holds no `test`: that one is matched as written, with
+ * one space, because a looser pattern (`npm` then `t`) would let nearly every `npm` call through. The commands that only look like them
+ * (`npm run test:unit`, `npm install some-test-lib`) pay for one Node start, and the guard allows them.
+ */
+const FULL_RUN_PATTERNS: readonly (readonly string[])[] = [['npm', 'test'], ['npm t'], ['molten', 'run']]
+
 const pairPattern = (pieces: readonly string[]): string => `*${pieces.map((piece) => `'${piece}'`).join('*')}*`
 
 /**
- * ANSI-C quoting (#1478): bash and zsh read `$'\x6c'ine`, `$'\154'ine` and `$'l'ine` as `line`, but the payload holds `\x6c`, and a copy without its
+ * ANSI-C quoting (#1478): bash and zsh read `$'\x6c'ine`, `$'\154'ine` and `$'\u006c'ine` as `line`, but the payload holds `\x6c`, and a copy without its
  * quotes holds `$x6cine`: no word either pattern could match. Any payload with `$'` reaches the guard, which decodes the string before it reads the
  * words. The `'` of the text is escaped, since the other patterns are single-quoted.
  */
@@ -129,7 +140,8 @@ const GUARD_PATTERNS = [
   ANSI_C_QUOTING_PATTERN,
   ...SECURITY_CHOICE_PATTERNS.map(pairPattern),
   ...LINE_WRITE_PATTERNS.map(pairPattern),
-  ...CI_POLICY_PATTERNS.map(pairPattern)
+  ...CI_POLICY_PATTERNS.map(pairPattern),
+  ...FULL_RUN_PATTERNS.map(pairPattern)
 ].join('|')
 
 /**

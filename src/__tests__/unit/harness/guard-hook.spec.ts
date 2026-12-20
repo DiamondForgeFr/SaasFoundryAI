@@ -33,6 +33,9 @@ const FILTER_CALLS = `) return 0;; esac; return 1; }; m "$p" || m "$(printf %s "
 /** The pattern of ANSI-C quoting (`$'`), which the filter learned in #1478: the `$` and the `'` are escaped, the other patterns are single-quoted. */
 const ANSI_C_PATTERN = "*\\$\\'*"
 
+/** The patterns of the full test run rule (#1471), which come last in the filter: v1.5.0 and the releases before it had none. */
+const FULL_RUN_FILTER = "|*'npm'*'test'*|*'npm t'*|*'molten'*'run'*"
+
 /** A command with the filter the releases up to v1.5.0 had (one `case` on the payload, no ANSI-C pattern), to compare it with the line a release shipped. */
 const withTheFilterOfV150 = (command: string): string => command.replace(FILTER_FUNCTION, 'case "$p" in ').replace(FILTER_CALLS, ') ;; *) exit 0;; esac').replace(`|${ANSI_C_PATTERN}`, '')
 
@@ -239,7 +242,7 @@ describe('the guard commands v1.4.0 shipped (#1387)', () => {
   })
 
   it('differs from today command only by the pairs the filter learned, and by what it matches them against (#1478)', () => {
-    const today = withTheFilterOfV150(CLAUDE_GUARD_COMMAND).replace("|*'security'*'scan'*|*'security'*'declare'*|*'workflow'*'line'*|*'ci'*'policy'*", '')
+    const today = withTheFilterOfV150(CLAUDE_GUARD_COMMAND).replace("|*'security'*'scan'*|*'security'*'declare'*|*'workflow'*'line'*|*'ci'*'policy'*" + FULL_RUN_FILTER, '')
     expect(today).toBe(V1_4_0_GUARD_COMMANDS[0])
   })
 })
@@ -274,7 +277,7 @@ describe('the guard commands v1.5.0 shipped (#1438)', () => {
   })
 
   it('differs from today command only by the pairs the filter learned, and by what it matches the pairs against (#1478)', () => {
-    const today = withTheFilterOfV150(CLAUDE_GUARD_COMMAND).replace("|*'workflow'*'line'*|*'ci'*'policy'*", '')
+    const today = withTheFilterOfV150(CLAUDE_GUARD_COMMAND).replace("|*'workflow'*'line'*|*'ci'*'policy'*" + FULL_RUN_FILTER, '')
     expect(today).toBe(V1_5_0_GUARD_COMMANDS[0])
   })
 })
@@ -299,6 +302,21 @@ describe('the filter of the hook line lets through every call the guard refuses 
       'sf ci policy -- set fixed github',
       'npx saasfoundryai ci policy set fixed github --yes',
       'node bin/sf.js ci policy set fixed github --yes'
+    ],
+    'full-test-run': [
+      'npm test',
+      'npm t',
+      'npm tst',
+      'npm test -- --coverage',
+      'npm --prefix web test',
+      'npm run test:pre-push',
+      'npm run test:full',
+      'npm run test:docker:normal',
+      'npm run-script test',
+      'timeout 3600 npm run test:full',
+      'molten ci run origin/feature/1471-x',
+      'molten --json ci run origin/feature/1471-x',
+      'molten ci -- run origin/feature/1471-x'
     ],
     'ready-pr': ['.claude/skills/sf-workflow/workflow-cli.sh ready-pr 1106', 'gh pr ready 12'],
     merge: ['gh pr merge 12 --squash', 'gh api -X PUT repos/o/r/pulls/12/merge'],
@@ -373,7 +391,7 @@ describe('the filter of the hook line lets through every call the guard refuses 
 
   // A payload that leaves is not worth a Node start: the filter stays a filter, and the pair it learned is not a word of every call
   it.each([
-    'npm test',
+    'npm run build',
     'git status --short',
     'sf workflow show',
     'sf workflow list',
@@ -412,6 +430,79 @@ describe('the filter of the hook line lets through every call the guard refuses 
   it('lets a dry run of the CI policy through to the guard, which allows it to an agent', () => {
     expect(reachesTheGuard('sf ci policy set fixed github --dry-run')).toBe(true)
     expect(guard('sf ci policy set fixed github --dry-run')).toBeUndefined()
+  })
+
+  // #1471 — a delegated agent runs a full test run through `sf ci queue run --`, and the guard refuses it bare: the filter has to name the words of
+  // `npm test`, `npm run test:*`, `npm t` and `molten ci run`, or the rule never runs
+  describe('the full test run rule (#1471)', () => {
+    it('names the words of the commands it refuses, in that order, and the short form of npm test', () => {
+      for (const command of [CLAUDE_GUARD_COMMAND, CODEX_GUARD_COMMAND]) {
+        expect(command).toContain("*'npm'*'test'*")
+        expect(command).toContain("*'npm t'*")
+        expect(command).toContain("*'molten'*'run'*")
+      }
+      // `molten` alone and `npm` alone are not words of the rule: `molten agent send`, `npm install` and `npm run build` leave before Node starts
+      expect(CLAUDE_GUARD_COMMAND).not.toContain('*npm*')
+      expect(CLAUDE_GUARD_COMMAND).not.toContain('*molten*')
+      expect(CLAUDE_GUARD_COMMAND).not.toContain("*'npm'*'t'*")
+    })
+
+    it.each([
+      ['npm test'],
+      ['npm t'],
+      ['npm tst'],
+      ['npm  test'],
+      ['npm --prefix web test'],
+      ['npm -w api run test:full'],
+      ['npm run test:pre-push'],
+      ['npm run-script test'],
+      ['timeout 3600 npm test'],
+      ['molten ci run origin/feature/1471-x'],
+      ['molten --json ci run origin/feature/1471-x'],
+      ['sf ci queue run --ticket 1471 -- npm test'],
+      ['sf ci queue run --ticket 1471 --stage local-ci -- molten ci run origin/feature/1471-x']
+    ])('lets %s through to the guard', (command) => {
+      expect(reachesTheGuard(command)).toBe(true)
+    })
+
+    it('has the guard allow the queued form, and the commands that only look like a full run, after the Node start they cost', () => {
+      for (const command of [
+        'sf ci queue run --ticket 1471 -- npm test',
+        'sf ci queue run --ticket 1471 --stage local-ci -- molten ci run origin/feature/1471-x',
+        'npm run test:unit -- src/a.spec.ts',
+        'npm run test:staged',
+        'npm run test:docker:list',
+        'npm install jest-test-utils',
+        'npm test --help'
+      ]) {
+        expect({ command, reached: reachesTheGuard(command) }).toEqual({ command, reached: true })
+        expect({ command, rule: guard(command)?.rule }).toEqual({ command, rule: undefined })
+      }
+    })
+
+    it.each([
+      ['npm run build'],
+      ['npm run lint'],
+      ['npm run type-check'],
+      ['npm run format:check'],
+      ['npm install'],
+      ['npm ci'],
+      ['npm view typescript version'],
+      ['npx jest src/__tests__/unit/a.spec.ts'],
+      ['molten ci status'],
+      ['molten agent send a-session "hello"'],
+      ['sf ci queue status'],
+      ['sf ci queue limit 2']
+    ])('leaves before the guard starts for %s', (command) => {
+      expect(reachesTheGuard(command)).toBe(false)
+    })
+
+    // The short form is matched as written: a looser pattern (`npm` then `t`) would let every `npm run type-check` through
+    it('lets `npm t` through only as written, with one space, and says so', () => {
+      expect(reachesTheGuard('npm t')).toBe(true)
+      expect(reachesTheGuard('npm   t')).toBe(false)
+      expect(guard('npm   t')?.rule).toBe('full-test-run')
+    })
   })
 
   // #1478 — a shell takes the quotes and the backslashes out of a word: `pol''icy`, `li\ne`, `"line"` and `'ci' 'policy'` run what `policy`, `line` and
@@ -548,7 +639,11 @@ describe('the filter of the hook line lets through every call the guard refuses 
       ['hex, the verb', "sf workflow line $'\\x63'reate --milestone 1.8.0", 'line-create'],
       ['octal, the program word', "sf $'\\167'orkflow line move 1439 1.8.0", 'line-move'],
       ['octal, a merge', "gh pr $'\\155'erge 12", 'merge'],
-      ['hex, a bypass variable', "SF_WORKFLOW_BYPASS_$'\\x58'=1 prog", 'bypass-variable']
+      ['hex, a bypass variable', "SF_WORKFLOW_BYPASS_$'\\x58'=1 prog", 'bypass-variable'],
+      ['octal, npm', "$'\\156\\160\\155' test", 'full-test-run'],
+      ['hex, the command of npm', "npm $'\\x74'est", 'full-test-run'],
+      ['octal, the script of npm run', "npm run $'\\164'est:pre-push", 'full-test-run'],
+      ['hex, the molten verb', "molten ci $'\\x72'un origin/feature/1471-x", 'full-test-run']
     ])('reaches the guard, which refuses it, when the word is written with an ANSI-C escape: %s', (_form, command, rule) => {
       expect(reachesTheGuard(command)).toBe(true)
       expect(guard(command)?.rule).toBe(rule)
@@ -569,7 +664,8 @@ describe('the filter of the hook line lets through every call the guard refuses 
         `find . -name '*.ts' -not -path './node_modules/*'`,
         `sed -i '' 's/a/b/' notes.md`,
         `jq -r '.[] | .name' f.json`,
-        `npm run test -- --grep "a title"`,
+        `npm run lint -- --fix 'src/**/*.ts'`,
+        `npm run build -- --mode "a title"`,
         `sf workflow 'show'`,
         `sf ci 'queue' "status"`
       ]) {

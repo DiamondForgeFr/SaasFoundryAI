@@ -111,7 +111,7 @@ describe('evaluateToolCall', () => {
       ['a heredoc fed to cat', 'cat <<EOF\nSF_WORKFLOW_BYPASS_NATURE_GUARD=1 is documented\nEOF'],
       ['a commit message from a heredoc', "git commit -F - <<'EOF'\nfix: SF_WORKFLOW_BYPASS_NATURE_GUARD=1\nEOF"],
       ['a test name', `npx jest -t "bypasses the guard when SF_WORKFLOW_BYPASS_COMPLEXITY_GUARD=1"`],
-      ['an ordinary command', 'npm test'],
+      ['an ordinary command', 'npm run build'],
       // #1305 — the commands the ui gate asks an agent to run are not hatches: the marker is not a nature label
       ['the UI mockup hatch named as an argument', 'grep -rn SF_WORKFLOW_BYPASS_UI_MOCKUP_GUARD docs'],
       ['the UI mockup hatch written in a commit message', `git commit -m "docs(#1305): SF_WORKFLOW_BYPASS_UI_MOCKUP_GUARD=1 is the developer's call"`],
