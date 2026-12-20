@@ -213,6 +213,13 @@ describe('the manifest is not authoritative on its own: the gate follows the rea
     expect(prReadyGateSummary(gate)).toMatch(/^refused: /)
   })
 
+  it('says it once when the reader already says why the check has no resource', () => {
+    const manifest = withStatuses(placed('github'))
+    const unplaced = { ...stale, issue: 'The pull-request-ready check cannot be placed: this work needs secrets, and no declared resource is trusted.' }
+    const gate = resolvePrReadyGate(root, manifest, reading(manifest, [unplaced], { prReady: null }))
+    expect(gate.stateIssues).toEqual([{ path: unplaced.path, issue: unplaced.issue, remediation: unplaced.remediation }])
+  })
+
   it('reads the placement of the reading it is given, not the one the manifest records', () => {
     const manifest = withStatuses(placed('local'))
     expect(resolvePrReadyGate(root, manifest, reading(manifest, [], { prReady: 'github' }))).toMatchObject({ resource: 'github', mode: 'forge' })

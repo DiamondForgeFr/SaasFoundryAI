@@ -3,6 +3,7 @@ import path from 'node:path'
 
 import { readCiPlacement } from '../../ci/placement'
 import { placementJson } from '../../ci/placement-view'
+import { localPlatformOf } from '../../ci/repo-context'
 
 /**
  * The CLI of a project, for the specs that run the shell gate in a sandbox (#1417). The gate reads the placement through the CLI
@@ -33,6 +34,7 @@ export const placementCliEnv = (root: string): NodeJS.ProcessEnv => ({ PLACEMENT
 
 /** What `sf ci placement --json` prints for a manifest, as the real reader says it; `answering` changes it. */
 export function writePlacement(root: string, manifest: unknown, answering?: (placement: Record<string, unknown>) => Record<string, unknown>): void {
-  const reading = placementJson(readCiPlacement(manifest))
+  // the platform of this computer is what the real command reads beside the manifest, and what the TypeScript gate reads when no reading is given
+  const reading = placementJson(readCiPlacement(manifest, { context: { localPlatform: localPlatformOf() } }))
   writeFileSync(path.join(root, 'placement.json'), JSON.stringify(answering === undefined ? reading : answering(reading)))
 }
