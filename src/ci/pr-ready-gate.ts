@@ -19,14 +19,19 @@ import { CI_MACHINE_VIA_DEFAULT, CI_RESOURCE_GITHUB, CI_RESOURCE_LOCAL } from '.
  * | a machine registered as a runner (`via` runner)| `forge`    | the same                                                                        |
  *
  * A placement that cannot be used (a `prReady` that is not a string or not a declared resource, a machine the reader drops, a `ci` or a
- * `ci.placement` that is not an object) falls back to `local`, the stricter gate, with the reason in `fallback`.
+ * `ci.placement` that is not an object) falls back to `local`, with the reason in `fallback`: the reader says it does not hold, and `local`
+ * is where the check ran before the placement existed.
  *
  * **The manifest is not authoritative on its own.** The placement is the one the reader gives (`readCiPlacement`), which applies the
- * constraints of the CI to what is recorded: a recorded placement that no longer holds (a machine that stopped being trusted, a kind no
+ * constraints of the CI to what is recorded: a recorded placement that no longer holds (a machine that stopped being trusted, a check no
  * resource can take) is reported as a `state` issue while the manifest keeps its old value. The gate then refuses (`stateIssues`) and does
- * not guess where the check was meant to run. The shell gate does not read `ci.placement` from the manifest either: it asks
- * `sf ci placement --json` (`resolve_pr_ready_placement`), and the two are kept equal by `github-projects-cli.pr-ready-placement.spec.ts`,
- * which runs both on the same fixtures. A pull request from a fork never reaches the gate: the shell refuses it before it reads any evidence.
+ * not guess where the check was meant to run. Only the issues about the check itself (`ci.placement.prReady`) count: another kind of work,
+ * and the pull requests of a fork (`ci.placement.forkPullRequests`), are no concern of a gate that never serves a fork's pull request.
+ * The shell gate does not read `ci.placement` from the manifest either: it asks `sf ci placement --json` (`resolve_pr_ready_placement`),
+ * and the two are kept equal by `github-projects-cli.pr-ready-placement.spec.ts`, which runs both on the same fixtures. The shell also
+ * fails closed when that reader cannot be asked (no CLI, a failing CLI, an answer it does not know): it falls back to the local statuses
+ * only when the manifest itself puts the check on this computer, and refuses otherwise; this module reads the placement in process, so it
+ * has no such case. A pull request from a fork never reaches the gate: the shell refuses it before it reads any evidence.
  *
  * This is also the one place the words of the gate come from for what renders them (`sf status`, `sf workflow show`, `sf ci placement`).
  */
@@ -50,8 +55,8 @@ export interface PrReadyGate {
   /** Why the placement fell back to `local`, when it did. */
   fallback?: string
   /**
-   * Where the recorded placement stands against the constraints of the CI, when it no longer holds (the `state` issues of the reader, and a
-   * check that no resource can take): the gate refuses while there is one, whatever the mode.
+   * Where the recorded placement of the check stands against the constraints of the CI, when it no longer holds (the `state` issues of the
+   * reader about `ci.placement.prReady`, and a check that no resource can take): the gate refuses while there is one, whatever the mode.
    */
   stateIssues: PrReadyStateIssue[]
 }
@@ -66,8 +71,17 @@ export interface PrReadyStateIssue {
 /** The paths of the issues of `readCiPlacement` that make the gate fall back to the local statuses. */
 const FALLBACK_PATHS = ['ci', 'ci.placement', 'ci.placement.prReady']
 
+/** The path of the issues about the check that makes a pull request ready (the placement of the project's own pull requests). */
+const PR_READY_PATH = 'ci.placement.prReady'
+
 /** The kind of an issue: `state` says where the recorded placement stands against the constraints, anything else is a value that does not hold. */
 const isStateIssue = (issue: CiConfigIssue): boolean => issue.kind === 'state'
+
+/**
+ * A state issue about the check itself. The ones about another kind of work, and the one about the pull requests of a fork
+ * (`ci.placement.forkPullRequests`, which this gate never serves: a fork's pull request is refused before the gate), do not concern it.
+ */
+const isCheckStateIssue = (issue: CiConfigIssue): boolean => isStateIssue(issue) && issue.path === PR_READY_PATH
 
 /**
  * The gate the placement gives, with the statuses it requires when they are statuses. `manifest` is whatever was parsed from
@@ -84,11 +98,11 @@ export function resolvePrReadyGate(projectRoot: string, manifest: unknown, readi
   const mode: PrReadyGateMode = resource === CI_RESOURCE_GITHUB || via === 'runner' ? 'forge' : 'statuses'
   const overflow = reading.overflow?.to ?? null
   const manifestObject = isObject(manifest) ? (manifest as unknown as SaaSFoundryManifest) : null
-  const stateIssues: PrReadyStateIssue[] = reading.issues.filter(isStateIssue).map(({ path, issue, remediation }) => ({ path, issue, remediation }))
+  const stateIssues: PrReadyStateIssue[] = reading.issues.filter(isCheckStateIssue).map(({ path, issue, remediation }) => ({ path, issue, remediation }))
   // the reader says why a kind has no resource in an issue of its own: the gate adds its own sentence only when the reader said nothing about the check
-  if (placedOn === null && !stateIssues.some((stateIssue) => stateIssue.path === 'ci.placement.prReady')) {
+  if (placedOn === null && stateIssues.length === 0) {
     stateIssues.push({
-      path: 'ci.placement.prReady',
+      path: PR_READY_PATH,
       issue: 'The pull-request-ready check cannot be placed: no resource can take it.',
       remediation: 'Run sf ci placement to see which constraint leaves it none.'
     })

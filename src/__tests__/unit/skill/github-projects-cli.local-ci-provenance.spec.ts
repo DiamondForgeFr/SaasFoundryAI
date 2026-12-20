@@ -300,7 +300,7 @@ esac
     // Printable ASCII is an allow-list: whatever is not in it is dropped, which takes with it every character that reorders,
     // hides or forges text without being a control (and the ones a later Unicode version adds)
     it.each([
-      ['a right-to-left override', 'ran on git‮hub'],
+      ['a right-to-left override', 'ran on git\u202ehub'],
       ['a left-to-right embedding', 'ran on ‪github‬'],
       ['a left-to-right isolate and its pop', 'ran on ⁦github⁩'],
       ['an Arabic letter mark', 'ran on git؜hub'],

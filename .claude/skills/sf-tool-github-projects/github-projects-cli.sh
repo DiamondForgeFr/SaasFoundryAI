@@ -2800,11 +2800,18 @@ local_ci_ran_where() {
 #
 # The placement is read through the CLI (`sf ci placement --json`), never from the manifest alone: the reader applies the
 # constraints of the CI to what is recorded, and the manifest keeps the old value while it reports that a recorded placement
-# no longer holds (a machine that stopped being trusted, a kind no resource can take). While the reader reports such a state
-# issue the gate refuses (PR_READY_STATE, refuse_pr_ready_state), and it never guesses where the check was meant to run. A
-# manifest with no `ci` block is not asked: absence is the placement of before the placement existed, this computer, and no
-# constraint reads it. A placement that cannot be read (no CLI, a CLI that fails, an answer this gate does not know) or that
-# the reader reports as a value that does not hold falls back to local with a warning, the stricter gate.
+# no longer holds (a machine that stopped being trusted, a check no resource can take). While the reader reports such a state
+# issue about the pull-request-ready check itself (path ci.placement.prReady) the gate refuses (PR_READY_STATE,
+# refuse_pr_ready_state), and it never guesses where the check was meant to run. A state issue about another kind of work, or
+# about the pull requests of a fork (ci.placement.forkPullRequests, which this gate never serves), does not stop it. A manifest
+# with no `ci` block is not asked: absence is the placement of before the placement existed, this computer, and no constraint
+# reads it. A reader that reports a value that does not hold (a shape issue) falls back to local with a warning.
+#
+# The gate fails closed when the reader cannot be asked (no CLI, a CLI that fails, an answer this gate does not know): the
+# local statuses are the weaker evidence, since any checkout can publish them, so it falls back to them only when the manifest
+# itself puts the check on this computer (ci.placement.prReady, else ci.policy.resource, is `local` or absent). Anything else
+# is refused (PR_READY_UNREADABLE, refuse_pr_ready_unreadable), naming where the manifest puts the check and how to make the
+# CLI readable.
 #
 # A pull request from a fork never reaches this gate: read_branch_pr and resolve_ticket_pr_on_origin refuse a pull request that
 # does not come from this repository, whatever the placement, so that no status from this computer or from a lent machine is
@@ -2817,7 +2824,9 @@ PR_READY_VIA=""           # executor | runner, when the resource is a machine
 PR_READY_OVERFLOW=""      # the usable ci.overflow.to, or empty
 PR_READY_RECORDED=""      # "recorded" when .saasfoundry.json records a placement the reader could use
 PR_READY_NOTE=""          # why the placement fell back to local, or empty
-PR_READY_STATE=""         # one `path<TAB>issue<TAB>remediation` line per state issue the reader reports: the gate refuses while there is one
+PR_READY_STATE=""         # one `path<TAB>issue<TAB>remediation` line per state issue about the check the reader reports: the gate refuses while there is one
+PR_READY_UNREADABLE=""    # why the reader could not be asked, when the manifest puts the check anywhere but on this computer: the gate refuses
+PR_READY_RAW=""           # where the manifest puts the check (printable ASCII), for that refusal
 PR_READY_CLI=()
 
 # The CLI the project resolves, in the order of workflow-cli.sh (resolve_sf_cli): fills PR_READY_CLI and returns 0, or
@@ -2837,24 +2846,48 @@ resolve_pr_ready_cli() {
   fi
 }
 
+# The reader could not be asked, or its answer is not one this gate knows: fail closed unless the manifest itself puts the
+# check on this computer. The raw value is read with jq alone: `ci.placement.prReady`, else `ci.policy.resource`; `local` or
+# nothing (or a `ci` that is not an object, which the reader reads as the default) keeps the local statuses with a warning,
+# anything else (a machine, github, a value that is not a name) is refused, because the statuses of this computer are the
+# weaker evidence and the manifest says the check was meant to run elsewhere.
+pr_ready_reader_unreadable() {
+  local why=$1 raw
+  PR_READY_RESOURCE=local PR_READY_MODE=statuses PR_READY_VIA="" PR_READY_OVERFLOW="" PR_READY_RECORDED="" PR_READY_STATE=""
+  raw=$(jq -r '
+    (.ci | if type == "object" then ((.placement | if type == "object" then .prReady else null end) // (.policy | if type == "object" then .resource else null end)) else null end) as $raw
+    | if $raw == null then "local"
+      elif ($raw | type) == "string" then ($raw | explode | map(select(. >= 32 and . < 127)) | implode | if length > 80 then .[0:80] + "..." else . end)
+      else "a value that is not a name" end' .saasfoundry.json 2>/dev/null) || raw=""
+  if [[ "$raw" == local ]]; then
+    PR_READY_NOTE="The placement of the pull-request-ready check was not read: ${why}, and .saasfoundry.json puts the check on this computer, so the gate checks the local CI."
+    return 0
+  fi
+  PR_READY_NOTE=""
+  PR_READY_UNREADABLE=$why
+  PR_READY_RAW=${raw:-an unreadable value}
+}
+
 # Sets the PR_READY_* variables above. Never fails: a manifest that cannot be read leaves the defaults, and local_ci_gate
 # says so when it reads the same file, so that nothing weakens.
 resolve_pr_ready_placement() {
   local json out line index=0 has_ci
-  PR_READY_RESOURCE=local PR_READY_MODE=statuses PR_READY_VIA="" PR_READY_OVERFLOW="" PR_READY_RECORDED="" PR_READY_NOTE="" PR_READY_STATE=""
+  PR_READY_RESOURCE=local PR_READY_MODE=statuses PR_READY_VIA="" PR_READY_OVERFLOW="" PR_READY_RECORDED="" PR_READY_NOTE="" PR_READY_STATE="" PR_READY_UNREADABLE="" PR_READY_RAW=""
   has_ci=$(jq -r 'if type == "object" and has("ci") then "yes" else "no" end' .saasfoundry.json 2>/dev/null) || return 0
   [[ "$has_ci" == yes ]] || return 0
   if ! resolve_pr_ready_cli; then
-    PR_READY_NOTE="The placement of the pull-request-ready check was not read: no SaaSFoundryAI CLI was found (node_modules/.bin/saasfoundryai, bin/sf.js or saasfoundryai on the PATH), so the gate checks the local CI."
+    pr_ready_reader_unreadable "no SaaSFoundryAI CLI was found (node_modules/.bin/saasfoundryai, bin/sf.js or saasfoundryai on the PATH)"
     return 0
   fi
   json=$("${PR_READY_CLI[@]}" ci placement --json 2>/dev/null </dev/null) || {
-    PR_READY_NOTE="The placement of the pull-request-ready check was not read: sf ci placement --json failed, so the gate checks the local CI."
+    pr_ready_reader_unreadable "sf ci placement --json failed"
     return 0
   }
   # what `sf ci placement --json` says (placementVersion 1), one field per line: the resource, the mode, how a machine is
   # driven, the overflow target, whether a placement is recorded, the note of a placement that does not hold, then one
-  # tab-separated line per state issue (everything printable ASCII: a label, a path or a remediation is hand-edited text)
+  # tab-separated line per state issue about the pull-request-ready check itself (path ci.placement.prReady: the issues about
+  # another kind of work, and the one about the pull requests of a fork, ci.placement.forkPullRequests, do not concern this
+  # gate), everything printable ASCII: a label, a path or a remediation is hand-edited text
   out=$(jq -r '
     def printable: tostring | explode | map(select(. >= 32 and . < 127)) | implode;
     def text: printable | if length > 400 then .[0:400] + "..." else . end;
@@ -2864,7 +2897,7 @@ resolve_pr_ready_placement() {
       | ([$p.kinds[] | select(type == "object" and .kind == "prReady")] | .[0]) as $k
       | if $k == null then empty else
         (if ($p.issues | type) == "array" then [$p.issues[] | select(type == "object")] else [] end) as $issues
-        | ($issues | map(select(.kind == "state"))) as $state
+        | ($issues | map(select(.kind == "state" and .path == "ci.placement.prReady"))) as $state
         | ([$issues[] | select(.kind != "state" and ((.path // "") | one_of(["ci", "ci.placement", "ci.placement.prReady"])))] | .[0]) as $fallback
         | (if ($k.resource | type) == "string" then $k.resource else null end) as $res
         | (if $res == null and ($state | map(select(.path == "ci.placement.prReady")) | length) == 0 then [{path: "ci.placement.prReady", issue: "The pull-request-ready check cannot be placed: no resource can take it.", remediation: "Run sf ci placement to see which constraint leaves it none."}] else [] end) as $unplaced
@@ -2881,7 +2914,7 @@ resolve_pr_ready_placement() {
       end
     end' <<<"$json" 2>/dev/null) || out=""
   if [[ -z "$out" ]]; then
-    PR_READY_NOTE="The placement of the pull-request-ready check was not read: sf ci placement --json gave an answer this gate does not know, so the gate checks the local CI."
+    pr_ready_reader_unreadable "sf ci placement --json gave an answer this gate does not know"
     return 0
   fi
   while IFS= read -r line; do
@@ -2897,8 +2930,7 @@ resolve_pr_ready_placement() {
     index=$((index + 1))
   done <<<"$out"
   if [[ -z "$PR_READY_RESOURCE" || ( "$PR_READY_MODE" != statuses && "$PR_READY_MODE" != forge ) ]]; then
-    PR_READY_RESOURCE=local PR_READY_MODE=statuses PR_READY_VIA="" PR_READY_OVERFLOW="" PR_READY_RECORDED="" PR_READY_STATE=""
-    PR_READY_NOTE="The placement of the pull-request-ready check was not read: sf ci placement --json gave an answer this gate does not know, so the gate checks the local CI."
+    pr_ready_reader_unreadable "sf ci placement --json gave an answer this gate does not know"
   fi
 }
 
@@ -3022,6 +3054,11 @@ pr_ready_gate() {
     refuse_pr_ready_state "$1" "${3:-}" "${4:-}"
     return 1
   fi
+  # the reader cannot be asked and the manifest puts the check anywhere but on this computer: the local statuses are not what it asked for
+  if [[ -n "$PR_READY_UNREADABLE" && -z "$LOCAL_CI_SKIP_REASON" ]]; then
+    refuse_pr_ready_unreadable "$1" "${3:-}" "${4:-}"
+    return 1
+  fi
   if [[ "$PR_READY_MODE" == forge ]]; then
     forge_checks_gate "$@"
   else
@@ -3047,52 +3084,93 @@ refuse_pr_ready_state() {
   developer_hatch_line "Local CI guard"
 }
 
+# The refusal while the reader of the placement cannot be asked and the manifest puts the check anywhere but on this computer
+# (#1417): the local statuses are the weaker evidence (any checkout can publish them), so they are not what stands in for a
+# check that was meant to run on GitHub or on a machine. The gate names where the manifest puts the check and how to make the
+# CLI readable; it does not guess, and it does not weaken.
+refuse_pr_ready_unreadable() {
+  local head=$1 branch=${2:-} pr=${3:-} where=""
+  [[ -n "$branch" ]] && where=" (${branch}"
+  [[ -n "$where" && -n "$pr" ]] && where+=", PR #${pr}"
+  [[ -n "$where" ]] && where+=")"
+  echo -e "${ERR_RED}✗ The pull-request-ready check cannot be checked on ${head:0:8}${where}: .saasfoundry.json puts it on ${PR_READY_RAW} (ci.placement.prReady, else ci.policy.resource), and the placement could not be read.${ERR_NC}" >&2
+  echo "    ${PR_READY_UNREADABLE}" >&2
+  echo "  The gate does not fall back to the local statuses here: any checkout can publish them, and the manifest does not say the check runs on this computer." >&2
+  echo "  Make the CLI readable: run npm ci (node_modules/.bin/saasfoundryai) or put saasfoundryai on the PATH, and check that sf ci placement --json answers in this checkout." >&2
+  echo "  Or place the check on this computer: sf ci policy set fixed local." >&2
+  developer_hatch_line "Local CI guard"
+}
+
 # What the callers call the gate in their own refusal: "the local CI gate" as it always was, the pull-request-ready gate in forge mode
-# and when the placement does not hold.
+# and when the placement does not hold or could not be read.
 pr_ready_gate_name() {
-  if [[ "$PR_READY_MODE" == forge || -n "$PR_READY_STATE" ]]; then printf '%s' "pull-request-ready gate"; else printf '%s' "local CI gate"; fi
+  if [[ "$PR_READY_MODE" == forge || -n "$PR_READY_STATE" || -n "$PR_READY_UNREADABLE" ]]; then printf '%s' "pull-request-ready gate"; else printf '%s' "local CI gate"; fi
 }
 
 # Forge mode (#1417): the verdict of each check the base branch requires, from what GitHub reports of the exact head. The
 # program reads the required checks, the check runs, the workflow runs and the commit statuses of the head, and prints one
-# `V<TAB>check<TAB>verdict<TAB>detail` line per required check (verdict: green, pending, red, deferred or missing) and, when a
-# run of the head produced one of them, `H<TAB>workflow file`. It accepts what GitHub's own merge protection accepts and no
-# more: a check bound to an app (`integration_id`) is satisfied only by a check run of that app, so a commit status of the same
-# name publishes nothing; the most recent counting verdict decides; and, while the pull request is a draft or does not exist
-# yet, a GitHub Actions run of the `pull_request` events does not count, because the harness workflows defer the validation on
-# a draft and their required gate goes green having validated nothing. Everything printed is printable ASCII, since a check
+# `V<TAB>check<TAB>verdict<TAB>detail` line per required check (verdict: green, pending, red, deferred, selfmade or missing),
+# a `W<TAB>check` line for a check a commit status satisfies with no app bound to it, and, when a run of the head produced one
+# of them, `H<TAB>workflow file`. It accepts what GitHub's own merge protection accepts and no more: a check bound to an app
+# (`integration_id`) is satisfied only by a check run of that app, so a commit status of the same name publishes nothing; the
+# most recent counting verdict decides, a queued run (no start time yet) being the newest; and a GitHub Actions run of the
+# `pull_request` events does not count while the pull request is a draft or does not exist yet, nor, once it is ready, when it
+# was created before the pull request was taken out of draft (`$readyAt`): the harness workflows defer the validation on a draft
+# and their required gate goes green having validated nothing, and that run is still the latest green one until the run that
+# taking the pull request out of draft starts has reported. A check run is a GitHub Actions run when a workflow run is linked
+# to its check suite (no app id is assumed: GitHub Enterprise Server numbers its apps differently). A check bound to no app may
+# be satisfied by a commit status, which any token can post: it is refused when the account that runs the gate posted it (or
+# cannot be told from it, `$me` being empty), and reported otherwise. Everything printed is printable ASCII, since a check
 # name, a workflow path or a login is text a publisher chose.
 FORGE_VERDICT_JQ=''
 IFS= read -r -d '' FORGE_VERDICT_JQ <<'JQ' || true
 def printable: tostring | explode | map(select(. >= 32 and . < 127)) | implode;
 def rank: if . == "green" then 0 elif . == "pending" then 1 else 2 end;
 $required[0] as $required | $runs[0] as $runs | $wruns[0] as $wruns | $statuses[0] as $statuses
+| ($me | ascii_downcase) as $mine
 | [ $required[] as $req
     | ( [ $runs[]
           | select(.name == $req.context and ($req.app == null or .app == $req.app))
           | . as $c
           | ([$wruns[] | select(.suite == $c.suite)][0]) as $w
-          | { at: (.started_at // ""),
+          | (($w != null) and ($w.event == "pull_request" or $w.event == "pull_request_target")) as $prRun
+          | { at: (if .started_at != null then .started_at elif .status != "completed" then "~" else ($w.created_at // "") end),
               state: (if .status != "completed" then "pending" elif .conclusion == "success" then "green" else "red" end),
               what: (if .status != "completed" then (.status // "pending") else (.conclusion // "unknown") end),
-              counts: (if $draft and .app == 15368 then ($w != null and $w.event != "pull_request" and $w.event != "pull_request_target") else true end),
-              source: (if $w != null then "GitHub Actions run \($w.id) (\($w.event), \($w.path))" elif .app == 15368 then "GitHub Actions check run" else "check run of app \(.app // "unknown")" end) } ]
+              counts: (if $prRun then (($draft | not) and ($readyAt == "" or ($w.created_at // "") >= $readyAt)) else true end),
+              kind: "run",
+              who: "",
+              source: (if $w != null then "GitHub Actions run \($w.id) (\($w.event), \($w.path))" else "check run of app \(.app // "unknown")" end) } ]
         + (if $req.app == null
            then [ $statuses[] | select(.context == $req.context)
                   | { at: (.at // ""),
                       state: (if .state == "success" then "green" elif .state == "pending" then "pending" else "red" end),
                       what: .state,
                       counts: true,
+                      kind: "status",
+                      who: (.creator // ""),
                       source: "commit status from \(.creator // "unknown")" } ]
            else [] end) ) as $cands
     | ($cands | map(select(.counts))) as $counting
     | if ($counting | length) > 0
       then ($counting | sort_by([.at, (.state | rank)]) | last) as $d
-           | [$req.context, $d.state, (if $d.state == "green" then $d.source elif $d.state == "pending" then "pending (" + $d.what + ")" else $d.what end)]
-      elif ($cands | length) > 0 then [$req.context, "deferred", "only a draft run, which defers the validation"]
-      else [$req.context, "missing", "missing"] end
+           | if $d.kind == "status" and $d.state == "green"
+             then (if $mine == "" or ($d.who | ascii_downcase) == $mine
+                   then {ctx: $req.context, verdict: "selfmade",
+                         detail: ("a commit status from " + (if $d.who == "" then "an unknown account" else $d.who end) + (if $mine == "" then ", and the account that runs the gate could not be read, so it cannot be told from one of yours: no app is bound to this check" else ", the account that runs the gate: no app is bound to this check, and a status anyone with a token can post does not show that GitHub ran it" end)),
+                         warn: false}
+                   else {ctx: $req.context, verdict: "green", detail: ($d.source + " (no app is bound to this check, so any token could have posted it)"), warn: true} end)
+             else {ctx: $req.context, verdict: $d.state,
+                   detail: (if $d.state == "green" then $d.source elif $d.state == "pending" then "pending (" + $d.what + ")" else $d.what end),
+                   warn: false} end
+      elif ($cands | length) > 0
+      then {ctx: $req.context, verdict: "deferred",
+            detail: (if $draft then "only a draft run, which defers the validation" else "only a run from before the pull request was ready, which defers the validation" end),
+            warn: false}
+      else {ctx: $req.context, verdict: "missing", detail: "missing", warn: false} end
   ] as $verdicts
-| ($verdicts[] | ["V"] + map(printable) | join("\t")),
+| ($verdicts[] | ["V", .ctx, .verdict, .detail] | map(printable) | join("\t")),
+  ($verdicts[] | select(.warn) | ["W", .ctx] | map(printable) | join("\t")),
   ([$wruns[] | select(.suite as $s | any($runs[]; .suite == $s and (. as $r | any($required[]; .context == $r.name)))) | .path] | first // empty | ["H", printable] | join("\t"))
 JQ
 
@@ -3127,8 +3205,8 @@ forge_run_command() {
 forge_checks_gate() {
   local head=$1 ticket=${2:-} branch=${3:-} pr=${4:-} draft=${5:-true} base=${6:-}
   local repo enc rules classic required runs wruns statuses verdicts expected=0 seen=0 kind ctx verdict detail hint="" where=""
-  local need_run=false need_wait=false placed
-  local -a failing=() ran=()
+  local need_run=false need_wait=false need_bind=false was_before_ready=false placed events ready_at="" me=""
+  local -a failing=() ran=() unbound=()
   LOCAL_CI_SKIPPED=false
   placed=$PR_READY_RESOURCE
   [[ "$PR_READY_VIA" != runner ]] || placed="${PR_READY_RESOURCE}, a self-hosted runner"
@@ -3160,13 +3238,27 @@ forge_checks_gate() {
     return 1
   fi
   runs=$(forge_read_list "repos/${repo}/commits/${head}/check-runs?per_page=100&filter=all" --paginate --jq '.check_runs[] | {name, status, conclusion, app: .app.id, suite: .check_suite.id, started_at}') || runs=""
-  wruns=$(forge_read_list "repos/${repo}/actions/runs?head_sha=${head}&per_page=100" --paginate --jq '.workflow_runs[] | {suite: .check_suite_id, id, event, path}') || wruns=""
+  wruns=$(forge_read_list "repos/${repo}/actions/runs?head_sha=${head}&per_page=100" --paginate --jq '.workflow_runs[] | {suite: .check_suite_id, id, event, path, created_at}') || wruns=""
   statuses=$(gh api "repos/${repo}/commits/${head}/status?per_page=100" --jq '[.statuses[] | {context, state, creator: (.creator.login // ""), at: (.updated_at // .created_at // "")}]' 2>/dev/null) || statuses=""
   if [[ -z "$runs" || -z "$wruns" || -z "$statuses" ]]; then
     echo -e "${ERR_RED}✗ Could not read the checks GitHub reports for ${head:0:8}, so the pull-request-ready gate cannot be checked.${ERR_NC}" >&2
     return 1
   fi
-  verdicts=$(jq -nr --argjson draft "$draft" --slurpfile required <(printf '%s' "$required") --slurpfile runs <(printf '%s' "$runs") --slurpfile wruns <(printf '%s' "$wruns") --slurpfile statuses <(printf '%s' "$statuses") "$FORGE_VERDICT_JQ" 2>/dev/null) || verdicts=""
+  # A pull request that is ready counts the runs of the `pull_request` events created after it was taken out of draft: the runs from
+  # before defer the validation. A pull request that was never a draft has no such event, and none of its runs is deferred.
+  if [[ "$draft" == false && -n "$pr" ]]; then
+    events=$(forge_read_list "repos/${repo}/issues/${pr}/events?per_page=100" --paginate --jq '.[] | select(.event == "ready_for_review") | {at: .created_at}') \
+      && ready_at=$(jq -r '[.[]? | select(type == "object") | .at? | select(type == "string")] | max // ""' <<<"$events" 2>/dev/null) || {
+      echo -e "${ERR_RED}✗ Could not read when pull request #${pr} was taken out of draft, so the pull-request-ready gate cannot be checked.${ERR_NC}" >&2
+      return 1
+    }
+  fi
+  # who posts the statuses the gate reads: a status of that account says nothing of what GitHub ran (only when a check is bound to no app)
+  if jq -e 'any(.[]; .app == null)' <<<"$required" >/dev/null 2>&1; then
+    me=$(gh api user --jq '.login' 2>/dev/null) || me=""
+    me=$(printf '%s' "$me" | tr -d '[:space:]')
+  fi
+  verdicts=$(jq -nr --argjson draft "$draft" --arg readyAt "$ready_at" --arg me "$me" --slurpfile required <(printf '%s' "$required") --slurpfile runs <(printf '%s' "$runs") --slurpfile wruns <(printf '%s' "$wruns") --slurpfile statuses <(printf '%s' "$statuses") "$FORGE_VERDICT_JQ" 2>/dev/null) || verdicts=""
   while IFS=$'\t' read -r kind ctx verdict detail; do
     case "$kind" in
       V)
@@ -3175,9 +3267,15 @@ forge_checks_gate() {
           ran+=("${ctx}: ${detail}")
         else
           failing+=("${ctx}: ${detail}")
-          if [[ "$verdict" == pending ]]; then need_wait=true; else need_run=true; fi
+          case "$verdict" in
+            pending) need_wait=true ;;
+            selfmade) need_bind=true ;;
+            deferred) need_run=true; [[ "$draft" == true ]] || was_before_ready=true ;;
+            *) need_run=true ;;
+          esac
         fi
         ;;
+      W) unbound+=("$ctx") ;;
       H) hint=$ctx ;;
     esac
   done <<<"$verdicts"
@@ -3194,6 +3292,8 @@ forge_checks_gate() {
     echo "  Placed on: ${placed} (ci.placement.prReady; sf ci placement shows it)." >&2
     echo "  Required checks: ${expected} check(s) required by ${base} (rulesets and branch protection)." >&2
     [[ "$need_wait" != true ]] || echo "  Wait for the pending check(s) to finish, then retry." >&2
+    [[ "$was_before_ready" != true ]] || echo "  A run that taking the pull request out of draft started counts once it is green: wait for it if it is on its way." >&2
+    [[ "$need_bind" != true ]] || echo "  Bind the check to the app that runs it (the integration of its required status check in the ruleset of ${base}): only a check run of that app then counts, and no status can stand in for it." >&2
     [[ "$need_run" != true ]] || echo "  Run: $(forge_run_command "$branch" "$hint"), then retry." >&2
     developer_hatch_line "Local CI guard"
     return 1
@@ -3201,6 +3301,12 @@ forge_checks_gate() {
   echo -e "${GREEN}✓ Pull-request-ready check green on ${head:0:8} (placed on ${placed}): ${expected} check(s) required by ${base}${NC}"
   echo "  where each ran, as GitHub reports it:"
   printf '    %s\n' "${ran[@]}"
+  # a check no app is bound to is satisfied by a commit status here, which any token can post: green as GitHub merges it, but not as proof that GitHub ran it
+  if [[ ${#unbound[@]} -gt 0 ]]; then
+    printf '%s\n' "${unbound[@]}" | while IFS= read -r ctx; do
+      echo -e "${ERR_YELLOW}⚠ ${ctx} is satisfied by a commit status, and no app is bound to it in the ruleset of ${base}: any token can post such a status, so it does not show that GitHub ran the check. Bind the check to the app that runs it (the integration of its required status check) to close that.${ERR_NC}" >&2
+    done
+  fi
 }
 
 # `--skip-local-ci "<reason>"`, `--head <branch>` (#1036), `--pr <number>` (#1125, ready-pr and

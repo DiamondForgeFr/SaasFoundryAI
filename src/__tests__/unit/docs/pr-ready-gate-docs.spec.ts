@@ -111,6 +111,37 @@ describe.each([
     expect(script()).toContain('delivery PR must come from this repository')
   })
 
+  it('says only the state issues about the check itself stop the gate, not the one about the pull requests of a fork, and the script reads the path the page names', () => {
+    const text = flat(file)
+    expect(text).toContain('`ci.placement.forkPullRequests`')
+    expect(text).toContain('`ci.placement.prReady`')
+    expect(script()).toContain('select(.kind == "state" and .path == "ci.placement.prReady")')
+  })
+
+  it('says the gate fails closed when the reader cannot be asked, and the script prints the words of that refusal', () => {
+    const gate = script()
+    expect(flat(file)).toContain('`ci.policy.resource`')
+    for (const words of [
+      'and the placement could not be read.',
+      'The gate does not fall back to the local statuses here: any checkout can publish them, and the manifest does not say the check runs on this computer.',
+      'Make the CLI readable: run npm ci (node_modules/.bin/saasfoundryai) or put saasfoundryai on the PATH, and check that sf ci placement --json answers in this checkout.',
+      'Or place the check on this computer: sf ci policy set fixed local.'
+    ]) {
+      expect(page).toContain(words)
+      expect(gate).toContain(words)
+    }
+  })
+
+  it('says a run from before the pull request was ready does not count, a status of the account that runs the gate is refused, and a run of Actions is told by its workflow run', () => {
+    const gate = script()
+    const text = flat(file)
+    expect(text).toContain('`ready_for_review`')
+    expect(text).toContain('only a run from before the pull request was ready, which defers the validation')
+    expect(gate).toContain('only a run from before the pull request was ready, which defers the validation')
+    expect(gate).toContain('the account that runs the gate')
+    expect(gate).not.toContain('15368')
+  })
+
   it('no longer says that what a status states is not compared with ci.overflow', () => {
     expect(flat(file)).not.toMatch(/not compared|ne compare pas cela/)
   })

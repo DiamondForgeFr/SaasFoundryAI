@@ -104,7 +104,10 @@ dépôt GitHub ne donne lieu à aucune question.
 **`ci.placement.prReady` est l'endroit où tournent les PR propres du projet, et elles seules.** Une PR d'un fork d'un dépôt public tourne toujours sur les runners hébergés par GitHub, quoi qu'il soit
 enregistré : la règle est déduite à chaque lecture et jamais écrite dans le manifeste, si bien qu'un script qui aiguille les jobs `pull_request` doit prendre la ligne du fork dans
 `sf ci placement --json` (`forkPullRequests`), jamais dans `ci.placement.prReady`. Quand la vérification a besoin de secrets et que GitHub ne les garde pas, la ligne du fork vaut `none` et le
-placement le dit par un problème à part : ces PR n'ont nulle part où tourner, et c'est `ci.resources.github.trusted` ou `ci.needs.prReady.secrets` qu'il faut changer.
+placement le dit par un problème à part, classé sous `ci.placement.forkPullRequests` et non sous `ci.placement.prReady` : ces PR n'ont nulle part où tourner, et c'est `ci.resources.github.trusted` ou
+`ci.needs.prReady.secrets` qu'il faut changer. La [porte de la pull request prête](/fr/workflow/github-integration#la-porte-de-la-pull-request-prete) ne refuse que sur les problèmes `state` qui
+portent sur `ci.placement.prReady` : celui-ci dépend d'une lecture de la visibilité du dépôt par le réseau, et cette porte ne sert jamais la pull request d'un fork, donc il n'arrête pas celles du
+projet.
 
 **Ce dont une sorte a besoin** se déclare dans `ci.needs`, par sorte de travail, et l'absence signifie qu'elle n'a besoin de rien : un projet qui ne déclare rien est donc placé exactement comme avant
 :

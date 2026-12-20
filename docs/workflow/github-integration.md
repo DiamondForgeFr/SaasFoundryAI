@@ -242,8 +242,9 @@ sets it), and the gate reads it, so the rule and the refusal always name the che
 
 **The gate asks the reader of the placement, not the manifest alone.** The manifest keeps the value that was recorded, and the reader (`sf ci placement --json`) is the one that applies the constraints
 of the CI to it. The script runs that command whenever `.saasfoundry.json` has a `ci` block (with none, the check runs where it ran before the placement existed, and nothing is asked). While the
-reader reports that the recorded placement no longer holds against the constraints (a machine that stopped being trusted, a check that no resource can take: a `state` issue of `sf ci placement`), the
-gate refuses, names what the reader says and how to fix it, and reads no status and no check: it does not guess where the check was meant to run.
+reader reports that the recorded placement of the check no longer holds against the constraints (a machine that stopped being trusted, a check that no resource can take: a `state` issue of
+`sf ci placement` about `ci.placement.prReady`), the gate refuses, names what the reader says and how to fix it, and reads no status and no check: it does not guess where the check was meant to run. A
+`state` issue about another kind of work, or about the pull requests of a fork (`ci.placement.forkPullRequests`, which the gate never serves), does not stop it.
 
 ```text
 ✗ The pull-request-ready check cannot be checked on 3f2a9c1e (feature/42-work, PR #123): the placement recorded in .saasfoundry.json no longer holds against the constraints of the CI.
@@ -252,10 +253,21 @@ gate refuses, names what the reader says and how to fix it, and reads no status 
   Run sf ci placement to see where each kind stands: the gate does not guess where the check was meant to run.
 ```
 
-A `prReady` that cannot be used (not a string, not a declared resource, a machine that does not hold, a `ci` or `ci.placement` that is not an object), or a reader that cannot be asked (no CLI found, a
-command that fails, an answer the gate does not know), falls back to this computer, the stricter gate, with one warning line, and `sf ci placement` says why. A project that records nothing runs as it
-did before the placement existed: the statuses of this computer, every line the gate printed unchanged. `--skip-local-ci "<reason>"` skips the placed gate whatever its mode, is recorded on the pull
-request, and stays the developer's to apply.
+A `prReady` that cannot be used (not a string, not a declared resource, a machine that does not hold, a `ci` or `ci.placement` that is not an object) falls back to this computer with one warning line,
+and `sf ci placement` says why. A project that records nothing runs as it did before the placement existed: the statuses of this computer, every line the gate printed unchanged.
+`--skip-local-ci "<reason>"` skips the placed gate whatever its mode, is recorded on the pull request, and stays the developer's to apply.
+
+**The gate fails closed when the reader cannot be asked.** No CLI found, a command that fails, an answer the gate does not know: the local statuses are the weaker evidence, since any checkout can
+publish them, so the gate falls back to them only when the manifest itself puts the check on this computer (`ci.placement.prReady`, else `ci.policy.resource`, is `local` or absent), with one warning
+line. Anything else (GitHub, a machine, a value that is not a name) is refused, and the refusal names where the manifest puts the check and how to make the CLI readable.
+
+```text
+✗ The pull-request-ready check cannot be checked on 3f2a9c1e (feature/42-work, PR #123): .saasfoundry.json puts it on github (ci.placement.prReady, else ci.policy.resource), and the placement could not be read.
+    sf ci placement --json failed
+  The gate does not fall back to the local statuses here: any checkout can publish them, and the manifest does not say the check runs on this computer.
+  Make the CLI readable: run npm ci (node_modules/.bin/saasfoundryai) or put saasfoundryai on the PATH, and check that sf ci placement --json answers in this checkout.
+  Or place the check on this computer: sf ci policy set fixed local.
+```
 
 **A pull request from a fork never reaches the gate.** Its code comes from outside the project, so it never runs on this computer or on a machine lent to the CI, whatever `ci.placement.prReady` says:
 a delivery pull request comes from this repository, and `ready-pr`, `draft-pr` and `local-ci-gate` stop on one (`delivery PR must come from this repository`) before they read any status or any check.
@@ -293,11 +305,19 @@ all (`workflow.localCi.requiredStatuses` is ignored, not cleared):
 - **Which checks.** The required status checks of the **base branch of the pull request**, from its rulesets and from classic branch protection. A base branch that requires none is refused: GitHub
   would merge a pull request with no verdict. A read that fails is a refusal too.
 - **What counts.** What GitHub's own merge protection accepts, and nothing more. A check bound to an app (the `integration_id` of the ruleset) is satisfied only by a check run of that app: a commit
-  status of the same name publishes nothing, so a token that can write statuses cannot make the gate green. A check bound to no app may be a commit status. Only `success` is green, the most recent
-  verdict of a name decides, `queued` and `in_progress` are pending, and anything else is red.
+  status of the same name publishes nothing, so a token that can write statuses cannot make the gate green. Only `success` is green, the most recent verdict of a name decides (a run that is `queued`
+  has not started, and is the newest), `queued` and `in_progress` are pending, and anything else is red.
+- **A check bound to no app.** GitHub accepts a commit status for it, and any token can post one. The gate refuses a status posted by the account that runs it (an agent holding the same token could
+  have published it) and one it cannot tell from such a status (that account cannot be read), and says to bind the check to the app that runs it in the ruleset of the base branch. A status of another
+  account counts, as GitHub merges it, with a warning that names the same change: only a check run of the bound app then counts, and no status can stand in for it.
 - **A draft run does not count.** The workflows of the harness defer the validation while a pull request is a draft, and their required gate goes green having validated nothing. While the pull request
   is a draft, or does not exist yet (`create-pr` without `--draft`), a GitHub Actions run of the `pull_request` or `pull_request_target` event is ignored, and a run that validated the head counts
-  (`workflow_dispatch`, `push`). The refusal then says `only a draft run, which defers the validation` and names the workflow to run.
+  (`workflow_dispatch`, `push`). The refusal then says `only a draft run, which defers the validation` and names the workflow to run. A check run is one of GitHub Actions when a workflow run is linked
+  to its check suite: the gate holds no number of the Actions app, which GitHub Enterprise Server numbers differently.
+- **Nor does a run from before the pull request was ready.** That draft run stays the latest green one until the run that taking the pull request out of draft starts has reported (the workflow listens
+  to `ready_for_review`). Once the pull request is ready, the gate counts the runs of those events that were created after the last time it was taken out of draft, and the refusal says
+  `only a run from before the pull request was ready, which defers the validation`: wait for the run that taking it out of draft started, which counts once it is green. A pull request that was never a
+  draft has no such time, and every one of its runs counts.
 
 ```text
 ✓ Pull-request-ready check green on 3f2a9c1e (placed on github): 1 check(s) required by develop
