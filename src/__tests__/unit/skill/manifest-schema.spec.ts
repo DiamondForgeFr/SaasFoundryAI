@@ -16,6 +16,7 @@ import {
   CI_MACHINE_KEYS,
   CI_MACHINE_LABEL_MAX_LENGTH,
   CI_MACHINE_LABEL_PATTERN,
+  CI_MACHINE_VIAS,
   CI_PLATFORMS,
   CI_RESERVED_RESOURCE_IDS,
   CI_RESOURCES_KEYS,
@@ -753,6 +754,16 @@ describe('saasfoundry-manifest.schema.json — the CI resources, the placement a
       expect(validate(withCommitment({ maxMemoryGb: 0.5 }))).toBe(true)
     })
 
+    // #1417: how a machine is driven (an executor publishes its statuses, or it is a self-hosted runner), optional and additive
+    it.each(['executor', 'runner'])('accepts the via %s of a machine, and a machine that says nothing of it', (via) => {
+      expect(validate(withMachine({ via }))).toBe(true)
+      expect(validate(withMachine())).toBe(true)
+    })
+
+    it.each([['ssh'], ['Runner'], [''], [null], [7], [['runner']]])('refuses a via of %p', (via) => {
+      expect(validate(withMachine({ via }))).toBe(false)
+    })
+
     it('accepts both modes of a policy, the auto one being refused by the CLI and not by the schema', () => {
       for (const mode of CI_POLICY_MODES) expect(validate(withPolicy({ mode }))).toBe(true)
     })
@@ -937,6 +948,7 @@ describe('saasfoundry-manifest.schema.json — the CI resources, the placement a
       expect(definitions.ciGithubResource.properties.plan.enum).toEqual([...CI_GITHUB_PLANS])
       expect(definitions.ciMachine.properties.platform.enum).toEqual([...CI_PLATFORMS])
       expect(definitions.ciMachine.properties.arch.enum).toEqual([...CI_ARCHES])
+      expect(definitions.ciMachine.properties.via.enum).toEqual([...CI_MACHINE_VIAS])
       expect(definitions.ciWindow.properties.days.items.enum).toEqual([...CI_DAYS])
       expect(definitions.ciPolicy.properties.mode.enum).toEqual([...CI_POLICY_MODES])
       expect(Object.keys(definitions.ciPlacement.properties)).toEqual([...CI_KINDS])

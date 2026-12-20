@@ -756,6 +756,11 @@
         },
         "commitment": {
           "$ref": "#/definitions/ciCommitment"
+        },
+        "via": {
+          "type": "string",
+          "enum": ["executor", "runner"],
+          "description": "How the machine is driven. executor (the default when absent): an executor such as MoltenTerm drives it over SSH and publishes the local-<job> commit statuses of the jobs that ran there. runner: the machine is registered as a self-hosted runner of the repository, so its verdicts are the forge's own checks. The pull-request-ready gate reads the first as local statuses and the second as the forge's required checks."
         }
       }
     },

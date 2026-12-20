@@ -314,7 +314,16 @@ export interface CiMachine {
   /** Secrets (signing certificates, keys) may go to this machine. */
   trusted: boolean
   commitment?: CiCommitment
+  /**
+   * How the machine is driven (#1417): `executor` (the default) is a machine an executor such as MoltenTerm drives over SSH, which publishes the
+   * `local-<job>` commit statuses of the jobs that ran there; `runner` is a machine registered as a self-hosted runner of the repository, whose
+   * verdicts are the forge's own checks. The pull-request-ready gate reads the first as local statuses and the second as the forge's required checks.
+   */
+  via?: CiMachineVia
 }
+
+/** How a lent machine is driven: by an executor over SSH (`executor`, the default), or as a self-hosted runner of the repository (`runner`). */
+export type CiMachineVia = 'executor' | 'runner'
 
 export interface CiResources {
   github?: CiGithubResource

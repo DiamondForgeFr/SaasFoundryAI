@@ -1,6 +1,9 @@
 import {
+  CI_MACHINE_KEYS,
   CI_MACHINE_LABEL_MAX_LENGTH,
   CI_MACHINE_LABEL_PATTERN,
+  CI_MACHINE_VIAS,
+  CI_MACHINE_VIA_DEFAULT,
   CI_RESERVED_RESOURCE_IDS,
   CI_RESOURCE_GITHUB,
   CI_RESOURCE_LOCAL,
@@ -248,6 +251,44 @@ describe('readCiResources — a block that does not hold', () => {
       const reading = read(machines(entry))
       expect(reading.machines).toEqual([])
       expect(reading.issues).toEqual([expect.objectContaining({ path: `ci.resources.machines[0].${key}`, issue: expect.stringContaining(`${text}: this machine is not used`) })])
+    })
+  })
+
+  // #1417: how a machine is driven decides which check the pull-request-ready gate reads (statuses an executor publishes, or the forge's own
+  // checks of a self-hosted runner). It is optional, additive, and read as an executor when it is not there.
+  describe('how a machine is driven', () => {
+    it.each(['executor', 'runner'])('reads the via %s, and carries it', (via) => {
+      const reading = read(machines(machine({ via })))
+      expect(reading.issues).toEqual([])
+      expect(reading.machines).toEqual([{ label: 'mac-mini', platform: 'macos', trusted: true, via }])
+    })
+
+    it('reads a machine with no via as before: no via is carried, and the default is an executor', () => {
+      const reading = read(machines(machine()))
+      expect(reading.machines).toEqual([{ label: 'mac-mini', platform: 'macos', trusted: true }])
+      expect(CI_MACHINE_VIA_DEFAULT).toBe('executor')
+      expect(CI_MACHINE_VIAS).toEqual(['executor', 'runner'])
+    })
+
+    it.each([
+      ['ssh', '"ssh"'],
+      ['Runner', '"Runner"'],
+      ['', '""'],
+      [null, 'null'],
+      [7, '7'],
+      [['runner'], '["runner"]'],
+      [{ kind: 'runner' }, '{"kind":"runner"}']
+    ])('drops a machine whose via is %p, and says it is not executor or runner', (via, shown) => {
+      const reading = read(machines(machine({ via })))
+      expect(reading.machines).toEqual([])
+      expect(reading.issues).toEqual([
+        expect.objectContaining({ path: 'ci.resources.machines[0].via', issue: expect.stringContaining(`ci.resources.machines[0].via is ${shown}, which is not executor or runner`) })
+      ])
+    })
+
+    it('holds via among the keys a machine may carry, so that it is not reported as one a later release adds', () => {
+      expect(CI_MACHINE_KEYS).toContain('via')
+      expect(read(machines(machine({ via: 'runner' }))).issues).toEqual([])
     })
   })
 
