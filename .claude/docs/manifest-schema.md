@@ -31,6 +31,8 @@ jq -r '.ci.placement.agentTests // "local"'                   .saasfoundry.json 
 jq -r '.ci.placement.nightly // "github"'                     .saasfoundry.json  # where the nightly full suites run
 jq -r '.ci.placement.release // "github"'                     .saasfoundry.json  # where the release builds run
 jq -c '.ci.resources.machines // []'                          .saasfoundry.json  # the machines lent to the CI: label, platform, trusted, commitment
+jq -r '.ci.needs.release.secrets // false'                    .saasfoundry.json  # whether the release builds use secrets, so they go only where secrets may go
+jq -r '.ci.resources.github.trusted // false'                 .saasfoundry.json  # whether the project keeps its secrets in GitHub's encrypted secrets
 
 # SRS wiring
 jq -r '.tools.srs.enabled'            .saasfoundry.json   # true | false
@@ -216,13 +218,15 @@ A project says where each kind of its CI work runs: the tests an agent runs whil
 and the release builds (`release`). The manifest says **where the work runs, never how to reach the machine**: MoltenTerm and the CLI read these keys, and `sf ci policy set` is the one command that
 writes them (`sf ci placement` shows the result and why, `sf ci resources list` the declared resources).
 
-| Key                                                           | Values                                             | Default when absent                  | What it sets                                                                                     |
-| ------------------------------------------------------------- | -------------------------------------------------- | ------------------------------------ | ------------------------------------------------------------------------------------------------ |
-| `ci.resources.github.plan`                                    | `free`, `pro`, `team`, `enterprise`                | not stated                           | The GitHub plan of the repository's owner. Optional, and only recorded for now                   |
-| `ci.resources.machines[]`                                     | `{ label, platform, trusted, arch?, commitment? }` | no machine                           | A machine the developer lends to the CI                                                          |
-| `ci.policy.mode`                                              | `fixed`, `auto`                                    | `fixed`                              | How the placement is chosen. The schema accepts `auto`; the CLI refuses it until a later release |
-| `ci.policy.resource`                                          | `github`, `local`, a declared machine label        | none                                 | The resource every kind of work runs on under `fixed`                                            |
-| `ci.placement.agentTests`, `.prReady`, `.nightly`, `.release` | `github`, `local`, a declared machine label        | `local`, `local`, `github`, `github` | Where each kind of work runs                                                                     |
+| Key                                                           | Values                                             | Default when absent                  | What it sets                                                                                                                              |
+| ------------------------------------------------------------- | -------------------------------------------------- | ------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| `ci.resources.github.plan`                                    | `free`, `pro`, `team`, `enterprise`                | not stated                           | The GitHub plan of the repository's owner. Optional, and only recorded for now                                                            |
+| `ci.resources.github.trusted`                                 | `true`, `false`                                    | `false`                              | Whether the project keeps its secrets in GitHub's encrypted secrets, so a job that uses them may run there                                |
+| `ci.resources.machines[]`                                     | `{ label, platform, trusted, arch?, commitment? }` | no machine                           | A machine the developer lends to the CI                                                                                                   |
+| `ci.needs.<kind>`                                             | `{ secrets?, platform?, arch? }`                   | no need                              | What a kind of work needs of the resource it runs on: secrets, a platform (`linux`, `macos`, `windows`), an architecture (`x64`, `arm64`) |
+| `ci.policy.mode`                                              | `fixed`, `auto`                                    | `fixed`                              | How the placement is chosen. The schema accepts `auto`; the CLI refuses it until a later release                                          |
+| `ci.policy.resource`                                          | `github`, `local`, a declared machine label        | none                                 | The resource every kind of work runs on under `fixed`                                                                                     |
+| `ci.placement.agentTests`, `.prReady`, `.nightly`, `.release` | `github`, `local`, a declared machine label        | `local`, `local`, `github`, `github` | Where each kind of work runs                                                                                                              |
 
 - **Absent means the default of its kind.** The defaults are what the project did before the placement existed: the agent's tests and the pull-request-ready check on this computer, the nightly suites
   and the release builds on GitHub. `sf new` and `sf update` record them (migration `005-declare-ci-placement`, manifest version 5), and a manifest that has not been migrated yet reads the same
@@ -236,6 +240,13 @@ writes them (`sf ci placement` shows the result and why, `sf ci resources list` 
   machine, in its commitment and in a window of it.
 - **A label** is at most 32 letters and digits joined by one `_` or `-`, never only digits, and has no dot: a host name or an address cannot be one. `github` and `local` are reserved whatever the
   case, and two labels that differ only by case are the same label.
+- **Hard constraints** (`sf ci placement` names the one that moved a kind). A pull request from a fork of a public repository runs on GitHub-hosted runners only (the visibility is read from GitHub,
+  and a repository that cannot be read is treated as public). A kind with `ci.needs.<kind>.secrets` set to `true` goes only to this computer, to a machine with `trusted: true`, or to GitHub when
+  `ci.resources.github.trusted` is `true`. A kind with a `platform` (and an `arch`) goes only to a resource that has it. **Absent means no need**: a project that declares no need is placed exactly as
+  before, and `ci.needs` and `ci.resources.github.trusted` are written by hand only, no command writes them. The placement the manifest records is the one resolved with these constraints, so
+  `ci.placement` can name a resource other than the policy's when a constraint moved a kind. The schema and the reader do not run the same checks here: the schema holds the shape of `ci.needs` (the
+  four kinds, the three keys, their values), while the reader also reports a recorded value that is no longer what the constraints give (an issue of its own that never stops `sf ci policy set`), and a
+  kind no resource can take, which is placed on none.
 - **A value that does not hold.** The CLI does not run the schema when it reads the manifest: a value that does not hold is reported (`sf ci placement`, `sf workflow validate`, with its remediation)
   and read as the default of its kind, and the stricter gate stays on this computer. A block that is not an object, or a machine that does not hold, is reported whole and never half-read. A key of a
   machine that the schema does not know, and so is a key of `ci.resources`, `github`, `local`, a commitment or a window of it, is reported by its name, never its value (it may be a secret): the object

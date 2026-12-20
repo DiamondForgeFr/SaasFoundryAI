@@ -3,8 +3,9 @@
 Where each kind of CI work runs, and the full test runs of delegated agents kept within a limit.
 
 `sf ci placement`, `sf ci policy set` and `sf ci resources list` say where the project's CI runs: the agent's tests while coding, the pull-request-ready check, the nightly full suites and the release
-builds, each on GitHub, on this computer or on a machine you lend. The choice is yours and is recorded in `.saasfoundry.json`, so changing it later does not mean rewriting workflows by hand. See
-[Placement](#placement), [Policy](#policy) and [Resources](#resources).
+builds, each on GitHub, on this computer or on a machine you lend. The choice is yours and is recorded in `.saasfoundry.json`, so changing it later does not mean rewriting workflows by hand. Three
+hard constraints keep it safe whatever you choose: a fork's pull requests stay on GitHub, secrets go only where they may, and work runs only on a platform it exists on. See [Placement](#placement),
+[Constraints](#constraints), [Policy](#policy) and [Resources](#resources).
 
 Several agents build tickets at once, each in its own worktree of the same clone. Each one runs the full suites at the end of its AI testing, and two or three full suites on one computer fight for
 every core and slow each other down. `sf ci queue` makes the runs wait in line: at most N of them go at once in the clone, the heavy local validation before the suites, first in first out within each
@@ -25,14 +26,14 @@ sf ci queue limit <n|default>
 
 ## The verbs
 
-| Verb             | What it does                                                                                                                                    | Permission for an agent                                          |
-| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------- |
-| `placement`      | Prints, for each kind of work, the resource it runs on and why. `--json` gives the same as a versioned object                                   | Allowed                                                          |
-| `policy set`     | Shows the placement a policy gives and writes `ci.policy` and `ci.placement` to `.saasfoundry.json` after you validate it                       | Asks, and the guard hook refuses a real run to a delegated agent |
-| `resources list` | Lists GitHub, this computer and the machines you lend, with what each commits. `--json` gives the same as a versioned object                    | Allowed                                                          |
-| `queue run`      | Waits for a slot, runs the command, releases the slot and exits with the command's code                                                         | Asks: it runs any command                                        |
-| `queue status`   | Prints the limit and where it comes from, the holders, the line in order and the last green runs. `--json` gives the same as a versioned object | Allowed                                                          |
-| `queue limit`    | Records N in `modules.harness.tests.maxConcurrentFullRuns` of `.saasfoundry.json`. `default` removes the key, which means one run at a time     | Asks: it writes the manifest                                     |
+| Verb             | What it does                                                                                                                                                 | Permission for an agent                                          |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------- |
+| `placement`      | Prints, for each kind of work, the resource it runs on and why, with the constraint that moved it. `--json` gives the same as a versioned object             | Allowed                                                          |
+| `policy set`     | Shows the placement a policy gives, once the constraints are applied, and writes `ci.policy` and `ci.placement` to `.saasfoundry.json` after you validate it | Asks, and the guard hook refuses a real run to a delegated agent |
+| `resources list` | Lists GitHub, this computer and the machines you lend, with what each commits. `--json` gives the same as a versioned object                                 | Allowed                                                          |
+| `queue run`      | Waits for a slot, runs the command, releases the slot and exits with the command's code                                                                      | Asks: it runs any command                                        |
+| `queue status`   | Prints the limit and where it comes from, the holders, the line in order and the last green runs. `--json` gives the same as a versioned object              | Allowed                                                          |
+| `queue limit`    | Records N in `modules.harness.tests.maxConcurrentFullRuns` of `.saasfoundry.json`. `default` removes the key, which means one run at a time                  | Asks: it writes the manifest                                     |
 
 ## Placement
 
@@ -43,30 +44,83 @@ CI placement (policy: fixed, default placement; recorded in .saasfoundry.json)
 
   agent tests while coding  local   default: as before the placement existed
   pull-request-ready check  local   default: as before the placement existed (gate: 12 statuses from workflow.localCi.requiredStatuses)
+    from a fork             github  constraint: fork-pr-public: a pull request from a fork of a public repository runs code from outside the project, so it runs on GitHub-hosted runners only; moved from local
   nightly full suites       github  default: as before the placement existed
   release builds            github  default: as before the placement existed
 
-Resources: github, local (this computer)
+Resources: github (plan not stated), local (this computer, macos arm64)
+Repository: public (read from GitHub)
 Overflow: when this computer is loaded, the work of this computer may run on github (ci.overflow)
 ```
 
 The four kinds of work are `agentTests` (the agent's tests while coding), `prReady` (the pull-request-ready check), `nightly` (the nightly full suites) and `release` (the release builds). The reason
 is `policy: fixed on <resource>` when you chose the resource, `policy: recorded in ci.placement` when the recorded placement differs from it, `default: as before the placement existed` when nobody
-chose, and, from the tickets that follow, `constraint: <why>` when something forced it.
+chose, and `constraint: <id>: <why>; moved from <resource>` when a [constraint](#constraints) put the kind where it is. A kind that no resource can take shows `none` and `unplaced: <why>`.
+
+The `Needs` line (only when a kind declares a need) and the `Repository` line say what the constraints were read against: what each kind needs, and the visibility of the repository, read from GitHub
+with `gh`, or not read.
 
 **A project that records nothing runs as it did before the placement existed**: the agent's tests and the pull-request-ready check on this computer, the nightly suites and the release builds on
 GitHub. `sf update` records that default in `ci` through a numbered migration (005, `declare-ci-placement`), `sf new` writes it, and a project that `sf update` has not reached yet reads the same
 default. A value that does not hold in `ci` is reported with its remediation and read as the default of its kind, which keeps the pull-request-ready check on this computer; `sf workflow validate`
 reports the same issues.
 
-`--json` is versioned (`placementVersion`) and carries the policy, the resources, each kind with its reason, the overflow and the issues.
+`--json` is versioned (`placementVersion`) and carries the policy, the resources, the `needs`, what the constraints were read against (`context`: the visibility and where it came from, the platform of
+this computer), each kind with its reason (its `resource` is `null` when no resource can take it), `forkPullRequests` (where the pull requests from a fork run, or `null`), the overflow and the issues.
+
+## Constraints
+
+Three hard constraints apply to every policy, `fixed` today and `auto` later. They are checks, not rewrites: a policy says where you want the work, and the placement that is shown and written is the
+one where none of them is broken. Each is named when it moves a kind, so that nothing moves silently.
+
+| Constraint        | Rule                                                                                                                                                                                    |
+| ----------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `fork-pr-public`  | The pull requests from a fork of a public repository run on GitHub-hosted runners only: they run code from outside the project, so never on this computer or on a machine you lend      |
+| `secrets-trusted` | Work that needs secrets goes only to this computer, to a machine with `"trusted": true`, or to GitHub when `ci.resources.github.trusted` is `true`                                      |
+| `platform-match`  | Work that names a platform (and an architecture) goes only to a resource that has it: GitHub hosts every one, this computer is the one that reads the placement, a machine says its own |
+
+**The fork row.** A fork's pull requests are not a kind of work you place: they are the pull-request-ready check run on code that is not yours. `sf ci placement` shows where they run beside that check
+(`from a fork`), derived from the visibility of the repository and never recorded. It shows nothing on a private or internal repository, and nothing when the check already runs on GitHub. When the
+visibility cannot be read (no `gh`, no remote, no access, no answer in ten seconds), the repository is treated as public: the safe reading.
+
+**What a kind needs** is declared in `ci.needs`, per kind of work, and absence means it needs nothing, so a project that declares nothing is placed exactly as before:
+
+```json
+"needs": {
+  "release": { "secrets": true, "platform": "macos", "arch": "arm64" }
+}
+```
+
+`secrets` is `true` when the work uses secrets (a signing certificate, a key), `platform` is `linux`, `macos` or `windows`, and `arch` is `x64` or `arm64`. `ci.resources.github.trusted` says that the
+project keeps the secrets of its jobs in GitHub's encrypted secrets; absent means no, so a job that uses secrets goes to GitHub only by a choice you recorded. No command writes `ci.needs` or
+`github.trusted`: they are statements about your project, which you make in `.saasfoundry.json`, and `sf workflow validate` checks them.
+
+**Where a kind goes when a constraint refuses its resource.** One search, whatever the constraints: the first resource that meets all of them wins. It looks first at where the refusing constraint
+points (GitHub, for a fork's pull requests), then at the machines you declared, in order, then at GitHub. It never picks this computer, which is where you are, not a place to send work to. A move for
+one constraint can therefore never break another. When nothing qualifies, the kind is unplaced: `none`, with what to declare.
+
+```text
+Policy: fixed on mac-mini (was: fixed, default placement)
+
+  agent tests while coding  local       -> mac-mini
+  pull-request-ready check  local       -> mac-mini
+    from a fork             github         (constraint: fork-pr-public: a pull request from a fork of a public repository runs code from outside the project, so it runs on GitHub-hosted runners only; moved from mac-mini)
+  nightly full suites       github      -> mac-mini
+  release builds            mac-studio     (unchanged; constraint: secrets-trusted: this work needs secrets, and mac-mini is not trusted; moved from mac-mini)
+
+Writes ci.policy and ci.placement in .saasfoundry.json.
+```
+
+The manifest records the placement as resolved, and `sf ci placement` finds the constraint again on every read, so it keeps naming it. A recorded kind that is no longer what the constraints give (a
+machine stopped being trusted, a need was added) is reported as an issue of its own, shown where the constraints put it now, and `sf ci policy set` records it again. Such an issue describes the state
+of the manifest, so it never stops that command; an issue about a `ci.needs`, `ci.resources` or `ci.policy` that does not hold does.
 
 ## Policy
 
 `sf ci policy set fixed <resource>` puts every kind of work on one resource, whatever the visibility of the repository. `<resource>` is `github`, `local` or the label of a machine that
 `ci.resources.machines` declares; any other value is refused. `auto`, where the placement follows the repository and the machines, comes with a later release and is refused too.
 
-The command shows the resulting placement before it writes anything:
+The command shows the resulting placement before it writes anything, with the [constraints](#constraints) applied:
 
 ```text
 Policy: fixed on github (was: fixed, default placement)
@@ -78,6 +132,18 @@ Policy: fixed on github (was: fixed, default placement)
 
 Writes ci.policy and ci.placement in .saasfoundry.json.
 ```
+
+A placement that leaves a kind no resource to run on is never written: the command shows the placement, says which kind cannot be placed and why, names what to declare, and exits `2`, with `--yes` and
+with `--dry-run` as well, since there is nothing it could write:
+
+```text
+  release builds            none       (unchanged; unplaced: secrets-trusted: this work needs secrets, and GitHub is not trusted (ci.resources.github.trusted is not true); no declared resource is trusted and macos)
+
+sf ci policy set: not written: release builds cannot be placed: secrets-trusted: this work needs secrets, and GitHub is not trusted (ci.resources.github.trusted is not true); no declared resource is trusted and macos.
+Declare a trusted macos machine in ci.resources.machines, or set ci.resources.github.trusted to true when the secrets are kept in GitHub, then run it again.
+```
+
+With `--json` the same refusal prints the preview with `"refused": true` and the `unplaced` kinds.
 
 It writes only when you validated that placement:
 
@@ -94,8 +160,8 @@ The write goes through the same atomic, edit-detecting replacement as the other 
 ## Resources
 
 `ci.resources` declares where the CI can run. `github` (the repository's own runners) and `local` (this computer, whichever one drives the ticket) are always resources; their keys only record what is
-known about them: the plan of the repository's owner (`free`, `pro`, `team` or `enterprise`, optional), and nothing about this computer, since it differs per developer in a team. A machine you lend is
-listed in `ci.resources.machines`:
+known about them: the plan of the repository's owner (`free`, `pro`, `team` or `enterprise`, optional), whether the project keeps its secrets in GitHub (`trusted`, optional, see
+[Constraints](#constraints)), and nothing about this computer, since it differs per developer in a team. A machine you lend is listed in `ci.resources.machines`:
 
 ```json
 "resources": {
@@ -214,12 +280,12 @@ documented with [the workflow system](../guide/workflow-system.md); the queue do
 
 ## Exit codes
 
-| Code | Meaning                                                                                                                                                                                                       |
-| ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `N`  | The command's own exit code, passed through by `queue run`                                                                                                                                                    |
-| `75` | No slot came in time (`--wait`), or none was free under `--no-wait`: the holders are named, and a retry keeps the place                                                                                       |
-| `2`  | `policy set` said no on purpose: a resource that is not declared, a mode that is not `fixed`, a `ci` block that does not hold, or a placement that nobody validated (no `--yes`, and no terminal or `--json`) |
-| `1`  | The command cannot be used: not a Git checkout, no `.saasfoundry.json` or not JSON, an unwritable queue directory, a bad argument, no command after `--`, or a `ci` block changed since the preview           |
+| Code | Meaning                                                                                                                                                                                                                                         |
+| ---- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `N`  | The command's own exit code, passed through by `queue run`                                                                                                                                                                                      |
+| `75` | No slot came in time (`--wait`), or none was free under `--no-wait`: the holders are named, and a retry keeps the place                                                                                                                         |
+| `2`  | `policy set` said no on purpose: a resource that is not declared, a mode that is not `fixed`, a `ci` block that does not hold, a kind that no resource can take, or a placement that nobody validated (no `--yes`, and no terminal or `--json`) |
+| `1`  | The command cannot be used: not a Git checkout, no `.saasfoundry.json` or not JSON, an unwritable queue directory, a bad argument, no command after `--`, or a `ci` block changed since the preview                                             |
 
 `sf ci placement` and `sf ci resources list` exit `0` even when the block has issues: the default is read and the issues are shown.
 

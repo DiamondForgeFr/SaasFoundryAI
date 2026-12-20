@@ -4,7 +4,8 @@ Où s'exécute chaque sorte de travail de CI, et les suites de tests complètes 
 
 `sf ci placement`, `sf ci policy set` et `sf ci resources list` disent où tourne la CI du projet : les tests de l'agent pendant qu'il code, la vérification « PR prête », les suites complètes de nuit
 et les builds de release, chacun sur GitHub, sur cet ordinateur ou sur une machine que vous prêtez. Le choix est le vôtre et il est enregistré dans `.saasfoundry.json` : le changer plus tard ne
-demande pas de réécrire des workflows à la main. Voir [Placement](#placement), [Politique](#politique) et [Ressources](#ressources).
+demande pas de réécrire des workflows à la main. Trois contraintes dures le gardent sûr quel que soit votre choix : les PR d'un fork restent sur GitHub, les secrets ne vont que là où ils peuvent
+aller, et un travail ne tourne que sur une plateforme où il existe. Voir [Placement](#placement), [Contraintes](#contraintes), [Politique](#politique) et [Ressources](#ressources).
 
 Plusieurs agents construisent des tickets en même temps, chacun dans son worktree du même clone. Chacun lance les suites complètes à la fin de son test IA, et deux ou trois suites complètes sur un
 même ordinateur se disputent chaque cœur et se ralentissent mutuellement. `sf ci queue` fait attendre les exécutions dans une file : au plus N vont en même temps dans le clone, la validation locale
@@ -25,14 +26,14 @@ sf ci queue limit <n|default>
 
 ## Les verbes
 
-| Verbe            | Ce qu'il fait                                                                                                                                                       | Permission pour un agent                                          |
-| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------- |
-| `placement`      | Affiche, pour chaque sorte de travail, la ressource où il tourne et pourquoi. `--json` donne la même chose sous forme d'objet versionné                             | Autorisé                                                          |
-| `policy set`     | Montre le placement qu'une politique donne et écrit `ci.policy` et `ci.placement` dans `.saasfoundry.json` une fois que vous l'avez validé                          | Demande, et le hook de garde refuse l'exécution réelle à un agent |
-| `resources list` | Liste GitHub, cet ordinateur et les machines que vous prêtez, avec ce que chacune engage. `--json` donne la même chose sous forme d'objet versionné                 | Autorisé                                                          |
-| `queue run`      | Attend un créneau, lance la commande, libère le créneau et sort avec le code de la commande                                                                         | Demande : elle lance n'importe quelle commande                    |
-| `queue status`   | Affiche la limite et son origine, les occupants, la file dans l'ordre et les dernières exécutions vertes. `--json` donne la même chose sous forme d'objet versionné | Autorisé                                                          |
-| `queue limit`    | Enregistre N dans `modules.harness.tests.maxConcurrentFullRuns` de `.saasfoundry.json`. `default` retire la clé, ce qui signifie une exécution à la fois            | Demande : elle écrit le manifeste                                 |
+| Verbe            | Ce qu'il fait                                                                                                                                                               | Permission pour un agent                                          |
+| ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------- |
+| `placement`      | Affiche, pour chaque sorte de travail, la ressource où il tourne et pourquoi, avec la contrainte qui l'a déplacé. `--json` donne la même chose sous forme d'objet versionné | Autorisé                                                          |
+| `policy set`     | Montre le placement qu'une politique donne, contraintes appliquées, et écrit `ci.policy` et `ci.placement` dans `.saasfoundry.json` une fois que vous l'avez validé         | Demande, et le hook de garde refuse l'exécution réelle à un agent |
+| `resources list` | Liste GitHub, cet ordinateur et les machines que vous prêtez, avec ce que chacune engage. `--json` donne la même chose sous forme d'objet versionné                         | Autorisé                                                          |
+| `queue run`      | Attend un créneau, lance la commande, libère le créneau et sort avec le code de la commande                                                                                 | Demande : elle lance n'importe quelle commande                    |
+| `queue status`   | Affiche la limite et son origine, les occupants, la file dans l'ordre et les dernières exécutions vertes. `--json` donne la même chose sous forme d'objet versionné         | Autorisé                                                          |
+| `queue limit`    | Enregistre N dans `modules.harness.tests.maxConcurrentFullRuns` de `.saasfoundry.json`. `default` retire la clé, ce qui signifie une exécution à la fois                    | Demande : elle écrit le manifeste                                 |
 
 ## Placement
 
@@ -43,30 +44,89 @@ CI placement (policy: fixed, default placement; recorded in .saasfoundry.json)
 
   agent tests while coding  local   default: as before the placement existed
   pull-request-ready check  local   default: as before the placement existed (gate: 12 statuses from workflow.localCi.requiredStatuses)
+    from a fork             github  constraint: fork-pr-public: a pull request from a fork of a public repository runs code from outside the project, so it runs on GitHub-hosted runners only; moved from local
   nightly full suites       github  default: as before the placement existed
   release builds            github  default: as before the placement existed
 
-Resources: github, local (this computer)
+Resources: github (plan not stated), local (this computer, macos arm64)
+Repository: public (read from GitHub)
 Overflow: when this computer is loaded, the work of this computer may run on github (ci.overflow)
 ```
 
 Les quatre sortes de travail sont `agentTests` (les tests de l'agent pendant qu'il code), `prReady` (la vérification « PR prête »), `nightly` (les suites complètes de nuit) et `release` (les builds de
 release). La raison est `policy: fixed on <ressource>` quand vous avez choisi la ressource, `policy: recorded in ci.placement` quand le placement enregistré en diffère,
-`default: as before the placement existed` quand personne n'a choisi, et, avec les tickets qui suivent, `constraint: <pourquoi>` quand quelque chose l'a imposé.
+`default: as before the placement existed` quand personne n'a choisi, et `constraint: <id>: <pourquoi>; moved from <ressource>` quand une [contrainte](#contraintes) a mis la sorte où elle est. Une
+sorte qu'aucune ressource ne peut prendre affiche `none` et `unplaced: <pourquoi>`.
+
+La ligne `Needs` (seulement quand une sorte déclare un besoin) et la ligne `Repository` disent ce que les contraintes ont lu : ce dont chaque sorte a besoin, et la visibilité du dépôt, lue sur GitHub
+avec `gh`, ou non lue.
 
 **Un projet qui n'enregistre rien tourne comme avant l'existence du placement** : les tests de l'agent et la vérification « PR prête » sur cet ordinateur, les suites de nuit et les builds de release
 sur GitHub. `sf update` enregistre ce défaut dans `ci` par une migration numérotée (005, `declare-ci-placement`), `sf new` l'écrit, et un projet que `sf update` n'a pas encore atteint lit le même
 défaut. Une valeur de `ci` qui n'est pas valide est signalée avec sa marche à suivre et lue comme le défaut de sa sorte, ce qui garde la vérification « PR prête » sur cet ordinateur ;
 `sf workflow validate` signale les mêmes problèmes.
 
-`--json` est versionné (`placementVersion`) et porte la politique, les ressources, chaque sorte avec sa raison, le dépassement et les problèmes.
+`--json` est versionné (`placementVersion`) et porte la politique, les ressources, les `needs` (besoins), ce que les contraintes ont lu (`context` : la visibilité et d'où elle vient, la plateforme de
+cet ordinateur), chaque sorte avec sa raison (sa `resource` vaut `null` quand aucune ressource ne peut la prendre), `forkPullRequests` (où tournent les PR d'un fork, ou `null`), le dépassement et les
+problèmes.
+
+## Contraintes
+
+Trois contraintes dures s'appliquent à toute politique, `fixed` aujourd'hui et `auto` plus tard. Ce sont des vérifications, pas des réécritures : une politique dit où vous voulez le travail, et le
+placement montré et écrit est celui où aucune d'elles n'est enfreinte. Chacune est nommée quand elle déplace une sorte, pour que rien ne bouge en silence.
+
+| Contrainte        | Règle                                                                                                                                                                                               |
+| ----------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `fork-pr-public`  | Les PR d'un fork d'un dépôt public tournent sur les runners hébergés par GitHub seulement : elles exécutent du code extérieur au projet, donc jamais sur cet ordinateur ni sur une machine prêtée   |
+| `secrets-trusted` | Un travail qui a besoin de secrets ne va que sur cet ordinateur, sur une machine avec `"trusted": true`, ou sur GitHub quand `ci.resources.github.trusted` vaut `true`                              |
+| `platform-match`  | Un travail qui nomme une plateforme (et une architecture) ne va que sur une ressource qui l'a : GitHub les héberge toutes, cet ordinateur est celui qui lit le placement, une machine dit la sienne |
+
+**La ligne du fork.** Les PR d'un fork ne sont pas une sorte de travail que l'on place : c'est la vérification « PR prête » exécutée sur du code qui n'est pas le vôtre. `sf ci placement` montre où
+elles tournent à côté de cette vérification (`from a fork`), déduit de la visibilité du dépôt et jamais enregistré. Il ne montre rien sur un dépôt privé ou interne, et rien quand la vérification
+tourne déjà sur GitHub. Quand la visibilité ne peut pas être lue (pas de `gh`, pas de remote, pas d'accès, pas de réponse en dix secondes), le dépôt est traité comme public : la lecture sûre.
+
+**Ce dont une sorte a besoin** se déclare dans `ci.needs`, par sorte de travail, et l'absence signifie qu'elle n'a besoin de rien : un projet qui ne déclare rien est donc placé exactement comme avant
+:
+
+```json
+"needs": {
+  "release": { "secrets": true, "platform": "macos", "arch": "arm64" }
+}
+```
+
+`secrets` vaut `true` quand le travail utilise des secrets (un certificat de signature, une clé), `platform` vaut `linux`, `macos` ou `windows`, et `arch` vaut `x64` ou `arm64`.
+`ci.resources.github.trusted` dit que le projet garde les secrets de ses jobs dans les secrets chiffrés de GitHub ; l'absence signifie non, si bien qu'un job qui utilise des secrets ne va sur GitHub
+que par un choix que vous avez enregistré. Aucune commande n'écrit `ci.needs` ni `github.trusted` : ce sont des déclarations sur votre projet, que vous faites dans `.saasfoundry.json`, et
+`sf workflow validate` les vérifie.
+
+**Où va une sorte quand une contrainte refuse sa ressource.** Une seule recherche, quelles que soient les contraintes : la première ressource qui les satisfait toutes l'emporte. Elle regarde d'abord
+où la contrainte qui refuse envoie (GitHub, pour les PR d'un fork), puis les machines que vous avez déclarées, dans l'ordre, puis GitHub. Elle ne choisit jamais cet ordinateur, qui est l'endroit où
+vous êtes, pas un lieu où envoyer du travail. Le déplacement dicté par une contrainte ne peut donc jamais en enfreindre une autre. Quand rien ne convient, la sorte n'est pas placée : `none`, avec ce
+qu'il faut déclarer.
+
+```text
+Policy: fixed on mac-mini (was: fixed, default placement)
+
+  agent tests while coding  local       -> mac-mini
+  pull-request-ready check  local       -> mac-mini
+    from a fork             github         (constraint: fork-pr-public: a pull request from a fork of a public repository runs code from outside the project, so it runs on GitHub-hosted runners only; moved from mac-mini)
+  nightly full suites       github      -> mac-mini
+  release builds            mac-studio     (unchanged; constraint: secrets-trusted: this work needs secrets, and mac-mini is not trusted; moved from mac-mini)
+
+Writes ci.policy and ci.placement in .saasfoundry.json.
+```
+
+Le manifeste enregistre le placement tel qu'il est résolu, et `sf ci placement` retrouve la contrainte à chaque lecture : il continue donc de la nommer. Une sorte enregistrée qui n'est plus ce que les
+contraintes donnent (une machine a cessé d'être de confiance, un besoin a été ajouté) est signalée par un problème à part, montrée là où les contraintes la mettent maintenant, et `sf ci policy set`
+l'enregistre de nouveau. Un tel problème décrit l'état du manifeste, il n'arrête donc jamais cette commande ; un problème sur un `ci.needs`, un `ci.resources` ou un `ci.policy` qui n'est pas valide,
+si.
 
 ## Politique
 
 `sf ci policy set fixed <resource>` met chaque sorte de travail sur une seule ressource, quelle que soit la visibilité du dépôt. `<resource>` est `github`, `local` ou le label d'une machine que
 `ci.resources.machines` déclare ; toute autre valeur est refusée. `auto`, où le placement suit le dépôt et les machines, arrive avec une version ultérieure et est refusé aussi.
 
-La commande montre le placement obtenu avant d'écrire quoi que ce soit :
+La commande montre le placement obtenu, [contraintes](#contraintes) appliquées, avant d'écrire quoi que ce soit :
 
 ```text
 Policy: fixed on github (was: fixed, default placement)
@@ -78,6 +138,18 @@ Policy: fixed on github (was: fixed, default placement)
 
 Writes ci.policy and ci.placement in .saasfoundry.json.
 ```
+
+Un placement qui ne laisse à une sorte aucune ressource où tourner n'est jamais écrit : la commande montre le placement, dit quelle sorte ne peut pas être placée et pourquoi, nomme ce qu'il faut
+déclarer, et sort avec `2`, avec `--yes` comme avec `--dry-run`, puisqu'il n'y a rien qu'elle puisse écrire :
+
+```text
+  release builds            none       (unchanged; unplaced: secrets-trusted: this work needs secrets, and GitHub is not trusted (ci.resources.github.trusted is not true); no declared resource is trusted and macos)
+
+sf ci policy set: not written: release builds cannot be placed: secrets-trusted: this work needs secrets, and GitHub is not trusted (ci.resources.github.trusted is not true); no declared resource is trusted and macos.
+Declare a trusted macos machine in ci.resources.machines, or set ci.resources.github.trusted to true when the secrets are kept in GitHub, then run it again.
+```
+
+Avec `--json`, le même refus affiche l'aperçu avec `"refused": true` et les sortes `unplaced`.
 
 Elle n'écrit que si vous avez validé ce placement :
 
@@ -94,8 +166,8 @@ L'écriture passe par le même remplacement atomique, qui détecte une modificat
 ## Ressources
 
 `ci.resources` déclare où la CI peut tourner. `github` (les runners du dépôt) et `local` (cet ordinateur, celui qui conduit le ticket) sont toujours des ressources ; leurs clés n'enregistrent que ce
-qu'on en sait : le plan du propriétaire du dépôt (`free`, `pro`, `team` ou `enterprise`, facultatif), et rien sur cet ordinateur, puisqu'il diffère selon le développeur dans une équipe. Une machine
-que vous prêtez est listée dans `ci.resources.machines` :
+qu'on en sait : le plan du propriétaire du dépôt (`free`, `pro`, `team` ou `enterprise`, facultatif), si le projet garde ses secrets dans GitHub (`trusted`, facultatif, voir
+[Contraintes](#contraintes)), et rien sur cet ordinateur, puisqu'il diffère selon le développeur dans une équipe. Une machine que vous prêtez est listée dans `ci.resources.machines` :
 
 ```json
 "resources": {
@@ -217,12 +289,12 @@ la signalent. C'est documenté dans [le système de workflow](../guide/workflow-
 
 ## Codes de sortie
 
-| Code | Signification                                                                                                                                                                                                                      |
-| ---- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `N`  | Le code de sortie propre de la commande, transmis par `queue run`                                                                                                                                                                  |
-| `75` | Aucun créneau à temps (`--wait`), ou aucun libre avec `--no-wait` : les occupants sont nommés, et une nouvelle tentative garde la place                                                                                            |
-| `2`  | `policy set` a dit non volontairement : une ressource non déclarée, un mode qui n'est pas `fixed`, un bloc `ci` qui n'est pas valide, ou un placement que personne n'a validé (pas de `--yes`, et pas de terminal ou `--json`)     |
-| `1`  | La commande ne peut pas servir : pas un checkout Git, pas de `.saasfoundry.json` ou pas du JSON, un répertoire de file non inscriptible, un argument invalide, pas de commande après `--`, ou un bloc `ci` modifié depuis l'aperçu |
+| Code | Signification                                                                                                                                                                                                                                                                 |
+| ---- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `N`  | Le code de sortie propre de la commande, transmis par `queue run`                                                                                                                                                                                                             |
+| `75` | Aucun créneau à temps (`--wait`), ou aucun libre avec `--no-wait` : les occupants sont nommés, et une nouvelle tentative garde la place                                                                                                                                       |
+| `2`  | `policy set` a dit non volontairement : une ressource non déclarée, un mode qui n'est pas `fixed`, un bloc `ci` qui n'est pas valide, une sorte qu'aucune ressource ne peut prendre, ou un placement que personne n'a validé (pas de `--yes`, et pas de terminal ou `--json`) |
+| `1`  | La commande ne peut pas servir : pas un checkout Git, pas de `.saasfoundry.json` ou pas du JSON, un répertoire de file non inscriptible, un argument invalide, pas de commande après `--`, ou un bloc `ci` modifié depuis l'aperçu                                            |
 
 `sf ci placement` et `sf ci resources list` sortent avec `0` même quand le bloc a des problèmes : le défaut est lu et les problèmes sont affichés.
 

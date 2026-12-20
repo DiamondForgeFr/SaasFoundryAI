@@ -1,0 +1,159 @@
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
+
+import { CI_CONSTRAINT_IDS } from '../../../ci/constraints'
+import { CI_NEEDS_KEYS, readCiNeeds } from '../../../ci/needs'
+import { CI_GITHUB_KEYS, CI_PLATFORMS, CI_ARCHES, readCiResources } from '../../../ci/resources'
+
+// #1416 (FR-CIP-002) — the hard constraints are documented where a person looks for them: the CLI page of `sf ci` (English and French), the manifest
+// schema page (the one the harness installs and the one the scaffold ships), the exit codes page and the page of `sf workflow validate`. The pages and
+// the code cannot disagree without this failing: the constraints, the keys of a need, the example a person copies and the refusal that exits 2.
+
+const root = resolve(__dirname, '../../../..')
+const read = (file: string) => readFileSync(resolve(root, file), 'utf8')
+/** The comparison collapses the wrapping of the pages, which are written at about 200 columns. */
+const flat = (file: string) => read(file).replace(/\s+/g, ' ')
+
+describe.each([
+  {
+    name: 'the CLI page of sf ci',
+    file: 'docs/cli/sf-ci.md',
+    heading: '## Constraints',
+    anchor: '(#constraints)',
+    fork: 'run on GitHub-hosted runners only',
+    unplaced: 'A placement that leaves a kind no resource to run on is never written',
+    absence: 'absence means it needs nothing, so a project that declares nothing is placed exactly as before',
+    neverRecorded: 'derived from the visibility of the repository and never recorded',
+    unread: 'the repository is treated as public',
+    nothingWrites: 'No command writes `ci.needs` or `github.trusted`'
+  },
+  {
+    name: 'the French CLI page of sf ci',
+    file: 'docs/fr/cli/sf-ci.md',
+    heading: '## Contraintes',
+    anchor: '(#contraintes)',
+    fork: 'tournent sur les runners hébergés par GitHub seulement',
+    unplaced: "Un placement qui ne laisse à une sorte aucune ressource où tourner n'est jamais écrit",
+    absence: "l'absence signifie qu'elle n'a besoin de rien : un projet qui ne déclare rien est donc placé exactement comme avant",
+    neverRecorded: 'déduit de la visibilité du dépôt et jamais enregistré',
+    unread: 'le dépôt est traité comme public',
+    nothingWrites: "Aucune commande n'écrit `ci.needs` ni `github.trusted`"
+  }
+])('$name', ({ file, heading, anchor, fork, unplaced, absence, neverRecorded, unread, nothingWrites }) => {
+  const page = read(file)
+  const text = flat(file)
+
+  it('has a section of its own for the constraints, linked from the introduction, the placement and the policy', () => {
+    expect(page).toContain(`\n${heading}\n`)
+    expect(page.split(anchor).length - 1).toBeGreaterThanOrEqual(3)
+  })
+
+  it('names each of the three constraints, as the code does', () => {
+    expect(CI_CONSTRAINT_IDS).toHaveLength(3)
+    for (const id of CI_CONSTRAINT_IDS) expect(page).toContain(`\`${id}\``)
+  })
+
+  it('says where a fork pull request runs, that the row is derived and never recorded, and how an unreadable visibility is read', () => {
+    expect(text).toContain(fork)
+    expect(text).toContain(neverRecorded)
+    expect(text).toContain(unread)
+    expect(page).toContain('from a fork')
+  })
+
+  it('says what a kind needs is declared in ci.needs, that absence changes nothing, and that no command writes it', () => {
+    expect(page).toContain('`ci.needs`')
+    expect(text).toContain(absence)
+    expect(text).toContain(nothingWrites)
+    for (const key of CI_NEEDS_KEYS) expect(page).toContain(`\`${key}\``)
+    for (const platform of CI_PLATFORMS) expect(page).toContain(`\`${platform}\``)
+    for (const arch of CI_ARCHES) expect(page).toContain(`\`${arch}\``)
+    expect(CI_GITHUB_KEYS).toContain('trusted')
+    expect(page).toContain('`trusted`')
+    expect(page).toContain('`ci.resources.github.trusted`')
+  })
+
+  it('gives, in the example a person copies, a need that the reader accepts as it is', () => {
+    const block = /```json\n("needs": \{[\s\S]*?\n\})\n```/.exec(page)?.[1]
+    expect(block).toBeDefined()
+    const reading = readCiNeeds({ ci: JSON.parse(`{${block}}`) })
+    expect(reading.issues).toEqual([])
+    expect(reading.needs).toEqual({ release: { secrets: true, platform: 'macos', arch: 'arm64' } })
+  })
+
+  it('keeps the first example of the resources one the reader accepts, with github.trusted still optional', () => {
+    const block = /```json\n("resources": \{[\s\S]*?\n\})\n```/.exec(page)?.[1]
+    expect(block).toBeDefined()
+    const reading = readCiResources({ ci: JSON.parse(`{${block}}`) })
+    expect(reading.issues).toEqual([])
+  })
+
+  it('shows what the preview says when a constraint moved a kind, and when none can be placed, with the exit 2', () => {
+    expect(page).toContain('constraint: secrets-trusted: this work needs secrets, and mac-mini is not trusted; moved from mac-mini')
+    expect(page).toContain('unplaced: secrets-trusted:')
+    expect(text).toContain(unplaced)
+    expect(page).toContain('sf ci policy set: not written:')
+    expect(page).toContain('then run it again.')
+  })
+
+  it('lists the refusal of a kind no resource can take among the reasons of exit 2, and still two exit code rows', () => {
+    const rows = page.split('\n').filter((line) => /^\| `(1|2)` /.test(line))
+    expect(rows).toHaveLength(2)
+    expect(rows.find((row) => row.startsWith('| `2`'))).toMatch(/policy set/)
+    expect(rows.find((row) => row.startsWith('| `2`'))).toMatch(/no resource can take|aucune ressource ne peut prendre/)
+  })
+
+  it('says the JSON carries the needs, the context and the fork row, and that a resource may be null', () => {
+    for (const key of ['needs', 'context', 'forkPullRequests']) expect(page).toContain(`\`${key}\``)
+    expect(page).toContain('`null`')
+  })
+})
+
+describe.each([
+  ['the manifest schema page the harness installs', '.claude/docs/manifest-schema.md'],
+  ['the manifest schema page the scaffold ships', 'scaffolds/docs/manifest-schema.md']
+])('the hard constraints in %s', (_name, file) => {
+  const page = read(file)
+  const text = flat(file)
+
+  it('lists ci.needs and ci.resources.github.trusted among the keys, with the read snippets that default to no', () => {
+    expect(page).toContain('`ci.needs.<kind>`')
+    expect(page).toContain('`ci.resources.github.trusted`')
+    expect(page).toContain(`jq -r '.ci.needs.release.secrets // false'`)
+    expect(page).toContain(`jq -r '.ci.resources.github.trusted // false'`)
+  })
+
+  it('says that absence means no need, that nothing writes these keys, and that the manifest records the placement as resolved', () => {
+    expect(text).toContain('**Absent means no need**')
+    expect(text).toContain('no command writes them')
+    expect(text).toContain('The placement the manifest records is the one resolved with these constraints')
+  })
+
+  it('says where the schema and the reader part on the constraints', () => {
+    expect(text).toContain('The schema and the reader do not run the same checks here')
+  })
+
+  it('says a fork of a public repository runs on GitHub-hosted runners, and that an unreadable repository is public', () => {
+    expect(text).toContain('runs on GitHub-hosted runners only')
+    expect(text).toContain('treated as public')
+  })
+})
+
+describe.each(['.claude/docs/exit-codes.md', 'scaffolds/docs/exit-codes.md'])('the exit codes of the hard constraints in %s', (file) => {
+  it('says that a kind no resource can take is a refusal of policy set, with --yes and with --dry-run', () => {
+    const text = flat(file)
+    expect(text).toContain('a kind of work that no resource can take under the hard constraints')
+    expect(text).toContain('with `--yes` and with `--dry-run` as well')
+    expect(text).toContain('#1415 and #1416')
+  })
+})
+
+describe.each([
+  ['the CLI page of sf workflow', 'docs/cli/sf-workflow.md', '(/cli/sf-ci#constraints)'],
+  ['the French CLI page of sf workflow', 'docs/fr/cli/sf-workflow.md', '(/fr/cli/sf-ci#contraintes)']
+])('the validation of the hard constraints in %s', (_name, file, link) => {
+  it('links to the constraints, and lists ci.needs among what it reports', () => {
+    const page = read(file)
+    expect(page).toContain(link)
+    expect(page).toContain('`needs`')
+  })
+})
