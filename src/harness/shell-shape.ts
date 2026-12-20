@@ -126,11 +126,48 @@ const DURATION = /^\d+(\.\d+)?[smhd]?$/
 const WRITE_OPERATORS = new Set(['>', '>>', '>|', '&>', '&>>'])
 const DEVICE = /^\/dev\/(null|stdout|stderr|tty|fd\/\d+)$/
 const MAX_NESTING = 24
+/** `sf ci queue run -- sf ci queue run -- …` is read this many calls deep. */
+const MAX_QUEUE_DEPTH = 4
 
 const basename = (word: string): string => word.slice(word.lastIndexOf('/') + 1)
 
-/** The program of a command and its arguments, behind its leading assignments, `!`/`time` and wrappers (`env`, `timeout 5`, `xargs -I {}`…). */
-function unwrap(words: string[]): { program: string; args: string[] } | undefined {
+/** The options of `sf ci queue run` that take the next word as their value (`--ticket 1471`); `--no-wait` and `--no-reuse` take none. */
+const QUEUE_VALUE_OPTIONS = new Set(['--ticket', '--stage', '--wait'])
+
+/**
+ * The command `sf ci queue run [options] -- <command…>` (#1330) runs, as words, or `undefined` when the words are not that call (an empty list is a queue
+ * call that names no command). The program in front is not read, so `sf`, `saasfoundryai`, `node bin/sf.js` and `npx saasfoundryai` are all it, the same
+ * as for the other rules of the guard: what counts is `ci`, `queue` and `run` side by side. The CLI drops a `--` between them (`sf ci -- queue run`), so
+ * the words are read the same. The command is the words after the first `--` that follows `run`, or from its first operand when there is none: the
+ * options of the queue before it are skipped, the three that take a value with it (#1471).
+ */
+export function queuedInner(words: readonly string[]): string[] | undefined {
+  for (let a = 0; a < words.length; a++) {
+    if (words[a] !== 'ci') continue
+    let b = a + 1
+    while (words[b] === '--') b++
+    if (words[b] !== 'queue') continue
+    let c = b + 1
+    while (words[c] === '--') c++
+    if (words[c] !== 'run') continue
+    for (let i = c + 1; i < words.length; i++) {
+      const word = words[i]
+      if (word === '--') return words.slice(i + 1)
+      if (QUEUE_VALUE_OPTIONS.has(word)) i++
+      else if (!word.startsWith('-')) return words.slice(i)
+    }
+    return []
+  }
+  return undefined
+}
+
+/**
+ * The program of a command and its arguments, behind its leading assignments, `!`/`time` and wrappers (`env`, `timeout 5`, `xargs -I {}`…). The value
+ * of an option of a wrapper is skipped with it (`env -u FOO`, `sudo -u me`, `timeout -s KILL 600`), so a flag that takes none and is followed by the
+ * program (`sudo -E npm test`) hides it: the guard reads the command the other way too (`programOf`). With `throughQueue`, the command that
+ * `sf ci queue run --` starts is the program (#1471): the queue is the way an agent runs a test suite, not a way round the rules that read a program.
+ */
+export function unwrap(words: string[], throughQueue = false, depth = 0): { program: string; args: string[] } | undefined {
   let i = 0
   const skip = (): void => {
     while (i < words.length && (ASSIGNMENT.test(words[i]) || TRANSPARENT.has(words[i]))) i++
@@ -141,14 +178,19 @@ function unwrap(words: string[]): { program: string; args: string[] } | undefine
     while (i < words.length) {
       const word = words[i]
       if (ASSIGNMENT.test(word)) i++
-      else if (WRAPPER_VALUE_FLAGS.has(word)) i += 2
+      // the value of an option is a word, never another option (`sudo -n -u me`: `-n` takes none here); a negative number is a value (`nice -n -5`)
+      else if (WRAPPER_VALUE_FLAGS.has(word)) i += /^-[^\d]/.test(words[i + 1] ?? '') ? 1 : 2
       else if (word.length > 1 && word.startsWith('-')) i++
       else if (DURATION.test(word)) i++
       else break
     }
     skip()
   }
-  return i < words.length ? { program: basename(words[i]), args: words.slice(i + 1) } : undefined
+  if (i >= words.length) return undefined
+  const found = { program: basename(words[i]), args: words.slice(i + 1) }
+  if (!throughQueue || depth >= MAX_QUEUE_DEPTH) return found
+  const inner = queuedInner([found.program, ...found.args])
+  return inner && inner.length > 0 ? (unwrap(inner, true, depth + 1) ?? found) : found
 }
 
 interface Interpreter {
@@ -847,7 +889,8 @@ class Lexer {
   /** An inline interpreter, and the narrow quoted-heredoc argument a host may leave alone. */
   private inspect(command: Command, piped: boolean): void {
     const words = command.words.map((word) => word.text)
-    const found = unwrap(words)
+    // `sf ci queue run -- bash -c '…'` hands the script to a shell as `bash -c '…'` does (#1471)
+    const found = unwrap(words, true)
     if (found) {
       const construct = inlineScript(found.program, found.args, command.heredocs.length > 0 || command.hereStrings > 0, piped)
       if (construct) this.findings.push({ kind: 'inline-script', construct, at: Math.max(command.start, 0) })
@@ -866,7 +909,10 @@ class Lexer {
     if (!heredoc && !pipeline.some((command) => command.hereStrings > 0)) return
     for (const command of pipeline) {
       const paths = command.redirects.filter((redirect) => WRITE_OPERATORS.has(redirect.operator) && !redirect.descriptor && !DEVICE.test(redirect.target)).map((redirect) => redirect.target)
-      const found = unwrap(command.words.map((word) => word.text))
+      const found = unwrap(
+        command.words.map((word) => word.text),
+        true
+      )
       if (found?.program === 'tee') paths.push(...found.args.filter((argument) => !argument.startsWith('-')))
       if (paths.length) {
         this.findings.push({ kind: 'heredoc-write', construct: `<< > ${paths[0]}`, at: heredoc?.at ?? Math.max(command.start, 0), path: paths[0] })

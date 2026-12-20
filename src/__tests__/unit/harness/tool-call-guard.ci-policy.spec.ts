@@ -48,7 +48,8 @@ describe('the guard and sf ci policy set', () => {
     ['reading the placement as JSON', 'sf ci placement --json'],
     ['listing the resources', 'sf ci resources list --json'],
     ['the queue', 'sf ci queue status'],
-    ['the limit of the queue', 'sf ci queue limit 2'],
+    // changing the limit of the queue is refused to a delegated agent since #1471 (the queue-limit rule): reading its help is not
+    ['the help of the limit of the queue', 'sf ci queue limit --help'],
     ['text that mentions the command', 'git log --grep="ci policy set"'],
     ['another policy', 'sf security policy set']
   ])('allows %s from a delegated agent', (_name, command) => {

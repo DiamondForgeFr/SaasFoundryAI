@@ -17,7 +17,7 @@ import { posix } from 'path'
 
 import { getSkillDirectory, type HookProvider } from './agent-registry'
 import type { CheckoutKind } from './checkout-kind'
-import { analyzeShellShape, readAnsiCString, SHELLS, squash, WRAPPERS, type ShapeAnalysis, type ShapeFinding, type ShapeKind } from './shell-shape'
+import { analyzeShellShape, queuedInner, readAnsiCString, SHELLS, squash, unwrap, WRAPPERS, type ShapeAnalysis, type ShapeFinding, type ShapeKind } from './shell-shape'
 
 /** The hosts whose hooks the harness installs: the agents whose profile declares `capabilities.hooks`. */
 export type GuardHost = HookProvider
@@ -29,6 +29,7 @@ export type GuardRule =
   | 'delegation-consent'
   | 'security-choice'
   | 'ci-policy'
+  | 'queue-limit'
   | 'full-test-run'
   | 'ready-pr'
   | 'merge'
@@ -87,10 +88,18 @@ const MAX_DEPTH = 3
 // Tokeniser: a command line to simple commands
 // ───────────────────────────────────────────────────────────────────────────
 
-/** One simple command: its words with the quotes taken off, and the text fed to its standard input in place (heredoc, here-string). */
+/**
+ * One simple command: its words with the quotes taken off, and the text fed to its standard input in place (heredoc, here-string). A command can also be
+ * read out of another one (#1471): what a wrapper, `npx`, `npm exec` or `sf ci queue run --` starts. It is a command of its own for every rule, so that
+ * a wrapper is not a way round them, and it carries where it comes from.
+ */
 interface SimpleCommand {
   words: string[]
   bodies: string[]
+  /** Started by `sf ci queue run --`, directly or through a script it runs: the queue holds the slot, so a full test run in it is the queued one. */
+  queued?: boolean
+  /** Read out of the command with these words, which the line wrote: what a message quotes, and the mark of a command that is not on the line itself. */
+  written?: string[]
 }
 
 interface PendingHeredoc {
@@ -333,11 +342,69 @@ function nestedScripts(command: SimpleCommand, depth = 0): string[] {
   return []
 }
 
-/** Every simple command of a command line, with the ones inside `bash -c '…'` and `eval` read as well. */
-function flatten(input: string, depth = 0): SimpleCommand[] {
-  const commands = parseShell(input)
-  if (depth >= MAX_DEPTH) return commands
-  return commands.flatMap((command) => [command, ...nestedScripts(command).flatMap((script) => flatten(script, depth + 1))])
+/**
+ * How many commands a line may add by being read through wrappers, `npx` and the queue: a bound for a line written to make the reading grow (#1471). A
+ * chain of this many nested calls is far longer than a command anyone writes, and a hook is a guardrail, not a security boundary.
+ */
+const MAX_READ_THROUGH = 1024
+
+/** The same for a unit of reading, shared by every command of a line. */
+interface ReadingBudget {
+  left: number
+}
+
+const sameWords = (a: readonly string[], b: readonly string[]): boolean => a.length === b.length && a.every((word, index) => word === b[index])
+
+/**
+ * The commands a command starts, read out of its words (#1471), each a command of its own for every rule:
+ *
+ * - what a wrapper runs (`env`, `sudo`, `timeout`, `xargs`…), read both ways, because the guard cannot know whether an option of a wrapper takes the next
+ *   word as its value: `env -u FOO npm test` and `sudo -u me npm test` run `npm`, `sudo -E npm test` runs it too, and the shell-shape reading
+ *   (`unwrap`) and the loose one (`programOf`) each get one of the pairs right;
+ * - what `npx` and `npm exec` run, and the string of their `--call`;
+ * - what `sf ci queue run -- <command>` runs, marked `queued`: the queue is the way a delegated agent runs a test suite, never a way round the rules
+ *   that read a program (a merge, a ready pull request, a bypass variable, a nature label…), so the command it runs is read as if it stood alone.
+ */
+function readThrough(command: SimpleCommand): SimpleCommand[] {
+  const written = command.written ?? command.words
+  const read = (words: string[], queued: boolean | undefined = command.queued): SimpleCommand => ({ words, bodies: command.bodies, ...(queued ? { queued } : {}), written })
+  const found: string[][] = []
+  const { rest } = splitPrefix(command.words)
+  if (rest.length > 0) {
+    if (WRAPPERS.has(basename(rest[0]))) {
+      for (const reading of [unwrap(rest), programOf(rest)]) if (reading) found.push([reading.program, ...reading.args])
+    }
+    const launcher = basename(rest[0])
+    if (launcher === 'npx') found.push(...launchedByNpm(rest.slice(1)))
+    if (launcher === 'npm') found.push(...launchedByNpmExec(rest.slice(1)))
+  }
+  const out: SimpleCommand[] = []
+  for (const words of found) if (words.length > 0 && !out.some((other) => sameWords(other.words, words))) out.push(read(words))
+  const queue = queuedInner(command.words)
+  if (queue && queue.length > 0) out.push(read(queue, true))
+  return out
+}
+
+/** A command, and every command read out of it (`readThrough`), and the scripts they hand to a shell, read as lines of their own. */
+function expand(command: SimpleCommand, depth: number, budget: ReadingBudget): SimpleCommand[] {
+  const out = [command]
+  for (const inner of readThrough(command)) {
+    if (budget.left <= 0) break
+    budget.left--
+    out.push(...expand(inner, depth, budget))
+  }
+  if (depth < MAX_DEPTH) {
+    for (const script of nestedScripts(command)) out.push(...flatten(script, depth + 1, command.queued === true, budget))
+  }
+  return out
+}
+
+/**
+ * Every simple command of a command line, with the ones inside `bash -c '…'` and `eval` read as well, and the ones a wrapper, `npx`, `npm exec` or the
+ * queue starts. A command that `sf ci queue run --` runs, and everything inside it, is `queued`.
+ */
+function flatten(input: string, depth = 0, queued = false, budget: ReadingBudget = { left: MAX_READ_THROUGH }): SimpleCommand[] {
+  return parseShell(input).flatMap((command) => expand(queued ? { ...command, queued } : command, depth, budget))
 }
 
 // ───────────────────────────────────────────────────────────────────────────
@@ -408,6 +475,8 @@ interface Finding {
   rule: HatchRule
   /** What the reason quotes: the variable that is set, or the command that was run. */
   detail?: string
+  /** A full test run: the command as `sf ci queue run --` takes it, to copy as it stands. Absent when it is too long to write out. */
+  queued?: string
 }
 
 /** R1: a `SF_WORKFLOW_BYPASS_<X>=…` assignment in front of a command, in `export`/`declare`/`env`, or on its own. */
@@ -490,8 +559,11 @@ function ciPolicy(command: SimpleCommand): Finding | undefined {
 
 /** The npm options that take the next word as their value when it is written apart (`npm --prefix web test`, `npm -w api run test:full`). */
 const NPM_VALUE_OPTIONS = new Set(['--prefix', '-C', '--workspace', '-w', '--cache', '--userconfig', '--globalconfig', '--loglevel', '--registry', '--script-shell'])
-/** The npm commands that run the `test` script (`t` and `tst` are its aliases), and the ones that run a script by name (`rum` and `urn` are aliases of `run-script`). */
-const NPM_TEST_COMMANDS = new Set(['test', 't', 'tst'])
+/**
+ * The npm commands that run the `test` script (`t` and `tst` are its aliases), the ones that install and then run it (`install-test` and its alias
+ * `it`, `install-ci-test` and `cit`, `clean-install-test` and `sit`), and the ones that run a script by name (`rum` and `urn` are aliases of `run-script`).
+ */
+const NPM_TEST_COMMANDS = new Set(['test', 't', 'tst', 'it', 'cit', 'sit', 'install-test', 'install-ci-test', 'clean-install-test'])
 const NPM_RUN_COMMANDS = new Set(['run', 'run-script', 'rum', 'urn'])
 
 /** The words of `args` up to the first `--`: what the program itself reads, before the arguments it hands to the script or the child it starts. */
@@ -499,6 +571,11 @@ function beforeDashes(args: string[]): string[] {
   const end = args.indexOf('--')
   return end === -1 ? args : args.slice(0, end)
 }
+
+/** How many ways the options of one `npm` call are read. A call that makes more is read in the first ones only. */
+const MAX_NPM_READINGS = 16
+/** How many options npm does not list are guessed at, in one call: each one is read as a flag, and as taking the next word. */
+const MAX_NPM_GUESSES = 3
 
 /**
  * A package script that is a full test run (#1471): the suites (`test`), the exact lane of a pull request (`test:pre-push`), the whole local validation
@@ -510,22 +587,64 @@ function isFullRunScript(script: string | undefined): boolean {
   return script === 'test' || script === 'test:pre-push' || script === 'test:full' || (script.startsWith('test:docker') && script !== 'test:docker:list')
 }
 
-/** The first two operands of an `npm` command: its command, then the script `run` is given. The words after `--` are the script's. */
-function npmOperands(args: string[]): string[] {
-  const operands: string[] = []
-  for (let i = 0; i < args.length && operands.length < 2; i++) {
-    if (args[i] === '--') break
-    if (NPM_VALUE_OPTIONS.has(args[i])) i++
-    else if (!args[i].startsWith('-')) operands.push(args[i])
+/**
+ * The first two operands of an `npm` call, in every way its options can be read: its command, then the script `run` is given. The words after `--` are
+ * the script's. An option npm reads a value for and this list does not name (`--color always`, `--node-options x`) takes the next word, or takes none
+ * (`--silent test`): the guard cannot tell, so it reads both, and the call is a full run when either reading says so.
+ */
+function npmOperandReadings(args: string[]): string[][] {
+  const readings: string[][] = []
+  const walk = (i: number, operands: string[], guessed: number): void => {
+    if (readings.length >= MAX_NPM_READINGS) return
+    if (operands.length >= 2 || i >= args.length || args[i] === '--') {
+      readings.push(operands)
+      return
+    }
+    const word = args[i]
+    if (NPM_VALUE_OPTIONS.has(word)) return walk(i + 2, operands, guessed)
+    if (!word.startsWith('-')) return walk(i + 1, [...operands, word], guessed)
+    // a flag, or an option that holds its value (`--prefix=web`, `-wapi`)
+    walk(i + 1, operands, guessed)
+    const next = args[i + 1]
+    if (word.startsWith('--') && !word.includes('=') && guessed < MAX_NPM_GUESSES && next !== undefined && next !== '--' && !next.startsWith('-')) walk(i + 2, operands, guessed + 1)
   }
-  return operands
+  walk(0, [], 0)
+  return readings
 }
 
 /** `npm test`, whatever its arguments, and `npm run <full run script>`. Asking npm for its help runs nothing. */
 function fullNpmRun(args: string[]): boolean {
   if (asksForHelp(beforeDashes(args))) return false
-  const [command, script] = npmOperands(args)
-  return NPM_TEST_COMMANDS.has(command) || (NPM_RUN_COMMANDS.has(command) && isFullRunScript(script))
+  return npmOperandReadings(args).some(([command, script]) => NPM_TEST_COMMANDS.has(command) || (NPM_RUN_COMMANDS.has(command) && isFullRunScript(script)))
+}
+
+/**
+ * What `npx <package> …` runs, and the shell string of its `--call`: the words after its own options, or after a `--`. `npx npm test` is `npm test`. The
+ * options npm lists as taking a value, and `-p`/`--package`, take their next word with them.
+ */
+function launchedByNpm(args: string[]): string[][] {
+  const out: string[][] = []
+  for (let i = 0; i < args.length; i++) {
+    const word = args[i]
+    if (word === '--') return args.length > i + 1 ? [...out, args.slice(i + 1)] : out
+    if (word === '-c' || word === '--call') {
+      if (args[i + 1] !== undefined) out.push(['sh', '-c', args[i + 1]])
+      i++
+    } else if (word.startsWith('--call=')) {
+      out.push(['sh', '-c', word.slice('--call='.length)])
+    } else if (NPM_VALUE_OPTIONS.has(word) || word === '-p' || word === '--package') {
+      i++
+    } else if (!word.startsWith('-')) {
+      return [...out, args.slice(i)]
+    }
+  }
+  return out
+}
+
+/** What `npm exec` (`npm x`) runs: `npm exec -- npm test` is `npm test`. */
+function launchedByNpmExec(args: string[]): string[][] {
+  const at = beforeDashes(args).findIndex((word) => word === 'exec' || word === 'x')
+  return at === -1 ? [] : launchedByNpm(args.slice(at + 1))
 }
 
 /** `molten ci run …`: `ci` and `run` side by side, as the CLI reads them (it drops a `--`, like `commandWords`). */
@@ -535,18 +654,55 @@ function fullMoltenRun(args: string[]): boolean {
   return spoken.some((word, n) => word === 'ci' && spoken[n + 1] === 'run')
 }
 
+/** A word as a shell reads it back unchanged: plain characters as they are, anything else in single quotes. */
+const shellWord = (word: string): string => (/^[A-Za-z0-9_@%+=:,./-]+$/.test(word) ? word : `'${word.replace(/'/g, `'\\''`)}'`)
+
+/** The longest command the refusal writes out in the queued form: a longer one is not repeated, and the reason says to put the queue in front of it. */
+const MAX_QUEUED_FORM = 300
+
+/**
+ * A command as the agent can hand it to `sf ci queue run --`, which runs it with no shell: its words quoted for a shell, and an assignment in front
+ * given to `env` (`CI=1 npm test` is `env CI=1 npm test`). `undefined` when it is too long to write out, or holds a line break.
+ */
+function queuedForm(words: readonly string[]): string | undefined {
+  const { assignments, rest } = splitPrefix([...words])
+  if (rest.length === 0 || [...assignments, ...rest].some((word) => /[\r\n]/.test(word))) return undefined
+  const text = [...(assignments.length > 0 ? ['env', ...assignments] : []), ...rest].map(shellWord).join(' ')
+  return text.length <= MAX_QUEUED_FORM ? text : undefined
+}
+
 /**
  * R10: a full test run started outside the queue (#1471). Several delegated agents each run the full suites and the local CI at the end of AI
  * Testing, and two or three of them at once on one computer slow each other down. `sf ci queue run -- <command>` (#1330) keeps them to the limit of
  * the clone, so a delegated agent runs these commands through it and never bare: `npm test`, `npm run test:pre-push`, `npm run test:full`,
- * `npm run test:docker*` and `molten ci run`. The queued form is a command of `sf`, whose arguments are not a command of their own for this rule, so
- * it is allowed as it stands. The session and the developer, in the primary checkout, run them as they wish.
+ * `npm run test:docker*` and `molten ci run`. The command the queue runs is `queued` (`flatten`), and a queued run is the one the rule asks for. The
+ * session and the developer, in the primary checkout, run them as they wish.
  */
 function unqueuedFullRun(command: SimpleCommand): Finding | undefined {
+  if (command.queued) return undefined
   const found = programOf(command.words)
   if (!found) return undefined
   const full = found.program === 'npm' ? fullNpmRun(found.args) : found.program === 'molten' ? fullMoltenRun(found.args) : false
-  return full ? { rule: 'full-test-run', detail: squash([found.program, ...found.args].join(' '), 160) } : undefined
+  if (!full) return undefined
+  // what the agent wrote, behind its wrappers and assignments, so that the queued form keeps them (`timeout 3600 npm test`, `CI=1 npm test`)
+  const written = command.written ?? command.words
+  const { assignments, rest } = splitPrefix([...written])
+  return { rule: 'full-test-run', detail: squash([...assignments, ...rest].join(' '), 160), queued: queuedForm(written) }
+}
+
+/**
+ * R11: the limit of full runs at once (#1330). `sf ci queue limit <n|default>` writes `modules.harness.tests.maxConcurrentFullRuns`, the number the
+ * queue keeps the runs of the clone to: a delegated agent that raised it would lift the limit it is held to. How many full runs this computer takes is
+ * the developer's to say. `--help` only reads, and stays allowed.
+ */
+function queueLimit(command: SimpleCommand): Finding | undefined {
+  const { words } = command
+  const spoken = commandWords(words)
+  for (let n = 0; n + 2 < spoken.length; n++) {
+    if (spoken[n].word !== 'ci' || spoken[n + 1].word !== 'queue' || spoken[n + 2].word !== 'limit') continue
+    return asksForHelp(beforeDashes(words.slice(spoken[n + 2].index + 1))) ? undefined : { rule: 'queue-limit' }
+  }
+  return undefined
 }
 
 /** R5: a pull request marked ready, by the script or by `gh`. Returning it to draft (`--undo`) is allowed. */
@@ -631,7 +787,7 @@ function lineWrite(command: SimpleCommand): Finding | undefined {
 }
 
 const EVERYWHERE = [bypassVariable, skipLocalCi, natureLabel]
-const DELEGATED_ONLY = [delegationConsent, securityChoice, ciPolicy, unqueuedFullRun, readyPr, mergePr, natureAtCreation, lineWrite]
+const DELEGATED_ONLY = [delegationConsent, securityChoice, ciPolicy, queueLimit, unqueuedFullRun, readyPr, mergePr, natureAtCreation, lineWrite]
 
 /** Whether a path lies in a worktree an agent was given: `.claude/worktrees/…` or `.codex/worktrees/…`. */
 const inWorktree = (path: string | undefined): boolean => path !== undefined && WORKTREE_PATH.test(`${path}/`)
@@ -668,7 +824,7 @@ function reasonFor(finding: Finding, host: GuardHost): string {
     case 'bypass-variable':
       return `${HEAD} this command sets ${finding.detail ?? 'SF_WORKFLOW_BYPASS_*'}, which switches a workflow guard off. ${hatch} If this is text (a commit message, a comment body), pass it through a file (git commit -F, --body-file) instead of writing it in the command.`
     case 'skip-local-ci':
-      return `${HEAD} this command passes --skip-local-ci, which skips the local CI gate. ${hatch} Run the project's local CI on the pull request head instead (molten ci run <branch>, or npm test and npm run test:pre-push).`
+      return `${HEAD} this command passes --skip-local-ci, which skips the local CI gate. ${hatch} Run the project's local CI on the pull request head instead, through the queue (\`sf ci queue run --ticket <n> -- molten ci run <branch>\`, or \`sf ci queue run --ticket <n> -- npm test\` and \`sf ci queue run --ticket <n> -- npm run test:pre-push\`): a delegated agent never starts a full test run outside it.`
     case 'nature-label':
       return `${HEAD} this command applies a nature label (nature:internal or nature:bundled-pr) to a ticket. Whether a ticket is internal (no Human Testing) or delivered by the pull request of its parent is the developer's call. Ask the developer whether the ticket is internal: they apply the label. Otherwise take the ticket through Human Testing.`
     case 'delegation-consent':
@@ -677,8 +833,15 @@ function reasonFor(finding: Finding, host: GuardHost): string {
       return `${HEAD} a delegated agent never chooses the project's dependency scan: whether the project keeps its own scan or uses the harness's (sf security scan keep|replace|clear), and which declaration stands when .molten/project.json differs (sf security declare --molten …), is the developer's decision, because it installs or removes a CI workflow. Stop, report what was found (sf security scan status) and ask the developer. If they decide, ${developerPath(host)}.`
     case 'ci-policy':
       return `${HEAD} a delegated agent never records where the CI runs: putting every kind of work (the agent's tests, the pull-request-ready check, the nightly suites, the release builds) on one resource (sf ci policy set) is the developer's choice, because it changes the gate and the workflows of the project. Stop, show the placement (sf ci policy set fixed <resource> --dry-run prints it and writes nothing) to the developer and ask. If they decide, ${developerPath(host)}.`
-    case 'full-test-run':
-      return `${HEAD} a delegated agent never starts a full test run outside the queue: \`${finding.detail ?? 'the command'}\` keeps the machine busy for as long as the suites run, and several agents doing that at once in one clone slow every run down. Run it through the queue, which waits for a free slot and reuses a green run of the same tree: \`sf ci queue run --ticket <n> -- ${finding.detail ?? '<command>'}\`. \`sf ci queue status\` shows who holds the slots.`
+    case 'queue-limit':
+      return `${HEAD} a delegated agent never changes the limit of full test runs at once (sf ci queue limit): how many the computer takes is the developer's to say, and the queue holds the agent to it. Stop, and if the runs wait too long, report it (sf ci queue status shows who holds the slots) and ask the developer. If they decide, ${developerPath(host)}.`
+    case 'full-test-run': {
+      const queued =
+        finding.queued === undefined
+          ? 'put `sf ci queue run --ticket <n> --` in front of the command, as it stands (it is too long to write out here)'
+          : `\`sf ci queue run --ticket <n> -- ${finding.queued}\``
+      return `${HEAD} a delegated agent never starts a full test run outside the queue: \`${finding.detail ?? 'the command'}\` keeps the machine busy for as long as the suites run, and several agents doing that at once in one clone slow every run down. Run it through the queue, which waits for a free slot and reuses a green run of the same tree: ${queued} (<n> is the ticket number). \`sf ci queue status\` shows who holds the slots.`
+    }
     case 'ready-pr':
       return `${HEAD} a delegated agent never marks a pull request ready: on a ticket that goes through Human Testing the developer takes it out of draft, and on one that does not the coordinating session does. Stop with the ticket in AI Testing and the pull request in draft, and report.`
     case 'merge':
@@ -812,10 +975,13 @@ function primaryCheckoutDecision(call: ToolCall, commands: SimpleCommand[]): Gua
   for (const command of commands) {
     const found = programOf(command.words)
     if (found?.program === 'cd' || found?.program === 'pushd') {
-      dir = moveTo(
-        dir,
-        found.args.find((word) => !word.startsWith('-'))
-      )
+      // a command read out of another one (`builtin cd web`) is the same `cd`: it moves the directory once
+      if (command.written === undefined) {
+        dir = moveTo(
+          dir,
+          found.args.find((word) => !word.startsWith('-'))
+        )
+      }
       continue
     }
     const git = gitCall(command)
@@ -951,7 +1117,12 @@ function shellShapeDecision(call: ToolCall, mode: 'refuse' | 'warn'): GuardDecis
  * consent, `ready-pr`, a merge, a nature at creation) hold only for a delegated agent: a call that carries an
  * `agentId`, or that runs in a worktree of `.claude/worktrees/` or `.codex/worktrees/`, by its working directory or
  * by a `cd`/`git -C` in the command. From the primary checkout, the session and the developer run them. The same holds for the
- * rules of `sf security`, `sf ci policy set`, `sf workflow line` and, since #1471, for a full test run outside `sf ci queue run --`.
+ * rules of `sf security`, `sf ci policy set`, `sf workflow line` and, since #1471, for a full test run outside `sf ci queue run --` and for
+ * `sf ci queue limit`.
+ *
+ * Every rule reads each command of the line, and the commands a command starts: behind a wrapper (`env -u FOO`, `timeout -s KILL 600`), `npx`,
+ * `npm exec` and `sf ci queue run [options] -- <command>`. What the queue starts is a command of its own, marked `queued`: it is the one place a
+ * full test run is allowed, and every other rule reads it as it reads the same command written alone (`flatten`).
  *
  * The primary checkout rule comes next (#1332), for every caller: a `git switch`, a `git checkout` that changes branch
  * or a `git stash` that moves changes, run in the primary checkout of the clone rather than a linked worktree, is

@@ -25,9 +25,9 @@ import type { ClaudeHooksConfig } from '../utils/claude-settings'
  *    (#1478): the shell drops them from a word, so `pol''icy`, `li\ne`, `"line"` and `'ci' 'policy'` are `policy`,
  *    `line` and `ci policy` to the shell and to the guard, and a literal word would never see them. The characters
  *    that only the raw payload holds (`\n`, `&"`, `":"(`) are matched there, and so is `$'` (ANSI-C quoting, which
- *    the shell decodes: `$'\x6c'ine` is `line`). `npm`…`test`, `npm t` and `molten`…`run` let a payload through too (#1471): a full test run
- *    outside the queue is refused by the guard, and a command that only looks like one (`npm run test:unit`) is allowed after the same start. A
- *    payload that passes costs one fast Node start, and the guard decides;
+ *    the shell decodes: `$'\x6c'ine` is `line`). `npm`…`test`, `npm`…`t` (the alias, as a whole word), `molten`…`run` and `queue`…`limit` let a payload
+ *    through too (#1471): a full test run outside the queue, and a change of its limit, are refused by the guard, and a command that only looks like
+ *    one (`npm run test:unit`) is allowed after the same start. A payload that passes costs one fast Node start, and the guard decides;
  * 2. runs the CLI the **project** resolves: `node_modules/.bin/saasfoundryai`, then this repository's own `bin/sf.js`
  *    when the project is SaaSFoundryAI itself and `dist/` is built, then `saasfoundryai` on the PATH. `bin/sf.js`
  *    runs `agents guard --host <host>` through a dedicated entry that loads only the guard, not the whole CLI;
@@ -117,12 +117,27 @@ const CI_POLICY_PATTERNS: readonly (readonly string[])[] = [['ci', 'policy']]
 
 /**
  * What the full test run rule needs it to mention (#1471): `npm test`, `npm run test:pre-push|full|docker*` and `molten ci run`, which a delegated agent runs
- * through `sf ci queue run --`. Two pairs and a text: `npm` then `test` (also `npm --prefix web test` and `npm run test:full`), `molten` then `run` (the
- * words between them are not matched), and `npm t`, the short form of `npm test` (`npm tst` too), which holds no `test`: that one is matched as written, with
- * one space, because a looser pattern (`npm` then `t`) would let nearly every `npm` call through. The commands that only look like them
- * (`npm run test:unit`, `npm install some-test-lib`) pay for one Node start, and the guard allows them.
+ * through `sf ci queue run --`. `npm` then `test` (also `npm --prefix web test`, `npm run test:full` and `npm install-test`), `molten` then `run` (the words
+ * between them are not matched, so an option or a `--` in between cannot slip past), and the aliases of `npm test` that hold no `test`: `tst`, `it`, `cit` and
+ * `sit`, each after a space, and `t`, which is one letter and so is matched as a whole word (`WORD_END`: a looser `npm` then `t` would let `npm run
+ * type-check` and `npm install typescript` through). The words between `npm` and the alias are not matched either: `npm -s t`, `npm -w api t`, `npm  t`.
+ * A tab (`\t` in the JSON) lets a payload through on its own: a tab between two words is a space to the shell, the filter cannot tell which word the
+ * alias follows once a quote is written inside `npm` (the copy without the backslashes turns `npm\tt` into `npmtt`), and no agent command needs one.
+ * The commands that only look like a full run (`npm run test:unit`, `npm install some-test-lib`, `npm run tsc`) pay for one Node start, and the guard allows them.
  */
-const FULL_RUN_PATTERNS: readonly (readonly string[])[] = [['npm', 'test'], ['npm t'], ['molten', 'run']]
+const FULL_RUN_PATTERNS: readonly (readonly string[])[] = [['npm', 'test'], ['npm', ' tst'], ['npm', ' it'], ['npm', ' cit'], ['npm', ' sit'], ['\\t'], ['molten', 'run']]
+
+/** The character after a word that ends there: a space, a quote, a backslash, a comma or a brace of the JSON, a pipe… anything but a character of a word. */
+const WORD_END = '[!A-Za-z0-9_:.-]'
+
+/** `npm` then the one-letter alias `t` of `npm test`, as a whole word, in any call to npm (`npm -s t`, `npm --silent t`, `npm  t`). */
+const NPM_T_PATTERN = `*'npm'*' t'${WORD_END}*`
+
+/**
+ * What the queue limit rule needs it to mention (#1471): `sf ci queue limit <n|default>` writes the limit of full runs at once, which the developer decides.
+ * One pair, `queue` then `limit`, in that order. `sf ci queue run`, `sf ci queue status` and any call with the word `queue` alone pay for no Node start.
+ */
+const QUEUE_LIMIT_PATTERNS: readonly (readonly string[])[] = [['queue', 'limit']]
 
 const pairPattern = (pieces: readonly string[]): string => `*${pieces.map((piece) => `'${piece}'`).join('*')}*`
 
@@ -141,7 +156,9 @@ const GUARD_PATTERNS = [
   ...SECURITY_CHOICE_PATTERNS.map(pairPattern),
   ...LINE_WRITE_PATTERNS.map(pairPattern),
   ...CI_POLICY_PATTERNS.map(pairPattern),
-  ...FULL_RUN_PATTERNS.map(pairPattern)
+  ...FULL_RUN_PATTERNS.map(pairPattern),
+  NPM_T_PATTERN,
+  ...QUEUE_LIMIT_PATTERNS.map(pairPattern)
 ].join('|')
 
 /**
