@@ -228,10 +228,25 @@ limits hold: a rebase whose conflict was resolved by hand changes the patch and 
 The merged pull requests are read from the repository, up to 1,000: a list that is full may not hold the one of the ticket, and reads as cannot-tell, never as "none". A caller that has read them
 already, as `sf workflow line move` does with `ticket-facts`, hands them over with `--merged-from <file>` (the `mergedPullRequests` of that command), and none is listed again.
 
-### The local CI gate
+### The pull-request-ready gate
 
-A pull request opened for review (`create-pr` without `--draft`), marked ready (`ready-pr`) and a ticket moved to **Human testing** need the project's local CI statuses green on the exact head commit
-of the pull request. A draft still opens early and waits for them. The statuses come from one of three sources, in this order, and the refusal names the one that applies and the command to run:
+A pull request opened for review (`create-pr` without `--draft`), marked ready (`ready-pr`) and a ticket moved to **Human testing** need **the check the placement runs** green on the exact head commit
+of the pull request. A draft still opens early and waits for it. Where that check runs is `ci.placement.prReady` of `.saasfoundry.json` (`sf ci placement` shows it, [`sf ci`](/cli/sf-ci#placement)
+sets it), and the gate reads it, so the rule and the refusal always name the check the project actually runs. The command keeps its name, `local-ci-gate`.
+
+| `ci.placement.prReady`                                                    | The gate reads                                          | A status or a check counts when                                                | A refusal names                                                          |
+| ------------------------------------------------------------------------- | ------------------------------------------------------- | ------------------------------------------------------------------------------ | ------------------------------------------------------------------------ |
+| `local`, or nothing recorded                                              | The local statuses (below)                              | It was published from this computer, or from the target `ci.overflow` declares | The placement and `molten ci run <branch>`, or the project's suite       |
+| A machine an executor drives (`via` absent, or `executor`)                | The same statuses                                       | The executor published it from that machine (`ran on <label>`)                 | The machine and the command that runs the jobs there                     |
+| `github`, or a machine registered as a self-hosted runner (`via: runner`) | The required status checks of the base branch on GitHub | GitHub reports it green for the exact head, and a run that validated it        | The placement, the check and `gh workflow run <workflow> --ref <branch>` |
+
+A `prReady` that cannot be used (not a string, not a declared resource, a machine that does not hold, a `ci` or `ci.placement` that is not an object) falls back to this computer, the stricter gate,
+with one warning line, and `sf ci placement` says why. A project that records nothing runs as it did before the placement existed: the statuses of this computer, every line the gate printed unchanged.
+`--skip-local-ci "<reason>"` skips the placed gate whatever its mode, is recorded on the pull request, and stays the developer's to apply.
+
+#### The local statuses
+
+Placed on this computer, or on a machine an executor drives, the statuses come from one of three sources, in this order, and the refusal names the one that applies and the command to run:
 
 1. **The manifest**: `workflow.localCi.requiredStatuses`, written by `sf workflow set-local-ci`. It always wins. An empty list (`--none`) is a deliberate "this project has no local CI": the gate
    prints a notice and checks nothing.
@@ -253,23 +268,65 @@ cannot be read refuse. `--skip-local-ci "<reason>"` (after the ticket, on `updat
 you, and the [guard hook](/guide/workflow-system#who-applies-a-hatch) refuses an agent that passes the flag. The same transition to **AI testing** is guarded by the pushed-commits guard: the ticket's
 tracked changes must be committed and its commits on `origin`, or the move is refused with the command to run.
 
+#### The required checks on GitHub
+
+Placed on GitHub, or on a machine registered as a self-hosted runner, the gate reads what GitHub itself requires of the pull request, for the exact head commit, and the local statuses are not read at
+all (`workflow.localCi.requiredStatuses` is ignored, not cleared):
+
+- **Which checks.** The required status checks of the **base branch of the pull request**, from its rulesets and from classic branch protection. A base branch that requires none is refused: GitHub
+  would merge a pull request with no verdict. A read that fails is a refusal too.
+- **What counts.** What GitHub's own merge protection accepts, and nothing more. A check bound to an app (the `integration_id` of the ruleset) is satisfied only by a check run of that app: a commit
+  status of the same name publishes nothing, so a token that can write statuses cannot make the gate green. A check bound to no app may be a commit status. Only `success` is green, the most recent
+  verdict of a name decides, `queued` and `in_progress` are pending, and anything else is red.
+- **A draft run does not count.** The workflows of the harness defer the validation while a pull request is a draft, and their required gate goes green having validated nothing. While the pull request
+  is a draft, or does not exist yet (`create-pr` without `--draft`), a GitHub Actions run of the `pull_request` or `pull_request_target` event is ignored, and a run that validated the head counts
+  (`workflow_dispatch`, `push`). The refusal then says `only a draft run, which defers the validation` and names the workflow to run.
+
+```text
+✓ Pull-request-ready check green on 3f2a9c1e (placed on github): 1 check(s) required by develop
+  where each ran, as GitHub reports it:
+    CI / Required gate: GitHub Actions run 50527428052 (workflow_dispatch, .github/workflows/test.yml)
+```
+
+```text
+✗ The pull-request-ready check is not green on 3f2a9c1e (feature/42-work, PR #123):
+    CI / Required gate: only a draft run, which defers the validation
+  Placed on: github (ci.placement.prReady; sf ci placement shows it).
+  Required checks: 1 check(s) required by develop (rulesets and branch protection).
+  Run: gh workflow run test.yml --ref feature/42-work   (the full validation of this exact commit), then retry.
+```
+
+The provenance shown here comes from GitHub (the app, the run, the event), not from text a publisher chose. The workflow file comes from the run that produced the check; with no run yet, the refusal
+lists the workflows of `.github/workflows` that declare `workflow_dispatch`. Whatever the answer, a red, a pending and an unreadable check refuse.
+
 #### Statuses from a remote run
 
 The gate reads the statuses of the head commit by name and state, wherever the job ran. A project that lets its CI jobs overflow when its own computer is loaded (`ci.overflow` in `.saasfoundry.json`,
 written `{ "to": "github", "when": "loaded" }`) passes it with statuses published from a run of **the same commit** on that target, exactly like statuses published here, on three conditions:
 
 - **A status only for a job that ran.** The executor publishes `local-<job>` when that job ran on this commit, and never on its behalf: a job that did not run stays `missing`, and the gate refuses it.
-  It is a commit status that counts: a GitHub check run (the result of a workflow job) is not a commit status, and the gate does not read it.
-- **A description that says where.** The description of the status starts with `ran on <where>`, then whatever the executor adds (`ran on github (run 42)`). Any other description, or none, reads as a
-  status published from this computer.
-- **The gate shows it and does not check it.** After the green line, one line per required status says where it ran, as its publisher states it (not verified), and a refusal says the same for a status
-  that is red or still pending. Whether that matches what `ci.overflow` allows is not compared: that belongs to the placement-aware gate.
+  It is a commit status that counts: a GitHub check run (the result of a workflow job) is not a commit status, and the gate does not read it in this mode.
+- **A description that says where.** The description of the status starts with `ran on <where>`, then whatever the executor adds (`ran on github (run 42)`). `<where>` is the first word after it
+  (letters and digits, joined by `_` or `-`), compared without regard to case. Any other description, or none, reads as a status published from this computer.
+- **The gate shows it, and checks it against the placement.** After the green line, one line per required status says where it ran, as its publisher states it (not verified). A green status that says
+  it ran where the placement does not allow is refused, naming what it says and what the placement allows: placed on this computer, a status may say nothing (this computer) or name the overflow target
+  of `ci.overflow`; placed on a machine an executor drives, only that machine. A description can only refuse, never open the gate: a status that is red or pending stays so whatever it says, and one
+  that states nothing is no more than a status from this computer.
 
 ```text
 ✓ Local CI green on 3f2a9c1e: 2 job(s) of .molten/project.json (local-<job>; workflow.localCi.requiredStatuses is not set)
   where each ran, as its publisher states (not verified):
     local-unit: ran on github (run 42)
     local-lint: this computer (not stated)
+```
+
+```text
+✗ The project's local CI is not green on 3f2a9c1e (feature/42-work, PR #123):
+    local-unit: success, ran on github (run 42), which the placement does not allow
+  Required statuses: 2 job(s) of .molten/project.json (local-<job>; workflow.localCi.requiredStatuses is not set).
+  Placed on: this computer, and ci.overflow declares no usable target (ci.placement.prReady; sf ci placement shows it).
+  Rerun the job where the placement puts it, or ask the developer to declare that target in ci.overflow.
+  Run: molten ci run feature/42-work   (or `molten ci run` in the worktree that holds it), then retry.
 ```
 
 The description is text from a remote process, so only its printable ASCII is shown: control characters, accents, and the characters that reorder or hide text are removed. A status whose state cannot

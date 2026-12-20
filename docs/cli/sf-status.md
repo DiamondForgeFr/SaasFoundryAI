@@ -220,6 +220,11 @@ where that list comes from: `workflow.localCi.requiredStatuses` (`2 statuses fro
 (`11 local-<job> statuses derived from .molten/project.json`), or the status the agent publishes once the project's suite is green (`AI testing / Local CI, published by ai-status…`).
 `{ "source": "manifest" | "manifest-none" | "molten" | "agent", "requiredStatuses": [...] }` in `--json`; an unreadable declaration reads `unreadable (…)`. `sf workflow set-local-ci` records the list.
 
+The line follows where the pull-request-ready check is placed (`ci.placement.prReady`, see [`sf ci`](/cli/sf-ci#placement)). Placed on a machine an executor drives, it adds where the statuses are
+published from (`2 statuses from workflow.localCi.requiredStatuses, published from mac-mini (ci.placement.prReady: mac-mini)`); placed on GitHub, or on a self-hosted runner, it names the required
+checks of the base branch instead (`the required checks of the base branch on GitHub (ci.placement.prReady: github)`); and a placement the gate cannot use shows the local statuses with the reason.
+`--json` adds `prReadyGate` (`{ "resource", "mode": "statuses" | "forge", "via", "statuses", "overflow", "allowedProvenance", "recorded", "fallback" }`) beside `localCiGate`, which keeps its shape.
+
 ### Dependency scan
 
 A `dependency-scan:` line (`- dependency-scan:` in the agent-friendly report, a `dependencyScan` object in `--json`) shows the scan the project declares in `security.scan` of `.saasfoundry.json` (see
