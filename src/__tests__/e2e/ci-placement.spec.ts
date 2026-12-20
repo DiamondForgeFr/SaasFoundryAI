@@ -363,7 +363,7 @@ describe('sf ci placement, resources and policy through the compiled CLI (#1415)
       expect(run.status).toBe(0)
       const view = JSON.parse(run.stdout)
       expect(view.forkPullRequests).toMatchObject({ resource: null, reason: { type: 'unplaced' } })
-      expect(view.issues).toEqual([expect.objectContaining({ path: 'ci.placement.prReady', kind: 'state', issue: expect.stringContaining('Pull requests from a fork cannot be placed') })])
+      expect(view.issues).toEqual([expect.objectContaining({ path: 'ci.placement.forkPullRequests', kind: 'state', issue: expect.stringContaining('Pull requests from a fork cannot be placed') })])
     })
 
     // AC-2

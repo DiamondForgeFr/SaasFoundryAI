@@ -1,12 +1,14 @@
 import { execFile } from 'node:child_process'
 import { execFileSync } from '../../helpers/bounded-child'
-import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
 import { mkdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
 
+import { readCiPlacement } from '../../../ci/placement'
 import { resolvePrReadyGate } from '../../../ci/pr-ready-gate'
+import { localPlatformOf } from '../../../ci/repo-context'
 import { installPlacementCli, placementCliEnv, writePlacement } from '../../helpers/placement-cli'
 
 const exec = promisify(execFile)
@@ -15,7 +17,7 @@ const TEMPLATE = path.resolve(__dirname, '../../../../scaffolds/skills-templates
 const ACTIONS_APP = 15368
 const GATE_CONTEXT = 'CI / Required gate'
 /** What can write on a terminal or reorder text: a control character, DEL, a C1 control and the bidirectional override. */
-const CONTROL = /[\u0000-\u0009\u000b-\u001f\u007f-\u009f‮]/
+const CONTROL = /[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u202e]/
 
 // #1417 (FR-CIP-003) — the pull-request-ready gate follows the placement. `ci.placement.prReady` says where the check that makes a pull
 // request ready runs: on this computer or on a machine an executor drives, the gate reads the local statuses as it always did (and, since
@@ -36,13 +38,15 @@ describe('github-projects-cli pull-request-ready gate: it follows the placement 
     conclusion?: string | null
     app?: { id: number | null } | null
     check_suite?: { id: number }
-    started_at?: string
+    /** `null` for a run that is queued: it has not started. */
+    started_at?: string | null
   }
   interface WorkflowRun {
     id?: number
     check_suite_id?: number
     event?: string
     path?: string
+    created_at?: string
   }
   interface Published {
     context: string
@@ -92,6 +96,12 @@ describe('github-projects-cli pull-request-ready gate: it follows the placement 
   const combined = (...entries: Published[]) =>
     JSON.stringify({ state: 'success', sha: 'x', total_count: entries.length, statuses: entries.map((entry) => ({ id: 1, created_at: '2026-12-20T10:00:00Z', ...entry })) })
   const ok = (context: string, description?: string | null): Published => ({ context, state: 'success', ...(description === undefined ? {} : { description }) })
+  /** A check run of a run that GitHub accepted and has not started yet. */
+  const queued = (over: CheckRun = {}): CheckRun => checkRun({ status: 'queued', conclusion: null, started_at: null, ...over })
+  /** What GitHub lists of the events of a pull request (issues/{n}/events): who did what, and when. */
+  const events = (...entries: Array<{ event: string; created_at: string }>) => JSON.stringify(entries.map((entry, index) => ({ id: index + 1, actor: { login: 'developer' }, ...entry })))
+  const readyAt = (created_at: string) => ({ event: 'ready_for_review', created_at })
+  const draftAt = (created_at: string) => ({ event: 'convert_to_draft', created_at })
 
   /**
    * The manifest of the project: the workflow, a required list of local statuses, and the `ci` block the test names. The gate reads the
@@ -113,7 +123,7 @@ describe('github-projects-cli pull-request-ready gate: it follows the placement 
     writePlacement(root, content, answering)
   }
   /** What a reader that knows the constraints of #1416 says when the recorded placement no longer holds against them. */
-  const stateIssue = (path: string, issue: string, remediation: string) => ({ path, issue, remediation, kind: 'state' })
+  const stateIssue = (path: string, issue: string, remediation: string) => ({ path, issue, remediation, kind: 'state' as 'state' | 'shape' })
   const reporting =
     (...issues: Array<ReturnType<typeof stateIssue>>) =>
     (placement: Record<string, unknown>): Record<string, unknown> => ({ ...placement, issues: [...(placement.issues as unknown[]), ...issues] })
@@ -149,7 +159,8 @@ describe('github-projects-cli pull-request-ready gate: it follows the placement 
     await mkdir(path.join(root, 'bin'))
     await mkdir(work)
     // `gh api <path> [--paginate] [--jq <expr>]`: the body registered for the path, then the expression the script sent. FAIL names the reads
-    // that fail (rules, classic, checks, workflows, status). A commit other than the head has no check run and no workflow run.
+    // that fail (rules, classic, checks, workflows, status, events, user). A commit other than the head has no check run and no workflow run.
+    // `gh api user` answers the account that runs the gate (ME), as gh prints a string: raw.
     const gh = `#!/bin/bash
 printf '%s\\n' "$*" >> "$CALLS"
 jqexpr=""; prev=""
@@ -174,6 +185,8 @@ case "$1 $2" in
         case "$2" in *"head_sha=$DATA_SHA&"*) answer "$WORKFLOW_RUNS";; *) answer '{"workflow_runs":[]}';; esac;;
       repos/FakeOrg/FakeRepo/commits/*/status*) if fails status; then exit 1; fi
         case "$2" in *"/commits/$STATUS_SHA/status"*) answer "$COMBINED";; *) answer '{"statuses":[]}';; esac;;
+      repos/FakeOrg/FakeRepo/issues/*/events*) if fails events; then exit 1; fi; answer "$EVENTS";;
+      user) if fails user; then exit 1; fi; printf '{"login":"%s"}' "$ME" | jq -r "\${jqexpr:-.}";;
       *) echo '[]';;
     esac;;
   *) exit 1;;
@@ -202,7 +215,9 @@ esac
       CLASSIC: JSON.stringify({ name: 'develop', protected: false }),
       CHECK_RUNS: runs(),
       WORKFLOW_RUNS: workflowRuns(),
-      COMBINED: combined()
+      COMBINED: combined(),
+      EVENTS: '[]',
+      ME: 'developer'
     }
     execFileSync('git', ['init', '--bare', '-b', 'develop', path.join(root, 'origin.git')], { env })
     git('init', '-b', 'develop')
@@ -323,10 +338,25 @@ esac
       expect(result.code).toBe(0)
     })
 
-    it('does not count an Actions check run whose workflow run it cannot find, while the pull request is a draft', async () => {
+    it('does not take a check run for a GitHub Actions run unless a workflow run is linked to its check suite: it is the check run of its app', async () => {
       const result = await gate(forge([checkRun()], []))
-      expect(result.code).not.toBe(0)
-      expect(result.stderr).toContain('only a draft run, which defers the validation')
+      expect(result.code).toBe(0)
+      expect(result.stdout).toContain(`    ${GATE_CONTEXT}: check run of app ${ACTIONS_APP}`)
+    })
+
+    it('does not hold the number of the GitHub Actions app: a run is one of Actions by the workflow run linked to its suite (GitHub Enterprise Server numbers its apps differently)', async () => {
+      const ghes = { ...forge([checkRun({ app: { id: 42 } })], [workflowRun({ event: 'pull_request' })]), RULES: rules({ context: GATE_CONTEXT, integration_id: 42 }) }
+      const draft = await gate(ghes)
+      expect(draft.code).not.toBe(0)
+      expect(draft.stderr).toContain(`    ${GATE_CONTEXT}: only a draft run, which defers the validation`)
+      const dispatched = await gate({ ...ghes, WORKFLOW_RUNS: workflowRuns(workflowRun()) })
+      expect(dispatched.code).toBe(0)
+      expect(dispatched.stdout).toContain('GitHub Actions run 50527428052 (workflow_dispatch')
+    })
+
+    it('does not read the events of a pull request that is a draft: nothing was taken out of draft', async () => {
+      await run(['ready-pr', '42'], deferred())
+      expect(calls()).not.toContain('/events')
     })
 
     it('decides on the run that validated: a green dispatch run beside a deferred draft run is green', async () => {
@@ -369,6 +399,92 @@ esac
     })
   })
 
+  // The deferral does not end with the draft state: the workflow run of a `pull_request` event that was created while the pull request was
+  // a draft deferred the validation, and it stays the latest green run until the run that taking the pull request out of draft starts
+  // has reported (the workflow listens to ready_for_review). So a pull request that is ready counts the runs created after it was.
+  describe('a run from before the pull request was ready still defers the validation, once it is no longer a draft', () => {
+    const wasDraft = (...entries: Array<{ event: string; created_at: string }>) => ({ PRS: JSON.stringify([pr({ isDraft: false })]), EVENTS: events(...entries) })
+    // created while it was a draft, then taken out of draft at 10:00
+    const draftRun = checkRun({ check_suite: { id: 900 }, started_at: '2026-12-20T09:00:10Z' })
+    const draftWorkflow = workflowRun({ id: 50, check_suite_id: 900, event: 'pull_request', created_at: '2026-12-20T09:00:05Z' })
+    const readyWorkflow = workflowRun({ id: 60, check_suite_id: 901, event: 'pull_request', created_at: '2026-12-20T10:00:05Z' })
+
+    it('refuses a pull request taken out of draft whose only green run is the one of its draft', async () => {
+      const result = await gate({ ...forge([draftRun], [draftWorkflow]), ...wasDraft(readyAt('2026-12-20T10:00:00Z')) })
+      expect(result.code).not.toBe(0)
+      expect(result.stderr).toContain(`    ${GATE_CONTEXT}: only a run from before the pull request was ready, which defers the validation`)
+      expect(result.stderr).toContain('  A run that taking the pull request out of draft started counts once it is green: wait for it if it is on its way.')
+      expect(result.stderr).toContain('  Run: gh workflow run test.yml --ref feature/42-work')
+      expect(calls()).toContain('repos/FakeOrg/FakeRepo/issues/123/events?per_page=100 --paginate')
+    })
+
+    it('waits for the run that taking it out of draft started, which is queued and has no start time yet, rather than counting the draft run', async () => {
+      const result = await gate({ ...forge([draftRun, queued({ check_suite: { id: 901 } })], [draftWorkflow, readyWorkflow]), ...wasDraft(readyAt('2026-12-20T10:00:00Z')) })
+      expect(result.code).not.toBe(0)
+      expect(result.stderr).toContain(`    ${GATE_CONTEXT}: pending (queued)`)
+      expect(result.stderr).toContain('  Wait for the pending check(s) to finish, then retry.')
+      expect(result.stderr).not.toContain('  Run: gh workflow run')
+      expect(result.stderr).not.toContain('defers the validation')
+    })
+
+    it('counts that run once it is green, and says which one it is', async () => {
+      const result = await gate({
+        ...forge([draftRun, checkRun({ check_suite: { id: 901 }, started_at: '2026-12-20T10:00:10Z' })], [draftWorkflow, readyWorkflow]),
+        ...wasDraft(readyAt('2026-12-20T10:00:00Z'))
+      })
+      expect(result.code).toBe(0)
+      expect(result.stdout).toContain('GitHub Actions run 60 (pull_request, .github/workflows/test.yml)')
+    })
+
+    it('refuses on the run that taking it out of draft started when it is red, however green the one before', async () => {
+      const result = await gate({
+        ...forge([draftRun, checkRun({ check_suite: { id: 901 }, started_at: '2026-12-20T10:00:10Z', conclusion: 'failure' })], [draftWorkflow, readyWorkflow]),
+        ...wasDraft(readyAt('2026-12-20T10:00:00Z'))
+      })
+      expect(result.code).not.toBe(0)
+      expect(result.stderr).toContain(`    ${GATE_CONTEXT}: failure`)
+    })
+
+    it('keeps a run of another event from before it was ready: only the events of a pull request defer the validation', async () => {
+      const result = await gate({ ...forge([checkRun()], [workflowRun({ created_at: '2026-12-20T09:00:00Z' })]), ...wasDraft(readyAt('2026-12-20T10:00:00Z')) })
+      expect(result.code).toBe(0)
+      expect(result.stdout).toContain('GitHub Actions run 50527428052 (workflow_dispatch')
+    })
+
+    it('counts the runs of a pull request that was never a draft: it has no event that took it out of draft', async () => {
+      const result = await gate({ ...forge([draftRun], [draftWorkflow]), ...wasDraft() })
+      expect(result.code).toBe(0)
+    })
+
+    it('goes by the last time it was taken out of draft, and by nothing it was before', async () => {
+      const history = wasDraft(readyAt('2026-12-20T08:00:00Z'), draftAt('2026-12-20T09:00:00Z'), readyAt('2026-12-20T11:00:00Z'))
+      const between = await gate({ ...forge([checkRun({ started_at: '2026-12-20T10:30:10Z' })], [workflowRun({ event: 'pull_request', created_at: '2026-12-20T10:30:00Z' })]), ...history })
+      expect(between.code).not.toBe(0)
+      expect(between.stderr).toContain('only a run from before the pull request was ready')
+      const after = await gate({ ...forge([checkRun({ started_at: '2026-12-20T11:00:10Z' })], [workflowRun({ event: 'pull_request', created_at: '2026-12-20T11:00:05Z' })]), ...history })
+      expect(after.code).toBe(0)
+    })
+
+    it('does not count a run it cannot date, once the pull request was taken out of draft', async () => {
+      const result = await gate({ ...forge([checkRun()], [workflowRun({ event: 'pull_request' })]), ...wasDraft(readyAt('2026-12-20T10:00:00Z')) })
+      expect(result.code).not.toBe(0)
+      expect(result.stderr).toContain('only a run from before the pull request was ready')
+    })
+
+    it('refuses when it cannot tell when the pull request was taken out of draft', async () => {
+      const result = await gate({ ...forge([draftRun], [draftWorkflow]), ...wasDraft(readyAt('2026-12-20T10:00:00Z')), FAIL: 'events' })
+      expect(result.code).not.toBe(0)
+      expect(result.stderr).toContain('Could not read when pull request #123 was taken out of draft, so the pull-request-ready gate cannot be checked.')
+    })
+
+    it('puts a queued run after every run that started, whether the pull request is a draft or not: the check it reports is not known yet', async () => {
+      const result = await gate(forge([checkRun({ started_at: '2026-12-20T10:00:00Z' }), queued({ check_suite: { id: 902 } })], [workflowRun(), workflowRun({ id: 61, check_suite_id: 902 })]))
+      expect(result.code).not.toBe(0)
+      expect(result.stderr).toContain(`    ${GATE_CONTEXT}: pending (queued)`)
+      expect(result.stderr).toContain('  Wait for the pending check(s) to finish, then retry.')
+    })
+  })
+
   describe('what GitHub accepts, and nothing more (the trust of the gate)', () => {
     it('does not count a commit status of the name of a check that is bound to an app: anyone who can publish a status could', async () => {
       const result = await gate(forge([], [], [ok(GATE_CONTEXT)]))
@@ -376,13 +492,59 @@ esac
       expect(result.stderr).toContain(`    ${GATE_CONTEXT}: missing`)
     })
 
-    it('counts a commit status when the required check is bound to no app, as GitHub does', async () => {
-      const result = await gate({
-        ...forge([], [], [{ ...ok('legacy-ci'), creator: { login: 'octocat' }, updated_at: '2026-12-20T10:00:00Z' }]),
+    describe('a required check bound to no app is satisfied by a commit status, as GitHub merges it, and any token can post one', () => {
+      const unbound = (login: string) => ({
+        ...forge([], [], [{ ...ok('legacy-ci'), creator: { login }, updated_at: '2026-12-20T10:00:00Z' }]),
         RULES: rules({ context: 'legacy-ci' })
       })
-      expect(result.code).toBe(0)
-      expect(result.stdout).toContain('    legacy-ci: commit status from octocat')
+
+      it('counts a status posted by another account, and warns that no app is bound to the check, naming the ruleset change', async () => {
+        const result = await gate(unbound('octocat'))
+        expect(result.code).toBe(0)
+        expect(result.stdout).toContain('    legacy-ci: commit status from octocat (no app is bound to this check, so any token could have posted it)')
+        expect(result.stderr).toContain(
+          '⚠ legacy-ci is satisfied by a commit status, and no app is bound to it in the ruleset of develop: any token can post such a status, so it does not show that GitHub ran the check. Bind the check to the app that runs it (the integration of its required status check) to close that.'
+        )
+      })
+
+      it('refuses a status posted by the account that runs the gate: an agent with the same token could have published it, and it shows nothing of what GitHub ran', async () => {
+        const result = await run(['ready-pr', '42'], unbound('developer'))
+        expect(result.code).not.toBe(0)
+        expect(result.stderr).toContain(
+          '    legacy-ci: a commit status from developer, the account that runs the gate: no app is bound to this check, and a status anyone with a token can post does not show that GitHub ran it'
+        )
+        expect(result.stderr).toContain(
+          '  Bind the check to the app that runs it (the integration of its required status check in the ruleset of develop): only a check run of that app then counts, and no status can stand in for it.'
+        )
+        expect(result.stderr).not.toContain('  Run: gh workflow run')
+        expect(result.stderr).toContain('Pull request #123 stays a draft')
+        expect(calls()).not.toContain('pr ready')
+      })
+
+      it('tells the account that runs the gate from its status whatever the case of the login', async () => {
+        const result = await gate({ ...unbound('Developer'), ME: 'developer' })
+        expect(result.code).not.toBe(0)
+        expect(result.stderr).toContain('a commit status from Developer, the account that runs the gate')
+      })
+
+      it('refuses a status when the account that runs the gate cannot be read: it cannot be told from one of its own', async () => {
+        const result = await gate({ ...unbound('octocat'), FAIL: 'user' })
+        expect(result.code).not.toBe(0)
+        expect(result.stderr).toContain(
+          '    legacy-ci: a commit status from octocat, and the account that runs the gate could not be read, so it cannot be told from one of yours: no app is bound to this check'
+        )
+      })
+
+      it('does not ask who runs the gate when every required check is bound to an app', async () => {
+        await gate(forge([checkRun()]))
+        expect(calls()).not.toContain('api user')
+      })
+
+      it('does not warn about a check run of an app, bound or not: GitHub says which app posted it', async () => {
+        const result = await gate({ ...forge([checkRun({ name: 'build', app: { id: 4 } })], []), RULES: rules({ context: 'build' }) })
+        expect(result.code).toBe(0)
+        expect(result.stderr).not.toContain('⚠')
+      })
     })
 
     it('does not count a check run of the name from another app', async () => {
@@ -434,7 +596,7 @@ esac
     })
 
     it('shows only printable ASCII of what a publisher chose: a check name, a workflow path, a login', async () => {
-      const hostile = 'build\u001b[2J‮ (x)'
+      const hostile = 'build\u001b[2J\u202e (x)'
       const result = await gate({
         ...forge([checkRun({ name: hostile })], [workflowRun({ path: '.github/workflows/t\u001b[31mest.yml' })]),
         RULES: rules({ context: hostile, integration_id: ACTIONS_APP })
@@ -693,7 +855,7 @@ esac
 
     it('refuses a stated place the description hides behind characters that are not printable, as it is shown', async () => {
       await manifest(placed('local'))
-      const result = await gate({ COMBINED: both('ran on git‮hub', undefined) })
+      const result = await gate({ COMBINED: both('ran on git\u202ehub', undefined) })
       expect(result.code).not.toBe(0)
       expect(result.stderr).toContain('    local-unit: success, ran on github, which the placement does not allow')
     })
@@ -843,17 +1005,37 @@ esac
       expect(calls()).not.toContain('pr create')
     })
 
-    it('names every state issue the reader reports, whichever kind of work it is about', async () => {
-      const nightly = stateIssue(
-        'ci.placement.nightly',
-        'The nightly full suites cannot be placed: no declared resource is trusted.',
-        'Declare a trusted machine in ci.resources.machines, then run sf ci policy set fixed <resource> again.'
-      )
-      await manifest(placed('local'), undefined, reporting(nightly, stale))
+    // Only the issues about the pull-request-ready check itself (ci.placement.prReady) concern this gate: the state of another kind of work,
+    // and the pull requests of a fork (the reader files that issue under ci.placement.forkPullRequests, and it depends on a visibility read
+    // over the network), must not stop every pull request of the project, and the gate never serves a fork's pull request anyway.
+    const nightly = stateIssue(
+      'ci.placement.nightly',
+      'The nightly full suites cannot be placed: no declared resource is trusted.',
+      'Declare a trusted machine in ci.resources.machines, then run sf ci policy set fixed <resource> again.'
+    )
+    const forkIssue = stateIssue(
+      'ci.placement.forkPullRequests',
+      'Pull requests from a fork cannot be placed: the repository is public and its visibility cannot be read.',
+      'Set ci.resources.github.trusted to true, or read the repository visibility again.'
+    )
+
+    it('names the state issue of the check, and only that one', async () => {
+      await manifest(placed('local'), undefined, reporting(nightly, forkIssue, stale))
       const result = await gate({ COMBINED: statuses })
       expect(result.code).not.toBe(0)
-      expect(result.stderr).toContain(`    ${nightly.issue}\n      ${nightly.remediation}\n`)
       expect(result.stderr).toContain(`    ${stale.issue}\n      ${stale.remediation}\n`)
+      expect(result.stderr).not.toContain(nightly.issue)
+      expect(result.stderr).not.toContain(forkIssue.issue)
+    })
+
+    it.each([
+      ['local', 'this computer', { COMBINED: statuses }],
+      ['github', 'GitHub', forge([checkRun()])]
+    ])('is not stopped by the state issues of another kind of work or of the pull requests of a fork, when the check is placed on %s (%s)', async (resource, _name, data) => {
+      await manifest(placed(resource), undefined, reporting(nightly, forkIssue))
+      const result = await gate(data as NodeJS.ProcessEnv)
+      expect(result.code).toBe(0)
+      expect(result.stderr).not.toContain('no longer holds against the constraints of the CI')
     })
 
     it('refuses a check that no resource can take, which the reader reports with no resource', async () => {
@@ -879,7 +1061,7 @@ esac
     })
 
     it('tells a value that does not hold (the local statuses are checked, with a warning) from a state issue (nothing is checked)', async () => {
-      const shape = { ...stateIssue('ci.placement.prReady', 'ci.placement.prReady is 7, which is not a declared resource.', 'Set it.'), kind: 'shape' }
+      const shape = { ...stateIssue('ci.placement.prReady', 'ci.placement.prReady is 7, which is not a declared resource.', 'Set it.'), kind: 'shape' as const }
       await manifest(placed('local'), undefined, reporting(shape))
       const result = await gate({ COMBINED: statuses })
       expect(result.code).toBe(0)
@@ -895,7 +1077,7 @@ esac
     })
 
     it('shows the state issue as text only: no control character or bidirectional override of a hand-edited value reaches the terminal', async () => {
-      const hostile = stateIssue('ci.placement.prReady', `ci.placement.prReady is "x\u001b[31m‮\n", which is not what it should be.`, `Fix\u001b]0;title\u0007 it.`)
+      const hostile = stateIssue('ci.placement.prReady', `ci.placement.prReady is "x\u001b[31m\u202e\n", which is not what it should be.`, `Fix\u001b]0;title\u0007 it.`)
       await manifest(placed('local'), undefined, reporting(hostile))
       const result = await gate({ COMBINED: statuses })
       expect(result.code).not.toBe(0)
@@ -903,24 +1085,125 @@ esac
       expect(result.stderr).toContain('is "x[31m", which is not what it should be.')
     })
 
-    describe('when the reader cannot be asked, the stricter gate applies, with a warning', () => {
-      it.each([
-        ['fails', { CLI_MODE: 'fail' }, 'sf ci placement --json failed, so the gate checks the local CI.'],
-        ['answers something that is not JSON', { CLI_MODE: 'garbage' }, 'sf ci placement --json gave an answer this gate does not know, so the gate checks the local CI.']
-      ])('when sf ci placement --json %s', async (_name, change, warning) => {
+    // The local statuses are the weaker evidence: any checkout can publish them. So when the reader cannot be asked the gate falls back to
+    // them only if the manifest itself puts the check on this computer, and refuses otherwise (it fails closed).
+    describe('when the reader cannot be asked, the gate fails closed unless the manifest puts the check on this computer', () => {
+      const cannotRead = [
+        ['fails', { CLI_MODE: 'fail' }, 'sf ci placement --json failed'],
+        ['answers something that is not JSON', { CLI_MODE: 'garbage' }, 'sf ci placement --json gave an answer this gate does not know']
+      ] as const
+
+      it.each(cannotRead)('refuses a check the manifest puts on GitHub when sf ci placement --json %s, however green the local statuses', async (_name, change, why) => {
         await manifest(placed('github'))
-        const result = await gate({ ...change, COMBINED: statuses })
+        const result = await run(['ready-pr', '42'], { ...change, ...forge([checkRun()]), COMBINED: statuses })
+        expect(result.code).not.toBe(0)
+        expect(result.stderr).toContain(
+          `✗ The pull-request-ready check cannot be checked on ${head().slice(0, 8)} (feature/42-work, PR #123): .saasfoundry.json puts it on github (ci.placement.prReady, else ci.policy.resource), and the placement could not be read.`
+        )
+        expect(result.stderr).toContain(`    ${why}`)
+        expect(result.stderr).toContain('  The gate does not fall back to the local statuses here: any checkout can publish them, and the manifest does not say the check runs on this computer.')
+        expect(result.stderr).toContain(
+          '  Make the CLI readable: run npm ci (node_modules/.bin/saasfoundryai) or put saasfoundryai on the PATH, and check that sf ci placement --json answers in this checkout.'
+        )
+        expect(result.stderr).toContain('  Or place the check on this computer: sf ci policy set fixed local.')
+        expect(result.stderr).toContain('an escape hatch is theirs to apply')
+        expect(result.stderr).toContain('Pull request #123 stays a draft')
+        // nothing is read of the head, and nothing is marked
+        expect(calls()).not.toContain('/status?per_page=100')
+        expect(calls()).not.toContain('rules/branches')
+        expect(calls()).not.toContain('pr ready')
+      })
+
+      it.each([
+        ['a machine an executor drives', onMachine(), 'mac-mini'],
+        ['a self-hosted runner', onMachine({ via: 'runner' }), 'mac-mini'],
+        ['a policy that fixes it on GitHub, with no placement of the check', { policy: { mode: 'fixed', resource: 'github' } }, 'github'],
+        ['a check put on "Local", which is not the resource local', placed('Local'), 'Local']
+      ])('refuses a check the manifest puts on %s when the reader cannot be asked', async (_name, ci, raw) => {
+        await manifest(ci)
+        const result = await gate({ CLI_MODE: 'fail', COMBINED: combined(ok('local-unit', 'ran on mac-mini'), ok('local-lint', 'ran on mac-mini')) })
+        expect(result.code).not.toBe(0)
+        expect(result.stderr).toContain(`.saasfoundry.json puts it on ${raw} (ci.placement.prReady, else ci.policy.resource), and the placement could not be read.`)
+        expect(result.stderr).not.toContain('✓ Local CI green')
+      })
+
+      it('prefers the placement of the check to the policy, as the reader does', async () => {
+        await manifest({ policy: { mode: 'fixed', resource: 'github' }, placement: { prReady: 'local' } })
+        const result = await gate({ CLI_MODE: 'fail', COMBINED: statuses })
         expect(result.code).toBe(0)
-        expect(result.stdout).toContain('✓ Local CI green on')
-        expect(result.stderr).toContain(`⚠ The placement of the pull-request-ready check was not read: ${warning}`)
+        expect(result.stderr).toContain(
+          '⚠ The placement of the pull-request-ready check was not read: sf ci placement --json failed, and .saasfoundry.json puts the check on this computer, so the gate checks the local CI.'
+        )
+      })
+
+      it('shows a value of the manifest that is not a name as such, and nothing a hand-edited value could write on the terminal', async () => {
+        await manifest(placed({ a: 1 }))
+        const object = await gate({ CLI_MODE: 'fail' })
+        expect(object.stderr).toContain('puts it on a value that is not a name (ci.placement.prReady')
+        await manifest(placed('x\u001b[31m‮'.repeat(60)))
+        const hostile = await gate({ CLI_MODE: 'fail' })
+        expect(hostile.code).not.toBe(0)
+        expect(hostile.stderr).not.toMatch(CONTROL)
+        expect(hostile.stderr).toContain('puts it on x[31mx[31m')
+        expect(hostile.stderr).toContain('...')
+      })
+
+      it.each([
+        ['placed on this computer', placed('local')],
+        ['placed nowhere', { overflow: { to: 'github', when: 'loaded' } }],
+        ['an empty ci block', {}]
+      ])('keeps the local statuses, with a warning, for a check the manifest says nothing of or puts on this computer: %s', async (_name, ci) => {
+        await manifest(ci)
+        const failed = await gate({ CLI_MODE: 'fail', COMBINED: statuses })
+        expect(failed.code).toBe(0)
+        expect(failed.stdout).toContain('✓ Local CI green on')
+        expect(failed.stderr).toContain(
+          '⚠ The placement of the pull-request-ready check was not read: sf ci placement --json failed, and .saasfoundry.json puts the check on this computer, so the gate checks the local CI.'
+        )
+        const garbled = await gate({ CLI_MODE: 'garbage', COMBINED: statuses })
+        expect(garbled.code).toBe(0)
+        expect(garbled.stderr).toContain('sf ci placement --json gave an answer this gate does not know, and .saasfoundry.json puts the check on this computer')
         expect(calls()).not.toContain('rules/branches')
       })
 
-      it('does not open the forge gate on a placement it could not read: the statuses are still required', async () => {
-        await manifest(placed('github'))
-        const result = await gate({ ...forge([checkRun()]), CLI_MODE: 'fail', COMBINED: combined() })
+      it('keeps requiring the local statuses it falls back to', async () => {
+        await manifest(placed('local'))
+        const result = await gate({ CLI_MODE: 'fail', COMBINED: combined() })
         expect(result.code).not.toBe(0)
         expect(result.stderr).toContain('    local-unit: missing')
+      })
+
+      it('refuses when no SaaSFoundryAI CLI is found at all, as when it fails', async () => {
+        await manifest(placed('github'))
+        await rm(path.join(root, 'bin', 'saasfoundryai'))
+        // a CLI of the PATH of this computer would answer: the sandbox gets the system folders, and jq and git (which may live elsewhere) by link
+        const tools = path.join(root, 'tools')
+        mkdirSync(tools)
+        for (const name of ['jq', 'git']) {
+          const found = (process.env.PATH ?? '')
+            .split(path.delimiter)
+            .map((folder) => path.join(folder, name))
+            .find((file) => existsSync(file))
+          if (found !== undefined && !existsSync(`/usr/bin/${name}`) && !existsSync(`/bin/${name}`)) symlinkSync(found, path.join(tools, name))
+        }
+        const result = await gate({ PATH: [path.join(root, 'bin'), tools, '/usr/bin', '/bin'].join(path.delimiter), ...forge([checkRun()]), COMBINED: statuses })
+        expect(result.code).not.toBe(0)
+        expect(result.stderr).toContain('no SaaSFoundryAI CLI was found (node_modules/.bin/saasfoundryai, bin/sf.js or saasfoundryai on the PATH)')
+        expect(result.stderr).toContain('.saasfoundry.json puts it on github')
+      })
+
+      it('does not ask the reader at all, so does not refuse, when the manifest has no ci block', async () => {
+        await manifest(undefined)
+        const result = await gate({ CLI_MODE: 'fail', COMBINED: statuses })
+        expect(result.code).toBe(0)
+        expect(result.stderr).not.toContain('⚠')
+      })
+
+      it('lets the developer skip the gate, with a reason, as with any other state of it', async () => {
+        await manifest(placed('github'))
+        const result = await run(['ready-pr', '42', '--skip-local-ci', 'cli not installed yet'], { CLI_MODE: 'fail' })
+        expect(result.code).toBe(0)
+        expect(result.stderr).toContain('⚠ Local CI gate skipped: cli not installed yet')
       })
 
       it.each([
@@ -930,12 +1213,20 @@ esac
           'an answer with no pull-request-ready check',
           (placement: Record<string, unknown>) => ({ ...placement, kinds: (placement.kinds as Array<Record<string, unknown>>).filter((placed) => placed.kind !== 'prReady') })
         ]
-      ])('when it gets %s', async (_name, answering) => {
+      ])('refuses a check the manifest puts on GitHub when it gets %s', async (_name, answering) => {
         await manifest(placed('github'), undefined, answering)
+        const result = await gate({ ...forge([checkRun()]), COMBINED: statuses })
+        expect(result.code).not.toBe(0)
+        expect(result.stderr).toContain('    sf ci placement --json gave an answer this gate does not know')
+        expect(result.stderr).toContain('.saasfoundry.json puts it on github')
+        expect(calls()).not.toContain('rules/branches')
+      })
+
+      it('falls back for the same answers when the manifest puts the check on this computer', async () => {
+        await manifest(placed('local'), undefined, (placement) => ({ ...placement, placementVersion: 2 }))
         const result = await gate({ COMBINED: statuses })
         expect(result.code).toBe(0)
-        expect(result.stderr).toContain('gave an answer this gate does not know')
-        expect(calls()).not.toContain('rules/branches')
+        expect(result.stderr).toContain('gave an answer this gate does not know, and .saasfoundry.json puts the check on this computer')
       })
     })
   })
@@ -982,10 +1273,10 @@ esac
   // with src/ci/pr-ready-gate.ts: on the same manifest the two must name the same check, or the CLI would show one gate and the script would
   // apply another
   describe('the shell and src/ci/pr-ready-gate.ts read the same placement the same way', () => {
-    /** The two functions that read the placement, as the script holds them. */
+    /** The functions that read the placement, as the script holds them. */
     const readerOf = (file: string): string => {
       const source = readFileSync(file, 'utf8')
-      const functions = ['resolve_pr_ready_cli', 'resolve_pr_ready_placement'].map((name) => new RegExp(`^${name}\\(\\) \\{\\n[\\s\\S]*?^\\}\\n`, 'm').exec(source)?.[0])
+      const functions = ['resolve_pr_ready_cli', 'pr_ready_reader_unreadable', 'resolve_pr_ready_placement'].map((name) => new RegExp(`^${name}\\(\\) \\{\\n[\\s\\S]*?^\\}\\n`, 'm').exec(source)?.[0])
       if (functions.some((body) => body === undefined)) throw new Error('the functions that read the placement were not found in the script')
       return `PR_READY_CLI=()\n${functions.join('\n')}`
     }
@@ -993,9 +1284,9 @@ esac
       const probe = path.join(root, 'probe.sh')
       writeFileSync(
         probe,
-        `#!/bin/bash\nset -e\n${readerOf(CLI)}\nresolve_pr_ready_placement\nprintf '%s\\n' "$PR_READY_RESOURCE" "$PR_READY_MODE" "$PR_READY_VIA" "$PR_READY_OVERFLOW" "$PR_READY_RECORDED" "$PR_READY_NOTE"\n`
+        `#!/bin/bash\nset -e\n${readerOf(CLI)}\nresolve_pr_ready_placement\nprintf '%s\\n' "$PR_READY_RESOURCE" "$PR_READY_MODE" "$PR_READY_VIA" "$PR_READY_OVERFLOW" "$PR_READY_RECORDED" "$PR_READY_NOTE"\nstates=$(printf '%s\\n' "$PR_READY_STATE" | cut -f1 | grep . | paste -sd, - || true)\nprintf '%s\\n' "$states"\n`
       )
-      return execFileSync('/bin/bash', [probe], { cwd: work, env, encoding: 'utf8' }).split('\n').slice(0, 6)
+      return execFileSync('/bin/bash', [probe], { cwd: work, env, encoding: 'utf8' }).split('\n').slice(0, 7)
     }
     const label = (length: number) => 'a'.repeat(length)
     const windows = (...entries: unknown[]) => ({ commitment: { windows: entries } })
@@ -1092,16 +1383,31 @@ esac
 
     it.each(fixtures)('names the same check, the same machine and the same overflow for %s', async (_name, ci) => {
       await manifest(ci)
-      const [resource, mode, via, overflow, recorded, note] = resolveInShell()
+      const [resource, mode, via, overflow, recorded, note, states] = resolveInShell()
       const typed = resolvePrReadyGate(work, JSON.parse(readFileSync(path.join(work, '.saasfoundry.json'), 'utf8')))
-      expect({ resource, mode, via, overflow, recorded, fallback: note !== '' }).toEqual({
+      expect({ resource, mode, via, overflow, recorded, fallback: note !== '', states }).toEqual({
         resource: typed.resource,
         mode: typed.mode,
         via: typed.via ?? '',
         overflow: typed.overflow ?? '',
         recorded: typed.recorded ? 'recorded' : '',
-        fallback: typed.fallback !== undefined
+        fallback: typed.fallback !== undefined,
+        // the state issues about the check itself, whatever the reader says besides
+        states: typed.stateIssues.map((stateIssue) => stateIssue.path).join(',')
       })
+    })
+
+    // the reader says things about other kinds of work and about the pull requests of a fork: neither reaches the gate, in the shell or in the module
+    it.each([
+      ['another kind of work', stateIssue('ci.placement.nightly', 'The nightly full suites cannot be placed.', 'Declare a trusted machine.')],
+      ['the pull requests of a fork', stateIssue('ci.placement.forkPullRequests', 'Pull requests from a fork cannot be placed.', 'Set ci.resources.github.trusted to true.')]
+    ])('leaves out a state issue about %s, as the module does', async (_name, other) => {
+      await manifest(placed('github'), undefined, reporting(other, stateIssue('ci.placement.prReady', 'It no longer holds.', 'Fix it.')))
+      const [, , , , , , states] = resolveInShell()
+      const reading = readCiPlacement({ ci: placed('github') }, { context: { localPlatform: localPlatformOf() } })
+      const typed = resolvePrReadyGate(work, { ci: placed('github') }, { ...reading, issues: [other, stateIssue('ci.placement.prReady', 'It no longer holds.', 'Fix it.')] })
+      expect(states).toBe('ci.placement.prReady')
+      expect(typed.stateIssues.map((stateIssue) => stateIssue.path)).toEqual(['ci.placement.prReady'])
     })
 
     it('is the one the template of the harness ships: the dogfood copy and the template hold the same reading', () => {

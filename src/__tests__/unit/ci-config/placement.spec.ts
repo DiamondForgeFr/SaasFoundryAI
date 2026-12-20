@@ -342,7 +342,7 @@ describe('readCiPlacement — the hard constraints', () => {
     describe('a fork pull request that has nowhere to run is reported, never left silent', () => {
       const ci = { resources: { machines: [mac('mac-studio')] }, needs: { prReady: { secrets: true } }, placement: { prReady: 'mac-studio' } }
       const forkIssue = {
-        path: 'ci.placement.prReady',
+        path: 'ci.placement.forkPullRequests',
         kind: 'state',
         issue: expect.stringMatching(/^Pull requests from a fork cannot be placed: they run on GitHub-hosted runners only, and the pull-request-ready check needs secrets while GitHub is not trusted/),
         remediation: expect.stringContaining('Set ci.resources.github.trusted to true when the secrets of the pull-request-ready check are kept in GitHub')
@@ -381,7 +381,7 @@ describe('readCiPlacement — the hard constraints', () => {
 
       it('puts it after the issues of the placement, and before those of the overflow', () => {
         const reading = readCiPlacement(manifest({ ...ci, overflow: { to: 'github', when: 'never' } }), { context: { visibility: 'public', visibilityAsked: true } })
-        expect(reading.issues.map((issue) => issue.path)).toEqual(['ci.placement.prReady', 'ci.overflow.when'])
+        expect(reading.issues.map((issue) => issue.path)).toEqual(['ci.placement.forkPullRequests', 'ci.overflow.when'])
       })
     })
 

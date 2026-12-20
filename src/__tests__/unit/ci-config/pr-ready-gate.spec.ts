@@ -177,14 +177,51 @@ describe('the manifest is not authoritative on its own: the gate follows the rea
     }
   })
 
-  it('lists what the reader reports of where the recorded placement stands, with how to fix it, and refuses', () => {
+  it('lists what the reader reports of where the placement of the check stands, with how to fix it, and refuses', () => {
     const manifest = withStatuses(onMachine())
-    const gate = resolvePrReadyGate(root, manifest, reading(manifest, [stale, { ...stale, path: 'ci.placement.nightly', issue: 'The nightly full suites cannot be placed.' }]))
+    const gate = resolvePrReadyGate(root, manifest, reading(manifest, [stale, { ...stale, issue: 'A second thing about the check no longer holds.' }]))
     expect(gate.stateIssues).toEqual([
       { path: stale.path, issue: stale.issue, remediation: stale.remediation },
-      { path: 'ci.placement.nightly', issue: 'The nightly full suites cannot be placed.', remediation: stale.remediation }
+      { path: stale.path, issue: 'A second thing about the check no longer holds.', remediation: stale.remediation }
     ])
     expect(prReadyGateSummary(gate)).toBe('refused: the placement recorded in .saasfoundry.json no longer holds against the constraints of the CI (sf ci placement says why)')
+  })
+
+  // The issues about another kind of work, and the one about the pull requests of a fork (which depends on a visibility read over the
+  // network, and which this gate never serves: a fork's pull request is refused before it), do not stop every pull request of the project.
+  describe('only the state issues about the check itself concern the gate', () => {
+    const nightly = { ...stale, path: 'ci.placement.nightly', issue: 'The nightly full suites cannot be placed.' }
+    const fork = { ...stale, path: 'ci.placement.forkPullRequests', issue: 'Pull requests from a fork cannot be placed.' }
+
+    it.each([
+      ['another kind of work', nightly],
+      ['the pull requests of a fork', fork]
+    ])('does not refuse for a state issue about %s', (_name, other) => {
+      const manifest = withStatuses(placed('local'))
+      const gate = resolvePrReadyGate(root, manifest, reading(manifest, [other]))
+      expect(gate.stateIssues).toEqual([])
+      expect(prReadyGateSummary(gate)).not.toMatch(/^refused/)
+    })
+
+    it('keeps the issue of the check beside them, and no other', () => {
+      const manifest = withStatuses(placed('local'))
+      const gate = resolvePrReadyGate(root, manifest, reading(manifest, [nightly, fork, stale]))
+      expect(gate.stateIssues).toEqual([{ path: stale.path, issue: stale.issue, remediation: stale.remediation }])
+    })
+
+    it('still says a check no resource can take has no resource, when the reader only reports other issues', () => {
+      const manifest = withStatuses(placed('github'))
+      const gate = resolvePrReadyGate(root, manifest, reading(manifest, [nightly, fork], { prReady: null }))
+      expect(gate.stateIssues).toEqual([
+        { path: 'ci.placement.prReady', issue: 'The pull-request-ready check cannot be placed: no resource can take it.', remediation: 'Run sf ci placement to see which constraint leaves it none.' }
+      ])
+    })
+
+    it('does not fall back for a shape issue about another kind of work either: only the paths of the check do', () => {
+      const manifest = withStatuses(placed('local'))
+      const gate = resolvePrReadyGate(root, manifest, reading(manifest, [{ ...nightly, kind: 'shape' }]))
+      expect(gate.fallback).toBeUndefined()
+    })
   })
 
   it('does not mistake a state issue about the pull-request-ready check for a value that does not hold: nothing falls back', () => {

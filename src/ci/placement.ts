@@ -257,8 +257,10 @@ function forkPullRequestsIssue(fork: PlacedKind | null, facts: PlacementContext)
   if (facts.visibility !== 'public' && !(facts.visibility === undefined && facts.visibilityAsked === true)) return undefined
   // GitHub hosts every platform, so the one thing that leaves a fork's pull request nowhere to run is a check that needs secrets where GitHub is not trusted with them
   const unread = facts.visibility === undefined ? ' (visibility not read: treated as public)' : ''
+  // its own path: it is about the pull requests of a fork, which the check of the project's own pull requests (`ci.placement.prReady`) never serves,
+  // so a reader that routes that check can tell the two apart without reading the text (#1417)
   return stateIssue(
-    'ci.placement.prReady',
+    'ci.placement.forkPullRequests',
     `Pull requests from a fork cannot be placed: they run on GitHub-hosted runners only, and the pull-request-ready check needs secrets while GitHub is not trusted (ci.resources.github.trusted is not true)${unread}.`,
     `Set ci.resources.github.trusted to true when the secrets of the pull-request-ready check are kept in GitHub (a fork's pull requests run there only), or remove ci.needs.prReady.secrets when it uses none.`
   )

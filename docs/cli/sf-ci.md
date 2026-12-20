@@ -101,8 +101,10 @@ to, named by its push remote (never the one `gh` would pick by default, which in
 
 **`ci.placement.prReady` is where the project's own pull requests run, and only those.** A pull request from a fork of a public repository always runs on GitHub-hosted runners, whatever is recorded:
 the rule is derived on every read and never written to the manifest, so a script that routes `pull_request` jobs must take the fork row from `sf ci placement --json` (`forkPullRequests`), never from
-`ci.placement.prReady`. When the check needs secrets and GitHub does not keep them, the fork row is `none` and the placement says so in an issue of its own: those pull requests have nowhere to run,
-and either `ci.resources.github.trusted` or `ci.needs.prReady.secrets` is what to change.
+`ci.placement.prReady`. When the check needs secrets and GitHub does not keep them, the fork row is `none` and the placement says so in an issue of its own, filed under `ci.placement.forkPullRequests`
+and not under `ci.placement.prReady`: those pull requests have nowhere to run, and either `ci.resources.github.trusted` or `ci.needs.prReady.secrets` is what to change. The
+[pull-request-ready gate](/workflow/github-integration#the-pull-request-ready-gate) refuses only on the `state` issues about `ci.placement.prReady`: this one depends on a read of the visibility of the
+repository over the network, and that gate never serves a fork's pull request, so it does not stop the project's own.
 
 **What a kind needs** is declared in `ci.needs`, per kind of work, and absence means it needs nothing, so a project that declares nothing is placed exactly as before:
 

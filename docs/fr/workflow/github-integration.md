@@ -239,8 +239,10 @@ garde son nom, `local-ci-gate`.
 
 **La porte interroge le lecteur du placement, pas le manifeste seul.** Le manifeste garde la valeur qui a été enregistrée, et le lecteur (`sf ci placement --json`) est celui qui lui applique les
 contraintes de la CI. Le script lance cette commande dès que `.saasfoundry.json` a un bloc `ci` (sans lui, la vérification tourne là où elle tournait avant le placement, et rien n'est demandé). Tant
-que le lecteur signale que le placement enregistré ne tient plus face aux contraintes (une machine qui n'est plus de confiance, une vérification qu'aucune ressource ne peut porter : une anomalie
-d'état `state` de `sf ci placement`), la porte refuse, nomme ce que dit le lecteur et comment le corriger, et ne lit ni statut ni vérification : elle ne devine pas où la vérification devait tourner.
+que le lecteur signale que le placement enregistré de la vérification ne tient plus face aux contraintes (une machine qui n'est plus de confiance, une vérification qu'aucune ressource ne peut porter :
+une anomalie d'état `state` de `sf ci placement` sur `ci.placement.prReady`), la porte refuse, nomme ce que dit le lecteur et comment le corriger, et ne lit ni statut ni vérification : elle ne devine
+pas où la vérification devait tourner. Une anomalie `state` sur un autre type de travail, ou sur les pull requests d'un fork (`ci.placement.forkPullRequests`, que la porte ne sert jamais), ne l'arrête
+pas.
 
 ```text
 ✗ The pull-request-ready check cannot be checked on 3f2a9c1e (feature/42-work, PR #123): the placement recorded in .saasfoundry.json no longer holds against the constraints of the CI.
@@ -249,10 +251,22 @@ d'état `state` de `sf ci placement`), la porte refuse, nomme ce que dit le lect
   Run sf ci placement to see where each kind stands: the gate does not guess where the check was meant to run.
 ```
 
-Un `prReady` inutilisable (pas une chaîne, pas une ressource déclarée, une machine qui ne tient pas, un `ci` ou un `ci.placement` qui n'est pas un objet), ou un lecteur qu'on ne peut pas interroger
-(aucune CLI trouvée, une commande qui échoue, une réponse que la porte ne connaît pas), se replie sur cet ordinateur, la porte la plus stricte, avec une ligne d'avertissement, et `sf ci placement` dit
-pourquoi. Un projet qui n'enregistre rien tourne comme avant le placement : les statuts de cet ordinateur, chaque ligne que la porte affichait inchangée. `--skip-local-ci "<raison>"` saute la porte
-placée quel que soit son mode, est tracé sur la pull request et reste à appliquer par le développeur.
+Un `prReady` inutilisable (pas une chaîne, pas une ressource déclarée, une machine qui ne tient pas, un `ci` ou un `ci.placement` qui n'est pas un objet) se replie sur cet ordinateur avec une ligne
+d'avertissement, et `sf ci placement` dit pourquoi. Un projet qui n'enregistre rien tourne comme avant le placement : les statuts de cet ordinateur, chaque ligne que la porte affichait inchangée.
+`--skip-local-ci "<raison>"` saute la porte placée quel que soit son mode, est tracé sur la pull request et reste à appliquer par le développeur.
+
+**La porte refuse par défaut quand le lecteur ne peut pas être interrogé.** Aucune CLI trouvée, une commande qui échoue, une réponse que la porte ne connaît pas : les statuts locaux sont la preuve la
+plus faible, puisque n'importe quel checkout peut les publier, donc la porte ne s'y replie que si le manifeste lui-même place la vérification sur cet ordinateur (`ci.placement.prReady`, sinon
+`ci.policy.resource`, vaut `local` ou est absent), avec une ligne d'avertissement. Tout le reste (GitHub, une machine, une valeur qui n'est pas un nom) est refusé, et le refus nomme où le manifeste
+place la vérification et comment rendre la CLI lisible.
+
+```text
+✗ The pull-request-ready check cannot be checked on 3f2a9c1e (feature/42-work, PR #123): .saasfoundry.json puts it on github (ci.placement.prReady, else ci.policy.resource), and the placement could not be read.
+    sf ci placement --json failed
+  The gate does not fall back to the local statuses here: any checkout can publish them, and the manifest does not say the check runs on this computer.
+  Make the CLI readable: run npm ci (node_modules/.bin/saasfoundryai) or put saasfoundryai on the PATH, and check that sf ci placement --json answers in this checkout.
+  Or place the check on this computer: sf ci policy set fixed local.
+```
 
 **Une pull request venue d'un fork n'atteint jamais la porte.** Son code vient de l'extérieur du projet : il ne tourne jamais sur cet ordinateur ni sur une machine prêtée à la CI, quoi que dise
 `ci.placement.prReady`. Une pull request de livraison vient de ce dépôt, et `ready-pr`, `draft-pr` et `local-ci-gate` s'arrêtent sur une autre (`delivery PR must come from this repository`) avant de
@@ -291,11 +305,21 @@ pas lus du tout (`workflow.localCi.requiredStatuses` est ignoré, pas effacé) :
 - **Quelles vérifications.** Les vérifications de statut obligatoires de la **branche de base de la pull request**, lues dans ses rulesets et dans la protection de branche classique. Une branche de
   base qui n'en exige aucune est refusée : GitHub fusionnerait une pull request sans verdict. Une lecture qui échoue est aussi un refus.
 - **Ce qui compte.** Ce que la protection de fusion de GitHub accepte, et rien de plus. Une vérification liée à une application (l'`integration_id` du ruleset) n'est satisfaite que par un check run de
-  cette application : un statut de commit du même nom ne publie rien, si bien qu'un jeton qui peut écrire des statuts ne rend pas la porte verte. Une vérification liée à aucune application peut être
-  un statut de commit. Seul `success` est vert, le verdict le plus récent d'un nom l'emporte, `queued` et `in_progress` sont en attente, et tout le reste est rouge.
+  cette application : un statut de commit du même nom ne publie rien, si bien qu'un jeton qui peut écrire des statuts ne rend pas la porte verte. Seul `success` est vert, le verdict le plus récent
+  d'un nom l'emporte (une exécution `queued` n'a pas démarré, et c'est la plus récente), `queued` et `in_progress` sont en attente, et tout le reste est rouge.
+- **Une vérification liée à aucune application.** GitHub accepte un statut de commit pour elle, et n'importe quel jeton peut en poster un. La porte refuse un statut posté par le compte qui la lance
+  (un agent qui détient le même jeton aurait pu le publier) et un statut qu'elle ne peut distinguer de celui-là (ce compte est illisible), et dit de lier la vérification à l'application qui la lance
+  dans le ruleset de la branche de base. Le statut d'un autre compte compte, comme GitHub le fusionne, avec un avertissement qui nomme le même changement : seul un check run de l'application liée
+  compte alors, et aucun statut ne peut s'y substituer.
 - **Une exécution de brouillon ne compte pas.** Les workflows du harnais différent la validation tant qu'une pull request est un brouillon, et leur porte obligatoire passe au vert sans rien avoir
   validé. Tant que la pull request est un brouillon, ou n'existe pas encore (`create-pr` sans `--draft`), une exécution GitHub Actions de l'événement `pull_request` ou `pull_request_target` est
-  ignorée, et une exécution qui a validé le commit de tête compte (`workflow_dispatch`, `push`). Le refus dit alors `only a draft run, which defers the validation` et nomme le workflow à lancer.
+  ignorée, et une exécution qui a validé le commit de tête compte (`workflow_dispatch`, `push`). Le refus dit alors `only a draft run, which defers the validation` et nomme le workflow à lancer. Un
+  check run est de GitHub Actions quand une exécution de workflow est liée à sa check suite : la porte ne retient aucun numéro de l'application Actions, que GitHub Enterprise Server numérote
+  autrement.
+- **Une exécution d'avant que la pull request soit prête ne compte pas non plus.** Cette exécution de brouillon reste la dernière verte jusqu'à ce que l'exécution que la sortie du brouillon démarre
+  ait rapporté (le workflow écoute `ready_for_review`). Une fois la pull request prête, la porte compte les exécutions de ces événements créées après la dernière sortie du brouillon, et le refus dit
+  `only a run from before the pull request was ready, which defers the validation` : attendez l'exécution que la sortie du brouillon a démarrée, qui compte dès qu'elle est verte. Une pull request qui
+  n'a jamais été un brouillon n'a pas cette date, et toutes ses exécutions comptent.
 
 ```text
 ✓ Pull-request-ready check green on 3f2a9c1e (placed on github): 1 check(s) required by develop
