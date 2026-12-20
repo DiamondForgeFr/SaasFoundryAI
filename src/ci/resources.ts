@@ -5,7 +5,8 @@ import { isObject, shown, type CiConfigIssue } from './config-issue'
 /**
  * `ci.resources` of `.saasfoundry.json` (#1415, FR-CIP-001): where the project's CI can run. Three kinds of resource exist.
  *
- * - `github`: the repository's own runners. Always declared. Its one optional fact is the plan of the owner.
+ * - `github`: the repository's own runners. Always declared. Its optional facts are the plan of the owner and whether the project keeps the secrets
+ *   of its jobs in GitHub's encrypted secrets (`trusted`, #1416: absent means no, so a job that uses secrets goes there only by a recorded choice).
  * - `local`: this computer, whichever one drives the ticket. Always declared. Nothing about it is recorded, since in a team it differs per developer.
  * - a machine the developer lends, named by a label: its platform, whether secrets may go there (`trusted`) and what the owner commits to it.
  *
@@ -51,7 +52,7 @@ export const CI_WINDOW_TIME_PATTERN = /^([01][0-9]|2[0-3]):[0-5][0-9]$/
  * manifest holds no address, user, key or token, and a later release that needs a key lists it here and in the schema.
  */
 export const CI_RESOURCES_KEYS: readonly string[] = ['github', 'local', 'machines']
-export const CI_GITHUB_KEYS: readonly string[] = ['plan']
+export const CI_GITHUB_KEYS: readonly string[] = ['plan', 'trusted']
 /** `local` holds nothing: in a team the computer differs per developer. */
 export const CI_LOCAL_KEYS: readonly string[] = []
 export const CI_MACHINE_KEYS: readonly string[] = ['label', 'platform', 'arch', 'trusted', 'commitment']
@@ -93,12 +94,14 @@ const isPositiveNumber = (value: unknown): value is number => typeof value === '
  * key is named and never its value, which may be a secret; `plainText` and `shown` keep a control character of a hand-typed key out of the
  * message. The key is only reported: the reading never carries it, so the caller reads the object as if it were not there.
  */
-function reportUnlistedKeys(value: Record<string, unknown>, listed: readonly string[], path: string, what: string, issues: CiConfigIssue[]): void {
+export function reportUnlistedKeys(value: Record<string, unknown>, listed: readonly string[], path: string, what: string, issues: CiConfigIssue[], reach = true): void {
   for (const key of Object.keys(value).filter((candidate) => !listed.includes(candidate))) {
     issues.push({
       path: `${path}.${plainText(key)}`,
       issue: `${path} carries ${shown(key)}, which the manifest never holds (${what}): the key is ignored.`,
-      remediation: `Remove ${shown(key)} from ${path} in .saasfoundry.json. How to reach a machine (address, user, key, token) stays on your computer, in your SSH configuration or the executor's own configuration, never in the repository.`
+      remediation: `Remove ${shown(key)} from ${path} in .saasfoundry.json.${
+        reach ? " How to reach a machine (address, user, key, token) stays on your computer, in your SSH configuration or the executor's own configuration, never in the repository." : ''
+      }`
     })
   }
 }
@@ -145,6 +148,15 @@ export function readCiResources(manifest: unknown): CiResourcesReading {
             path: 'ci.resources.github.plan',
             issue: `ci.resources.github.plan is ${shown(block.github.plan)}, which is not ${CI_GITHUB_PLANS.join(', ')}: the plan of GitHub is not stated.`,
             remediation: `Set ci.resources.github.plan to ${CI_GITHUB_PLANS.join(', ')} in .saasfoundry.json, or remove it.`
+          })
+      }
+      if (block.github.trusted !== undefined) {
+        if (typeof block.github.trusted === 'boolean') github.trusted = block.github.trusted
+        else
+          issues.push({
+            path: 'ci.resources.github.trusted',
+            issue: `ci.resources.github.trusted is ${shown(block.github.trusted)}, which is not true or false: the secrets of the project are not read as kept in GitHub.`,
+            remediation: 'Set ci.resources.github.trusted to true when the secrets of the jobs are kept in GitHub, else false, in .saasfoundry.json, or remove it.'
           })
       }
     }

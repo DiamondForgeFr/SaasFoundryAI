@@ -1,9 +1,11 @@
 import { isDeepStrictEqual } from 'node:util'
 
 import { isObject, orList } from './config-issue'
-import { nextCiBlock, planFixedPolicy, readCiPlacement } from './placement'
+import { contextOf, type RepositoryFacts } from './repo-context'
+import { nextCiBlock, planFixedPolicy, readCiPlacement, unplacedRemediation } from './placement'
 import { CiPlacementError, readProjectManifest, recordCiPolicy } from './placement-record'
 import { policyJson, previewLines } from './placement-view'
+import { declaredResourceIds } from './resources'
 
 /**
  * `sf ci policy set fixed <resource>` (#1415, FR-CIP-001, AC-2): shows the placement the policy gives and writes it only after the developer
@@ -12,6 +14,11 @@ import { policyJson, previewLines } from './placement-view'
  * command shows the preview, refuses (exit 2) and says what to do, and so it does for `--json` without `--yes` at a terminal, which never
  * prompts (its output is the preview). The logic is here, with the terminal, the prompt and the output injected, so
  * that a spec drives every path; `src/commands/ci.ts` wires them to the process.
+ *
+ * **The hard constraints apply (#1416, FR-CIP-002).** The preview shows each kind that a constraint moves, with the constraint as the reason, and
+ * the pull requests from a fork that stay on GitHub-hosted runners. The placement written is the resolved one. A kind that no declared resource can
+ * take (a release that signs, with no trusted machine of its platform) refuses the write, with or without `--yes` and `--dry-run`: the
+ * preview is printed first, then the refusal (exit 2) names the kind and what to declare.
  */
 
 export interface PolicySetOptions {
@@ -26,13 +33,22 @@ export interface PolicySetDeps {
   confirm(message: string): Promise<boolean>
   out(text: string): void
   err(text: string): void
+  /**
+   * What is read about the repository and this computer, once the cheap refusals are past (the visibility comes from GitHub, which can take
+   * seconds). Absent: nothing is read, and the repository is treated as public for the fork pull requests.
+   */
+  readFacts?(): Promise<RepositoryFacts>
 }
 
 export type PolicySetOutcome = 'written' | 'unchanged' | 'previewed' | 'declined'
 
-/** Why the placement cannot be previewed: a part of the block does not hold. Overflow is left out, which this command does not change. */
+/**
+ * Why the placement cannot be previewed: a part of the block does not hold. Overflow is left out, which this command does not change, and so is
+ * what describes where the recorded placement stands against the constraints (a kind no resource can take, a recorded value that is no longer what
+ * the policy gives): that is what this command exists to fix.
+ */
 function blockingIssues(reading: ReturnType<typeof readCiPlacement>) {
-  return reading.issues.filter((issue) => !issue.path.startsWith('ci.overflow'))
+  return reading.issues.filter((issue) => !issue.path.startsWith('ci.overflow') && issue.kind !== 'state')
 }
 
 /**
@@ -48,9 +64,10 @@ export async function setCiPolicy(params: { root: string; mode: string; resource
     throw new CiPlacementError('fixed needs the resource every kind of work runs on.', 2, 'Run sf ci policy set fixed <resource>, with github, local or a machine declared in ci.resources.machines.')
 
   const manifest = await readProjectManifest(root)
-  const reading = readCiPlacement(manifest)
   const current = isObject(manifest) ? manifest.ci : undefined
-  const blocking = blockingIssues(reading)
+  // what does not hold is the same whatever is read about the repository, so the cheap refusals come before GitHub is asked
+  const early = readCiPlacement(manifest)
+  const blocking = blockingIssues(early)
   if (current !== undefined && !isObject(current)) {
     throw new CiPlacementError(
       'ci in .saasfoundry.json is not an object, so no placement can be written beside it.',
@@ -66,26 +83,49 @@ export async function setCiPolicy(params: { root: string; mode: string; resource
     )
   }
 
-  const plan = planFixedPolicy(reading, resource)
-  if (!plan.ok) {
+  const declared = declaredResourceIds(early.resources)
+  if (!declared.includes(resource)) {
     throw new CiPlacementError(
-      `${resource} is not a declared resource (declared: ${plan.declared.join(', ')}).`,
+      `${resource} is not a declared resource (declared: ${declared.join(', ')}).`,
       2,
-      `Run sf ci policy set fixed ${orList(plan.declared)}, or declare the machine in ci.resources.machines first.`
+      `Run sf ci policy set fixed ${orList(declared)}, or declare the machine in ci.resources.machines first.`
+    )
+  }
+
+  const context = contextOf(deps.readFacts === undefined ? undefined : await deps.readFacts())
+  const reading = readCiPlacement(manifest, { context })
+  const plan = planFixedPolicy(reading, resource, context)
+  if (!plan.ok && plan.reason === 'undeclared') throw new Error('unreachable: the resource is declared') // narrows the plan; the declaration was checked above
+  if (!plan.ok) {
+    // a kind no declared resource can take: the preview says where the others go and why, then nothing is written, whatever the flags say
+    if (options.json)
+      deps.out(
+        JSON.stringify(
+          policyJson({ resource, changes: plan.changes, written: false, refused: true, forkPullRequests: plan.forkPullRequests, unplaced: plan.unplaced.map((placed) => placed.kind) }),
+          null,
+          2
+        )
+      )
+    else deps.out(previewLines(reading, resource, plan.changes, plan.forkPullRequests, false).join('\n'))
+    const remediations = [...new Set(plan.unplaced.map((placed) => unplacedRemediation(placed.kind, plan.context)))]
+    throw new CiPlacementError(
+      `not written: ${plan.unplaced.map((placed) => `${placed.label} cannot be placed: ${placed.reason.detail}`).join('. ')}.`,
+      2,
+      `${remediations.join('; ')}, then run it again.`
     )
   }
 
   const next = nextCiBlock(current, plan)
   if (isDeepStrictEqual(next, current)) {
-    if (options.json) deps.out(JSON.stringify(policyJson({ resource, changes: plan.changes, written: false, unchanged: true }), null, 2))
+    if (options.json) deps.out(JSON.stringify(policyJson({ resource, changes: plan.changes, written: false, unchanged: true, forkPullRequests: plan.forkPullRequests }), null, 2))
     else deps.out('Already the placement; .saasfoundry.json is unchanged.')
     return 'unchanged'
   }
 
   const show = (written: boolean, refused = false) => {
-    if (options.json) deps.out(JSON.stringify(policyJson({ resource, changes: plan.changes, written, refused }), null, 2))
+    if (options.json) deps.out(JSON.stringify(policyJson({ resource, changes: plan.changes, written, refused, forkPullRequests: plan.forkPullRequests }), null, 2))
   }
-  if (!options.json) deps.out(previewLines(reading, resource, plan.changes).join('\n'))
+  if (!options.json) deps.out(previewLines(reading, resource, plan.changes, plan.forkPullRequests).join('\n'))
 
   if (options.dryRun) {
     show(false)

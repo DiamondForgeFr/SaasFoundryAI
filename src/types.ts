@@ -272,6 +272,11 @@ export interface CiPolicy {
 export interface CiGithubResource {
   /** The GitHub plan of the repository's owner. Absent: not stated. */
   plan?: 'free' | 'pro' | 'team' | 'enterprise'
+  /**
+   * The project keeps the secrets of its jobs (signing certificates, keys) in GitHub's encrypted secrets, so a job that uses secrets may run on
+   * GitHub's runners (#1416). Absent: false, and a job that uses secrets goes only where a resource is trusted.
+   */
+  trusted?: boolean
 }
 
 export type CiPlatform = 'linux' | 'macos' | 'windows'
@@ -327,10 +332,25 @@ export interface CiResources {
  */
 export interface CiConfig {
   resources?: CiResources
+  /** What a kind of work needs, so that the hard constraints can keep it where it may run (#1416). Absent: no kind needs anything. */
+  needs?: Partial<Record<CiKind, CiKindNeeds>>
   policy?: CiPolicy
-  /** For each kind of work, the resource it runs on. Read by the bash gate with jq (`.ci.placement.prReady // "local"`). */
+  /**
+   * For each kind of work, the resource it runs on: the placement as resolved (a kind that a constraint moved is recorded where it was moved
+   * to). Read by the bash gate with jq (`.ci.placement.prReady // "local"`).
+   */
   placement?: Partial<Record<CiKind, CiResourceId>>
   overflow?: CiOverflow
+}
+
+/** What a kind of work needs of the resource it runs on (`ci.needs.<kind>`, #1416, FR-CIP-002). Every key is optional: absence means no need. */
+export interface CiKindNeeds {
+  /** The job uses secrets (signing certificates, keys): it runs only on a resource where they may go. */
+  secrets?: boolean
+  /** The job runs only on this platform. */
+  platform?: CiPlatform
+  /** The job runs only on this architecture. */
+  arch?: CiArch
 }
 
 export interface WorkflowConfig {

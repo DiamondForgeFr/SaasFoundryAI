@@ -14,7 +14,10 @@ const base = { version: '1.6.0', structure: 'cli', projectName: 'p' }
 const machine = (extra: Record<string, unknown> = {}) => ({ label: 'mac-mini', platform: 'macos', arch: 'arm64', trusted: true, ...extra })
 const DEFAULT_CI = { resources: { github: {}, local: {} }, policy: { mode: 'fixed' }, placement: { agentTests: 'local', prReady: 'local', nightly: 'github', release: 'github' } }
 
+const FORK_RULE = 'a pull request from a fork of a public repository runs code from outside the project, so it runs on GitHub-hosted runners only'
+
 describe('sf ci placement — the text', () => {
+  // the repository was not read, so the fork rule treats it as public: the pull requests from a fork stay on GitHub (#1416)
   it('prints, for each kind of work, the resource it runs on and why, and says nothing is recorded when nothing is', () => {
     expect(placementLines(readCiPlacement(base)).join('\n')).toBe(
       [
@@ -22,12 +25,64 @@ describe('sf ci placement — the text', () => {
         '',
         '  agent tests while coding  local   default: as before the placement existed',
         '  pull-request-ready check  local   default: as before the placement existed',
+        `    from a fork             github  constraint: fork-pr-public: ${FORK_RULE}, visibility not read: treated as public; moved from local`,
         '  nightly full suites       github  default: as before the placement existed',
         '  release builds            github  default: as before the placement existed',
         '',
         'Resources: github, local (this computer)',
         'Overflow: none declared (the jobs stay where the placement puts them)'
       ].join('\n')
+    )
+  })
+
+  it('shows no row for a fork when the repository is known not to be public, and none when the check already runs on GitHub', () => {
+    const lines = (ci: unknown, visibility?: 'public' | 'private' | 'internal') =>
+      placementLines(readCiPlacement({ ...base, ci }, { context: { visibility } })).filter((line) => line.includes('from a fork'))
+    expect(lines(DEFAULT_CI, 'private')).toEqual([])
+    expect(lines(DEFAULT_CI, 'internal')).toEqual([])
+    expect(lines({ ...DEFAULT_CI, placement: { ...DEFAULT_CI.placement, prReady: 'github' } }, 'public')).toEqual([])
+    expect(lines(DEFAULT_CI, 'public')).toEqual([`    from a fork             github  constraint: fork-pr-public: ${FORK_RULE}; moved from local`])
+  })
+
+  it('says where the repository stands and what this computer is, when it was read', () => {
+    const reading = readCiPlacement(base, { context: { visibility: 'public', localPlatform: { platform: 'macos', arch: 'arm64' } } })
+    const lines = placementLines(reading, undefined, { visibility: 'public', source: 'github', localPlatform: { platform: 'macos', arch: 'arm64' } })
+    expect(lines).toContain('Resources: github, local (this computer, macos arm64)')
+    expect(lines).toContain('Repository: public (read from GitHub)')
+    const unread = placementLines(readCiPlacement(base), undefined, { source: 'unknown' })
+    expect(unread).toContain('Repository: visibility not read (treated as public for fork pull requests)')
+    expect(placementLines(readCiPlacement(base))).not.toContainEqual(expect.stringContaining('Repository:'))
+  })
+
+  it('lists what each kind needs, only when one does, and GitHub as a place for the secrets', () => {
+    const ci = {
+      resources: { github: { plan: 'free', trusted: true }, machines: [machine()] },
+      needs: { release: { secrets: true, platform: 'macos', arch: 'arm64' }, nightly: { platform: 'linux' } }
+    }
+    const lines = placementLines(readCiPlacement({ ...base, ci }))
+    expect(lines).toContain('Resources: github (plan free, trusted), local (this computer), mac-mini (macos arm64, trusted)')
+    expect(lines).toContain('Needs: nightly full suites: linux; release builds: secrets, macos, arm64')
+    expect(placementLines(readCiPlacement(base)).filter((line) => line.startsWith('Needs:'))).toEqual([])
+  })
+
+  it('names the constraint that moved a kind, and shows a kind no resource can take as none, with the reason', () => {
+    const ci = {
+      resources: { machines: [machine({ label: 'mac-mini', trusted: false }), machine({ label: 'mac-studio' })] },
+      needs: { release: { secrets: true, platform: 'macos' } },
+      policy: { mode: 'fixed', resource: 'mac-mini' },
+      placement: { agentTests: 'mac-mini', prReady: 'mac-mini', nightly: 'mac-mini', release: 'mac-studio' }
+    }
+    const lines = placementLines(readCiPlacement({ ...base, ci }, { context: { visibility: 'public' } }))
+    expect(lines).toContain('  release builds            mac-studio  constraint: secrets-trusted: this work needs secrets, and mac-mini is not trusted; moved from mac-mini')
+    expect(lines).toContain('  agent tests while coding  mac-mini    policy: fixed on mac-mini')
+    const unplaced = placementLines(
+      readCiPlacement({
+        ...base,
+        ci: { ...ci, resources: { machines: [machine({ label: 'mac-mini', trusted: false })] }, placement: { agentTests: 'mac-mini', prReady: 'mac-mini', nightly: 'mac-mini', release: 'mac-mini' } }
+      })
+    )
+    expect(unplaced.find((line) => line.includes('release builds'))).toBe(
+      '  release builds            none      unplaced: secrets-trusted: this work needs secrets, and mac-mini is not trusted; no declared resource is trusted and macos'
     )
   })
 
@@ -95,13 +150,20 @@ describe('sf ci placement — the text', () => {
 })
 
 describe('sf ci placement --json', () => {
-  it('is versioned, and carries the policy, the resources, each kind with its reason, the overflow and the issues', () => {
-    const json = placementJson(readCiPlacement({ ...base, ci: { ...DEFAULT_CI, overflow: { to: 'github', when: 'loaded' } } }))
+  it('is versioned, and carries the policy, the resources, the needs, what the constraints were read against, each kind with its reason, the pull requests from a fork, the overflow and the issues', () => {
+    const json = placementJson(readCiPlacement({ ...base, ci: { ...DEFAULT_CI, overflow: { to: 'github', when: 'loaded' } } }, { context: { visibility: 'private' } }), {
+      visibility: 'private',
+      source: 'github',
+      localPlatform: { platform: 'linux', arch: 'x64' }
+    })
     expect(json).toEqual({
       placementVersion: 1,
       source: 'manifest',
       policy: { mode: 'fixed' },
       resources: { github: {}, local: {}, machines: [] },
+      needs: {},
+      context: { visibility: 'private', visibilitySource: 'github', localPlatform: { platform: 'linux', arch: 'x64' } },
+      forkPullRequests: null,
       kinds: [
         { kind: 'agentTests', label: 'agent tests while coding', resource: 'local', reason: { type: 'default', detail: 'as before the placement existed' } },
         { kind: 'prReady', label: 'pull-request-ready check', resource: 'local', reason: { type: 'default', detail: 'as before the placement existed' } },
@@ -111,6 +173,32 @@ describe('sf ci placement --json', () => {
       overflow: { to: 'github', when: 'loaded' },
       issues: []
     })
+  })
+
+  it('says where the pull requests from a fork run, a kind that no resource can take as a null resource, and that the repository was not read', () => {
+    const ci = {
+      resources: { machines: [machine({ trusted: false })] },
+      needs: { release: { secrets: true } },
+      policy: { mode: 'fixed', resource: 'mac-mini' },
+      placement: { agentTests: 'mac-mini', prReady: 'mac-mini', nightly: 'mac-mini', release: 'mac-mini' }
+    }
+    const json = placementJson(readCiPlacement({ ...base, ci }), { source: 'unknown' }) as {
+      needs: unknown
+      context: unknown
+      forkPullRequests: unknown
+      kinds: { kind: string; resource: string | null; reason: { type: string } }[]
+      issues: { path: string; kind?: string }[]
+    }
+    expect(json.needs).toEqual({ release: { secrets: true } })
+    expect(json.context).toEqual({ visibility: null, visibilitySource: 'unknown', localPlatform: null })
+    expect(json.forkPullRequests).toEqual({
+      kind: 'prReady',
+      label: 'from a fork',
+      resource: 'github',
+      reason: { type: 'constraint', detail: `fork-pr-public: ${FORK_RULE}, visibility not read: treated as public; moved from mac-mini` }
+    })
+    expect(json.kinds.find((one) => one.kind === 'release')).toMatchObject({ resource: null, reason: { type: 'unplaced' } })
+    expect(json.issues.filter((issue) => issue.kind === 'state').map((issue) => issue.path)).toEqual(['ci.placement.release'])
   })
 
   it('says default as its source and null as its overflow when nothing is recorded, and lists the issues', () => {
@@ -389,6 +477,7 @@ describe('sf ci policy set', () => {
           { kind: 'nightly', label: 'nightly full suites', from: 'github', to: 'github', changed: false },
           { kind: 'release', label: 'release builds', from: 'github', to: 'github', changed: false }
         ],
+        forkPullRequests: null,
         written: true
       })
     })
@@ -436,6 +525,146 @@ describe('sf ci policy set', () => {
       await set('local', { json: true, yes: true }, deps(false))
       await set('local', { json: true, yes: true }, deps(false))
       expect(lastJson()).toEqual(expect.objectContaining({ written: false, unchanged: true }))
+    })
+  })
+
+  // #1416 (FR-CIP-002): the hard constraints in the preview and in what is written
+  describe('the hard constraints', () => {
+    const MOVED = 'constraint: secrets-trusted: this work needs secrets, and mac-mini is not trusted; moved from mac-mini'
+    const resources = { machines: [machine({ trusted: false }), machine({ label: 'mac-studio' })] }
+    const needs = { release: { secrets: true, platform: 'macos' } }
+    // the release is kept on this computer (a macOS one, which `facts` says it is): it holds the signing identity, and the constraints let it stay
+    const onThisComputer = { ...DEFAULT_CI.placement, release: 'local' }
+    const facts =
+      (visibility?: 'public' | 'private' | 'internal'): PolicySetDeps['readFacts'] =>
+      async () => ({ ...(visibility ? { visibility } : {}), source: visibility ? 'github' : 'unknown', localPlatform: { platform: 'macos', arch: 'arm64' } })
+    const withFacts = (visibility?: 'public' | 'private' | 'internal', interactive = false): PolicySetDeps & { asked: string[] } => ({ ...deps(interactive), readFacts: facts(visibility) })
+
+    it('moves a kind that a constraint refuses to the resource that meets it, shows the constraint beside the move, and writes the placement as resolved', async () => {
+      await writeManifest({ ...base, ci: { ...DEFAULT_CI, placement: onThisComputer, resources, needs } })
+      expect(await set('mac-mini', { yes: true }, withFacts('public'))).toBe('written')
+      expect(output[0]).toBe(
+        [
+          'Policy: fixed on mac-mini (was: fixed, default placement)',
+          '',
+          '  agent tests while coding  local   -> mac-mini',
+          '  pull-request-ready check  local   -> mac-mini',
+          `    from a fork             github     (constraint: fork-pr-public: ${FORK_RULE}; moved from mac-mini)`,
+          '  nightly full suites       github  -> mac-mini',
+          `  release builds            local   -> mac-studio (${MOVED})`,
+          '',
+          'Writes ci.policy and ci.placement in .saasfoundry.json.'
+        ].join('\n')
+      )
+      const written = (await manifest()).ci as { placement: unknown; needs: unknown; policy: unknown }
+      expect(written.placement).toEqual({ agentTests: 'mac-mini', prReady: 'mac-mini', nightly: 'mac-mini', release: 'mac-studio' })
+      expect(written.policy).toEqual({ mode: 'fixed', resource: 'mac-mini' })
+      expect(written.needs).toEqual(needs)
+    })
+
+    it('says every constraint that moved a kind again, once written: sf ci placement names it, and the manifest has no issue', async () => {
+      await writeManifest({ ...base, ci: { ...DEFAULT_CI, placement: onThisComputer, resources, needs } })
+      await set('mac-mini', { yes: true }, withFacts('public'))
+      const reading = readCiPlacement(await manifest(), { context: { visibility: 'public' } })
+      expect(reading.issues).toEqual([])
+      expect(reading.kinds.find((placed) => placed.kind === 'release')).toMatchObject({
+        resource: 'mac-studio',
+        reason: { type: 'constraint', detail: expect.stringContaining('secrets-trusted: this work needs secrets') }
+      })
+      expect(reading.forkPullRequests).toMatchObject({ resource: 'github', reason: { type: 'constraint' } })
+      // and it is already the placement, so the same command has nothing to write
+      output.length = 0
+      expect(await set('mac-mini', { yes: true }, withFacts('public'))).toBe('unchanged')
+    })
+
+    it('leaves the fork pull requests where they are on a private repository, and still shows them when the visibility was not read', async () => {
+      await writeManifest({ ...base, ci: DEFAULT_CI })
+      await set('local', { dryRun: true }, withFacts('private'))
+      expect(output[0]).not.toContain('from a fork')
+      output.length = 0
+      await set('local', { dryRun: true }, withFacts(undefined))
+      expect(output[0]).toContain(`    from a fork             github     (constraint: fork-pr-public: ${FORK_RULE}, visibility not read: treated as public; moved from local)`)
+    })
+
+    it('sends a release that signs to GitHub when the project says GitHub keeps its secrets, and says so even though it was already there', async () => {
+      await writeManifest({ ...base, ci: { ...DEFAULT_CI, resources: { github: { trusted: true }, machines: [machine({ trusted: false })] }, needs: { release: { secrets: true } } } })
+      await set('mac-mini', { yes: true }, withFacts('private'))
+      expect((await manifest()).ci?.placement).toEqual({ agentTests: 'mac-mini', prReady: 'mac-mini', nightly: 'mac-mini', release: 'github' })
+      expect(output[0]).toContain('  release builds            github     (unchanged; constraint: secrets-trusted: this work needs secrets, and mac-mini is not trusted; moved from mac-mini)')
+    })
+
+    it('refuses to write a placement that leaves a kind no resource (exit 2), after the preview, with --yes as without, and names what to declare', async () => {
+      await writeManifest({ ...base, ci: { ...DEFAULT_CI, placement: onThisComputer, resources: { machines: [machine({ trusted: false })] }, needs } })
+      const before = await manifestText()
+      const error = await refusal(set('mac-mini', { yes: true }, withFacts('public')))
+      expect(error.exitCode).toBe(2)
+      expect(error.message).toBe('not written: release builds cannot be placed: secrets-trusted: this work needs secrets, and mac-mini is not trusted; no declared resource is trusted and macos.')
+      expect(error.remediation).toBe('Declare a trusted macos machine in ci.resources.machines, or set ci.resources.github.trusted to true when the secrets are kept in GitHub, then run it again.')
+      expect(output).toHaveLength(1)
+      expect(output[0]).toContain('release builds            local   -> none (unplaced: secrets-trusted:')
+      expect(output[0]).not.toContain('Writes ci.policy')
+      expect(await manifestText()).toBe(before)
+    })
+
+    it('refuses it with --dry-run too, and as JSON with refused and the kinds that cannot be placed', async () => {
+      await writeManifest({ ...base, ci: { ...DEFAULT_CI, placement: onThisComputer, resources: { machines: [machine({ trusted: false })] }, needs } })
+      const before = await manifestText()
+      expect((await refusal(set('mac-mini', { dryRun: true }, withFacts('public')))).exitCode).toBe(2)
+      output.length = 0
+      const error = await refusal(set('mac-mini', { json: true, yes: true }, withFacts('public')))
+      expect(error.exitCode).toBe(2)
+      expect(output).toHaveLength(1)
+      expect(JSON.parse(output[0])).toMatchObject({
+        policyVersion: 1,
+        written: false,
+        refused: true,
+        unplaced: ['release'],
+        changes: expect.arrayContaining([expect.objectContaining({ kind: 'release', to: null, changed: true, reason: expect.objectContaining({ type: 'unplaced' }) })]),
+        forkPullRequests: expect.objectContaining({ resource: 'github' })
+      })
+      expect(await manifestText()).toBe(before)
+    })
+
+    it('refuses an unplaceable kind even when the policy was already recorded, and never says "already the placement"', async () => {
+      const ci = {
+        ...DEFAULT_CI,
+        resources: { machines: [machine({ trusted: false })] },
+        needs,
+        policy: { mode: 'fixed', resource: 'mac-mini' },
+        placement: { agentTests: 'mac-mini', prReady: 'mac-mini', nightly: 'mac-mini', release: 'mac-mini' }
+      }
+      await writeManifest({ ...base, ci })
+      expect((await refusal(set('mac-mini', { yes: true }, withFacts('public')))).exitCode).toBe(2)
+    })
+
+    it('does not let what describes the recorded placement block it (the command fixes that), and still lets a shape that does not hold block it', async () => {
+      // a machine that is no longer trusted: the recorded release is stale, which is the state this command repairs
+      const stale = { resources, needs, policy: { mode: 'fixed', resource: 'mac-mini' }, placement: { agentTests: 'mac-mini', prReady: 'mac-mini', nightly: 'mac-mini', release: 'mac-mini' } }
+      await writeManifest({ ...base, ci: stale })
+      expect(readCiPlacement(await manifest()).issues.map((issue) => issue.kind)).toEqual(['state'])
+      expect(await set('mac-studio', { yes: true }, withFacts('private'))).toBe('written')
+      expect((await manifest()).ci?.placement).toEqual({ agentTests: 'mac-studio', prReady: 'mac-studio', nightly: 'mac-studio', release: 'mac-studio' })
+
+      await writeManifest({ ...base, ci: { ...DEFAULT_CI, needs: { release: { secrets: 'yes' } } } })
+      const before = await manifestText()
+      const error = await refusal(set('github', { yes: true }, withFacts('private')))
+      expect(error.exitCode).toBe(2)
+      expect(error.message).toContain('ci.needs.release.secrets is "yes"')
+      expect(await manifestText()).toBe(before)
+    })
+
+    it('reads nothing about the repository when the command is given no way to, and treats it as public', async () => {
+      await writeManifest({ ...base, ci: DEFAULT_CI })
+      await set('local', { dryRun: true }, deps(false))
+      expect(output[0]).toContain('visibility not read: treated as public')
+    })
+
+    it('asks about the repository only once the cheap refusals are past', async () => {
+      await writeManifest({ ...base, ci: { resources: { machines: [{ label: 'a', trusted: true }] } } })
+      const readFacts = jest.fn(async () => ({ source: 'unknown' as const }))
+      await refusal(set('github', { yes: true }, { ...deps(false), readFacts }))
+      await refusal(set('nowhere', { yes: true }, { ...deps(false), readFacts }))
+      expect(readFacts).toHaveBeenCalledTimes(0)
     })
   })
 

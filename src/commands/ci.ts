@@ -12,6 +12,7 @@ import { readCiPlacement } from '../ci/placement'
 import { CiPlacementError, readProjectManifest } from '../ci/placement-record'
 import { issueLines, placementJson, placementLines, resourcesJsonView, resourcesLines } from '../ci/placement-view'
 import { setCiPolicy, type PolicySetOptions } from '../ci/policy-set'
+import { contextOf, readRepositoryFacts } from '../ci/repo-context'
 import { QUEUE_LIMIT_DEFAULT, QUEUE_LIMIT_MAX, QUEUE_LIMIT_MIN, readQueueLimit, type QueueLimitReading } from '../ci/queue-limit'
 import { gitOutput, isQueueStage, QUEUE_STAGES, QueueError, queueDirFor, queueStatus, runQueued, systemQueueHost, type QueueDeps, type QueueStage } from '../ci/queue'
 import type { SaaSFoundryManifest } from '../types'
@@ -25,7 +26,7 @@ import type { SaaSFoundryManifest } from '../types'
  * Exit codes (.claude/docs/exit-codes.md): the child's code passes through `queue run`; `75` when no slot came in time or was free
  * under `--no-wait`; `1` for a queue or a placement that cannot be used (no Git checkout, no manifest, an unwritable directory, a bad
  * argument, a change that came in between a preview and its write); `2` when `sf ci policy set` says no on purpose (a resource that is not
- * declared, a mode that is not `fixed`, no validation).
+ * declared, a mode that is not `fixed`, no validation, a kind that the hard constraints leave no resource, #1416).
  */
 
 export interface QueueRunCliOptions {
@@ -159,13 +160,15 @@ export const runQueueCli = (task: () => Promise<void>): Promise<void> => runCiCl
 export async function placementCommand(options: { json?: boolean } = {}): Promise<void> {
   const root = await checkoutRoot()
   const manifest = await readProjectManifest(root)
-  const reading = readCiPlacement(manifest)
+  // the hard constraints read the visibility of the repository from GitHub and the platform of this computer; neither is ever an error (#1416)
+  const facts = await readRepositoryFacts({ cwd: root })
+  const reading = readCiPlacement(manifest, { context: contextOf(facts) })
   if (options.json) {
-    console.log(JSON.stringify(placementJson(reading), null, 2))
+    console.log(JSON.stringify(placementJson(reading, facts), null, 2))
     return
   }
   const gate = resolveLocalCiGate(root, typeof manifest === 'object' && manifest !== null ? (manifest as SaaSFoundryManifest) : null)
-  console.log(placementLines(reading, localCiGateSummary(gate)).join('\n'))
+  console.log(placementLines(reading, localCiGateSummary(gate), facts).join('\n'))
   if (reading.issues.length > 0) console.log(chalk.yellow(issueLines(reading.issues).join('\n')))
 }
 
@@ -190,7 +193,8 @@ export async function policySetCommand(mode: string, resource: string | undefine
       interactive: Boolean(process.stdin.isTTY && process.stdout.isTTY),
       confirm: async (message) => (await inquirer.prompt([{ type: 'confirm', name: 'accepted', message, default: false }])).accepted === true,
       out: (text) => console.log(text),
-      err: (text) => console.error(text)
+      err: (text) => console.error(text),
+      readFacts: () => readRepositoryFacts({ cwd: root })
     }
   )
 }

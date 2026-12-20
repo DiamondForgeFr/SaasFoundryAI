@@ -637,10 +637,13 @@
     "ciConfig": {
       "type": "object",
       "additionalProperties": false,
-      "description": "The project's CI resources, where each kind of work runs on them, and where the local CI may overflow. Optional: a manifest without it behaves as before (the agent's tests and the pull-request-ready check on this computer, the nightly and release builds on GitHub, nothing overflows). sf update records that default through migration 005 (declare-ci-placement), and the CLI still reads its absence as the same default.",
+      "description": "The project's CI resources, what each kind of work needs of them, where each kind runs, and where the local CI may overflow. Optional: a manifest without it behaves as before (the agent's tests and the pull-request-ready check on this computer, the nightly and release builds on GitHub, nothing overflows). sf update records that default through migration 005 (declare-ci-placement), and the CLI still reads its absence as the same default.",
       "properties": {
         "resources": {
           "$ref": "#/definitions/ciResources"
+        },
+        "needs": {
+          "$ref": "#/definitions/ciNeeds"
         },
         "policy": {
           "$ref": "#/definitions/ciPolicy"
@@ -684,6 +687,42 @@
           "type": "string",
           "enum": ["free", "pro", "team", "enterprise"],
           "description": "The GitHub plan of the repository's owner. Absent means not stated."
+        },
+        "trusted": {
+          "type": "boolean",
+          "description": "Whether the project keeps the secrets of its jobs (signing certificates, keys) in GitHub's encrypted secrets, so that a job that uses secrets may run on GitHub's runners. Absent means false: such a job goes only where a resource is trusted."
+        }
+      }
+    },
+    "ciNeeds": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "What each kind of work needs of the resource it runs on, so that the hard constraints of a placement can keep it where it may run. Absent means no kind needs anything. The schema cannot say that a need is met by a declared resource: the CLI checks it (sf ci placement, sf workflow validate).",
+      "properties": {
+        "agentTests": { "$ref": "#/definitions/ciKindNeeds" },
+        "prReady": { "$ref": "#/definitions/ciKindNeeds" },
+        "nightly": { "$ref": "#/definitions/ciKindNeeds" },
+        "release": { "$ref": "#/definitions/ciKindNeeds" }
+      }
+    },
+    "ciKindNeeds": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "What one kind of work needs. Every key is optional: absence means no need of that kind.",
+      "properties": {
+        "secrets": {
+          "type": "boolean",
+          "description": "The job uses secrets (signing certificates, keys): it runs only on a resource where they may go (this computer, a trusted machine, or GitHub when ci.resources.github.trusted is true)."
+        },
+        "platform": {
+          "type": "string",
+          "enum": ["linux", "macos", "windows"],
+          "description": "The job runs only on this platform."
+        },
+        "arch": {
+          "type": "string",
+          "enum": ["x64", "arm64"],
+          "description": "The job runs only on this architecture."
         }
       }
     },

@@ -104,6 +104,14 @@ describe('readCiResources — what a manifest declares', () => {
     expect(read(manifest({ github: { plan } })).github).toEqual({ plan })
   })
 
+  // #1416 (D2): GitHub keeps secrets only when the project says so, and saying nothing is saying no
+  it.each([true, false])('reads github.trusted %s next to the plan, and leaves it out when it is not stated', (trusted) => {
+    expect(read(manifest({ github: { plan: 'pro', trusted } })).github).toEqual({ plan: 'pro', trusted })
+    expect(read(manifest({ github: { trusted } })).issues).toEqual([])
+    expect(read(manifest({ github: { plan: 'pro' } })).github).toEqual({ plan: 'pro' })
+    expect('trusted' in read(manifest({ github: {} })).github).toBe(false)
+  })
+
   it('reads a machine with no architecture and no commitment: both are optional', () => {
     const reading = read(machines(machine({ trusted: false })))
     expect(reading.machines).toEqual([{ label: 'mac-mini', platform: 'macos', trusted: false }])
@@ -161,6 +169,17 @@ describe('readCiResources — a block that does not hold', () => {
     expect(plan.github).toEqual({})
     expect(plan.issues).toEqual([expect.objectContaining({ path: 'ci.resources.github.plan', issue: expect.stringContaining('which is not free, pro, team, enterprise') })])
     expect(issuesOf(manifest({ local: 'this' }))).toEqual([expect.objectContaining({ path: 'ci.resources.local', issue: expect.stringContaining('this computer is still a resource') })])
+  })
+
+  it.each([
+    ['a string', 'yes'],
+    ['a number', 1],
+    ['null', null],
+    ['a list', [true]]
+  ])('reports a github.trusted that is %s, leaves it out (GitHub is then not trusted) and keeps the plan', (_name, trusted) => {
+    const reading = read(manifest({ github: { plan: 'free', trusted } }))
+    expect(reading.github).toEqual({ plan: 'free' })
+    expect(reading.issues).toEqual([expect.objectContaining({ path: 'ci.resources.github.trusted', issue: expect.stringContaining('which is not true or false') })])
   })
 
   it.each([

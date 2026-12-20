@@ -3,6 +3,7 @@ import { join } from 'path'
 import Ajv from 'ajv'
 import addFormats from 'ajv-formats'
 
+import { CI_NEEDS_KEYS } from '../../../ci/needs'
 import { CI_OVERFLOW_CONDITIONS, CI_OVERFLOW_GITHUB, CI_OVERFLOW_TARGET_MAX_LENGTH, CI_OVERFLOW_TARGET_PATTERN } from '../../../ci/overflow'
 import { CI_KINDS, CI_POLICY_MODES, defaultCiBlock, readCiPlacement } from '../../../ci/placement'
 import {
@@ -656,10 +657,12 @@ describe('saasfoundry-manifest.schema.json — the line settings (#1432)', () =>
 })
 
 // `ci` is optional and so is each key of it (#1456, #1415): a manifest without it behaves as before, whatever its version. Migration 005 records
-// the default placement so that the developer sees it, and the readers still accept its absence.
+// the default placement so that the developer sees it, and the readers still accept its absence. `ci.needs` and `ci.resources.github.trusted`
+// (#1416) are optional and additive too: they ship without a migration.
 describe('saasfoundry-manifest.schema.json — the CI resources, the placement and the overflow (#1415, #1456)', () => {
   const withCi = (ci: unknown) => ({ ...baseManifest, ci })
   const withOverflow = (overflow: unknown) => withCi({ overflow })
+  const withNeeds = (needs: unknown) => withCi({ needs })
   const withResources = (resources: unknown) => withCi({ resources })
   const withPolicy = (policy: unknown) => withCi({ policy })
   const withPlacement = (placement: unknown) => withCi({ placement })
@@ -682,7 +685,7 @@ describe('saasfoundry-manifest.schema.json — the CI resources, the placement a
         validate(
           withCi({
             resources: {
-              github: { plan: 'free' },
+              github: { plan: 'free', trusted: false },
               local: {},
               machines: [
                 machine({
@@ -691,6 +694,7 @@ describe('saasfoundry-manifest.schema.json — the CI resources, the placement a
                 })
               ]
             },
+            needs: { release: { secrets: true, platform: 'macos', arch: 'arm64' } },
             policy: { mode: 'fixed', resource: 'mac-mini' },
             placement: { agentTests: 'mac-mini', prReady: 'local', nightly: 'mac-mini', release: 'github' },
             overflow: { to: 'mac-mini', when: 'loaded' }
@@ -714,6 +718,24 @@ describe('saasfoundry-manifest.schema.json — the CI resources, the placement a
     it.each(['free', 'pro', 'team', 'enterprise'])('accepts the GitHub plan %s, and a GitHub with none', (plan) => {
       expect(validate(withResources({ github: { plan } }))).toBe(true)
       expect(validate(withResources({ github: {} }))).toBe(true)
+    })
+
+    it.each([true, false])('accepts GitHub as a place for the secrets of the jobs, or not (trusted %s)', (trusted) => {
+      expect(validate(withResources({ github: { trusted } }))).toBe(true)
+      expect(validate(withResources({ github: { plan: 'pro', trusted } }))).toBe(true)
+    })
+
+    it.each([
+      ['no need', {}],
+      ['a kind that needs nothing yet', { release: {} }],
+      ['secrets', { release: { secrets: true } }],
+      ['no secrets, said so', { nightly: { secrets: false } }],
+      ['a platform', { agentTests: { platform: 'windows' } }],
+      ['a platform and an architecture', { prReady: { platform: 'macos', arch: 'arm64' } }],
+      ['an architecture alone', { release: { arch: 'x64' } }],
+      ['every kind', Object.fromEntries(CI_KINDS.map((kind) => [kind, { secrets: true, platform: 'linux', arch: 'x64' }]))]
+    ])('accepts a needs block with %s', (_, needs) => {
+      expect(validate(withNeeds(needs))).toBe(true)
     })
 
     it.each(['linux', 'macos', 'windows'])('accepts the platform %s', (platform) => {
@@ -782,6 +804,8 @@ describe('saasfoundry-manifest.schema.json — the CI resources, the placement a
       ['an unknown key of GitHub', { github: { runners: 3 } }],
       ['a plan that is none of the four', { github: { plan: 'gold' } }],
       ['a plan with another case', { github: { plan: 'Free' } }],
+      ['a trust flag of GitHub that is a string', { github: { trusted: 'yes' } }],
+      ['a trust flag of GitHub that is a number', { github: { trusted: 1 } }],
       ['a local that records something about this computer', { local: { platform: 'macos' } }],
       ['machines that is an object', { machines: machine() }],
       ['machines that is a string', { machines: 'mac-mini' }]
@@ -857,6 +881,29 @@ describe('saasfoundry-manifest.schema.json — the CI resources, the placement a
     })
 
     it.each([
+      ['a kind of work that is not one', { releases: { secrets: true } }],
+      ['a kind with another case', { Release: { secrets: true } }],
+      ['a need that is a bare string', { release: 'secrets' }],
+      ['a need that is a list', { release: ['secrets'] }],
+      ['secrets that is a string', { release: { secrets: 'yes' } }],
+      ['secrets that is a number', { release: { secrets: 1 } }],
+      ['a platform that is none of the three', { release: { platform: 'freebsd' } }],
+      ['a platform with another case', { release: { platform: 'MacOS' } }],
+      ['an architecture that is none of the two', { release: { arch: 'arm' } }],
+      ['a key of a need that is not one', { release: { secrets: true, trusted: true } }],
+      ['an address in a need', { release: { host: '10.0.0.5' } }]
+    ])('refuses a needs block with %s', (_, needs) => {
+      expect(validate(withNeeds(needs))).toBe(false)
+    })
+
+    it.each([
+      ['needs that is a bare string', 'secrets'],
+      ['needs that is a list', [{ release: { secrets: true } }]]
+    ])('refuses %s', (_, needs) => {
+      expect(validate(withNeeds(needs))).toBe(false)
+    })
+
+    it.each([
       ['a kind of work that is not one', { nightlyy: 'github' }],
       ['a kind with another case', { PrReady: 'local' }],
       ['a resource with a space', { prReady: 'mac mini' }],
@@ -893,6 +940,9 @@ describe('saasfoundry-manifest.schema.json — the CI resources, the placement a
       expect(definitions.ciWindow.properties.days.items.enum).toEqual([...CI_DAYS])
       expect(definitions.ciPolicy.properties.mode.enum).toEqual([...CI_POLICY_MODES])
       expect(Object.keys(definitions.ciPlacement.properties)).toEqual([...CI_KINDS])
+      expect(Object.keys(definitions.ciNeeds.properties)).toEqual([...CI_KINDS])
+      expect(definitions.ciKindNeeds.properties.platform.enum).toEqual([...CI_PLATFORMS])
+      expect(definitions.ciKindNeeds.properties.arch.enum).toEqual([...CI_ARCHES])
       for (const property of [definitions.ciWindow.properties.from, definitions.ciWindow.properties.to]) expect(new RegExp(property.pattern).source).toBe(CI_WINDOW_TIME_PATTERN.source)
     })
 
@@ -903,6 +953,7 @@ describe('saasfoundry-manifest.schema.json — the CI resources, the placement a
       expect(Object.keys(definitions.ciGithubResource.properties)).toEqual([...CI_GITHUB_KEYS])
       expect(Object.keys(definitions.ciResources.properties.local.properties ?? {})).toEqual([...CI_LOCAL_KEYS])
       expect(Object.keys(definitions.ciWindow.properties)).toEqual([...CI_WINDOW_KEYS])
+      expect(Object.keys(definitions.ciKindNeeds.properties)).toEqual([...CI_NEEDS_KEYS])
       expect(definitions.ciMachine.required).toEqual(['label', 'platform', 'trusted'])
       expect(definitions.ciOverflow.required).toEqual(['to', 'when'])
       expect(definitions.ciPolicy.required).toEqual(['mode'])
@@ -910,11 +961,11 @@ describe('saasfoundry-manifest.schema.json — the CI resources, the placement a
     })
 
     it('refuse every key that is not listed, in every object of the block: no address, no credential, nothing a later release has not declared', () => {
-      for (const name of ['ciConfig', 'ciResources', 'ciGithubResource', 'ciMachine', 'ciCommitment', 'ciWindow', 'ciPolicy', 'ciPlacement', 'ciOverflow']) {
+      for (const name of ['ciConfig', 'ciResources', 'ciGithubResource', 'ciMachine', 'ciCommitment', 'ciWindow', 'ciNeeds', 'ciKindNeeds', 'ciPolicy', 'ciPlacement', 'ciOverflow']) {
         expect(definitions[name].additionalProperties).toBe(false)
       }
       expect(definitions.ciResources.properties.local.additionalProperties).toBe(false)
-      expect(Object.keys(definitions.ciConfig.properties)).toEqual(['resources', 'policy', 'placement', 'overflow'])
+      expect(Object.keys(definitions.ciConfig.properties)).toEqual(['resources', 'needs', 'policy', 'placement', 'overflow'])
     })
 
     // A hand-edited manifest is read without the schema (the CLI does not run it): whatever the schema refuses, the reader reports, and whatever the
@@ -979,7 +1030,21 @@ describe('saasfoundry-manifest.schema.json — the CI resources, the placement a
       ['a placement with a kind that is not one', withPlacement({ nightlyy: 'github' })],
       ['a placement value that is a number', withPlacement({ prReady: 7 })],
       ['a placement value with a space', withPlacement({ prReady: 'mac mini' })],
-      ['a placement that is a string', withPlacement('local')]
+      ['a placement that is a string', withPlacement('local')],
+      // #1416: what a kind needs, and whether GitHub keeps the secrets of the jobs
+      ['no needs', withNeeds({})],
+      ['a need that GitHub meets, since GitHub keeps the secrets', withCi({ resources: { github: { trusted: true } }, needs: { release: { secrets: true } } })],
+      ['a need of a platform on a kind that runs on GitHub', withNeeds({ nightly: { platform: 'windows', arch: 'arm64' } })],
+      ['needs that is a string', withNeeds('secrets')],
+      ['needs that is a list', withNeeds([])],
+      ['a kind of needs that is not one', withNeeds({ releases: { secrets: true } })],
+      ['a need that is a string', withNeeds({ release: 'secrets' })],
+      ['secrets that is a string', withNeeds({ release: { secrets: 'yes' } })],
+      ['a platform that is none of the three', withNeeds({ release: { platform: 'freebsd' } })],
+      ['an architecture that is none of the two', withNeeds({ release: { arch: 'arm' } })],
+      ['a need that carries an address', withNeeds({ release: { host: '10.0.0.5' } })],
+      ['a trust flag of GitHub', withResources({ github: { trusted: true } })],
+      ['a trust flag of GitHub that is a string', withResources({ github: { trusted: 'yes' } })]
     ])('agree on %s', (_, manifest) => {
       expect(readCiPlacement(manifest).issues.length === 0).toBe(validate(manifest))
     })
@@ -997,7 +1062,13 @@ describe('saasfoundry-manifest.schema.json — the CI resources, the placement a
         ['two machines of one label', withResources({ machines: [machine(), machine({ platform: 'linux' })] })],
         ['two machines of one label, with another case', withResources({ machines: [machine(), machine({ label: 'MAC-MINI' })] })],
         ['a window whose from and to are the same', withCommitment({ windows: [{ days: ['sat'], from: '10:00', to: '10:00' }] })],
-        ['the auto mode, which the CLI refuses until a later release', withPolicy({ mode: 'auto' })]
+        ['the auto mode, which the CLI refuses until a later release', withPolicy({ mode: 'auto' })],
+        // #1416: a schema cannot say that a need is met by a resource that is declared, so the reader is the only one to say that a kind has no resource
+        ['a release that needs secrets, with no resource that may hold them', withNeeds({ release: { secrets: true } })],
+        [
+          'a release bound to macos, recorded on a machine that is linux',
+          withCi({ resources: { machines: [machine({ platform: 'linux' })] }, needs: { release: { platform: 'macos' } }, placement: { release: 'mac-mini' } })
+        ]
       ])('on %s: the schema holds its shape, the reader refuses it', (_name, manifest) => {
         expect(validate(manifest)).toBe(true)
         expect(readCiPlacement(manifest).issues.length).toBeGreaterThan(0)
