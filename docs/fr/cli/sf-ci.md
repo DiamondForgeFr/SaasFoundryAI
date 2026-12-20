@@ -66,6 +66,20 @@ sur GitHub. `sf update` enregistre ce défaut dans `ci` par une migration numér
 défaut. Une valeur de `ci` qui n'est pas valide est signalée avec sa marche à suivre et lue comme le défaut de sa sorte, ce qui garde la vérification « PR prête » sur cet ordinateur ;
 `sf workflow validate` signale les mêmes problèmes.
 
+Le `(gate: ...)` à côté de la vérification « PR prête » dit quelle vérification rend une pull request prête là où elle est placée, et c'est celle qu'appliquent `workflow-cli.sh local-ci-gate`,
+`ready-pr` et `create-pr` :
+
+| Placée sur                                                        | La porte affichée                                                                                  |
+| ----------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| `local`                                                           | `12 statuses from workflow.localCi.requiredStatuses` (ou les jobs Molten, ou le statut de l'agent) |
+| Une machine qu'un exécuteur pilote                                | Les mêmes statuts, `published from mac-mini (ci.placement.prReady: mac-mini)`                      |
+| `github`                                                          | `the required checks of the base branch on GitHub (ci.placement.prReady: github)`                  |
+| Une machine enregistrée comme runner auto-hébergé (`via: runner`) | `the required checks of the base branch on GitHub, run on mac-mini, a self-hosted runner (...)`    |
+
+Un placement que la porte ne peut pas utiliser montre les statuts locaux et dit pourquoi sur la même ligne. Voir
+[La porte de la pull request prête](/fr/workflow/github-integration#la-porte-de-la-pull-request-prete) pour ce que lit chaque porte et ce que nomme un refus. `sf status` et `sf workflow show`
+affichent la même ligne.
+
 `--json` est versionné (`placementVersion`) et porte la politique, les ressources, les `needs` (besoins), ce que les contraintes ont lu (`context` : la visibilité et d'où elle vient, la plateforme de
 cet ordinateur), chaque sorte avec sa raison (sa `resource` vaut `null` quand aucune ressource ne peut la prendre), `forkPullRequests` (où tournent les PR d'un fork, ou `null`), le dépassement et les
 problèmes.
@@ -190,11 +204,16 @@ qu'on en sait : le plan du propriétaire du dépôt (`free`, `pro`, `team` ou `e
       "platform": "macos",
       "arch": "arm64",
       "trusted": true,
-      "commitment": { "maxCores": 4, "maxMemoryGb": 8, "maxDiskGb": 40, "windows": [{ "days": ["mon", "tue", "wed", "thu", "fri"], "from": "20:00", "to": "07:00" }], "lowPriority": true }
+      "commitment": { "maxCores": 4, "maxMemoryGb": 8, "maxDiskGb": 40, "windows": [{ "days": ["mon", "tue", "wed", "thu", "fri"], "from": "20:00", "to": "07:00" }], "lowPriority": true },
+      "via": "executor"
     }
   ]
 }
 ```
+
+`via` dit comment la machine est pilotée, et il est facultatif : `executor` (par défaut) quand un exécuteur comme MoltenTerm la pilote en SSH et publie les statuts `local-<job>` des jobs qui y ont
+tourné, `runner` quand elle est enregistrée comme runner auto-hébergé du dépôt, dont les verdicts sont les vérifications propres au forge. La porte « prête pour la revue » lit la première comme des
+statuts locaux et la seconde comme les vérifications obligatoires de GitHub. Un `via` qui n'est ni l'un ni l'autre écarte la machine, et l'ajouter ne demande aucune migration.
 
 **Le manifeste nomme une machine, il ne la localise ni ne la déverrouille jamais.** Il porte un label, une plateforme, un indicateur de confiance (les secrets peuvent-ils y aller) et ce que le
 propriétaire engage, et jamais une adresse, un nom d'hôte, un utilisateur, une clé ou un jeton : comment joindre la machine reste sur votre ordinateur, dans votre configuration SSH ou celle de

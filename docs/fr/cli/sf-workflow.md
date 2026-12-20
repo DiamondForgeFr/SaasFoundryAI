@@ -146,8 +146,11 @@ supprimée avec sa référence quand elle contient les octets enregistrés, et c
 
 ### Garde-fou de CI locale (`set-local-ci`)
 
-Avec GitHub Projects, une pull request ouverte pour la revue (`create-pr` sans `--draft`), marquée prête (`ready-pr`) ou passée en Human testing exige que les statuts de CI locale du projet soient
-verts sur son commit de tête exact. Ces statuts viennent de l'une de trois sources, dans cet ordre, et `sf workflow show` ainsi que `sf status` indiquent laquelle s'applique :
+Avec GitHub Projects, une pull request ouverte pour la revue (`create-pr` sans `--draft`), marquée prête (`ready-pr`) ou passée en Human testing exige que la vérification que le placement exécute soit
+verte sur son commit de tête exact : l'endroit où elle tourne est `ci.placement.prReady` (`sf ci placement`), et le garde-fou le suit. Placée sur cet ordinateur, ou sur une machine qu'un exécuteur
+pilote, la vérification est celle des statuts de CI locale du projet ; placée sur GitHub, ou sur une machine enregistrée comme runner auto-hébergé, ce sont les vérifications de statut obligatoires de
+la branche de base (voir [La porte de la pull request prête](/fr/workflow/github-integration#la-porte-de-la-pull-request-prete), et `sf workflow show` affiche le garde-fou qui s'applique, sous
+l'intitulé `Pull-request-ready gate:` quand il lit GitHub). Ces statuts viennent de l'une de trois sources, dans cet ordre, et `sf workflow show` ainsi que `sf status` indiquent laquelle s'applique :
 
 1. **Le manifeste** : `workflow.localCi.requiredStatuses`. Il l'emporte toujours. `set-local-ci <context...>` enregistre une liste explicite (ni vide, ni doublon).
 2. **Un pipeline Molten** : la clé étant absente, `.molten/project.json` déclare au moins un job dans `ci.jobs` et `"ci": { "statuses": "github" }`. Chaque job `<nom>` publie le statut `local-<nom>`,

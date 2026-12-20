@@ -84,9 +84,9 @@ describe.each([
 ])('the provenance of a status in $name', ({ file, heading, ran, checkRun }) => {
   const page = read(file)
 
-  it('has a section of its own under the local CI gate', () => {
+  it('has a section of its own under the pull-request-ready gate', () => {
     expect(page).toContain(`\n${heading}\n`)
-    expect(page.indexOf(heading)).toBeGreaterThan(page.search(/^###\s+(The local CI gate|La porte de CI locale)$/m))
+    expect(page.indexOf(heading)).toBeGreaterThan(page.search(/^###\s+(The pull-request-ready gate|La porte de la pull request prête)$/m))
   })
 
   it('names the prefix of the description, and shows the lines the gate prints', () => {

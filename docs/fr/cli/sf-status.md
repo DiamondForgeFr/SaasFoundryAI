@@ -230,6 +230,12 @@ revue et d'où vient cette liste : `workflow.localCi.requiredStatuses` (`2 statu
 `{ "source": "manifest" | "manifest-none" | "molten" | "agent", "requiredStatuses": [...] }` dans `--json` ; une déclaration illisible s'affiche `unreadable (…)`. `sf workflow set-local-ci` enregistre
 la liste.
 
+La ligne suit l'endroit où la vérification « prête pour la revue » est placée (`ci.placement.prReady`, voir [`sf ci`](/fr/cli/sf-ci#placement)). Placée sur une machine qu'un exécuteur pilote, elle
+ajoute d'où les statuts sont publiés (`2 statuses from workflow.localCi.requiredStatuses, published from mac-mini (ci.placement.prReady: mac-mini)`) ; placée sur GitHub, ou sur un runner auto-hébergé,
+elle nomme à la place les vérifications obligatoires de la branche de base (`the required checks of the base branch on GitHub (ci.placement.prReady: github)`) ; et un placement que la porte ne peut
+pas utiliser montre les statuts locaux avec la raison. `--json` ajoute `prReadyGate`
+(`{ "resource", "mode": "statuses" | "forge", "via", "statuses", "overflow", "allowedProvenance", "recorded", "fallback" }`) à côté de `localCiGate`, qui garde sa forme.
+
 ### Contrôle des dépendances
 
 Une ligne `dependency-scan:` (`- dependency-scan:` dans le rapport pour agents, un objet `dependencyScan` dans `--json`) montre le contrôle que le projet déclare dans `security.scan` de

@@ -224,10 +224,26 @@ tickets que sa pull request résout (une ligne `Resolves #<ticket>` chacun) ; un
 Les pull requests fusionnées sont lues sur le dépôt, jusqu'à 1 000 : une liste pleine peut ne pas contenir celle du ticket, et se lit comme indécidable, jamais comme « aucune ». Un appelant qui les a
 déjà lues, comme le fait `sf workflow line move` avec `ticket-facts`, les passe avec `--merged-from <fichier>` (le `mergedPullRequests` de cette commande) : aucune n'est alors listée à nouveau.
 
-### La porte de CI locale
+### La porte de la pull request prête
 
-Une pull request ouverte pour la revue (`create-pr` sans `--draft`), rendue prête (`ready-pr`) et un ticket passé en **Human testing** exigent que les statuts de CI locale du projet soient verts sur
-le commit de tête exact de la pull request. Un brouillon s'ouvre toujours tôt et les attend. Ces statuts viennent de l'une de trois sources, dans cet ordre, et le refus nomme celle qui s'applique
+Une pull request ouverte pour la revue (`create-pr` sans `--draft`), rendue prête (`ready-pr`) et un ticket passé en **Human testing** exigent que **la vérification que le placement exécute** soit
+verte sur le commit de tête exact de la pull request. Un brouillon s'ouvre toujours tôt et l'attend. L'endroit où cette vérification tourne est `ci.placement.prReady` de `.saasfoundry.json`
+(`sf ci placement` le montre, [`sf ci`](/fr/cli/sf-ci#placement) le règle), et la porte le lit : la règle et le refus nomment donc toujours la vérification que le projet exécute vraiment. La commande
+garde son nom, `local-ci-gate`.
+
+| `ci.placement.prReady`                                                         | La porte lit                                                    | Un statut ou une vérification compte quand                                             | Un refus nomme                                                                |
+| ------------------------------------------------------------------------------ | --------------------------------------------------------------- | -------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------- |
+| `local`, ou rien d'enregistré                                                  | Les statuts locaux (ci-dessous)                                 | Il a été publié depuis cet ordinateur, ou depuis la cible que `ci.overflow` déclare    | Le placement et `molten ci run <branche>`, ou la suite du projet              |
+| Une machine pilotée par un exécuteur (`via` absent, ou `executor`)             | Les mêmes statuts                                               | L'exécuteur l'a publié depuis cette machine (`ran on <label>`)                         | La machine et la commande qui y lance les jobs                                |
+| `github`, ou une machine enregistrée comme runner auto-hébergé (`via: runner`) | Les vérifications obligatoires de la branche de base sur GitHub | GitHub la rapporte verte pour le commit de tête exact, et une exécution qui l'a validé | Le placement, la vérification et `gh workflow run <workflow> --ref <branche>` |
+
+Un `prReady` inutilisable (pas une chaîne, pas une ressource déclarée, une machine qui ne tient pas, un `ci` ou un `ci.placement` qui n'est pas un objet) se replie sur cet ordinateur, la porte la plus
+stricte, avec une ligne d'avertissement, et `sf ci placement` dit pourquoi. Un projet qui n'enregistre rien tourne comme avant le placement : les statuts de cet ordinateur, chaque ligne que la porte
+affichait inchangée. `--skip-local-ci "<raison>"` saute la porte placée quel que soit son mode, est tracé sur la pull request et reste à appliquer par le développeur.
+
+#### Les statuts locaux
+
+Placée sur cet ordinateur, ou sur une machine qu'un exécuteur pilote, la vérification lit des statuts qui viennent de l'une de trois sources, dans cet ordre, et le refus nomme celle qui s'applique
 ainsi que la commande à lancer :
 
 1. **Le manifeste** : `workflow.localCi.requiredStatuses`, écrit par `sf workflow set-local-ci`. Il l'emporte toujours. Une liste vide (`--none`) est un « ce projet n'a pas de CI locale » délibéré :
@@ -250,6 +266,37 @@ pull request, un commit ou des statuts illisibles refusent. `--skip-local-ci "<r
 vous : le refus renvoie un agent vers vous, et le [hook de garde](/fr/guide/workflow-system#qui-applique-une-echappatoire) refuse l’agent qui passe le drapeau. Le passage en **AI testing** est lui
 gardé par le garde-fou des commits poussés : les modifications suivies du ticket doivent être commitées et ses commits sur `origin`, sinon le passage est refusé avec la commande à lancer.
 
+#### Les vérifications obligatoires sur GitHub
+
+Placée sur GitHub, ou sur une machine enregistrée comme runner auto-hébergé, la porte lit ce que GitHub exige lui-même de la pull request, pour le commit de tête exact, et les statuts locaux ne sont
+pas lus du tout (`workflow.localCi.requiredStatuses` est ignoré, pas effacé) :
+
+- **Quelles vérifications.** Les vérifications de statut obligatoires de la **branche de base de la pull request**, lues dans ses rulesets et dans la protection de branche classique. Une branche de
+  base qui n'en exige aucune est refusée : GitHub fusionnerait une pull request sans verdict. Une lecture qui échoue est aussi un refus.
+- **Ce qui compte.** Ce que la protection de fusion de GitHub accepte, et rien de plus. Une vérification liée à une application (l'`integration_id` du ruleset) n'est satisfaite que par un check run de
+  cette application : un statut de commit du même nom ne publie rien, si bien qu'un jeton qui peut écrire des statuts ne rend pas la porte verte. Une vérification liée à aucune application peut être
+  un statut de commit. Seul `success` est vert, le verdict le plus récent d'un nom l'emporte, `queued` et `in_progress` sont en attente, et tout le reste est rouge.
+- **Une exécution de brouillon ne compte pas.** Les workflows du harnais différent la validation tant qu'une pull request est un brouillon, et leur porte obligatoire passe au vert sans rien avoir
+  validé. Tant que la pull request est un brouillon, ou n'existe pas encore (`create-pr` sans `--draft`), une exécution GitHub Actions de l'événement `pull_request` ou `pull_request_target` est
+  ignorée, et une exécution qui a validé le commit de tête compte (`workflow_dispatch`, `push`). Le refus dit alors `only a draft run, which defers the validation` et nomme le workflow à lancer.
+
+```text
+✓ Pull-request-ready check green on 3f2a9c1e (placed on github): 1 check(s) required by develop
+  where each ran, as GitHub reports it:
+    CI / Required gate: GitHub Actions run 50527428052 (workflow_dispatch, .github/workflows/test.yml)
+```
+
+```text
+✗ The pull-request-ready check is not green on 3f2a9c1e (feature/42-work, PR #123):
+    CI / Required gate: only a draft run, which defers the validation
+  Placed on: github (ci.placement.prReady; sf ci placement shows it).
+  Required checks: 1 check(s) required by develop (rulesets and branch protection).
+  Run: gh workflow run test.yml --ref feature/42-work   (the full validation of this exact commit), then retry.
+```
+
+La provenance affichée ici vient de GitHub (l'application, l'exécution, l'événement), pas d'un texte qu'un éditeur a choisi. Le fichier de workflow vient de l'exécution qui a produit la vérification ;
+sans exécution encore, le refus liste les workflows de `.github/workflows` qui déclarent `workflow_dispatch`. Quelle que soit la réponse, une vérification rouge, en attente ou illisible refuse.
+
 #### Statuts issus d'une exécution distante
 
 La porte lit les statuts du commit de tête par leur nom et leur état, où que le job ait tourné. Un projet qui laisse déborder ses jobs de CI quand son propre ordinateur est chargé (`ci.overflow` dans
@@ -257,17 +304,28 @@ La porte lit les statuts du commit de tête par leur nom et leur état, où que 
 publiés ici, à trois conditions :
 
 - **Un statut seulement pour un job qui a tourné.** L'exécuteur publie `local-<job>` quand ce job a tourné sur ce commit, jamais à sa place : un job qui n'a pas tourné reste `missing`, et la porte le
-  refuse. Seul un statut de commit compte : un check run GitHub (le résultat d'un job de workflow) n'est pas un statut de commit, et la porte ne le lit pas.
-- **Une description qui dit où.** La description du statut commence par `ran on <où>`, puis ce que l'exécuteur ajoute (`ran on github (run 42)`). Toute autre description, ou aucune, se lit comme un
-  statut publié depuis cet ordinateur.
-- **La porte l'affiche, elle ne le vérifie pas.** Après la ligne verte, une ligne par statut requis dit où il a tourné, selon son éditeur (non vérifié), et un refus dit la même chose d'un statut rouge
-  ou encore en cours. La porte ne compare pas cela à ce que `ci.overflow` permet : c'est le rôle de la porte qui suit le placement.
+  refuse. Seul un statut de commit compte : un check run GitHub (le résultat d'un job de workflow) n'est pas un statut de commit, et la porte ne le lit pas dans ce mode.
+- **Une description qui dit où.** La description du statut commence par `ran on <où>`, puis ce que l'exécuteur ajoute (`ran on github (run 42)`). `<où>` est le premier mot qui suit (lettres et
+  chiffres, reliés par `_` ou `-`), comparé sans tenir compte de la casse. Toute autre description, ou aucune, se lit comme un statut publié depuis cet ordinateur.
+- **La porte l'affiche, et le confronte au placement.** Après la ligne verte, une ligne par statut requis dit où il a tourné, selon son éditeur (non vérifié). Un statut vert qui dit avoir tourné là où
+  le placement ne le permet pas est refusé, avec ce qu'il dit et ce que le placement permet : placé sur cet ordinateur, un statut peut ne rien dire (cet ordinateur) ou nommer la cible de débordement
+  de `ci.overflow` ; placé sur une machine pilotée par un exécuteur, uniquement cette machine. Une description ne peut que refuser, jamais ouvrir la porte : un statut rouge ou en attente le reste quoi
+  qu'il dise, et un statut qui ne dit rien n'est rien de plus qu'un statut de cet ordinateur.
 
 ```text
 ✓ Local CI green on 3f2a9c1e: 2 job(s) of .molten/project.json (local-<job>; workflow.localCi.requiredStatuses is not set)
   where each ran, as its publisher states (not verified):
     local-unit: ran on github (run 42)
     local-lint: this computer (not stated)
+```
+
+```text
+✗ The project's local CI is not green on 3f2a9c1e (feature/42-work, PR #123):
+    local-unit: success, ran on github (run 42), which the placement does not allow
+  Required statuses: 2 job(s) of .molten/project.json (local-<job>; workflow.localCi.requiredStatuses is not set).
+  Placed on: this computer, and ci.overflow declares no usable target (ci.placement.prReady; sf ci placement shows it).
+  Rerun the job where the placement puts it, or ask the developer to declare that target in ci.overflow.
+  Run: molten ci run feature/42-work   (or `molten ci run` in the worktree that holds it), then retry.
 ```
 
 La description est un texte venu d'un processus distant : seul son ASCII imprimable est affiché, et les caractères de contrôle, les accents et les caractères qui réordonnent ou cachent du texte sont

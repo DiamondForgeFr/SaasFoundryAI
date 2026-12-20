@@ -65,6 +65,19 @@ GitHub. `sf update` records that default in `ci` through a numbered migration (0
 default. A value that does not hold in `ci` is reported with its remediation and read as the default of its kind, which keeps the pull-request-ready check on this computer; `sf workflow validate`
 reports the same issues.
 
+The `(gate: ...)` beside the pull-request-ready check says which check makes a pull request ready where it is placed, and it is the one `workflow-cli.sh local-ci-gate`, `ready-pr` and `create-pr`
+apply:
+
+| Placed on                                                    | The gate shown                                                                                   |
+| ------------------------------------------------------------ | ------------------------------------------------------------------------------------------------ |
+| `local`                                                      | `12 statuses from workflow.localCi.requiredStatuses` (or the Molten jobs, or the agent's status) |
+| A machine an executor drives                                 | The same statuses, `published from mac-mini (ci.placement.prReady: mac-mini)`                    |
+| `github`                                                     | `the required checks of the base branch on GitHub (ci.placement.prReady: github)`                |
+| A machine registered as a self-hosted runner (`via: runner`) | `the required checks of the base branch on GitHub, run on mac-mini, a self-hosted runner (...)`  |
+
+A placement the gate cannot use shows the local statuses and says why on the same line. See [The pull-request-ready gate](/workflow/github-integration#the-pull-request-ready-gate) for what each gate
+reads and what a refusal names. `sf status` and `sf workflow show` print the same line.
+
 `--json` is versioned (`placementVersion`) and carries the policy, the resources, the `needs`, what the constraints were read against (`context`: the visibility and where it came from, the platform of
 this computer), each kind with its reason (its `resource` is `null` when no resource can take it), `forkPullRequests` (where the pull requests from a fork run, or `null`), the overflow and the issues.
 
@@ -184,11 +197,16 @@ known about them: the plan of the repository's owner (`free`, `pro`, `team` or `
       "platform": "macos",
       "arch": "arm64",
       "trusted": true,
-      "commitment": { "maxCores": 4, "maxMemoryGb": 8, "maxDiskGb": 40, "windows": [{ "days": ["mon", "tue", "wed", "thu", "fri"], "from": "20:00", "to": "07:00" }], "lowPriority": true }
+      "commitment": { "maxCores": 4, "maxMemoryGb": 8, "maxDiskGb": 40, "windows": [{ "days": ["mon", "tue", "wed", "thu", "fri"], "from": "20:00", "to": "07:00" }], "lowPriority": true },
+      "via": "executor"
     }
   ]
 }
 ```
+
+`via` says how the machine is driven, and it is optional: `executor` (the default) when an executor such as MoltenTerm drives it over SSH and publishes the `local-<job>` statuses of the jobs that ran
+there, `runner` when it is registered as a self-hosted runner of the repository, whose verdicts are the forge's own checks. The pull-request-ready gate reads the first as local statuses and the second
+as the required checks of GitHub. A `via` that is neither drops the machine, and adding it needs no migration.
 
 **The manifest names a machine, it never locates or unlocks it.** It holds a label, a platform, a trust flag (whether secrets may go there) and what the owner commits, and never an address, a host
 name, a user, a key or a token: how to reach the machine stays on your computer, in your SSH configuration or the executor's own configuration, never in a repository other people clone. The schema

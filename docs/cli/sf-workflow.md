@@ -144,8 +144,11 @@ with its baseline when it holds its recorded bytes, and kept and named in a warn
 
 ### Local CI gate (`set-local-ci`)
 
-With GitHub Projects, a pull request opened for review (`create-pr` without `--draft`), marked ready (`ready-pr`) or moved to Human testing needs the project's local CI statuses green on its exact
-head commit. The statuses come from one of three sources, in this order, and `sf workflow show` and `sf status` print which one applies:
+With GitHub Projects, a pull request opened for review (`create-pr` without `--draft`), marked ready (`ready-pr`) or moved to Human testing needs the check the placement runs green on its exact head
+commit: where it runs is `ci.placement.prReady` (`sf ci placement`), and the gate follows it. Placed on this computer, or on a machine an executor drives, the check is the project's local CI statuses;
+placed on GitHub, or on a machine registered as a self-hosted runner, it is the required status checks of the base branch (see
+[The pull-request-ready gate](/workflow/github-integration#the-pull-request-ready-gate), and `sf workflow show` prints the gate that applies, labelled `Pull-request-ready gate:` when it reads GitHub).
+The statuses come from one of three sources, in this order, and `sf workflow show` and `sf status` print which one applies:
 
 1. **The manifest**: `workflow.localCi.requiredStatuses`. It always wins. `set-local-ci <context...>` records an explicit list (no blank, no duplicate).
 2. **A Molten pipeline**: with the key absent, `.molten/project.json` declares at least one job in `ci.jobs` and `"ci": { "statuses": "github" }`. Each job `<name>` publishes the status `local-<name>`
