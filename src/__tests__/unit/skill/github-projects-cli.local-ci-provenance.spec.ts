@@ -13,11 +13,13 @@ const NOT_STATED = 'this computer (not stated)'
 
 // #1456 (FR-CIP-003, AC-4) — the gate reads the statuses of the head commit by name and state, wherever the job ran, so a status
 // published from a run of the same commit on the overflow target (GitHub, or a lent machine) opens it like one published here. What
-// it adds is where each ran: the description of a status that starts `ran on ` is shown as it is, any other is this computer. The
-// gate DISPLAYS that provenance and does not validate it: whether where it ran matches `ci.overflow` is the placement-aware gate's
-// to say (#1417). A real Git repository with a bare origin stands in for the project; only `gh` is a shim, and it answers the
-// combined status of one SHA in the shape GitHub does, then applies the `--jq` expression the script sends, so that the projection
-// of the script is the one under test.
+// it adds is where each ran: the description of a status that starts `ran on ` is shown as it is, any other is this computer.
+// #1417 — the gate that follows the placement checks that statement against `ci.placement.prReady` and `ci.overflow`: a green status
+// that says it ran where the placement does not allow is refused (the rule P block below; the whole table is in
+// github-projects-cli.pr-ready-placement.spec.ts). The project of these specs declares the overflow `github`, so that the statuses
+// they publish from a run on GitHub are where the placement lets them be. A real Git repository with a bare origin stands in for the
+// project; only `gh` is a shim, and it answers the combined status of one SHA in the shape GitHub does, then applies the `--jq`
+// expression the script sends, so that the projection of the script is the one under test.
 describe('github-projects-cli local CI gate: where each status ran (#1456)', () => {
   let root: string
   let work: string
@@ -53,7 +55,8 @@ describe('github-projects-cli local CI gate: where each status ran (#1456)', () 
       total_count: entries.length,
       statuses: entries.map((entry) => ({ id: 1, url: 'https://api.github.com/x', target_url: null, created_at: '2026-12-16T10:00:00Z', ...entry }))
     })
-  // `localCi` is the list the gate requires: null leaves it out, so that the agent's own status is the one required
+  // `localCi` is the list the gate requires: null leaves it out, so that the agent's own status is the one required. `extra` replaces the
+  // `ci` block, which declares the overflow `github` unless a test says otherwise.
   const manifest = async (extra: Record<string, unknown> = {}, localCi: unknown = { requiredStatuses: ['local-unit', 'local-lint'] }) =>
     writeFile(
       path.join(work, '.saasfoundry.json'),
@@ -65,6 +68,7 @@ describe('github-projects-cli local CI gate: where each status ran (#1456)', () 
           branchNaming: { feature: 'feature/{N}-{description}', fix: 'fix/{N}-{description}', release: 'rc-{version}' },
           ...(localCi === null ? {} : { localCi })
         },
+        ci: { overflow: { to: 'github', when: 'loaded' } },
         ...extra
       })
     )
@@ -162,8 +166,15 @@ esac
     })
 
     it('keep the order of the required statuses, not the order GitHub lists them in', async () => {
-      const result = await gate(combined(ok('local-lint', 'ran on github'), ok('local-unit', 'ran on mac-mini')))
-      expect(lines(result.stdout)).toEqual(['    local-unit: ran on mac-mini', '    local-lint: ran on github'])
+      const result = await gate(combined(ok('local-lint', 'ran on github (run 8)'), ok('local-unit', 'ran on github (run 7)')))
+      expect(lines(result.stdout)).toEqual(['    local-unit: ran on github (run 7)', '    local-lint: ran on github (run 8)'])
+    })
+
+    it('are the ones of a lent machine too, when ci.overflow names it', async () => {
+      await manifest({ ci: { resources: { machines: [{ label: 'mac-mini', platform: 'macos', trusted: true }] }, overflow: { to: 'mac-mini', when: 'loaded' } } })
+      const result = await gate(combined(ok('local-lint', 'ran on mac-mini'), ok('local-unit', 'ran on Mac-Mini (run 7)')))
+      expect(result.code).toBe(0)
+      expect(lines(result.stdout)).toEqual(['    local-unit: ran on Mac-Mini (run 7)', '    local-lint: ran on mac-mini'])
     })
   })
 
@@ -250,12 +261,12 @@ esac
     const CONTROL = /[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/
 
     it('is stripped of its control characters, so that no status can write on the terminal', async () => {
-      const description = 'ran on \u001b[2J\u001b[31mgithub\u001b[0m\u0007 (run\t42)\r\u007f\u009b'
+      const description = 'ran on github \u001b[2J\u001b[31mx\u001b[0m\u0007 (run\t42)\r\u007f\u009b'
       const result = await gate(combined(ok('local-unit', description), ok('local-lint', description)))
       expect(result.code).toBe(0)
       expect(result.stdout).not.toMatch(CONTROL)
       expect(result.stderr).not.toMatch(CONTROL)
-      expect(lines(result.stdout)).toEqual(['    local-unit: ran on [2J[31mgithub[0m (run42)', '    local-lint: ran on [2J[31mgithub[0m (run42)'])
+      expect(lines(result.stdout)).toEqual(['    local-unit: ran on github [2J[31mx[0m (run42)', '    local-lint: ran on github [2J[31mx[0m (run42)'])
     })
 
     it('cannot start a line of its own: a newline is dropped, and a forged verdict stays inside the line', async () => {
@@ -274,7 +285,7 @@ esac
     })
 
     it('is shown whole, with its quotes, backslashes and percent signs, and never read as a format or a command', async () => {
-      const description = 'ran on gh "runner" \\n %s %d $(touch pwned) `id` ; echo'
+      const description = 'ran on github "runner" \\n %s %d $(touch pwned) `id` ; echo'
       const result = await gate(combined(ok('local-unit', description), ok('local-lint')))
       expect(result.code).toBe(0)
       expect(lines(result.stdout)[0]).toBe(`    local-unit: ${description}`)
@@ -303,14 +314,14 @@ esac
     })
 
     it('drops every character past U+007E, accents included: the description is ASCII', async () => {
-      const result = await gate(combined(ok('local-unit', 'ran on machine-à-café (exécuté) 🚀'), ok('local-lint')))
-      expect(lines(result.stdout)[0]).toBe('    local-unit: ran on machine--caf (excut) ')
+      const result = await gate(combined(ok('local-unit', 'ran on github (à la café) (exécuté) 🚀'), ok('local-lint')))
+      expect(lines(result.stdout)[0]).toBe('    local-unit: ran on github ( la caf) (excut) ')
     })
 
     it('keeps the whole printable range, space to tilde', async () => {
       const printable = Array.from({ length: 95 }, (_, index) => String.fromCharCode(32 + index)).join('')
-      const result = await gate(combined(ok('local-unit', `ran on x${printable}`), ok('local-lint')))
-      expect(lines(result.stdout)[0]).toBe(`    local-unit: ran on x${printable}`)
+      const result = await gate(combined(ok('local-unit', `ran on github ${printable}`), ok('local-lint')))
+      expect(lines(result.stdout)[0]).toBe(`    local-unit: ran on github ${printable}`)
     })
 
     it('reads the description that is shown: what is left once the hidden characters are dropped, in the prefix as elsewhere', async () => {
@@ -319,23 +330,46 @@ esac
     })
   })
 
-  describe('the gate displays where each ran and does not validate it', () => {
-    it('opens on a remote run when the manifest declares no overflow', async () => {
+  // #1417 (decision D2): what a status says about where it ran is its publisher's word, so it is read to refuse and never to accept. The
+  // table of the placements, the labels and the descriptions is in github-projects-cli.pr-ready-placement.spec.ts
+  describe('the gate checks where each ran against the placement', () => {
+    it('refuses a remote run when the manifest declares no overflow, and names what the placement allows', async () => {
+      await manifest({ ci: {} })
       const result = await gate(combined(ok('local-unit', 'ran on github'), ok('local-lint', 'ran on github')))
-      expect(result.code).toBe(0)
+      expect(result.code).not.toBe(0)
+      expect(result.stderr).toContain('    local-unit: success, ran on github, which the placement does not allow')
+      expect(result.stderr).toContain('    local-lint: success, ran on github, which the placement does not allow')
+      expect(result.stderr).toContain('  Placed on: this computer, and ci.overflow declares no usable target (ci.placement.prReady; sf ci placement shows it).')
+      expect(result.stdout).not.toContain('Local CI green')
     })
 
-    it('opens on a run that names a target the manifest does not declare, and shows it as stated', async () => {
-      await manifest({ ci: { overflow: { to: 'github', when: 'loaded' } } })
+    it('refuses a run that names a target the manifest does not declare, and leaves the one that is declared', async () => {
       const result = await gate(combined(ok('local-unit', 'ran on some-other-machine'), ok('local-lint', 'ran on github')))
-      expect(result.code).toBe(0)
-      expect(lines(result.stdout)).toEqual(['    local-unit: ran on some-other-machine', '    local-lint: ran on github'])
+      expect(result.code).not.toBe(0)
+      expect(result.stderr).toContain('    local-unit: success, ran on some-other-machine, which the placement does not allow')
+      expect(result.stderr).not.toContain('local-lint:')
     })
 
-    it('does not read ci.overflow at all, usable or not', async () => {
+    it('reads an overflow that is not an object as no overflow, as the reader does', async () => {
       await manifest({ ci: { overflow: 'not an object' } })
       const result = await gate(combined(ok('local-unit', 'ran on github'), ok('local-lint', 'ran on github')))
+      expect(result.code).not.toBe(0)
+      expect(result.stderr).toContain('which the placement does not allow')
+    })
+
+    it('still opens on a status that says nothing, or that says this computer, whatever the overflow', async () => {
+      await manifest({ ci: {} })
+      const result = await gate(combined(ok('local-unit', 'ran on local'), ok('local-lint', 'npm test, abc1234')))
       expect(result.code).toBe(0)
+      expect(lines(result.stdout)).toEqual(['    local-unit: ran on local', `    local-lint: ${NOT_STATED}`])
+    })
+
+    it('keeps a draft a draft when a status ran where the placement does not allow', async () => {
+      await manifest({ ci: {} })
+      const result = await run(['ready-pr', '42'], { COMBINED: combined(ok('local-unit', 'ran on github'), ok('local-lint')) })
+      expect(result.code).not.toBe(0)
+      expect(result.stderr).toContain('Pull request #123 stays a draft')
+      expect(calls()).not.toContain('pr ready')
     })
   })
 

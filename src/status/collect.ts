@@ -7,6 +7,7 @@ import type { ManagedFileState } from '../harness/agent-instructions'
 import { declaredAgents as harnessAgents } from '../harness/agent-registry'
 import { inspectTierAgents } from '../harness/agent-support'
 import { captureErrorWindowStart, readCaptureErrors, type CaptureErrorSummary } from '../harness/capture-errors'
+import { type PrReadyGate, resolvePrReadyGate } from '../ci/pr-ready-gate'
 import { type DelegationState, loadDelegationState } from '../harness/delegation'
 import { captureStanding, type CaptureProbe, type CaptureState } from '../harness/delegation-hooks'
 import { resolveLedgerDir } from '../harness/delegation-ledger'
@@ -79,6 +80,11 @@ export interface StatusReport {
   localCi?: StatusLocalCi
   /** The commit statuses the local CI gate requires and where that list comes from (#1104); absent unless the workflow tool is github-projects. */
   localCiGate?: LocalCiGateResult
+  /**
+   * The pull-request-ready gate the placement gives (#1417): which check makes a pull request ready (the local statuses, or the required checks of the
+   * base branch on GitHub), where it is placed, and why when the placement could not be used. `localCiGate` stays what it was, the local statuses.
+   */
+  prReadyGate?: PrReadyGate
   /** The dependency scan the project declares in its manifest and in `.molten/project.json` (#1386); absent without a manifest. */
   dependencyScan?: StatusDependencyScan
   /** The CLI that produced this report (#1103); absent for a caller that does not say which CLI runs. */
@@ -647,6 +653,7 @@ export async function collectStatus(projectRoot: string, options: CollectOptions
   const dependencyScan = manifest ? await collectDependencyScan(projectRoot, manifest).catch(() => undefined) : undefined
   // The gate is applied by the github-projects tool's pull request commands only
   const localCiGate = manifest?.workflow?.tool === 'github-projects' ? resolveLocalCiGate(projectRoot, manifest) : undefined
+  const prReadyGate = manifest?.workflow?.tool === 'github-projects' ? resolvePrReadyGate(projectRoot, manifest) : undefined
   const cli = collectCli(projectRoot, options)
   // Asked here and awaited at the end: the registry answers while the rest of the report is read
   const release = collectCliRelease(cli, options)
@@ -678,6 +685,7 @@ export async function collectStatus(projectRoot: string, options: CollectOptions
     ...(routing ? { routing } : {}),
     ...(localCi ? { localCi } : {}),
     ...(localCiGate ? { localCiGate } : {}),
+    ...(prReadyGate ? { prReadyGate } : {}),
     ...(dependencyScan ? { dependencyScan } : {}),
     ...(cli ? { cli: { ...cli, ...(cliRelease ? { release: cliRelease } : {}) } } : {}),
     ...(lines ? { lines } : {}),
