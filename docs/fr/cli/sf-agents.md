@@ -902,6 +902,12 @@ Se taire laisse le flux de permissions normal de l'hôte en place : le hook n'au
 Elle sort toujours avec 0 et laisse passer en cas d'échec. Une charge qu'elle ne sait pas lire (pas du JSON, plus de 1 Mio) laisse l'appel passer et est écrite dans le
 [journal des erreurs de capture](#capture-et-signaux), que `sf status` compte. Ne la lancez à la main que pour tester un hook.
 
+**Quand la ligne change.** La fusion reconnaît une ligne de garde écrite par le harness à son cadre, quel que soit le filtre qu'elle porte : elle commence par `p=$(cat); `, sa fonction `run` passe la
+charge à `agents guard --host <hôte>`, et elle finit sur le repli `saasfoundryai` du PATH. Une ligne livrée par une version et une ligne écrite par un build non publié de la branche de travail sont
+toutes deux remplacées, à la place qu'occupait leur groupe : un fichier ne garde jamais deux groupes de garde, et une seconde exécution n'écrit rien. Un hook écrit par le projet (une autre commande,
+ou la ligne du harness suivie d'un ajout) est gardé, avec son groupe. Dans ce dépôt, `sf agents refresh --scope shared` met aussi les trois modèles `settings.json` du scaffold aux mêmes hooks et
+règles (#1486).
+
 **Ce qu'elle refuse.** Pour tout le monde, la session principale comprise :
 
 | Règle                     | L'appel                                                                                                                                                                                                                                                                     |

@@ -849,6 +849,11 @@ Staying silent leaves the host's normal permission flow in place: the hook never
 exits 0 and fails open. A payload it cannot read (not JSON, larger than 1 MiB) lets the call through and is written to the [capture error log](#capture-and-signals), which `sf status` counts. Run it
 by hand only to test a hook.
 
+**When the line changes.** The merge recognises a guard line the harness wrote by its frame, whatever filter it carries: it starts with `p=$(cat); `, its `run` function pipes the payload to
+`agents guard --host <host>`, and it ends on the `saasfoundryai` fallback of the PATH. A line a release shipped and one an unreleased build of the working branch wrote are both replaced, in the place
+their group held, so a file never keeps two guard groups; a second run writes nothing. A hook the project wrote (another command, or the harness line with something added after it) is kept, and so is
+its group. In this repository, `sf agents refresh --scope shared` also brings the three scaffold `settings.json` templates up to the same hooks and rules (#1486).
+
 **What it refuses.** For everyone, the main session included:
 
 | Rule            | The call                                                                                                                                                                                                                                                               |
