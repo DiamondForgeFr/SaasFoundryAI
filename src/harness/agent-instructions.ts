@@ -14,6 +14,7 @@ import {
   planCodexDocLimit,
   type PendingFiles
 } from './codex-instruction-size'
+import { renderCiRulesDocuments } from './ci-rules'
 import { CODEX_HOOKS_PATH, CODEX_RETRUST_NOTICE, renderCodexHooks } from './delegation-hooks'
 import { CODEX_GUARD_TRUST_NOTICE, withCodexGuard } from './guard-hook'
 import { LEGACY_CAPABILITIES, LEGACY_PROFILE_TRANSITION_INSTRUCTIONS, LEGACY_SELF_ONBOARDING_INSTRUCTIONS, LEGACY_TOOLING_HYGIENE_INSTRUCTIONS } from './legacy-bridge-instructions'
@@ -77,7 +78,7 @@ export class AgentInstructionsError extends Error {
 export interface InstallAgentInstructionsParams {
   targetPath: string
   agents: HarnessAgent[]
-  manifest?: { fileHashes?: Record<string, string>; modules?: { harness?: { routing?: RoutingOverrides } }; structure?: string; projectName?: string }
+  manifest?: { fileHashes?: Record<string, string>; modules?: { harness?: { routing?: RoutingOverrides } }; structure?: string; projectName?: string; ci?: unknown }
   /** Adoption references source instructions without copying or normalizing skills. */
   referenceOnly?: boolean
 }
@@ -743,7 +744,7 @@ export interface AgentInstructionFile {
   path: string
   content: Buffer
   mode: number
-  /** A project-owned file whose generated region was refreshed: written over its own bytes, never hash-tracked. */
+  /** A project-owned file whose generated region (or placement block) was refreshed: written over its own bytes, never hash-tracked. */
   merge?: boolean
 }
 export interface AgentInstructionPlan {
@@ -841,6 +842,16 @@ async function planInstructionFileSet({ targetPath, agents, manifest, referenceO
     plan.files.push(...planTierAgents(agents, manifest, report.warnings))
     plan.files.push(...(await planCaptureHooks(targetPath, agents, report.warnings)))
   }
+  // The AI testing status names the check the placement gives (#1418): its block is rendered for this project, and the shared copy below projects the render.
+  const placementBlocks = new Map<string, Buffer>()
+  if (!effectiveReferenceOnly) {
+    const ciRules = await renderCiRulesDocuments(targetPath, manifest)
+    report.warnings.push(...ciRules.warnings)
+    for (const document of ciRules.documents.filter((candidate) => candidate.stale)) {
+      plan.files.push({ path: document.path, content: document.content, mode: document.mode, merge: true })
+      placementBlocks.set(document.path, document.content)
+    }
+  }
   // Only declared hosts get an entrypoint (#937): an existing undeclared one is left as it is.
   const wrapperContent = Buffer.from('# SaaSFoundry shared instructions\n\n@AGENTS.md\n')
   const wrapperFiles: AgentInstructionFile[] = [
@@ -929,7 +940,7 @@ async function planInstructionFileSet({ targetPath, agents, manifest, referenceO
             continue
           }
           const sourcePath = join(targetPath, source, rel)
-          let content = rel === `${skill.name}/SKILL.md` ? Buffer.from(normalized) : await readFile(sourcePath)
+          let content = rel === `${skill.name}/SKILL.md` ? Buffer.from(normalized) : (placementBlocks.get(`${source}/${rel}`) ?? (await readFile(sourcePath)))
           if (rel.endsWith('.md')) content = Buffer.from(retainLegacyDocLinks(content.toString('utf8'), rel))
           plan.files.push({ path: `.agents/skills/${rel}`, content, mode: (await lstat(sourcePath)).mode & 0o777 })
         }

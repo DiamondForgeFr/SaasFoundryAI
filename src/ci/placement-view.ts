@@ -191,7 +191,8 @@ export function previewLines(reading: CiPlacementReading, resource: string, chan
 
 /**
  * The versioned JSON of `sf ci policy set`: the preview, and whether it was written. `policyVersion` stays 1 (#1416): `forkPullRequests` and
- * `unplaced` (the kinds no resource can take, which refuse the write) are added, and a change may carry the `reason` that moved it.
+ * `unplaced` (the kinds no resource can take, which refuse the write) are added, and a change may carry the `reason` that moved it. A run that
+ * recorded (or found recorded) the placement lists in `instructionsStale` the installed agent instructions `sf agents refresh` brings up to date (#1418).
  */
 export function policyJson(params: {
   resource: string
@@ -201,6 +202,7 @@ export function policyJson(params: {
   unchanged?: boolean
   forkPullRequests?: PlacedKind | null
   unplaced?: readonly CiKind[]
+  instructionsStale?: readonly string[]
 }): Record<string, unknown> {
   return {
     policyVersion: POLICY_VERSION,
@@ -210,6 +212,7 @@ export function policyJson(params: {
     written: params.written,
     ...(params.unchanged ? { unchanged: true } : {}),
     ...(params.refused ? { refused: true } : {}),
-    ...(params.unplaced !== undefined && params.unplaced.length > 0 ? { unplaced: params.unplaced } : {})
+    ...(params.unplaced !== undefined && params.unplaced.length > 0 ? { unplaced: params.unplaced } : {}),
+    ...(params.instructionsStale !== undefined && params.instructionsStale.length > 0 ? { instructionsStale: params.instructionsStale } : {})
   }
 }
