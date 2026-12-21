@@ -13,9 +13,11 @@ import {
   claudeSettingsRoots,
   previewHarnessSettings,
   renderHarnessSettings,
+  SCAFFOLD_SETTINGS_TEMPLATES,
   summarizeHarnessSettings,
   syncHarnessSettings,
-  syncHarnessSettingsForProject
+  syncHarnessSettingsForProject,
+  syncScaffoldSettingsTemplates
 } from '../../../harness/harness-settings'
 import { CLAUDE_GUARD_COMMAND, CLAUDE_GUARD_HOOKS } from '../../../harness/guard-hook'
 import { SESSION_START_COMMAND, SESSION_START_HOOKS } from '../../../harness/session-start-hook'
@@ -198,7 +200,8 @@ describe('renderHarnessSettings (#935)', () => {
 
       const after = parsed(JSON.stringify(own))
 
-      expect(sessionStart(after)).toEqual(['echo hello', 'echo after', SESSION_START_COMMAND])
+      // The replacement takes the place of the command it supersedes (#1486).
+      expect(sessionStart(after)).toEqual(['echo hello', SESSION_START_COMMAND, 'echo after'])
     })
 
     it('renders the settings of the 1.0.0 and 1.0.1 harness once, with no duplicate on a second pass', async () => {
@@ -661,5 +664,88 @@ describe('claudeSettingsRoots (#935)', () => {
       ['.claude/settings.json', 'created'],
       ['apps/acme-api/.claude/settings.json', 'created']
     ])
+  })
+})
+
+// #1486 — a refresh in the CLI's own repository keeps the three scaffold templates current: a change of a harness hook used to leave them behind,
+// with the older guard line in them, and the builder re-rendered them by hand.
+describe('syncScaffoldSettingsTemplates (#1486)', () => {
+  let dir: string
+  /** The guard line of the working branch before the queue limit rule (#1471): no release wrote it. */
+  const OLD_GUARD = CLAUDE_GUARD_COMMAND.replace("|*'queue'*'limit'*", '')
+  const USER_GROUP = { matcher: 'Edit', hooks: [{ type: 'command', command: './lint.sh' }] }
+  const withOldGuard = (extra: object[] = []): string => {
+    const settings = parsed(undefined)
+    settings.hooks!.PreToolUse = [{ matcher: 'Bash|PowerShell', hooks: [{ command: OLD_GUARD }] }, ...(extra as { hooks: { command: string }[] }[])]
+    return JSON.stringify(settings, null, 2)
+  }
+  const put = async (path: string, content: string): Promise<void> => {
+    await mkdir(dirname(join(dir, path)), { recursive: true })
+    await writeFile(join(dir, path), content)
+  }
+  const read = (path: string): Promise<string> => readFile(join(dir, path), 'utf8')
+
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), 'sf-scaffold-settings-'))
+  })
+
+  afterEach(async () => {
+    await rm(dir, { recursive: true, force: true })
+  })
+
+  it('names the three templates the scaffold spec checks', () => {
+    expect(SCAFFOLD_SETTINGS_TEMPLATES).toEqual([
+      'scaffolds/overlays/monorepo/root/.claude/settings.json',
+      'scaffolds/blueprints/api/.claude/settings.json',
+      'scaffolds/blueprints/web/.claude/settings.json'
+    ])
+  })
+
+  it('replaces the older guard line in each template of the CLI repository, keeps a project group, and writes nothing the second time', async () => {
+    await put('package.json', JSON.stringify({ name: 'saasfoundryai-cli' }))
+    for (const template of SCAFFOLD_SETTINGS_TEMPLATES) await put(template, withOldGuard(template.includes('/web/') ? [USER_GROUP] : []))
+
+    const once = await syncScaffoldSettingsTemplates(dir)
+
+    expect(once).toEqual({ written: [...SCAFFOLD_SETTINGS_TEMPLATES], warnings: [] })
+    for (const template of SCAFFOLD_SETTINGS_TEMPLATES) {
+      const settings = JSON.parse(await read(template)) as Settings
+      expect(settings.hooks?.PreToolUse).toEqual(template.includes('/web/') ? [...CLAUDE_GUARD_HOOKS.PreToolUse, USER_GROUP] : CLAUDE_GUARD_HOOKS.PreToolUse)
+    }
+    expect(JSON.parse(await read(SCAFFOLD_SETTINGS_TEMPLATES[0]))).toEqual(JSON.parse(rendered(undefined).content))
+    const bytes = await Promise.all(SCAFFOLD_SETTINGS_TEMPLATES.map(read))
+    expect(await syncScaffoldSettingsTemplates(dir)).toEqual({ written: [], warnings: [] })
+    expect(await Promise.all(SCAFFOLD_SETTINGS_TEMPLATES.map(read))).toEqual(bytes)
+  })
+
+  it('writes nothing in a dry run', async () => {
+    await put('package.json', JSON.stringify({ name: 'saasfoundryai-cli' }))
+    await put(SCAFFOLD_SETTINGS_TEMPLATES[1], withOldGuard())
+
+    expect(await syncScaffoldSettingsTemplates(dir, { dryRun: true })).toEqual({ written: [SCAFFOLD_SETTINGS_TEMPLATES[1]], warnings: [] })
+    expect(await read(SCAFFOLD_SETTINGS_TEMPLATES[1])).toBe(withOldGuard())
+  })
+
+  it('touches no template outside the CLI repository', async () => {
+    await put('package.json', JSON.stringify({ name: 'acme' }))
+    await put(SCAFFOLD_SETTINGS_TEMPLATES[1], withOldGuard())
+
+    expect(await syncScaffoldSettingsTemplates(dir)).toEqual({ written: [], warnings: [] })
+    expect(await read(SCAFFOLD_SETTINGS_TEMPLATES[1])).toBe(withOldGuard())
+  })
+
+  it('leaves a template that is not settings, and a linked one, as they are and says so', async () => {
+    await put('package.json', JSON.stringify({ name: 'saasfoundryai-cli' }))
+    await put(SCAFFOLD_SETTINGS_TEMPLATES[0], 'not json')
+    await put('elsewhere.json', withOldGuard())
+    await mkdir(dirname(join(dir, SCAFFOLD_SETTINGS_TEMPLATES[1])), { recursive: true })
+    await symlink(join(dir, 'elsewhere.json'), join(dir, SCAFFOLD_SETTINGS_TEMPLATES[1]))
+
+    const result = await syncScaffoldSettingsTemplates(dir)
+
+    expect(result.written).toEqual([])
+    expect(result.warnings).toEqual([`${SCAFFOLD_SETTINGS_TEMPLATES[0]} is not valid JSON: left as it is.`, `${SCAFFOLD_SETTINGS_TEMPLATES[1]} is a link or not a regular file: left as it is.`])
+    expect(await read(SCAFFOLD_SETTINGS_TEMPLATES[0])).toBe('not json')
+    expect(await read('elsewhere.json')).toBe(withOldGuard())
   })
 })

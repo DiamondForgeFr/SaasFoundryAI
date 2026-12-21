@@ -91,16 +91,25 @@ export function mergeHooksInto(settings: Record<string, unknown>, hooks: ClaudeH
 
   for (const [event, groups] of Object.entries(hooks)) {
     let eventGroups = existingHooks[event] ?? []
+    // Where the first group that held a superseded command stood (#1486): the replacement goes there, not after the project's own groups.
+    let replacedAt: number | undefined
     if (options.supersedes) {
       const supersedes = options.supersedes
-      eventGroups = eventGroups.map((group) => ({ ...group, hooks: group.hooks.filter((hook) => !supersedes(hook.command)) })).filter((group) => group.hooks.length > 0)
+      const kept: ClaudeHookGroup[] = []
+      for (const group of eventGroups) {
+        const hooksLeft = group.hooks.filter((hook) => !supersedes(hook.command))
+        if (hooksLeft.length < group.hooks.length) replacedAt ??= kept.length + (hooksLeft.length > 0 ? 1 : 0)
+        if (hooksLeft.length > 0) kept.push({ ...group, hooks: hooksLeft })
+      }
+      eventGroups = kept
     }
     const registered = new Set(eventGroups.flatMap((group) => group.hooks.map((hook) => hook.command)))
 
+    let insertAt = replacedAt ?? eventGroups.length
     for (const group of groups) {
       const missing = group.hooks.filter((hook) => !registered.has(hook.command))
       if (missing.length === 0) continue
-      eventGroups.push({ ...group, hooks: missing })
+      eventGroups.splice(insertAt++, 0, { ...group, hooks: missing })
       missing.forEach((hook) => registered.add(hook.command))
     }
 
