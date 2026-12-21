@@ -272,6 +272,27 @@ place la vérification et comment rendre la CLI lisible.
 `ci.placement.prReady`. Une pull request de livraison vient de ce dépôt, et `ready-pr`, `draft-pr` et `local-ci-gate` s'arrêtent sur une autre (`delivery PR must come from this repository`) avant de
 lire le moindre statut ou la moindre vérification. Aucune preuve publiée depuis cet ordinateur ou depuis une machine prêtée n'est lue pour elle.
 
+**Les instructions de l'agent disent ce que la porte lit.** Le statut AI testing (`3-ai-testing.md` en Solo, `4-ai-testing.md` en équipe) tient les deux étapes de cette vérification entre les
+marqueurs `<!-- saasfoundry:ci-rules:start -->` et `<!-- saasfoundry:ci-rules:end -->`, et `sf agents refresh` les écrit pour le placement enregistré, dans la copie du projet
+(`.claude/skills/sf-workflow/statuses/`) et dans la copie partagée (`.agents/skills/sf-workflow/statuses/`).
+
+| `ci.placement.prReady`                                              | Les étapes disent à l'agent de                                                                                                                                                                                  |
+| ------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `local`, ou rien d'enregistré                                       | Lancer le pipeline local et publier les statuts locaux : le texte que le modèle livre, octet pour octet                                                                                                         |
+| Une machine pilotée par un exécuteur                                | Faire de même, en disant d'abord que seul compte un statut qui y a tourné (`ran on <label>`)                                                                                                                    |
+| `github`, ou une machine enregistrée comme runner                   | **Attendre la vérification de pull request prête sur GitHub**, ne lancer aucun pipeline local pour elle et ne publier aucun statut ; démarrer une exécution qui valide la tête, puis la suivre (`gh run watch`) |
+| Un placement enregistré qui ne tient plus (anomalie d'état `state`) | Ne rien lancer à sa place et prévenir le développeur : la porte refuse toute tête tant que `sf ci placement` signale une anomalie `state`                                                                       |
+
+Les étapes d'une vérification sur GitHub disent aussi que l'exécution `pull_request` d'un brouillon ne compte pas, donc que l'exécution à attendre est une exécution démarrée avec
+`gh workflow run <workflow> --ref <branche>`, qu'une pull request venue d'un fork tourne toujours sur des runners hébergés par GitHub, et que la porte refuse par défaut quand le placement ne peut pas
+être lu, sauf si `.saasfoundry.json` place la vérification sur cet ordinateur. Un placement inutilisable est dit tel, et la vérification est traitée comme placée sur cet ordinateur, ce que fait la
+porte. Quand les tests de l'agent pendant le codage ne sont pas sur cet ordinateur (`ci.placement.agentTests`), les étapes disent où ils tournent. Seul le label d'une ressource déclarée est écrit dans
+le texte, jamais une autre valeur du manifeste.
+
+`sf ci policy set` dit quels documents un `refresh` met à jour une fois le placement enregistré (`instructionsStale` dans son `--json`). Un document sans marqueurs, comme une copie écrite par une
+version plus ancienne, reste tel quel et est signalé quand le placement n'est pas celui par défaut : `sf update` apporte les marqueurs. Quel que soit le placement, l'étape qui les précède envoie les
+exécutions complètes d'un agent délégué par `sf ci queue run --ticket <n> --`.
+
 #### Les statuts locaux
 
 Placée sur cet ordinateur, ou sur une machine qu'un exécuteur pilote, la vérification lit des statuts qui viennent de l'une de trois sources, dans cet ordre, et le refus nomme celle qui s'applique

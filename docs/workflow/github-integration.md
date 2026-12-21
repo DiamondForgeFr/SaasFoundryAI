@@ -273,6 +273,26 @@ line. Anything else (GitHub, a machine, a value that is not a name) is refused, 
 a delivery pull request comes from this repository, and `ready-pr`, `draft-pr` and `local-ci-gate` stop on one (`delivery PR must come from this repository`) before they read any status or any check.
 No evidence published from this computer or from a lent machine is read for it.
 
+**The agent instructions say what the gate reads.** The AI testing status (`3-ai-testing.md` under Solo, `4-ai-testing.md` under Team) holds the two steps of that check between the markers
+`<!-- saasfoundry:ci-rules:start -->` and `<!-- saasfoundry:ci-rules:end -->`, and `sf agents refresh` writes them for the recorded placement, in the project's copy
+(`.claude/skills/sf-workflow/statuses/`) and in the shared one (`.agents/skills/sf-workflow/statuses/`).
+
+| `ci.placement.prReady`                                    | The steps tell the agent to                                                                                                                                                  |
+| --------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `local`, or nothing recorded                              | Run the local pipeline and publish the local statuses: the text the template ships, byte for byte                                                                            |
+| A machine an executor drives                              | Do the same, and say first that only a status that ran there counts (`ran on <label>`)                                                                                       |
+| `github`, or a machine registered as a runner             | **Wait for the pull-request-ready check on GitHub**, run no local pipeline for it and publish no status; start a run that validates the head, then watch it (`gh run watch`) |
+| A recorded placement that no longer holds (`state` issue) | Run nothing in its place and tell the developer: the gate refuses every head until `sf ci placement` reports no `state` issue                                                |
+
+The steps for a check on GitHub also say that the `pull_request` run of a draft does not count, so the run to wait for is one started with `gh workflow run <workflow> --ref <branch>`, that a pull
+request from a fork always runs on GitHub-hosted runners, and that the gate fails closed when the placement cannot be read unless `.saasfoundry.json` puts the check on this computer. A placement that
+cannot be used is said so, and the check is treated as placed on this computer, which is what the gate does. When the agent's tests while coding are not on this computer (`ci.placement.agentTests`),
+the steps name where they run. Only the label of a declared resource is written into the text, never another value of the manifest.
+
+`sf ci policy set` says which documents a refresh updates once the placement is recorded (`instructionsStale` in its `--json`). A document without the markers, such as a copy an older release wrote,
+is left as it is and reported when the placement is not the default one: `sf update` brings the markers. Whatever is placed, the step before them sends the full runs of a delegated agent through
+`sf ci queue run --ticket <n> --`.
+
 #### The local statuses
 
 Placed on this computer, or on a machine an executor drives, the statuses come from one of three sources, in this order, and the refusal names the one that applies and the command to run:
