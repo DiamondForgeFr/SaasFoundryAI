@@ -129,6 +129,11 @@ Le workflow s'exécute sur un push, une pull request et un merge group vers la b
 `workflow.branchNaming`. Une pull request vers une ligne est une pull request prête comme les autres : sélective, avec un diff trois points depuis sa base, de sorte que les checks exigés par le projet
 sont rapportés dessus.
 
+**L'endroit où le workflow lance les vérifications suit le placement.** Un projet qui n'a pas choisi où tournent ses vérifications reçoit le workflow ci-dessus, sur des runners hébergés par GitHub.
+`sf ci generate` écrit le workflow d'un projet qui a choisi (`ci.placement`, voir [`sf ci`](/fr/cli/sf-ci#definitions)) : la validation placée sur cet ordinateur ou sur une machine qu'un exécuteur
+pilote est remplacée par un job qui attend les statuts de commit de la CI locale, et la validation placée sur un runner auto-hébergé y tourne. La classification, la merge queue, un run manuel et toute
+PR qui n'est pas une branche du dépôt restent sur des runners hébergés par GitHub.
+
 Pour les pull requests et les merge groups, GitHub Actions charge le classifieur depuis le commit de base de confiance. Une PR ne peut donc pas affaiblir ses propres règles afin d'éviter des tests. Le
 premier déploiement dans un dépôt qui ne possède pas encore le classifieur exécute volontairement le plan complet.
 

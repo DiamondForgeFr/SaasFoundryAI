@@ -237,6 +237,11 @@ garde son nom, `local-ci-gate`.
 | Une machine pilotée par un exécuteur (`via` absent, ou `executor`)             | Les mêmes statuts                                               | L'exécuteur l'a publié depuis cette machine (`ran on <label>`)                         | La machine et la commande qui y lance les jobs                                |
 | `github`, ou une machine enregistrée comme runner auto-hébergé (`via: runner`) | Les vérifications obligatoires de la branche de base sur GitHub | GitHub la rapporte verte pour le commit de tête exact, et une exécution qui l'a validé | Le placement, la vérification et `gh workflow run <workflow> --ref <branche>` |
 
+**Le workflow de GitHub suit le même placement.** Le workflow que génère le harnais (`.github/workflows/test.yml`) ne porte que la validation que le placement met sur GitHub, et `sf ci generate`
+l'écrit ([Définitions](/fr/cli/sf-ci#definitions)). Avec la vérification sur cet ordinateur ou sur une machine qu'un exécuteur pilote, GitHub n'en lance rien et le job `CI / Local statuses` attend les
+statuts que la porte lit ; avec `github`, ou une machine enregistrée comme runner auto-hébergé, GitHub valide et la porte lit ses checks requis. Une vérification n'est jamais aux deux endroits, et une
+PR d'un fork est toujours validée sur des runners hébergés par GitHub.
+
 **La porte interroge le lecteur du placement, pas le manifeste seul.** Le manifeste garde la valeur qui a été enregistrée, et le lecteur (`sf ci placement --json`) est celui qui lui applique les
 contraintes de la CI. Le script lance cette commande dès que `.saasfoundry.json` a un bloc `ci` (sans lui, la vérification tourne là où elle tournait avant le placement, et rien n'est demandé). Tant
 que le lecteur signale que le placement enregistré de la vérification ne tient plus face aux contraintes (une machine qui n'est plus de confiance, une vérification qu'aucune ressource ne peut porter :

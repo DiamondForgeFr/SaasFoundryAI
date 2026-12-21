@@ -21,13 +21,15 @@ import { gitOutput, isQueueStage, QUEUE_STAGES, QueueError, queueDirFor, queueSt
 /**
  * `sf ci`: the CI commands of the project. `sf ci queue` (#1330) keeps the full test runs of delegated agents within the limit
  * of the clone (`modules.harness.tests.maxConcurrentFullRuns`, default 1). `sf ci placement`, `sf ci policy set` and `sf ci resources list`
- * (#1415) say where each kind of work runs (`ci` of `.saasfoundry.json`), and change it only on the developer's validation. This file is a
- * thin registry: the logic lives in `src/ci/` (`queue.ts` and `queue-limit.ts`; `placement.ts`, `resources.ts`, `policy-set.ts`).
+ * (#1415) say where each kind of work runs (`ci` of `.saasfoundry.json`), and change it only on the developer's validation. `sf ci generate`
+ * (#1419) writes the GitHub workflow that the placement gives. This file is a thin registry: the logic lives in `src/ci/` (`queue.ts` and
+ * `queue-limit.ts`; `placement.ts`, `resources.ts`, `policy-set.ts`; `generate.ts`, `definitions.ts`, `workflow-plan.ts`, `workflow-render.ts`).
  *
  * Exit codes (.claude/docs/exit-codes.md): the child's code passes through `queue run`; `75` when no slot came in time or was free
  * under `--no-wait`; `1` for a queue or a placement that cannot be used (no Git checkout, no manifest, an unwritable directory, a bad
  * argument, a change that came in between a preview and its write); `2` when `sf ci policy set` says no on purpose (a resource that is not
- * declared, a mode that is not `fixed`, no validation, a kind that the hard constraints leave no resource, #1416).
+ * declared, a mode that is not `fixed`, no validation, a kind that the hard constraints leave no resource, #1416) or when `sf ci generate`
+ * refuses because the placement does not hold (#1419).
  */
 
 export interface QueueRunCliOptions {
