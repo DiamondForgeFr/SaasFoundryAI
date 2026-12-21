@@ -40,7 +40,7 @@ import { requireLedgerDir } from './delegation-ledger'
 import { DEFAULT_SHELL_SHAPE, recordedShellShape, validateGuardConfig } from './shell-guard-mode'
 import { isQueueLimit, QUEUE_LIMIT_DEFAULT, validateTestsConfig, type HarnessTests } from '../ci/queue-limit'
 import type { ShellShapeMode } from './tool-call-guard'
-import { summarizeHarnessSettings, syncHarnessSettings } from './harness-settings'
+import { summarizeHarnessSettings, syncHarnessSettings, syncScaffoldSettingsTemplates } from './harness-settings'
 import { parseRoutingProvider, parseTaskKind, ROUTING_PROVIDERS, routingOverrideIssues, TASK_KINDS, type RoutingProvider, type TaskKind } from './routing-grid'
 import { updateLocalRouting, withLogEntry } from './routing-local'
 import { renderTierAgents, TIER_AGENT_PATH } from './tier-agents'
@@ -666,6 +666,14 @@ async function mergeCaptureSettings(root: string, report: AgentInstructionsRepor
     for (const line of summarizeHarnessSettings([result])) if (line.needsAttention) report.warnings.push(line.text)
   } catch (error) {
     report.warnings.push(`.claude/settings.json: ${error instanceof Error ? error.message : String(error)}; the delegation capture and guard hooks were not added.`)
+  }
+  // The CLI's own repository also keeps the scaffold templates current (#1486); any other project has none.
+  try {
+    const templates = await syncScaffoldSettingsTemplates(root)
+    report.written.push(...templates.written)
+    report.warnings.push(...templates.warnings)
+  } catch (error) {
+    report.warnings.push(`scaffold settings templates: ${error instanceof Error ? error.message : String(error)}; they were left as they are.`)
   }
 }
 

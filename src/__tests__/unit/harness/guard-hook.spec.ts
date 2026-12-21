@@ -11,6 +11,7 @@ import {
   guardCommand,
   guardStanding,
   guardState,
+  isHarnessGuardCommand,
   isLegacyGuardCommand,
   resolveGuardCli,
   V1_2_0_GUARD_COMMANDS,
@@ -787,6 +788,124 @@ describe('withCodexGuard', () => {
     expect(withCodexGuard('not json')).toEqual({ error: `${CODEX_HOOKS_PATH} is not valid JSON` })
     expect(withCodexGuard('[]')).toEqual({ error: `${CODEX_HOOKS_PATH} is not a hooks object` })
     expect(withCodexGuard('{"hooks":[]}')).toEqual({ error: `${CODEX_HOOKS_PATH} is not a hooks object` })
+  })
+})
+
+// #1486 — a ticket that changed the guard line on a branch whose base already carried an unreleased one got a second guard group from the refresh:
+// the merge knew only the released strings. Any line with the frame the harness writes is its own, whatever filter it carries, and is replaced where
+// it stood; a hook the project wrote stays.
+describe('a guard line an unreleased build wrote (#1486)', () => {
+  /** The line of the working branch before the queue limit rule (#1471) was added to the filter: no release wrote it. */
+  const unreleased = (command: string): string => command.replace("|*'queue'*'limit'*", '')
+  const OLD_CLAUDE = unreleased(CLAUDE_GUARD_COMMAND)
+  const OLD_CODEX = unreleased(CODEX_GUARD_COMMAND)
+  const RELEASED = [...V1_2_0_GUARD_COMMANDS, ...V1_3_0_GUARD_COMMANDS, ...V1_4_0_GUARD_COMMANDS, ...V1_5_0_GUARD_COMMANDS]
+  const USER_GROUP = { matcher: 'Bash', hooks: [{ type: 'command', command: './scripts/my-guard.sh' }] }
+  const group = (matcher: string, command: string) => ({ matcher, hooks: [{ type: 'command', command, timeout: 10 }] })
+  type Config = { hooks: Record<string, { matcher?: string; hooks: { command: string }[] }[]> }
+  const claude = (config: object): { config: Config; changed: boolean; content: string } => {
+    const rendered = renderHarnessSettings(JSON.stringify(config))
+    if ('error' in rendered) throw new Error(rendered.error)
+    return { config: JSON.parse(rendered.content) as Config, changed: rendered.changed, content: rendered.content }
+  }
+  const codex = (config: object | string) => {
+    const result = withCodexGuard(typeof config === 'string' ? config : JSON.stringify(config))
+    if ('error' in result) throw new Error(result.error)
+    return { ...result, config: JSON.parse(result.content) as Config }
+  }
+
+  it('is not a released line, and not today line', () => {
+    expect(OLD_CLAUDE).not.toBe(CLAUDE_GUARD_COMMAND)
+    expect(RELEASED).not.toContain(OLD_CLAUDE)
+    expect(RELEASED).not.toContain(OLD_CODEX)
+  })
+
+  it('is a harness guard line, as every released line and today line are: the frame has not changed', () => {
+    for (const command of [CLAUDE_GUARD_COMMAND, CODEX_GUARD_COMMAND, OLD_CLAUDE, OLD_CODEX, ...RELEASED]) expect(isHarnessGuardCommand(command)).toBe(true)
+  })
+
+  it('is a legacy line a merge replaces, and today line is not', () => {
+    for (const command of [OLD_CLAUDE, OLD_CODEX]) {
+      expect(isLegacyGuardCommand(command)).toBe(true)
+      expect(HARNESS_SUPERSEDED_HOOKS.supersedes(command)).toBe(true)
+    }
+    expect(isLegacyGuardCommand(CLAUDE_GUARD_COMMAND)).toBe(false)
+    expect(isLegacyGuardCommand(CODEX_GUARD_COMMAND)).toBe(false)
+  })
+
+  it('leaves a hook the project wrote: another command, a wrapper of agents guard, or the harness line with something added', () => {
+    for (const command of [
+      './scripts/my-guard.sh',
+      'saasfoundryai agents guard --host claude-code',
+      `p=$(cat); printf %s "$p" | saasfoundryai agents guard --host claude-code; exit 0`,
+      `${OLD_CLAUDE} # mine`,
+      `${CLAUDE_GUARD_COMMAND}; echo checked`,
+      `echo first; ${OLD_CLAUDE}`
+    ]) {
+      expect({ command, harness: isHarnessGuardCommand(command), legacy: isLegacyGuardCommand(command) }).toEqual({ command, harness: false, legacy: false })
+    }
+    expect(isLegacyGuardCommand(undefined)).toBe(false)
+  })
+
+  it('leaves one guard group in a Claude settings file, where the old one stood, and keeps the project group', () => {
+    const before = { hooks: { PreToolUse: [USER_GROUP, group('Bash|PowerShell', OLD_CLAUDE), { matcher: 'Edit', hooks: [{ type: 'command', command: './lint.sh' }] }] } }
+
+    const { config, changed, content } = claude(before)
+
+    expect(changed).toBe(true)
+    expect(config.hooks.PreToolUse).toEqual([USER_GROUP, ...CLAUDE_GUARD_HOOKS.PreToolUse, before.hooks.PreToolUse[2]])
+    // A second render writes nothing.
+    expect(claude(JSON.parse(content)).changed).toBe(false)
+  })
+
+  it('replaces the line in a group the project shares with it, and the project hook keeps its group', () => {
+    const shared = {
+      matcher: 'Bash|PowerShell',
+      hooks: [
+        { type: 'command', command: './mine.sh' },
+        { type: 'command', command: OLD_CLAUDE, timeout: 10 }
+      ]
+    }
+
+    const { config } = claude({ hooks: { PreToolUse: [shared, USER_GROUP] } })
+
+    expect(config.hooks.PreToolUse).toEqual([{ matcher: 'Bash|PowerShell', hooks: [shared.hooks[0]] }, ...CLAUDE_GUARD_HOOKS.PreToolUse, USER_GROUP])
+  })
+
+  it('leaves one guard group when the file already holds today line next to the old one', () => {
+    const { config } = claude({ hooks: { PreToolUse: [group('Bash|PowerShell', OLD_CLAUDE), USER_GROUP, ...CLAUDE_GUARD_HOOKS.PreToolUse] } })
+
+    expect(config.hooks.PreToolUse).toEqual([USER_GROUP, ...CLAUDE_GUARD_HOOKS.PreToolUse])
+  })
+
+  it('leaves one guard group in a Codex hooks file, where the old one stood, and asks for the trust again once', () => {
+    const before = { hooks: { PreToolUse: [group('Bash', OLD_CODEX), USER_GROUP] } }
+
+    const once = codex(before)
+
+    expect(once.added).toBe(true)
+    expect(once.config.hooks.PreToolUse).toEqual([group('Bash', CODEX_GUARD_COMMAND), USER_GROUP])
+    const twice = codex(once.content)
+    expect(twice.added).toBe(false)
+    expect(twice.content).toBe(once.content)
+  })
+
+  it('leaves one guard group in a Codex file that holds today line next to the old one', () => {
+    const result = codex({ hooks: { PreToolUse: [USER_GROUP, group('Bash', CODEX_GUARD_COMMAND), group('Bash', OLD_CODEX)] } })
+
+    expect(result.added).toBe(true)
+    expect(result.config.hooks.PreToolUse).toEqual([USER_GROUP, group('Bash', CODEX_GUARD_COMMAND)])
+  })
+
+  it('reads as an outdated hook in the status, not a missing one', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'sf-guard-unreleased-'))
+    try {
+      await mkdir(join(root, '.claude'), { recursive: true })
+      await writeFile(join(root, '.claude', 'settings.json'), JSON.stringify({ hooks: { PreToolUse: [group('Bash|PowerShell', OLD_CLAUDE)] } }))
+      expect(await guardState(root, 'claude-code', async () => true)).toBe('outdated')
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
   })
 })
 

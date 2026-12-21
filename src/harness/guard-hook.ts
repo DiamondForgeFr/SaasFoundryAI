@@ -229,10 +229,39 @@ export const V1_5_0_GUARD_COMMANDS: readonly string[] = [
   'p=$(cat); case "$p" in *SF_WORKFLOW_BYPASS_*|*skip-local-ci*|*[Nn][Aa][Tt][Uu][Rr][Ee]*|*addLabels*|*delegation*|*ready*|*merge*|*checkout*|*switch*|*stash*|*\';\'*|*\'&&\'*|*\'||\'*|*\'$(\'*|*\'`\'*|*\'<<\'*|*\'<(\'*|*\'>(\'*|*\'\\n\'*|*\'& \'*|*\'&"\'*|*\'":"(\'*|*\'","-\'*|*\'node -\'*|*\'bun -\'*|*\'python\'*\' -\'*|*\'ruby -\'*|*\'perl -\'*|*\'php -\'*|*\'lua -\'*|*\'osascript\'*|*\'Rscript\'*|*\'deno eval\'*|*\'sh -\'*|*\'eval \'*|*\'| sh\'*|*\'| bash\'*|*\'| zsh\'*|*\'| python\'*|*\'| node\'*|*\'| ruby\'*|*\'| perl\'*|*\'| php\'*|*\'security\'*\'scan\'*|*\'security\'*\'declare\'*) ;; *) exit 0;; esac; d="${CLAUDE_PROJECT_DIR:-.}"; note() { echo "saasfoundryai: $1 cannot run agents guard (exit $2): upgrade saasfoundryai-cli" >&2; g=$(git -C "$d" rev-parse --git-common-dir 2>/dev/null) || return 0; case "$g" in /*) ;; *) g="$d/$g";; esac; f="$g/saasfoundry/capture-errors.jsonl"; mkdir -p "$g/saasfoundry" 2>/dev/null || return 0; [ -f "$f" ] && [ "$(wc -c <"$f")" -gt 65536 ] && return 0; printf \'{"v":1,"at":"%s","host":"codex","event":"PreToolUse","stage":"cli","message":"%s cannot run agents guard (exit %s): upgrade saasfoundryai-cli in the project or on the PATH"}\\n\' "$(date -u +%Y-%m-%dT%H:%M:%S.000Z)" "$(printf %s "$1" | tr -d \'"\\\\\')" "$2" >>"$f" 2>/dev/null; return 0; }; run() { printf %s "$p" | "$@" agents guard --host codex 2>/dev/null || note "$*" $?; exit 0; }; [ -x "$d/node_modules/.bin/saasfoundryai" ] && run "$d/node_modules/.bin/saasfoundryai"; [ -f "$d/bin/sf.js" ] && grep -q \'"name": "saasfoundryai-cli"\' "$d/package.json" 2>/dev/null && [ -f "$d/dist/index.js" ] && run node "$d/bin/sf.js"; command -v saasfoundryai >/dev/null 2>&1 && run saasfoundryai; exit 0'
 ]
 
-/** A guard command an earlier release wrote and a refresh replaces. A hand-edited copy is the project's own and is left. */
+/**
+ * The frame every guard line the harness has written shares (#1486), from v1.2.0 to today: it reads the payload first, its `run` function pipes it to
+ * `agents guard --host <host>`, and it ends on the PATH fallback. Only the filter between them changes from one build to the next. Literals on purpose,
+ * never taken from `GUARD_SCRIPT`: a line an earlier build wrote keeps the frame it was written with, so a change of the frame here would stop the
+ * merge from recognising it. The spec checks that today's commands have this frame too, so a ticket that changes the frame learns it there.
+ */
+const GUARD_LINE_HEAD = 'p=$(cat); '
+const GUARD_LINE_RUN = (host: GuardHost): string => `run() { printf %s "$p" | "$@" agents guard --host ${host} 2>/dev/null`
+const GUARD_LINE_TAIL = '; command -v saasfoundryai >/dev/null 2>&1 && run saasfoundryai; exit 0'
+const GUARD_HOSTS: readonly GuardHost[] = ['claude-code', 'codex']
+
+/**
+ * A guard command the harness wrote, whatever filter it carries (#1486): one a release shipped, or one an unreleased build of the working branch
+ * wrote before this build changed the line. A merge used to know only the released strings, so a ticket that changed the line on a branch whose
+ * base already carried an unreleased one left two guard groups. A command with another frame (a hook the project wrote, or the harness line with
+ * something added after it) is the project's own.
+ */
+export const isHarnessGuardCommand = (command: unknown): boolean =>
+  typeof command === 'string' && command.startsWith(GUARD_LINE_HEAD) && command.endsWith(GUARD_LINE_TAIL) && GUARD_HOSTS.some((host) => command.includes(GUARD_LINE_RUN(host)))
+
+/**
+ * A guard command an earlier release or build wrote and a refresh replaces: a released string, or any harness-written guard line that is not
+ * today's. A hand-edited copy is the project's own and is left.
+ */
 export const isLegacyGuardCommand = (command: unknown): boolean =>
   typeof command === 'string' &&
-  (V1_2_0_GUARD_COMMANDS.includes(command) || V1_3_0_GUARD_COMMANDS.includes(command) || V1_4_0_GUARD_COMMANDS.includes(command) || V1_5_0_GUARD_COMMANDS.includes(command))
+  command !== CLAUDE_GUARD_COMMAND &&
+  command !== CODEX_GUARD_COMMAND &&
+  (V1_2_0_GUARD_COMMANDS.includes(command) ||
+    V1_3_0_GUARD_COMMANDS.includes(command) ||
+    V1_4_0_GUARD_COMMANDS.includes(command) ||
+    V1_5_0_GUARD_COMMANDS.includes(command) ||
+    isHarnessGuardCommand(command))
 
 /** The line only checks a command: a host that waits longer than this has a problem the guard cannot fix. */
 const GUARD_TIMEOUT_SECONDS = 10
@@ -255,7 +284,7 @@ const object = (value: unknown): value is Record<string, unknown> => value !== n
 
 /**
  * The Codex hooks file with the guard hook added to what the project already has there: other hooks and keys are
- * kept, the command an earlier release wrote is replaced (#1228), a repeated render changes nothing. `added` is set
+ * kept, the command an earlier release or build wrote is replaced where it stood (#1228, #1486), a repeated render changes nothing. `added` is set
  * when the hook was not there, or was replaced: Codex runs a project hook only once it is trusted, and trust follows
  * the hook's text, so the developer has to review it (`CODEX_GUARD_TRUST_NOTICE`). A file that is not a hooks
  * object is reported, not rewritten.
@@ -271,11 +300,20 @@ export function withCodexGuard(content: string): { content: string; added: boole
   const legacy = registers(config, 'PreToolUse', isLegacyGuardCommand)
   if (!legacy && registers(config, 'PreToolUse', (command) => command === CODEX_GUARD_COMMAND)) return { content, added: false }
   const hooks = object(config.hooks) ? { ...config.hooks } : {}
-  const groups = (Array.isArray(hooks.PreToolUse) ? (hooks.PreToolUse as HookGroup[]) : [])
-    .map((group) => (Array.isArray(group?.hooks) ? { ...group, hooks: group.hooks.filter((hook) => !isLegacyGuardCommand(hook?.command)) } : group))
-    .filter((group) => !Array.isArray(group?.hooks) || group.hooks.length > 0)
+  // The replaced line's group keeps its place (#1486): the new group goes where the first one that held an earlier guard line stood.
+  const groups: HookGroup[] = []
+  let replacedAt: number | undefined
+  for (const group of Array.isArray(hooks.PreToolUse) ? (hooks.PreToolUse as HookGroup[]) : []) {
+    if (!Array.isArray(group?.hooks)) {
+      groups.push(group)
+      continue
+    }
+    const kept = group.hooks.filter((hook) => !isLegacyGuardCommand(hook?.command))
+    if (kept.length < group.hooks.length) replacedAt ??= groups.length + (kept.length > 0 ? 1 : 0)
+    if (kept.length > 0) groups.push({ ...group, hooks: kept })
+  }
   if (!groups.some((group) => group?.hooks?.some((hook) => hook?.command === CODEX_GUARD_COMMAND)))
-    groups.push({ matcher: CODEX_GUARD_MATCHER, hooks: [{ type: 'command', command: CODEX_GUARD_COMMAND, timeout: GUARD_TIMEOUT_SECONDS }] })
+    groups.splice(replacedAt ?? groups.length, 0, { matcher: CODEX_GUARD_MATCHER, hooks: [{ type: 'command', command: CODEX_GUARD_COMMAND, timeout: GUARD_TIMEOUT_SECONDS }] })
   hooks.PreToolUse = groups
   return { content: `${JSON.stringify({ ...config, hooks }, null, 2)}\n`, added: true }
 }

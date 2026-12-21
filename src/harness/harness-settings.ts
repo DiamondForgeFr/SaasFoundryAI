@@ -140,7 +140,10 @@ export const HARNESS_ASK_COMMANDS: readonly string[] = [
  *
  * - the bare-`sf` capture command the first build wrote (#1035);
  * - the bare `sf status` SessionStart command, which runs whatever `sf` comes first on the PATH (#1103);
- * - the v1.2.0 capture and guard commands, which exited silently when the CLI they reached could not run them (#1228).
+ * - the v1.2.0 capture and guard commands, which exited silently when the CLI they reached could not run them (#1228);
+ * - any guard line the harness wrote that is not today's, released or not, recognised by the frame every one shares (#1486).
+ *
+ * A superseded command's group keeps its place: the merge puts the replacement where it stood.
  */
 export const HARNESS_SUPERSEDED_COMMANDS: readonly ((command: unknown) => boolean)[] = [isLegacyCaptureCommand, isLegacySessionStartCommand, isLegacyGuardCommand]
 
@@ -315,6 +318,60 @@ export async function claudeSettingsRoots(projectDir: string, manifest: SaaSFoun
     roots.push(root)
   }
   return roots
+}
+
+/**
+ * The scaffold templates a generated project starts its `.claude/settings.json` from (#935): each holds the render of a project
+ * with no settings file, which a spec checks.
+ */
+export const SCAFFOLD_SETTINGS_TEMPLATES: readonly string[] = [
+  'scaffolds/overlays/monorepo/root/.claude/settings.json',
+  'scaffolds/blueprints/api/.claude/settings.json',
+  'scaffolds/blueprints/web/.claude/settings.json'
+]
+
+/** The package of the CLI's own repository, the one place the scaffold templates live. */
+const CLI_PACKAGE = 'saasfoundryai-cli'
+
+export interface ScaffoldSettingsResult {
+  /** The templates the sync rewrote (or would rewrite, in a dry run). */
+  written: string[]
+  /** A template that could not be merged: it is left as it is. */
+  warnings: string[]
+}
+
+/**
+ * In the CLI's own repository, bring the scaffold settings templates up to the harness hooks and permissions, the way
+ * `syncHarnessSettings` does for the project's settings (#1486): an earlier guard line is replaced where it stood, a
+ * template with nothing to add is not rewritten. A change of a harness hook used to leave them behind, and the builder
+ * re-rendered them by hand. Any other project has no templates, and nothing is read but its `package.json`.
+ */
+export async function syncScaffoldSettingsTemplates(projectDir: string, { dryRun = false }: { dryRun?: boolean } = {}): Promise<ScaffoldSettingsResult> {
+  const result: ScaffoldSettingsResult = { written: [], warnings: [] }
+  try {
+    const manifest = JSON.parse(await readFile(join(projectDir, 'package.json'), 'utf8')) as { name?: unknown }
+    if (manifest.name !== CLI_PACKAGE) return result
+  } catch {
+    return result
+  }
+  for (const template of SCAFFOLD_SETTINGS_TEMPLATES) {
+    const path = join(projectDir, template)
+    const file = await lstatOrUndefined(path)
+    if (!file) continue
+    if (file.isSymbolicLink() || !file.isFile() || file.nlink > 1) {
+      result.warnings.push(`${template} is a link or not a regular file: left as it is.`)
+      continue
+    }
+    const rendered = renderHarnessSettings(await readFile(path, 'utf8'), { revoke: true })
+    if ('error' in rendered) {
+      result.warnings.push(`${template} ${rendered.error}: left as it is.`)
+      continue
+    }
+    if (!rendered.changed) continue
+    if (!dryRun) await writeSettingsText(path, rendered.content)
+    result.written.push(template)
+  }
+  return result
 }
 
 /** Sync every root the harness keeps settings for. Nothing is written in a dry run. */
