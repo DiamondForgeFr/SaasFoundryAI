@@ -38,8 +38,8 @@ all three surfaces (`srs`, `tickets`, `codeComments`).
   lands on its delivery parent's branch straight from AI Testing to Done (the parent's PR carries the review). Only the developer labels the nature of a ticket. The `update-status` guard enforces
   this — see `.claude/skills/sf-workflow/SKILL.md` "Nature axis" section.
 - **Never bypass the CLI**: use `.claude/skills/sf-workflow/workflow-cli.sh` and `.claude/skills/sf-tool-github-projects/github-projects-cli.sh` — not raw `gh api graphql` mutations
-- **Heavy validation before the PR leaves draft:** run the project's declared local pipeline explicitly during AI Testing and record the results: `molten ci run <branch>` when `.molten/project.json` declares at least one job in `ci.jobs` and `molten ci status` answers (exit 0, 1 or 2), otherwise `npm test` and `npm run test:pre-push`. The local CI must be green on the exact pushed head before the PR leaves draft: `ready-pr` applies that gate and refuses a head without it. Commits only check what they touch, and iterative pushes do
-  not run Docker.
+- **Heavy validation before the PR leaves draft:** run the check the `local-ci-gate` line of `sf status` names and record the results. Local: `molten ci run <branch>` when `.molten/project.json` declares at least one job in `ci.jobs` and `molten ci status` answers (exit 0, 1 or 2), otherwise `npm test` and `npm run test:pre-push`; on GitHub: wait for the forge checks, run no local pipeline. It must be green on the exact pushed head: `ready-pr` refuses a head without it. Commits check only what they touch, and
+  iterative pushes run no Docker.
 - **Commit + push BEFORE moving to AI Testing.** Code must be on remote before any testing phase.
 - **Escape hatches** (`SF_WORKFLOW_BYPASS_*`, `--bypass-srs`, `--skip-local-ci`) are used only when the developer says so, for the cases and with the record listed in
   `.claude/skills/sf-workflow/escape-hatches.md`.

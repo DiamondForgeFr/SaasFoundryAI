@@ -38,6 +38,11 @@ export interface PolicySetDeps {
    * seconds). Absent: nothing is read, and the repository is treated as public for the fork pull requests.
    */
   readFacts?(): Promise<RepositoryFacts>
+  /**
+   * The installed agent instructions that do not say what the recorded placement does (project-relative paths), asked once the manifest holds it:
+   * `sf agents refresh` writes them again (#1418). Absent: nothing is looked at, and nothing is said.
+   */
+  staleInstructions?(): Promise<string[]>
 }
 
 export type PolicySetOutcome = 'written' | 'unchanged' | 'previewed' | 'declined'
@@ -117,14 +122,22 @@ export async function setCiPolicy(params: { root: string; mode: string; resource
   }
 
   const next = nextCiBlock(current, plan)
+  // the instructions an agent reads follow the placement through `sf agents refresh`: say which ones do not yet, whatever was written now
+  // (a failure to look at them is never a failure of the command)
+  const instructionsStale = async (): Promise<string[]> => (deps.staleInstructions === undefined ? [] : await deps.staleInstructions().catch(() => []))
   if (isDeepStrictEqual(next, current)) {
-    if (options.json) deps.out(JSON.stringify(policyJson({ resource, changes: plan.changes, written: false, unchanged: true, forkPullRequests: plan.forkPullRequests }), null, 2))
-    else deps.out('Already the placement; .saasfoundry.json is unchanged.')
+    const stale = await instructionsStale()
+    if (options.json)
+      deps.out(JSON.stringify(policyJson({ resource, changes: plan.changes, written: false, unchanged: true, forkPullRequests: plan.forkPullRequests, instructionsStale: stale }), null, 2))
+    else {
+      deps.out('Already the placement; .saasfoundry.json is unchanged.')
+      if (stale.length > 0) deps.out(staleInstructionsLine(stale))
+    }
     return 'unchanged'
   }
 
-  const show = (written: boolean, refused = false) => {
-    if (options.json) deps.out(JSON.stringify(policyJson({ resource, changes: plan.changes, written, refused, forkPullRequests: plan.forkPullRequests }), null, 2))
+  const show = (written: boolean, refused = false, stale: readonly string[] = []) => {
+    if (options.json) deps.out(JSON.stringify(policyJson({ resource, changes: plan.changes, written, refused, forkPullRequests: plan.forkPullRequests, instructionsStale: stale }), null, 2))
   }
   if (!options.json) deps.out(previewLines(reading, resource, plan.changes, plan.forkPullRequests).join('\n'))
 
@@ -159,7 +172,14 @@ export async function setCiPolicy(params: { root: string; mode: string; resource
   }
 
   await recordCiPolicy({ root, expected: current, next })
-  if (!options.json) deps.out('Recorded in .saasfoundry.json.')
-  show(true)
+  const stale = await instructionsStale()
+  if (!options.json) {
+    deps.out('Recorded in .saasfoundry.json.')
+    if (stale.length > 0) deps.out(staleInstructionsLine(stale))
+  }
+  show(true, false, stale)
   return 'written'
 }
+
+/** What the developer is told when the agent instructions no longer say what the placement does. */
+const staleInstructionsLine = (paths: readonly string[]): string => `The agent instructions follow the placement: run sf agents refresh to update ${paths.join(', ')}.`

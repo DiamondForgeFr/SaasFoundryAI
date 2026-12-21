@@ -532,6 +532,87 @@ describe('sf ci policy set', () => {
     })
   })
 
+  // #1418 (FR-CIP-004, AC-2): the instructions an agent reads follow the placement through `sf agents refresh`; the command says which ones do not yet
+  describe('the agent instructions that follow the placement', () => {
+    const SOLO_DOC = '.claude/skills/sf-workflow/statuses/3-ai-testing.md'
+    const withStale = (stale: string[] | (() => Promise<string[]>)): PolicySetDeps & { asked: string[] } => ({
+      ...deps(false),
+      staleInstructions: typeof stale === 'function' ? stale : async () => stale
+    })
+    const REFRESH = `The agent instructions follow the placement: run sf agents refresh to update ${SOLO_DOC}.`
+
+    it('names the documents the refresh updates, once the placement is recorded', async () => {
+      await writeManifest({ ...base, manifestVersion: 5, ci: DEFAULT_CI })
+      expect(await set('github', { yes: true }, withStale([SOLO_DOC]))).toBe('written')
+      expect(output).toEqual([PREVIEW_ON_GITHUB, 'Recorded in .saasfoundry.json.', REFRESH])
+    })
+
+    it('says it as well when the placement was already the recorded one, since the documents may still lag it', async () => {
+      await writeManifest({ ...base, manifestVersion: 5, ci: DEFAULT_CI })
+      await set('github', { yes: true }, deps(false))
+      output.length = 0
+      expect(await set('github', { yes: true }, withStale([SOLO_DOC]))).toBe('unchanged')
+      expect(output).toEqual(['Already the placement; .saasfoundry.json is unchanged.', REFRESH])
+    })
+
+    it('says nothing when no document lags, or when it was given no way to look', async () => {
+      await writeManifest({ ...base, manifestVersion: 5, ci: DEFAULT_CI })
+      await set('github', { yes: true }, withStale([]))
+      expect(output).toEqual([PREVIEW_ON_GITHUB, 'Recorded in .saasfoundry.json.'])
+      output.length = 0
+      await set('local', { yes: true }, deps(false))
+      expect(output.join('\n')).not.toContain('sf agents refresh')
+    })
+
+    it('lists every document the refresh updates, in the order it found them', async () => {
+      await writeManifest({ ...base, manifestVersion: 5, ci: DEFAULT_CI })
+      await set('github', { yes: true }, withStale([SOLO_DOC, '.claude/skills/sf-workflow/statuses/4-ai-testing.md']))
+      expect(output[output.length - 1]).toBe(`The agent instructions follow the placement: run sf agents refresh to update ${SOLO_DOC}, .claude/skills/sf-workflow/statuses/4-ai-testing.md.`)
+    })
+
+    it('is never a reason for the command to fail: a document that cannot be looked at is not mentioned', async () => {
+      await writeManifest({ ...base, manifestVersion: 5, ci: DEFAULT_CI })
+      expect(
+        await set(
+          'github',
+          { yes: true },
+          withStale(async () => {
+            throw new Error('unreadable')
+          })
+        )
+      ).toBe('written')
+      expect(output).toEqual([PREVIEW_ON_GITHUB, 'Recorded in .saasfoundry.json.'])
+      expect((await manifest()).ci).toEqual(expect.objectContaining({ policy: { mode: 'fixed', resource: 'github' } }))
+    })
+
+    it('never looks before the placement is recorded: a refused or previewed run says nothing of the documents', async () => {
+      await writeManifest({ ...base, manifestVersion: 5, ci: DEFAULT_CI })
+      const lookedAt = jest.fn(async () => [SOLO_DOC])
+      await set('github', { dryRun: true }, { ...deps(false), staleInstructions: lookedAt })
+      const no = deps(true, false)
+      await set('github', {}, { ...no, staleInstructions: lookedAt })
+      expect(lookedAt).not.toHaveBeenCalled()
+      expect(output.join('\n')).not.toContain('sf agents refresh')
+    })
+
+    it('adds them to the JSON as instructionsStale, only when there are some', async () => {
+      await writeManifest({ ...base, manifestVersion: 5, ci: DEFAULT_CI })
+      await set('github', { yes: true, json: true }, withStale([SOLO_DOC]))
+      expect(JSON.parse(output[output.length - 1])).toEqual(expect.objectContaining({ written: true, instructionsStale: [SOLO_DOC] }))
+      output.length = 0
+      await set('local', { yes: true, json: true }, withStale([]))
+      expect(JSON.parse(output[output.length - 1]).instructionsStale).toBeUndefined()
+    })
+
+    it('adds them to the JSON of an unchanged placement too', async () => {
+      await writeManifest({ ...base, manifestVersion: 5, ci: DEFAULT_CI })
+      await set('github', { yes: true, json: true }, deps(false))
+      output.length = 0
+      await set('github', { yes: true, json: true }, withStale([SOLO_DOC]))
+      expect(JSON.parse(output[output.length - 1])).toEqual(expect.objectContaining({ written: false, unchanged: true, instructionsStale: [SOLO_DOC] }))
+    })
+  })
+
   // #1416 (FR-CIP-002): the hard constraints in the preview and in what is written
   describe('the hard constraints', () => {
     const MOVED = 'constraint: secrets-trusted: this work needs secrets, and mac-mini is not trusted; moved from mac-mini'

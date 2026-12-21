@@ -6,6 +6,7 @@ import type { Command } from 'commander'
 import inquirer from 'inquirer'
 
 import { recordQueueLimit } from '../harness/agent-support'
+import { renderCiRulesDocuments } from '../harness/ci-rules'
 import { resolveGitRoot } from '../harness/git-agent-scope'
 import { readCiPlacement } from '../ci/placement'
 import { prReadyGateSummary, resolvePrReadyGate } from '../ci/pr-ready-gate'
@@ -192,7 +193,9 @@ export async function policySetCommand(mode: string, resource: string | undefine
       confirm: async (message) => (await inquirer.prompt([{ type: 'confirm', name: 'accepted', message, default: false }])).accepted === true,
       out: (text) => console.log(text),
       err: (text) => console.error(text),
-      readFacts: () => readRepositoryFacts({ cwd: root })
+      readFacts: () => readRepositoryFacts({ cwd: root }),
+      // the instructions an agent reads follow the placement through `sf agents refresh` (#1418): the manifest holds the placement by now, so read it again
+      staleInstructions: async () => (await renderCiRulesDocuments(root, await readProjectManifest(root))).documents.filter((document) => document.stale).map((document) => document.path)
     }
   )
 }
