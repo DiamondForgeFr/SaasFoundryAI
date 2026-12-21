@@ -242,6 +242,11 @@ conservées pour une nouvelle tentative. Un conflit n'est jamais présenté comm
 un refresh n'est plus nécessaire après une mise à jour pour ce fichier, voir [Capture des délégations et permissions](/fr/cli/sf-update#capture-des-delegations-et-permissions-harness-v5). Les
 commandes n'ajoutent jamais à l'index, ne commitent, ne poussent ni ne changent de branche Git.
 
+Un refresh écrit aussi les étapes de la vérification de pull request prête dans le statut AI testing du skill de workflow (`.claude/skills/sf-workflow/statuses/3-ai-testing.md`, `4-ai-testing.md` en
+équipe) et dans sa copie `.agents`, pour le placement qu'enregistre `ci.placement.prReady` : après [`sf ci policy set`](/fr/cli/sf-ci#politique), c'est l'appel qui fait dire aux instructions qu'une
+vérification placée sur GitHub s'attend et ne se lance pas en local. Seul ce qui se trouve entre les marqueurs `saasfoundry:ci-rules` est réécrit ; le reste du document vous appartient. Un placement
+par défaut (la vérification sur cet ordinateur) écrit le texte que le modèle livre, et un document sans marqueurs reste tel quel et est signalé.
+
 ## Profils d'outils et fournisseurs de modèles
 
 Voici la matrice de prise en charge canonique. Le [guide d'installation](/fr/getting-started/installation) y renvoie chaque point de départ au lieu de recopier le tableau.

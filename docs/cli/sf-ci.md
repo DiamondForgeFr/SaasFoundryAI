@@ -185,6 +185,18 @@ It writes only when you validated that placement:
 The write goes through the same atomic, edit-detecting replacement as the other commands that write the manifest, and keeps every key outside `ci.policy` and `ci.placement`, `ci.overflow` included. If
 `ci` changed between the preview and the write, nothing is written (exit `1`).
 
+**The agent instructions follow the placement.** The AI testing status the agents read holds the steps of the pull-request-ready check between two markers, and they say where the check runs: on
+GitHub, the agent waits for the forge checks and runs no local pipeline. Once the placement is recorded (and when it already was), the command names the installed documents that do not say it yet:
+
+```text
+Recorded in .saasfoundry.json.
+The agent instructions follow the placement: run sf agents refresh to update .claude/skills/sf-workflow/statuses/3-ai-testing.md.
+```
+
+`sf agents refresh` rewrites the steps for the recorded placement, in the project's copy and in the shared one; `sf agents refresh --scope shared` is the call that updates the copy the team shares.
+`--json` lists the documents as `instructionsStale`, a key present only when the list is not empty. The command itself writes none of them, and a document it cannot look at never fails it. What the
+steps say for each placement is under [the pull-request-ready gate](/workflow/github-integration#the-pull-request-ready-gate).
+
 ## Resources
 
 `ci.resources` declares where the CI can run. `github` (the repository's own runners) and `local` (this computer, whichever one drives the ticket) are always resources; their keys only record what is

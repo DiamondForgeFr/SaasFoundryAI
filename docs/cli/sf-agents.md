@@ -227,6 +227,11 @@ enabled.
 `sf update` itself keeps `.claude/settings.json` current (the delegation capture hooks and the permission rules), so a refresh is no longer required after an update for that file; see
 [Delegation capture and permissions](/cli/sf-update#delegation-capture-and-permissions-harness-v5). Commands never stage, commit, push, or change Git branches.
 
+A refresh also writes the steps of the pull-request-ready check in the AI testing status of the workflow skill (`.claude/skills/sf-workflow/statuses/3-ai-testing.md`, `4-ai-testing.md` under Team) and
+in its `.agents` copy, for the placement `ci.placement.prReady` records: after [`sf ci policy set`](/cli/sf-ci#policy), it is the call that makes the instructions say that a check placed on GitHub is
+waited for, not run locally. Only what stands between the `saasfoundry:ci-rules` markers is rewritten; the rest of the document is yours. A placement that is the default (the check on this computer)
+writes the text the template ships, and a document with no markers is left as it is and reported.
+
 ## Tool profiles and model providers
 
 This is the canonical support matrix. The [installation guide](/getting-started/installation) routes each project starting point here rather than copying the table.

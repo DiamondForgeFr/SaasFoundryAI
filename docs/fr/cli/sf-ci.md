@@ -191,6 +191,19 @@ Elle n'écrit que si vous avez validé ce placement :
 L'écriture passe par le même remplacement atomique, qui détecte une modification concurrente, que les autres commandes qui écrivent le manifeste, et garde toute clé hors de `ci.policy` et
 `ci.placement`, `ci.overflow` compris. Si `ci` a changé entre l'aperçu et l'écriture, rien n'est écrit (sortie `1`).
 
+**Les instructions de l'agent suivent le placement.** Le statut AI testing que lisent les agents tient les étapes de la vérification de pull request prête entre deux marqueurs, et elles disent où la
+vérification tourne : sur GitHub, l'agent attend les vérifications du forge et ne lance aucun pipeline local. Une fois le placement enregistré (et quand il l'était déjà), la commande nomme les
+documents installés qui ne le disent pas encore :
+
+```text
+Recorded in .saasfoundry.json.
+The agent instructions follow the placement: run sf agents refresh to update .claude/skills/sf-workflow/statuses/3-ai-testing.md.
+```
+
+`sf agents refresh` réécrit les étapes pour le placement enregistré, dans la copie du projet et dans la copie partagée ; `sf agents refresh --scope shared` est l'appel qui met à jour la copie que
+l'équipe partage. `--json` donne la liste sous `instructionsStale`, une clé présente seulement quand la liste n'est pas vide. La commande n'en écrit aucun elle-même, et un document qu'elle ne peut pas
+examiner ne la fait jamais échouer. Ce que disent les étapes pour chaque placement est sous [la porte de la pull request prête](/fr/workflow/github-integration#la-porte-de-la-pull-request-prete).
+
 ## Ressources
 
 `ci.resources` déclare où la CI peut tourner. `github` (les runners du dépôt) et `local` (cet ordinateur, celui qui conduit le ticket) sont toujours des ressources ; leurs clés n'enregistrent que ce
