@@ -2,6 +2,8 @@ import { copy } from 'fs-extra'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 
+import { renderWorkflowTemplate } from '../ci/workflow-render'
+import type { CiWorkflowPlan } from '../ci/workflow-plan'
 import { lineBranchGlobs } from '../lines/ci-branches'
 import { blueprintsPath } from '../types'
 
@@ -160,7 +162,36 @@ export async function installImpactValidation(targetPath: string, profile: Impac
   }
   await writeFile(packagePath, `${JSON.stringify(packageJson, null, 2)}\n`)
 
-  const workflowTemplate = await readFile(join(VALIDATION_SOURCE, 'test.workflow.yml'), 'utf8')
+  // What a project that chose no place for its checks gets (the legacy render): the builders substitute the branches afterwards. Where the
+  // checks run is applied by `sf ci generate` and by `sf update` (`renderValidationWorkflow`), from the placement the manifest records (#1419).
+  const workflowTemplate = renderWorkflowTemplate(await readValidationWorkflowTemplate())
   await mkdir(join(targetPath, '.github/workflows'), { recursive: true })
   await writeFile(join(targetPath, '.github/workflows/test.yml'), workflowTemplate.replaceAll('{{VALIDATION_PROFILE}}', profile))
+}
+
+/** The template of the GitHub workflow of a generated project, as it is in the package (markers included). */
+export async function readValidationWorkflowTemplate(): Promise<string> {
+  return readFile(join(VALIDATION_SOURCE, 'test.workflow.yml'), 'utf8')
+}
+
+export interface ValidationWorkflowInput {
+  profile: ImpactValidationProfile
+  mainBranch: string
+  workingBranch?: string
+  /** The `workflow` block of the manifest (it names the lines the workflow runs on). */
+  workflow?: unknown
+  /** Where each kind of work runs. Absent, or all on GitHub: the workflow of a project that chose nothing, byte for byte what the builders write. */
+  plan?: CiWorkflowPlan
+}
+
+/**
+ * The `.github/workflows/test.yml` of a generated project, rendered in one go: the profile, the branches and, for a plan that places work off
+ * GitHub-hosted runners, the placement. With no plan it is exactly what `installImpactValidation` and the builders write, so `sf update` and
+ * `sf ci generate` agree with `sf new` on a project that chose nothing.
+ */
+export function renderValidationWorkflow(template: string, { profile, mainBranch, workingBranch, workflow, plan }: ValidationWorkflowInput): string {
+  const placeholders = impactValidationPlaceholders(mainBranch, workingBranch, workflow)
+  let text = renderWorkflowTemplate(template, plan).replaceAll('{{VALIDATION_PROFILE}}', profile)
+  for (const [key, value] of Object.entries(placeholders)) text = text.replaceAll(`{{${key}}}`, () => value)
+  return text
 }

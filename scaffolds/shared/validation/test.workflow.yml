@@ -30,14 +30,18 @@ jobs:
       mode: ${{ steps.classify.outputs.mode }}
       execute: ${{ steps.classify.outputs.execute }}
       full: ${{ steps.classify.outputs.full }}
-      guards: ${{ steps.classify.outputs.guards }}
-      docs: ${{ steps.classify.outputs.docs }}
-      frontend: ${{ steps.classify.outputs.frontend }}
-      backend: ${{ steps.classify.outputs.backend }}
-      shared: ${{ steps.classify.outputs.shared }}
-      harness_scaffold: ${{ steps.classify.outputs.harness_scaffold }}
-      lifecycle: ${{ steps.classify.outputs.lifecycle }}
-      reason_code: ${{ steps.classify.outputs.reason_code }}
+      guards: ${{ steps.classify.outputs.guards }} # @ci:swap guards: ${{ steps.place.outputs.where == 'local' && 'false' || steps.classify.outputs.guards }}
+      docs: ${{ steps.classify.outputs.docs }} # @ci:swap docs: ${{ steps.place.outputs.where == 'local' && 'false' || steps.classify.outputs.docs }}
+      frontend: ${{ steps.classify.outputs.frontend }} # @ci:swap frontend: ${{ steps.place.outputs.where == 'local' && 'false' || steps.classify.outputs.frontend }}
+      backend: ${{ steps.classify.outputs.backend }} # @ci:swap backend: ${{ steps.place.outputs.where == 'local' && 'false' || steps.classify.outputs.backend }}
+      shared: ${{ steps.classify.outputs.shared }} # @ci:swap shared: ${{ steps.place.outputs.where == 'local' && 'false' || steps.classify.outputs.shared }}
+      harness_scaffold: ${{ steps.classify.outputs.harness_scaffold }} # @ci:swap harness_scaffold: ${{ steps.place.outputs.where == 'local' && 'false' || steps.classify.outputs.harness_scaffold }}
+      lifecycle: ${{ steps.classify.outputs.lifecycle }} # @ci:swap lifecycle: ${{ steps.place.outputs.where == 'local' && 'false' || steps.classify.outputs.lifecycle }}
+      reason_code: ${{ steps.classify.outputs.reason_code }} # @ci:swap reason_code: ${{ steps.place.outputs.where == 'local' && 'PLACED_LOCAL' || steps.classify.outputs.reason_code }}
+      # @ci:placed
+      where: ${{ steps.place.outputs.where }}
+      runs_on: ${{ steps.place.outputs.runs_on }}
+      # @ci:end
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -127,6 +131,66 @@ jobs:
             echo "classifier=$classifier"
           } >> "$GITHUB_OUTPUT"
 
+      # @ci:placed
+      - id: place
+        name: Place the validation of this run
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          FORCE_REASON: ${{ steps.resolve.outputs.force_reason }}
+          DEFERRED: ${{ steps.resolve.outputs.deferred }}
+          REPOSITORY: ${{ github.repository }}
+          PR_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          PR_HEAD_FORK: ${{ github.event.pull_request.head.repo.fork }}
+          PLACE_PR_READY: '{{CI_PLACE_PR_READY}}'
+          RUNS_ON_PR_READY: '{{CI_RUNS_ON_PR_READY}}'
+          PLACE_NIGHTLY: '{{CI_PLACE_NIGHTLY}}'
+          RUNS_ON_NIGHTLY: '{{CI_RUNS_ON_NIGHTLY}}'
+          PLACE_RELEASE: '{{CI_PLACE_RELEASE}}'
+          RUNS_ON_RELEASE: '{{CI_RUNS_ON_RELEASE}}'
+        run: |
+          set -euo pipefail
+          # The kind of work this run is: the checks of a pull request or a working branch, the release builds, or the nightly suites.
+          # The merge queue, a manual run and any other event are none of them: they run on GitHub-hosted runners.
+          kind="hosted"
+          case "$EVENT_NAME" in
+            pull_request) kind="prReady" ;;
+            push)
+              kind="prReady"
+              if [[ "$FORCE_REASON" == "RELEASE_EVENT_FULL" ]]; then kind="release"; fi
+              ;;
+            schedule) kind="nightly" ;;
+          esac
+
+          place="github"
+          runs_on='"ubuntu-latest"'
+          case "$kind" in
+            prReady) place="$PLACE_PR_READY"; runs_on="$RUNS_ON_PR_READY" ;;
+            nightly) place="$PLACE_NIGHTLY"; runs_on="$RUNS_ON_NIGHTLY" ;;
+            release) place="$PLACE_RELEASE"; runs_on="$RUNS_ON_RELEASE" ;;
+          esac
+
+          # A pull request leaves GitHub-hosted runners only when it is positively a branch of this repository. A fork, a fork whose repository
+          # was deleted and a pull request that names no origin all stay on GitHub-hosted runners: the origin is never read as "not a fork" by default.
+          if [[ "$EVENT_NAME" == "pull_request" && "$place" != "github" ]]; then
+            if [[ -z "$PR_HEAD_REPO" || "$PR_HEAD_REPO" != "$REPOSITORY" || "$PR_HEAD_FORK" != "false" ]]; then
+              place="github"
+              runs_on='"ubuntu-latest"'
+            fi
+          fi
+
+          # Work placed on this computer, or on a machine an executor drives, is not run here. Only a pull request has local statuses to wait for.
+          deferred="$DEFERRED"
+          if [[ "$place" == "local" && "$EVENT_NAME" != "pull_request" ]]; then deferred="true"; fi
+
+          {
+            echo "where=$place"
+            echo "runs_on=$runs_on"
+            echo "deferred=$deferred"
+          } >> "$GITHUB_OUTPUT"
+          echo "Validation of this run: $kind, placed on $place."
+
+      # @ci:end
       - id: classify
         name: Classify impact from the trusted contract
         shell: bash
@@ -136,7 +200,7 @@ jobs:
           RANGE_MODE: ${{ steps.resolve.outputs.range_mode }}
           FORCE_FULL: ${{ steps.resolve.outputs.force_full }}
           FORCE_REASON: ${{ steps.resolve.outputs.force_reason }}
-          DEFERRED: ${{ steps.resolve.outputs.deferred }}
+          DEFERRED: ${{ steps.resolve.outputs.deferred }} # @ci:swap DEFERRED: ${{ steps.place.outputs.deferred }}
           CLASSIFIER: ${{ steps.resolve.outputs.classifier }}
         run: |
           set -euo pipefail
@@ -181,7 +245,7 @@ jobs:
       (needs.classify.outputs.guards == 'true' || needs.classify.outputs.docs == 'true' ||
        needs.classify.outputs.frontend == 'true' || needs.classify.outputs.backend == 'true' ||
        needs.classify.outputs.shared == 'true' || needs.classify.outputs.harness_scaffold == 'true')
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-latest # @ci:swap runs-on: ${{ fromJSON(needs.classify.outputs.runs_on) }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -217,7 +281,7 @@ jobs:
     name: CI / Lifecycle validation
     needs: classify
     if: needs.classify.outputs.execute == 'true' && needs.classify.outputs.lifecycle == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-latest # @ci:swap runs-on: ${{ fromJSON(needs.classify.outputs.runs_on) }}
     timeout-minutes: 30
     services:
       postgres:
@@ -245,6 +309,66 @@ jobs:
       - name: Lifecycle validation
         run: npm run test:impact:lifecycle
 
+  # @ci:placed
+  local_statuses:
+    name: CI / Local statuses
+    # The validation of this pull request runs on this computer, or on a machine an executor drives, and publishes its verdicts as commit
+    # statuses of the head commit: this job is how GitHub waits for them, and the only thing it runs.
+    needs: classify
+    if: needs.classify.outputs.execute == 'true' && needs.classify.outputs.where == 'local'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      statuses: read
+    steps:
+      - name: Wait for the local CI statuses of the head commit
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        env:
+          REQUIRED_STATUSES: '{{CI_LOCAL_STATUSES_JSON}}'
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        with:
+          script: |
+            const required = JSON.parse(process.env.REQUIRED_STATUSES);
+            const sha = process.env.HEAD_SHA;
+            if (!Array.isArray(required) || required.length === 0 || !/^[0-9a-f]{40}$/.test(sha)) {
+              core.setFailed('Missing local CI statuses or head commit.');
+              return;
+            }
+            const deadline = Date.now() + 80 * 60 * 1000;
+            while (Date.now() < deadline) {
+              let statuses;
+              try {
+                statuses = await github.paginate('GET /repos/{owner}/{repo}/commits/{ref}/statuses', { ...context.repo, ref: sha, per_page: 100 });
+              } catch (error) {
+                // A 4xx is a failure to read, never a green check; a 5xx or a network error is tried again at the next poll.
+                const status = typeof error?.status === 'number' ? error.status : null;
+                if (status !== null && status < 500) {
+                  core.setFailed(`GitHub API call failed with HTTP ${status}, not retried: ${String(error?.message).split('\n')[0].slice(0, 200)}`);
+                  return;
+                }
+                core.warning(`GitHub API call failed (${status === null ? 'network error' : `HTTP ${status}`}), trying again in 15s.`);
+                await new Promise(resolve => setTimeout(resolve, 15000));
+                continue;
+              }
+              // The API lists the newest status of a context first.
+              const latest = new Map();
+              for (const entry of statuses) if (!latest.has(entry.context)) latest.set(entry.context, entry.state);
+              const failed = required.filter(name => ['failure', 'error'].includes(latest.get(name)));
+              if (failed.length > 0) {
+                core.setFailed(`The local CI failed on ${sha}: ${failed.join(', ')}.`);
+                return;
+              }
+              const waiting = required.filter(name => latest.get(name) !== 'success');
+              if (waiting.length === 0) {
+                core.info(`The local CI is green on ${sha}.`);
+                return;
+              }
+              core.info(`Waiting for the local CI statuses of ${sha}: ${waiting.join(', ')}.`);
+              await new Promise(resolve => setTimeout(resolve, 15000));
+            }
+            core.setFailed(`Timed out waiting for the local CI statuses of ${sha}. Run the local CI on this head, then re-run this job.`);
+
+  # @ci:end
   required_gate:
     name: CI / Required gate
     # Start immediately so a former draft success cannot satisfy branch protection
@@ -329,7 +453,7 @@ jobs:
 
   validation_result:
     name: CI / Validation result
-    needs: [classify, validate, lifecycle]
+    needs: [classify, validate, lifecycle] # @ci:swap needs: [classify, validate, lifecycle, local_statuses]
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -351,6 +475,10 @@ jobs:
           LIFECYCLE_RESULT: ${{ needs.lifecycle.result }}
           MODE: ${{ needs.classify.outputs.mode }}
           REASON_CODE: ${{ needs.classify.outputs.reason_code }}
+          # @ci:placed
+          WHERE: ${{ needs.classify.outputs.where }}
+          LOCAL_STATUSES_RESULT: ${{ needs.local_statuses.result }}
+          # @ci:end
         run: |
           set -euo pipefail
           failed=0
@@ -387,6 +515,18 @@ jobs:
 
           expect_result "impact validation" "$validate_expected" "$VALIDATE_RESULT"
           expect_result "lifecycle validation" "$lifecycle_expected" "$LIFECYCLE_RESULT"
+          # @ci:placed
+          case "$WHERE" in
+            github|runner|local) ;;
+            *)
+              echo "Malformed placement output: $WHERE"
+              failed=1
+              ;;
+          esac
+          local_expected="false"
+          if [[ "$EXECUTE" == "true" && "$WHERE" == "local" ]]; then local_expected="true"; fi
+          expect_result "local statuses" "$local_expected" "$LOCAL_STATUSES_RESULT"
+          # @ci:end
 
           echo "Mode: $MODE — reason: $REASON_CODE"
           if [[ "$failed" -ne 0 ]]; then

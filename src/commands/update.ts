@@ -92,6 +92,7 @@ import {
   type SelectedAgentInstructionsSummary
 } from '../installers/agent-topology'
 import type { AgentInstructionsPreview } from '../harness/agent-instructions'
+import { renderPlacedWorkflows } from '../ci/definitions'
 import { renderTechnicalStack } from '../renderers/technical-stack.renderer'
 import { readLivePackageIdentity } from '../utils/package-identity'
 import { legacyRenderSettings, readLiveRenderSettings, sameRenderSettings, type RenderSettings } from '../utils/live-render-settings'
@@ -598,6 +599,10 @@ export async function regenerateInTempDir(
     }
 
     await renderTechnicalStack({ targetDir: projectDir, config, ports, externalEffects: false })
+
+    // Where the checks run follows the placement the manifest records: the workflow is rendered the way `sf ci generate` renders it (#1419),
+    // so a project that chose a place for its checks is not offered the default workflow back as a template update.
+    await renderPlacedWorkflows({ projectRoot: projectDir, manifest, liveRoot })
 
     // Re-run skills installer
     const apiPath = manifest.structure === 'monorepo' ? 'apps/api' : `apps/${manifest.projectName}-api`

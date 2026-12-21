@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from 'node:util'
 
 import { isObject, orList } from './config-issue'
+import type { DefinitionsStatus } from './generate'
 import { contextOf, type RepositoryFacts } from './repo-context'
 import { nextCiBlock, planFixedPolicy, readCiPlacement, unplacedRemediation } from './placement'
 import { CiPlacementError, readProjectManifest, recordCiPolicy } from './placement-record'
@@ -43,6 +44,8 @@ export interface PolicySetDeps {
    * `sf agents refresh` writes them again (#1418). Absent: nothing is looked at, and nothing is said.
    */
   staleInstructions?(): Promise<string[]>
+  /** Where the CI definitions stand against the placement just written, so that the developer is told to generate them (#1419). Absent: nothing is said. */
+  definitions?(): Promise<DefinitionsStatus | undefined>
 }
 
 export type PolicySetOutcome = 'written' | 'unchanged' | 'previewed' | 'declined'
@@ -136,8 +139,23 @@ export async function setCiPolicy(params: { root: string; mode: string; resource
     return 'unchanged'
   }
 
-  const show = (written: boolean, refused = false, stale: readonly string[] = []) => {
-    if (options.json) deps.out(JSON.stringify(policyJson({ resource, changes: plan.changes, written, refused, forkPullRequests: plan.forkPullRequests, instructionsStale: stale }), null, 2))
+  const show = (written: boolean, refused = false, stale: readonly string[] = [], definitions?: DefinitionsStatus) => {
+    if (options.json)
+      deps.out(
+        JSON.stringify(
+          policyJson({
+            resource,
+            changes: plan.changes,
+            written,
+            refused,
+            forkPullRequests: plan.forkPullRequests,
+            instructionsStale: stale,
+            ...(definitions ? { definitions: definitions.state } : {})
+          }),
+          null,
+          2
+        )
+      )
   }
   if (!options.json) deps.out(previewLines(reading, resource, plan.changes, plan.forkPullRequests).join('\n'))
 
@@ -177,7 +195,10 @@ export async function setCiPolicy(params: { root: string; mode: string; resource
     deps.out('Recorded in .saasfoundry.json.')
     if (stale.length > 0) deps.out(staleInstructionsLine(stale))
   }
-  show(true, false, stale)
+  // The CI definitions follow the placement (#1419): the policy is written, so say whether the workflow no longer matches it. Nothing is written for it.
+  const definitions = await deps.definitions?.()
+  if (!options.json) for (const line of definitions?.lines ?? []) deps.out(line)
+  show(true, false, stale, definitions)
   return 'written'
 }
 
