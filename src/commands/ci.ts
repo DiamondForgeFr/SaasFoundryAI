@@ -8,12 +8,13 @@ import inquirer from 'inquirer'
 import { recordQueueLimit } from '../harness/agent-support'
 import { renderCiRulesDocuments } from '../harness/ci-rules'
 import { resolveGitRoot } from '../harness/git-agent-scope'
+import { definitionsStatus, generateCiDefinitions, type GenerateOptions } from '../ci/generate'
 import { readCiPlacement } from '../ci/placement'
 import { prReadyGateSummary, resolvePrReadyGate } from '../ci/pr-ready-gate'
 import { CiPlacementError, readProjectManifest } from '../ci/placement-record'
 import { issueLines, placementJson, placementLines, resourcesJsonView, resourcesLines } from '../ci/placement-view'
 import { setCiPolicy, type PolicySetOptions } from '../ci/policy-set'
-import { contextOf, readRepositoryFacts } from '../ci/repo-context'
+import { contextOf, readRepositoryFacts, type RepositoryFacts } from '../ci/repo-context'
 import { QUEUE_LIMIT_DEFAULT, QUEUE_LIMIT_MAX, QUEUE_LIMIT_MIN, readQueueLimit, type QueueLimitReading } from '../ci/queue-limit'
 import { gitOutput, isQueueStage, QUEUE_STAGES, QueueError, queueDirFor, queueStatus, runQueued, systemQueueHost, type QueueDeps, type QueueStage } from '../ci/queue'
 
@@ -186,6 +187,9 @@ export async function resourcesListCommand(options: { json?: boolean } = {}): Pr
 /** `sf ci policy set fixed <resource>`: preview the placement, then record it when the developer validated it (`--yes`, or the prompt). */
 export async function policySetCommand(mode: string, resource: string | undefined, options: PolicySetOptions = {}): Promise<void> {
   const root = await checkoutRoot()
+  // GitHub is asked once: the placement is previewed with what it answers, and the definitions are compared with the same facts
+  let facts: Promise<RepositoryFacts> | undefined
+  const readFacts = () => (facts ??= readRepositoryFacts({ cwd: root }))
   await setCiPolicy(
     { root, mode, resource, options },
     {
@@ -193,11 +197,19 @@ export async function policySetCommand(mode: string, resource: string | undefine
       confirm: async (message) => (await inquirer.prompt([{ type: 'confirm', name: 'accepted', message, default: false }])).accepted === true,
       out: (text) => console.log(text),
       err: (text) => console.error(text),
-      readFacts: () => readRepositoryFacts({ cwd: root }),
+      readFacts,
       // the instructions an agent reads follow the placement through `sf agents refresh` (#1418): the manifest holds the placement by now, so read it again
-      staleInstructions: async () => (await renderCiRulesDocuments(root, await readProjectManifest(root))).documents.filter((document) => document.stale).map((document) => document.path)
+      staleInstructions: async () => (await renderCiRulesDocuments(root, await readProjectManifest(root))).documents.filter((document) => document.stale).map((document) => document.path),
+      // the policy is written by then: a definition that cannot be compared is not worth failing the command for
+      definitions: () => definitionsStatus({ root }, { readFacts }).catch(() => undefined)
     }
   )
+}
+
+/** `sf ci generate [--dry-run] [--json]`: write the CI definitions the placement gives (the GitHub workflow), or show what would change. */
+export async function generateCommand(options: GenerateOptions = {}): Promise<void> {
+  const root = await checkoutRoot()
+  await generateCiDefinitions({ root, options }, { out: (text) => console.log(text), readFacts: () => readRepositoryFacts({ cwd: root }) })
 }
 
 /** Register `sf ci` and its verbs. */
@@ -216,6 +228,11 @@ export function registerCiCommands(ci: Command): Command {
     .option('--dry-run', 'Show the placement and write nothing')
     .option('--json', 'Output the versioned preview and result')
     .action((mode: string, resource: string | undefined, options: PolicySetOptions) => runCiCli('sf ci policy set', () => policySetCommand(mode, resource, options)))
+  ci.command('generate')
+    .description('Write the CI definitions the placement gives: the GitHub workflow carries only the validation placed on GitHub (a workflow you edited is never overwritten)')
+    .option('--dry-run', 'Show what would change and write nothing')
+    .option('--json', 'Output the versioned report')
+    .action((options: GenerateOptions) => runCiCli('sf ci generate', () => generateCommand(options)))
   const resources = ci.command('resources').description('The resources the CI can run on (GitHub, this computer, the machines you lend)')
   resources
     .command('list')

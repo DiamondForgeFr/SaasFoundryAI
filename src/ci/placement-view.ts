@@ -203,6 +203,8 @@ export function policyJson(params: {
   forkPullRequests?: PlacedKind | null
   unplaced?: readonly CiKind[]
   instructionsStale?: readonly string[]
+  /** Where the generated CI definitions stand against the placement just written (`sf ci generate` brings them up to date), #1419. */
+  definitions?: string
 }): Record<string, unknown> {
   return {
     policyVersion: POLICY_VERSION,
@@ -213,6 +215,7 @@ export function policyJson(params: {
     ...(params.unchanged ? { unchanged: true } : {}),
     ...(params.refused ? { refused: true } : {}),
     ...(params.unplaced !== undefined && params.unplaced.length > 0 ? { unplaced: params.unplaced } : {}),
-    ...(params.instructionsStale !== undefined && params.instructionsStale.length > 0 ? { instructionsStale: params.instructionsStale } : {})
+    ...(params.instructionsStale !== undefined && params.instructionsStale.length > 0 ? { instructionsStale: params.instructionsStale } : {}),
+    ...(params.definitions !== undefined ? { definitions: params.definitions } : {})
   }
 }
