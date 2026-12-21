@@ -240,6 +240,11 @@ sets it), and the gate reads it, so the rule and the refusal always name the che
 | A machine an executor drives (`via` absent, or `executor`)                | The same statuses                                       | The executor published it from that machine (`ran on <label>`)                 | The machine and the command that runs the jobs there                     |
 | `github`, or a machine registered as a self-hosted runner (`via: runner`) | The required status checks of the base branch on GitHub | GitHub reports it green for the exact head, and a run that validated it        | The placement, the check and `gh workflow run <workflow> --ref <branch>` |
 
+**The workflow of GitHub follows the same placement.** The workflow the harness generates (`.github/workflows/test.yml`) carries only the validation that the placement puts on GitHub, and
+`sf ci generate` writes it ([Definitions](/cli/sf-ci#definitions)). With the check on this computer or on a machine an executor drives, GitHub runs none of it and the job `CI / Local statuses` waits
+for the statuses the gate reads; with `github`, or a machine registered as a self-hosted runner, GitHub validates and the gate reads its required checks. A check is never in both places, and a pull
+request from a fork is always validated on GitHub-hosted runners.
+
 **The gate asks the reader of the placement, not the manifest alone.** The manifest keeps the value that was recorded, and the reader (`sf ci placement --json`) is the one that applies the constraints
 of the CI to it. The script runs that command whenever `.saasfoundry.json` has a `ci` block (with none, the check runs where it ran before the placement existed, and nothing is asked). While the
 reader reports that the recorded placement of the check no longer holds against the constraints (a machine that stopped being trusted, a check that no resource can take: a `state` issue of

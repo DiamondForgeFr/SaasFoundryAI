@@ -5,7 +5,8 @@ Où s'exécute chaque sorte de travail de CI, et les suites de tests complètes 
 `sf ci placement`, `sf ci policy set` et `sf ci resources list` disent où tourne la CI du projet : les tests de l'agent pendant qu'il code, la vérification « PR prête », les suites complètes de nuit
 et les builds de release, chacun sur GitHub, sur cet ordinateur ou sur une machine que vous prêtez. Le choix est le vôtre et il est enregistré dans `.saasfoundry.json` : le changer plus tard ne
 demande pas de réécrire des workflows à la main. Trois contraintes dures le gardent sûr quel que soit votre choix : les PR d'un fork restent sur GitHub, les secrets ne vont que là où ils peuvent
-aller, et un travail ne tourne que sur une plateforme où il existe. Voir [Placement](#placement), [Contraintes](#contraintes), [Politique](#politique) et [Ressources](#ressources).
+aller, et un travail ne tourne que sur une plateforme où il existe. `sf ci generate` écrit ensuite le workflow GitHub à partir de ce placement, de sorte qu'une vérification tourne à un seul endroit et
+jamais à deux. Voir [Placement](#placement), [Contraintes](#contraintes), [Politique](#politique), [Définitions](#definitions) et [Ressources](#ressources).
 
 Plusieurs agents construisent des tickets en même temps, chacun dans son worktree du même clone. Chacun lance les suites complètes à la fin de son test IA, et deux ou trois suites complètes sur un
 même ordinateur se disputent chaque cœur et se ralentissent mutuellement. `sf ci queue` fait attendre les exécutions dans une file : au plus N vont en même temps dans le clone, la validation locale
@@ -16,6 +17,7 @@ lourde avant les suites, premier arrivé premier servi dans chaque étape.
 ```bash
 sf ci placement [--json]
 sf ci policy set fixed <resource> [--yes] [--dry-run] [--json]
+sf ci generate [--dry-run] [--json]
 sf ci resources list [--json]
 sf ci queue run [--ticket <n>] [--stage local-ci|suites] [--wait <minutes>] [--no-wait] [--no-reuse] -- <command...>
 sf ci queue status [--json]
@@ -26,14 +28,15 @@ sf ci queue limit <n|default>
 
 ## Les verbes
 
-| Verbe            | Ce qu'il fait                                                                                                                                                               | Permission pour un agent                                          |
-| ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------- |
-| `placement`      | Affiche, pour chaque sorte de travail, la ressource où il tourne et pourquoi, avec la contrainte qui l'a déplacé. `--json` donne la même chose sous forme d'objet versionné | Autorisé                                                          |
-| `policy set`     | Montre le placement qu'une politique donne, contraintes appliquées, et écrit `ci.policy` et `ci.placement` dans `.saasfoundry.json` une fois que vous l'avez validé         | Demande, et le hook de garde refuse l'exécution réelle à un agent |
-| `resources list` | Liste GitHub, cet ordinateur et les machines que vous prêtez, avec ce que chacune engage. `--json` donne la même chose sous forme d'objet versionné                         | Autorisé                                                          |
-| `queue run`      | Attend un créneau, lance la commande, libère le créneau et sort avec le code de la commande                                                                                 | Demande : elle lance n'importe quelle commande                    |
-| `queue status`   | Affiche la limite et son origine, les occupants, la file dans l'ordre et les dernières exécutions vertes. `--json` donne la même chose sous forme d'objet versionné         | Autorisé                                                          |
-| `queue limit`    | Enregistre N dans `modules.harness.tests.maxConcurrentFullRuns` de `.saasfoundry.json`. `default` retire la clé, ce qui signifie une exécution à la fois                    | Demande, et le hook de garde la refuse à un agent délégué         |
+| Verbe            | Ce qu'il fait                                                                                                                                                                | Permission pour un agent                                          |
+| ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------- |
+| `placement`      | Affiche, pour chaque sorte de travail, la ressource où il tourne et pourquoi, avec la contrainte qui l'a déplacé. `--json` donne la même chose sous forme d'objet versionné  | Autorisé                                                          |
+| `policy set`     | Montre le placement qu'une politique donne, contraintes appliquées, et écrit `ci.policy` et `ci.placement` dans `.saasfoundry.json` une fois que vous l'avez validé          | Demande, et le hook de garde refuse l'exécution réelle à un agent |
+| `generate`       | Écrit le workflow GitHub que le placement donne, et met de côté dans un fichier annexe ce que vous avez modifié à la main. `--dry-run` montre le changement sans rien écrire | Demande : elle écrit des fichiers du projet                       |
+| `resources list` | Liste GitHub, cet ordinateur et les machines que vous prêtez, avec ce que chacune engage. `--json` donne la même chose sous forme d'objet versionné                          | Autorisé                                                          |
+| `queue run`      | Attend un créneau, lance la commande, libère le créneau et sort avec le code de la commande                                                                                  | Demande : elle lance n'importe quelle commande                    |
+| `queue status`   | Affiche la limite et son origine, les occupants, la file dans l'ordre et les dernières exécutions vertes. `--json` donne la même chose sous forme d'objet versionné          | Autorisé                                                          |
+| `queue limit`    | Enregistre N dans `modules.harness.tests.maxConcurrentFullRuns` de `.saasfoundry.json`. `default` retire la clé, ce qui signifie une exécution à la fois                     | Demande, et le hook de garde la refuse à un agent délégué         |
 
 ## Placement
 
@@ -204,6 +207,66 @@ The agent instructions follow the placement: run sf agents refresh to update .cl
 l'équipe partage. `--json` donne la liste sous `instructionsStale`, une clé présente seulement quand la liste n'est pas vide. La commande n'en écrit aucun elle-même, et un document qu'elle ne peut pas
 examiner ne la fait jamais échouer. Ce que disent les étapes pour chaque placement est sous [la porte de la pull request prête](/fr/workflow/github-integration#la-porte-de-la-pull-request-prete).
 
+## Définitions
+
+`sf ci generate` écrit les définitions de CI que le placement donne. Cette version en génère une : le workflow GitHub du harnais, `.github/workflows/test.yml` (celui de chaque dépôt d'un multirepo).
+Il ne porte que la validation que le placement met sur GitHub, de sorte qu'une vérification est à un seul endroit. Un projet sans pile technique n'a pas ce workflow, et la commande le dit.
+`.molten/project.json` reste le vôtre : la génération le lit (c'est de là que viennent les statuts que le workflow attend) et ne l'écrit jamais.
+
+Trois des quatre sortes de travail ont quelque chose à exécuter sur GitHub : la vérification « PR prête » (les PR, la merge queue et les pushs sur les branches de travail), les suites complètes de
+nuit (la planification hebdomadaire) et les builds de release (les pushs sur la branche principale, sur une branche `rc-*` et sur un tag). Les tests de l'agent pendant qu'il code n'ont pas
+d'équivalent sur GitHub. Pour chacune, le workflow fait ce que dit le placement :
+
+| La sorte est placée sur                                           | Le workflow                                                                                                                                                         |
+| ----------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `github`, ou rien de choisi                                       | Lance la validation sur des runners hébergés par GitHub, exactement comme avant l'existence du placement (le fichier est octet pour octet celui que `sf new` écrit) |
+| Une machine enregistrée comme runner auto-hébergé (`via: runner`) | Lance les jobs lourds sur `self-hosted` et le label de la machine ; la classification tourne toujours sur des runners hébergés par GitHub                           |
+| `local`, ou une machine qu'un exécuteur pilote                    | N'en lance rien. Un job nommé `CI / Local statuses` attend les statuts de commit que la CI locale publie sur la tête de la PR (voir plus bas)                       |
+
+**Un projet qui n'a pas choisi continue de valider sur GitHub.** Un placement qui n'enregistre rien, ou seulement le défaut, est rendu comme le workflow l'a toujours été. C'est le choix qui le change
+: `sf ci policy set fixed local` transforme la validation de GitHub en attente des statuts locaux, et `sf ci policy set fixed github` rend le workflow par défaut (et la porte cesse de demander des
+statuts locaux).
+
+**Qui attend quoi.** Pour une PR placée sur cet ordinateur, le job `CI / Local statuses` attend, jusqu'à 80 minutes, que chaque statut que la porte exige soit un succès sur le commit de tête : ceux de
+`workflow.localCi.requiredStatuses`, sinon les statuts `local-<job>` de `.molten/project.json`, sinon `AI testing / Local CI` (les trois mêmes sources que
+[la porte « PR prête »](/fr/workflow/github-integration#la-porte-de-la-pull-request-prete)). Un statut en échec ou en erreur le fait échouer aussitôt, et c'est le statut le plus récent d'un contexte
+qui compte. Les statuts sont écrits dans le workflow au moment de la génération : après `sf workflow set-local-ci` ou un changement des jobs Molten, relancez `sf ci generate`.
+`CI / Validation result`, que `CI / Required gate` attend, échoue quand un job de validation a tourné pour un travail placé ailleurs (il tournerait deux fois), quand le job des statuts n'a pas tourné
+pour un travail placé sur cet ordinateur, et quand le lieu du run n'en est pas un qu'il connaît. Une PR en brouillon reporte la validation comme toujours ; un push sur une branche de travail, ou un
+run planifié, dont la sorte est placée sur cet ordinateur ne lance rien sur GitHub, puisqu'il n'y a pas de statut local à attendre sur un commit fusionné ou sur une planification.
+
+**Ce qui ne quitte jamais les runners hébergés par GitHub.** La classification, la merge queue (un commit qui n'existe que là, et qui peut porter le code d'un fork), un run manuel
+(`workflow_dispatch`, qui est aussi la façon dont `gh workflow run` valide une tête) et toute PR qui n'est pas **positivement** une branche de ce dépôt : le workflow lit
+`github.event.pull_request.head.repo.fork` et le nom complet du dépôt de tête, et un fork, un fork dont le dépôt a été supprimé et une PR qui ne nomme aucune origine tournent tous sur des runners
+hébergés par GitHub, quoi que dise `ci.placement.prReady`. Cette condition est une ceinture de sécurité, pas un mur : une PR exécute la copie du workflow qu'elle porte, un fork peut donc modifier
+`runs-on` lui-même. C'est pourquoi un runner auto-hébergé appartient à un dépôt privé : `sf ci generate` refuse d'en écrire un tant que GitHub dit que le dépôt est public, et avertit quand la
+visibilité n'a pas pu être lue. Un runner macOS ou Windows ne peut pas démarrer le conteneur de service PostgreSQL du job de cycle de vie, et un runner Linux a besoin de Docker : le rapport le dit.
+
+**Elle refuse, et n'écrit rien, tant que le placement n'est pas valide.** La génération lit le placement comme le fait `sf ci placement --json` et s'arrête (code `2`, avec ce qui l'arrête et comment
+le corriger) tant que cette lecture signale une valeur invalide, une clé que le manifeste ne porte jamais, ou un problème `state` (un placement enregistré qu'une contrainte refuse maintenant, une
+sorte qu'aucune ressource ne peut prendre). Elle revérifie aussi chaque lieu contre les contraintes, de sorte qu'une sorte qui a besoin de secrets n'est jamais écrite sur une ressource que les
+contraintes refusent, quoi que dise le manifeste, et elle refuse une CI locale dont les statuts ne peuvent pas être lus, ou qui n'en déclare aucun.
+
+**Elle n'écrase jamais ce que vous avez modifié.** Un workflow qui diffère de celui que le harnais a enregistré (`fileHashes`), ou que le manifeste n'a jamais suivi, est laissé tel quel : la version
+que le placement rend va dans `.github/workflows/test.yml.saasfoundry.new`, et le rapport la nomme. Un fichier absent n'est pas recréé (`sf update` le restaure), et un fichier qui résout hors du
+projet est laissé. Ce qui est écrit sur place devient la base de `sf update`, qui rend le même workflow à partir du placement : un projet qui a choisi un lieu ne se voit pas reproposer le défaut.
+`sf update` revient au workflow par défaut, jamais à une machine prêtée, quand le placement ne peut pas devenir un workflow.
+
+`sf ci policy set` dit, une fois la politique écrite, si le workflow ne correspond plus à celle-ci (`The CI definitions follow the placement: run sf ci generate ...`), et `--json` porte
+`"definitions": "outdated"`, `"current"`, `"refused"` ou `"none"`. Elle n'écrit aucun workflow elle-même : générer est une seconde étape, visible.
+
+Après `sf ci policy set fixed local --yes`, elle affiche ceci, puis un avertissement sur ce que GitHub ne valide plus (la sortie reste en anglais) :
+
+```text
+CI definitions, from the placement (what the GitHub workflow runs):
+  pull-request-ready check  this computer (not in the workflow)
+  nightly full suites       this computer (not in the workflow)
+  release builds            this computer (not in the workflow)
+GitHub waits for these commit statuses on the pull request: AI testing / Local CI
+
+.github/workflows/test.yml: written
+```
+
 ## Ressources
 
 `ci.resources` déclare où la CI peut tourner. `github` (les runners du dépôt) et `local` (cet ordinateur, celui qui conduit le ticket) sont toujours des ressources ; leurs clés n'enregistrent que ce
@@ -353,12 +416,12 @@ la signalent. C'est documenté dans [le système de workflow](../guide/workflow-
 
 ## Codes de sortie
 
-| Code | Signification                                                                                                                                                                                                                                                                 |
-| ---- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `N`  | Le code de sortie propre de la commande, transmis par `queue run`                                                                                                                                                                                                             |
-| `75` | Aucun créneau à temps (`--wait`), ou aucun libre avec `--no-wait` : les occupants sont nommés, et une nouvelle tentative garde la place                                                                                                                                       |
-| `2`  | `policy set` a dit non volontairement : une ressource non déclarée, un mode qui n'est pas `fixed`, un bloc `ci` qui n'est pas valide, une sorte qu'aucune ressource ne peut prendre, ou un placement que personne n'a validé (pas de `--yes`, et pas de terminal ou `--json`) |
-| `1`  | La commande ne peut pas servir : pas un checkout Git, pas de `.saasfoundry.json` ou pas du JSON, un répertoire de file non inscriptible, un argument invalide, pas de commande après `--`, ou un bloc `ci` modifié depuis l'aperçu                                            |
+| Code | Signification                                                                                                                                                                                                                                                                                                                                           |
+| ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `N`  | Le code de sortie propre de la commande, transmis par `queue run`                                                                                                                                                                                                                                                                                       |
+| `75` | Aucun créneau à temps (`--wait`), ou aucun libre avec `--no-wait` : les occupants sont nommés, et une nouvelle tentative garde la place                                                                                                                                                                                                                 |
+| `2`  | `policy set` a dit non volontairement : une ressource non déclarée, un mode qui n'est pas `fixed`, un bloc `ci` qui n'est pas valide, une sorte qu'aucune ressource ne peut prendre, ou un placement que personne n'a validé (pas de `--yes`, et pas de terminal ou `--json`) ; `generate` a refusé : le placement n'est pas valide, rien n'a été écrit |
+| `1`  | La commande ne peut pas servir : pas un checkout Git, pas de `.saasfoundry.json` ou pas du JSON, un répertoire de file non inscriptible, un argument invalide, pas de commande après `--`, ou un bloc `ci` modifié depuis l'aperçu                                                                                                                      |
 
 `sf ci placement` et `sf ci resources list` sortent avec `0` même quand le bloc a des problèmes : le défaut est lu et les problèmes sont affichés.
 
@@ -377,6 +440,16 @@ sf ci policy set fixed github --dry-run
 ```bash
 # L'enregistrer, une fois le placement ci-dessus lu (cet ordinateur est `local`)
 sf ci policy set fixed github --yes
+```
+
+```bash
+# Ce que deviendrait le workflow pour le placement, sans rien écrire
+sf ci generate --dry-run
+```
+
+```bash
+# Écrire le workflow GitHub que le placement donne (un workflow modifié à la main va dans un fichier annexe .saasfoundry.new)
+sf ci generate
 ```
 
 ```bash

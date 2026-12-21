@@ -125,6 +125,11 @@ Path filters do not decide whether the workflow exists. The classifier always ru
 The workflow runs on a push, a pull request and a merge group into the working branch, the main branch and every line: `rc-*`, `milestone/**` and `stream/**`, derived from `workflow.branchNaming`. A
 pull request into a line is a ready pull request like any other: selective, with a three-dot diff from its base, so the checks the project requires are reported on it.
 
+**Where the workflow runs the checks follows the placement.** A project that has not chosen where its checks run gets the workflow above, on GitHub-hosted runners. `sf ci generate` writes the workflow
+for a project that did (`ci.placement`, see [`sf ci`](/cli/sf-ci#definitions)): the validation placed on this computer or on a machine an executor drives is replaced by a job that waits for the commit
+statuses of the local CI, and the validation placed on a self-hosted runner runs there. The classification, the merge queue, a manual run and every pull request that is not a branch of the repository
+stay on GitHub-hosted runners.
+
 For pull requests and merge groups, GitHub Actions loads the classifier from the trusted base commit. A pull request cannot weaken its own classification rules and then use those weaker rules to skip
 tests. The first rollout into a repository without the classifier deliberately runs full.
 
