@@ -988,8 +988,9 @@ que borne le garde (une ligne écrite pour faire grossir la lecture n'est pas lu
 
 `sf ci queue limit <n|default>` enregistre `modules.harness.tests.maxConcurrentFullRuns`, le nombre d'exécutions complètes des tests qu'un clone accepte à la fois : combien d'exécutions cet ordinateur
 accepte, c'est au développeur de le dire, et un agent délégué qui l'augmenterait lèverait la limite à laquelle il est tenu. Pour un agent délégué, le hook le refuse, comme il refuse les autres choix
-qui reviennent au développeur (`sf ci policy set`), et il nomme `sf ci queue status` pour voir qui détient les créneaux. `sf ci queue limit --help`, `sf ci queue status` et `sf ci queue run …` sont
-permis, de même que la session et le développeur dans le checkout principal.
+qui reviennent au développeur (`sf ci policy set`, et `sf ci generate`, qui écrit le workflow GitHub à partir de ce placement : `--dry-run` et `--help` restent permis), et il nomme
+`sf ci queue status` pour voir qui détient les créneaux. `sf ci queue limit --help`, `sf ci queue status` et `sf ci queue run …` sont permis, de même que la session et le développeur dans le checkout
+principal.
 
 ### Le checkout principal
 

@@ -930,9 +930,9 @@ and what it read before is still refused).
 ### The limit of the queue
 
 `sf ci queue limit <n|default>` records `modules.harness.tests.maxConcurrentFullRuns`, the number of full test runs a clone takes at once: how many runs this computer takes is the developer's to say,
-and a delegated agent that raised it would lift the limit it is held to. For a delegated agent the hook refuses it, as it refuses the other choices that are the developer's (`sf ci policy set`), and
-it names `sf ci queue status` to see who holds the slots. `sf ci queue limit --help`, `sf ci queue status` and `sf ci queue run …` are allowed, and so are the session and the developer in the primary
-checkout.
+and a delegated agent that raised it would lift the limit it is held to. For a delegated agent the hook refuses it, as it refuses the other choices that are the developer's (`sf ci policy set`, and
+`sf ci generate`, which writes the GitHub workflow from that placement: `--dry-run` and `--help` stay allowed), and it names `sf ci queue status` to see who holds the slots.
+`sf ci queue limit --help`, `sf ci queue status` and `sf ci queue run …` are allowed, and so are the session and the developer in the primary checkout.
 
 ### The primary checkout
 
