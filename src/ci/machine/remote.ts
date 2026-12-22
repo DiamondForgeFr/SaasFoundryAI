@@ -55,12 +55,21 @@ export const STREAM_OUTPUT_CAP = 256 * 1024
 export const STDERR_CAP = 4 * 1024
 
 /**
- * The command the machine receives: `/bin/sh` reads the script, whatever the login shell is (fish and csh do not read POSIX). The script is a constant
- * of this release (`probes.ts`) and holds no single quote, which the spec of the catalogue checks, so that it needs no escaping.
+ * The locale the script runs under, whatever the developer's configuration sends: `~/.ssh/config` often says `SendEnv LANG LC_*` and most sshd accept
+ * it, and a machine that has another locale installed then answers `{ 8,17 8,86 9,47 }` to `sysctl -n vm.loadavg`, `0,0` to `ps`, and a localised date
+ * and a 12-hour clock to `sar`: none of that is read by a parser written for the C locale. `env` sets it for the script itself, so that it holds
+ * whatever the session carried (and in any login shell, which `NAME=value command` does not: csh does not read it). `S_TIME_FORMAT=ISO` makes `sar`
+ * print its date as `YYYY-MM-DD`.
+ */
+export const REMOTE_LOCALE: readonly string[] = ['LC_ALL=C', 'LANG=C', 'S_TIME_FORMAT=ISO']
+
+/**
+ * The command the machine receives: `/bin/sh` reads the script, whatever the login shell is (fish and csh do not read POSIX), under the locale above.
+ * The script is a constant of this release (`probes.ts`) and holds no single quote, which the spec of the catalogue checks, so that it needs no escaping.
  */
 export function remoteCommand(script: string): string {
   if (script.includes("'")) throw new Error('A remote script holds no single quote: it is wrapped in single quotes.')
-  return `exec /bin/sh -c '${script}'`
+  return `exec env ${REMOTE_LOCALE.join(' ')} /bin/sh -c '${script}'`
 }
 
 /**
@@ -114,8 +123,11 @@ export function classifyStderr(text: string): RemoteFailure {
 /** Decodes what a session wrote. A byte that is not UTF-8 becomes U+FFFD, so that nothing downstream sees an invalid string. */
 export const decodeOutput = (bytes: Uint8Array): string => new TextDecoder('utf-8', { fatal: false }).decode(bytes)
 
-/** The environment of `ssh`: what it needs to find its configuration and the agent, and nothing else (no token of the developer's session). */
-export const SSH_ENV_KEYS: readonly string[] = ['PATH', 'HOME', 'USER', 'LOGNAME', 'SSH_AUTH_SOCK', 'TMPDIR', 'LANG', 'LC_ALL']
+/**
+ * The environment of `ssh`: what it needs to find its configuration and the agent, and nothing else (no token of the developer's session, and not the
+ * developer's locale, which a `SendEnv` of the configuration would forward to the machine; the locale of the script is `REMOTE_LOCALE`).
+ */
+export const SSH_ENV_KEYS: readonly string[] = ['PATH', 'HOME', 'USER', 'LOGNAME', 'SSH_AUTH_SOCK', 'TMPDIR']
 
 export function sshEnv(source: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {}

@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process'
 import type { ChildProcess } from 'node:child_process'
 import { EventEmitter } from 'node:events'
 
@@ -7,6 +8,7 @@ import {
   createSshRunner,
   decodeOutput,
   isSshAlias,
+  REMOTE_LOCALE,
   remoteCommand,
   SSH_ALIAS_RULE,
   SSH_ENV_KEYS,
@@ -126,8 +128,27 @@ describe('the arguments of ssh', () => {
   })
 
   it('wraps the script for /bin/sh, so that the login shell of the account does not read it', () => {
-    expect(remoteCommand('nproc')).toBe("exec /bin/sh -c 'nproc'")
+    expect(remoteCommand('nproc')).toBe("exec env LC_ALL=C LANG=C S_TIME_FORMAT=ISO /bin/sh -c 'nproc'")
     expect(() => remoteCommand("nproc'; rm -rf /; '")).toThrow(/single quote/)
+  })
+
+  it('fixes the locale of the script itself, so that no decimal comma, 12-hour clock or localised date reaches a parser', () => {
+    expect([...REMOTE_LOCALE]).toEqual(['LC_ALL=C', 'LANG=C', 'S_TIME_FORMAT=ISO'])
+    expect(remoteCommand('nproc').startsWith(`exec env ${REMOTE_LOCALE.join(' ')} /bin/sh -c '`)).toBe(true)
+  })
+
+  // The command is read by the login shell of the account (any POSIX shell, here /bin/sh), which `exec`s `env`, which sets the locale for the script
+  // whatever the environment of the session was: a configuration that sends `LANG` or `LC_*` (`SendEnv`, accepted by `AcceptEnv` on most distributions)
+  // changes nothing. On a machine that has French installed, `sysctl -n vm.loadavg` prints `{ 8,17 8,86 9,47 }`, `ps` prints `0,0`, and `sar` changes its
+  // date and its clock: with the locale forced, none of that reaches a parser.
+  const posixOnly = process.platform === 'win32' ? it.skip : it
+  posixOnly('runs the script under the C locale even when the session carries a French one', () => {
+    const { stdout, status } = spawnSync('/bin/sh', ['-c', remoteCommand('echo "$LC_ALL:$LANG:$S_TIME_FORMAT"')], {
+      encoding: 'utf8',
+      env: { PATH: process.env.PATH, LC_ALL: 'fr_FR.UTF-8', LANG: 'fr_FR.UTF-8', LC_NUMERIC: 'fr_FR.UTF-8' }
+    })
+    expect(status).toBe(0)
+    expect(stdout.trim()).toBe('C:C:ISO')
   })
 
   it('refuses a script that is not made of the read-only commands, before anything is started', () => {
@@ -159,7 +180,12 @@ describe('the environment of ssh', () => {
   })
 
   it("lists its keys, none of which is a credential of the developer's session", () => {
-    expect([...SSH_ENV_KEYS]).toEqual(['PATH', 'HOME', 'USER', 'LOGNAME', 'SSH_AUTH_SOCK', 'TMPDIR', 'LANG', 'LC_ALL'])
+    expect([...SSH_ENV_KEYS]).toEqual(['PATH', 'HOME', 'USER', 'LOGNAME', 'SSH_AUTH_SOCK', 'TMPDIR'])
+  })
+
+  it("does not carry the developer's locale: ssh forwards LANG and LC_* to the machine when its configuration says so", () => {
+    const env = sshEnv({ PATH: '/usr/bin', HOME: '/home/example', LANG: 'fr_FR.UTF-8', LC_ALL: 'fr_FR.UTF-8', LC_NUMERIC: 'fr_FR.UTF-8', LC_TIME: 'fr_FR.UTF-8' })
+    expect(Object.keys(env).sort()).toEqual(['HOME', 'PATH'])
   })
 })
 
