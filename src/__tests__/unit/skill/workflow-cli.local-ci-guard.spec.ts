@@ -5,6 +5,8 @@ import { tmpdir } from 'os'
 import path from 'path'
 import { promisify } from 'util'
 
+import { declaredContract, githubContract, stubDeclares } from '../../helpers/board-contract'
+
 const execFileP = promisify(execFile)
 
 const REPO_ROOT = path.resolve(__dirname, '../../../..')
@@ -49,8 +51,10 @@ async function buildSandbox(prListPayload: string, options: SandboxOptions = {})
 
   const labels = ['complexity: low', ...(options.natureLabel ? [`nature:${options.natureLabel}`] : [])]
   const labelsBlock = labels.map((l) => `printf '%s\\n' '${l}'`).join('\n    ')
+  // The adapter declares the contract of the real GitHub one; a jira one declares the required core and no pull request command (#1503)
+  const contract = tool === 'jira' ? declaredContract() : githubContract()
   const toolShim = `#!/bin/bash
-printf '%s\\n' "$*" >> '${toolLogPath}'
+${stubDeclares(contract)}printf '%s\\n' "$*" >> '${toolLogPath}'
 case "$1" in
   get-labels)
     ${labelsBlock}
