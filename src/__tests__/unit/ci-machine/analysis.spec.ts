@@ -432,6 +432,8 @@ describe('the proposal', () => {
     expect(propose(input({ census: census({ runtime: ['node'] }) })).lowPriority).toBe(false)
     expect(propose(input({ containers: { docker: { state: 'running', count: 1, images: ['x'], otherImages: 0 }, podman: input().containers.podman } })).lowPriority).toBe(true)
     expect(propose(input({ containers: { docker: { state: 'unreadable', count: 0, images: [], otherImages: 0 }, podman: input().containers.podman } })).lowPriority).toBe(false)
+    // a daemon that answers and lists no container serves nothing
+    expect(propose(input({ containers: { docker: { state: 'running', count: 0, images: [], otherImages: 0 }, podman: input().containers.podman } })).lowPriority).toBe(false)
   })
 
   it('records as a commitment that the manifest reader accepts as it is', () => {

@@ -1,5 +1,5 @@
 import { plainText } from '../../lines/render'
-import { proposedCommitment, type AnalysisFailure, type AnalysisOutcome, type AnalysisReport, type NotReadReason, type Proposal } from './analysis'
+import { containersRun, proposedCommitment, type AnalysisFailure, type AnalysisOutcome, type AnalysisReport, type NotReadReason, type Proposal } from './analysis'
 import { HOSTING_SIGNAL_LABELS } from './hosting'
 import { SERVICE_CATEGORIES, type ContainerReading, type ServiceCategory } from './parse'
 
@@ -130,7 +130,7 @@ export function analysisLines(outcome: AnalysisOutcome): string[] {
     const line = containersLine(label, reading)
     if (line !== null) lines.push(line)
   }
-  if (SERVICE_CATEGORIES.every((category) => report.services.found[category].length === 0) && report.containers.docker.state !== 'running')
+  if (SERVICE_CATEGORIES.every((category) => report.services.found[category].length === 0) && !containersRun(report.containers))
     lines.push('  No web server, database, container or runtime of the usual ones was found.')
   if (report.services.other > 0) lines.push(`  ${report.services.other} other processes or services, not named.`)
   if (report.listening !== null)
