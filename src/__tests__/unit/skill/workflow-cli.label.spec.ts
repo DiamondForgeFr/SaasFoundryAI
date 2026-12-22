@@ -5,6 +5,8 @@ import { tmpdir } from 'os'
 import path from 'path'
 import { promisify } from 'util'
 
+import { type BoardContract, declaredContract, stubDeclares } from '../../helpers/board-contract'
+
 const execFileP = promisify(execFile)
 
 const CLI = path.resolve(__dirname, '../../../../.claude/skills/sf-workflow/workflow-cli.sh')
@@ -18,7 +20,7 @@ interface Sandbox {
 }
 
 /** A project whose board tool logs what it is asked and answers `ensure-label` with FAKE_ENSURE_LABEL (default `created`). */
-async function buildSandbox(tool: string): Promise<Sandbox> {
+async function buildSandbox(tool: string, contract?: BoardContract): Promise<Sandbox> {
   const dir = mkdtempSync(path.join(tmpdir(), 'sf-wfcli-label-'))
   const toolDir = path.join(dir, `.claude/skills/sf-tool-${tool}`)
   const toolLogPath = path.join(dir, 'tool-calls.log')
@@ -28,7 +30,7 @@ async function buildSandbox(tool: string): Promise<Sandbox> {
   writeFileSync(
     toolPath,
     `#!/bin/bash
-printf '%s\\n' "$*" >> '${toolLogPath}'
+${stubDeclares(contract)}printf '%s\\n' "$*" >> '${toolLogPath}'
 case "$1" in
   ensure-label) echo "\${FAKE_ENSURE_LABEL:-created}"; exit "\${FAKE_ENSURE_EXIT:-0}" ;;
   *) exit 0 ;;
@@ -113,15 +115,16 @@ describe('workflow-cli.sh label ensure (#1437)', () => {
 
   describe('an adapter that cannot create labels', () => {
     beforeEach(async () => {
-      sandbox = await buildSandbox('jira')
+      // an adapter that declares the required core and no `label` capability
+      sandbox = await buildSandbox('jira', declaredContract())
     })
 
-    it('refuses with exit 2, naming the adapter and what is supported, and asks the tool nothing', async () => {
+    it('refuses with exit 2, naming the adapter and the command its capabilities leave out, and asks the tool nothing', async () => {
       const res = await runCli(['label', 'ensure', 'stream:skylode'], sandbox)
 
       expect(res.code).toBe(2)
       expect(res.stderr).toContain("The 'jira' adapter does not implement labels yet")
-      expect(res.stderr).toContain('Supported today: github-projects')
+      expect(res.stderr).toContain("do not declare 'ensure-label'")
       expect(readLog(sandbox.toolLogPath)).toEqual([])
     })
   })

@@ -3,6 +3,7 @@ import { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'fs'
 import path from 'path'
 import { promisify } from 'util'
 
+import { type BoardContract, declaredContract, githubContract, stubDeclares } from '../../helpers/board-contract'
 import { linesRepo, type LinesRepo } from '../../helpers/lines-git-fixture'
 
 const execFileP = promisify(execFile)
@@ -75,7 +76,8 @@ interface Box {
   cleanup: () => void
 }
 
-function box(tool = 'github-projects'): Box {
+/** `contract`: what the adapter declares (#1503). The GitHub one by default; a tool without milestones declares the required core alone. */
+function box(tool = 'github-projects', contract: BoardContract = githubContract()): Box {
   const fixture = linesRepo()
   const dir = fixture.dir
   const data = path.join(dir, 'fake-data')
@@ -88,7 +90,7 @@ function box(tool = 'github-projects'): Box {
   writeFileSync(
     toolScript,
     `#!/bin/bash
-data='${data}'
+${stubDeclares(contract)}data='${data}'
 echo "$*" >> "$data/tool-calls.log"
 case "$1" in
   get-labels)
@@ -515,7 +517,7 @@ describe('workflow-cli base-branch: the line a ticket starts from (#1434)', () =
 
     it('a tool that has no milestones still finds the stream by its label, and asks for no milestone', async () => {
       b.cleanup()
-      b = box('linear')
+      b = box('linear', declaredContract())
       b.fixture.pushed('stream/skylode')
       b.manifest({ lines: { streams: [{ ...STREAM, milestones: ['Skylode alpha'] }] } })
       b.labels('stream: skylode')

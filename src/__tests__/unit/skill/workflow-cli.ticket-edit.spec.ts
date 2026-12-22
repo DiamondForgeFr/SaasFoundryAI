@@ -4,6 +4,8 @@ import { mkdir, rm, writeFile, chmod } from 'fs/promises'
 import { tmpdir } from 'os'
 import path from 'path'
 
+import { type BoardContract, declaredContract, stubDeclares } from '../../helpers/board-contract'
+
 // #1057 — `workflow-cli.sh` routes `get-ticket`, `edit-ticket` and `comment` to the board CLI, and refuses them,
 // exit 2, for an adapter that cannot read a ticket back before rewriting it.
 const REPO_ROOT = path.resolve(__dirname, '../../../..')
@@ -36,8 +38,11 @@ interface Sandbox {
   cleanup: () => Promise<void>
 }
 
-/** A project whose workflow tool is `tool`, with a shim CLI that records what it was asked and what it read on stdin. */
-async function sandbox(tool: string): Promise<Sandbox> {
+/**
+ * A project whose workflow tool is `tool`, with a shim CLI that records what it was asked and what it read on stdin. The shim declares
+ * `contract` (#1503): the one of the real GitHub adapter unless the spec gives another.
+ */
+async function sandbox(tool: string, contract?: BoardContract): Promise<Sandbox> {
   const dir = mkdtempSync(path.join(tmpdir(), 'sf-wfcli-ticket-'))
   const toolDir = path.join(dir, `.claude/skills/sf-tool-${tool}`)
   const toolLog = path.join(dir, 'tool-calls.log')
@@ -46,7 +51,7 @@ async function sandbox(tool: string): Promise<Sandbox> {
   await writeFile(path.join(dir, '.saasfoundry.json'), JSON.stringify({ workflow: { tool, projectUrl: 'https://github.com/orgs/FakeOrg/projects/42', workingBranch: 'develop' } }))
 
   const shim = path.join(toolDir, `${tool}-cli.sh`)
-  await writeFile(shim, `#!/bin/bash\nprintf '%s\\n' "$*" >> '${toolLog}'\ncat >> '${stdinLog}'\nexit 0\n`)
+  await writeFile(shim, `#!/bin/bash\n${stubDeclares(contract)}printf '%s\\n' "$*" >> '${toolLog}'\ncat >> '${stdinLog}'\nexit 0\n`)
   await chmod(shim, 0o755)
 
   return { dir, toolLog, stdinLog, cleanup: () => rm(dir, { recursive: true, force: true }) }
@@ -94,15 +99,28 @@ describe('workflow-cli.sh get-ticket, edit-ticket and comment', () => {
     expect(usage.stdout).toContain('edit-ticket <ticket> [--title <t>] [--body-file <f|->]')
   })
 
+  // #1503 — reading a ticket back, rewriting it and commenting are part of the required core of the adapter contract: an adapter whose
+  // `capabilities` leave one of them out is refused whole, with exit 2, and is asked nothing but its capabilities
   describe.each(['jira', 'linear', 'notion'])('an adapter that cannot read a ticket back (%s)', (tool) => {
     it.each(['get-ticket', 'edit-ticket', 'comment'])('refuses %s, exit 2, and calls nothing', async (command) => {
-      const other = await sandbox(tool)
+      const other = await sandbox(tool, declaredContract({ without: [command] }))
       try {
         const res = await runIn(other.dir, [command, '1057', '-'])
         expect(res.code).toBe(2)
-        expect(res.stderr).toContain(`does not implement ${command}`)
-        expect(res.stderr).toContain('Supported today: github-projects')
+        expect(res.stderr).toContain(`The '${tool}' adapter does not declare ${command}`)
         expect(res.stdout).toBe('')
+        expect(read(other.toolLog)).toBe('')
+      } finally {
+        await other.cleanup()
+      }
+    })
+
+    it('refuses an adapter that declares no contract at all, the same way', async () => {
+      const other = await sandbox(tool, { contract: 1, commands: [], optional: {} })
+      try {
+        const res = await runIn(other.dir, ['get-ticket', '1057', '-'])
+        expect(res.code).toBe(2)
+        expect(res.stderr).toContain('does not declare')
         expect(read(other.toolLog)).toBe('')
       } finally {
         await other.cleanup()

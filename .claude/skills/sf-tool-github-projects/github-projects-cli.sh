@@ -4341,6 +4341,67 @@ ${MILESTONE_ACK_MARKER} released with ${open} open — ${acknowledge}" >/dev/nul
 }
 
 # ───────────────────────────────────────────────────────────────────────────
+# The adapter contract (#1503)
+# ───────────────────────────────────────────────────────────────────────────
+
+# `capabilities [--json]`: what this adapter implements, declared, so that workflow-cli.sh never has to guess it.
+#
+# An adapter that lacks a command used to answer "Unknown command" with exit 1, which is also the exit code of a failed
+# read, and the guards of workflow-cli.sh let a failed read through: on a tool without `get-labels` they were absent.
+# workflow-cli.sh now asks this command once and refuses, with exit 2, an adapter that does not answer it, one that does
+# not declare every required command, and any command the adapter does not declare. See .claude/docs/exit-codes.md.
+#
+#   contract   the version of this declaration; workflow-cli.sh reads one version and refuses another
+#   commands   the required core: the commands the workflow layer calls without asking, the guards read through them
+#   optional   capabilities, each with the commands it adds; an adapter that declares none of them is still a board
+#
+# Local on purpose: no .saasfoundry.json, no gh, no network, so that being offline never reads as "no contract". It
+# always prints JSON (--json is accepted for symmetry with the other reads). A spec keeps this list equal to the
+# commands of the usage below and to what workflow-cli.sh requires.
+cmd_capabilities() {
+  local arg
+  for arg in "$@"; do
+    if [ "$arg" != "--json" ]; then
+      echo -e "${ERR_RED}capabilities: unknown argument ${arg}${ERR_NC}" >&2
+      echo "Usage: $0 capabilities [--json]" >&2
+      exit 1
+    fi
+  done
+  cat <<'JSON'
+{
+  "contract": 1,
+  "commands": [
+    "status",
+    "update-status",
+    "get-labels",
+    "get-issue-type",
+    "get-parent",
+    "list-incomplete-children",
+    "comment",
+    "create-ticket",
+    "create-subtask",
+    "create-epic",
+    "add-to-project",
+    "link-subtask",
+    "unlink-subtask",
+    "set-complexity",
+    "get-ticket",
+    "edit-ticket",
+    "inspect-srs-tickets",
+    "list"
+  ],
+  "optional": {
+    "milestone": ["milestone"],
+    "ui": ["set-ui", "clear-ui", "record-ui-validation", "get-ui-validation"],
+    "label": ["ensure-label"],
+    "issue-types": ["ensure-issue-types", "assign-type", "delete-issue-type"],
+    "pull-request": ["create-pr", "ready-pr", "draft-pr", "local-ci-gate"]
+  }
+}
+JSON
+}
+
+# ───────────────────────────────────────────────────────────────────────────
 # Router
 # ───────────────────────────────────────────────────────────────────────────
 
@@ -4353,6 +4414,8 @@ print_usage() {
   echo ""
   echo "Available commands:"
   echo "  help | --help | -h                       Print this usage"
+  echo "  capabilities [--json]                    The contract this adapter declares: its version, the required commands and the optional"
+  echo "                                           capabilities (what workflow-cli.sh reads once; local, it asks neither gh nor the network)"
   echo "  create-ticket <story|task|issue> <title> [--body-file <f>] [--complexity <c>] [--nature <n>] [--milestone <m>] [--ui]"
   echo "                [--internal | --drafting <new|update>]"
   echo "                                           Create a top-level ticket on the board in Backlog, typed and labelled"
@@ -4415,6 +4478,7 @@ print_usage() {
 
 case "$COMMAND" in
   help | --help | -h) print_usage ;;
+  capabilities)       cmd_capabilities "$@" ;;
   create-subtask)     cmd_create_subtask "$@" ;;
   create-epic)        cmd_create_epic "$@" ;;
   create-ticket)      cmd_create_ticket "$@" ;;
@@ -4456,7 +4520,7 @@ case "$COMMAND" in
     ;;
   *)
     echo -e "${RED}Error: Unknown command '${COMMAND}'${NC}"
-    echo "Available: help, create-ticket, create-subtask, create-epic, comment, status, update-status, add-to-project, set-complexity, get-complexity, get-labels, ensure-label, set-ui, clear-ui, record-ui-validation, get-ui-validation, list-incomplete-children, inspect-srs-tickets, link-subtask, unlink-subtask, get-parent, get-issue-type, get-ticket, edit-ticket, create-pr, ready-pr, draft-pr, local-ci-gate, list, cache-clear, ensure-issue-types, assign-type, delete-issue-type, milestone"
+    echo "Available: help, capabilities, create-ticket, create-subtask, create-epic, comment, status, update-status, add-to-project, set-complexity, get-complexity, get-labels, ensure-label, set-ui, clear-ui, record-ui-validation, get-ui-validation, list-incomplete-children, inspect-srs-tickets, link-subtask, unlink-subtask, get-parent, get-issue-type, get-ticket, edit-ticket, create-pr, ready-pr, draft-pr, local-ci-gate, list, cache-clear, ensure-issue-types, assign-type, delete-issue-type, milestone"
     exit 1
     ;;
 esac

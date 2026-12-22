@@ -4,6 +4,8 @@ import { mkdir, rm, writeFile, chmod } from 'fs/promises'
 import { tmpdir } from 'os'
 import path from 'path'
 
+import { type BoardContract, declaredContract, stubDeclares } from '../../helpers/board-contract'
+
 const REPO_ROOT = path.resolve(__dirname, '../../../..')
 const CLI = path.resolve(REPO_ROOT, '.claude/skills/sf-workflow/workflow-cli.sh')
 const BASH = '/bin/bash'
@@ -32,8 +34,11 @@ interface Sandbox {
   cleanup: () => Promise<void>
 }
 
-/** A project whose workflow tool is `tool`, with a shim CLI that records what it was asked to do. */
-async function sandbox(tool: string): Promise<Sandbox> {
+/**
+ * A project whose workflow tool is `tool`, with a shim CLI that records what it was asked to do. The shim declares `contract` (#1503): the one
+ * of the real GitHub adapter unless the spec gives another, and the question `capabilities` is answered before the shim logs anything.
+ */
+async function sandbox(tool: string, contract?: BoardContract): Promise<Sandbox> {
   const dir = mkdtempSync(path.join(tmpdir(), 'sf-wfcli-ms-'))
   const toolDir = path.join(dir, `.claude/skills/sf-tool-${tool}`)
   const toolLog = path.join(dir, 'tool-calls.log')
@@ -41,7 +46,7 @@ async function sandbox(tool: string): Promise<Sandbox> {
   await writeFile(path.join(dir, '.saasfoundry.json'), JSON.stringify({ workflow: { tool, projectUrl: 'https://github.com/orgs/FakeOrg/projects/42', workingBranch: 'develop' } }))
 
   const shim = path.join(toolDir, `${tool}-cli.sh`)
-  await writeFile(shim, `#!/bin/bash\nprintf '%s\\n' "$*" >> '${toolLog}'\nexit 0\n`)
+  await writeFile(shim, `#!/bin/bash\n${stubDeclares(contract)}printf '%s\\n' "$*" >> '${toolLog}'\nexit 0\n`)
   await chmod(shim, 0o755)
 
   return { dir, toolLog, cleanup: () => rm(dir, { recursive: true, force: true }) }
@@ -171,12 +176,12 @@ describe('workflow-cli.sh milestone', () => {
     it('exits 2 — refused on purpose, not broken', async () => {
       // exit-codes.md: 2 is "the CLI said no on purpose". A caller can tell that apart from
       // a failure and route the user somewhere, which exit 1 would not allow.
-      const jira = await sandbox('jira')
+      const jira = await sandbox('jira', declaredContract())
       try {
         const res = await runIn(jira.dir, ['milestone', 'list'])
         expect(res.code).toBe(2)
         expect(res.stderr).toContain('does not implement milestones')
-        expect(res.stderr).toContain('Supported today: github-projects')
+        expect(res.stderr).toContain("do not declare 'milestone'")
         expect(logOf(jira)).toBe('')
       } finally {
         await jira.cleanup()
@@ -184,7 +189,7 @@ describe('workflow-cli.sh milestone', () => {
     })
 
     it('refuses `open-tickets` the same way: a tool with no milestones has no open ticket of a milestone to read (#1436)', async () => {
-      const jira = await sandbox('jira')
+      const jira = await sandbox('jira', declaredContract())
       try {
         const res = await runIn(jira.dir, ['milestone', 'open-tickets', 'v1.6.0', '--json'])
         expect(res.code).toBe(2)
@@ -197,7 +202,7 @@ describe('workflow-cli.sh milestone', () => {
     })
 
     it('still validates arguments first, so the message is about the tool and not the typo', async () => {
-      const jira = await sandbox('jira')
+      const jira = await sandbox('jira', declaredContract())
       try {
         const res = await runIn(jira.dir, ['milestone', 'create'])
         expect(res.code).toBe(1)

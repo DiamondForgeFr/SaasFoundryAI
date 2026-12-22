@@ -5,6 +5,8 @@ import { tmpdir } from 'os'
 import path from 'path'
 import { promisify } from 'util'
 
+import { type BoardContract, declaredContract, stubDeclares } from '../../helpers/board-contract'
+
 const execFileP = promisify(execFile)
 
 const REPO_ROOT = path.resolve(__dirname, '../../../..')
@@ -30,7 +32,7 @@ interface Sandbox {
  * fail), FAKE_TICKET_STATUS (the board status of the ticket). Every call to the tool is logged, and `gh` lists one
  * pull request of ticket 42, a draft when FAKE_PR_DRAFT is set.
  */
-async function buildSandbox(options: { statuses: { name: string }[]; tool?: string }): Promise<Sandbox> {
+async function buildSandbox(options: { statuses: { name: string }[]; tool?: string; contract?: BoardContract }): Promise<Sandbox> {
   const tool = options.tool ?? 'github-projects'
   const dir = mkdtempSync(path.join(tmpdir(), 'sf-wfcli-ui-'))
   const toolDir = path.join(dir, `.claude/skills/sf-tool-${tool}`)
@@ -46,8 +48,9 @@ async function buildSandbox(options: { statuses: { name: string }[]; tool?: stri
     })
   )
 
+  // The adapter declares the contract of the real GitHub one, unless the spec gives it another (#1503)
   const toolShim = `#!/bin/bash
-printf '%s\\n' "$*" >> '${toolLogPath}'
+${stubDeclares(options.contract)}printf '%s\\n' "$*" >> '${toolLogPath}'
 case "$1" in
   status)
     printf '{"ticket":42,"title":"t","state":"OPEN","status":"%s","labels":[]}\\n' "\${FAKE_TICKET_STATUS:-AI testing}"
@@ -364,7 +367,8 @@ describe('sf-workflow CLI — UI mockup guard (#1305)', () => {
 
   describe('a workflow tool that cannot read the record', () => {
     beforeEach(async () => {
-      sandbox = await buildSandbox({ statuses: SOLO_STATUSES, tool: 'jira' })
+      // an adapter that declares the required core and no `ui` capability
+      sandbox = await buildSandbox({ statuses: SOLO_STATUSES, tool: 'jira', contract: declaredContract() })
     })
 
     it.each([['set-ui'], ['clear-ui'], ['record-ui-validation'], ['get-ui-validation']])('refuses %s with exit 2, naming the adapter', async (command) => {
@@ -372,7 +376,7 @@ describe('sf-workflow CLI — UI mockup guard (#1305)', () => {
 
       expect(res.code).toBe(2)
       expect(res.stderr).toContain("The 'jira' adapter does not implement the ui marker yet")
-      expect(res.stderr).toContain('Supported today: github-projects')
+      expect(res.stderr).toContain(`do not declare '${command}'`)
       expect(readLog(sandbox.toolLogPath)).toEqual([])
     })
 

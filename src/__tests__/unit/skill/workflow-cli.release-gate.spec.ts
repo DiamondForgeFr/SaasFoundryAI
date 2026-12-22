@@ -5,6 +5,8 @@ import { tmpdir } from 'os'
 import path from 'path'
 import { promisify } from 'util'
 
+import { type BoardContract, declaredContract, stubDeclares } from '../../helpers/board-contract'
+
 const execFileP = promisify(execFile)
 
 const REPO_ROOT = path.resolve(__dirname, '../../../..')
@@ -50,7 +52,8 @@ describe('workflow-cli ready-pr: the milestone gate of a release pull request (#
   let base: string
   afterEach(async () => base && rm(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }))
 
-  async function project(tool = 'github-projects') {
+  /** `contract`: what the adapter declares (#1503), the real GitHub adapter's by default. */
+  async function project(tool = 'github-projects', contract?: BoardContract) {
     base = await realpath(mkdtempSync(path.join(tmpdir(), 'sf-release-gate-')))
     const dir = path.join(base, 'project')
     const data = path.join(base, 'data')
@@ -78,7 +81,7 @@ describe('workflow-cli ready-pr: the milestone gate of a release pull request (#
     writeFileSync(
       toolScript,
       `#!/bin/bash
-echo "$*" >> '${data}/tool.log'
+${stubDeclares(contract)}echo "$*" >> '${data}/tool.log'
 case "$1" in
   get-issue-type) printf '%s' '{"name":"sf-story"}' ;;
   ready-pr|draft-pr|create-pr|local-ci-gate) printf 'ran %s\\n' "$*" ;;
@@ -379,7 +382,8 @@ exit "$code"
 
   describe('AC-4: a project that has no milestone to wait for marks a release ready as before', () => {
     it('does not ask a tool that has no milestones, nor GitHub', async () => {
-      const p = await project('jira')
+      // an adapter that declares the pull request commands and no milestone
+      const p = await project('jira', declaredContract({ keep: ['pull-request'] }))
       p.prs(release(7, 'rc-1.6.0'))
       p.gate(2)
 

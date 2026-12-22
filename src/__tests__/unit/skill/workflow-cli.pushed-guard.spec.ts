@@ -5,6 +5,7 @@ import { tmpdir } from 'os'
 import path from 'path'
 import { promisify } from 'util'
 
+import { stubDeclares } from '../../helpers/board-contract'
 import { initPushedRepo, sandboxGitEnv, type PushedRepo } from '../../helpers/pushed-git-sandbox'
 
 const execFileP = promisify(execFile)
@@ -51,7 +52,7 @@ async function buildSandbox(options: { natureLabel?: 'bundled-pr' | 'internal'; 
   writeFileSync(
     toolPath,
     `#!/bin/bash
-printf '%s\\n' "$*" >> '${toolLogPath}'
+${stubDeclares()}printf '%s\\n' "$*" >> '${toolLogPath}'
 case "$1" in
   get-labels)
     ${labelsBlock}

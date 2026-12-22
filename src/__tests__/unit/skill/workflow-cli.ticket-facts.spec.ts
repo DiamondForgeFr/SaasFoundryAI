@@ -4,6 +4,7 @@ import { mkdir, rm } from 'fs/promises'
 import { tmpdir } from 'os'
 import path from 'path'
 
+import { type BoardContract, declaredContract, stubDeclares } from '../../helpers/board-contract'
 import { execFileSync } from '../../helpers/bounded-child'
 
 const REPO_ROOT = path.resolve(__dirname, '../../../..')
@@ -18,6 +19,8 @@ const DIFF = ['diff --git a/ticket.txt b/ticket.txt', 'new file mode 100644', 'i
 
 interface Fixture {
   tool?: string
+  /** What the adapter declares (#1503): the contract of the real GitHub adapter unless given. */
+  contract?: BoardContract
   /** What `gh pr list --state open` prints. */
   open?: unknown[] | string
   /** What `gh pr list --state merged` prints. */
@@ -56,7 +59,8 @@ const pull = (number: number, head: string, base: string, over: Record<string, u
 
 async function sandbox(fixture: Fixture = {}): Promise<Sandbox> {
   const dir = mkdtempSync(path.join(tmpdir(), 'sf-wfcli-facts-'))
-  const toolDir = path.join(dir, '.claude/skills/sf-tool-github-projects')
+  const tool = fixture.tool ?? 'github-projects'
+  const toolDir = path.join(dir, `.claude/skills/sf-tool-${tool}`)
   const binDir = path.join(dir, 'bin')
   await mkdir(toolDir, { recursive: true })
   await mkdir(binDir, { recursive: true })
@@ -64,7 +68,7 @@ async function sandbox(fixture: Fixture = {}): Promise<Sandbox> {
   writeFileSync(
     path.join(dir, '.saasfoundry.json'),
     JSON.stringify({
-      workflow: { tool: fixture.tool ?? 'github-projects', projectUrl: 'https://github.com/orgs/FakeOrg/projects/42', workingBranch: 'develop', prTargetBranch: 'develop', releaseBranch: 'master' }
+      workflow: { tool, projectUrl: 'https://github.com/orgs/FakeOrg/projects/42', workingBranch: 'develop', prTargetBranch: 'develop', releaseBranch: 'master' }
     })
   )
   const data = (name: string, value: unknown): string => {
@@ -86,7 +90,7 @@ async function sandbox(fixture: Fixture = {}): Promise<Sandbox> {
 
   // the adapter: the verbs ticket-facts asks for
   const adapter = `#!/bin/bash
-case "$1" in
+${stubDeclares(fixture.contract)}case "$1" in
   get-ticket) cat '${issue}' ;;
   milestone)
     [ "$2" = "of" ] || exit 9
@@ -106,8 +110,8 @@ ${labels}
   *) echo "adapter shim: $*" >&2; exit 9 ;;
 esac
 `
-  writeFileSync(path.join(toolDir, 'github-projects-cli.sh'), adapter)
-  chmodSync(path.join(toolDir, 'github-projects-cli.sh'), 0o755)
+  writeFileSync(path.join(toolDir, `${tool}-cli.sh`), adapter)
+  chmodSync(path.join(toolDir, `${tool}-cli.sh`), 0o755)
 
   const noDiff = (fixture.noDiff ?? []).map((number) => `"${number}"`).join('|')
   const gh = `#!/bin/bash
@@ -274,10 +278,12 @@ describe('workflow-cli.sh ticket-facts (#1439)', () => {
   })
 
   it('exits 2 for an adapter that has no ticket reads or no milestones', async () => {
-    box = await sandbox({ tool: 'jira' })
+    // an adapter that declares the required core (which holds the ticket reads) and no `milestone` capability
+    box = await sandbox({ tool: 'jira', contract: declaredContract() })
     const res = await run(box, ['ticket-facts', '42'])
     expect(res).toMatchObject({ code: 2, stdout: '' })
     expect(res.stderr).toContain("The 'jira' adapter does not read tickets and milestones")
+    expect(res.stderr).toContain("do not declare 'milestone'")
   })
 
   it.each([

@@ -60,69 +60,197 @@ get_tool_cli() {
   fi
 }
 
+# The tool CLI that answers for a tool: the project's own tool skill, else the installed one. Prints its path, or
+# returns 1 when there is none.
+resolve_tool_cli() {
+  local tool=$1 tool_cli
+  tool_cli=$(get_tool_cli "$tool")
+  if [[ ! -f "$tool_cli" ]]; then
+    # Fallback to installed tool skill
+    tool_cli="$HOME/.claude/skills/tool-${tool}/${tool}-cli.sh"
+    [[ -f "$tool_cli" ]] || return 1
+  fi
+  echo "$tool_cli"
+}
+
 # Route command to appropriate tool CLI
 route_to_tool() {
   local tool=$1
   shift
 
-  local tool_cli=$(get_tool_cli "$tool")
-
-  if [[ ! -f "$tool_cli" ]]; then
-    # Fallback to installed tool skill
-    tool_cli="$HOME/.claude/skills/tool-${tool}/${tool}-cli.sh"
-    if [[ ! -f "$tool_cli" ]]; then
-      echo -e "${ERR_RED}Error: Tool skill for '${tool}' not found${ERR_NC}" >&2
-      echo "Expected: $(get_tool_cli $tool)" >&2
-      exit 1
-    fi
+  local tool_cli
+  if ! tool_cli=$(resolve_tool_cli "$tool"); then
+    echo -e "${ERR_RED}Error: Tool skill for '${tool}' not found${ERR_NC}" >&2
+    echo "Expected: $(get_tool_cli $tool)" >&2
+    exit 1
   fi
 
   # Make tool CLI executable
   chmod +x "$tool_cli" 2>/dev/null || true
 
+  # A command the adapter does not declare is never sent to it (#1503): its answer would be "Unknown command" with exit 1,
+  # the exit code of a failed read, which the guards let through. Refused here with exit 2, whoever asks.
+  adapter_permits "$tool" "${1:-}" || return $?
+
   # Execute tool CLI
   "$tool_cli" "$@"
 }
 
-# Which adapters project a milestone today.
+# ───────────────────────────────────────────────────────────────────────────
+# The board adapter contract (#1503)
+# ───────────────────────────────────────────────────────────────────────────
 #
-# Kept as an explicit list rather than probed at runtime: an adapter that
-# silently accepts `milestone` and does nothing is worse than one that
-# says it cannot, and probing would report "supported" for any tool CLI
-# that happens not to fail on an unknown argument.
-milestone_supported() {
-  case "$1" in
-    github-projects) return 0 ;;
+# A board adapter (`sf-tool-<tool>/<tool>-cli.sh`) used to be whatever answered the commands this script sends it. One that
+# lacked a command answered "Unknown command" with exit 1, which is also the exit code of a failed read, and the guards below
+# let a failed read through so that being offline never wedges the workflow: on a tool without `get-labels` the SRS and
+# complexity guards were simply absent. The adapter now declares what it implements (`capabilities --json`: the contract
+# version, the required commands, the optional capabilities each with its commands), this script reads it once per run, and:
+#
+#   - an adapter that declares nothing, one whose contract is not the version read here, and one that leaves a required command
+#     out are refused whole, with exit 2, before any guard reads through them: `require_adapter_contract`;
+#   - a command the adapter does not declare is refused with exit 2 and never sent to it: `adapter_permits`, in route_to_tool;
+#   - a command the adapter implements and that fails is a failed read, which behaves as it always did (the interactive guards
+#     let it through, the privileged paths refuse). The declaration is local, so being offline never turns into "no contract".
+#
+# `workflow.tool: none` has no adapter and nothing to declare: it is left as it was.
+# One adapter predates the contract and is still installed in projects refreshed in part (a hand-edited copy kept beside its
+# `.saasfoundry.new` sidecar, a global install): the GitHub one. It implements what this script called before the contract
+# existed, so it keeps working, with a notice that says how to refresh it ("legacy" below), rather than wedging a project whose
+# remedy is one `sf update` away. Any other adapter without a declaration is refused.
+WF_CONTRACT_VERSION=1
+# The commands this script calls without asking whether the adapter has them, because a guard or a rule reads through them.
+# The GitHub adapter declares the same list in `capabilities`; a spec keeps the two equal.
+WF_REQUIRED_COMMANDS=(status update-status get-labels get-issue-type get-parent list-incomplete-children comment create-ticket create-subtask create-epic add-to-project link-subtask unlink-subtask set-complexity get-ticket edit-ticket inspect-srs-tickets list)
+# The tool whose adapter is read, and what was read of it: declared | legacy | absent | invalid | missing (no adapter installed).
+ADAPTER_CONTRACT_TOOL="" ADAPTER_CONTRACT_STATE="" ADAPTER_CONTRACT_WHY="" ADAPTER_DECLARED="" ADAPTER_LEGACY_NOTED=0
+
+# Read the contract of a tool's adapter into the ADAPTER_* variables, once. In a subshell the read is lost with it and made
+# again: `require_adapter_contract` makes it in this shell, before anything else asks.
+load_adapter_contract() {
+  local tool=$1 tool_cli answer required verdict kind detail
+  [[ "$ADAPTER_CONTRACT_TOOL" == "$tool" ]] && return 0
+  ADAPTER_CONTRACT_TOOL=$tool ADAPTER_CONTRACT_STATE="" ADAPTER_CONTRACT_WHY="" ADAPTER_DECLARED=""
+  if ! tool_cli=$(resolve_tool_cli "$tool"); then
+    ADAPTER_CONTRACT_STATE=missing
+    return 0
+  fi
+  chmod +x "$tool_cli" 2>/dev/null || true
+  if ! answer=$("$tool_cli" capabilities --json 2>/dev/null </dev/null) || ! jq -e 'type == "object"' >/dev/null 2>&1 <<<"$answer"; then
+    if [[ "$tool" == github-projects ]]; then
+      ADAPTER_CONTRACT_STATE=legacy
+    else
+      ADAPTER_CONTRACT_STATE=absent
+      ADAPTER_CONTRACT_WHY="declares no contract: \`${tool_cli} capabilities --json\` printed no JSON object"
+    fi
+    return 0
+  fi
+  required=$(printf '%s\n' "${WF_REQUIRED_COMMANDS[@]}" | jq -R . | jq -sc .)
+  verdict=$(jq -r --argjson want "$WF_CONTRACT_VERSION" --argjson required "$required" '
+    def names: type == "array" and all(.[]; type == "string");
+    if .contract != $want then "version\t\(if .contract == null then "no contract version" else "contract " + (.contract | tojson) end)"
+    elif (.commands | names | not) then "shape\t`commands` is not a list of command names"
+    elif ((.optional // {}) | (type != "object") or any(.[]; names | not)) then "shape\t`optional` is not an object whose values are lists of command names"
+    elif (($required - .commands) | length) > 0 then "missing\t\(($required - .commands) | join(", "))"
+    else "ok" end' <<<"$answer" 2>/dev/null) || verdict=$'shape\tits declaration could not be read'
+  kind=${verdict%%$'\t'*}
+  detail=${verdict#*$'\t'}
+  case "$kind" in
+    ok)
+      ADAPTER_CONTRACT_STATE=declared
+      ADAPTER_DECLARED=$'\n'$(jq -r '[.commands[], ((.optional // {})[] | .[])] | unique | .[]' <<<"$answer")$'\n'
+      ;;
+    version) ADAPTER_CONTRACT_STATE=invalid ADAPTER_CONTRACT_WHY="declares ${detail}, and this workflow-cli.sh reads contract ${WF_CONTRACT_VERSION}: the adapter and the workflow skill are not of the same release" ;;
+    missing) ADAPTER_CONTRACT_STATE=invalid ADAPTER_CONTRACT_WHY="does not declare ${detail}, which the workflow layer calls without asking: a guard cannot read through a command the adapter lacks" ;;
+    *) ADAPTER_CONTRACT_STATE=invalid ADAPTER_CONTRACT_WHY="declares a contract this workflow-cli.sh cannot read: ${detail}" ;;
+  esac
+  return 0
+}
+
+# Does the tool's adapter declare this command (the first word of what is sent to it: `milestone` for `milestone of <t>`)?
+# The legacy GitHub adapter is taken to implement everything it was ever asked; `none` has no adapter, so no capability.
+adapter_declares() {
+  local tool=$1 command=$2
+  [[ "$tool" == none ]] && return 1
+  load_adapter_contract "$tool"
+  case "$ADAPTER_CONTRACT_STATE" in
+    legacy) return 0 ;;
+    declared) [[ "$ADAPTER_DECLARED" == *$'\n'"$command"$'\n'* ]] ;;
     *) return 1 ;;
   esac
 }
 
-# Which adapters carry the ui marker and its mockup validation record (#1305): the label and the comment are
-# written, and read back by the UI mockup guard, through the board CLI. Kept as an explicit list for the same
-# reason as milestones: an adapter that cannot read the record must not be asked to guard on it.
-ui_supported() {
-  case "$1" in
-    github-projects) return 0 ;;
-    *) return 1 ;;
+# The refusal of an adapter that declares no usable contract, on stderr.
+print_contract_refusal() {
+  local tool=$1
+  echo -e "${ERR_RED}✗ The '${tool}' adapter ${ADAPTER_CONTRACT_WHY}.${ERR_NC}" >&2
+  if [[ "$ADAPTER_CONTRACT_STATE" == absent ]]; then
+    echo "  This script asks a board adapter, once, which commands it implements (its \`capabilities\` command), and refuses one that cannot say:" >&2
+    echo "  a guard that reads through a command the adapter lacks would let the move pass. Nothing was sent to the adapter." >&2
+    echo "  Add \`capabilities\` to this adapter, or select a tool whose adapter declares a contract (github-projects does; \`sf status\` reports the tool of this project)." >&2
+    echo "  What a contract holds, and the exit codes of this script: .claude/docs/exit-codes.md, \"Board adapters\"." >&2
+  else
+    echo "  Nothing was sent to the adapter. Refresh the adapter and this skill together with \`sf update\`, or fix its \`capabilities\` (.claude/docs/exit-codes.md, \"Board adapters\")." >&2
+  fi
+}
+
+# The refusal of an optional capability the adapter does not declare, on stderr (the caller exits 2): "this tool cannot".
+# $1 the tool, $2 what is refused in words, $3 the command that is not declared.
+refuse_undeclared() {
+  local tool=$1 what=$2 command=$3
+  echo -e "${ERR_RED}The '${tool}' adapter does not implement ${what} yet.${ERR_NC}" >&2
+  if [[ "$tool" == none ]]; then
+    echo "No ticket tool is configured (workflow.tool: none): there is no adapter to ask." >&2
+  else
+    echo "Its capabilities (\`capabilities --json\`) do not declare '${command}'. Nothing was sent to it." >&2
+  fi
+}
+
+# The gate of route_to_tool: returns 0 when the adapter declares the command, else prints why and returns 2. A refusal here is
+# for the caller that asked directly; the guards are never left to it, since a read made inside $(...) ... 2>/dev/null
+# could not tell it from a failed one: they sit behind `require_adapter_contract`.
+adapter_permits() {
+  local tool=$1 command=$2
+  [[ "$tool" == none ]] && return 0
+  load_adapter_contract "$tool"
+  case "$ADAPTER_CONTRACT_STATE" in
+    legacy | missing) return 0 ;;
+    declared)
+      [[ "$ADAPTER_DECLARED" == *$'\n'"$command"$'\n'* ]] && return 0
+      echo -e "${ERR_RED}✗ The '${tool}' adapter does not implement '${command}': its \`capabilities\` do not declare it. Nothing was sent to it.${ERR_NC}" >&2
+      return 2
+      ;;
+    *)
+      print_contract_refusal "$tool"
+      return 2
+      ;;
   esac
 }
 
-# Which adapters read a ticket as JSON, rewrite its title or body and comment on it (#1057): what re-syncing
-# a Story from its FR needs. An adapter that cannot say what a ticket holds now must not be asked to rewrite it.
-ticket_edit_supported() {
-  case "$1" in
-    github-projects) return 0 ;;
-    *) return 1 ;;
-  esac
-}
-
-# Which adapters can create a label on demand (#1437): sf workflow line create --stream labels the tickets of a stream
-# line. An explicit list, for the reason above: an adapter that silently accepts `label` and does nothing would let a
-# stream be declared with a label that no ticket can carry.
-label_supported() {
-  case "$1" in
-    github-projects) return 0 ;;
-    *) return 1 ;;
+# Run first, in this shell and never in $(...), by every command that reads or writes the board: exits 2 when the adapter
+# declares no usable contract, so that no guard runs against a tool it cannot trust, and 1 when no adapter is installed
+# (what the first command sent to it would have said). Says once, on stderr, that a legacy GitHub adapter is older than this script.
+require_adapter_contract() {
+  local tool=${WORKFLOW_TOOL:-}
+  [[ -n "$tool" && "$tool" != none ]] || return 0
+  load_adapter_contract "$tool"
+  case "$ADAPTER_CONTRACT_STATE" in
+    declared) return 0 ;;
+    legacy)
+      if [[ "$ADAPTER_LEGACY_NOTED" -eq 0 ]]; then
+        ADAPTER_LEGACY_NOTED=1
+        echo -e "${ERR_YELLOW}⚠ The '${tool}' adapter predates the adapter contract (it has no \`capabilities\` command): it is taken to implement what this script asked of it before. Refresh it with \`sf update\`; a copy you edited is kept as it is, and the new one is written next to it as <file>.saasfoundry.new: merge it.${ERR_NC}" >&2
+      fi
+      return 0
+      ;;
+    missing)
+      echo -e "${ERR_RED}Error: Tool skill for '${tool}' not found${ERR_NC}" >&2
+      echo "Expected: $(get_tool_cli "$tool")" >&2
+      exit 1
+      ;;
+    *)
+      print_contract_refusal "$tool"
+      exit 2
+      ;;
   esac
 }
 
@@ -647,7 +775,8 @@ check_ui_mockup_guard() {
 
   [[ "${SF_WORKFLOW_BYPASS_UI_MOCKUP_GUARD:-}" == "1" ]] && return 0
   is_review_handoff_target "$target" || return 0
-  ui_supported "$WORKFLOW_TOOL" || return 0
+  # An adapter that declares no ui capability cannot read the record back, and says so: it is not asked to guard on it
+  adapter_declares "$WORKFLOW_TOOL" get-ui-validation || return 0
 
   local raw
   raw=$(route_to_tool "$WORKFLOW_TOOL" get-labels "$ticket" 2>/dev/null) || return 0   # fail-open on fetch error
@@ -1144,9 +1273,10 @@ ticket_facts_command() {
     return 1
   fi
   load_config
-  if ! ticket_edit_supported "$WORKFLOW_TOOL" || ! milestone_supported "$WORKFLOW_TOOL"; then
+  require_adapter_contract
+  if ! adapter_declares "$WORKFLOW_TOOL" milestone; then
     echo -e "${ERR_RED}The '${WORKFLOW_TOOL}' adapter does not read tickets and milestones for ticket-facts yet.${ERR_NC}" >&2
-    echo "Supported today: github-projects." >&2
+    echo "Its capabilities (capabilities --json) do not declare 'milestone'." >&2
     return 2
   fi
   issue=$(route_to_tool "$WORKFLOW_TOOL" get-ticket "$ticket" --json 2>/dev/null) || {
@@ -1358,7 +1488,7 @@ base_branch_of_ticket() {
 
   # What the ticket says of itself: its labels, and its milestone when the tool has milestones
   labels=$(route_to_tool "$WORKFLOW_TOOL" get-labels "$ticket" 2>/dev/null) || unread="its labels"
-  if milestone_supported "$WORKFLOW_TOOL"; then
+  if adapter_declares "$WORKFLOW_TOOL" milestone; then
     milestone=$(route_to_tool "$WORKFLOW_TOOL" milestone of "$ticket" 2>/dev/null) || unread="${unread:+${unread} and }its milestone"
   fi
   if [[ -n "$unread" ]]; then
@@ -1425,7 +1555,7 @@ read_ticket_line_facts() {
   local ticket=$1
   LINE_FACT_LABELS="" LINE_FACT_MILESTONE="" LINE_FACT_UNREAD=""
   LINE_FACT_LABELS=$(route_to_tool "$WORKFLOW_TOOL" get-labels "$ticket" 2>/dev/null) || LINE_FACT_UNREAD="its labels"
-  if milestone_supported "$WORKFLOW_TOOL"; then
+  if adapter_declares "$WORKFLOW_TOOL" milestone; then
     LINE_FACT_MILESTONE=$(route_to_tool "$WORKFLOW_TOOL" milestone of "$ticket" 2>/dev/null) || LINE_FACT_UNREAD="${LINE_FACT_UNREAD:+${LINE_FACT_UNREAD} and }its milestone"
   fi
   [[ -z "$LINE_FACT_UNREAD" ]]
@@ -1492,7 +1622,7 @@ release_milestone_gate() {
   local ticket=$1 arg prev="" pr_option="" head_option="" release_branch patterns payload listing number head index status failed=0
   local -a numbers=() heads=()
   shift
-  milestone_supported "$WORKFLOW_TOOL" || return 0
+  adapter_declares "$WORKFLOW_TOOL" milestone || return 0
   [[ "$ticket" =~ ^[1-9][0-9]*$ ]] || return 0
   patterns=$(delivery_branch_patterns release)
   [[ -n "$patterns" ]] || return 0
@@ -1559,6 +1689,7 @@ base_branch_command() {
     return 1
   fi
   load_config
+  require_adapter_contract
   base_branch_of_ticket "$ticket"
 }
 
@@ -3125,6 +3256,8 @@ sync_pr_review() {
   fi
   load_config
   [[ "$WORKFLOW_TOOL" == github-projects ]] || { echo "Error: review synchronization requires github-projects." >&2; return 2; }
+  # The privileged path reads through the adapter: one that declares no usable contract is refused before any read (#1503)
+  require_adapter_contract
   if [[ "$(jq -r '.action // empty' "$event_path" 2>/dev/null)" == closed ]]; then
     sync_pr_merge "$pr_number" "$repo" "$event_path"
     return $?
@@ -3438,6 +3571,8 @@ case "$COMMAND" in
       exit 1
     fi
 
+    load_config
+    require_adapter_contract
     STATUS=$(get_current_status "$TICKET")
     if [[ $? -ne 0 ]]; then
       exit 1
@@ -3457,25 +3592,15 @@ case "$COMMAND" in
       exit 1
     fi
 
+    load_config
+    require_adapter_contract
     STATUS=$(get_current_status "$TICKET")
     if [[ $? -ne 0 ]]; then
       exit 1
     fi
 
-    load_config
     echo "Current status: $STATUS"
     show_next_status "$STATUS" "$TICKET"
-    ;;
-
-  validate)
-    TICKET=$1
-    if [[ -z "$TICKET" ]]; then
-      echo "Usage: workflow-cli.sh validate <ticket-number>" >&2
-      exit 1
-    fi
-
-    echo "Validation feature not yet implemented"
-    echo "Please manually verify exit conditions in the status description"
     ;;
 
   help)
@@ -3507,6 +3632,7 @@ case "$COMMAND" in
     # Note: Actual retagging logic depends on the tool (GitHub/Jira/Notion/Linear)
     # This command updates the complexity metadata on the ticket
     load_config
+    require_adapter_contract
     route_to_tool "$WORKFLOW_TOOL" "set-complexity" "$TICKET" "$NEW_COMPLEXITY"
     ;;
 
@@ -3578,6 +3704,8 @@ case "$COMMAND" in
         echo "  Ticket #${TICKET} follows the normal workflow: branch from ${WORKING_BRANCH} and open a pull request." >&2
         exit 2
       fi
+      # Before anything is pushed: the first start (below) is guarded by `update-status`, which asks for the contract itself
+      require_adapter_contract
       echo -e "${BLUE}Resuming the bootstrap of #${TICKET} (root commit $(git rev-parse --short "$ROOT")).${NC}"
     else
       CURRENT=$(git symbolic-ref --short -q HEAD)
@@ -3652,6 +3780,8 @@ case "$COMMAND" in
       exit 1
     fi
     refuse_in_delegated_worktree update-status ${LOCAL_CI_SKIP_REASON:+--skip-local-ci}
+    # Before any guard: an adapter that declares no usable contract cannot be read through, a failed read would pass (#1503)
+    require_adapter_contract
     announce_bypasses "$TICKET" "$TARGET"
     if ! check_srs_guard "$TICKET" "$TARGET"; then
       exit 2
@@ -3701,7 +3831,7 @@ case "$COMMAND" in
     # undo it: no exit code is read, stderr is discarded, and a ticket carrying no
     # milestone produces no output at all. A milestone reports: it must not block a
     # ticket, and only the freeze or release of its line waits for it (#1436).
-    if is_done_target "$TARGET" && milestone_supported "$WORKFLOW_TOOL"; then
+    if is_done_target "$TARGET" && adapter_declares "$WORKFLOW_TOOL" milestone; then
       route_to_tool "$WORKFLOW_TOOL" milestone progress "$TICKET" 2>/dev/null || true
     fi
     ;;
@@ -3816,10 +3946,10 @@ case "$COMMAND" in
     # Refused on purpose when the configured adapter has no milestone
     # surface — exit 2, per .claude/docs/exit-codes.md, so a caller can
     # tell "this tool cannot" from "this broke".
-    if ! milestone_supported "$WORKFLOW_TOOL"; then
-      echo -e "${ERR_RED}The '${WORKFLOW_TOOL}' adapter does not implement milestones yet.${ERR_NC}" >&2
+    require_adapter_contract
+    if ! adapter_declares "$WORKFLOW_TOOL" milestone; then
+      refuse_undeclared "$WORKFLOW_TOOL" "milestones" milestone
       echo "Milestones are defined in the workflow layer and projected per tool." >&2
-      echo "Supported today: github-projects." >&2
       exit 2
     fi
 
@@ -3844,9 +3974,9 @@ case "$COMMAND" in
       echo "  Creates the label when it is missing. Prints 'created' or 'already'." >&2
       exit 1
     fi
-    if ! label_supported "$WORKFLOW_TOOL"; then
-      echo -e "${ERR_RED}The '${WORKFLOW_TOOL}' adapter does not implement labels yet.${ERR_NC}" >&2
-      echo "Supported today: github-projects." >&2
+    require_adapter_contract
+    if ! adapter_declares "$WORKFLOW_TOOL" ensure-label; then
+      refuse_undeclared "$WORKFLOW_TOOL" "labels" ensure-label
       exit 2
     fi
     route_to_tool "$WORKFLOW_TOOL" ensure-label "$@"
@@ -3855,6 +3985,12 @@ case "$COMMAND" in
   create-pr|ready-pr|draft-pr|local-ci-gate)
     load_config
     refuse_in_delegated_worktree "$COMMAND" "$@"
+    require_adapter_contract
+    # The pull request layer is still the board adapter's (#1503): one that does not declare it is not asked anything
+    if ! adapter_declares "$WORKFLOW_TOOL" "$COMMAND"; then
+      refuse_undeclared "$WORKFLOW_TOOL" "the pull request commands" "$COMMAND"
+      exit 2
+    fi
     TICKET=$1
     ISSUE_TYPE=$(get_ticket_issue_type "$TICKET" 2>/dev/null || true)
     if [[ "$ISSUE_TYPE" == "sf-epic" ]]; then
@@ -3875,6 +4011,7 @@ case "$COMMAND" in
 
   create-ticket|create-subtask|create-epic|list|get-labels|inspect-srs-tickets|link-subtask|unlink-subtask|add-to-project)
     load_config
+    require_adapter_contract
     route_to_tool "$WORKFLOW_TOOL" "$COMMAND" "$@"
     ;;
 
@@ -3883,9 +4020,9 @@ case "$COMMAND" in
   # from "this broke".
   set-ui|clear-ui|record-ui-validation|get-ui-validation)
     load_config
-    if ! ui_supported "$WORKFLOW_TOOL"; then
-      echo -e "${ERR_RED}The '${WORKFLOW_TOOL}' adapter does not implement the ui marker yet.${ERR_NC}" >&2
-      echo "Supported today: github-projects." >&2
+    require_adapter_contract
+    if ! adapter_declares "$WORKFLOW_TOOL" "$COMMAND"; then
+      refuse_undeclared "$WORKFLOW_TOOL" "the ui marker" "$COMMAND"
       exit 2
     fi
     route_to_tool "$WORKFLOW_TOOL" "$COMMAND" "$@"
@@ -3895,9 +4032,9 @@ case "$COMMAND" in
   # when the adapter cannot, as for the ui marker.
   get-ticket|edit-ticket|comment)
     load_config
-    if ! ticket_edit_supported "$WORKFLOW_TOOL"; then
-      echo -e "${ERR_RED}The '${WORKFLOW_TOOL}' adapter does not implement ${COMMAND} yet.${ERR_NC}" >&2
-      echo "Supported today: github-projects." >&2
+    require_adapter_contract
+    if ! adapter_declares "$WORKFLOW_TOOL" "$COMMAND"; then
+      refuse_undeclared "$WORKFLOW_TOOL" "$COMMAND" "$COMMAND"
       exit 2
     fi
     route_to_tool "$WORKFLOW_TOOL" "$COMMAND" "$@"
@@ -3921,6 +4058,7 @@ case "$COMMAND" in
     fi
 
     load_config
+    require_adapter_contract
 
     # Validate ticket is in the drafting lifecycle (has a srs:* label).
     SRS_LABEL=$(get_ticket_srs_label "$TICKET" || true)
@@ -4139,7 +4277,6 @@ case "$COMMAND" in
     echo "Workflow status commands:"
     echo "  status <ticket>              Display current status and its description"
     echo "  next <ticket>                Show next status"
-    echo "  validate <ticket>            Validate exit conditions"
     echo "  help                         Display skill documentation"
     echo ""
     echo "Content identity (read-only: work is recognised by its content, after a rebase or a squash):"
@@ -4214,7 +4351,7 @@ case "$COMMAND" in
   *)
     echo -e "${RED}Error: Unknown command '${COMMAND}'${NC}"
     echo ""
-    echo "Available commands: status, next, validate, help, work-present, content-behind, base-branch, ticket-facts, detect-complexity, retag, prepare, test, bootstrap, create-ticket, create-subtask, create-epic, add-to-project, update-status, create-pr, ready-pr, draft-pr, local-ci-gate, sync-pr-review, ai-status, list, get-labels, label, set-ui, clear-ui, record-ui-validation, get-ui-validation, get-ticket, edit-ticket, comment, inspect-srs-tickets, link-subtask, unlink-subtask, transition-drafting"
+    echo "Available commands: status, next, help, work-present, content-behind, base-branch, ticket-facts, detect-complexity, retag, prepare, test, bootstrap, create-ticket, create-subtask, create-epic, add-to-project, update-status, create-pr, ready-pr, draft-pr, local-ci-gate, sync-pr-review, ai-status, list, get-labels, label, set-ui, clear-ui, record-ui-validation, get-ui-validation, get-ticket, edit-ticket, comment, inspect-srs-tickets, link-subtask, unlink-subtask, transition-drafting"
     echo "Run 'workflow-cli.sh help' for usage details"
     exit 1
     ;;
