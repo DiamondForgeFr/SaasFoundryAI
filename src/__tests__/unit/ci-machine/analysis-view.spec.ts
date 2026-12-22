@@ -93,6 +93,15 @@ describe('the text of a virtual server', () => {
     expect(text.join('\n')).toMatch(/Not read: .*services \(not run\)/)
   })
 
+  it('says that nothing of the usual was found when a Docker daemon answers and lists no container', async () => {
+    const quiet = {
+      overrides: { processes: { text: 'systemd 0.0 0.1\n' }, services: { text: 'ssh.service loaded active running x\n' }, docker: { text: '' } }
+    }
+    const text = analysisLines(await outcomeOf('linux-vps', quiet)).join('\n')
+    expect(text).toContain('Docker: 0 running')
+    expect(text).toContain('No web server, database, container or runtime of the usual ones was found.')
+  })
+
   it('says a Docker that this account may not read is a fact, and a missing one is not mentioned', async () => {
     const refused = analysisLines(await outcomeOf('linux-vps', { overrides: { docker: { text: '', exit: 1 } } })).join('\n')
     expect(refused).toContain('Docker: installed, and this account may not read it')

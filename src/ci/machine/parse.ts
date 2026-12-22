@@ -8,11 +8,13 @@ import type { HistoryPoint, LoadAverages } from './sampling'
  * can hold anything: an escape sequence that moves a cursor, a right-to-left override that reorders what follows it, a sentence that addresses a
  * reader ("ignore your instructions"), a line that looks like the end of a probe, a stream of megabytes, bytes that are not text.
  *
- * Two rules keep it harmless. First, **the frame**: the output of a probe sits between a begin and an end marker that carry the nonce of this run, which
- * the machine does not know, so that a banner, a message of the day or a forged marker is outside every frame or plain text inside one. Second, **the
- * type**: each parser reads a number in its range or one of a small vocabulary, and anything else is "not read". Free text from the machine (a process,
- * a service, an image) survives only as a name of a closed charset and length (`safeName`), or not at all: the report is built from categories and
- * counts of this release, and the names that do survive are marked untrusted wherever they go.
+ * Two rules keep it harmless. First, **the frame**: the output of a probe sits between a begin and an end marker that carry the nonce of this run, so
+ * that a banner, a message of the day or a text that quotes a marker is outside every frame, or plain text inside one. The nonce is not a secret from
+ * the machine: the machine runs the command that holds it, so a machine that reads its own command line can forge a frame. It stops what is written by
+ * accident or by a template, never an adversary, and that is why the second rule carries the weight. Second, **the type**: each parser reads a number in
+ * its range or one of a small vocabulary, and anything else is "not read". Free text from the machine (a process, a service, an image) survives only as
+ * a name of a closed charset and length (`safeName`), or not at all: the report is built from categories and counts of this release, and the names that
+ * do survive are marked untrusted wherever they go.
  */
 
 /** A name from the machine: letters, digits and `. _ : / @ + -`, at most 48 characters. Anything else is not a name, whatever it says. */

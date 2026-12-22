@@ -252,6 +252,10 @@ function notRead(platform: ProbePlatform, frames: readonly Frame[], read: NotRea
   return out
 }
 
+/** Whether a container runs: the command answered and listed at least one (a daemon with no container serves nothing). */
+export const containersRun = (containers: { docker: ContainerReading; podman: ContainerReading }): boolean =>
+  [containers.docker, containers.podman].some((reading) => reading.state === 'running' && reading.count > 0)
+
 interface ProposeInputs {
   cores: number | null
   load: LoadSummary | null
@@ -308,7 +312,7 @@ export function propose(input: ProposeInputs): Proposal {
   const maxLoadPerCore = load === null || load.perCore === null ? null : Math.min(16, Math.max(MIN_LOAD_THRESHOLD, round(load.perCore.p90 + LOAD_MARGIN, 2)))
   if (maxLoadPerCore === null) notes.push('No load per core was measured, so no load threshold is proposed.')
 
-  const serves = input.census.found.webServer.length > 0 || input.census.found.database.length > 0 || input.containers.docker.state === 'running' || input.containers.podman.state === 'running'
+  const serves = input.census.found.webServer.length > 0 || input.census.found.database.length > 0 || containersRun(input.containers)
   const window = proposeWindow(input.history === null ? null : input.history.hourly)
   return { maxCores, maxMemoryGb, maxDiskGb, window, lowPriority: serves, maxLoadPerCore, notes }
 }
