@@ -50,7 +50,7 @@ const SECURITY_OVERRIDES = {
   '@nestjs/swagger': { 'js-yaml': '5.5.0' },
   // `@prisma/config` 7.10.1 pins `effect` to exactly 3.20.0 (GHSA-7589-6fvf-x4pw, effect <= 3.22.0, fixed in 3.22.1).
   '@prisma/config': { 'deepmerge-ts': '8.0.2', effect: '3.22.1' },
-  prisma: { mysql2: '3.24.4' }
+  prisma: { mysql2: '3.25.0' }
 }
 // GHSA-ghv9-86vm-4v8m (critical, cross-spawn >= 7.0.0 < 7.1.0): every parent declares ^7.0.3 or ^7.0.6, so a lock refresh fixes it
 // without an override. The API reaches it in production through prisma -> @prisma/dev -> foreground-child.
@@ -162,7 +162,7 @@ describe('committed multirepo lockfiles', () => {
     expect(api?.manifest.overrides).toEqual(SECURITY_OVERRIDES)
     expect(monorepoRoot.overrides).toEqual(SECURITY_OVERRIDES)
 
-    expect(resolutionDrift(api!.lock, { multer: '2.5.0', 'deepmerge-ts': '8.0.2', effect: '3.22.1', mysql2: '3.24.4' })).toEqual([])
+    expect(resolutionDrift(api!.lock, { multer: '2.5.0', 'deepmerge-ts': '8.0.2', effect: '3.22.1', mysql2: '3.25.0' })).toEqual([])
     expect(resolutionFrom(api!.lock, '@prisma/config', 'effect', '3.22.1')).toEqual([])
     // The lock holds three js-yaml copies, so the swagger one is read from where swagger loads it.
     expect(resolutionFrom(api!.lock, '@nestjs/swagger', 'js-yaml', '5.5.0')).toEqual([])
@@ -295,7 +295,7 @@ describe('committed monorepo lockfile', () => {
   const lock = readJson<PackageLock>(MONOREPO_LOCK)
 
   it('applies the root security overrides where their parents load them', () => {
-    expect(resolutionDrift(lock, { multer: '2.5.0', 'deepmerge-ts': '8.0.2', mysql2: '3.24.4' })).toEqual([])
+    expect(resolutionDrift(lock, { multer: '2.5.0', 'deepmerge-ts': '8.0.2', mysql2: '3.25.0' })).toEqual([])
     expect(resolutionFrom(lock, '@prisma/config', 'effect', '3.22.1')).toEqual([])
     expect(resolutionFrom(lock, '@nestjs/swagger', 'js-yaml', '5.5.0')).toEqual([])
   })
