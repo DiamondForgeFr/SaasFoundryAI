@@ -23,7 +23,8 @@ import { printable } from './usage-text'
  *   machine;
  * - `self-hosted` and the label of no declared machine, or of two: **unclaimed**, counted apart, so that its hours are neither lost nor given to a
  *   machine that may not have run them;
- * - no label at all: the job never reached a runner (a job-level `if` skipped it), so it ran nowhere and counts nowhere.
+ * - no label at all, or a job the workflow skipped (`conclusion: skipped`, a job-level `if` that was false: GitHub still lists the labels it asked for):
+ *   the job never reached a runner, so it ran nowhere and counts nowhere.
  *
  * ## Hours
  *
@@ -170,6 +171,8 @@ export function buildUsageReport(input: UsageInputs): UsageReport {
     for (const job of forge.jobs) {
       const where = whereRan(job, machines)
       if (where === undefined) continue
+      // a job the workflow skipped (an `if` that was false) never reached a runner, although GitHub lists the labels it asked for: it ran nowhere
+      if (job.conclusion === 'skipped') continue
       // a job that has not finished is time not yet spent: it is counted when it has
       const started = job.startedAt === null ? Number.NaN : Date.parse(job.startedAt)
       const ended = job.completedAt === null ? Number.NaN : Date.parse(job.completedAt)

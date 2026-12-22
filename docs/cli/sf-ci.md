@@ -368,7 +368,7 @@ a machine by the labels it asked its runner for, and never by the name of the ru
 | `self-hosted` and the label of one declared machine           | That machine (`ci.resources.machines[].label`, compared without regard to case, as GitHub does)  |
 | no `self-hosted`                                              | GitHub-hosted runners, on a line of their own: they are no machine you lend                      |
 | `self-hosted` and the label of no declared machine, or of two | Self-hosted runners that no declared machine claims, on a line of their own, with no label named |
-| none (a job-level `if` kept it from ever reaching a runner)   | Nothing: it ran nowhere                                                                          |
+| none, or a job the workflow skipped (a job-level `if`)        | Nothing: it never reached a runner, so it ran nowhere                                            |
 
 A machine driven by an executor (`via: executor`, the default) shows the jobs the forge saw: the ones the executor runs itself over SSH are not forge jobs, and the report says so.
 
