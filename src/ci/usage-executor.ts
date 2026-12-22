@@ -5,8 +5,7 @@ import { createInterface } from 'node:readline'
 
 import { resolveGitCommonDir } from '../harness/git-agent-scope'
 import { isObject } from './config-issue'
-import { printable } from './usage-text'
-import { inPeriod, type UsagePeriod } from './usage-period'
+import { inPeriod, printable, type UsagePeriod } from './usage-core'
 
 /**
  * What an executor adds to `sf ci report` (#1424, FR-CIP-009, AC-2): the breaches of a machine's commitment, the jobs it suspended and the

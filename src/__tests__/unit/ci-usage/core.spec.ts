@@ -1,6 +1,5 @@
 import { CiPlacementError } from '../../../ci/placement-record'
-import { inPeriod, overlapSeconds, usagePeriod } from '../../../ci/usage-period'
-import { formatDuration, plural, printable } from '../../../ci/usage-text'
+import { formatDuration, inPeriod, overlapSeconds, plural, printable, usagePeriod } from '../../../ci/usage-core'
 
 // #1424 (FR-CIP-009) — the month of the report, the part of a job that falls in it, and the words that carry other people's text to a terminal.
 
