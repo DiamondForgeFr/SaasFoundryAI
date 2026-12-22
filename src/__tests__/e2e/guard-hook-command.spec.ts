@@ -128,6 +128,13 @@ describe('the PreToolUse guard hook of .claude/settings.json, run through sh -c'
     ['git push --force origin HEAD:develop'],
     ['git -C web push -fu origin HEAD:milestone/1.7.0'],
     ['sf ci queue run --ticket 1473 -- git push --force origin HEAD:milestone/1.7.0'],
+    // #1473 — a destination git resolves against the refs of the remote, a word the shell expands, a program written another way, a push another program completes
+    ['git push --force origin HEAD:heads/develop'],
+    ['git push --force origin HEAD:{develop,feature/1473-x}'],
+    ['GIT push --force origin HEAD:develop'],
+    ['xcrun git push --force origin HEAD:develop'],
+    ['git-push --force origin HEAD:develop'],
+    ['printf HEAD:develop | xargs git push --force origin'],
     // #1473 — the destination of a forced push that names no branch cannot be read where there is no checkout: the call is refused, and the reason says to name it
     ['git push --force origin']
   ])('refuses %s in a worktree of an agent, and allows it from a primary checkout', (toolCommand) => {
@@ -262,6 +269,9 @@ describe('the PreToolUse guard hook of .claude/settings.json, run through sh -c'
     ['git push --force --dry-run origin HEAD:milestone/1.7.0'],
     ['git push origin HEAD:milestone/1.7.0'],
     ['git push --tags origin'],
+    ['git push --force origin HEAD:heads/feature/1500-other'],
+    ['git push --force --recurse-submodules on-demand origin HEAD:feature/1473-guard-line-force-push'],
+    ['GIT status --short'],
     ['git log --oneline -5']
   ])('stays silent on %s', (toolCommand) => {
     const result = hook(payload(toolCommand, worktree))

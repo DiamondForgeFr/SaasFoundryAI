@@ -18,7 +18,7 @@ import { posix } from 'path'
 import type { LineBranch, LineBranchReader } from '../lines/line-branches'
 import { getSkillDirectory, type HookProvider } from './agent-registry'
 import type { CheckoutKind } from './checkout-kind'
-import { pushRewrites, type PushRewrite } from './git-push'
+import { pushRewrites, type PushContext, type PushRewrite } from './git-push'
 import { analyzeShellShape, queuedInner, readAnsiCString, SHELLS, squash, unwrap, WRAPPERS, type ShapeAnalysis, type ShapeFinding, type ShapeKind } from './shell-shape'
 
 /** The hosts whose hooks the harness installs: the agents whose profile declares `capabilities.hooks`. */
@@ -108,6 +108,12 @@ interface SimpleCommand {
   queued?: boolean
   /** Read out of the command with these words, which the line wrote: what a message quotes, and the mark of a command that is not on the line itself. */
   written?: string[]
+  /**
+   * The line cut the command at a backtick that opens an expansion (`git push --force origin `printf develop``): the command is the words before it, and the
+   * output of the command in the backticks is more words of this one, which the guard does not evaluate (#1473). `$(` leaves a `$` at the end of the word
+   * instead, and the shell shape rule refuses both unless it is `warn` or `off`.
+   */
+  cut?: boolean
 }
 
 interface PendingHeredoc {
@@ -135,6 +141,9 @@ export function parseShell(input: string): SimpleCommand[] {
   let started = false
   /** What the next completed word is: a redirect target (dropped), a here-string (a body) or an ordinary word. */
   let next: 'word' | 'drop' | 'body' = 'word'
+  /** Inside a pair of backticks, and whether the command that ends here ends at the one that opens it (`SimpleCommand.cut`). */
+  let inBackticks = false
+  let cut = false
 
   const endWord = (): void => {
     if (!started) return
@@ -152,10 +161,11 @@ export function parseShell(input: string): SimpleCommand[] {
   }
   const endCommand = (): void => {
     endWord()
-    if (words.length || bodies.length) commands.push({ words, bodies })
+    if (words.length || bodies.length) commands.push({ words, bodies, ...(cut ? { cut } : {}) })
     words = []
     bodies = []
     next = 'word'
+    cut = false
   }
 
   for (let i = 0; i < input.length; i++) {
@@ -238,6 +248,11 @@ export function parseShell(input: string): SimpleCommand[] {
       i += input[i + 2] === '>' ? 2 : 1
       next = 'drop'
     } else if (COMMAND_SEPARATORS.has(c)) {
+      if (c === '`') {
+        // the backtick that opens an expansion cuts the command before it; the one that closes it ends the command inside
+        cut = !inBackticks
+        inBackticks = !inBackticks
+      }
       endCommand()
       if (c === '\n' && pending.length) {
         let position = i + 1
@@ -342,6 +357,8 @@ function nestedScripts(command: SimpleCommand, depth = 0): string[] {
     return [...(flag >= 0 && args[flag + 1] !== undefined ? [args[flag + 1]] : []), ...command.bodies]
   }
   if (program === 'eval') return [rest.slice(1).join(' ')]
+  // a shell alias given to git on the line (`git -c alias.x='!git push -f origin x' x`) is a script git runs when the alias is called: it is read whether it is or not
+  if (GIT_PROGRAM.test(program)) return (gitCall(command)?.config ?? []).flatMap((entry) => /^alias\.[^=]*=!(.*)$/is.exec(entry)?.[1] ?? [])
   if (WRAPPERS.has(program)) {
     for (let k = 1; k < Math.min(rest.length, 9); k++) {
       if (SHELLS.has(basename(rest[k])) || rest[k] === 'eval') return nestedScripts({ words: rest.slice(k), bodies: command.bodies }, depth + 1)
@@ -375,7 +392,13 @@ const sameWords = (a: readonly string[], b: readonly string[]): boolean => a.len
  */
 function readThrough(command: SimpleCommand): SimpleCommand[] {
   const written = command.written ?? command.words
-  const read = (words: string[], queued: boolean | undefined = command.queued): SimpleCommand => ({ words, bodies: command.bodies, ...(queued ? { queued } : {}), written })
+  const read = (words: string[], queued: boolean | undefined = command.queued): SimpleCommand => ({
+    words,
+    bodies: command.bodies,
+    ...(queued ? { queued } : {}),
+    ...(command.cut ? { cut: command.cut } : {}),
+    written
+  })
   const found: string[][] = []
   const { rest } = splitPrefix(command.words)
   if (rest.length > 0) {
@@ -909,8 +932,8 @@ function reasonFor(finding: Finding, host: GuardHost): string {
  */
 type CheckoutMove = 'switch' | 'stash'
 
-/** The options git takes before its subcommand whose value is the next word. */
-const GIT_VALUE_OPTIONS = new Set(['-C', '-c', '--git-dir', '--work-tree', '--namespace', '--super-prefix', '--config-env'])
+/** The options git takes before its subcommand whose value is the next word (git 2.50: `-C`, `-c`, `--git-dir`, `--work-tree`, `--namespace`, `--config-env`, `--attr-source`, and `--super-prefix`, which a user call does not accept). */
+const GIT_VALUE_OPTIONS = new Set(['-C', '-c', '--git-dir', '--work-tree', '--namespace', '--super-prefix', '--config-env', '--attr-source'])
 const STASH_KEEPS_CHANGES = new Set(['list', 'show', 'create', 'store'])
 /** A revision suffix: `HEAD~1`, `main^`, `@{-1}` name a commit, never a file. */
 const REVISION_SYNTAX = /[~^]|@\{/
@@ -920,35 +943,114 @@ interface GitCall {
   args: string[]
   /** The `-C` directories, in order. */
   directories: string[]
-  /** The `-c name=value` pairs, in order. */
+  /** The `name=value` pairs git is given on the line, in order: the `-c` ones, and the ones of the variables `GIT_CONFIG_PARAMETERS`, `GIT_CONFIG_KEY_<n>` and `GIT_CONFIG_VALUE_<n>`. */
   config: string[]
+  /** The names git is given from the environment (`--config-env=<name>=<variable>`): what they hold is not on the line. */
+  environmentConfig: string[]
   /** `--git-dir` or `--work-tree`: the repository is not the directory's, and the rule does not guess. */
   elsewhere: boolean
   /** A variable that sets `GIT_DIR`, `GIT_WORK_TREE` or `GIT_COMMON_DIR` in the call does the same: the line rewrite rule reads the branch checked out, and not for such a command. */
   relocated: boolean
+  /** The program that adds words to the call from outside the line (`xargs`), when the call is read out of it. */
+  appended?: string
 }
 
 /** The variables that point git at another repository than the directory's. */
 const GIT_LOCATION_VARIABLE = /^GIT_(DIR|WORK_TREE|COMMON_DIR)=/
+const GIT_CONFIG_KEY = /^GIT_CONFIG_KEY_(\d+)=(.*)$/
+const GIT_CONFIG_VALUE = /^GIT_CONFIG_VALUE_(\d+)=(.*)$/
+/** git, as the file system finds it (a Mac and a Windows machine do not tell `GIT` from `git`), and its commands run by their own name (`git-push`). */
+const GIT_PROGRAM = /^git(\.exe)?$/i
+const GIT_COMMAND_PROGRAM = /^git-([a-z][a-z0-9-]*?)(\.exe)?$/i
+/** How deep an alias may lead to another alias: git detects a loop, and so does this. */
+const MAX_ALIAS_DEPTH = 8
+
+/** `GIT_CONFIG_PARAMETERS`, which `git -c` leaves for the processes below it and git reads again when a call sets it (measured, git 2.50). */
+const GIT_CONFIG_PARAMETERS = /^GIT_CONFIG_PARAMETERS=(.*)$/s
+
+/** The entries of `GIT_CONFIG_PARAMETERS`: `'name=value'` quoted, one after the other, or the older `'name'='value'`. A value with no quote is one entry. */
+function parametersOf(value: string): string[] {
+  const entries = [...value.matchAll(/'([^']*)'(?:='([^']*)')?/g)].map((match) => (match[2] === undefined ? match[1] : `${match[1]}=${match[2]}`))
+  return entries.length > 0 || value.trim() === '' ? entries : [value.trim()]
+}
+
+/**
+ * The `name=value` pairs that the variables of a call give git: `GIT_CONFIG_PARAMETERS`, then `GIT_CONFIG_KEY_<n>` with `GIT_CONFIG_VALUE_<n>` in the order of their
+ * number. The `-c` pairs come after them, as git applies them.
+ */
+function configOfVariables(words: readonly string[]): string[] {
+  const keys = new Map<number, string>()
+  const values = new Map<number, string>()
+  const parameters: string[] = []
+  for (const word of words) {
+    const key = GIT_CONFIG_KEY.exec(word)
+    if (key) keys.set(Number(key[1]), key[2])
+    const value = GIT_CONFIG_VALUE.exec(word)
+    if (value) values.set(Number(value[1]), value[2])
+    const given = GIT_CONFIG_PARAMETERS.exec(word)
+    if (given) parameters.push(...parametersOf(given[1]))
+  }
+  const numbered = [...keys.entries()].sort(([a], [b]) => a - b).map(([index, name]) => `${name}=${values.get(index) ?? ''}`)
+  return [...parameters, ...numbered]
+}
+
+/** What an alias given on the line (`-c alias.<name>=<value>`) says, `git` reading the name in any case and the last one given: `undefined` when there is none. */
+function aliasOf(config: readonly string[], name: string): string | undefined {
+  const wanted = `alias.${name}`.toLowerCase()
+  let found: string | undefined
+  for (const entry of config) {
+    const equals = entry.indexOf('=')
+    if (equals !== -1 && entry.slice(0, equals).toLowerCase() === wanted) found = entry.slice(equals + 1)
+  }
+  return found
+}
+
+/** The name of the variable of a `--config-env` value, `<name>=<variable>`. */
+const configEnvName = (spec: string): string => (spec.lastIndexOf('=') === -1 ? spec : spec.slice(0, spec.lastIndexOf('=')))
 
 function gitCall(command: SimpleCommand): GitCall | undefined {
   const found = programOf(command.words)
-  if (found?.program !== 'git') return undefined
+  if (found === undefined) return undefined
+  const written = command.written ?? command.words
+  const dashed = GIT_PROGRAM.test(found.program) ? undefined : GIT_COMMAND_PROGRAM.exec(found.program)
+  if (!GIT_PROGRAM.test(found.program) && !dashed) return undefined
   const directories: string[] = []
-  const config: string[] = []
+  const config: string[] = configOfVariables(written)
+  const environmentConfig: string[] = []
   let elsewhere = false
   let i = 0
-  for (; i < found.args.length && found.args[i].startsWith('-'); i++) {
-    const word = found.args[i]
-    if (/^--(git-dir|work-tree)(=|$)/.test(word)) elsewhere = true
-    if (!GIT_VALUE_OPTIONS.has(word)) continue
-    if (word === '-C' && found.args[i + 1] !== undefined) directories.push(found.args[i + 1])
-    if (word === '-c' && found.args[i + 1] !== undefined) config.push(found.args[i + 1])
-    i++
+  // `git-push` is the command itself: no option of git stands in front of it
+  if (!dashed) {
+    for (; i < found.args.length && found.args[i].startsWith('-'); i++) {
+      const word = found.args[i]
+      if (/^--(git-dir|work-tree)(=|$)/.test(word)) elsewhere = true
+      const attached = /^--config-env=(.*)$/s.exec(word)
+      if (attached) environmentConfig.push(configEnvName(attached[1]))
+      if (!GIT_VALUE_OPTIONS.has(word)) continue
+      if (word === '-C' && found.args[i + 1] !== undefined) directories.push(found.args[i + 1])
+      if (word === '-c' && found.args[i + 1] !== undefined) config.push(found.args[i + 1])
+      if (word === '--config-env' && found.args[i + 1] !== undefined) environmentConfig.push(configEnvName(found.args[i + 1]))
+      i++
+    }
+  }
+  let subcommand = dashed ? dashed[1].toLowerCase() : found.args[i]
+  let args = dashed ? found.args : found.args.slice(i + 1)
+  // an alias given on the line is the verb it says, with the words after it: `git -c alias.pf='push --force' pf origin x`
+  for (let hops = 0; subcommand !== undefined && hops < MAX_ALIAS_DEPTH; hops++) {
+    const alias = aliasOf(config, subcommand)?.trim()
+    // a shell alias (`!…`) is a script of its own, read as one (`nestedScripts`)
+    if (alias === undefined || alias === '' || alias.startsWith('!')) break
+    const [verb, ...words] = alias.split(/\s+/)
+    subcommand = verb
+    args = [...words, ...args]
   }
   // in front of the command or after `env`: any word of the call that sets one, as the line was written
-  const relocated = (command.written ?? command.words).some((word) => GIT_LOCATION_VARIABLE.test(word))
-  return { subcommand: found.args[i], args: found.args.slice(i + 1), directories, config, elsewhere, relocated }
+  const relocated = written.some((word) => GIT_LOCATION_VARIABLE.test(word))
+  // `xargs` in front of the program adds the words it reads to it
+  const { rest } = splitPrefix([...written])
+  const start = rest.findIndex((word) => GIT_PROGRAM.test(basename(word)) || GIT_COMMAND_PROGRAM.test(basename(word)))
+  const appended = start > 0 && rest.slice(0, start).some((word) => basename(word) === 'xargs') ? 'xargs' : undefined
+  return { subcommand, args, directories, config, environmentConfig, elsewhere, relocated, ...(appended ? { appended } : {}) }
 }
 
 const asksForHelp = (args: string[]): boolean => args.some((word) => word === '-h' || word === '--help')
@@ -1076,7 +1178,15 @@ function lineRewriteDecision(call: ToolCall, commands: SimpleCommand[]): GuardDe
     if (git?.subcommand !== 'push') continue
     const dir = git.elsewhere || git.relocated ? undefined : git.directories.reduce<string | undefined>((from, to) => moveTo(from, to), directories[index])
     const currentBranch = (): string | undefined => (dir === undefined || call.currentBranchOf === undefined ? undefined : call.currentBranchOf(dir))
-    for (const rewrite of pushRewrites(git.args, { config: git.config, currentBranch })) {
+    // the words of the line are all of the push unless `xargs` adds some, the line cut it at a backtick, or git is given configuration from the environment
+    const context: PushContext = {
+      config: git.config,
+      currentBranch,
+      environmentConfig: git.environmentConfig,
+      ...(git.appended ? { appended: git.appended } : {}),
+      ...(command.cut ? { cut: true } : {})
+    }
+    for (const rewrite of pushRewrites(git.args, context)) {
       const line = rewrite.kind === 'branch' ? lineOf(rewrite.branch) : undefined
       if (rewrite.kind === 'branch' && line === undefined) continue
       return { decision: 'deny', rule: 'line-rewrite', reason: lineRewriteReason(rewrite, line, call.host) }

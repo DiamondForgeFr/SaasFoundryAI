@@ -146,14 +146,19 @@ const NPM_T_PATTERN = `*'npm'*' t'${WORD_END}*`
 const QUEUE_LIMIT_PATTERNS: readonly (readonly string[])[] = [['queue', 'limit']]
 
 /**
- * What the line rewrite rule needs it to mention (#1473): a `git push` that rewrites or deletes a line on origin. One pair, `git` then `push`, in that
- * order, and nothing about the options: the forms the rule refuses (`--force`, `-f` among bundled flags, `--force-with-lease` with or without a value,
+ * What the line rewrite rule needs it to mention (#1473): a `git push` that rewrites or deletes a line on origin. One pair, `git` in any case, then `push`, in
+ * that order, and nothing about the options: the forms the rule refuses (`--force`, `-f` among bundled flags, `--force-with-lease` with or without a value,
  * `+refspec`, `--mirror`, `--delete`, `-d`, `:branch`, `--all`, `--prune`) have no word in common that a push which only moves a branch forward lacks, and
  * a filter that named some of them would let the rest through unread. The words between the pair are not matched either: `git -C <dir> push`,
- * `git -c k=v push`, `/usr/bin/git push` and an option before the verb all reach the guard. So does every push, rewriting or not: each pays for one Node
- * start, and the guard allows the ones that only move a branch forward. `git status`, `git log`, `git commit` and the rest of git leave before Node starts.
+ * `git -c k=v push`, `/usr/bin/git push`, `git-push`, `xcrun git push`, `xargs git push` and an option before the verb all reach the guard. `git` is matched in
+ * any case, as the nature label is (`[Gg][Ii][Tt]`): a file system that does not tell `GIT` from `git` runs `GIT push`. `push` is a verb, and git spells it in
+ * lower case only.
+ *
+ * The filter reads the whole payload, not the command, so it cannot tell a push from a call that only mentions the two words: `git log --grep push`, a
+ * description, a commit message. Each of them, and every push, rewriting or not, pays for one Node start, and the guard allows the ones that only move a
+ * branch forward or that are no push. `git status`, `git log`, `git commit` and the rest of git leave before Node starts.
  */
-const LINE_REWRITE_PATTERNS: readonly (readonly string[])[] = [['git', 'push']]
+const GIT_PUSH_PATTERN = "*[Gg][Ii][Tt]*'push'*"
 
 const pairPattern = (pieces: readonly string[]): string => `*${pieces.map((piece) => `'${piece}'`).join('*')}*`
 
@@ -176,7 +181,7 @@ const GUARD_PATTERNS = [
   ...FULL_RUN_PATTERNS.map(pairPattern),
   NPM_T_PATTERN,
   ...QUEUE_LIMIT_PATTERNS.map(pairPattern),
-  ...LINE_REWRITE_PATTERNS.map(pairPattern)
+  GIT_PUSH_PATTERN
 ].join('|')
 
 /**
