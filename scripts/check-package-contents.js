@@ -55,10 +55,12 @@ const forbiddenFixtureArtifacts = [...files].filter(
 // ordinary documentation and scaffold growth reviewable instead of brittle.
 // #1405 raised the unpacked ceiling from 24 to 28 MiB: the monorepo lock it ships (1.2 MB, about
 // 0.1 MB packed) took the package from 24.0 to 25.3 MB unpacked.
+// #1502 raised the entry ceiling from 2000 to 2200: each module of src/ ships two entries (its .js
+// and its .d.ts), and ordinary growth had brought the package to exactly 2000.
 const packageBudgets = {
   size: 8 * 1024 * 1024,
   unpackedSize: 28 * 1024 * 1024,
-  entryCount: 2000
+  entryCount: 2200
 }
 const invalidReportFields = Object.keys(packageBudgets).filter((field) => !Number.isSafeInteger(packageReport?.[field]) || packageReport[field] < 0)
 const exceededBudgets = Object.entries(packageBudgets).filter(([field, maximum]) => Number.isSafeInteger(packageReport?.[field]) && packageReport[field] > maximum)
