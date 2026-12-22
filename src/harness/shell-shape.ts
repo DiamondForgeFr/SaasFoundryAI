@@ -57,7 +57,7 @@ export interface ShapeOptions {
 }
 
 /** Programs that run another program given as their arguments. */
-export const WRAPPERS = new Set(['env', 'sudo', 'doas', 'command', 'exec', 'nohup', 'nice', 'ionice', 'stdbuf', 'setsid', 'timeout', 'xargs', 'builtin', 'caffeinate', 'unbuffer', 'time'])
+export const WRAPPERS = new Set(['env', 'sudo', 'doas', 'command', 'exec', 'nohup', 'nice', 'ionice', 'stdbuf', 'setsid', 'timeout', 'xargs', 'builtin', 'caffeinate', 'unbuffer', 'time', 'xcrun'])
 export const SHELLS = new Set(['bash', 'sh', 'zsh', 'dash', 'ksh'])
 
 /** The escapes of an ANSI-C string that stand for one character. */
@@ -121,7 +121,7 @@ const TRANSPARENT = new Set(['!', 'time', 'then', 'do', 'else', 'elif', 'coproc'
 /** The words that open a compound command when they are the program. */
 const COMPOUND_WORDS = new Set(['for', 'while', 'until', 'if', 'case', 'select', 'function', '{'])
 /** Options of a wrapper that take the next word as their value. */
-const WRAPPER_VALUE_FLAGS = new Set(['-I', '-n', '-P', '-L', '-d', '-E', '-s', '-a', '-u', '-g', '-C', '-k', '-c', '-S', '-D'])
+const WRAPPER_VALUE_FLAGS = new Set(['-I', '-n', '-P', '-L', '-d', '-E', '-s', '-a', '-u', '-g', '-C', '-k', '-c', '-S', '-D', '-sdk', '--sdk', '-toolchain', '--toolchain'])
 const DURATION = /^\d+(\.\d+)?[smhd]?$/
 const WRITE_OPERATORS = new Set(['>', '>>', '>|', '&>', '&>>'])
 const DEVICE = /^\/dev\/(null|stdout|stderr|tty|fd\/\d+)$/

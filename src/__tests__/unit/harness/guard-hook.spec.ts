@@ -43,8 +43,15 @@ const ANSI_C_PATTERN = "*\\$\\'*"
  */
 const FULL_RUN_FILTER = "|*'npm'*'test'*|*'npm'*' tst'*|*'npm'*' it'*|*'npm'*' cit'*|*'npm'*' sit'*|*'\\t'*|*'molten'*'run'*|*'npm'*' t'[!A-Za-z0-9_:.-]*|*'queue'*'limit'*"
 
-/** The pair of the line rewrite rule (#1473), which comes last in the filter, after the full test run and the queue limit: `git` then `push`. v1.5.0 and the releases before it had none. */
-const LINE_REWRITE_FILTER = "|*'git'*'push'*"
+/**
+ * The pattern of the line rewrite rule (#1473), which comes last in the filter, after the full test run and the queue limit: `git` in any case, then `push`. A file
+ * system that does not tell `git` from `GIT` runs both (`GIT push` is a push on a Mac), so the program is matched as the nature label is. v1.5.0 and the releases
+ * before it had none.
+ */
+const LINE_REWRITE_FILTER = "|*[Gg][Ii][Tt]*'push'*"
+
+/** The pair the branch of #1473 first wrote, in lower case only: a line of an unreleased build, which a refresh replaces where it stands. */
+const LINE_REWRITE_PAIR_FILTER = "|*'git'*'push'*"
 
 /** A command with the filter the releases up to v1.5.0 had (one `case` on the payload, no ANSI-C pattern), to compare it with the line a release shipped. */
 const withTheFilterOfV150 = (command: string): string => command.replace(FILTER_FUNCTION, 'case "$p" in ').replace(FILTER_CALLS, ') ;; *) exit 0;; esac').replace(`|${ANSI_C_PATTERN}`, '')
@@ -397,7 +404,15 @@ describe('the filter of the hook line lets through every call the guard refuses 
       'git push --delete origin milestone/1.7.0',
       'git push origin :milestone/1.7.0',
       'git push --mirror origin',
-      'git -C web push --force origin HEAD:rc-1.7.0'
+      'git -C web push --force origin HEAD:rc-1.7.0',
+      // the program in another case, behind another program, and what a push is given by words the line does not write
+      'GIT push --force origin HEAD:develop',
+      'xcrun git push --force origin HEAD:develop',
+      'git-push --force origin HEAD:develop',
+      'printf HEAD:develop | xargs git push --force origin',
+      'git push --force origin HEAD:heads/develop',
+      'git push --force origin HEAD:{develop,feature/1473-x}',
+      'git push --force origin HEAD:`printf develop`'
     ],
     'primary-checkout': ['git checkout feature/x', 'git switch feature/x', 'git stash'],
     'shell-substitution': ['kill $(lsof -tiTCP:4325 -sTCP:LISTEN)', 'echo `date`'],
@@ -613,15 +628,43 @@ describe('the filter of the hook line lets through every call the guard refuses 
   // #1473 — a delegated agent's `git push` that rewrites a line is refused by the guard, in every form git has to write it. The filter names the pair `git` then
   // `push`, so each of them reaches the guard: the table of commands is the one the guard is tested on (`tool-call-guard.line-rewrite.spec.ts`).
   describe('the line rewrite rule (#1473)', () => {
-    it('names the pair of words of a push, in that order, in the line of each host', () => {
+    it('names the pair of words of a push, in that order, in the line of each host: git in any case, then push', () => {
       for (const command of [CLAUDE_GUARD_COMMAND, CODEX_GUARD_COMMAND]) {
-        expect(command).toContain("*'git'*'push'*")
+        expect(command).toContain("*[Gg][Ii][Tt]*'push'*")
         // it comes last in the filter, after the full test run and the queue limit
         expect(command).toContain(`${FULL_RUN_FILTER}${LINE_REWRITE_FILTER}${FILTER_CALLS}`)
       }
       // `git` alone and `push` alone are not words of the rule: `git status`, `git log` and `npm run push-docs` leave before Node starts
       expect(CLAUDE_GUARD_COMMAND).not.toContain('*git*')
       expect(CLAUDE_GUARD_COMMAND).not.toContain('*push*')
+      // the pair of the lower-case program only is the line of the build before it, not today's
+      expect(CLAUDE_GUARD_COMMAND).not.toContain(LINE_REWRITE_PAIR_FILTER)
+    })
+
+    // a Mac and a Windows machine find `git` under any case, so `GIT push` is a push that runs: the program is matched in any case, the verb as git spells it
+    it.each([['GIT push --force origin HEAD:milestone/1.7.0'], ['Git push --force origin HEAD:milestone/1.7.0'], ['gIt push --force origin HEAD:milestone/1.7.0'], ['/usr/bin/GIT push -f origin x']])(
+      'lets %s through to the guard',
+      (command) => {
+        expect(reachesTheGuard(command)).toBe(true)
+      }
+    )
+
+    it('lets through the program of a push that is not written git: the dashed name and the program behind xcrun', () => {
+      for (const command of ['git-push --force origin HEAD:milestone/1.7.0', '/usr/lib/git-core/git-push -f origin x', 'xcrun git push -f origin x', 'printf x | xargs git push origin']) {
+        expect({ command, reached: reachesTheGuard(command) }).toEqual({ command, reached: true })
+      }
+    })
+
+    // The filter reads the whole payload, not the command: a call that mentions both words anywhere (`git log --grep push`, a description) starts Node once, and the guard allows it
+    it('lets through a call that only mentions the two words, which the guard allows after one Node start', () => {
+      for (const command of ['git log --grep push', 'git log --oneline -5 --grep="git push"', 'git branch --list "push-*"']) {
+        expect({ command, reached: reachesTheGuard(command), rule: guard(command)?.rule }).toEqual({ command, reached: true, rule: undefined })
+      }
+    })
+
+    it('does not let through the program in any case when nothing pushes', () => {
+      for (const command of ['GIT status', 'GITHUB_TOKEN=x gh pr view 12', 'ls .github/workflows', 'echo digit'])
+        expect({ command, reached: reachesTheGuard(command) }).toEqual({ command, reached: false })
     })
 
     it.each(REFUSED_PUSHES)('lets %s through to the guard, which refuses it', (_name, command) => {
@@ -688,15 +731,9 @@ describe('the filter of the hook line lets through every call the guard refuses 
     }
     /** The texts a pattern needs, in that order: `*'ci'*'policy'*` needs `ci` then `policy`, `*merge*` needs `merge`, the nature pattern needs `nature` in any case, `*\$\'*` needs `$'`. */
     const piecesOf = (glob: string): string[] => {
-      const quoted = [...glob.matchAll(/'([^']*)'/g)].map((match) => match[1])
-      return quoted.length > 0
-        ? quoted
-        : [
-            glob
-              .slice(1, -1)
-              .replace(/\[(.)(.)\]/g, (_all, letter: string) => letter.toLowerCase())
-              .replace(/\\(.)/g, '$1')
-          ]
+      // a quoted text, or a word written as classes of both cases (`[Gg][Ii][Tt]`, which the nature label and the program of `git push` use), in the order they stand
+      const found = [...glob.matchAll(/'([^']*)'|((?:\[[A-Za-z][A-Za-z]\])+)/g)].map((match) => match[1] ?? match[2].replace(/\[(.)(.)\]/g, (_all, letter: string) => letter.toLowerCase()))
+      return found.length > 0 ? found : [glob.slice(1, -1).replace(/\\(.)/g, '$1')]
     }
     /** A piece with a word of two letters or more can be written with a quote inside; `;`, `&&`, `$(` and the JSON newline (`\n`) cannot. */
     const hasAWord = (piece: string): boolean => /[A-Za-z]{2,}/.test(piece)
@@ -1041,6 +1078,35 @@ describe('a guard line an unreleased build wrote (#1486)', () => {
     it('leaves one guard group when the file already holds today line next to it', () => {
       expect(claude({ hooks: { PreToolUse: [group('Bash|PowerShell', BEFORE_CLAUDE), ...CLAUDE_GUARD_HOOKS.PreToolUse] } }).config.hooks.PreToolUse).toEqual(CLAUDE_GUARD_HOOKS.PreToolUse)
       expect(codex({ hooks: { PreToolUse: [group('Bash', CODEX_GUARD_COMMAND), group('Bash', BEFORE_CODEX)] } }).config.hooks.PreToolUse).toEqual([group('Bash', CODEX_GUARD_COMMAND)])
+    })
+
+    // the first build of the branch matched `git` in lower case only: a project that took it has that line, and a refresh replaces it where it stands
+    describe('the line with the pair in lower case only', () => {
+      const lowerCase = (command: string): string => command.replace(LINE_REWRITE_FILTER, LINE_REWRITE_PAIR_FILTER)
+      const LOWER_CLAUDE = lowerCase(CLAUDE_GUARD_COMMAND)
+      const LOWER_CODEX = lowerCase(CODEX_GUARD_COMMAND)
+
+      it('is a guard line of the harness that no release wrote and today line is not', () => {
+        expect(LOWER_CLAUDE).not.toBe(CLAUDE_GUARD_COMMAND)
+        expect(LOWER_CLAUDE).toContain(LINE_REWRITE_PAIR_FILTER)
+        expect(RELEASED).not.toContain(LOWER_CLAUDE)
+        expect(isHarnessGuardCommand(LOWER_CLAUDE)).toBe(true)
+        expect(isLegacyGuardCommand(LOWER_CLAUDE)).toBe(true)
+        expect(isLegacyGuardCommand(LOWER_CODEX)).toBe(true)
+        expect(HARNESS_SUPERSEDED_HOOKS.supersedes(LOWER_CLAUDE)).toBe(true)
+        expect(HARNESS_SUPERSEDED_HOOKS.supersedes(LOWER_CODEX)).toBe(true)
+      })
+
+      it('is replaced where it stood, with no second guard group', () => {
+        const project = { matcher: 'Edit', hooks: [{ type: 'command', command: './lint.sh' }] }
+        const { config, changed, content } = claude({ hooks: { PreToolUse: [USER_GROUP, group('Bash|PowerShell', LOWER_CLAUDE), project] } })
+
+        expect(changed).toBe(true)
+        expect(config.hooks.PreToolUse).toEqual([USER_GROUP, ...CLAUDE_GUARD_HOOKS.PreToolUse, project])
+        expect(claude(JSON.parse(content)).changed).toBe(false)
+        const once = codex({ hooks: { PreToolUse: [group('Bash', LOWER_CODEX), USER_GROUP] } })
+        expect(once.config.hooks.PreToolUse).toEqual([group('Bash', CODEX_GUARD_COMMAND), USER_GROUP])
+      })
     })
 
     it('leaves one guard group when the file holds the line before the queue limit and the one before this pair, in either order', () => {
