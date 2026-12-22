@@ -517,6 +517,25 @@ describe('the signals of the account', () => {
     expect(parseProcessLimit(frameFrom('-5\n'))).toBeNull()
   })
 
+  // `ulimit -u` is not a builtin of dash, which is /bin/sh on Debian and Ubuntu ("ulimit: Illegal option -u", status 2, reproduced in an Ubuntu image), so
+  // on Linux the limit is read from the kernel: the soft limit is the second column of this line, the hard limit the third.
+  it('reads the soft limit of the line of /proc/self/limits, not the hard one', () => {
+    expect(parseProcessLimit(frameFrom('Max processes             64281                64281                processes \n'))).toBe(64281)
+    expect(parseProcessLimit(frameFrom('Max processes             100                  64281                processes \n'))).toBe(100)
+    expect(parseProcessLimit(frameFrom('Max processes             unlimited            unlimited            processes \n'))).toBe(Number.POSITIVE_INFINITY)
+    expect(parseProcessLimit(frameFrom('Max processes             unlimited            100                  processes \n'))).toBe(Number.POSITIVE_INFINITY)
+  })
+
+  it.each([
+    ['another limit', 'Max open files            1024                 524288               files     \n'],
+    ['a soft limit that is not a number', 'Max processes             lots                 64281                processes \n'],
+    ['a negative soft limit', 'Max processes             -5                   64281                processes \n'],
+    ['a line without a unit', 'Max processes             64281                64281\n'],
+    ['a sentence', `Max processes ${INJECTION}\n`]
+  ])('reads no process limit from %s', (_name, text) => {
+    expect(parseProcessLimit(frameFrom(text))).toBeNull()
+  })
+
   it("counts the lines of a listing without keeping a name, which is another person's account", () => {
     const text = '/home/site01/public_html\n/home/site02/public_html\n/home/odd/other\n'
     expect(parseListingCount(frameFrom(text), '/public_html')).toBe(2)

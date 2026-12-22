@@ -16,6 +16,8 @@ function framesOf(answers: Answers): Frame[] {
 }
 
 const identityOf = (line: string): Identity | null => parseIdentity(frameOf(framesOf({ identify: { text: `${line}\n` } }), 'identify'))
+/** The line of `/proc/self/limits` that the Linux probe keeps, as the kernel prints it: the soft limit, then the hard one. */
+const maxProcesses = (soft: number | 'unlimited', hard: number | 'unlimited' = soft): string => `Max processes             ${soft}                ${hard}                processes \n`
 const plainServer = (): Answers => ({
   'host-cpanel': { exit: 1 },
   'host-plesk': { exit: 1 },
@@ -23,7 +25,7 @@ const plainServer = (): Answers => ({
   'host-cloudlinux': { exit: 1 },
   'host-cagefs': { exit: 1 },
   'host-shell': { text: '/bin/bash\n' },
-  'host-procs': { text: '63704\n' },
+  'host-procs': { text: maxProcesses(63704) },
   nproc: { text: '4\n' },
   'nproc-all': { text: '4\n' },
   'host-homes': { exit: 2 },
@@ -63,7 +65,7 @@ describe('the verdict on a machine', () => {
 
   it.each([
     ['fewer cores for the account than the machine has', { nproc: { text: '2\n' }, 'nproc-all': { text: '32\n' } }, 'cores-capped'],
-    ['a low limit on processes', { 'host-procs': { text: `${LOW_PROCESS_LIMIT - 1}\n` } }, 'process-limit-low'],
+    ['a low limit on processes', { 'host-procs': { text: maxProcesses(LOW_PROCESS_LIMIT - 1) } }, 'process-limit-low'],
     ['many accounts with a public_html', { 'host-homes': { text: Array.from({ length: MANY_SITES }, (_unused, index) => `/home/s${index}/public_html\n`).join('') } }, 'many-sites'],
     ['many virtual hosts', { 'host-vhosts': { text: Array.from({ length: MANY_SITES }, (_unused, index) => `/var/www/vhosts/s${index}\n`).join('') } }, 'many-sites'],
     ['no service manager', { services: { exit: 127 } }, 'no-service-manager']
@@ -74,14 +76,24 @@ describe('the verdict on a machine', () => {
   })
 
   it('calls it shared hosting on two weak signals', () => {
-    const assessment = assess({ ...plainServer(), 'host-procs': { text: '100\n' }, services: { exit: 127 } })
+    const assessment = assess({ ...plainServer(), 'host-procs': { text: maxProcesses(100) }, services: { exit: 127 } })
     expect(assessment.verdict).toBe('shared-hosting')
     expect(assessment.signals).toEqual(['process-limit-low', 'no-service-manager'])
   })
 
   it('does not call a limit of processes that is unlimited, or exactly the threshold, low', () => {
-    expect(assess({ ...plainServer(), 'host-procs': { text: 'unlimited\n' } }).signals).toEqual([])
-    expect(assess({ ...plainServer(), 'host-procs': { text: `${LOW_PROCESS_LIMIT}\n` } }).signals).toEqual([])
+    expect(assess({ ...plainServer(), 'host-procs': { text: maxProcesses('unlimited') } }).signals).toEqual([])
+    expect(assess({ ...plainServer(), 'host-procs': { text: maxProcesses(LOW_PROCESS_LIMIT) } }).signals).toEqual([])
+  })
+
+  it('reads the soft limit of an account, which is the one that stops it, not the hard one it could raise it to', () => {
+    expect(assess({ ...plainServer(), 'host-procs': { text: maxProcesses(100, 'unlimited') } }).signals).toEqual(['process-limit-low'])
+    expect(assess({ ...plainServer(), 'host-procs': { text: maxProcesses('unlimited', 100) } }).signals).toEqual([])
+  })
+
+  it('still reads the bare number a Mac prints for ulimit -u', () => {
+    expect(assess({ ...plainServer(), 'host-procs': { text: '100\n' } }).signals).toEqual(['process-limit-low'])
+    expect(assess({ ...plainServer(), 'host-procs': { text: '2666\n' } }).signals).toEqual([])
   })
 
   it('does not call a server shared because of the few cores it lets one account use when it has no more', () => {
@@ -91,7 +103,7 @@ describe('the verdict on a machine', () => {
   it('concludes nothing, rather than "a server of its own", from less than two answers', () => {
     expect(assess({}).verdict).toBe('unknown')
     expect(assess({ 'host-shell': { text: '/bin/bash\n' } }).verdict).toBe('unknown')
-    expect(assess({ 'host-shell': { text: '/bin/bash\n' }, 'host-procs': { text: '1000\n' } }).verdict).toBe('vps-or-dedicated')
+    expect(assess({ 'host-shell': { text: '/bin/bash\n' }, 'host-procs': { text: maxProcesses(1000) } }).verdict).toBe('vps-or-dedicated')
   })
 
   it('does not take a probe that could not run for an answer of "no"', () => {

@@ -243,7 +243,7 @@ describe('shared hosting (AC-2)', () => {
   })
 
   it('does not call a server shared because its only signal is a weak one', async () => {
-    const report = reportOf((await run('linux-vps', { overrides: { 'host-procs': { text: '100\n' } } })).outcome)
+    const report = reportOf((await run('linux-vps', { overrides: { 'host-procs': { text: 'Max processes             100                  100                  processes \n' } } })).outcome)
     expect(report.hosting.verdict).toBe('vps-or-dedicated')
     expect(report.proposal).not.toBeNull()
   })
