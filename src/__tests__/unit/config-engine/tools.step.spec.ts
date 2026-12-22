@@ -88,11 +88,26 @@ describe('toolsStep', () => {
     })
 
     it('defaults the tracker prompt to the tracker derived from earlier state', async () => {
-      const render = renderReturning({ tool_tracker: 'jira', tool_docs: '__none__', tool_design: [] })
-      await toolsStep.collect?.(stepContext({ render, derived: { selectedTracker: 'jira' } }))
+      const render = renderReturning({ tool_tracker: 'github-projects', tool_docs: '__none__', tool_design: [] })
+      await toolsStep.collect?.(stepContext({ render, derived: { selectedTracker: 'github-projects' } }))
 
       const trackerCall = (render as jest.Mock).mock.calls.find((c) => c[0][0].name === 'tool_tracker')
-      expect(trackerCall?.[0][0].default).toBe('jira')
+      expect(trackerCall?.[0][0].default).toBe('github-projects')
+    })
+
+    // #1503 — a tracker whose adapter declares no contract is refused by every workflow script: shown, never pickable
+    it('lists the trackers whose adapter declares no contract as disabled, and never defaults to one', async () => {
+      const render = renderReturning({ tool_tracker: 'github-projects', tool_docs: '__none__', tool_design: [] })
+      await toolsStep.collect?.(stepContext({ render, derived: { selectedTracker: 'jira' } }))
+
+      const trackerPrompt = (render as jest.Mock).mock.calls.find((c) => c[0][0].name === 'tool_tracker')?.[0][0]
+      const disabled = (trackerPrompt.choices as Array<{ value: string; disabled?: string }>).filter((choice) => choice.disabled).map((choice) => choice.value)
+      expect(disabled).toEqual(['jira', 'notion', 'linear'])
+      expect(trackerPrompt.default).toBe('__none__')
+
+      // the docs category is not a board: Notion stays pickable as an SRS backend
+      const docsPrompt = (render as jest.Mock).mock.calls.find((c) => c[0][0].name === 'tool_docs')?.[0][0]
+      expect((docsPrompt.choices as Array<{ disabled?: string }>).some((choice) => choice.disabled)).toBe(false)
     })
 
     // #914 — `sf new --tracker none` still asked "Issue / project tracker:"

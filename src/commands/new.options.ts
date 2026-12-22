@@ -4,6 +4,7 @@ import { agentSuggestion, getAgentIds, isHarnessAgent } from '../harness/agent-r
 import { assertGitBranchName } from '../run'
 import { findTool, ToolCategory, toolsByCategory } from '../tools/catalogue'
 import { Answers, DbCredentials, HarnessAgent, S3Credentials } from '../types'
+import { boardToolRefusal } from '../utils/board-adapter-contract'
 import { parseWorkflowFlag } from './workflow-flag'
 
 export interface NewCommandOptions {
@@ -174,7 +175,7 @@ export function registerNewCommandOptions(command: Command): Command {
       .option('--no-srs-ingest-enable', 'Skip existing-notes ingestion')
       .option('--srs-ingest-parent-input <urlOrId>', 'URL or ID of the Notion parent page that contains the existing notes to ingest')
       // Tools-first selection (FR-CONFIG-ENGINE-04)
-      .option('--tracker <tool>', 'Issue/project tracker: github-projects, jira, notion, or linear')
+      .option('--tracker <tool>', 'Issue/project tracker: github-projects, or none (jira, notion and linear are refused until their adapter declares its contract)')
       .option('--docs <tool>', 'Docs/SRS backend: notion, confluence, or local-markdown')
       .option('--design <tools>', 'Comma-separated design tools (figma,miro)')
       .option('--no-network', 'Skip live connection checks; verify credential presence only')
@@ -359,6 +360,9 @@ function assertKnownTools(selections: NonNullable<Answers['toolSelections']>): v
     throw new Error(`${flag} ${name}: unknown ${category} tool. Use one of: ${valid.join(', ')}.`)
   }
   check('tracker', '--tracker', selections.tracker?.name, true)
+  // A tracker whose adapter declares no contract is refused by every workflow script (#1503): not offered, not written
+  const trackerRefusal = boardToolRefusal(selections.tracker?.name)
+  if (trackerRefusal) throw new Error(`--tracker ${selections.tracker?.name}: ${trackerRefusal}`)
   check('docs', '--docs', selections.docs?.name, true)
   for (const tool of selections.design ?? []) check('design', '--design', tool.name, false)
 }

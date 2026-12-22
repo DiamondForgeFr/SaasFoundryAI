@@ -347,7 +347,7 @@
         "none"
       ],
       "required": false,
-      "description": "Ticket tracker the workflow drives. The workflow tool defaults to github-projects when omitted; `none` records that the project has no tracker."
+      "description": "Ticket tracker the workflow drives. The workflow tool defaults to github-projects when omitted; `none` records that the project has no tracker. jira, notion and linear are refused: their adapter declares no contract yet, so the workflow scripts would refuse every ticket command."
     },
     "docs": {
       "flag": "--docs",

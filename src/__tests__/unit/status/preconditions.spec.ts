@@ -1,8 +1,9 @@
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { evaluatePreconditions } from '../../../status/preconditions'
+import { templateAdapterPath } from '../../../utils/board-adapter-contract'
 import type { StatusCli, StatusReport, StatusRoutingState, StatusTierAgent } from '../../../status/collect'
 import type { DistTags } from '../../../status/release-channel'
 
@@ -150,6 +151,85 @@ describe('evaluatePreconditions', () => {
       status: 'warn',
       details: 'tool: github-projects, no board attached (workflow.projectUrl is empty)',
       remediation: 'Attach a board with `sf workflow use solo --project-url <url>`, or create one with `sf workflow use solo --create-board`.'
+    })
+  })
+
+  // #1503 — a workflow tool whose adapter declares no contract (no `capabilities` command) is refused by every workflow script
+  describe('the adapter contract of the workflow tool', () => {
+    let dir: string
+    beforeEach(() => {
+      dir = mkdtempSync(join(tmpdir(), 'sf-contract-precond-'))
+    })
+    afterEach(() => {
+      rmSync(dir, { recursive: true, force: true })
+    })
+
+    const reportFor = (tool: 'github-projects' | 'jira' | 'notion' | 'linear' | 'none') =>
+      makeReport({
+        projectRoot: dir,
+        git: { available: true, branch: 'main', isClean: true },
+        manifest: {
+          version: '1.0.0',
+          generatedAt: '2026-12-22T00:00:00Z',
+          structure: 'cli',
+          projectName: 'acme',
+          workflow: { tool, projectUrl: 'https://github.com/orgs/FakeOrg/projects/1', template: 'SaaSFoundry Solo' }
+        }
+      })
+    const workflowOf = (report: StatusReport) => evaluatePreconditions(report).find((p) => p.name === 'workflow')
+    const install = (tool: string, source: string) => {
+      const folder = join(dir, '.claude', 'skills', `sf-tool-${tool}`)
+      mkdirSync(folder, { recursive: true })
+      writeFileSync(join(folder, `${tool}-cli.sh`), source)
+    }
+
+    it.each(['jira', 'notion', 'linear'] as const)('fails for %s, says what the scripts do, and names the tools that can be used', (tool) => {
+      const workflow = workflowOf(reportFor(tool))
+
+      expect(workflow?.status).toBe('fail')
+      expect(workflow?.details).toContain(`tool: ${tool}`)
+      expect(workflow?.details).toContain('declares no contract')
+      expect(workflow?.remediation).toContain('Supported today: github-projects')
+      expect(workflow?.remediation).toContain('sf workflow use')
+    })
+
+    it('fails before it looks for a board: a tool the scripts refuse is not a board to attach', () => {
+      const report = reportFor('jira')
+      report.manifest!.workflow!.projectUrl = undefined
+
+      expect(workflowOf(report)?.status).toBe('fail')
+    })
+
+    it('stays ok for github-projects, whether its adapter is installed with the contract or not installed yet', () => {
+      expect(workflowOf(reportFor('github-projects'))?.status).toBe('ok')
+
+      install('github-projects', readFileSync(templateAdapterPath('github-projects'), 'utf8'))
+      expect(workflowOf(reportFor('github-projects'))?.status).toBe('ok')
+    })
+
+    it('warns for a GitHub adapter that predates the contract: the scripts keep working with it, and `sf update` refreshes it', () => {
+      install('github-projects', '#!/bin/bash\ncase "$1" in\n  create-ticket) echo ok ;;\nesac\n')
+
+      const workflow = workflowOf(reportFor('github-projects'))
+
+      expect(workflow?.status).toBe('warn')
+      expect(workflow?.details).toContain('predates the adapter contract')
+      expect(workflow?.remediation).toContain('sf update')
+      expect(workflow?.remediation).toContain('.saasfoundry.new')
+    })
+
+    it('leaves the tool none as it was: a warn for no workflow tool, never a failure of a contract', () => {
+      const workflow = workflowOf(reportFor('none'))
+
+      expect(workflow?.status).toBe('warn')
+      expect(workflow?.details).toBe('No workflow tool configured')
+    })
+
+    it('never runs the adapter: a script that would fail loudly is only read', () => {
+      install('github-projects', '#!/bin/bash\ntouch ran-the-adapter\ncase "$1" in\n  capabilities) echo "{}" ;;\nesac\n')
+
+      expect(workflowOf(reportFor('github-projects'))?.status).toBe('ok')
+      expect(existsSync(join(dir, 'ran-the-adapter'))).toBe(false)
     })
   })
 })

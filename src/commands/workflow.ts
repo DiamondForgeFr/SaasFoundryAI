@@ -21,6 +21,7 @@ import { hashFileContent, readManifest } from '../utils'
 import { mutateProjectManifestSafe } from '../manifest-file'
 import { assertGitBranchName } from '../run'
 import { assertBoardUrl, boardRemediation, isMissingBoard } from '../utils/workflow-board'
+import { boardToolRefusal } from '../utils/board-adapter-contract'
 import { getRemoteUrl } from '../utils/git-info'
 import { LOCAL_PROBE_BOUNDS } from '../utils/local-probe-bounds'
 import { AGENT_LOCAL_CI_CONTEXT, moltenPublishesToGithub, moltenStatusContexts } from '../local-ci-gate'
@@ -280,6 +281,15 @@ async function useTemplate(manifest: SaaSFoundryManifest, args: string[]) {
   if (!template) {
     console.error(chalk.red(`\n❌ Template "${templateName}" not found\n`))
     console.log('Run: sf workflow list (or use a built-in preset: saasfoundry | solo)\n')
+    process.exit(1)
+  }
+
+  // A tool whose adapter declares no contract would be refused by every workflow script (#1503): nothing is written
+  const refusal = boardToolRefusal(template.tool)
+  if (refusal) {
+    console.error(chalk.red(`\n❌ Template "${templateName}" names ${template.tool}, which cannot be used yet.`))
+    console.error(chalk.red(`   ${refusal}\n`))
+    console.log('Run: sf workflow create <name> to pick a supported tool, then sf workflow use <name>\n')
     process.exit(1)
   }
 
