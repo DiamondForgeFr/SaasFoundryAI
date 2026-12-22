@@ -181,6 +181,30 @@ describe('a push that rewrites what it does not name', () => {
     const [rewrite] = read(['--force', 'origin', 'refs/heads/*:refs/heads/*']).rewrites
     expect(rewrite).toMatchObject({ kind: 'unresolved', why: expect.stringContaining('is a pattern') })
   })
+
+  // an expansion is a branch the shell names and the guard does not evaluate: a forced or deleting push at it cannot be told from one at a line
+  it.each([
+    ['a variable in the destination, forced', ['--force', 'origin', 'HEAD:$BRANCH']],
+    ['a braced variable', ['--force', 'origin', 'HEAD:${BRANCH}']],
+    ['a variable as the whole refspec', ['--force', 'origin', '$BRANCH']],
+    ['a substitution', ['--force', 'origin', '$(git branch --show-current)']],
+    ['a backtick substitution', ['--force', 'origin', 'HEAD:`git branch --show-current`']],
+    ['a + refspec', ['origin', '+HEAD:$BRANCH']],
+    ['a deletion', ['--delete', 'origin', '$BRANCH']],
+    ['an empty source', ['origin', ':$BRANCH']]
+  ])('reads %s as a destination it cannot name', (_form, args) => {
+    expect(summary(args)).toEqual(['unresolved'])
+    expect(read(args).rewrites[0]).toMatchObject({ kind: 'unresolved', why: expect.stringContaining('holds an expansion') })
+  })
+
+  it('leaves a push that does not force or delete alone, whatever its refspec holds', () => {
+    for (const args of [
+      ['origin', 'HEAD:$BRANCH'],
+      ['origin', '$(git branch --show-current)'],
+      ['-u', 'origin', '$BRANCH']
+    ])
+      expect({ args, summary: summary(args) }).toEqual({ args, summary: [] })
+  })
 })
 
 describe('a push that only moves a branch forward, or sends nothing', () => {

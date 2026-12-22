@@ -14,8 +14,8 @@
  * the remote, the others are refspecs, and the words `tag <name>` are a tag, which is no branch.
  *
  * Where a rewrite lands is a branch name, or it is not known: a forced push that names no refspec goes where the current branch goes, and a refspec whose
- * destination is a pattern (`refs/heads/*`) reaches branches nobody named. The caller decides what an unknown destination is worth: it is reported as
- * such, never guessed.
+ * destination is a pattern (`refs/heads/*`) reaches branches nobody named, and one that holds an expansion (`"HEAD:$BRANCH"`) names a branch the shell
+ * chooses and the guard does not evaluate. The caller decides what an unknown destination is worth: it is reported as such, never guessed.
  */
 
 /** One thing a push rewrites or deletes on the remote. `form` is how the push does it, as a noun phrase a message can quote. */
@@ -120,6 +120,9 @@ function refspecRewrite(spec: string, flags: PushFlags, currentBranch: () => str
         ? `a forced push (\`${forcing}\`)`
         : undefined
   if (form === undefined) return undefined
+
+  // an expansion (`$BRANCH`, `$(…)`, a backtick) is a branch the shell will name, and the guard does not evaluate it: a forced or deleting push cannot be told from one at a line
+  if (/[$`]/.test(spec)) return { kind: 'unresolved', form, why: `its refspec (\`${spec}\`) holds an expansion, which the guard does not evaluate` }
 
   const target = destination === '' ? source : destination
   if (target.includes('*')) return { kind: 'unresolved', form, why: `its destination (\`${target}\`) is a pattern, which reaches the branches it matches` }

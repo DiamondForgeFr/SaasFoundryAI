@@ -870,14 +870,15 @@ its group. In this repository, `sf agents refresh --scope shared` also brings th
 and, **for a delegated agent only**, that is a tool event with an `agent_id` (Claude Code adds it to every event fired inside a subagent), or a call whose working directory, `cd` or `git -C` target is
 under `.claude/worktrees/` or `.codex/worktrees/`:
 
-| Rule               | The call                                                                                                                                                     |
-| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Delegation consent | `sf agents delegation allow\|decline\|clear`, whichever way the CLI is spelled                                                                               |
-| Pull request ready | `ready-pr` of either script, and `gh pr ready` (not `--undo`)                                                                                                |
-| Merge              | `gh pr merge`, and `gh api …/pulls/<n>/merge`                                                                                                                |
-| Nature at creation | `github-projects-cli.sh create-ticket … --nature internal\|bundled-pr`                                                                                       |
-| Full test run      | `npm test`, `npm run test:pre-push\|test:full\|test:docker*` and `molten ci run`, outside `sf ci queue run --` ([below](#a-full-test-run-outside-the-queue)) |
-| Queue limit        | `sf ci queue limit <n\|default>`, which sets how many full test runs a clone takes at once ([below](#the-limit-of-the-queue))                                |
+| Rule               | The call                                                                                                                                                                                                     |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Delegation consent | `sf agents delegation allow\|decline\|clear`, whichever way the CLI is spelled                                                                                                                               |
+| Pull request ready | `ready-pr` of either script, and `gh pr ready` (not `--undo`)                                                                                                                                                |
+| Merge              | `gh pr merge`, and `gh api …/pulls/<n>/merge`                                                                                                                                                                |
+| Nature at creation | `github-projects-cli.sh create-ticket … --nature internal\|bundled-pr`                                                                                                                                       |
+| Full test run      | `npm test`, `npm run test:pre-push\|test:full\|test:docker*` and `molten ci run`, outside `sf ci queue run --` ([below](#a-full-test-run-outside-the-queue))                                                 |
+| Queue limit        | `sf ci queue limit <n\|default>`, which sets how many full test runs a clone takes at once ([below](#the-limit-of-the-queue))                                                                                |
+| Line rewrite       | A `git push` that rewrites or deletes a line, or a branch no command rewrites: `--force`, `-f`, `--force-with-lease`, `+<refspec>`, `--mirror`, `--delete`, `:<branch>` ([below](#a-line-rewritten-by-hand)) |
 
 The same calls from the primary checkout are allowed: the session and the developer run them. The command is read the way a shell reads it: quotes, `;` `&&` `|` and newlines, `bash -c '…'`, `eval`,
 `env`, heredocs and here-strings are looked into, to three levels. The command that `sf ci queue run -- <command>` starts is read too, as a command of its own
@@ -933,6 +934,44 @@ and what it read before is still refused).
 and a delegated agent that raised it would lift the limit it is held to. For a delegated agent the hook refuses it, as it refuses the other choices that are the developer's (`sf ci policy set`, and
 `sf ci generate`, which writes the GitHub workflow from that placement: `--dry-run` and `--help` stay allowed), and it names `sf ci queue status` to see who holds the slots.
 `sf ci queue limit --help`, `sf ci queue status` and `sf ci queue run …` are allowed, and so are the session and the developer in the primary checkout.
+
+### A line rewritten by hand
+
+`sf workflow line sync` rewrites the milestone and stream lines under a lease on the commit it read, in one atomic push, and `line move` and `line land` push to a line and delete it
+([`sf workflow`](./sf-workflow.md)); each of them refuses a delegated agent. A delegated agent that ran `git push --force` at a line did by hand what those commands take care not to do: every other
+clone, and every pull request into the line, holds what the push replaces (#1473). For a delegated agent, the hook now refuses a `git push` whose destination is a line and whose form rewrites or
+deletes it.
+
+- **The destination.** A line is the branch a pattern of `workflow.branchNaming` names: a milestone line (`milestone/{version}`), a stream line (`stream/{name}`) and a release line (`rc-{version}`).
+  The branches that `line sync` never rewrites are refused with them: `workflow.workingBranch`, `workflow.prTargetBranch`, `workflow.releaseBranch`, the trunk names (`main`, `master`, `develop`,
+  `trunk`) and anything that starts with `rc-`. The hook reads names, not git, the milestones or the forge: a stream that the manifest does not declare yet, or a line that another clone created and
+  this one has not fetched, is a line too, and every line `sf workflow line list` reports is in it. The default patterns are read **besides** those of the manifest: the manifest is the one of the
+  worktree the agent works in, and renaming a pattern there lifts nothing. Whichever remote the push names, the branch is read: the guard does not tell origin from a fork.
+- **The form.** `--force` and `-f` (alone or bundled: `-fu`, `-uf`), `--force-with-lease` with or without a value (`--force-with-lease=<ref>:<sha>` is read as a force: the lease says what the push
+  expects, not that the line may be rewritten), a `+` refspec (`+HEAD:milestone/1.7.0`), `--mirror`, `--delete` and `-d`, an empty source (`:milestone/1.7.0`), `--all` that carries a force or a
+  deletion, and `--prune` with `--all` or a pattern. `--force-if-includes` forces nothing by itself.
+- **Read the way git reads it.** An option stands before or after the remote and the refspecs, after `--` it is a refspec, a long option may be abbreviated down to what is unambiguous (`--force-w`,
+  `--del`), `--no-force` and `--no-dry-run` cancel the option before them, and the options that take a value (`-o`, `--push-option`, `--receive-pack`, `--exec`, `--repo`) do not leave it behind as a
+  refspec. `HEAD:refs/heads/<branch>`, `refs/heads/<branch>` and several refspecs are read, and so are `git -C <dir> push`, `git -c <key>=<value> push`, a variable or `env` in front, quotes,
+  `bash -c '…'` and the command a queue starts (`sf ci queue run -- git push …`). A tag is no branch: `--force origin tag <name>` and `refs/tags/…` are allowed.
+- **A destination it cannot name.** A forced or deleting push that names no branch goes where the checked-out branch goes (`git push --force`, `git push -f origin HEAD`). The hook reads that branch
+  from the `HEAD` file of the checkout the command runs in, as it reads the [primary checkout](#the-primary-checkout) (no `git` process): the working directory, a `cd` or a `git -C`. When it cannot be
+  read (a detached HEAD, which a rebase in the middle leaves, a `GIT_DIR`, `--git-dir` or `--work-tree` that points elsewhere, a directory it cannot know without a shell, no checkout), when the
+  refspec is a pattern (`+refs/heads/*:refs/heads/*`) or holds an expansion (`"HEAD:$BRANCH"`, `$(…)`: a branch the shell names and the hook does not evaluate), or when `push.default` is `matching`,
+  `upstream` or `tracking` on the command line, the push could be rewriting a line, and it is **refused**. That is deliberate: an agent that names the branch it pushes (`HEAD:<ticket branch>`) is
+  never refused for it, so the cost of refusing is one more word, and the cost of letting it through is a line rewritten under every clone that holds it.
+- **What stays allowed.** Everything that does not rewrite or delete a line: a push that only moves a branch forward, a line included; the force-push of the agent's own ticket branch, which the
+  workflow asks for after a rebase (`git push --force-with-lease origin HEAD:<ticket branch>`), and its deletion; a dry run (`--dry-run`, `-n`), which sends nothing; the tags; `--all` and `--prune`
+  that carry no force, no deletion and no pattern.
+- **Who.** The callers of the other delegated-only rules: a tool event with an `agent_id`, or a call that runs in a worktree of an agent. The session and the developer, in the primary checkout, push
+  as they wish: a line is rewritten by the line commands, which the developer runs in the coordinating session.
+- **The refusal.** It says what the push would rewrite or delete and what kind of branch it is, names the line command the developer runs to do it (`sf workflow line sync`, `sf workflow line land` for
+  a deletion; `--dry-run` prints what it would do and changes nothing), says that no command rewrites the working branch, the release branch or a release line, and asks the agent to stop, report which
+  line it meant to change and why, and ask. It names no way round the guard, and no escape hatch lifts it.
+- **Limits.** The rule reads the command the agent wrote. A force that comes from the configuration of the repository (`remote.<name>.push` in `.git/config`, `push.default` there), an alias, a script,
+  an option that a variable expands to (`git push $FLAGS …`), or a call to the forge (`gh api` that moves or deletes a ref, `gh repo sync --force`) is not seen. The working, PR-target and release
+  branches are read from the manifest of the worktree: a project that names them other than `main`, `master` or `develop` has them protected as long as that manifest says so, and an agent that edits
+  its own copy lifts that name. The deny-list is the one `line sync` refuses, with one difference: the default branch of origin is not read, since it takes a git call.
 
 ### The primary checkout
 
@@ -1026,21 +1065,23 @@ needs: `;`, `&&`, `||`, a newline (`\n` in the JSON), `$(`, a backtick, `<<`, `<
 a shell (`| bash`), or, for [the full test run rule](#a-full-test-run-outside-the-queue) and [the queue limit rule](#the-limit-of-the-queue) (#1471), `npm` followed by `test`, `npm` followed by
 ` tst`, ` it`, ` cit` or ` sit` (the aliases of `npm test` and of its install variants that hold no `test`), `npm` followed by ` t` as a whole word (a space before the `t`, a character that is not
 part of a word after it: `npm -s t`, `npm -w api t`, `npm  t` and `npm t | tail` pass, while `npm run type-check` and `npm install typescript`, whose words only start with a `t`, do not), a tab (`\t`
-in the JSON: no agent command needs one, and the copy of the payload without its backslashes would turn `npm\tt` into `npmtt`), `molten` followed by `run`, or `queue` followed by `limit`. The words
-between the two pieces of a pair are not matched, so an option or a `--` between them cannot slip past. The filter is a deliberate superset: a plain command, a pipe and a redirection pay for no
-process, a payload that passes it only costs one fast Node start, and no keyword is matched (`for`, `if`), because the description of a call is prose. A shell drops the quotes and the backslashes of a
-word, so `pol''icy`, `li\ne`, `"line"` and `'ci' 'policy'` run what `policy`, `line` and `ci policy` run, and no pattern written as a literal would see them: the filter matches the payload, then a
-copy of it with every quote and backslash taken off (one `tr`, a few milliseconds, only when the payload does not already match; plain POSIX `sh`). The characters that only the raw JSON holds (`\n`, a
-`&` before the closing quote) are matched on the payload. An ANSI-C string (`$'\x6c'ine`, `$'\154'ine`, `$'\u006c'ine`) holds no word at all in either text, so the two characters `$'` also let a
-payload through, and the guard decodes the escapes (`\xHH`, `\nnn`, `\uHHHH`, `\UHHHHHHHH`, `\cX`, `\n`…) before it reads the words: a `$'` that is not ANSI-C quoting (`grep 'x$'`) costs one Node
-start too. What the full test run patterns cost an ordinary command: `npm run build`, `npm install`, `npm run lint`, `npm run type-check`, `molten ci status`, `sf ci queue status` and every plain
-`git` or `gh` call still leave before Node starts, while `npm run test:unit`, `npm run test:staged`, `npm install some-test-lib` and `npm test --help` pay for one Node start and the guard allows them:
-about 60 to 90 ms measured on a laptop, where a bare Node start is about 45 ms. Then it runs the CLI the project resolves: `node_modules/.bin/saasfoundryai`, then this repository's own `bin/sf.js`
-when `dist/` is built, then `saasfoundryai` on the PATH. `bin/sf.js` answers `agents guard --host <claude-code|codex>` through a dedicated entry that loads only the guard (no commander, no other
-command, not the ledger), so a refused call costs a Node start, tens of milliseconds, where the whole CLI takes about half a second to a second; any other form (`--help`, an unknown host) is the full
-CLI. With no CLI, or one that lacks `agents guard`, the call goes through; a CLI that lacks it exits non-zero, and the hook writes one line on stderr and an entry of stage `cli` in the capture error
-log, which `sf status` counts. A project updated to this release but reaching an older CLI is not checked for the shape of a line, and each call that reaches that CLI costs the full CLI: upgrade it
-(`sf status` says so).
+in the JSON: no agent command needs one, and the copy of the payload without its backslashes would turn `npm\tt` into `npmtt`), `molten` followed by `run`, or `queue` followed by `limit`, or, for
+[the line rewrite rule](#a-line-rewritten-by-hand) (#1473), `git` followed by `push`. The words between the two pieces of a pair are not matched, so an option, a `-C <dir>`, a `-c <key>=<value>` or a
+`--` between them cannot slip past. The filter is a deliberate superset: a plain command, a pipe and a redirection pay for no process, a payload that passes it only costs one fast Node start, and no
+keyword is matched (`for`, `if`), because the description of a call is prose. A shell drops the quotes and the backslashes of a word, so `pol''icy`, `li\ne`, `"line"` and `'ci' 'policy'` run what
+`policy`, `line` and `ci policy` run, and no pattern written as a literal would see them: the filter matches the payload, then a copy of it with every quote and backslash taken off (one `tr`, a few
+milliseconds, only when the payload does not already match; plain POSIX `sh`). The characters that only the raw JSON holds (`\n`, a `&` before the closing quote) are matched on the payload. An ANSI-C
+string (`$'\x6c'ine`, `$'\154'ine`, `$'\u006c'ine`) holds no word at all in either text, so the two characters `$'` also let a payload through, and the guard decodes the escapes (`\xHH`, `\nnn`,
+`\uHHHH`, `\UHHHHHHHH`, `\cX`, `\n`…) before it reads the words: a `$'` that is not ANSI-C quoting (`grep 'x$'`) costs one Node start too. What the full test run and push patterns cost an ordinary
+command: `npm run build`, `npm install`, `npm run lint`, `npm run type-check`, `molten ci status`, `sf ci queue status` and every plain `git` call but a push (`git status`, `git log`, `git diff`,
+`git commit`, `git fetch`) and every plain `gh` call still leave before Node starts, while `npm run test:unit`, `npm run test:staged`, `npm install some-test-lib`, `npm test --help` and a `git push`
+that rewrites nothing pay for one Node start and the guard allows them: about 60 to 90 ms measured on a laptop, where a bare Node start is about 45 ms. The guard reads the lines of the project from
+the settings of its manifest and the branch checked out from a file, and loads none of the git engine of `sf workflow line`. Then it runs the CLI the project resolves:
+`node_modules/.bin/saasfoundryai`, then this repository's own `bin/sf.js` when `dist/` is built, then `saasfoundryai` on the PATH. `bin/sf.js` answers `agents guard --host <claude-code|codex>` through
+a dedicated entry that loads only the guard (no commander, no other command, not the ledger), so a refused call costs a Node start, tens of milliseconds, where the whole CLI takes about half a second
+to a second; any other form (`--help`, an unknown host) is the full CLI. With no CLI, or one that lacks `agents guard`, the call goes through; a CLI that lacks it exits non-zero, and the hook writes
+one line on stderr and an entry of stage `cli` in the capture error log, which `sf status` counts. A project updated to this release but reaching an older CLI is not checked for the shape of a line,
+and each call that reaches that CLI costs the full CLI: upgrade it (`sf status` says so).
 
 **Limits, stated plainly.** The hook is a guardrail against the ordinary path the refusals used to teach, not a security boundary.
 
@@ -1054,6 +1095,8 @@ log, which `sf status` counts. A project updated to this release but reaching an
 - It reads the text of the call, not what a script does once it runs: `node script.js` is a plain command whatever the script holds, and a program that wraps another one the lexer does not know
   (`find … -exec sh -c '…' \;`, `ssh host 'a && b'`) is not looked into. `sf ci queue run -- <command>` is not one of them: the command it starts is read as a command of its own, with
   [every rule above](#what-the-queue-starts-is-read-too).
+- A push that rewrites a line is read from its words: [the limits of the rule](#a-line-rewritten-by-hand) (a force set in the repository configuration, an alias, an option a variable expands to, the
+  forge's API) are stated where it is described.
 - `sf status` reports the state on the `routing:` line for each declared agent, naming the CLI the hook reaches when it cannot run it (`guard enforced`, `guard declared`,
   `guard hook declared but the CLI it reaches (…) cannot run sf agents guard`, `guard hook missing`, `guard not enforced`, and `guard unavailable (<reason>)` for a tool whose profile declares no
   hooks, such as Kimi Code) and ending with the mode (`shell shape: refuse`, or `warn`, or `off`), and the `guardHook` precondition **fails** when that CLI cannot run the hook, and warns when it is
