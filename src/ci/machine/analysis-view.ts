@@ -39,7 +39,9 @@ const NOT_READ_TEXT: Record<NotReadReason, string> = {
   failed: 'refused or failed',
   interrupted: 'cut by the end of the session',
   missing: 'not run',
-  unreadable: 'answered in a form that was not read'
+  unreadable: 'answered in a form that was not read',
+  truncated: 'cut at 64 KiB: what was counted is a minimum',
+  partial: 'only part of it was read'
 }
 
 const list = (names: readonly string[]): string => names.map((name) => plainText(name)).join(', ')

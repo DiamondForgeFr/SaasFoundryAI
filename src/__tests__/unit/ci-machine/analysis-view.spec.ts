@@ -99,6 +99,20 @@ describe('the text of a virtual server', () => {
     expect((analysisJson(outcome).commitment as Record<string, unknown>).windows).toBeUndefined()
   })
 
+  it('says in the text and in the JSON that a probe cut at 64 KiB, or read in part, is incomplete', async () => {
+    const overrides = {
+      processes: { text: `${'0.0 0.0 sleep\n'.repeat(6000)}0.0 0.0 nginx\n` },
+      services: { text: '' },
+      disk: { text: 'Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/vda1 82045092 31457280 50587812 39% /\n', exit: 1 }
+    }
+    const outcome = await outcomeOf('linux-vps', { overrides })
+    expect(analysisLines(outcome).join('\n')).toContain('Not read: disk (only part of it was read), processes (cut at 64 KiB: what was counted is a minimum).')
+    expect((analysisJson(outcome).notRead as unknown[]).slice(0, 2)).toEqual([
+      { id: 'disk', why: 'partial' },
+      { id: 'processes', why: 'truncated' }
+    ])
+  })
+
   it('says a run that ended early was interrupted, with how many samples it kept', async () => {
     const text = analysisLines(await outcomeOf('linux-vps', { cutAfterFrames: 21, transform: (result) => ({ ...result, exitCode: null, timedOut: true }) }))
     expect(text[0]).toBe('Analysis of a lent machine (read-only): the run ended early, and what was read is kept')

@@ -266,6 +266,37 @@ describe('a virtual server', () => {
     expect(report.notRead.map((entry) => entry.id)).not.toContain('docker')
   })
 
+  // A probe is cut at 64 KiB. What came after the cut is not in the census, the ports or the counts, which are then a minimum: the report says so
+  // instead of presenting them as the whole.
+  it('reports a probe that was cut at 64 KiB as incomplete, with its counts a minimum, and not as read', async () => {
+    const filler = '0.0 0.0 sleep\n'.repeat(6000)
+    const { outcome } = await run('linux-vps', { overrides: { processes: { text: `${filler}0.0 0.0 nginx\n` }, services: { text: '' }, docker: null } })
+    const report = reportOf(outcome)
+    expect(report.notRead).toContainEqual({ id: 'processes', why: 'truncated' })
+    // nginx was past the cut: it is not found, and the report does not say it was not there
+    expect(report.services.found.webServer).toEqual([])
+    expect(report.notRead.filter((entry) => entry.why === 'truncated').map((entry) => entry.id)).toEqual(['processes'])
+  })
+
+  it('reports a listing cut at 64 KiB as incomplete as well, wherever the probe is', async () => {
+    const ports = Array.from({ length: 4000 }, (_unused, index) => `LISTEN 0 511 0.0.0.0:${1024 + index} 0.0.0.0:*\n`).join('')
+    const report = reportOf((await run('linux-vps', { overrides: { listening: { text: ports } } })).outcome)
+    expect(report.notRead).toContainEqual({ id: 'listening', why: 'truncated' })
+  })
+
+  it('keeps the root row of df when df fails on the home directory, and says only part of the disk was read', async () => {
+    const disk = { text: 'Filesystem     1024-blocks      Used Available Capacity Mounted on\n/dev/vda1         82045092  31457280  50587812      39% /\n', exit: 1 }
+    const report = reportOf((await run('linux-vps', { overrides: { disk } })).outcome)
+    expect(report.disks).toEqual([{ where: 'root', sizeGb: 78.24, freeGb: 48.24, usedPercent: 39 }])
+    expect(report.capacity.freeDiskGb).toBe(48.24)
+    expect(report.proposal?.maxDiskGb).toBe(24)
+    expect(report.notRead).toContainEqual({ id: 'disk', why: 'partial' })
+    // a df that read nothing is a plain failure
+    const nothing = reportOf((await run('linux-vps', { overrides: { disk: { text: '', exit: 1 } } })).outcome)
+    expect(nothing.disks).toEqual([])
+    expect(nothing.notRead).toContainEqual({ id: 'disk', why: 'failed' })
+  })
+
   it('never asks Podman anything, and sees its containers through their monitors in the process list', async () => {
     const { machine, outcome } = await run('linux-vps', { overrides: { processes: { text: '0.0 0.1 systemd\n0.0 0.1 conmon\n0.0 0.1 conmon\n' }, services: { text: '' }, docker: null } })
     expect(machine.scripts.join('\n')).not.toMatch(/podman/)

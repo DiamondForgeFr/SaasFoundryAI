@@ -200,22 +200,29 @@ export interface DiskReading {
   usedPercent: number
 }
 
-/** `df -Pk / "$HOME"`: one header and one row for each of the two paths, in kilobytes. A row whose numbers do not hold is not read. */
+/**
+ * `df -Pk / "$HOME"`: one header and one row for each of the two paths, in kilobytes. A row whose numbers do not hold is not read.
+ *
+ * `df` exits 1 when one of its paths cannot be read (a home directory that does not exist, one the account may not enter) and still prints the row of
+ * the others, so a failed status is not a reason to drop them. A lone row after a failure is the root's only when it is mounted on `/`: which path it
+ * answers for is otherwise not known.
+ */
 export function parseDisks(frame: Frame | undefined): DiskReading[] {
-  if (frame === undefined || stateOf(frame) !== 'ok') return []
+  const state = stateOf(frame)
+  if (frame === undefined || (state !== 'ok' && state !== 'failed')) return []
   const rows: DiskReading[] = []
   const wheres: Array<DiskReading['where']> = ['root', 'home']
+  const printed = lines(frame).slice(1, 1 + wheres.length)
   // the first line is the header, then one row for each path of the command, in the order they were given
-  lines(frame)
-    .slice(1, 1 + wheres.length)
-    .forEach((line, index) => {
-      const fields = line.trim().split(/\s+/)
-      if (fields.length < 6) return
-      const [size, used, available] = [integer(fields[1], 2 ** 50), integer(fields[2], 2 ** 50), integer(fields[3], 2 ** 50)]
-      const percent = /^([0-9]{1,3})%$/.exec(fields[4])
-      if (size === null || used === null || available === null || percent === null || size === 0 || available > size || Number(percent[1]) > 100) return
-      rows.push({ where: wheres[index], sizeGb: gib(size), freeGb: gib(available), usedPercent: Number(percent[1]) })
-    })
+  printed.forEach((line, index) => {
+    const fields = line.trim().split(/\s+/)
+    if (fields.length < 6) return
+    if (state === 'failed' && printed.length === 1 && fields.slice(5).join(' ') !== '/') return
+    const [size, used, available] = [integer(fields[1], 2 ** 50), integer(fields[2], 2 ** 50), integer(fields[3], 2 ** 50)]
+    const percent = /^([0-9]{1,3})%$/.exec(fields[4])
+    if (size === null || used === null || available === null || percent === null || size === 0 || available > size || Number(percent[1]) > 100) return
+    rows.push({ where: wheres[index], sizeGb: gib(size), freeGb: gib(available), usedPercent: Number(percent[1]) })
+  })
   return rows
 }
 
