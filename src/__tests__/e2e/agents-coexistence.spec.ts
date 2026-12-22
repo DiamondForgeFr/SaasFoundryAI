@@ -4,6 +4,7 @@ import { tmpdir } from 'os'
 import { dirname, join, relative, resolve } from 'path'
 
 import { GENERATED_INSTRUCTIONS } from '../../harness/agent-instructions'
+import { stubDeclares } from '../helpers/board-contract'
 
 const ROOT = resolve(__dirname, '../../..')
 const CLI = join(ROOT, 'bin/sf.js')
@@ -267,10 +268,14 @@ describe('compiled multi-agent coexistence in generated-layout fixtures (#651)',
     const bin = join(sandbox, 'bin')
     const routeLog = join(sandbox, 'routes.log')
     await mkdir(bin)
+    // The stub answers the three questions of `status` and hands every other one, the reading of the adapter contract (#1503), to the real jq
+    const realJq = spawnSync('bash', ['-c', 'command -v jq'], { encoding: 'utf8', env: commandEnv, timeout: CHILD_TIMEOUT }).stdout.trim()
+    expect(realJq).not.toBe('')
     await writeFile(
       join(bin, 'jq'),
       `#!/bin/sh
 case "$*" in
+  *'type == "object"'*|*--argjson*|*unique*|'-R .'|'-sc .') exec '${realJq}' "$@" ;;
   *workflow.tool*) printf '%s\\n' github-projects ;;
   *workflow.statuses*) printf '%s\\n' Backlog Done ;;
   *status*) cat >/dev/null; printf '%s\\n' Backlog ;;
@@ -280,7 +285,7 @@ esac
     )
     await chmod(join(bin, 'jq'), 0o755)
     const adapter = join(project, '.claude/skills/sf-tool-github-projects/github-projects-cli.sh')
-    await writeFile(adapter, '#!/bin/sh\nprintf "%s\\n" "$*" >> "$ROUTE_LOG"\nprintf \'{"status":"Backlog"}\\n\'\n')
+    await writeFile(adapter, `#!/bin/sh\n${stubDeclares()}printf "%s\\n" "$*" >> "$ROUTE_LOG"\nprintf '{"status":"Backlog"}\\n'\n`)
     await chmod(adapter, 0o755)
     const env = { ...commandEnv, PATH: `${bin}:${commandEnv.PATH ?? ''}`, ROUTE_LOG: routeLog }
 
