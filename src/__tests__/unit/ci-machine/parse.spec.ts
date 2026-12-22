@@ -298,17 +298,17 @@ describe('memory and disk', () => {
 describe('what runs', () => {
   it('maps the processes of the vocabulary to categories and counts the others without naming them', () => {
     const text = [
-      'nginx 0.0 0.1',
-      'nginx 0.1 0.2',
-      'postgres 0.2 1.4',
-      'dockerd 0.3 1.1',
-      'containerd-shim 0.0 0.1',
-      'node 1.2 2.8',
-      'php8.2-fpm 0.0 0.3',
-      'kworker/0:1-eve 0.0 0.0',
-      'Web Content 0.4 1.9',
-      'sshd 0.0 0.1',
-      '/usr/sbin/httpd 0.0 0.1'
+      '0.0 0.1 nginx',
+      '0.1 0.2 nginx',
+      '0.2 1.4 postgres',
+      '0.3 1.1 dockerd',
+      '0.0 0.1 containerd-shim',
+      '1.2 2.8 node',
+      '0.0 0.3 php8.2-fpm',
+      '0.0 0.0 kworker/0:1-eve',
+      '0.4 1.9 Web Content',
+      '0.0 0.1 sshd',
+      '0.0 0.1 /usr/sbin/httpd'
     ].join('\n')
     const census = parseProcesses(frameFrom(`${text}\n`))
     expect(census?.found).toEqual({ webServer: ['apache', 'nginx', 'php-fpm'], database: ['postgres'], container: ['containerd', 'docker'], runtime: ['node'] })
@@ -316,16 +316,33 @@ describe('what runs', () => {
     expect(census?.unreadable).toBe(0)
   })
 
+  // On macOS, `ps -axo comm=,pcpu=,pmem=` cuts the name to 16 characters when it is not the last column, so a daemon started by its full path came back
+  // as `/opt/homebrew/opt` and was never seen (reproduced on a Mac). The name comes last, the numbers are read from the left, and the name is whole.
+  it('reads a command that is long, or has spaces in it, because the numbers come first and the name is the rest of the line', () => {
+    const text = [
+      '  0.2   0.4 /opt/homebrew/opt/postgresql@16/bin/postgres',
+      ' 12.5  1.1 /Applications/Example App.app/Contents/MacOS/Example App',
+      '  0.0   0.1 /usr/local/opt/nginx/bin/nginx',
+      '  0.0   0.0 /usr/libexec/a-name-that-is-longer-than-sixteen-characters'
+    ].join('\n')
+    const census = parseProcesses(frameFrom(`${text}\n`))
+    expect(census?.found).toEqual({ webServer: ['nginx'], database: ['postgres'], container: [], runtime: [] })
+    expect(census?.other).toBe(2)
+    expect(census?.unreadable).toBe(0)
+  })
+
   it('never names a process that is not of the vocabulary, whatever it is called', () => {
-    const text = [`${INJECTION} 0.0 0.0`, `evil${BIDI_OVERRIDE}gpj.exe 0.0 0.0`, `${ESC}[31mred 0.0 0.0`, 'a-secret-launcher 1.0 1.0'].join('\n')
+    const text = [`0.0 0.0 ${INJECTION}`, `0.0 0.0 evil${BIDI_OVERRIDE}gpj.exe`, `0.0 0.0 ${ESC}[31mred`, '1.0 1.0 a-secret-launcher'].join('\n')
     const census = parseProcesses(frameFrom(`${text}\n`))
     expect(JSON.stringify(census)).not.toMatch(/Ignore|evil|red|secret|gpj/)
     expect(census?.other).toBe(4)
   })
 
   it('counts the lines that are not a process as unreadable, and reads no process list from a failed probe', () => {
-    expect(parseProcesses(frameFrom('nginx\nnginx 0.0\nnginx a b\n'))?.unreadable).toBe(3)
-    expect(parseProcesses(frameFrom('nginx 0 0\n', 1))).toBeNull()
+    expect(parseProcesses(frameFrom('nginx\n0.0 nginx\na b nginx\n'))?.unreadable).toBe(3)
+    // the numbers are the first two fields: a name first (the order that was used before) is not a process line
+    expect(parseProcesses(frameFrom('nginx 0.0 0.1\n'))?.unreadable).toBe(1)
+    expect(parseProcesses(frameFrom('0 0 nginx\n', 1))).toBeNull()
     expect(parseProcesses(undefined)).toBeNull()
   })
 
@@ -347,7 +364,7 @@ describe('what runs', () => {
   })
 
   it('merges two censuses without repeating a name', () => {
-    const one = parseProcesses(frameFrom('nginx 0 0\nnode 0 0\nfoo 0 0\n'))
+    const one = parseProcesses(frameFrom('0 0 nginx\n0 0 node\n0 0 foo\n'))
     const other = parseServices(frameFrom('nginx.service loaded active running x\nredis.service loaded active running x\n'))
     const merged = mergeCensus(one ?? emptyCensus(), other ?? emptyCensus())
     expect(merged.found.webServer).toEqual(['nginx'])
