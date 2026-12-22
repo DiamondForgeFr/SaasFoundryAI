@@ -195,17 +195,18 @@ Generate the personal access token under Figma → Settings → Personal access 
 
 One workflow tool skill is installed per project, chosen at `sf new` time:
 
-| Board tool      | Skill / responsibility              | Authentication           | Availability            |
-| --------------- | ----------------------------------- | ------------------------ | ----------------------- |
-| GitHub Projects | `sf-tool-github-projects`           | `gh auth login`          | Complete v1 workflow    |
-| Jira            | `sf-tool-jira`                      | Atlassian API token      | Experimental            |
-| Linear          | `sf-tool-linear`                    | Linear API key           | Experimental            |
-| Notion          | SRS backend, not a workflow adapter | Notion integration token | Complete v1 SRS backend |
+| Board tool      | Skill / responsibility              | Authentication           | Availability                     |
+| --------------- | ----------------------------------- | ------------------------ | -------------------------------- |
+| GitHub Projects | `sf-tool-github-projects`           | `gh auth login`          | Complete v1 workflow             |
+| Jira            | `sf-tool-jira`                      | Atlassian API token      | Experimental, not selectable yet |
+| Linear          | `sf-tool-linear`                    | Linear API key           | Experimental, not selectable yet |
+| Notion          | SRS backend, not a workflow adapter | Notion integration token | Complete v1 SRS backend          |
 
 ::: info What ships today
 
-`sf-tool-github-projects` is the reference implementation of the complete delivery workflow. Jira and Linear remain experimental. Notion is production-ready for the SRS lifecycle, but that does not
-make it a complete status-board adapter.
+`sf-tool-github-projects` is the reference implementation of the complete delivery workflow. Jira and Linear remain experimental: their adapter does not declare its
+[contract](/workflow/github-integration#the-adapter-contract) yet, so `sf workflow use` and `sf new --tracker` refuse them. Notion is production-ready for the SRS lifecycle, but that does not make it
+a complete status-board adapter.
 
 :::
 

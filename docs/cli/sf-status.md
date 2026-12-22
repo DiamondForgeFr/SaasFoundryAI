@@ -29,10 +29,15 @@ What the manifest declares, and whether the tooling around it is wired up.
 | Name       | Checks                                                                               |
 | ---------- | ------------------------------------------------------------------------------------ |
 | `manifest` | `.saasfoundry.json` exists at the project root                                       |
-| `workflow` | `workflow.tool` is set (non-`none`)                                                  |
+| `workflow` | `workflow.tool` is set (non-`none`), and its adapter declares a contract (see below) |
 | `srs`      | `tools.srs.enabled` with a `rootPage` configured (skipped when SRS is not installed) |
 | `git`      | Project is a git repo and the working tree is clean                                  |
 | `gh`       | GitHub CLI available in `$PATH` (only when `--check-gh` is passed)                   |
+
+The `workflow` precondition reads the adapter of the workflow tool as text, and never runs it (the report is produced at every session start). It is a `fail` when the tool's adapter, in the project
+and in this CLI, has no `capabilities` command, which today is `jira`, `notion` and `linear`: the workflow scripts refuse every ticket command of such a project, with exit 2. Its remediation names the
+tools that can be used. It is a `warn` when the project's own GitHub adapter predates the contract (a copy kept next to its `.saasfoundry.new` sidecar): the scripts keep working with it and say so on
+every run, and `sf update` refreshes it. See [the adapter contract](/workflow/github-integration#the-adapter-contract).
 
 ### Agent instructions
 

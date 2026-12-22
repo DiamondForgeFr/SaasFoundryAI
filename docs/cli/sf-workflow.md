@@ -55,6 +55,10 @@ It ends with the statuses of the workflow, by name, in the order and the spellin
 sf workflow use my-template
 ```
 
+`sf workflow use` refuses a template whose tool has no adapter contract (today `jira`, `notion` and `linear`: their adapter ships no `capabilities` command, so the workflow scripts would refuse every
+ticket command). It exits `1`, says which tools can be used, and writes nothing: neither the manifest nor the workflow skill. The built-in presets (`solo`, `saasfoundry`) keep the tool of the project,
+so they are refused for a manifest that already names one of these. See [the adapter contract](/workflow/github-integration#the-adapter-contract).
+
 ```bash
 # Set working branch
 sf workflow set-working-branch develop

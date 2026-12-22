@@ -3,8 +3,8 @@
 The `sf-tool-github-projects` skill is the reference adapter for the SaaSFoundryAI v1 workflow. It connects configured statuses, complexity, and native sub-issues to GitHub Projects V2 and GitHub
 Issues.
 
-GitHub Projects is currently the only adapter that covers the complete v1 delivery workflow. Jira and Linear adapters are experimental. Notion provides the complete v1 SRS backend, not a complete
-ticket-workflow adapter.
+GitHub Projects is currently the only adapter that covers the complete v1 delivery workflow, and the only one that declares the [adapter contract](#the-adapter-contract) the workflow scripts require.
+The Jira and Linear adapters are experimental and cannot be selected yet. Notion provides the complete v1 SRS backend, not a complete ticket-workflow adapter.
 
 ## Data model
 
@@ -470,7 +470,44 @@ lists no statuses assumes the Team set; when the board then refuses `Ready`, the
 - **PR command fails**: check `workflow.prTargetBranch`, the remote feature branch, and ticket number in the branch convention.
 - **Human testing confused with review**: keep the PR in draft for feature testing and mark it ready only for `In review`.
 
+## The adapter contract
+
+A board adapter declares what it implements, so that the workflow scripts never have to guess it. `github-projects-cli.sh capabilities --json` prints the declaration; it answers locally, without `gh`,
+a manifest or a network:
+
+```json
+{
+  "contract": 1,
+  "commands": ["status", "update-status", "get-labels", "…"],
+  "optional": { "milestone": ["milestone"], "ui": ["set-ui", "…"], "label": ["ensure-label"], "issue-types": ["…"], "pull-request": ["create-pr", "…"] }
+}
+```
+
+- `contract` is the version of the declaration; `workflow-cli.sh` reads one version and refuses another.
+- `commands` is the required core: the commands the guards read through (`get-labels`, `get-parent`, `list-incomplete-children`, …) and the ones that write the board.
+- `optional` lists the capabilities an adapter may leave out, each with its commands: milestones, the ui marker, labels created on demand, issue types and the pull request layer.
+
+`workflow-cli.sh` reads it once per run and tells two things apart that used to look alike. An adapter that lacks a command answered `Unknown command` with exit `1`, the exit code of a failed read,
+and the guards let a failed read through so that being offline never blocks a move: on a tool without `get-labels`, the SRS and complexity guards were simply absent. Now:
+
+- an adapter that declares no contract, a contract of another version, or one that leaves a required command out is **refused as a whole, with exit `2`**, naming the tool and what is missing. Nothing
+  is sent to it and no guard reads through it;
+- a command the adapter does not declare (a milestone, a label, a ui marker, a pull request command) exits `2` and says that the adapter does not implement it
+  (`The 'jira' adapter does not implement milestones yet`);
+- a command the adapter declares and that fails, because you are offline or the API answered an error, behaves as before: the interactive guards let it through, the privileged paths refuse;
+- `workflow.tool: none` has no adapter and nothing to declare, so the git-only commands keep answering.
+
+The exit codes are in `.claude/docs/exit-codes.md` (the "Board adapters" section).
+
+::: warning A project refreshed in part
+
+A `github-projects` adapter that predates the contract (a copy you edited, kept next to its `.saasfoundry.new` sidecar) has no `capabilities`. It keeps working: `workflow-cli.sh` takes it to implement
+what it asked of it before the contract, and says so once per run on stderr. `sf status` warns about it. Run `sf update` and merge the sidecar to clear both.
+
+:::
+
 ## Other board tools
 
-The adapter contract allows other integrations, but their maturity must remain visible: GitHub Projects covers the complete v1 workflow; Jira and Linear are experimental; Notion covers the v1 SRS
-without being a complete workflow tracker.
+Only an adapter that declares its contract can be selected. `sf workflow use` and `sf new --tracker` refuse a tool whose adapter ships no `capabilities` (today Jira, Notion and Linear) and write
+nothing, `sf new` lists such a tracker without letting you pick it, and `sf status` reports a manifest that names one as a failed `workflow` precondition. GitHub Projects covers the complete v1
+workflow. Notion covers the v1 SRS (the docs backend, which this does not affect) without being a workflow tracker.

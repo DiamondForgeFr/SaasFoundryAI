@@ -205,14 +205,15 @@ Une skill de workflow est installée par projet, selon la configuration choisie 
 | Outil de tableau | Skill                                | Authentification                   | Disponibilité                                   |
 | ---------------- | ------------------------------------ | ---------------------------------- | ----------------------------------------------- |
 | GitHub Projects  | `sf-tool-github-projects`            | `gh auth login` et droits Projects | Workflow V1 complet                             |
-| Jira             | `sf-tool-jira`                       | Jeton API Atlassian                | Expérimental                                    |
-| Linear           | `sf-tool-linear`                     | Clé API Linear                     | Expérimental                                    |
+| Jira             | `sf-tool-jira`                       | Jeton API Atlassian                | Expérimental, pas encore sélectionnable         |
+| Linear           | `sf-tool-linear`                     | Clé API Linear                     | Expérimental, pas encore sélectionnable         |
 | Notion           | aucune variante workflow V1 complète | Jeton d'intégration Notion         | Backend SRS V1 complet, pas tracker de workflow |
 
 ::: info Ce qui est livré aujourd'hui
 
 `sf-tool-github-projects` est la référence complète du workflow V1. Les intégrations de contenu comme `sf-tool-atlassian` ou `sf-tool-notion` peuvent lire et écrire dans leurs services sans constituer
-pour autant un adaptateur complet du workflow. Jira et Linear restent expérimentaux. Notion porte intégralement le SRS V1, pas le tableau de statuts.
+pour autant un adaptateur complet du workflow. Jira et Linear restent expérimentaux : leur adaptateur ne déclare pas encore son [contrat](/fr/workflow/github-integration#le-contrat-d-adaptateur), donc
+`sf workflow use` et `sf new --tracker` les refusent. Notion porte intégralement le SRS V1, pas le tableau de statuts.
 
 :::
 
