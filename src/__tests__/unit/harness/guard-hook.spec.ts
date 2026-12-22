@@ -21,7 +21,9 @@ import {
   withCodexGuard
 } from '../../../harness/guard-hook'
 import { evaluateToolCall, type GuardRule } from '../../../harness/tool-call-guard'
+import { lineBranchReaderFor } from '../../../lines/line-branches'
 import { spawnSync } from '../../helpers/bounded-child'
+import { ALLOWED_PUSHES, LINE_MANIFEST, OWN_BRANCH, REFUSED_PUSHES } from '../../helpers/line-rewrite-pushes'
 
 // #1106 — the PreToolUse hook that refuses an agent's own bypass of a guard: the line the host runs, how it is
 // added to a Codex hooks file, and how `sf status` reads its state.
@@ -40,6 +42,9 @@ const ANSI_C_PATTERN = "*\\$\\'*"
  * then the alias `t` as a whole word (a space before it, a character that is not of a word after it); `queue` then `limit`.
  */
 const FULL_RUN_FILTER = "|*'npm'*'test'*|*'npm'*' tst'*|*'npm'*' it'*|*'npm'*' cit'*|*'npm'*' sit'*|*'\\t'*|*'molten'*'run'*|*'npm'*' t'[!A-Za-z0-9_:.-]*|*'queue'*'limit'*"
+
+/** The pair of the line rewrite rule (#1473), which comes last in the filter, after the full test run and the queue limit: `git` then `push`. v1.5.0 and the releases before it had none. */
+const LINE_REWRITE_FILTER = "|*'git'*'push'*"
 
 /** A command with the filter the releases up to v1.5.0 had (one `case` on the payload, no ANSI-C pattern), to compare it with the line a release shipped. */
 const withTheFilterOfV150 = (command: string): string => command.replace(FILTER_FUNCTION, 'case "$p" in ').replace(FILTER_CALLS, ') ;; *) exit 0;; esac').replace(`|${ANSI_C_PATTERN}`, '')
@@ -247,7 +252,10 @@ describe('the guard commands v1.4.0 shipped (#1387)', () => {
   })
 
   it('differs from today command only by the pairs the filter learned, and by what it matches them against (#1478)', () => {
-    const today = withTheFilterOfV150(CLAUDE_GUARD_COMMAND).replace("|*'security'*'scan'*|*'security'*'declare'*|*'workflow'*'line'*|*'ci'*'policy'*|*'ci'*'generate'*" + FULL_RUN_FILTER, '')
+    const today = withTheFilterOfV150(CLAUDE_GUARD_COMMAND).replace(
+      "|*'security'*'scan'*|*'security'*'declare'*|*'workflow'*'line'*|*'ci'*'policy'*|*'ci'*'generate'*" + FULL_RUN_FILTER + LINE_REWRITE_FILTER,
+      ''
+    )
     expect(today).toBe(V1_4_0_GUARD_COMMANDS[0])
   })
 })
@@ -282,7 +290,7 @@ describe('the guard commands v1.5.0 shipped (#1438)', () => {
   })
 
   it('differs from today command only by the pairs the filter learned, and by what it matches the pairs against (#1478)', () => {
-    const today = withTheFilterOfV150(CLAUDE_GUARD_COMMAND).replace("|*'workflow'*'line'*|*'ci'*'policy'*|*'ci'*'generate'*" + FULL_RUN_FILTER, '')
+    const today = withTheFilterOfV150(CLAUDE_GUARD_COMMAND).replace("|*'workflow'*'line'*|*'ci'*'policy'*|*'ci'*'generate'*" + FULL_RUN_FILTER + LINE_REWRITE_FILTER, '')
     expect(today).toBe(V1_5_0_GUARD_COMMANDS[0])
   })
 })
@@ -381,6 +389,16 @@ describe('the filter of the hook line lets through every call the guard refuses 
       'node bin/sf.js workflow line land 1.7.0',
       './node_modules/.bin/saasfoundryai workflow line land 1.7.0'
     ],
+    'line-rewrite': [
+      'git push --force origin HEAD:milestone/1.7.0',
+      'git push -f origin HEAD:milestone/1.7.0',
+      'git push --force-with-lease origin HEAD:milestone/1.7.0',
+      'git push origin +HEAD:milestone/1.7.0',
+      'git push --delete origin milestone/1.7.0',
+      'git push origin :milestone/1.7.0',
+      'git push --mirror origin',
+      'git -C web push --force origin HEAD:rc-1.7.0'
+    ],
     'primary-checkout': ['git checkout feature/x', 'git switch feature/x', 'git stash'],
     'shell-substitution': ['kill $(lsof -tiTCP:4325 -sTCP:LISTEN)', 'echo `date`'],
     'shell-compound': ['for p in 4322 4323; do curl -s "localhost:$p"; done', '(cd x; ls)'],
@@ -401,7 +419,18 @@ describe('the filter of the hook line lets through every call the guard refuses 
     return run.stdout === 'reached\n'
   }
 
-  const guard = (command: string) => evaluateToolCall({ host: 'claude-code', toolName: 'Bash', command, cwd: WORKTREE, agentId: 'agent-a1', workingBranch: 'develop', checkoutOf: () => 'primary' })
+  const guard = (command: string) =>
+    evaluateToolCall({
+      host: 'claude-code',
+      toolName: 'Bash',
+      command,
+      cwd: WORKTREE,
+      agentId: 'agent-a1',
+      workingBranch: 'develop',
+      checkoutOf: () => 'primary',
+      lineBranchOf: lineBranchReaderFor(LINE_MANIFEST),
+      currentBranchOf: () => OWN_BRANCH
+    })
 
   it('has its sample refused by the guard, so that the table cannot say a call is refused when it is not', () => {
     for (const [rule, commands] of Object.entries(REFUSED) as [GuardRule, string[]][]) {
@@ -579,6 +608,55 @@ describe('the filter of the hook line lets through every call the guard refuses 
         expect(reachesTheGuard(command)).toBe(false)
       }
     )
+  })
+
+  // #1473 — a delegated agent's `git push` that rewrites a line is refused by the guard, in every form git has to write it. The filter names the pair `git` then
+  // `push`, so each of them reaches the guard: the table of commands is the one the guard is tested on (`tool-call-guard.line-rewrite.spec.ts`).
+  describe('the line rewrite rule (#1473)', () => {
+    it('names the pair of words of a push, in that order, in the line of each host', () => {
+      for (const command of [CLAUDE_GUARD_COMMAND, CODEX_GUARD_COMMAND]) {
+        expect(command).toContain("*'git'*'push'*")
+        // it comes last in the filter, after the full test run and the queue limit
+        expect(command).toContain(`${FULL_RUN_FILTER}${LINE_REWRITE_FILTER}${FILTER_CALLS}`)
+      }
+      // `git` alone and `push` alone are not words of the rule: `git status`, `git log` and `npm run push-docs` leave before Node starts
+      expect(CLAUDE_GUARD_COMMAND).not.toContain('*git*')
+      expect(CLAUDE_GUARD_COMMAND).not.toContain('*push*')
+    })
+
+    it.each(REFUSED_PUSHES)('lets %s through to the guard, which refuses it', (_name, command) => {
+      expect({ command, reached: reachesTheGuard(command) }).toEqual({ command, reached: true })
+      expect({ command, rule: guard(command)?.rule }).toEqual({ command, rule: 'line-rewrite' })
+    })
+
+    it.each(ALLOWED_PUSHES.filter(([, command]) => /\bpush\b/.test(command)))('lets %s through to the guard, which allows it after the Node start it costs', (_name, command) => {
+      expect({ command, reached: reachesTheGuard(command) }).toEqual({ command, reached: true })
+      expect({ command, rule: guard(command)?.rule }).toEqual({ command, rule: undefined })
+    })
+
+    it('lets a push through as the payload carries it, in every form a shell reads as the same words', () => {
+      for (const command of [
+        'git  push --force origin HEAD:milestone/1.7.0',
+        'git\tpush --force origin HEAD:milestone/1.7.0',
+        'git -C web -c core.pager=cat push --force origin HEAD:milestone/1.7.0'
+      ]) {
+        expect({ command, reached: reachesTheGuard(command) }).toEqual({ command, reached: true })
+      }
+    })
+
+    // Every other git command leaves before Node starts: the pair is what makes a push cost a start, and nothing else of git
+    it.each([
+      ['git status --short'],
+      ['git log --oneline -5'],
+      ['git diff origin/develop'],
+      ['git fetch origin'],
+      ['git commit -m "wip"'],
+      ['git pull --force origin x'],
+      ['git rebase origin/develop'],
+      ['git worktree list']
+    ])('leaves before the guard starts for %s', (command) => {
+      expect(reachesTheGuard(command)).toBe(false)
+    })
   })
 
   // #1478 — a shell takes the quotes and the backslashes out of a word: `pol''icy`, `li\ne`, `"line"` and `'ci' 'policy'` run what `policy`, `line` and
@@ -916,6 +994,71 @@ describe('a guard line an unreleased build wrote (#1486)', () => {
     } finally {
       await rm(root, { recursive: true, force: true })
     }
+  })
+
+  // #1473 — the filter learned the pair of `git push`: the line a project has from the build before it is today line without the pair, and a refresh replaces it
+  // where it stood. A second group beside it would run the guard twice on every call, and the old one would stay in the project for good.
+  describe('the line before the pair of git push (#1473)', () => {
+    const before = (command: string): string => command.replace(LINE_REWRITE_FILTER, '')
+    const BEFORE_CLAUDE = before(CLAUDE_GUARD_COMMAND)
+    const BEFORE_CODEX = before(CODEX_GUARD_COMMAND)
+
+    it('is today line without the pair, which no release wrote and today line is not', () => {
+      expect(CLAUDE_GUARD_COMMAND).toContain(LINE_REWRITE_FILTER)
+      expect(CODEX_GUARD_COMMAND).toContain(LINE_REWRITE_FILTER)
+      expect(BEFORE_CLAUDE).not.toBe(CLAUDE_GUARD_COMMAND)
+      expect(BEFORE_CLAUDE).not.toContain("'git'")
+      expect(RELEASED).not.toContain(BEFORE_CLAUDE)
+      expect(RELEASED).not.toContain(BEFORE_CODEX)
+      expect(isHarnessGuardCommand(BEFORE_CLAUDE)).toBe(true)
+      expect(isHarnessGuardCommand(BEFORE_CODEX)).toBe(true)
+      expect(isLegacyGuardCommand(BEFORE_CLAUDE)).toBe(true)
+      expect(isLegacyGuardCommand(BEFORE_CODEX)).toBe(true)
+      expect(HARNESS_SUPERSEDED_HOOKS.supersedes(BEFORE_CLAUDE)).toBe(true)
+      expect(HARNESS_SUPERSEDED_HOOKS.supersedes(BEFORE_CODEX)).toBe(true)
+    })
+
+    it('is replaced in a Claude settings file where it stood, with no second guard group, and keeps the project group', () => {
+      const project = { matcher: 'Edit', hooks: [{ type: 'command', command: './lint.sh' }] }
+      const { config, changed, content } = claude({ hooks: { PreToolUse: [USER_GROUP, group('Bash|PowerShell', BEFORE_CLAUDE), project] } })
+
+      expect(changed).toBe(true)
+      expect(config.hooks.PreToolUse).toEqual([USER_GROUP, ...CLAUDE_GUARD_HOOKS.PreToolUse, project])
+      const commands = config.hooks.PreToolUse.flatMap((entry) => entry.hooks.map((hook) => hook.command))
+      expect(commands.filter((command) => command.includes('agents guard'))).toEqual([CLAUDE_GUARD_COMMAND])
+      // a second render writes nothing
+      expect(claude(JSON.parse(content)).changed).toBe(false)
+    })
+
+    it('is replaced in a Codex hooks file where it stood, with no second guard group', () => {
+      const once = codex({ hooks: { PreToolUse: [group('Bash', BEFORE_CODEX), USER_GROUP] } })
+
+      expect(once.added).toBe(true)
+      expect(once.config.hooks.PreToolUse).toEqual([group('Bash', CODEX_GUARD_COMMAND), USER_GROUP])
+      expect(codex(once.content).content).toBe(once.content)
+    })
+
+    it('leaves one guard group when the file already holds today line next to it', () => {
+      expect(claude({ hooks: { PreToolUse: [group('Bash|PowerShell', BEFORE_CLAUDE), ...CLAUDE_GUARD_HOOKS.PreToolUse] } }).config.hooks.PreToolUse).toEqual(CLAUDE_GUARD_HOOKS.PreToolUse)
+      expect(codex({ hooks: { PreToolUse: [group('Bash', CODEX_GUARD_COMMAND), group('Bash', BEFORE_CODEX)] } }).config.hooks.PreToolUse).toEqual([group('Bash', CODEX_GUARD_COMMAND)])
+    })
+
+    it('leaves one guard group when the file holds the line before the queue limit and the one before this pair, in either order', () => {
+      const older = unreleased(BEFORE_CLAUDE)
+      expect(claude({ hooks: { PreToolUse: [group('Bash|PowerShell', older), group('Bash|PowerShell', BEFORE_CLAUDE)] } }).config.hooks.PreToolUse).toEqual(CLAUDE_GUARD_HOOKS.PreToolUse)
+      expect(claude({ hooks: { PreToolUse: [group('Bash|PowerShell', BEFORE_CLAUDE), group('Bash|PowerShell', older)] } }).config.hooks.PreToolUse).toEqual(CLAUDE_GUARD_HOOKS.PreToolUse)
+    })
+
+    it('reads as an outdated hook in the status, not a missing one', async () => {
+      const root = await mkdtemp(join(tmpdir(), 'sf-guard-before-line-rewrite-'))
+      try {
+        await mkdir(join(root, '.claude'), { recursive: true })
+        await writeFile(join(root, '.claude', 'settings.json'), JSON.stringify({ hooks: { PreToolUse: [group('Bash|PowerShell', BEFORE_CLAUDE)] } }))
+        expect(await guardState(root, 'claude-code', async () => true)).toBe('outdated')
+      } finally {
+        await rm(root, { recursive: true, force: true })
+      }
+    })
   })
 })
 

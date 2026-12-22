@@ -1,8 +1,9 @@
 import { isAbsolute } from 'path'
 
 import { agentsWith } from '../harness/agent-registry'
-import { checkoutKind } from '../harness/checkout-kind'
-import { readGuardSettings } from '../harness/shell-guard-mode'
+import { checkoutKind, currentBranch } from '../harness/checkout-kind'
+import { guardSettingsOf, readGuardManifest } from '../harness/shell-guard-mode'
+import { lineBranchReaderFor } from '../lines/line-branches'
 import { SHELLS } from '../harness/shell-shape'
 import { evaluateToolCall, GUARDED_TOOLS, guardHookOutput, type GuardHost } from '../harness/tool-call-guard'
 
@@ -100,8 +101,10 @@ export async function agentsGuard(options: AgentsGuardOptions): Promise<void> {
     const toolName = typeof event.tool_name === 'string' ? event.tool_name : ''
     if (!GUARDED_TOOLS[host].includes(toolName)) return
     // What to do with a line that is not one plain command comes from the manifest of the project (#1251): refuse when
-    // it says nothing. The working branch is the one the primary checkout stays on (#1332).
-    const settings = readGuardSettings(cwd)
+    // it says nothing. The working branch is the one the primary checkout stays on (#1332). The lines are read from the same
+    // manifest, once, and a branch is a line by the patterns it names (#1473): no git, no forge.
+    const manifest = readGuardManifest(cwd)
+    const settings = guardSettingsOf(manifest)
     const decision = evaluateToolCall({
       host,
       toolName,
@@ -109,6 +112,8 @@ export async function agentsGuard(options: AgentsGuardOptions): Promise<void> {
       shellShape: settings.shellShape,
       ...(settings.workingBranch ? { workingBranch: settings.workingBranch } : {}),
       checkoutOf: checkoutKind,
+      lineBranchOf: lineBranchReaderFor(manifest),
+      currentBranchOf: currentBranch,
       ...(cwd ? { cwd } : {}),
       ...(typeof event.agent_id === 'string' && event.agent_id ? { agentId: event.agent_id } : {})
     })

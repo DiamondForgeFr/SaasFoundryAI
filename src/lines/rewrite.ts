@@ -2,10 +2,9 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpath
 import { devNull, tmpdir } from 'node:os'
 import path from 'node:path'
 
-import { captureFromBranch, LINES_REMOTE } from './branches'
+import { LINES_REMOTE } from './branches'
 import { NETWORK_BOUNDS, WORKTREE_BOUNDS, redact, refusalMessage, runGit, spawnFailure, splitLines, type GitCallOptions } from './git-call'
-import { workingBranchOf } from './resolve'
-import { readReleasePattern } from './settings'
+import { protectedRefusalOf, type RewritePolicy } from './rewrite-policy'
 
 /**
  * The git engine that rewrites branches of a line (#1438, FR-LINES-007; reused by `line move`, #1439, and `line land`, #1440): it rebases
@@ -34,41 +33,11 @@ import { readReleasePattern } from './settings'
 
 // ---- what may be rewritten ---------------------------------------------------------------------------------------------------------
 
-export interface RewritePolicy {
-  /** `workflow.workingBranch`. */
-  workingBranch: string
-  /** `workflow.prTargetBranch`. */
-  prTargetBranch: string
-  /** `workflow.releaseBranch`. */
-  releaseBranch: string
-  /** `workflow.branchNaming.release`, with its default applied (`rc-{version}`). */
-  releasePattern: string
-  /** The default branch of origin (`refs/remotes/origin/HEAD`), `null` when this clone does not know it. */
-  defaultBranch: string | null
-  /** The branches this run may rewrite: the milestone and stream lines of the report, and the heads of the open pull requests of this repository into them. */
-  rewritable: ReadonlySet<string>
-}
+// The deny-list is plain functions of the manifest and lives in `rewrite-policy.ts` (#1473), which the guard hook reads without this engine's imports.
+// It is exported from here as it always was.
+export { protectedRefusalOf, rewritePolicyFor, type ProtectionPolicy, type RewritePolicy } from './rewrite-policy'
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value)
-
-/**
- * The deny-list of a run from the manifest (`workflow.workingBranch`, `prTargetBranch`, `releaseBranch`, `branchNaming.release`) and what
- * this clone knows of origin's default branch, with the set of branches the run may rewrite. A key the manifest does not carry leaves that
- * name out of the deny-list (the trunk names and `rc-*` stay in it).
- */
-export function rewritePolicyFor(manifest: unknown, input: { defaultBranch: string | null; rewritable: Iterable<string> }): RewritePolicy {
-  const workflow = isRecord(manifest) && isRecord(manifest.workflow) ? manifest.workflow : {}
-  const text = (value: unknown): string => (typeof value === 'string' ? value : '')
-  const workingBranch = workingBranchOf(manifest)
-  return {
-    workingBranch,
-    prTargetBranch: text(workflow.prTargetBranch) || workingBranch,
-    releaseBranch: text(workflow.releaseBranch),
-    releasePattern: readReleasePattern(manifest).pattern,
-    defaultBranch: input.defaultBranch,
-    rewritable: new Set(input.rewritable)
-  }
-}
 
 /** The ticket branch patterns of a project that names none: the two the harness itself generates. */
 const DEFAULT_TICKET_BRANCH_PATTERNS: readonly string[] = ['feature/{N}-{description}', 'fix/{N}-{description}']
@@ -116,15 +85,6 @@ export class RewriteRefusal extends Error {
   }
 }
 
-/** The release lines by their prefix, whatever the pattern of the project says: `rc-*` is a release line for every project of this tool. */
-const RELEASE_PREFIX = 'rc-'
-
-/**
- * The names every project treats as a trunk. The manifest and `refs/remotes/origin/HEAD` name them for this project; this is the
- * floor under both, for a clone that does not know its default branch and a manifest that was edited.
- */
-const TRUNK_NAMES: readonly string[] = ['main', 'master', 'develop', 'trunk']
-
 /** A plain branch name: no option, no ref path, no revision syntax, no character git or a terminal treats as special. */
 export function isPlainBranchName(name: string): boolean {
   if (name === '' || name.length > 255 || name === 'HEAD' || name.startsWith('-') || name.startsWith('+') || name.startsWith('/') || name.endsWith('/') || name.endsWith('.') || name.endsWith('.lock'))
@@ -137,19 +97,8 @@ export function isPlainBranchName(name: string): boolean {
 /** Why a branch may not be pushed to, or `null`. Pure: the same answer for the plan that lists the rewrites and for the push that makes them. */
 export function rewriteRefusalOf(branch: string, policy: RewritePolicy): { code: RewriteRefusalCode; message: string } | null {
   if (!isPlainBranchName(branch)) return { code: 'invalid-name', message: `${JSON.stringify(branch)} is not a branch name a rewrite may push to.` }
-  const named: Array<[string | null, string]> = [
-    [policy.workingBranch, 'the working branch'],
-    [policy.prTargetBranch, 'the branch pull requests go into (workflow.prTargetBranch)'],
-    [policy.releaseBranch, 'the release branch (workflow.releaseBranch)'],
-    [policy.defaultBranch, 'the default branch of origin']
-  ]
-  for (const [name, what] of named) {
-    if (name !== null && name !== '' && name === branch) return { code: 'protected', message: `${branch} is ${what}: a line sync never rewrites it.` }
-  }
-  if (TRUNK_NAMES.includes(branch)) return { code: 'protected', message: `${branch} is a trunk branch: a line sync never rewrites it.` }
-  if (branch.startsWith(RELEASE_PREFIX) || captureFromBranch(policy.releasePattern, '{version}', branch) !== null) {
-    return { code: 'protected', message: `${branch} is a release line: it is never force-pushed.` }
-  }
+  const protectedBranch = protectedRefusalOf(branch, policy)
+  if (protectedBranch !== null) return { code: protectedBranch.code, message: protectedBranch.message }
   if (!policy.rewritable.has(branch)) {
     return { code: 'not-rewritable', message: `${branch} is neither a milestone or stream line nor the head of an open pull request into one: this run was not told it may rewrite it.` }
   }

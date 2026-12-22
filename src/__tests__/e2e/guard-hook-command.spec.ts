@@ -116,7 +116,20 @@ describe('the PreToolUse guard hook of .claude/settings.json, run through sh -c'
     ['sf ci queue limit 9'],
     ['sf ci queue limit default'],
     ['node bin/sf.js ci queue limit 4'],
-    ['sf ci -- queue limit 4']
+    ['sf ci -- queue limit 4'],
+    // #1473 — a push that rewrites a line: the filter used to leave before Node started for every one of these (a push is no word of any other rule)
+    ['git push --force origin HEAD:milestone/1.7.0'],
+    ['git push -f origin HEAD:rc-1.7.0'],
+    ['git push --force-with-lease origin HEAD:stream/skylode'],
+    ['git push origin +HEAD:milestone/1.7.0'],
+    ['git push --delete origin milestone/1.7.0'],
+    ['git push origin :milestone/1.7.0'],
+    ['git push --mirror origin'],
+    ['git push --force origin HEAD:develop'],
+    ['git -C web push -fu origin HEAD:milestone/1.7.0'],
+    ['sf ci queue run --ticket 1473 -- git push --force origin HEAD:milestone/1.7.0'],
+    // #1473 — the destination of a forced push that names no branch cannot be read where there is no checkout: the call is refused, and the reason says to name it
+    ['git push --force origin']
   ])('refuses %s in a worktree of an agent, and allows it from a primary checkout', (toolCommand) => {
     const refused = hook(payload(toolCommand, worktree))
     expect(refused.status).toBe(0)
@@ -238,7 +251,18 @@ describe('the PreToolUse guard hook of .claude/settings.json, run through sh -c'
     ['sf ci queue run -- npx npm test'],
     ['npm run type-check'],
     ['npm install typescript'],
-    ['sf ci queue limit --help']
+    ['sf ci queue limit --help'],
+    // #1473 — what the workflow asks of an agent stays: it pushes its ticket branch, and force-pushes it after a rebase. A push that only moves a line forward is no rewrite
+    ['git push origin HEAD:feature/1473-guard-line-force-push'],
+    ['git push -u origin HEAD:feature/1473-guard-line-force-push'],
+    ['git push --force-with-lease origin HEAD:feature/1473-guard-line-force-push'],
+    ['git push --force origin feature/1473-guard-line-force-push'],
+    ['git push origin +HEAD:fix/1500-other'],
+    ['git push --delete origin feature/1473-guard-line-force-push'],
+    ['git push --force --dry-run origin HEAD:milestone/1.7.0'],
+    ['git push origin HEAD:milestone/1.7.0'],
+    ['git push --tags origin'],
+    ['git log --oneline -5']
   ])('stays silent on %s', (toolCommand) => {
     const result = hook(payload(toolCommand, worktree))
 
@@ -489,6 +513,9 @@ describe('the PreToolUse guard hook of .claude/settings.json, run through sh -c'
         const fast = await loaded(join(probe, 'fast.json'))
         expect(fast.some((file) => file.endsWith('/dist/commands/agents.guard-main.js'))).toBe(true)
         expect(fast.filter((file) => file.includes('/node_modules/commander/') || file.endsWith('/dist/index.js') || file.endsWith('/dist/harness/delegation-ledger.js'))).toEqual([])
+        // #1473 — the lines the guard reads are the patterns of the manifest and the deny-list: nothing of the git engine, the milestones or the installers they sit next to
+        const lines = fast.filter((file) => file.includes('/dist/lines/')).map((file) => file.slice(file.indexOf('/dist/lines/') + '/dist/lines/'.length))
+        expect(lines.sort()).toEqual(['line-branches.js', 'rewrite-policy.js', 'settings.js'])
 
         // The control: the same probe on the full CLI sees what the dedicated entry leaves out.
         spawnSync(process.execPath, [join(ROOT, 'dist', 'index.js'), 'agents', 'guard', '--host', 'claude-code'], {

@@ -197,6 +197,16 @@ export function readLineSettings(manifest: unknown): LineSettingsReading {
   return { settings, issues }
 }
 
+/** The default `workflow.workingBranch`, which `sf workflow` has always recorded. */
+const DEFAULT_WORKING_BRANCH = 'develop'
+
+/** The working branch the manifest names (`workflow.workingBranch`), `develop` when it names none. */
+export function workingBranchOf(manifest: unknown): string {
+  const workflow = isObject(manifest) ? manifest.workflow : undefined
+  const branch = isObject(workflow) ? workflow.workingBranch : undefined
+  return typeof branch === 'string' && branch !== '' ? branch : DEFAULT_WORKING_BRANCH
+}
+
 /**
  * The branch pattern of a release line (`workflow.branchNaming.release`, `rc-{version}` when absent) and what is wrong with
  * the value the manifest holds. The manifest has always carried this key and never checked it, so a value that does not hold
@@ -209,6 +219,21 @@ export function readReleasePattern(manifest: unknown): { pattern: string; issues
   const issues: LineSettingsIssue[] = []
   const pattern = readPattern(isObject(naming) ? naming.release : undefined, MILESTONE_BRANCH_PATTERN, '{version}', DEFAULT_RELEASE_BRANCH, 'workflow.branchNaming.release', issues)
   return { pattern, issues }
+}
+
+const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+
+/**
+ * What a branch name holds in the place of the one `placeholder` of `pattern` (`{version}` or `{name}`), or `null` when the
+ * branch is not that pattern. The match is anchored on both ends and the placeholder takes at least one character: `rc-{version}`
+ * matches `rc-1.6.0` (and `rc-feature`, whose capture is not a version: the caller decides what that is) and does not
+ * match `arc-1.6.0` or `rc-`. A pattern that does not hold the placeholder exactly once matches nothing.
+ */
+export function captureFromBranch(pattern: string, placeholder: '{version}' | '{name}', branch: string): string | null {
+  const parts = pattern.split(placeholder)
+  if (parts.length !== 2) return null
+  const match = new RegExp(`^${escapeRegExp(parts[0])}(.+)${escapeRegExp(parts[1])}$`).exec(branch)
+  return match === null ? null : match[1]
 }
 
 /**
