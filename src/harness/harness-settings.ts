@@ -129,7 +129,10 @@ export const HARNESS_ASK_COMMANDS: readonly string[] = [
   // Where each kind of CI work runs is the developer's choice (#1415): `sf ci policy set` shows the placement and writes it to the manifest on their
   // validation, so it asks, whatever its flags (a pattern cannot say "not `--dry-run`"), by each way a project runs its CLI. The guard hook refuses
   // a real run to a delegated agent (`tool-call-guard.ts`).
-  ...LINE_ENTRY_POINTS.map((entry) => `Bash(${entry} ci policy set*)`)
+  ...LINE_ENTRY_POINTS.map((entry) => `Bash(${entry} ci policy set*)`),
+  // The CI definitions are written from that placement (#1419): `sf ci generate` rewrites the GitHub workflow, so it asks on the same terms, whatever its flags.
+  // The guard hook refuses a real run to a delegated agent and lets `--dry-run` through (`tool-call-guard.ts`).
+  ...LINE_ENTRY_POINTS.map((entry) => `Bash(${entry} ci generate*)`)
 ]
 
 /**

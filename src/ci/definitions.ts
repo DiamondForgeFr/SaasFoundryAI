@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs'
-import { readFile, realpath, writeFile } from 'node:fs/promises'
+import { lstat, readFile, realpath, writeFile } from 'node:fs/promises'
 import { join, sep } from 'node:path'
 
 import { readValidationWorkflowTemplate, renderValidationWorkflow, type ImpactValidationProfile } from '../builders/impact-validation'
@@ -13,7 +13,7 @@ import type { PlacementContext } from './constraints'
 import { CI_KIND_LABELS } from './kinds'
 import { readCiPlacement, type CiPlacementReading } from './placement'
 import { CiPlacementError } from './placement-record'
-import { localPlatformOf, readVisibility } from './repo-context'
+import { contextOf, localPlatformOf, readRepositoryFacts, type RepositoryFacts } from './repo-context'
 import { isGithubOnly, planCiWorkflow, placeText, WORKFLOW_KINDS, type CiWorkflowPlan, type WorkflowPlanResult, type WorkflowRefusal } from './workflow-plan'
 
 /**
@@ -65,6 +65,21 @@ export function planDefinitions(manifest: unknown, root: string, context: Placem
   return result.ok ? { ok: true, reading, plan: result.plan, warnings: result.warnings } : result
 }
 
+/**
+ * `planDefinitions` for a caller that asks GitHub about the repository only when it must: the visibility is read when the plan puts work off GitHub-hosted
+ * runners, and not for a project that chose nothing or chose GitHub, whose workflow is the legacy one whatever the visibility is. The plan is made once with a
+ * private repository to see where the work goes (a question that needs no answer from GitHub); when work goes elsewhere, the facts are read and the plan is
+ * made again against them, with the visibility asked (`contextOf`), so that what is planned here is what `sf ci generate` plans. `readFacts` absent: nothing
+ * is asked, and a self-hosted runner is refused, its repository being of an unknown visibility.
+ */
+export async function planDefinitionsAsked(manifest: unknown, root: string, readFacts: (() => Promise<RepositoryFacts>) | undefined): Promise<DefinitionsPlanning> {
+  if (readFacts === undefined) return planDefinitions(manifest, root, {})
+  const localPlatform = localPlatformOf()
+  const hypothetical = planDefinitions(manifest, root, { visibility: 'private', ...(localPlatform !== undefined ? { localPlatform } : {}) })
+  if (!hypothetical.ok || isGithubOnly(hypothetical.plan)) return hypothetical
+  return planDefinitions(manifest, root, contextOf(await readFacts()))
+}
+
 /** What `sf ci generate` did to one workflow file. `would-*` is what a dry run says it would do. */
 export type TargetState = 'unchanged' | 'written' | 'sidecar' | 'would-write' | 'would-sidecar' | 'missing' | 'refused'
 
@@ -110,6 +125,11 @@ export async function applyDefinitions(params: { root: string; manifest: unknown
     }
     // Edited by hand, or never tracked by the manifest: nobody can say the file is the harness's to replace, so the change goes beside it.
     const edited = tracked[target.path] === undefined || hashFileContent(current) !== tracked[target.path]
+    // The sidecar is written by name, and a write follows a link: one that is already there as a link could send the workflow anywhere, so it is never written through.
+    if (edited && (await isLink(`${full}.saasfoundry.new`))) {
+      outcomes.push({ path: target.path, state: 'refused', note: `${target.path}.saasfoundry.new is a link: remove it, then generate again` })
+      continue
+    }
     if (dryRun) {
       outcomes.push({ path: target.path, state: edited ? 'would-sidecar' : 'would-write', ...(edited ? { sidecar: `${target.path}.saasfoundry.new` } : {}) })
       continue
@@ -125,6 +145,56 @@ export async function applyDefinitions(params: { root: string; manifest: unknown
     outcomes.push({ path: target.path, state: 'written' })
   }
   return outcomes
+}
+
+/** Whether a path is a symbolic link (a link that points nowhere included), without following it. A path that is not there is not one. */
+async function isLink(path: string): Promise<boolean> {
+  try {
+    return (await lstat(path)).isSymbolicLink()
+  } catch {
+    return false
+  }
+}
+
+/** Whether a workflow file that is there already sends work to a lent machine: where `sf ci generate` says so when it refuses to change it. */
+export interface WorkflowReach {
+  path: string
+  /** The file names `self-hosted` or the label of a machine the manifest declares. */
+  lentMachine: boolean
+}
+
+/**
+ * What the workflow files that are in the project reach now, read without writing: a refusal changes nothing, so a file that was generated onto a lent
+ * machine keeps running there, which the developer must be told. A file that is not there, or that resolves outside the project, is not read.
+ */
+export async function existingWorkflowReach(root: string, manifest: unknown): Promise<WorkflowReach[]> {
+  if (!isObject(manifest)) return []
+  const labels = readCiPlacement(manifest).resources.machines.map((machine) => machine.label)
+  const rootReal = await realpath(root)
+  const reach: WorkflowReach[] = []
+  for (const target of workflowTargets(manifest)) {
+    const full = join(root, target.path)
+    if (!existsSync(full)) continue
+    const real = await realpath(full)
+    if (!real.startsWith(rootReal + sep)) continue
+    // the lines that are not comments: a word in a comment sends nothing anywhere
+    const code = (await readFile(full, 'utf8'))
+      .split('\n')
+      .filter((line) => !/^\s*#/.test(line))
+      .join('\n')
+    const names = (label: string) => new RegExp(`(?<![\\w-])${label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w-])`).test(code)
+    reach.push({ path: target.path, lentMachine: names('self-hosted') || labels.some(names) })
+  }
+  return reach
+}
+
+/** What the files that are there reach, as the lines `sf ci generate` adds to a refusal. */
+export function reachLines(reach: readonly WorkflowReach[]): string[] {
+  return reach.map((file) =>
+    file.lentMachine
+      ? `${file.path} still sends work to a lent machine (a self-hosted runner): nothing was changed, so it keeps doing so until the placement is fixed and the definitions are generated again.`
+      : `${file.path} sends no work to a lent machine.`
+  )
 }
 
 /** The hash a file of the manifest is tracked under, set to what was just written, so that `sf update` sees no edit where there is none. */
@@ -172,26 +242,51 @@ export function needsGeneration(outcomes: readonly TargetOutcome[]): boolean {
 }
 
 /**
+ * What the developer should read before `sf update` asks to apply the workflow files: why the placement was not rendered, or the warnings of
+ * the plan that was.
+ */
+export interface PlacedWorkflowsReport {
+  /** The placed workflow was written into the regenerated project (the plan is not the legacy one). */
+  rendered: boolean
+  /** The workflow files this report is about. */
+  paths: string[]
+  /** What to tell the developer, one line each. Empty when the project is as before the placement existed. */
+  lines: string[]
+}
+
+/**
  * The workflow of each target rendered into a project that is being regenerated (`sf update` renders the harness into a temporary folder, then
  * compares it with the project). With no plan it leaves the legacy render the builders wrote; a plan that cannot be made falls back to that
  * render too: a refusal never turns the validation off and never points it at a lent machine.
  *
- * The visibility of the repository is asked of GitHub only when the plan puts work on a self-hosted runner, so that `sf update` agrees with
- * `sf ci generate` on a public repository (where it refuses a runner) without asking anyone a question otherwise.
+ * The plan is the one `sf ci generate` makes (`planDefinitionsAsked`): the visibility of the repository is asked of GitHub when the plan puts work
+ * off GitHub-hosted runners, and asked the same way (`visibilityAsked`), so that `sf update` never renders a plan `sf ci generate` would refuse: a
+ * self-hosted runner on a public repository, or on one whose visibility could not be read, is the legacy render and a line that says why.
  */
-export async function renderPlacedWorkflows(params: { projectRoot: string; manifest: unknown; liveRoot: string }): Promise<void> {
+export async function renderPlacedWorkflows(params: {
+  projectRoot: string
+  manifest: unknown
+  liveRoot: string
+  /** What is read about the repository and this computer. Default: GitHub through `gh`, the platform through Node. */
+  readFacts?: () => Promise<RepositoryFacts>
+}): Promise<PlacedWorkflowsReport> {
   const { projectRoot, manifest, liveRoot } = params
   const targets = workflowTargets(manifest)
-  if (targets.length === 0) return
-  const localPlatform = localPlatformOf()
-  const base: PlacementContext = localPlatform === undefined ? {} : { localPlatform }
-  let planning = planDefinitions(manifest, liveRoot, base)
-  if (planning.ok && usesRunner(planning.plan)) {
-    const visibility = await readVisibility(liveRoot)
-    if (visibility !== undefined) planning = planDefinitions(manifest, liveRoot, { ...base, visibility })
-  }
-  // nothing placed off GitHub-hosted runners, or a plan that cannot be made: the builders' render stays
-  if (!planning.ok || isGithubOnly(planning.plan)) return
+  const paths = targets.map((target) => target.path)
+  if (targets.length === 0) return { rendered: false, paths, lines: [] }
+  const readFacts = params.readFacts ?? (() => readRepositoryFacts({ cwd: liveRoot }))
+  const planning = await planDefinitionsAsked(manifest, liveRoot, readFacts)
+  // a plan that cannot be made: the builders' render stays, which runs everything on GitHub-hosted runners, and the developer is told why
+  if (!planning.ok)
+    return {
+      rendered: false,
+      paths,
+      lines: [
+        `Warning: the CI placement is not rendered into ${paths.join(', ')}: ${planning.refusals[0].issue} The workflow as it was before the placement (every check on GitHub-hosted runners) is offered instead. Run sf ci generate to see everything that stops the placement.`
+      ]
+    }
+  // nothing placed off GitHub-hosted runners: the builders' render stays
+  if (isGithubOnly(planning.plan)) return { rendered: false, paths, lines: [] }
   const template = await readValidationWorkflowTemplate()
   const branches = branchesOf(manifest as Record<string, unknown>)
   for (const target of targets) {
@@ -199,9 +294,5 @@ export async function renderPlacedWorkflows(params: { projectRoot: string; manif
     if (!existsSync(full)) continue
     await writeFile(full, renderValidationWorkflow(template, { profile: target.profile, ...branches, plan: planning.plan }))
   }
-}
-
-/** Whether a plan puts any kind of work on a self-hosted runner. */
-function usesRunner(plan: CiWorkflowPlan): boolean {
-  return WORKFLOW_KINDS.some((kind) => plan.places[kind].type === 'runner')
+  return { rendered: true, paths, lines: planning.warnings.map((warning) => `Warning: ${warning}`) }
 }

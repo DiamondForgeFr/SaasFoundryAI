@@ -112,4 +112,58 @@ describe('sf ci generate through the compiled CLI (#1419)', () => {
     expect(run.status).toBe(1)
     expect(run.stderr).toContain('there is no .saasfoundry.json in this checkout')
   })
+
+  it('refuses a self-hosted runner while the visibility of the repository cannot be read, with exit 2 (a checkout with no GitHub remote)', async () => {
+    const machine = { label: 'build-box', platform: 'linux', arch: 'x64', trusted: true, via: 'runner' }
+    await writeManifest({
+      resources: { github: {}, local: {}, machines: [machine] },
+      policy: { mode: 'fixed', resource: 'build-box' },
+      placement: { agentTests: 'build-box', prReady: 'build-box', nightly: 'build-box', release: 'build-box' }
+    })
+
+    const run = sf('generate')
+
+    expect(run.status).toBe(2)
+    expect(run.stdout).toContain('the visibility of the repository could not be read, so it is treated as public')
+    expect(run.stdout).toContain(`${WORKFLOW} sends no work to a lent machine.`)
+    expect(await workflow()).toBe(legacy)
+  })
+
+  describe('and sf workflow set-local-ci, which says when the workflow no longer waits for what the gate requires (#1419)', () => {
+    const placed = (statuses: string[]) =>
+      renderValidationWorkflow(legacyTemplate, {
+        profile: 'monorepo',
+        mainBranch: 'master',
+        workingBranch: 'develop',
+        workflow: { workingBranch: 'develop' },
+        plan: {
+          places: { prReady: { type: 'elsewhere', resource: 'local' }, nightly: { type: 'elsewhere', resource: 'local' }, release: { type: 'elsewhere', resource: 'local' } },
+          localStatuses: statuses
+        }
+      })
+    let legacyTemplate: string
+    beforeAll(async () => {
+      legacyTemplate = await readValidationWorkflowTemplate()
+    })
+    const setLocalCi = (...statuses: string[]) =>
+      spawnSync(process.execPath, [join(CLI_ROOT, 'bin/sf.js'), 'workflow', 'set-local-ci', ...statuses], { cwd: tempDir, encoding: 'utf8', env: { ...process.env, SF_SKILL_NO_WARN: '1' } })
+
+    it('tells it to run sf ci generate when the statuses it records are not the ones the workflow waits for', async () => {
+      await writeFile(join(tempDir, WORKFLOW), placed(['AI testing / Local CI']))
+
+      const run = setLocalCi('local-unit', 'local-e2e')
+
+      expect(run.status).toBe(0)
+      expect(run.stdout).toContain('The CI definitions follow the placement: run sf ci generate')
+    })
+
+    it('says nothing more when the workflow already waits for them', async () => {
+      await writeFile(join(tempDir, WORKFLOW), placed(['local-unit', 'local-e2e']))
+
+      const run = setLocalCi('local-unit', 'local-e2e')
+
+      expect(run.status).toBe(0)
+      expect(run.stdout).not.toContain('The CI definitions')
+    })
+  })
 })

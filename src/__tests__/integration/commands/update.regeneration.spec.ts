@@ -123,6 +123,43 @@ describe('regenerateInTempDir', () => {
     }, 120_000)
   })
 
+  // #1419 (L4) — where the checks run is rendered into the workflow `sf update` offers, and what the developer should read about it comes back with the
+  // regeneration, so that it is shown before the update is applied. The visibility is asked only for a plan that puts work on a runner.
+  describe('where the checks run (#1419)', () => {
+    const WORKFLOW = '.github/workflows/test.yml'
+    const machine = { label: 'build-box', platform: 'linux', arch: 'x64', trusted: true, via: 'runner' }
+    const withCi = (ci: unknown) => monorepoManifest({ ci } as unknown as Partial<SaaSFoundryManifest>)
+    const ON_COMPUTER = { resources: { github: {}, local: {} }, policy: { mode: 'fixed', resource: 'local' }, placement: { agentTests: 'local', prReady: 'local', nightly: 'local', release: 'local' } }
+    const ON_RUNNER = {
+      resources: { github: {}, local: {}, machines: [machine] },
+      policy: { mode: 'fixed' },
+      placement: { agentTests: 'local', prReady: 'build-box', nightly: 'github', release: 'github' }
+    }
+
+    it('reports nothing for a project that chose nothing, and asks GitHub nothing', async () => {
+      const { placedWorkflows, projectDir } = await regenerate(monorepoManifest())
+      expect(placedWorkflows).toEqual({ rendered: false, paths: [WORKFLOW], lines: [] })
+      expect(await readFile(join(projectDir, WORKFLOW), 'utf8')).not.toContain('local_statuses:')
+    }, 120_000)
+
+    it('renders the workflow the placement gives, and carries the warnings of the plan back', async () => {
+      const { placedWorkflows, projectDir } = await regenerate(withCi(ON_COMPUTER))
+      expect(placedWorkflows.rendered).toBe(true)
+      expect(await readFile(join(projectDir, WORKFLOW), 'utf8')).toContain('local_statuses:')
+      expect(placedWorkflows.lines.join('\n')).toContain('Warning: GitHub no longer validates')
+      expect(placedWorkflows.lines.join('\n')).toContain('anyone who can write commit statuses')
+    }, 120_000)
+
+    it('keeps the workflow of GitHub-hosted runners, and says why, for a runner whose repository visibility cannot be read (a folder that is no GitHub clone)', async () => {
+      const { placedWorkflows, projectDir } = await regenerate(withCi(ON_RUNNER))
+      const workflow = await readFile(join(projectDir, WORKFLOW), 'utf8')
+      expect(placedWorkflows.rendered).toBe(false)
+      expect(workflow).not.toContain('self-hosted')
+      expect(placedWorkflows.lines.join('\n')).toContain('the visibility of the repository could not be read, so it is treated as public')
+      expect(placedWorkflows.lines.join('\n')).toContain('GitHub-hosted runners')
+    }, 120_000)
+  })
+
   describe('package identity (#858)', () => {
     it("keeps the project's description and repository in every regenerated package", async () => {
       const identity = { description: 'Workplace health and safety compliance for construction SMEs.', repository: { type: 'git', url: 'git@github.com:acme/acme-pilot.git' } }

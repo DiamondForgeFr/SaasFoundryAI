@@ -247,7 +247,7 @@ describe('the guard commands v1.4.0 shipped (#1387)', () => {
   })
 
   it('differs from today command only by the pairs the filter learned, and by what it matches them against (#1478)', () => {
-    const today = withTheFilterOfV150(CLAUDE_GUARD_COMMAND).replace("|*'security'*'scan'*|*'security'*'declare'*|*'workflow'*'line'*|*'ci'*'policy'*" + FULL_RUN_FILTER, '')
+    const today = withTheFilterOfV150(CLAUDE_GUARD_COMMAND).replace("|*'security'*'scan'*|*'security'*'declare'*|*'workflow'*'line'*|*'ci'*'policy'*|*'ci'*'generate'*" + FULL_RUN_FILTER, '')
     expect(today).toBe(V1_4_0_GUARD_COMMANDS[0])
   })
 })
@@ -282,7 +282,7 @@ describe('the guard commands v1.5.0 shipped (#1438)', () => {
   })
 
   it('differs from today command only by the pairs the filter learned, and by what it matches the pairs against (#1478)', () => {
-    const today = withTheFilterOfV150(CLAUDE_GUARD_COMMAND).replace("|*'workflow'*'line'*|*'ci'*'policy'*" + FULL_RUN_FILTER, '')
+    const today = withTheFilterOfV150(CLAUDE_GUARD_COMMAND).replace("|*'workflow'*'line'*|*'ci'*'policy'*|*'ci'*'generate'*" + FULL_RUN_FILTER, '')
     expect(today).toBe(V1_5_0_GUARD_COMMANDS[0])
   })
 })
@@ -308,6 +308,7 @@ describe('the filter of the hook line lets through every call the guard refuses 
       'npx saasfoundryai ci policy set fixed github --yes',
       'node bin/sf.js ci policy set fixed github --yes'
     ],
+    'ci-generate': ['sf ci generate', 'sf ci generate --json', 'sf ci -- generate', 'npx saasfoundryai ci generate', 'node bin/sf.js ci generate'],
     'queue-limit': ['sf ci queue limit 9', 'sf ci -- queue limit default', 'sf ci queue -- limit 4', 'npx saasfoundryai ci queue limit 4', 'node bin/sf.js ci queue limit 4'],
     'full-test-run': [
       'npm test',
@@ -448,6 +449,15 @@ describe('the filter of the hook line lets through every call the guard refuses 
     expect(CLAUDE_GUARD_COMMAND).toContain("*'ci'*'policy'*")
     expect(CODEX_GUARD_COMMAND).toContain("*'ci'*'policy'*")
     for (const command of ['sf ci placement', 'sf ci placement --json', 'sf ci resources list', 'sf ci queue status']) expect(reachesTheGuard(command)).toBe(false)
+  })
+
+  // #1419 — `sf ci generate` writes the GitHub workflow from that placement, on the same terms
+  it('names the pair of words of the CI definitions rule, in that order, and leaves for the commands that only read', () => {
+    expect(CLAUDE_GUARD_COMMAND).toContain("*'ci'*'generate'*")
+    expect(CODEX_GUARD_COMMAND).toContain("*'ci'*'generate'*")
+    expect(reachesTheGuard('sf ci generate')).toBe(true)
+    expect(reachesTheGuard('sf ci generate --dry-run')).toBe(true)
+    for (const command of ['sf ci placement', 'sf ci resources list', 'sf ci queue status', 'sf generate types']) expect(reachesTheGuard(command)).toBe(false)
   })
 
   it('lets a dry run of the CI policy through to the guard, which allows it to an agent', () => {
