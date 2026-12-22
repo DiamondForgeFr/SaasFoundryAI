@@ -5,22 +5,45 @@ can react uniformly.
 
 ## Canonical codes
 
-| Code | Meaning                             | When                                                                                                                                                                                |
-| ---- | ----------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `0`  | Success (or "no-op success")        | Operation completed. Includes no-op cases like `eval` finding no FRs, or `list` returning an empty set.                                                                             |
-| `1`  | Generic error                       | Unexpected failure: missing dependency (`jq`, `gh`), failed API call, malformed command, filesystem error. Also used by `eval` when `score < threshold` (DRIFT).                    |
-| `2`  | Rule / gating refusal               | Caller violated a rule the CLI is enforcing. Today: `github-projects-cli.sh create-ticket` of a non-exempt kind on an SRS-enabled project (Rule 8). Message prints the remediation. |
-| `3`  | Missing manifest configuration      | `.saasfoundry.json` lacks a required field for the requested action. Example: `srs-cli.sh` actions when `tools.srs.backend` is unset.                                               |
-| `4`  | Unknown / invalid manifest value    | A required field is present but carries an unsupported value. Example: `tools.srs.backend: "foo"` when the adapter registry has no `foo`.                                           |
-| `5`  | Adapter / integration runtime error | A downstream adapter (Notion SDK, `gh` auth) raised an error that the CLI could not recover from.                                                                                   |
+| Code | Meaning                             | When                                                                                                                                                                                                                                                                                                                                                                                     |
+| ---- | ----------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `0`  | Success (or "no-op success")        | Operation completed. Includes no-op cases like `eval` finding no FRs, or `list` returning an empty set.                                                                                                                                                                                                                                                                                  |
+| `1`  | Generic error                       | Unexpected failure: missing dependency (`jq`, `gh`), failed API call, malformed command, filesystem error. Also used by `eval` when `score < threshold` (DRIFT).                                                                                                                                                                                                                         |
+| `2`  | Rule / gating refusal               | Caller violated a rule the CLI is enforcing, or the tool cannot do what was asked. Today: a guard of `workflow-cli.sh` (no complexity label, no SRS page, a gate not met), `github-projects-cli.sh create-ticket` of a non-exempt kind on an SRS-enabled project (Rule 8), and a board adapter that does not declare the command (see "Board adapters"). Message prints the remediation. |
+| `3`  | Missing manifest configuration      | `.saasfoundry.json` lacks a required field for the requested action. Example: `srs-cli.sh` actions when `tools.srs.backend` is unset.                                                                                                                                                                                                                                                    |
+| `4`  | Unknown / invalid manifest value    | A required field is present but carries an unsupported value. Example: `tools.srs.backend: "foo"` when the adapter registry has no `foo`.                                                                                                                                                                                                                                                |
+| `5`  | Adapter / integration runtime error | A downstream adapter (Notion SDK, `gh` auth) raised an error that the CLI could not recover from.                                                                                                                                                                                                                                                                                        |
 
 ## Per-script mapping
 
 | Script                                                              | Codes in use today           |
 | ------------------------------------------------------------------- | ---------------------------- |
-| `sf-workflow/workflow-cli.sh`                                       | `0`, `1`                     |
+| `sf-workflow/workflow-cli.sh`                                       | `0`, `1`, `2`                |
 | `sf-tool-github-projects/github-projects-cli.sh`                    | `0`, `1`, `2`                |
 | `sf-srs/scripts/srs-cli.sh` (+ TS entrypoints under `src/srs/bin/`) | `0`, `1`, `2`, `3`, `4`, `5` |
+
+## Board adapters (the contract, #1503)
+
+A board adapter (`sf-tool-<tool>/<tool>-cli.sh`) used to be whatever answered the commands `workflow-cli.sh` sent it. One that lacked a command answered `Unknown command` with exit `1`, which is also
+the exit code of a failed read, and the guards of `workflow-cli.sh` let a failed read through so that being offline never wedges the workflow: on a tool without `get-labels`, the SRS and complexity
+guards were absent. The adapter now declares what it implements, and `workflow-cli.sh` tells the two apart.
+
+`<tool>-cli.sh capabilities [--json]` prints the declaration, locally (no `gh`, no network, no manifest): `{"contract": 1, "commands": [...], "optional": {"<capability>": [...]}}`. `contract` is the
+version of the declaration, `commands` the required core, and `optional` the capabilities an adapter may leave out (`milestone`, `ui`, `label`, `issue-types`, `pull-request`), each with its commands.
+`workflow-cli.sh` reads it once per run:
+
+| What `workflow-cli.sh` finds                                                                             | Exit      | What it does                                                                                               |
+| -------------------------------------------------------------------------------------------------------- | --------- | ---------------------------------------------------------------------------------------------------------- |
+| No `capabilities`, or an answer that is not a JSON object (any tool but `github-projects`)               | `2`       | Names the tool and the missing contract. Nothing is sent to the adapter, no guard reads through it.        |
+| A `contract` version it does not read, or a required command left out                                    | `2`       | Names the version, or each missing command.                                                                |
+| An optional capability the adapter does not declare (`milestone`, `label ensure`, `set-ui`, `create-pr`) | `2`       | `The 'jira' adapter does not implement …`; nothing is sent to it. A caller can tell "cannot" from "broke". |
+| A command the adapter declares, and that fails (offline, an API error)                                   | as before | A failed read: the interactive guards let it through, the privileged paths refuse.                         |
+| `workflow.tool: none`                                                                                    | as before | No adapter, nothing to declare: the git-only commands answer, a board command exits `1`.                   |
+| A `github-projects` adapter with no `capabilities` (a project refreshed in part)                         | as before | It is taken to implement what the workflow asked of it before the contract, and says so once on stderr.    |
+
+The last row is the only tolerated gap: a project whose GitHub adapter is a hand-edited copy kept beside its `.saasfoundry.new` sidecar keeps working until `sf update` and a merge refresh it, and
+`sf status` warns about it. `sf workflow use` and `sf new --tracker` refuse a tool whose adapter ships no `capabilities` (today `jira`, `notion` and `linear`) and write nothing; `sf status` reports a
+manifest that names one as `fail`.
 
 ## The queue of full runs (`sf ci queue run`, #1330)
 

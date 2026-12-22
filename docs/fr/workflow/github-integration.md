@@ -3,8 +3,8 @@
 La compétence `sf-tool-github-projects` est l'adaptateur de référence du workflow SaaSFoundryAI v1. Elle relie les statuts, la complexité et les sous-issues natives à GitHub Projects V2 et GitHub
 Issues.
 
-GitHub Projects est le seul adaptateur qui couvre aujourd'hui tout le workflow v1. Jira et Linear restent expérimentaux. Notion fournit un backend SRS complet, mais pas encore un adaptateur complet de
-suivi des tickets.
+GitHub Projects est le seul adaptateur qui couvre aujourd'hui tout le workflow v1, et le seul à déclarer le [contrat d'adaptateur](#le-contrat-d-adaptateur) que les scripts du workflow exigent. Les
+adaptateurs Jira et Linear restent expérimentaux et ne peuvent pas encore être sélectionnés. Notion fournit un backend SRS complet, mais pas encore un adaptateur complet de suivi des tickets.
 
 ## Modèle de données
 
@@ -474,7 +474,47 @@ tableau.
 - **PR impossible** : vérifier `workflow.prTargetBranch`, la branche distante et la convention qui inclut le numéro du ticket.
 - **Human testing confondu avec la revue** : la PR reste brouillon pendant la validation fonctionnelle et devient prête seulement pour `In review`.
 
+## Le contrat d'adaptateur
+
+Un adaptateur de board déclare ce qu'il implémente, pour que les scripts du workflow n'aient jamais à le deviner. `github-projects-cli.sh capabilities --json` imprime la déclaration ; elle répond en
+local, sans `gh`, sans manifeste et sans réseau :
+
+```json
+{
+  "contract": 1,
+  "commands": ["status", "update-status", "get-labels", "…"],
+  "optional": { "milestone": ["milestone"], "ui": ["set-ui", "…"], "label": ["ensure-label"], "issue-types": ["…"], "pull-request": ["create-pr", "…"] }
+}
+```
+
+- `contract` est la version de la déclaration ; `workflow-cli.sh` lit une version et en refuse une autre.
+- `commands` est le socle requis : les commandes à travers lesquelles les gardes lisent (`get-labels`, `get-parent`, `list-incomplete-children`, …) et celles qui écrivent sur le board.
+- `optional` liste les capacités qu'un adaptateur peut laisser de côté, chacune avec ses commandes : jalons, marqueur ui, labels créés à la demande, types d'issue et couche des pull requests.
+
+`workflow-cli.sh` le lit une fois par exécution et distingue deux cas qui se ressemblaient. Un adaptateur sans une commande répondait `Unknown command` avec le code `1`, celui d'une lecture échouée,
+et les gardes laissaient passer une lecture échouée pour que l'absence de réseau ne bloque jamais un passage : sur un outil sans `get-labels`, les gardes SRS et complexité n'existaient tout simplement
+pas. Désormais :
+
+- un adaptateur qui ne déclare aucun contrat, un contrat d'une autre version, ou qui omet une commande requise est **refusé en bloc, avec le code `2`**, en nommant l'outil et ce qui manque. Rien ne
+  lui est envoyé et aucune garde ne lit à travers lui ;
+- une commande que l'adaptateur ne déclare pas (un jalon, un label, un marqueur ui, une commande de pull request) sort en `2` et dit que l'adaptateur ne l'implémente pas
+  (`The 'jira' adapter does not implement milestones yet`) ;
+- une commande que l'adaptateur déclare et qui échoue, parce que vous êtes hors ligne ou que l'API a répondu une erreur, se comporte comme avant : les gardes interactives laissent passer, les chemins
+  privilégiés refusent ;
+- `workflow.tool: none` n'a pas d'adaptateur et rien à déclarer : les commandes qui ne touchent que git continuent de répondre.
+
+Les codes de sortie sont dans `.claude/docs/exit-codes.md` (section « Board adapters »).
+
+::: warning Un projet rafraîchi en partie
+
+Un adaptateur `github-projects` antérieur au contrat (une copie que vous avez modifiée, gardée à côté de son fichier `.saasfoundry.new`) n'a pas de `capabilities`. Il continue de fonctionner :
+`workflow-cli.sh` considère qu'il implémente ce qu'on lui demandait avant le contrat, et le dit une fois par exécution sur stderr. `sf status` le signale. Lancez `sf update` et fusionnez le fichier
+`.saasfoundry.new` pour faire disparaître les deux.
+
+:::
+
 ## Autres outils
 
-Le contrat d'adaptateur permet d'autres intégrations, mais leur maturité doit rester visible : GitHub Projects couvre le workflow v1 ; Jira et Linear sont expérimentaux ; Notion couvre la SRS v1 sans
-constituer un tracker complet. N'annoncez pas une parité qui n'existe pas encore.
+Seul un adaptateur qui déclare son contrat peut être sélectionné. `sf workflow use` et `sf new --tracker` refusent un outil dont l'adaptateur n'a pas de `capabilities` (aujourd'hui Jira, Notion et
+Linear) et n'écrivent rien ; `sf new` liste un tel tracker sans le laisser choisir, et `sf status` signale un manifeste qui en nomme un comme une précondition `workflow` en échec. GitHub Projects
+couvre le workflow v1 complet. Notion couvre la SRS v1 (le backend de documentation, que cela ne touche pas) sans être un tracker de workflow.

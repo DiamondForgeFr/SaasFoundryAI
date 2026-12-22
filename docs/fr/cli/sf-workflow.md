@@ -56,6 +56,10 @@ Elle se termine par les statuts du workflow, par leur nom, dans l'ordre et l'ort
 sf workflow use my-template
 ```
 
+`sf workflow use` refuse un modèle dont l'outil n'a pas de contrat d'adaptateur (aujourd'hui `jira`, `notion` et `linear` : leur adaptateur n'a pas de commande `capabilities`, donc les scripts du
+workflow refuseraient toute commande de ticket). Il sort en `1`, dit quels outils sont utilisables, et n'écrit rien : ni le manifeste, ni la skill de workflow. Les préréglages intégrés (`solo`,
+`saasfoundry`) gardent l'outil du projet : ils sont donc refusés pour un manifeste qui en nomme déjà un. Voir [le contrat d'adaptateur](/fr/workflow/github-integration#le-contrat-d-adaptateur).
+
 ```bash
 # Définir la branche de travail
 sf workflow set-working-branch develop
