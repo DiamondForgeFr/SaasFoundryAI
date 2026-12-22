@@ -19,6 +19,7 @@ sf ci placement [--json]
 sf ci policy set fixed <resource> [--yes] [--dry-run] [--json]
 sf ci generate [--dry-run] [--json]
 sf ci resources list [--json]
+sf ci report [--month [YYYY-MM]] [--json]
 sf ci queue run [--ticket <n>] [--stage local-ci|suites] [--wait <minutes>] [--no-wait] [--no-reuse] -- <command...>
 sf ci queue status [--json]
 sf ci queue limit <n|default>
@@ -34,6 +35,7 @@ sf ci queue limit <n|default>
 | `policy set`     | Montre le placement qu'une politique donne, contraintes appliquées, et écrit `ci.policy` et `ci.placement` dans `.saasfoundry.json` une fois que vous l'avez validé          | Demande, et le hook de garde refuse l'exécution réelle à un agent |
 | `generate`       | Écrit le workflow GitHub que le placement donne, et met de côté dans un fichier annexe ce que vous avez modifié à la main. `--dry-run` montre le changement sans rien écrire | Demande, et le hook de garde refuse l'exécution réelle à un agent |
 | `resources list` | Liste GitHub, cet ordinateur et les machines que vous prêtez, avec ce que chacune engage. `--json` donne la même chose sous forme d'objet versionné                          | Autorisé                                                          |
+| `report`         | Rapporte les heures de CI de chaque machine prêtée sur un mois, d'après le forge, et ce que l'exécuteur a mesuré. `--json` donne la même chose sous forme d'objet versionné  | Demande : il lit GitHub                                           |
 | `queue run`      | Attend un créneau, lance la commande, libère le créneau et sort avec le code de la commande                                                                                  | Demande : elle lance n'importe quelle commande                    |
 | `queue status`   | Affiche la limite et son origine, les occupants, la file dans l'ordre et les dernières exécutions vertes. `--json` donne la même chose sous forme d'objet versionné          | Autorisé                                                          |
 | `queue limit`    | Enregistre N dans `modules.harness.tests.maxConcurrentFullRuns` de `.saasfoundry.json`. `default` retire la clé, ce qui signifie une exécution à la fois                     | Demande, et le hook de garde la refuse à un agent délégué         |
@@ -335,6 +337,95 @@ No machine is lent to the CI.
 
 Ajouter, retirer et intégrer une machine arrivent avec des tickets ultérieurs : en attendant, une machine se déclare à la main dans `.saasfoundry.json`, et `sf workflow validate` la vérifie.
 
+## Rapport d'usage
+
+`sf ci report` dit, pour un mois et pour chaque machine que vous prêtez, combien de CI elle a fait tourner et dans quels engagements, et, quand un exécuteur les a mesurés, si la machine les a tenus et
+si un site protégé a franchi son seuil. Il ne fait que lire (le forge, le manifeste et le clone) et n'écrit rien, ni dans le projet ni sur GitHub.
+
+```bash
+sf ci report [--month [YYYY-MM]] [--json]
+```
+
+`--month` prend un mois civil en UTC, comme dans `--month 2026-11`. Sans valeur, ou sans l'option, c'est le mois courant **à ce jour**, et une exécution ultérieure en donne davantage. Une valeur qui
+n'est pas `YYYY-MM`, et un mois qui n'a pas commencé, sont refusés (sortie `1`).
+
+```text
+CI usage per machine, 2026-12 (2026-12-01 to 2026-12-31, UTC, month to date at 2026-12-22 14:03Z, a later run gives more)
+
+Hours come from the forge's job timings: 3 runs and 2 jobs read from GitHub.
+
+Machines
+  mac-mini  14 h over 1 job
+            commitment: macos arm64, trusted, self-hosted runner, 4 cores at most, only mon-fri 20:00-07:00
+  builder   0 s over 0 jobs
+            commitment: linux, not trusted
+
+GitHub-hosted runners (no machine you lend): 3 h over 1 job
+
+Jobs skipped by the pre-job step: unavailable, no job that ran on a lent machine carries the pre-job step (sf-ci pre-job): the generated workflows get it with the machine commitments (FR-CIP-008).
+Executor measurements (breaches, suspensions, protected-site incidents): unavailable, no executor has recorded anything in this clone (the journal is not there).
+
+The hours are the forge's: a machine driven by an executor (via executor, the default) shows the jobs the forge saw, not the ones the executor ran itself over SSH.
+```
+
+**Les heures viennent des durées de job du forge** : les secondes entre le `started_at` et le `completed_at` de chaque job terminé de chaque exécution de workflow, que GitHub conserve. Un job qui
+traverse minuit le dernier jour du mois compte pour la part tombée dans chaque mois, si bien que deux rapports n'additionnent jamais plus que ce que le job a tourné. Chaque tentative d'une exécution
+compte, parce qu'une relance est du temps passé par une machine (`re-run` dans le texte, `reruns` dans le JSON). Un job qui n'est pas terminé (en file, en attente ou en cours) ou sans durée
+exploitable n'est pas compté, et le rapport dit combien. Un job va à une machine d'après les labels qu'il a demandés à son runner, jamais d'après le nom du runner, qui est souvent celui de son hôte et
+n'est jamais lu :
+
+| Les labels du job                                                  | Il est compté pour                                                                                             |
+| ------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------- |
+| `self-hosted` et le label d'une machine déclarée                   | Cette machine (`ci.resources.machines[].label`, comparé sans tenir compte de la casse, comme le fait GitHub)   |
+| pas de `self-hosted`                                               | Les runners hébergés par GitHub, sur une ligne à part : ce ne sont pas des machines que vous prêtez            |
+| `self-hosted` et le label d'aucune machine déclarée, ou de deux    | Les runners auto-hébergés qu'aucune machine déclarée ne revendique, sur une ligne à part, sans nommer de label |
+| aucun (un `if` au niveau du job l'a empêché d'atteindre un runner) | Rien : il n'a tourné nulle part                                                                                |
+
+Une machine pilotée par un exécuteur (`via: executor`, le défaut) montre les jobs que le forge a vus : ceux que l'exécuteur lance lui-même en SSH ne sont pas des jobs du forge, et le rapport le dit.
+
+**Une lecture qui n'est pas entière le dit, et ne montre jamais un zéro.** Les exécutions et les jobs sont lus page par page, toutes les pages. GitHub renvoie au plus 1000 résultats pour une recherche
+d'exécutions, donc une fenêtre qui en contient autant est coupée en deux et relue, jusqu'à une heure. Une exécution peut être relancée pendant 30 jours après son départ, donc les exécutions créées
+jusqu'à 30 jours avant le mois sont listées aussi, et les jobs de l'une ne sont lus que si elle a changé depuis le début du mois ; les jobs de chaque tentative sont lus (`filter=all`). Quand une
+requête échoue, que la limite de débit est atteinte, que GitHub répond dans une forme qu'il ne documente pas, ou que la lecture demanderait plus de 3000 requêtes, le rapport garde ce qu'il a lu et dit
+**PARTIAL**, avec les raisons : ses chiffres sont une borne basse (`partial` et `forge.problems` dans le JSON), et le code de sortie est `0`. Quand aucune requête n'a abouti (`gh` absent ou non
+connecté, pas d'accès, un remote de push qui n'est pas un dépôt GitHub), aucune heure n'est donnée : les machines affichent `unavailable`, `forge.available` vaut `false` dans le JSON, et le code de
+sortie est `1`.
+
+**Les jobs que l'étape pré-job a sautés.** Les workflows générés ne portent pas encore d'étape pré-job : elle arrive avec les engagements de machine (FR-CIP-008). Pour que le rapport sache la lire,
+voici ce que cette étape doit respecter, et le seul endroit qui le décide est `skippedByPreJob` dans `src/ci/usage-report.ts` : l'étape s'appelle `sf-ci pre-job`, et un job qu'elle a sauté est un job
+qui a tourné sur une machine prêtée, dans lequel cette étape s'est terminée (`success`) et après laquelle toutes les étapes écrites par le workflow ont été sautées (hors les étapes propres au runner,
+`Set up job`, `Post ...` et `Complete job`). Tant qu'aucun job d'une machine prêtée ne porte l'étape, les jobs sautés sont **unavailable**, jamais aucun ; dès qu'un en porte une, une machine sans job
+sauté affiche `0`. Le JSON liste chaque job sauté avec sa machine, son exécution et l'heure où il s'est terminé.
+
+**Ce qu'ajoute un exécuteur.** Un exécuteur qui applique les engagements (FR-CIP-008) consigne ce qu'il mesure dans un journal du répertoire Git du clone, où rien n'est commité
+(`.git/saasfoundry/ci-executor-events.jsonl`) : un objet JSON par ligne.
+
+```json
+{ "v": 1, "at": "2026-12-03T02:14:00Z", "machine": "mac-mini", "type": "breach", "commitment": "maxCores", "job": "unit", "action": "suspended" }
+```
+
+| Clé             | Ce qu'elle dit                                                                                                                                                                 |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `v`             | `1`. Une ligne d'une autre version n'est pas lue, et est comptée                                                                                                               |
+| `at`            | Quand cela s'est produit, un instant ISO 8601                                                                                                                                  |
+| `machine`       | Le label d'une machine de `ci.resources.machines`. Un événement d'une autre machine n'est pas compté, et le rapport dit qu'il est laissé de côté                               |
+| `type`          | `breach` (la machine a franchi un engagement), `suspension` (un job a été suspendu ou envoyé ailleurs) ou `incident` (un site protégé a franchi son seuil de temps de réponse) |
+| `commitment`    | Facultatif. Ce qu'un `breach` a franchi (`maxCores`, `window`, `load`...), compté par nom dans le rapport                                                                      |
+| `site`          | Facultatif. Le label du site protégé d'un incident, compté par nom : son URL reste sur l'ordinateur de l'exécuteur                                                             |
+| `job`, `action` | Facultatifs, pour qui lit la ligne : le rapport les compte et ne les affiche pas                                                                                               |
+
+Le rapport compte les événements du mois pour chaque machine. Sans journal, les mesures de l'exécuteur sont **unavailable**, ce qui est une dégradation et non une erreur (la base n'a pas besoin
+d'exécuteur), et jamais zéro, puisque zéro dirait que quelqu'un surveillait. Un journal vide est un exécuteur qui a surveillé et n'a rien vu : zéro. Une ligne illisible, ou un événement d'une machine
+non déclarée, rend les chiffres une borne basse et le rapport le dit. **Aucun exécuteur n'écrit encore ce journal** : c'est l'interface que l'exécuteur doit respecter, et `src/ci/usage-executor.ts`
+est le seul fichier qui le lit.
+
+Tout ce que le rapport affiche et que d'autres ont écrit (un nom de job, un site, un engagement) est affiché en clair : un caractère de contrôle, une séquence d'échappement ou un forçage de sens
+d'écriture devient `?`. Un nom est coupé à 80 caractères.
+
+Le JSON est versionné (`reportVersion` : 1) et est le rapport lui-même : `period`, `forge` (ce qui a été lu, `available`, `partial` et `problems`), `machines` (pour chacune : `commitment`, `via`,
+`jobs`, `reruns`, `seconds`, `hours`, `skipped`, `executor`), `githubHosted`, `unclaimed`, `skipped`, `executor`, `partial` et `warnings`. Un chiffre inconnu y vaut `null`, et s'affiche `unavailable`
+dans le texte.
+
 ## La file des exécutions complètes
 
 Les sections qui suivent, jusqu'à « Limites connues », concernent `sf ci queue`.
@@ -490,4 +581,9 @@ sf ci queue limit 2
 ```bash
 # Qui occupe les créneaux, et qui attend
 sf ci queue status
+```
+
+```bash
+# Les heures que chaque machine prêtée a fait tourner en novembre, d'après le forge, et ce qu'un exécuteur a mesuré
+sf ci report --month 2026-11
 ```

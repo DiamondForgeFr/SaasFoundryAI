@@ -19,6 +19,7 @@ sf ci placement [--json]
 sf ci policy set fixed <resource> [--yes] [--dry-run] [--json]
 sf ci generate [--dry-run] [--json]
 sf ci resources list [--json]
+sf ci report [--month [YYYY-MM]] [--json]
 sf ci queue run [--ticket <n>] [--stage local-ci|suites] [--wait <minutes>] [--no-wait] [--no-reuse] -- <command...>
 sf ci queue status [--json]
 sf ci queue limit <n|default>
@@ -34,6 +35,7 @@ sf ci queue limit <n|default>
 | `policy set`     | Shows the placement a policy gives, once the constraints are applied, and writes `ci.policy` and `ci.placement` to `.saasfoundry.json` after you validate it | Asks, and the guard hook refuses a real run to a delegated agent |
 | `generate`       | Writes the GitHub workflow the placement gives, and sets aside in a sidecar what you edited by hand. `--dry-run` shows the change and writes nothing         | Asks, and the guard hook refuses a real run to a delegated agent |
 | `resources list` | Lists GitHub, this computer and the machines you lend, with what each commits. `--json` gives the same as a versioned object                                 | Allowed                                                          |
+| `report`         | Reports the hours each machine you lend ran in a month, from the forge, and what an executor measured. `--json` gives the same as a versioned object         | Asks: it reads GitHub                                            |
 | `queue run`      | Waits for a slot, runs the command, releases the slot and exits with the command's code                                                                      | Asks: it runs any command                                        |
 | `queue status`   | Prints the limit and where it comes from, the holders, the line in order and the last green runs. `--json` gives the same as a versioned object              | Allowed                                                          |
 | `queue limit`    | Records N in `modules.harness.tests.maxConcurrentFullRuns` of `.saasfoundry.json`. `default` removes the key, which means one run at a time                  | Asks, and the guard hook refuses it to a delegated agent         |
@@ -325,6 +327,92 @@ No machine is lent to the CI.
 
 Adding, removing and onboarding a machine come with later tickets: until then a machine is declared by hand in `.saasfoundry.json`, and `sf workflow validate` checks it.
 
+## Usage report
+
+`sf ci report` says, for one month and for each machine you lend, how much CI it ran and within which commitments, and, when an executor measured them, whether the machine kept them and whether a
+protected site crossed its threshold. It only reads (the forge, the manifest and the clone) and writes nothing, in the project or on GitHub.
+
+```bash
+sf ci report [--month [YYYY-MM]] [--json]
+```
+
+`--month` takes a calendar month in UTC, as in `--month 2026-11`. Without a value, or without the flag, it is the current month **to date**, and a later run gives more. A value that is not `YYYY-MM`,
+and a month that has not started, are refused (exit `1`).
+
+```text
+CI usage per machine, 2026-12 (2026-12-01 to 2026-12-31, UTC, month to date at 2026-12-22 14:03Z, a later run gives more)
+
+Hours come from the forge's job timings: 3 runs and 2 jobs read from GitHub.
+
+Machines
+  mac-mini  14 h over 1 job
+            commitment: macos arm64, trusted, self-hosted runner, 4 cores at most, only mon-fri 20:00-07:00
+  builder   0 s over 0 jobs
+            commitment: linux, not trusted
+
+GitHub-hosted runners (no machine you lend): 3 h over 1 job
+
+Jobs skipped by the pre-job step: unavailable, no job that ran on a lent machine carries the pre-job step (sf-ci pre-job): the generated workflows get it with the machine commitments (FR-CIP-008).
+Executor measurements (breaches, suspensions, protected-site incidents): unavailable, no executor has recorded anything in this clone (the journal is not there).
+
+The hours are the forge's: a machine driven by an executor (via executor, the default) shows the jobs the forge saw, not the ones the executor ran itself over SSH.
+```
+
+**The hours come from the forge's job timings**: the seconds between the `started_at` and the `completed_at` of each finished job of each workflow run, which GitHub keeps. A job that runs across
+midnight of the last day of the month counts for the part that fell in each month, so two reports never add up to more than the job ran. Every attempt of a run counts, because a re-run is time a
+machine spent (`re-run` in the text, `reruns` in the JSON). A job that has not finished (queued, waiting or running) or has no usable timing is not counted, and the report says how many. A job goes to
+a machine by the labels it asked its runner for, and never by the name of the runner, which is often the name of its host and is never read:
+
+| The job's labels                                              | It is counted for                                                                                |
+| ------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| `self-hosted` and the label of one declared machine           | That machine (`ci.resources.machines[].label`, compared without regard to case, as GitHub does)  |
+| no `self-hosted`                                              | GitHub-hosted runners, on a line of their own: they are no machine you lend                      |
+| `self-hosted` and the label of no declared machine, or of two | Self-hosted runners that no declared machine claims, on a line of their own, with no label named |
+| none (a job-level `if` kept it from ever reaching a runner)   | Nothing: it ran nowhere                                                                          |
+
+A machine driven by an executor (`via: executor`, the default) shows the jobs the forge saw: the ones the executor runs itself over SSH are not forge jobs, and the report says so.
+
+**A read that is not whole says so, and never shows a zero.** Runs and jobs are read page by page, every page. GitHub returns at most 1000 results for a search of the runs, so a window that holds that
+many is cut in two and read again, down to one hour. A run can be re-run for 30 days after it started, so the runs created that long before the month are listed too, and the jobs of one are read only
+when it changed since the month began; the jobs of every attempt are read (`filter=all`). When a request fails, the rate limit is reached, GitHub answers in a form it does not document, or the read
+would take more than 3000 requests, the report keeps what it read and says **PARTIAL**, with the reasons: its figures are a lower bound (`partial` and `forge.problems` in the JSON), and the exit code
+is `0`. When not one request worked (`gh` not installed or not signed in, no access, a push remote that is not a GitHub repository), no hours are given: the machines show `unavailable`,
+`forge.available` is `false` in the JSON, and the exit code is `1`.
+
+**The jobs the pre-job step skipped.** The generated workflows do not carry a pre-job step yet: it comes with the machine commitments (FR-CIP-008). So that the report can read it, this is what that
+step has to honor, and the only place that decides it is `skippedByPreJob` in `src/ci/usage-report.ts`: the step is named `sf-ci pre-job`, and a job it skipped is a job that ran on a lent machine, in
+which that step completed (`success`) and after which every step the workflow wrote was skipped (the runner's own `Set up job`, `Post ...` and `Complete job` steps aside). While no job of a lent
+machine carries the step, the skipped jobs are **unavailable**, never none; once one does, a machine with no skipped job says `0`. The JSON lists every skipped job with its machine, its run and the
+time it ended.
+
+**What an executor adds.** An executor that enforces the commitments (FR-CIP-008) records what it measures in a journal in the Git directory of the clone, where nothing is committed
+(`.git/saasfoundry/ci-executor-events.jsonl`): one JSON object per line.
+
+```json
+{ "v": 1, "at": "2026-12-03T02:14:00Z", "machine": "mac-mini", "type": "breach", "commitment": "maxCores", "job": "unit", "action": "suspended" }
+```
+
+| Key             | What it says                                                                                                                                                           |
+| --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `v`             | `1`. A line of another version is not read, and is counted                                                                                                             |
+| `at`            | When it happened, an ISO 8601 instant                                                                                                                                  |
+| `machine`       | The label of a machine of `ci.resources.machines`. An event of another machine is not counted, and is said to be left out                                              |
+| `type`          | `breach` (the machine crossed a commitment), `suspension` (a job was suspended or sent elsewhere) or `incident` (a protected site crossed its response-time threshold) |
+| `commitment`    | Optional. What a breach crossed (`maxCores`, `window`, `load`...), counted by name in the report                                                                       |
+| `site`          | Optional. The label of the protected site of an incident, counted by name: its URL stays on the executor's computer                                                    |
+| `job`, `action` | Optional, for whoever reads the line: the report counts and does not print them                                                                                        |
+
+The report counts the events of the month for each machine. With no journal, the executor measurements are **unavailable**, which is a degradation and not an error (the baseline needs no executor),
+and never zero, since zero would say that someone watched. An empty journal is an executor that watched and saw nothing: zero. A line that cannot be read, or an event of an undeclared machine, makes
+the figures a lower bound and is said so. **No executor writes this journal yet**: it is the interface the executor has to honor, and `src/ci/usage-executor.ts` is the one file that reads it.
+
+Everything the report prints that other people wrote (a job name, a site, a commitment) is printed plain: a control character, an escape sequence or a bidirectional override becomes `?`. A name is cut
+at 80 characters.
+
+The JSON is versioned (`reportVersion`: 1) and is the report itself: `period`, `forge` (what was read, `available`, `partial` and `problems`), `machines` (for each: `commitment`, `via`, `jobs`,
+`reruns`, `seconds`, `hours`, `skipped`, `executor`), `githubHosted`, `unclaimed`, `skipped`, `executor`, `partial` and `warnings`. A figure that is not known is `null` there, and `unavailable` in the
+text.
+
 ## The queue of full runs
 
 The sections from here to "Known gaps" are about `sf ci queue`.
@@ -477,4 +565,9 @@ sf ci queue limit 2
 ```bash
 # Who holds the slots, and who waits
 sf ci queue status
+```
+
+```bash
+# The hours each machine you lend ran in November, from the forge, and what an executor measured
+sf ci report --month 2026-11
 ```
