@@ -4,8 +4,7 @@ import type { CiMachine, CiMachineVia } from '../types'
 import { machineText } from './placement-view'
 import { CI_MACHINE_VIA_DEFAULT } from './resources'
 import { formatDuration, overlapSeconds, plural, printable, type UsagePeriod } from './usage-core'
-import type { ExecutorReading, ExecutorUsage } from './usage-executor'
-import type { ForgeJob, ForgeReading } from './usage-forge'
+import type { ExecutorReading, ExecutorUsage, ForgeJob, ForgeReading } from './usage-read'
 
 /**
  * The usage report of a month, per machine (#1424, FR-CIP-009): how much CI each machine the project lends ran, within which commitments, and

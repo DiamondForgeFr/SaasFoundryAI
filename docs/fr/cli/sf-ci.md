@@ -416,8 +416,8 @@ sauté affiche `0`. Le JSON liste chaque job sauté avec sa machine, son exécut
 
 Le rapport compte les événements du mois pour chaque machine. Sans journal, les mesures de l'exécuteur sont **unavailable**, ce qui est une dégradation et non une erreur (la base n'a pas besoin
 d'exécuteur), et jamais zéro, puisque zéro dirait que quelqu'un surveillait. Un journal vide est un exécuteur qui a surveillé et n'a rien vu : zéro. Une ligne illisible, ou un événement d'une machine
-non déclarée, rend les chiffres une borne basse et le rapport le dit. **Aucun exécuteur n'écrit encore ce journal** : c'est l'interface que l'exécuteur doit respecter, et `src/ci/usage-executor.ts`
-est le seul fichier qui le lit.
+non déclarée, rend les chiffres une borne basse et le rapport le dit. **Aucun exécuteur n'écrit encore ce journal** : c'est l'interface que l'exécuteur doit respecter, et `readExecutorJournal` dans
+`src/ci/usage-read.ts` est la seule fonction qui le lit.
 
 Tout ce que le rapport affiche et que d'autres ont écrit (un nom de job, un site, un engagement) est affiché en clair : un caractère de contrôle, une séquence d'échappement ou un forçage de sens
 d'écriture devient `?`. Un nom est coupé à 80 caractères.

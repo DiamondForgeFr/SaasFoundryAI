@@ -1,4 +1,4 @@
-import { describeGhFailure, FORGE_MAX_REQUESTS, readForgeJobs, type ForgeReading } from '../../../ci/usage-forge'
+import { describeGhFailure, FORGE_MAX_REQUESTS, readForgeJobs, type ForgeReading } from '../../../ci/usage-read'
 import { fakeForge, ghError, job, type FakeRun } from '../../helpers/fake-forge'
 
 // #1424 (FR-CIP-009, AC-1) — what the report reads of the forge, with a forge that has the limits of the real one: pages of 100, the first 1000

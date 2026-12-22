@@ -404,7 +404,8 @@ time it ended.
 
 The report counts the events of the month for each machine. With no journal, the executor measurements are **unavailable**, which is a degradation and not an error (the baseline needs no executor),
 and never zero, since zero would say that someone watched. An empty journal is an executor that watched and saw nothing: zero. A line that cannot be read, or an event of an undeclared machine, makes
-the figures a lower bound and is said so. **No executor writes this journal yet**: it is the interface the executor has to honor, and `src/ci/usage-executor.ts` is the one file that reads it.
+the figures a lower bound and is said so. **No executor writes this journal yet**: it is the interface the executor has to honor, and `readExecutorJournal` in `src/ci/usage-read.ts` is the one
+function that reads it.
 
 Everything the report prints that other people wrote (a job name, a site, a commitment) is printed plain: a control character, an escape sequence or a bidirectional override becomes `?`. A name is cut
 at 80 characters.

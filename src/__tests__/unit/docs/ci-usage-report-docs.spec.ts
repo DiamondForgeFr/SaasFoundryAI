@@ -5,9 +5,18 @@ import chalk from 'chalk'
 
 import { readCiResources } from '../../../ci/resources'
 import { usagePeriod } from '../../../ci/usage-core'
-import { EXECUTOR_EVENT_TYPES, EXECUTOR_EVENT_VERSION, EXECUTOR_JOURNAL_FILE, type ExecutorReading } from '../../../ci/usage-executor'
-import { FORGE_MAX_REQUESTS, FORGE_RERUN_DAYS, FORGE_SEARCH_CAP, type ForgeJob, type ForgeReading } from '../../../ci/usage-forge'
 import { buildUsageReport, PRE_JOB_STEP_NAME, usageLines, USAGE_REPORT_VERSION } from '../../../ci/usage-report'
+import {
+  EXECUTOR_EVENT_TYPES,
+  EXECUTOR_EVENT_VERSION,
+  EXECUTOR_JOURNAL_FILE,
+  FORGE_MAX_REQUESTS,
+  FORGE_RERUN_DAYS,
+  FORGE_SEARCH_CAP,
+  type ExecutorReading,
+  type ForgeJob,
+  type ForgeReading
+} from '../../../ci/usage-read'
 import { MACHINES_CI } from '../../helpers/report-sandbox'
 
 // #1424 (FR-CIP-009) — `sf ci report` is documented where a person looks for it, in English and in French: the page of `sf ci`. The page and the code
@@ -107,7 +116,8 @@ describe.each(PAGES)('sf ci report in $name', ({ file, heading, toDate, results,
     expect(text).toContain('`skippedByPreJob`')
     expect(text).toContain('src/ci/usage-report.ts')
     expect(text).toContain(`.git/saasfoundry/${EXECUTOR_JOURNAL_FILE}`)
-    expect(text).toContain('src/ci/usage-executor.ts')
+    expect(text).toContain('`readExecutorJournal`')
+    expect(text).toContain('src/ci/usage-read.ts')
     expect(text).toContain(`"v": ${EXECUTOR_EVENT_VERSION}`)
     for (const type of EXECUTOR_EVENT_TYPES) expect(text).toContain(`\`${type}\``)
     expect(text).toContain('FR-CIP-008')
