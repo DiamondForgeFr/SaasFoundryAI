@@ -38,44 +38,30 @@ if [[ -z "$WORKFLOW_TOOL" ]]; then
   exit 1
 fi
 
-# Get tool CLI path
-get_tool_cli() {
-  local tool=$1
-  if [[ -d "apps" ]]; then
-    echo "./.claude/skills/sf-tool-${tool}/${tool}-cli.sh"
-  else
-    echo "./.claude/skills/sf-tool-${tool}/${tool}-cli.sh"
-  fi
-}
-
-TOOL_CLI=$(get_tool_cli "$WORKFLOW_TOOL")
-
-if [[ ! -f "$TOOL_CLI" ]]; then
-  # Fallback to user's global skills
-  TOOL_CLI="$HOME/.claude/skills/tool-${WORKFLOW_TOOL}/${WORKFLOW_TOOL}-cli.sh"
-  if [[ ! -f "$TOOL_CLI" ]]; then
-    echo -e "${ERR_RED}Error: Tool CLI not found${ERR_NC}" >&2
-    exit 1
-  fi
-fi
-
-chmod +x "$TOOL_CLI" 2>/dev/null || true
-
 echo -e "${BLUE}Analyzing ticket #${TICKET_NUMBER}...${NC}"
 echo ""
 
-# Get ticket details via tool CLI
-TICKET_DATA=$("$TOOL_CLI" get-ticket "$TICKET_NUMBER" 2>&1)
+# Get ticket details through workflow-cli.sh, which finds the tool CLI and asks it only for a command it declares (#1503): an adapter
+# without `get-ticket` is refused there, naming the command (exit 2), instead of answering with something that scores as an empty title
+TICKET_DATA=$("$SKILL_DIR/workflow-cli.sh" get-ticket "$TICKET_NUMBER" 2>&1)
+FETCH_STATUS=$?
 
-if [[ $? -ne 0 ]]; then
+if [[ $FETCH_STATUS -ne 0 ]]; then
   echo -e "${ERR_RED}Error fetching ticket${ERR_NC}" >&2
   echo "$TICKET_DATA" >&2
-  exit 1
+  exit "$FETCH_STATUS"
 fi
 
 # Extract title and description
 TITLE=$(echo "$TICKET_DATA" | grep "^Title:" | sed 's/^Title: //')
 DESCRIPTION=$(echo "$TICKET_DATA" | grep -A 100 "^Description:" | tail -n +2)
+
+# A ticket that answered without a title is not scored: the answer is not what `get-ticket` is declared to print
+if [[ -z "$TITLE" ]]; then
+  echo -e "${ERR_RED}Error: the '${WORKFLOW_TOOL}' adapter answered \`get-ticket ${TICKET_NUMBER}\` with no \`Title:\` line, so there is nothing to score.${ERR_NC}" >&2
+  echo "$TICKET_DATA" >&2
+  exit 2
+fi
 
 echo -e "${PURPLE}Title:${NC} $TITLE"
 echo ""

@@ -9,10 +9,15 @@ import {
   boardToolRefusal,
   boardToolShipsContract,
   installedAdapterPath,
+  judgeInstalledAdapter,
+  LEGACY_UNDECLARED_TOOL,
+  readContractReader,
+  staticDeclarationOf,
   supportedBoardTools,
   templateAdapterPath
 } from '../../../utils/board-adapter-contract'
 import { toolsByCategory } from '../../../tools/catalogue'
+import { skillsTemplatesPath } from '../../../types'
 
 const BASE_ENV = { PATH: '/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin', HOME: os.tmpdir() }
 
@@ -87,23 +92,105 @@ describe('the board adapter contract, seen from the CLI (#1503)', () => {
       fs.writeFileSync(file, source)
     }
 
+    /** An adapter whose `cmd_capabilities` prints `declaration` the way the shipped ones do, and that answers `capabilities` in its router. */
+    const adapterDeclaring = (declaration: string): string => `#!/bin/bash\ncmd_capabilities() {\n  cat <<'JSON'\n${declaration}\nJSON\n}\ncase "$1" in\n  capabilities) cmd_capabilities ;;\nesac\n`
+
+    const CORE = ['status', 'update-status', 'get-labels', 'get-issue-type', 'get-parent', 'list-incomplete-children']
+
     it('is unsupported for a tool whose adapter, in the project and in this CLI, declares nothing', () => {
-      expect(boardAdapterStanding(project, 'jira')).toBe('unsupported')
+      expect(boardAdapterStanding(project, 'jira')).toEqual({ state: 'unsupported' })
       install('jira', '#!/bin/bash\ncase "$1" in\n  create-ticket) echo ok ;;\nesac\n')
-      expect(boardAdapterStanding(project, 'jira')).toBe('unsupported')
+      expect(boardAdapterStanding(project, 'jira')).toEqual({ state: 'unsupported' })
     })
 
-    it('is ok for an installed adapter that declares one, whoever wrote it, and for a tool not installed yet that this CLI ships one for', () => {
-      expect(boardAdapterStanding(project, 'github-projects')).toBe('ok')
+    it('is ok for the adapter this CLI ships, installed or not installed yet: its declaration is read from its text and is complete', () => {
+      expect(boardAdapterStanding(project, 'github-projects')).toEqual({ state: 'ok' })
       install('github-projects', fs.readFileSync(templateAdapterPath('github-projects'), 'utf8'))
-      expect(boardAdapterStanding(project, 'github-projects')).toBe('ok')
-      install('jira', '#!/bin/bash\ncase "$1" in\n  capabilities) echo "{}" ;;\nesac\n')
-      expect(boardAdapterStanding(project, 'jira')).toBe('ok')
+      expect(boardAdapterStanding(project, 'github-projects')).toEqual({ state: 'ok' })
     })
 
-    it('is stale for an installed adapter that predates the contract although this CLI ships a newer one', () => {
+    it('is ok for an adapter whose declaration, read from its text, has the version and every core command', () => {
+      install('jira', adapterDeclaring(JSON.stringify({ contract: 1, commands: CORE, optional: { ticket: ['create-ticket'] } })))
+      expect(boardAdapterStanding(project, 'jira')).toEqual({ state: 'ok' })
+    })
+
+    // The workflow script takes the core commands from where they are declared, optional capabilities included: a command is declared or not
+    it('counts a core command declared under an optional capability as declared, as the script does', () => {
+      install('jira', adapterDeclaring(JSON.stringify({ contract: 1, commands: CORE.slice(1), optional: { board: ['status'] } })))
+      expect(boardAdapterStanding(project, 'jira')).toEqual({ state: 'ok' })
+    })
+
+    it('is unverified, and claims nothing more, when the text declares a contract without saying what it declares', () => {
+      install('jira', '#!/bin/bash\ncase "$1" in\n  capabilities) echo "{}" ;;\nesac\n')
+      expect(boardAdapterStanding(project, 'jira')).toEqual({ state: 'unverified' })
+      install('jira', '#!/bin/bash\ncase "$1" in\n  capabilities) jq -n "$(build_contract)" ;;\nesac\n')
+      expect(boardAdapterStanding(project, 'jira')).toEqual({ state: 'unverified' })
+    })
+
+    it('is invalid when the declaration the text holds is one the workflow script refuses whole: another version, no version, a shape it cannot read, no JSON', () => {
+      install('jira', adapterDeclaring(JSON.stringify({ contract: 2, commands: CORE })))
+      expect(boardAdapterStanding(project, 'jira')).toEqual({ state: 'invalid', why: 'contract 2 is declared, and the workflow script reads contract 1' })
+      install('jira', adapterDeclaring(JSON.stringify({ commands: CORE })))
+      expect(boardAdapterStanding(project, 'jira')).toMatchObject({ state: 'invalid', why: expect.stringContaining('no contract version') })
+      install('jira', adapterDeclaring(JSON.stringify({ contract: 1, commands: 'status' })))
+      expect(boardAdapterStanding(project, 'jira')).toMatchObject({ state: 'invalid', why: expect.stringContaining('`commands`') })
+      install('jira', adapterDeclaring(JSON.stringify({ contract: 1, commands: CORE, optional: { ui: 'set-ui' } })))
+      expect(boardAdapterStanding(project, 'jira')).toMatchObject({ state: 'invalid', why: expect.stringContaining('`optional`') })
+      install('jira', adapterDeclaring('{}'))
+      expect(boardAdapterStanding(project, 'jira')).toMatchObject({ state: 'invalid' })
+      install('jira', adapterDeclaring('not json at all'))
+      expect(boardAdapterStanding(project, 'jira')).toMatchObject({ state: 'invalid', why: 'what it declares is not a JSON object' })
+    })
+
+    it('is incomplete, naming the commands, when the declaration lacks a core command', () => {
+      install('jira', adapterDeclaring(JSON.stringify({ contract: 1, commands: CORE.filter((command) => command !== 'get-labels' && command !== 'get-parent') })))
+      expect(boardAdapterStanding(project, 'jira')).toEqual({ state: 'incomplete', missing: ['get-labels', 'get-parent'] })
+    })
+
+    // The reader is the workflow script of the project: a script that asks for more is the reader of an adapter that declares less
+    it('reads the version and the core from the workflow script of the project, and from this CLI when the project has none that reads a contract', () => {
+      const script = path.join(project, '.claude', 'skills', 'sf-workflow', 'workflow-cli.sh')
+      fs.mkdirSync(path.dirname(script), { recursive: true })
+      fs.writeFileSync(script, 'WF_CONTRACT_VERSION=7\nWF_CORE_COMMANDS=(status comment)\n')
+      install('jira', adapterDeclaring(JSON.stringify({ contract: 7, commands: ['status'] })))
+      expect(boardAdapterStanding(project, 'jira')).toEqual({ state: 'incomplete', missing: ['comment'] })
+
+      fs.writeFileSync(script, '#!/bin/bash\n# written before the contract\n')
+      install('jira', adapterDeclaring(JSON.stringify({ contract: 1, commands: CORE })))
+      expect(boardAdapterStanding(project, 'jira')).toEqual({ state: 'ok' })
+    })
+
+    // Only the GitHub adapter is let through without a declaration: the script refuses any other, so status must not say it keeps working
+    it('is legacy for the GitHub adapter that predates the contract: the scripts keep working with it', () => {
       install('github-projects', '#!/bin/bash\ncase "$1" in\n  create-ticket) echo ok ;;\nesac\n')
-      expect(boardAdapterStanding(project, 'github-projects')).toBe('stale')
+      expect(boardAdapterStanding(project, 'github-projects')).toEqual({ state: 'legacy' })
+    })
+
+    // No other tool ships a declaration yet, so the case is built with the disk left out: the day one does, a stale copy of its adapter is refused
+    it('is outdated, not legacy, for another installed adapter without a declaration once this CLI ships one for the tool', () => {
+      const reader = { version: 1, core: CORE }
+      const old = '#!/bin/bash\ncase "$1" in\n  create-ticket) echo ok ;;\nesac\n'
+      expect(judgeInstalledAdapter('jira', old, true, reader)).toEqual({ state: 'outdated' })
+      expect(judgeInstalledAdapter('github-projects', old, true, reader)).toEqual({ state: 'legacy' })
+      expect(judgeInstalledAdapter('jira', old, false, reader)).toEqual({ state: 'unsupported' })
+      expect(LEGACY_UNDECLARED_TOOL).toBe('github-projects')
+    })
+  })
+
+  describe('the reader and the declaration of the shipped adapters', () => {
+    it('reads the version and the core out of the workflow script this CLI ships', () => {
+      const reader = readContractReader(fs.readFileSync(path.join(skillsTemplatesPath, 'workflow', 'workflow-cli.sh'), 'utf8'))
+      expect(reader).toEqual({ version: 1, core: ['status', 'update-status', 'get-labels', 'get-issue-type', 'get-parent', 'list-incomplete-children'] })
+    })
+
+    it('reads from its text exactly what github-projects declares when it runs', () => {
+      const source = fs.readFileSync(templateAdapterPath('github-projects'), 'utf8')
+      const ran = JSON.parse(execFileSync('/bin/bash', [templateAdapterPath('github-projects'), 'capabilities', '--json'], { encoding: 'utf8', env: BASE_ENV }))
+      expect(staticDeclarationOf(source)).toEqual(ran)
+    })
+
+    it('has no declaration to read in an adapter that ships none', () => {
+      expect(staticDeclarationOf(fs.readFileSync(templateAdapterPath('jira'), 'utf8'))).toBeUndefined()
     })
   })
 })

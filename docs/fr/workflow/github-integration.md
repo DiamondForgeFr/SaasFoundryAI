@@ -482,26 +482,37 @@ local, sans `gh`, sans manifeste et sans réseau :
 ```json
 {
   "contract": 1,
-  "commands": ["status", "update-status", "get-labels", "…"],
-  "optional": { "milestone": ["milestone"], "ui": ["set-ui", "…"], "label": ["ensure-label"], "issue-types": ["…"], "pull-request": ["create-pr", "…"] }
+  "commands": ["status", "update-status", "get-labels", "get-issue-type", "get-parent", "list-incomplete-children"],
+  "optional": { "ticket": ["create-ticket", "…"], "complexity": ["set-complexity", "get-complexity"], "milestone": ["milestone"], "ui": ["set-ui", "…"], "pull-request": ["create-pr", "…"] }
 }
 ```
 
 - `contract` est la version de la déclaration ; `workflow-cli.sh` lit une version et en refuse une autre.
-- `commands` est le socle requis : les commandes à travers lesquelles les gardes lisent (`get-labels`, `get-parent`, `list-incomplete-children`, …) et celles qui écrivent sur le board.
-- `optional` liste les capacités qu'un adaptateur peut laisser de côté, chacune avec ses commandes : jalons, marqueur ui, labels créés à la demande, types d'issue et couche des pull requests.
+- `commands` est le socle : les commandes à travers lesquelles une garde ou une règle des scripts du workflow lit (`status`, `get-labels`, `get-issue-type`, `get-parent`, `list-incomplete-children`)
+  et celle qui fait passer un ticket d'un statut à l'autre (`update-status`).
+- `optional` liste toutes les autres commandes qu'un adaptateur implémente, regroupées par capacité : les tickets (`create-ticket`, `get-ticket`, `comment`, …), le label de complexité, la hiérarchie
+  (`link-subtask`), l'inspection de la SRS, les jalons, le marqueur ui, les labels créés à la demande, les types d'issue et la couche des pull requests.
 
 `workflow-cli.sh` le lit une fois par exécution et distingue deux cas qui se ressemblaient. Un adaptateur sans une commande répondait `Unknown command` avec le code `1`, celui d'une lecture échouée,
 et les gardes laissaient passer une lecture échouée pour que l'absence de réseau ne bloque jamais un passage : sur un outil sans `get-labels`, les gardes SRS et complexité n'existaient tout simplement
 pas. Désormais :
 
-- un adaptateur qui ne déclare aucun contrat, un contrat d'une autre version, ou qui omet une commande requise est **refusé en bloc, avec le code `2`**, en nommant l'outil et ce qui manque. Rien ne
-  lui est envoyé et aucune garde ne lit à travers lui ;
-- une commande que l'adaptateur ne déclare pas (un jalon, un label, un marqueur ui, une commande de pull request) sort en `2` et dit que l'adaptateur ne l'implémente pas
-  (`The 'jira' adapter does not implement milestones yet`) ;
+- un adaptateur qui ne déclare aucun contrat, ou un contrat d'une autre version ou d'une autre forme, est **refusé en bloc, avec le code `2`**, en nommant l'outil et ce qui ne va pas. Rien ne lui est
+  envoyé et aucune garde ne lit à travers lui ;
+- un adaptateur qui déclare son contrat mais n'a pas une commande du **socle** est refusé **commande par commande**, avec le code `2`, en nommant la commande manquante : le passage d'un ticket dont
+  une garde aurait lu à travers cette commande est refusé (`The 'jira' adapter does not declare 'get-labels', which update-status reads through`), alors qu'une simple lecture comme `status`, qui ne la
+  lit pas, continue de répondre. Une garde n'est jamais sautée parce qu'une commande manque : le passage s'arrête à la place ;
+- une commande que l'adaptateur ne déclare pas (une commande de ticket, un jalon, un label, un marqueur ui, une commande de pull request) sort en `2`, pour elle seule, et dit que l'adaptateur ne
+  l'implémente pas (`The 'jira' adapter does not implement milestones yet`) ;
 - une commande que l'adaptateur déclare et qui échoue, parce que vous êtes hors ligne ou que l'API a répondu une erreur, se comporte comme avant : les gardes interactives laissent passer, les chemins
   privilégiés refusent ;
 - `workflow.tool: none` n'a pas d'adaptateur et rien à déclarer : les commandes qui ne touchent que git continuent de répondre.
+
+**Faire grandir le socle.** Une commande ajoutée pour une nouvelle fonctionnalité est une capacité, pas du socle : déclarez-la sous `optional` et demandez-la là où elle est envoyée, sans changer de
+version. Une commande à travers laquelle une garde ou une règle se met à lire rejoint le socle et la liste que chaque commande passe à `require_adapter_commands`, et les adaptateurs du dépôt la
+déclarent dans le même changement ; un adaptateur resté en arrière est refusé pour ces seules commandes, en nommant la commande, jusqu'à ce que `sf update` le rafraîchisse. La version n'est
+incrémentée (ici et dans chaque adaptateur) que pour un changement qu'un lecteur plus ancien ne peut pas supporter : une clé renommée, une autre forme, une commande qui change de sens. On ne
+l'incrémente jamais pour ajouter une commande, sinon un projet rafraîchi en partie se retrouverait bloqué. La même règle figure dans `.claude/docs/exit-codes.md`.
 
 Les codes de sortie sont dans `.claude/docs/exit-codes.md` (section « Board adapters »).
 
@@ -509,7 +520,7 @@ Les codes de sortie sont dans `.claude/docs/exit-codes.md` (section « Board ada
 
 Un adaptateur `github-projects` antérieur au contrat (une copie que vous avez modifiée, gardée à côté de son fichier `.saasfoundry.new`) n'a pas de `capabilities`. Il continue de fonctionner :
 `workflow-cli.sh` considère qu'il implémente ce qu'on lui demandait avant le contrat, et le dit une fois par exécution sur stderr. `sf status` le signale. Lancez `sf update` et fusionnez le fichier
-`.saasfoundry.new` pour faire disparaître les deux.
+`.saasfoundry.new` pour faire disparaître les deux. C'est le seul adaptateur toléré sans déclaration : tout autre qui n'en déclare aucune est refusé en bloc, et `sf status` le signale comme un échec.
 
 :::
 

@@ -9,10 +9,10 @@ const REPO_ROOT = path.resolve(__dirname, '../../../..')
 const WORKFLOW_CLI = path.join(REPO_ROOT, 'scaffolds/skills-templates/workflow/workflow-cli.sh')
 const BASE_ENV = { PATH: '/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin', HOME: os.tmpdir() }
 
-/** The words of `WF_REQUIRED_COMMANDS=(...)` in workflow-cli.sh. */
-function requiredByWorkflowCli(): string[] {
-  const match = /^WF_REQUIRED_COMMANDS=\(([^)]*)\)/m.exec(fs.readFileSync(WORKFLOW_CLI, 'utf8'))
-  if (!match) throw new Error('WF_REQUIRED_COMMANDS not found in workflow-cli.sh')
+/** The words of `WF_CORE_COMMANDS=(...)` in workflow-cli.sh. */
+function coreOfWorkflowCli(): string[] {
+  const match = /^WF_CORE_COMMANDS=\(([^)]*)\)/m.exec(fs.readFileSync(WORKFLOW_CLI, 'utf8'))
+  if (!match) throw new Error('WF_CORE_COMMANDS not found in workflow-cli.sh')
   return match[1].trim().split(/\s+/)
 }
 
@@ -22,6 +22,15 @@ function literalRoutedCommands(): string[] {
   return [...new Set([...source.matchAll(/route_to_tool "\$WORKFLOW_TOOL" "?([a-z][a-z-]*)"?/g)].map((match) => match[1]))].sort()
 }
 
+/** The commands workflow-cli.sh asks for before its guards run: the words after the first argument of every `require_adapter_commands`. */
+function commandsRequiredByCallSites(): string[] {
+  const source = fs.readFileSync(WORKFLOW_CLI, 'utf8')
+  const words = [...source.matchAll(/require_adapter_commands "[^"]+"((?: [a-z][a-z-]*)+)/g)].flatMap((match) => match[1].trim().split(/\s+/))
+  // The move of a ticket adds some by target, through a list it builds before the call
+  const built = [...source.matchAll(/UPDATE_STATUS_READS(?:=\(|\+=\()([^)]*)\)/g)].flatMap((match) => match[1].trim().split(/\s+/))
+  return [...new Set([...words, ...built])].filter((word) => /^[a-z][a-z-]*$/.test(word)).sort()
+}
+
 function declaredByAdapter(contract: BoardContract): string[] {
   return [...contract.commands, ...Object.values(contract.optional).flat()]
 }
@@ -29,11 +38,11 @@ function declaredByAdapter(contract: BoardContract): string[] {
 describe('github-projects-cli.sh capabilities (#1503)', () => {
   const contract = githubContract()
 
-  it('prints the contract as JSON: its version, the required commands, the optional capabilities each with its commands', () => {
+  it('prints the contract as JSON: its version, the core commands, the optional capabilities each with its commands', () => {
     expect(contract.contract).toBe(1)
     expect(Array.isArray(contract.commands)).toBe(true)
     expect(contract.commands.length).toBeGreaterThan(0)
-    expect(Object.keys(contract.optional).sort()).toEqual(['issue-types', 'label', 'milestone', 'pull-request', 'ui'])
+    expect(Object.keys(contract.optional).sort()).toEqual(['complexity', 'hierarchy', 'issue-types', 'label', 'milestone', 'pull-request', 'srs', 'ticket', 'ui'])
     for (const commands of Object.values(contract.optional)) {
       expect(commands.every((command) => typeof command === 'string')).toBe(true)
     }
@@ -79,13 +88,27 @@ describe('github-projects-cli.sh capabilities (#1503)', () => {
   })
 
   describe('against workflow-cli.sh', () => {
-    it('declares exactly the commands workflow-cli.sh requires', () => {
-      expect([...contract.commands].sort()).toEqual([...requiredByWorkflowCli()].sort())
+    it('declares as its core exactly the commands of WF_CORE_COMMANDS', () => {
+      expect([...contract.commands].sort()).toEqual([...coreOfWorkflowCli()].sort())
     })
 
-    it('declares every command workflow-cli.sh sends under a literal name, as required or as an optional capability', () => {
+    // A command a guard reads through but that is not in the core would be asked for nowhere: its guard would be skipped when the adapter lacks it
+    it('keeps every command asked for before a guard runs inside the core, and declared', () => {
+      const core = new Set(coreOfWorkflowCli())
+      const asked = commandsRequiredByCallSites()
+      expect(asked.length).toBeGreaterThan(0)
+      expect(asked.filter((command) => !core.has(command))).toEqual([])
+      expect(asked.filter((command) => !contract.commands.includes(command))).toEqual([])
+    })
+
+    it('declares every command workflow-cli.sh sends under a literal name, as core or as an optional capability', () => {
       const declared = new Set(declaredByAdapter(contract))
       expect(literalRoutedCommands().filter((command) => !declared.has(command))).toEqual([])
+    })
+
+    // The board CLI's own commands that the skills and the harness call directly are declared too, so that an adapter that lacks one says so
+    it('declares get-complexity, the exit check of Backlog that the skills call on the adapter directly', () => {
+      expect(contract.optional.complexity).toEqual(expect.arrayContaining(['set-complexity', 'get-complexity']))
     })
 
     it('reads the contract version this adapter declares', () => {

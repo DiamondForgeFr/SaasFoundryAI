@@ -99,28 +99,37 @@ describe('workflow-cli.sh get-ticket, edit-ticket and comment', () => {
     expect(usage.stdout).toContain('edit-ticket <ticket> [--title <t>] [--body-file <f|->]')
   })
 
-  // #1503 — reading a ticket back, rewriting it and commenting are part of the required core of the adapter contract: an adapter whose
-  // `capabilities` leave one of them out is refused whole, with exit 2, and is asked nothing but its capabilities
+  // #1503 — reading a ticket back, rewriting it and commenting are capabilities of the adapter contract (`ticket`), asked for one by one:
+  // an adapter that does not declare one is refused that command alone, with exit 2, and is never sent it
   describe.each(['jira', 'linear', 'notion'])('an adapter that cannot read a ticket back (%s)', (tool) => {
-    it.each(['get-ticket', 'edit-ticket', 'comment'])('refuses %s, exit 2, and calls nothing', async (command) => {
-      const other = await sandbox(tool, declaredContract({ without: [command] }))
+    it.each(['get-ticket', 'edit-ticket', 'comment'])('refuses %s, exit 2, and calls nothing, when it declares the others', async (command) => {
+      const other = await sandbox(tool, declaredContract({ keep: ['ticket'], without: [command] }))
       try {
         const res = await runIn(other.dir, [command, '1057', '-'])
         expect(res.code).toBe(2)
-        expect(res.stderr).toContain(`The '${tool}' adapter does not declare ${command}`)
+        expect(res.stderr).toContain(`The '${tool}' adapter does not implement ${command}`)
+        expect(res.stderr).toContain(`do not declare '${command}'`)
         expect(res.stdout).toBe('')
         expect(read(other.toolLog)).toBe('')
+
+        // the commands it does declare are not touched by the refusal
+        const others = ['get-ticket', 'edit-ticket', 'comment'].filter((name) => name !== command)
+        const answered = await runIn(other.dir, [others[0], '1057', '-'])
+        expect(answered.code).toBe(0)
+        expect(read(other.toolLog).trim()).toBe(`${others[0]} 1057 -`)
       } finally {
         await other.cleanup()
       }
     })
 
-    it('refuses an adapter that declares no contract at all, the same way', async () => {
+    it('refuses all three of an adapter that declares a contract with no command in it, each by itself', async () => {
       const other = await sandbox(tool, { contract: 1, commands: [], optional: {} })
       try {
-        const res = await runIn(other.dir, ['get-ticket', '1057', '-'])
-        expect(res.code).toBe(2)
-        expect(res.stderr).toContain('does not declare')
+        for (const command of ['get-ticket', 'edit-ticket', 'comment']) {
+          const res = await runIn(other.dir, [command, '1057', '-'])
+          expect(res.code).toBe(2)
+          expect(res.stderr).toContain(`do not declare '${command}'`)
+        }
         expect(read(other.toolLog)).toBe('')
       } finally {
         await other.cleanup()

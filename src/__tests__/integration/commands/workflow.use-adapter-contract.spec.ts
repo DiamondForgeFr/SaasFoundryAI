@@ -106,6 +106,9 @@ describe('sf workflow use and the adapter contract', () => {
 
     expect(errors()).toContain(`The ${tool} adapter declares no contract`)
     expect(errors()).toContain('Supported today: github-projects')
+    // The tool comes from the manifest, not from the preset: the message must not say the template names it
+    expect(errors()).toContain(`The workflow tool of this project is ${tool}, which cannot be used yet.`)
+    expect(errors()).not.toContain('Template "saasfoundry" names')
     expect(await readFile('.saasfoundry.json', 'utf8')).toBe(before)
     expect(await readdir(projectDir)).toEqual(['.saasfoundry.json'])
     // no workflow history, no template: the home of the user holds no file
