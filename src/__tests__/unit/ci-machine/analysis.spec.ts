@@ -18,7 +18,7 @@ import {
 import { assessHosting } from '../../../ci/machine/hosting'
 import { emptyCensus, type ServiceCensus } from '../../../ci/machine/parse'
 import { checkReadOnly } from '../../../ci/machine/probes'
-import { createSshRunner, type SpawnFunction } from '../../../ci/machine/remote'
+import { createSshRunner, remoteCommand, type SpawnFunction } from '../../../ci/machine/remote'
 import { countingFactory, fakeMachine, NONCE, type FakeMachineOptions } from './fake-machine'
 
 /**
@@ -85,7 +85,7 @@ describe('without consent, nothing is started', () => {
       child.stderr = new EventEmitter()
       child.kill = () => true
       const remote = args[args.length - 1]
-      const script = remote.slice("exec /bin/sh -c '".length, -1)
+      const script = remote.slice(remoteCommand('').length - 1, -1)
       void machine.run(script, { timeoutMs: 1000 }).then((result) => {
         child.stdout.emit('data', Buffer.from(result.stdout))
         child.emit('close', 0)
