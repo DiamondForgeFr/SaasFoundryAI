@@ -39,7 +39,11 @@ const windowText = (window: { days: string[]; from: string; to: string }): strin
   return `${days} ${window.from}-${window.to}`
 }
 
-/** A machine on one line: its platform, architecture and trust, then what its owner commits. */
+/**
+ * A machine on one line: its platform, architecture and trust, then what its owner commits. A commitment that holds none of the keys of #1420
+ * (`timezone`, `maxLoadPerCore`, `protect`) prints as it always did. The sites to protect are shown by label and threshold: their addresses are not in
+ * the manifest.
+ */
 export function machineText(machine: CiMachine): string {
   const parts: string[] = [machine.arch ? `${machine.platform} ${machine.arch}` : machine.platform, machine.trusted ? 'trusted' : 'not trusted']
   // an executor drives a machine unless it says otherwise (#1417): only the other way is worth a word
@@ -48,8 +52,12 @@ export function machineText(machine: CiMachine): string {
   if (commitment?.maxCores !== undefined) parts.push(`${commitment.maxCores} core${commitment.maxCores === 1 ? '' : 's'} at most`)
   if (commitment?.maxMemoryGb !== undefined) parts.push(`${commitment.maxMemoryGb} GB memory at most`)
   if (commitment?.maxDiskGb !== undefined) parts.push(`${commitment.maxDiskGb} GB disk at most`)
-  if (commitment?.windows !== undefined) parts.push(`only ${commitment.windows.map(windowText).join(' and ')}`)
+  // the zone belongs to the windows: with none, it is only stated, since nothing reads it yet
+  if (commitment?.windows !== undefined) parts.push(`only ${commitment.windows.map(windowText).join(' and ')}${commitment.timezone === undefined ? '' : ` (${commitment.timezone})`}`)
+  else if (commitment?.timezone !== undefined) parts.push(`time zone ${commitment.timezone}`)
   if (commitment?.lowPriority) parts.push('low priority')
+  if (commitment?.maxLoadPerCore !== undefined) parts.push(`no job above a load of ${commitment.maxLoadPerCore} per core`)
+  if (commitment?.protect !== undefined) parts.push(`protects ${commitment.protect.map((site) => `${site.label} (under ${site.maxResponseMs} ms)`).join(' and ')}`)
   return parts.join(', ')
 }
 

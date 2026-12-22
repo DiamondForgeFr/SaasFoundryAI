@@ -235,12 +235,15 @@ writes them (`sf ci placement` shows the result and why, `sf ci resources list` 
 - **`github` and `local` are always resources.** `github` is the repository's own runners and `local` is this computer, whichever one drives the ticket; neither needs a `machines` entry, and `local`
   is never a machine of the list.
 - **A machine is named, never located or unlocked.** An entry holds a `label`, a `platform` (`linux`, `macos`, `windows`), a `trusted` flag (whether secrets such as signing keys may go there), an
-  optional `arch` (`x64`, `arm64`) and an optional `commitment`: `maxCores`, `maxMemoryGb`, `maxDiskGb`, `lowPriority` and `windows`, a list of `{ days, from, to }` with `from` and `to` as `HH:MM` (a
-  window may cross midnight). No address, host name, user, key or token is ever recorded: how to reach the machine stays in the developer's SSH configuration or the executor's own configuration, and a
-  repository other people clone never holds it. An optional `via` says how the machine is driven: `executor` (the default) when an executor such as MoltenTerm drives it over SSH and publishes the
+  optional `arch` (`x64`, `arm64`) and an optional `commitment`: `maxCores`, `maxMemoryGb`, `maxDiskGb`, `lowPriority`, `maxLoadPerCore` (the one-minute load average per core above which no job
+  starts, above 0 and at most 16), `windows`, a list of `{ days, from, to }` with `from` and `to` as `HH:MM` (a window may cross midnight, and belongs to the day it opens), `timezone` (the IANA name
+  the windows are written in, the clock of the machine when absent) and `protect`, a list of `{ label, maxResponseMs }` (a site the machine also serves, named by a label with a response time of 50 to
+  60000 ms, never by its URL). No address, host name, user, key or token is ever recorded: how to reach the machine stays in the developer's SSH configuration or the executor's own configuration, and
+  a repository other people clone never holds it. An optional `via` says how the machine is driven: `executor` (the default) when an executor such as MoltenTerm drives it over SSH and publishes the
   `local-<job>` statuses of the jobs that ran there, `runner` when it is registered as a self-hosted runner of the repository, whose verdicts are the forge's own checks. The pull-request-ready gate
   reads the first as local statuses and the second as the required checks of GitHub; a `via` that is neither drops the machine. `via` is additive with a default, so it ships without a migration. The
-  schema refuses any other key in `ci.resources`, beside `github`, `local` and `machines` as in `github`, in `local` (which holds nothing), in a machine, in its commitment and in a window of it.
+  schema refuses any other key in `ci.resources`, beside `github`, `local` and `machines` as in `github`, in `local` (which holds nothing), in a machine, in its commitment, in a window of it and in a
+  protected site of it. `timezone`, `maxLoadPerCore` and `protect` are additive with a default equal to what held before them, so they ship without a migration.
 - **A label** is at most 32 letters and digits joined by one `_` or `-`, never only digits, and has no dot: a host name or an address cannot be one. `github` and `local` are reserved whatever the
   case, and two labels that differ only by case are the same label.
 - **`ci.placement.prReady` is the placement of the project's own pull requests only.** A pull request from a fork of a public repository always runs on GitHub-hosted runners, whatever is recorded:
@@ -261,10 +264,10 @@ writes them (`sf ci placement` shows the result and why, `sf ci resources list` 
   longer what the constraints give (an issue of its own that never stops `sf ci policy set`), and a kind no resource can take, which is placed on none.
 - **A value that does not hold.** The CLI does not run the schema when it reads the manifest: a value that does not hold is reported (`sf ci placement`, `sf workflow validate`, with its remediation)
   and read as the default of its kind, and the stricter gate stays on this computer. A block that is not an object, or a machine that does not hold, is reported whole and never half-read. A key of a
-  machine that the schema does not know, and so is a key of `ci.resources`, `github`, `local`, a commitment or a window of it, is reported by its name, never its value (it may be a secret): the object
-  stays usable without it, and `sf ci policy set` writes nothing while one is reported. The schema and the reader part on purpose where draft-07 cannot say it: a resource that is not declared, a
-  duplicated label, a window whose `from` equals its `to`, the mode `auto`, and a key that a later release adds to `ci`, `ci.policy` or `ci.overflow` (a key a later release needs in `ci.resources` is
-  listed in the reader and the schema by the ticket that ships it).
+  machine that the schema does not know, and so is a key of `ci.resources`, `github`, `local`, a commitment, a window or a protected site of it, is reported by its name, never its value (it may be a
+  secret): the object stays usable without it, and `sf ci policy set` writes nothing while one is reported. The schema and the reader part on purpose where draft-07 cannot say it: a resource that is
+  not declared, a duplicated label (of a machine, or of a protected site of one machine), a time zone that does not exist, a window whose `from` equals its `to`, the mode `auto`, and a key that a
+  later release adds to `ci`, `ci.policy` or `ci.overflow` (a key a later release needs in `ci.resources` is listed in the reader and the schema by the ticket that ships it).
 
 ## CI overflow
 

@@ -17,9 +17,15 @@ import {
   CI_MACHINE_LABEL_MAX_LENGTH,
   CI_MACHINE_LABEL_PATTERN,
   CI_MACHINE_VIAS,
+  CI_MAX_LOAD_PER_CORE_LIMIT,
+  CI_MAX_RESPONSE_MS_MAX,
+  CI_MAX_RESPONSE_MS_MIN,
   CI_PLATFORMS,
+  CI_PROTECT_KEYS,
   CI_RESERVED_RESOURCE_IDS,
   CI_RESOURCES_KEYS,
+  CI_TIMEZONE_MAX_LENGTH,
+  CI_TIMEZONE_PATTERN,
   CI_WINDOW_KEYS,
   CI_WINDOW_TIME_PATTERN
 } from '../../../ci/resources'
@@ -691,7 +697,16 @@ describe('saasfoundry-manifest.schema.json — the CI resources, the placement a
               machines: [
                 machine({
                   arch: 'arm64',
-                  commitment: { maxCores: 4, maxMemoryGb: 8, maxDiskGb: 40, windows: [{ days: ['mon', 'tue', 'wed', 'thu', 'fri'], from: '20:00', to: '07:00' }], lowPriority: true }
+                  commitment: {
+                    maxCores: 4,
+                    maxMemoryGb: 8,
+                    maxDiskGb: 40,
+                    windows: [{ days: ['mon', 'tue', 'wed', 'thu', 'fri'], from: '20:00', to: '07:00' }],
+                    timezone: 'Europe/Paris',
+                    lowPriority: true,
+                    maxLoadPerCore: 0.7,
+                    protect: [{ label: 'blog', maxResponseMs: 800 }]
+                  }
                 })
               ]
             },
@@ -752,6 +767,23 @@ describe('saasfoundry-manifest.schema.json — the CI resources, the placement a
       expect(validate(withCommitment({}))).toBe(true)
       expect(validate(withCommitment({ lowPriority: false }))).toBe(true)
       expect(validate(withCommitment({ maxMemoryGb: 0.5 }))).toBe(true)
+    })
+
+    // #1420: what the onboarding of a machine records beside the caps, each optional and additive
+    it('accepts a time zone, a load threshold and the sites to protect, each on its own, at their bounds', () => {
+      for (const timezone of ['UTC', 'Europe/Paris', 'America/Argentina/Buenos_Aires', 'Etc/GMT+5', `Europe/${'a'.repeat(57)}`]) expect(validate(withCommitment({ timezone }))).toBe(true)
+      for (const maxLoadPerCore of [0.01, 0.7, 1, 16]) expect(validate(withCommitment({ maxLoadPerCore }))).toBe(true)
+      for (const maxResponseMs of [50, 800, 60000]) expect(validate(withCommitment({ protect: [{ label: 'blog', maxResponseMs }] }))).toBe(true)
+      expect(
+        validate(
+          withCommitment({
+            protect: [
+              { label: 'blog', maxResponseMs: 800 },
+              { label: 'a'.repeat(32), maxResponseMs: 50 }
+            ]
+          })
+        )
+      ).toBe(true)
     })
 
     // #1417: how a machine is driven (an executor publishes its statuses, or it is a self-hosted runner), optional and additive
@@ -874,7 +906,35 @@ describe('saasfoundry-manifest.schema.json — the CI resources, the placement a
       ['an hour past 23', { windows: [{ days: ['mon'], from: '24:00', to: '07:00' }] }],
       ['a window with no end', { windows: [{ days: ['mon'], from: '20:00' }] }],
       ['a window with an unknown key', { windows: [{ days: ['mon'], from: '20:00', to: '07:00', tz: 'UTC' }] }],
-      ['an unknown key of the commitment', { sites: ['x'] }]
+      ['an unknown key of the commitment', { sites: ['x'] }],
+      // #1420: the keys the onboarding adds, and what they never hold
+      ['a time zone that is a number', { timezone: 7 }],
+      ['a time zone with a space', { timezone: 'Europe/Paris ' }],
+      ['a time zone that is an offset', { timezone: 'UTC+1' }],
+      ['a time zone with an empty part', { timezone: 'Europe//Paris' }],
+      ['a time zone of four parts', { timezone: 'America/Argentina/Buenos_Aires/Extra' }],
+      ['a time zone of 65 characters', { timezone: `Europe/${'a'.repeat(58)}` }],
+      ['an empty time zone', { timezone: '' }],
+      ['no load threshold', { maxLoadPerCore: 0 }],
+      ['a negative load threshold', { maxLoadPerCore: -1 }],
+      ['a load threshold past 16', { maxLoadPerCore: 16.5 }],
+      ['a load threshold as a string', { maxLoadPerCore: '0.7' }],
+      ['no protected site', { protect: [] }],
+      ['protect as an object', { protect: { label: 'blog', maxResponseMs: 800 } }],
+      ['a protected site that is a string', { protect: ['blog'] }],
+      ['a protected site with no label', { protect: [{ maxResponseMs: 800 }] }],
+      ['a protected site with no threshold', { protect: [{ label: 'blog' }] }],
+      ['a protected site labelled with a host name', { protect: [{ label: 'blog.example.com', maxResponseMs: 800 }] }],
+      ['a protected site labelled with an address', { protect: [{ label: '10.0.0.1', maxResponseMs: 800 }] }],
+      ['a protected site labelled with digits only', { protect: [{ label: '12345', maxResponseMs: 800 }] }],
+      ['a protected site labelled with 33 characters', { protect: [{ label: 'a'.repeat(33), maxResponseMs: 800 }] }],
+      ['a protected site with a threshold below 50', { protect: [{ label: 'blog', maxResponseMs: 49 }] }],
+      ['a protected site with a threshold above 60000', { protect: [{ label: 'blog', maxResponseMs: 60001 }] }],
+      ['a protected site with a fraction of a millisecond', { protect: [{ label: 'blog', maxResponseMs: 800.5 }] }],
+      ['a protected site with a threshold as a string', { protect: [{ label: 'blog', maxResponseMs: '800' }] }],
+      ['a protected site that carries a url', { protect: [{ label: 'blog', maxResponseMs: 800, url: 'https://blog.example.com' }] }],
+      ['a protected site that carries a host', { protect: [{ label: 'blog', maxResponseMs: 800, host: 'blog.example.com' }] }],
+      ['whenBusy, which is not decided', { whenBusy: 'wait' }]
     ])('refuses a commitment with %s', (_, commitment) => {
       expect(validate(withCommitment(commitment))).toBe(false)
     })
@@ -932,7 +992,8 @@ describe('saasfoundry-manifest.schema.json — the CI resources, the placement a
     const definitions = schema.definitions
 
     it('hold the same shape of a label, a target and a resource id, and the same length', () => {
-      for (const property of [definitions.ciMachineLabel, definitions.ciResourceId, definitions.ciOverflow.properties.to]) {
+      // #1420: a protected site is named in the shape of a machine, so that its label cannot hold a URL or a host name either
+      for (const property of [definitions.ciMachineLabel, definitions.ciResourceId, definitions.ciOverflow.properties.to, definitions.ciProtectedSite.properties.label]) {
         expect(new RegExp(property.pattern).source).toBe(CI_MACHINE_LABEL_PATTERN.source)
         expect(property.maxLength).toBe(CI_MACHINE_LABEL_MAX_LENGTH)
       }
@@ -958,6 +1019,21 @@ describe('saasfoundry-manifest.schema.json — the CI resources, the placement a
       for (const property of [definitions.ciWindow.properties.from, definitions.ciWindow.properties.to]) expect(new RegExp(property.pattern).source).toBe(CI_WINDOW_TIME_PATTERN.source)
     })
 
+    // #1420: the bounds of the keys the onboarding adds
+    it('hold the same shape and bounds of a time zone, a load threshold and a protected site', () => {
+      const { timezone, maxLoadPerCore } = definitions.ciCommitment.properties
+      expect(new RegExp(timezone.pattern).source).toBe(CI_TIMEZONE_PATTERN.source)
+      expect(timezone.maxLength).toBe(CI_TIMEZONE_MAX_LENGTH)
+      expect(maxLoadPerCore.exclusiveMinimum).toBe(0)
+      expect(maxLoadPerCore.maximum).toBe(CI_MAX_LOAD_PER_CORE_LIMIT)
+      const { maxResponseMs } = definitions.ciProtectedSite.properties
+      expect(maxResponseMs.type).toBe('integer')
+      expect(maxResponseMs.minimum).toBe(CI_MAX_RESPONSE_MS_MIN)
+      expect(maxResponseMs.maximum).toBe(CI_MAX_RESPONSE_MS_MAX)
+      expect(definitions.ciCommitment.properties.protect.minItems).toBe(1)
+      expect(definitions.ciCommitment.properties.protect.items).toEqual({ $ref: '#/definitions/ciProtectedSite' })
+    })
+
     it('hold the same keys of a machine and of a commitment, and the same required ones', () => {
       expect(Object.keys(definitions.ciMachine.properties)).toEqual([...CI_MACHINE_KEYS])
       expect(Object.keys(definitions.ciCommitment.properties)).toEqual([...CI_COMMITMENT_KEYS])
@@ -965,6 +1041,7 @@ describe('saasfoundry-manifest.schema.json — the CI resources, the placement a
       expect(Object.keys(definitions.ciGithubResource.properties)).toEqual([...CI_GITHUB_KEYS])
       expect(Object.keys(definitions.ciResources.properties.local.properties ?? {})).toEqual([...CI_LOCAL_KEYS])
       expect(Object.keys(definitions.ciWindow.properties)).toEqual([...CI_WINDOW_KEYS])
+      expect(Object.keys(definitions.ciProtectedSite.properties)).toEqual([...CI_PROTECT_KEYS])
       expect(Object.keys(definitions.ciKindNeeds.properties)).toEqual([...CI_NEEDS_KEYS])
       // #1479: ci itself, the policy and the overflow, so that every object of the block has its list
       expect(Object.keys(definitions.ciConfig.properties)).toEqual([...CI_KEYS])
@@ -974,10 +1051,24 @@ describe('saasfoundry-manifest.schema.json — the CI resources, the placement a
       expect(definitions.ciOverflow.required).toEqual(['to', 'when'])
       expect(definitions.ciPolicy.required).toEqual(['mode'])
       expect(definitions.ciWindow.required).toEqual(['days', 'from', 'to'])
+      expect(definitions.ciProtectedSite.required).toEqual(['label', 'maxResponseMs'])
     })
 
     it('refuse every key that is not listed, in every object of the block: no address, no credential, nothing a later release has not declared', () => {
-      for (const name of ['ciConfig', 'ciResources', 'ciGithubResource', 'ciMachine', 'ciCommitment', 'ciWindow', 'ciNeeds', 'ciKindNeeds', 'ciPolicy', 'ciPlacement', 'ciOverflow']) {
+      for (const name of [
+        'ciConfig',
+        'ciResources',
+        'ciGithubResource',
+        'ciMachine',
+        'ciCommitment',
+        'ciWindow',
+        'ciProtectedSite',
+        'ciNeeds',
+        'ciKindNeeds',
+        'ciPolicy',
+        'ciPlacement',
+        'ciOverflow'
+      ]) {
         expect(definitions[name].additionalProperties).toBe(false)
       }
       expect(definitions.ciResources.properties.local.additionalProperties).toBe(false)
@@ -1037,6 +1128,34 @@ describe('saasfoundry-manifest.schema.json — the CI resources, the placement a
       ['a commitment with a window that has a time past 23', withCommitment({ windows: [{ days: ['mon'], from: '24:00', to: '07:00' }] })],
       ['a commitment with a day twice', withCommitment({ windows: [{ days: ['mon', 'mon'], from: '20:00', to: '07:00' }] })],
       ['a commitment that is a string', withCommitment('always')],
+      // #1420: the keys the onboarding adds to a commitment, and what the reader and the schema both refuse in them
+      ['a commitment with a time zone', withCommitment({ timezone: 'Europe/Paris' })],
+      ['a commitment with utc as its time zone', withCommitment({ timezone: 'UTC' })],
+      ['a commitment with a time zone that is a number', withCommitment({ timezone: 7 })],
+      ['a commitment with a time zone that is an offset', withCommitment({ timezone: 'UTC+1' })],
+      ['a commitment with a time zone of 65 characters', withCommitment({ timezone: `Europe/${'a'.repeat(58)}` })],
+      ['a commitment with a load threshold', withCommitment({ maxLoadPerCore: 0.7 })],
+      ['a commitment with a load threshold past 16', withCommitment({ maxLoadPerCore: 17 })],
+      ['a commitment with no load threshold', withCommitment({ maxLoadPerCore: 0 })],
+      ['a commitment with a load threshold as a string', withCommitment({ maxLoadPerCore: '0.7' })],
+      ['a commitment that protects a site', withCommitment({ protect: [{ label: 'blog', maxResponseMs: 800 }] })],
+      [
+        'a commitment that protects two sites',
+        withCommitment({
+          protect: [
+            { label: 'blog', maxResponseMs: 800 },
+            { label: 'shop', maxResponseMs: 500 }
+          ]
+        })
+      ],
+      ['a commitment that protects no site', withCommitment({ protect: [] })],
+      ['a commitment that protects a site named by a host name', withCommitment({ protect: [{ label: 'blog.example.com', maxResponseMs: 800 }] })],
+      ['a commitment that protects a site with a threshold of 49', withCommitment({ protect: [{ label: 'blog', maxResponseMs: 49 }] })],
+      ['a commitment that protects a site with a threshold of 60001', withCommitment({ protect: [{ label: 'blog', maxResponseMs: 60001 }] })],
+      ['a commitment that protects a site with a fractional threshold', withCommitment({ protect: [{ label: 'blog', maxResponseMs: 800.5 }] })],
+      ['a commitment that protects a site that carries a url', withCommitment({ protect: [{ label: 'blog', maxResponseMs: 800, url: 'https://blog.example.com' }] })],
+      ['a commitment that protects a site with no threshold', withCommitment({ protect: [{ label: 'blog' }] })],
+      ['a commitment with a key that is not decided (whenBusy)', withCommitment({ maxCores: 2, whenBusy: 'wait' })],
       ['a fixed policy', withPolicy({ mode: 'fixed' })],
       ['a policy on github', withPolicy({ mode: 'fixed', resource: 'github' })],
       ['a policy with no mode', withPolicy({ resource: 'github' })],
@@ -1085,6 +1204,18 @@ describe('saasfoundry-manifest.schema.json — the CI resources, the placement a
         ['two machines of one label', withResources({ machines: [machine(), machine({ platform: 'linux' })] })],
         ['two machines of one label, with another case', withResources({ machines: [machine(), machine({ label: 'MAC-MINI' })] })],
         ['a window whose from and to are the same', withCommitment({ windows: [{ days: ['sat'], from: '10:00', to: '10:00' }] })],
+        // #1420: a schema holds the shape of a time zone, and only the reader can ask whether the zone exists, or is spelled as it is
+        ['a time zone that has the shape of one and does not exist', withCommitment({ timezone: 'Mars/Olympus_Mons' })],
+        ['a time zone that only differs from a real one by its case', withCommitment({ timezone: 'europe/paris' })],
+        [
+          'two protected sites of one label, with another case',
+          withCommitment({
+            protect: [
+              { label: 'blog', maxResponseMs: 800 },
+              { label: 'BLOG', maxResponseMs: 500 }
+            ]
+          })
+        ],
         ['the auto mode, which the CLI refuses until a later release', withPolicy({ mode: 'auto' })],
         // #1416: a schema cannot say that a need is met by a resource that is declared, so the reader is the only one to say that a kind has no resource
         ['a release that needs secrets, with no resource that may hold them', withNeeds({ release: { secrets: true } })],

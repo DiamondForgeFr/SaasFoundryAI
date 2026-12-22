@@ -293,7 +293,16 @@ known about them: the plan of the repository's owner (`free`, `pro`, `team` or `
       "platform": "macos",
       "arch": "arm64",
       "trusted": true,
-      "commitment": { "maxCores": 4, "maxMemoryGb": 8, "maxDiskGb": 40, "windows": [{ "days": ["mon", "tue", "wed", "thu", "fri"], "from": "20:00", "to": "07:00" }], "lowPriority": true },
+      "commitment": {
+        "maxCores": 4,
+        "maxMemoryGb": 8,
+        "maxDiskGb": 40,
+        "windows": [{ "days": ["mon", "tue", "wed", "thu", "fri"], "from": "20:00", "to": "07:00" }],
+        "timezone": "Europe/Paris",
+        "lowPriority": true,
+        "maxLoadPerCore": 0.7,
+        "protect": [{ "label": "blog", "maxResponseMs": 800 }]
+      },
       "via": "executor"
     }
   ]
@@ -304,13 +313,30 @@ known about them: the plan of the repository's owner (`free`, `pro`, `team` or `
 there, `runner` when it is registered as a self-hosted runner of the repository, whose verdicts are the forge's own checks. The pull-request-ready gate reads the first as local statuses and the second
 as the required checks of GitHub. A `via` that is neither drops the machine, and adding it needs no migration.
 
+**The commitment** is what the owner lends. Every key is optional, and an absent key means no limit of that kind: `maxCores`, `maxMemoryGb` and `maxDiskGb` (the caps), `windows` (when the CI may run),
+`timezone`, `lowPriority`, `maxLoadPerCore` and `protect`. A value that does not hold drops the machine whole, as a cap that does not hold does: a machine is never used past what its owner commits.
+
+- **A window belongs to the day it opens.** `{ "days": ["fri"], "from": "20:00", "to": "07:00" }` covers Friday from 20:00 and Saturday until 07:00: Saturday 03:00 is inside it, Friday 03:00 and
+  Saturday 20:30 are not, since Saturday opens nothing. `from` is inside a window and `to` is not. A window whose `to` is before its `from` crosses midnight, and one whose `from` equals its `to` is
+  refused, since it is not clear whether that is no time or the whole day. That is how `sf ci` reads the windows, and how an executor that honours them should.
+- **`timezone`** is the IANA name the windows are written in (`Europe/Paris`, `UTC`): at most 64 characters, spelled as the zone is. Absent, the windows follow the clock of the machine itself. The
+  schema holds the shape of the name and the CLI checks that the zone exists, so a name that is not one drops the machine. A time zone tells a public repository roughly where the machine is: leave it
+  out when that matters.
+- **`maxLoadPerCore`** is a number above 0 and at most 16: the one-minute load average divided by the number of logical cores, above which no job starts. Absent, the load does not stop a job.
+- **`protect`** lists the sites the machine also serves and the CI must not slow down, each a `label` and a `maxResponseMs`, as in `{ "label": "blog", "maxResponseMs": 800 }`: a label in the shape of
+  a machine label (no dot, never only digits, none twice whatever the case) and a response time of 50 to 60000 milliseconds. The URL or host name of a site resolves to the machine, so it never enters
+  the manifest: it stays on your computer, in the local configuration of the clone, keyed by the same label.
+
+These keys are optional with a default equal to what held before them, so a manifest that holds none of them reads and prints exactly as it did, and adding them needs no migration. A reader that does
+not list them yet reports them by name, like any key it does not know.
+
 **The manifest names a machine, it never locates or unlocks it.** It holds a label, a platform, a trust flag (whether secrets may go there) and what the owner commits, and never an address, a host
 name, a user, a key or a token: how to reach the machine stays on your computer, in your SSH configuration or the executor's own configuration, never in a repository other people clone. The schema
 refuses any other key in the `ci` block, wherever it sits (in `ci` itself beside `resources`, `needs`, `policy`, `placement` and `overflow`, in `ci.policy`, in `ci.overflow`, in a need, beside
-`github`, `local` and `machines`, in `github`, in `local`, which holds nothing, in a machine, in its commitment or in one of its windows), and the reader reports one (`sf ci placement`,
-`sf workflow validate`) by its name, without echoing its value, and reads the object without it. While one is reported, `sf ci policy set` writes nothing (exit `2`), so that the key is never written
-back with the placement. A label is at most 32 letters and digits joined by one `_` or `-`, never only digits, and has no dot, so a host name or an address cannot be one; `github` and `local` are
-reserved in any case.
+`github`, `local` and `machines`, in `github`, in `local`, which holds nothing, in a machine, in its commitment, in one of its windows or in one of its protected sites), and the reader reports one
+(`sf ci placement`, `sf workflow validate`) by its name, without echoing its value, and reads the object without it. While one is reported, `sf ci policy set` writes nothing (exit `2`), so that the
+key is never written back with the placement. A label is at most 32 letters and digits joined by one `_` or `-`, never only digits, and has no dot, so a host name or an address cannot be one; `github`
+and `local` are reserved in any case.
 
 `sf ci resources list` prints the declared resources and what each machine commits:
 

@@ -1,5 +1,5 @@
 import { plainText } from '../lines/render'
-import type { CiArch, CiCommitment, CiDay, CiGithubResource, CiMachine, CiMachineVia, CiPlatform, CiResourceId, CiWindow } from '../types'
+import type { CiArch, CiCommitment, CiDay, CiGithubResource, CiMachine, CiMachineVia, CiPlatform, CiProtectedSite, CiResourceId, CiWindow } from '../types'
 import { isObject, shown, type CiConfigIssue } from './config-issue'
 
 /**
@@ -18,8 +18,13 @@ import { isObject, shown, type CiConfigIssue } from './config-issue'
  * reported in `issues` and left out, never thrown: a machine with a field that does not hold is not used (never half-read, so that work does not
  * go to a machine the developer limited more than the manifest now says), except that a key an object must not hold stays out of the reading and
  * the object stays usable without it, and the key is reported. That is every object of the block: `resources`, `github`, `local`, a machine, its
- * commitment and each window of it, and beyond it `ci` itself, `ci.policy`, a need and `ci.overflow` (#1479), through `reportUnlistedKeys`. The report names the key and never echoes its value, which may be a secret, and it blocks `sf ci policy set`,
+ * commitment, each window of it and each protected site of it, and beyond it `ci` itself, `ci.policy`, a need and `ci.overflow` (#1479), through `reportUnlistedKeys`. The report names the key and never echoes its value, which may be a secret, and it blocks `sf ci policy set`,
  * which would otherwise write the key back. A key that a later release adds is therefore reported too, until that release lists it.
+ *
+ * The commitment of a machine (#1420, FR-CIP-006) holds the caps (`maxCores`, `maxMemoryGb`, `maxDiskGb`), the `windows` and the IANA `timezone` they
+ * are written in, `lowPriority`, `maxLoadPerCore` and the sites to `protect`, each named by a label with a response-time threshold. A site is named like
+ * a machine: its URL or host name resolves to the machine, so it never enters the manifest. The flat names shipped by #1415 stay, and each key added
+ * since is optional with a default equal to what held before it, so none of them needs a migration.
  */
 
 /** `github`: the repository's own runners. */
@@ -60,8 +65,22 @@ export const CI_GITHUB_KEYS: readonly string[] = ['plan', 'trusted']
 /** `local` holds nothing: in a team the computer differs per developer. */
 export const CI_LOCAL_KEYS: readonly string[] = []
 export const CI_MACHINE_KEYS: readonly string[] = ['label', 'platform', 'arch', 'trusted', 'commitment', 'via']
-export const CI_COMMITMENT_KEYS: readonly string[] = ['maxCores', 'maxMemoryGb', 'maxDiskGb', 'windows', 'lowPriority']
+export const CI_COMMITMENT_KEYS: readonly string[] = ['maxCores', 'maxMemoryGb', 'maxDiskGb', 'windows', 'timezone', 'lowPriority', 'maxLoadPerCore', 'protect']
 export const CI_WINDOW_KEYS: readonly string[] = ['days', 'from', 'to']
+/** A protected site holds a label and a threshold, and never a URL or a host name: it resolves to the machine. */
+export const CI_PROTECT_KEYS: readonly string[] = ['label', 'maxResponseMs']
+
+/**
+ * An IANA time zone name, as the schema holds its shape: one to three parts joined by `/`, the first only letters (`UTC`, `Europe/Paris`,
+ * `America/Argentina/Buenos_Aires`, `Etc/GMT+5`). The schema cannot say that the name exists, and the reader checks it (`isTimeZone`).
+ */
+export const CI_TIMEZONE_PATTERN = /^[A-Za-z]+(\/[A-Za-z0-9_+-]+){0,2}$/
+export const CI_TIMEZONE_MAX_LENGTH = 64
+/** The load average per logical core that no job may start above is a number over 0 and at most this: a machine loaded past 16 per core is hung, not busy. */
+export const CI_MAX_LOAD_PER_CORE_LIMIT = 16
+/** The response time of a protected site, in milliseconds: below the lower bound no measurement is steady, above the upper one the site is down. */
+export const CI_MAX_RESPONSE_MS_MIN = 50
+export const CI_MAX_RESPONSE_MS_MAX = 60000
 
 export interface CiResourcesReading {
   /** What is known about GitHub. `github` is always a resource: the object may be empty. */
@@ -88,6 +107,43 @@ export function isMachineLabel(value: unknown): value is string {
   return typeof value === 'string' && value.length <= CI_MACHINE_LABEL_MAX_LENGTH && CI_MACHINE_LABEL_PATTERN.test(value)
 }
 
+/**
+ * Whether a value is an IANA time zone name this runtime knows. The shape is the schema's (`CI_TIMEZONE_PATTERN`, at most
+ * `CI_TIMEZONE_MAX_LENGTH`), and the existence is what a schema cannot say, so the reader asks the runtime's own zone database. It does not ask
+ * `Intl.supportedValuesOf('timeZone')`: that list leaves out names in daily use (`UTC`, `Asia/Kolkata` and `America/Argentina/Buenos_Aires` are
+ * missing from it on Node 22) and would drop a machine over a right name. The runtime also reads a name without regard to case, which an executor
+ * on another system may not, so a name that only differs from the zone's own spelling by its case (`europe/paris`) is refused too.
+ */
+export function isTimeZone(value: unknown): value is string {
+  if (typeof value !== 'string' || value.length > CI_TIMEZONE_MAX_LENGTH || !CI_TIMEZONE_PATTERN.test(value)) return false
+  try {
+    const spelled = new Intl.DateTimeFormat('en-US', { timeZone: value }).resolvedOptions().timeZone
+    return spelled === value || spelled.toLowerCase() !== value.toLowerCase()
+  } catch {
+    return false
+  }
+}
+
+const minutesOf = (time: string): number => Number(time.slice(0, 2)) * 60 + Number(time.slice(3, 5))
+
+/**
+ * Whether one of the windows covers a moment, given as a day and the minutes since midnight in the clock the windows are written in. This is the
+ * rule that the gate of a runner, an executor and the views share: **a window belongs to the day it opens** (#1420). `fri 20:00-07:00` covers
+ * Friday from 20:00 and Saturday until 07:00 (Saturday 03:00 is inside it, Friday 03:00 is not, and Saturday 20:30 is not either, since Saturday
+ * opens nothing). `from` is inside a window and `to` is not. A window with `to` after `from` stays on its own day. No window at all covers every moment.
+ */
+export function windowCovers(windows: readonly CiWindow[] | undefined, day: CiDay, minutes: number): boolean {
+  if (windows === undefined) return true
+  const dayIndex = CI_DAYS.indexOf(day)
+  const before = CI_DAYS[(dayIndex + CI_DAYS.length - 1) % CI_DAYS.length]
+  return windows.some((window) => {
+    const from = minutesOf(window.from)
+    const to = minutesOf(window.to)
+    if (from < to) return window.days.includes(day) && minutes >= from && minutes < to
+    return (window.days.includes(day) && minutes >= from) || (window.days.includes(before) && minutes < to)
+  })
+}
+
 const LABEL_SHAPE = `at most ${CI_MACHINE_LABEL_MAX_LENGTH} letters and digits, joined by one "_" or "-", and not only digits`
 
 const isPositiveInteger = (value: unknown): value is number => typeof value === 'number' && Number.isInteger(value) && value >= 1
@@ -96,16 +152,22 @@ const isPositiveNumber = (value: unknown): value is number => typeof value === '
 /**
  * Report each key of an object of the block that the manifest never holds there (AC-4: no address, host name, port, user, key or token). The
  * key is named and never its value, which may be a secret; `plainText` and `shown` keep a control character of a hand-typed key out of the
- * message. The key is only reported: the reading never carries it, so the caller reads the object as if it were not there.
+ * message. The key is only reported: the reading never carries it, so the caller reads the object as if it were not there. `reach` adds the
+ * sentence that says where the address or the credential belongs instead: `true` is the one for a machine, a string is the one of another object
+ * (a protected site's URL), `false` adds none.
  */
-export function reportUnlistedKeys(value: Record<string, unknown>, listed: readonly string[], path: string, what: string, issues: CiConfigIssue[], reach = true): void {
+export function reportUnlistedKeys(value: Record<string, unknown>, listed: readonly string[], path: string, what: string, issues: CiConfigIssue[], reach: boolean | string = true): void {
+  const where =
+    typeof reach === 'string'
+      ? ` ${reach}`
+      : reach
+        ? " How to reach a machine (address, user, key, token) stays on your computer, in your SSH configuration or the executor's own configuration, never in the repository."
+        : ''
   for (const key of Object.keys(value).filter((candidate) => !listed.includes(candidate))) {
     issues.push({
       path: `${path}.${plainText(key)}`,
       issue: `${path} carries ${shown(key)}, which the manifest never holds (${what}): the key is ignored.`,
-      remediation: `Remove ${shown(key)} from ${path} in .saasfoundry.json.${
-        reach ? " How to reach a machine (address, user, key, token) stays on your computer, in your SSH configuration or the executor's own configuration, never in the repository." : ''
-      }`,
+      remediation: `Remove ${shown(key)} from ${path} in .saasfoundry.json.${where}`,
       kind: 'key'
     })
   }
@@ -321,7 +383,86 @@ function readCommitment(value: unknown, path: string, problems: CiConfigIssue[],
     const windows = readWindows(value.windows, `${path}.windows`, unusable, issues)
     if (windows !== undefined) commitment.windows = windows
   }
+  // #1420: what the onboarding of a machine records beside the caps. Each key is optional, and one that does not hold drops the machine as a cap does.
+  if (value.timezone !== undefined) {
+    if (isTimeZone(value.timezone)) commitment.timezone = value.timezone
+    else
+      unusable(
+        `${path}.timezone`,
+        `${path}.timezone is ${shown(value.timezone)}, which is not an IANA time zone name such as Europe/Paris (at most ${CI_TIMEZONE_MAX_LENGTH} characters, written as the zone is)`,
+        `Set ${path}.timezone to a time zone such as Europe/Paris in .saasfoundry.json, or remove it (the windows then follow the clock of the machine).`
+      )
+  }
+  if (value.maxLoadPerCore !== undefined) {
+    if (typeof value.maxLoadPerCore === 'number' && Number.isFinite(value.maxLoadPerCore) && value.maxLoadPerCore > 0 && value.maxLoadPerCore <= CI_MAX_LOAD_PER_CORE_LIMIT)
+      commitment.maxLoadPerCore = value.maxLoadPerCore
+    else
+      unusable(
+        `${path}.maxLoadPerCore`,
+        `${path}.maxLoadPerCore is ${shown(value.maxLoadPerCore)}, which is not a number above 0 and at most ${CI_MAX_LOAD_PER_CORE_LIMIT}`,
+        `Set ${path}.maxLoadPerCore to the one-minute load average per core above which no job starts (for example 0.7) in .saasfoundry.json, or remove it.`
+      )
+  }
+  if (value.protect !== undefined) {
+    const protect = readProtect(value.protect, `${path}.protect`, unusable, issues)
+    if (protect !== undefined) commitment.protect = protect
+  }
   return problems.length > before ? undefined : commitment
+}
+
+/** The reason a protected site is read from nothing but a label and a threshold: its URL or host name resolves to the machine. */
+const SITE_REACH = 'The address of a site (URL, host name) resolves to the machine, so it stays on your computer, in the local configuration of this clone, never in the repository.'
+
+/** The sites a machine serves and the CI must not slow down: each a label and a response-time threshold. A list or an entry that does not hold is not read. */
+function readProtect(value: unknown, path: string, unusable: (path: string, issue: string, remediation: string) => void, issues: CiConfigIssue[]): CiProtectedSite[] | undefined {
+  const fix = `Make ${path} a list of sites such as { "label": "blog", "maxResponseMs": 800 } in .saasfoundry.json, or remove it.`
+  if (!Array.isArray(value) || value.length === 0) {
+    unusable(path, `${path} is ${shown(value)}, which is not a list of at least one protected site`, fix)
+    return undefined
+  }
+  const sites: CiProtectedSite[] = []
+  const seen = new Set<string>()
+  let valid = true
+  value.forEach((site, index) => {
+    const at = `${path}[${index}]`
+    if (isObject(site)) reportUnlistedKeys(site, CI_PROTECT_KEYS, at, 'a protected site is named by a label with a threshold, it is not located', issues, SITE_REACH)
+    if (!isObject(site)) {
+      valid = false
+      unusable(at, `${at} is ${shown(site)}, which is not an object`, fix)
+      return
+    }
+    if (!isMachineLabel(site.label)) {
+      valid = false
+      unusable(
+        `${at}.label`,
+        site.label === undefined ? `${at}.label is missing` : `${at}.label is ${shown(site.label)}, which is not a site label (${LABEL_SHAPE})`,
+        `${fix} A label never locates a site: no dot, no address.`
+      )
+      return
+    }
+    if (seen.has(site.label.toLowerCase())) {
+      valid = false
+      unusable(
+        `${at}.label`,
+        `${at}.label is ${shown(site.label)}, which another protected site already has (labels are compared without regard to case)`,
+        'Give each protected site a label of its own in .saasfoundry.json.'
+      )
+      return
+    }
+    seen.add(site.label.toLowerCase())
+    const threshold = site.maxResponseMs
+    if (typeof threshold !== 'number' || !Number.isInteger(threshold) || threshold < CI_MAX_RESPONSE_MS_MIN || threshold > CI_MAX_RESPONSE_MS_MAX) {
+      valid = false
+      unusable(
+        `${at}.maxResponseMs`,
+        `${at}.maxResponseMs is ${shown(threshold)}, which is not a whole number of milliseconds from ${CI_MAX_RESPONSE_MS_MIN} to ${CI_MAX_RESPONSE_MS_MAX}`,
+        `Set ${at}.maxResponseMs to the response time, in milliseconds, past which the site is slowed down (for example 800) in .saasfoundry.json.`
+      )
+      return
+    }
+    sites.push({ label: site.label, maxResponseMs: threshold })
+  })
+  return valid ? sites : undefined
 }
 
 function readWindows(value: unknown, path: string, unusable: (path: string, issue: string, remediation: string) => void, issues: CiConfigIssue[]): CiWindow[] | undefined {

@@ -147,6 +147,61 @@ describe('sf ci placement — the text', () => {
       })
     ).toBe('macos arm64, trusted, 1 core at most, 8 GB memory at most, 40 GB disk at most, only mon-fri 20:00-07:00 and sat,sun 00:00-23:59, low priority')
   })
+
+  // #1420: a commitment that holds none of the new keys prints as it always did; the keys it adds are shown by what they say, and the sites by label
+  describe('a commitment with a time zone, a load threshold and sites to protect', () => {
+    const windows = [{ days: ['mon' as const, 'tue' as const, 'wed' as const, 'thu' as const, 'fri' as const], from: '20:00', to: '07:00' }]
+    const lent = (commitment: Record<string, unknown>) => ({ label: 'a', platform: 'linux' as const, trusted: false, commitment })
+
+    it('states the time zone beside the windows it belongs to, and on its own when there is no window', () => {
+      expect(machineText(lent({ windows, timezone: 'Europe/Paris' }))).toBe('linux, not trusted, only mon-fri 20:00-07:00 (Europe/Paris)')
+      expect(machineText(lent({ timezone: 'UTC' }))).toBe('linux, not trusted, time zone UTC')
+    })
+
+    it('states the load threshold per core', () => {
+      expect(machineText(lent({ maxLoadPerCore: 0.7 }))).toBe('linux, not trusted, no job above a load of 0.7 per core')
+    })
+
+    it('shows each protected site by its label and its threshold, and never an address', () => {
+      expect(machineText(lent({ protect: [{ label: 'blog', maxResponseMs: 800 }] }))).toBe('linux, not trusted, protects blog (under 800 ms)')
+      expect(
+        machineText(
+          lent({
+            protect: [
+              { label: 'blog', maxResponseMs: 800 },
+              { label: 'shop', maxResponseMs: 500 }
+            ]
+          })
+        )
+      ).toBe('linux, not trusted, protects blog (under 800 ms) and shop (under 500 ms)')
+    })
+
+    it('puts the caps first and the new keys after what a commitment said before them', () => {
+      expect(
+        machineText({
+          label: 'a',
+          platform: 'macos',
+          arch: 'arm64',
+          trusted: true,
+          commitment: {
+            maxCores: 2,
+            windows: [{ days: ['sat'], from: '08:00', to: '10:00' }],
+            timezone: 'Europe/Paris',
+            lowPriority: true,
+            maxLoadPerCore: 1,
+            protect: [{ label: 'blog', maxResponseMs: 800 }]
+          }
+        })
+      ).toBe('macos arm64, trusted, 2 cores at most, only sat 08:00-10:00 (Europe/Paris), low priority, no job above a load of 1 per core, protects blog (under 800 ms)')
+    })
+
+    it('lists such a machine in sf ci resources list and in the resources line of sf ci placement', () => {
+      const ci = { resources: { machines: [machine({ commitment: { timezone: 'Europe/Paris', maxLoadPerCore: 0.7, protect: [{ label: 'blog', maxResponseMs: 800 }] } })] } }
+      const expected = 'macos arm64, trusted, time zone Europe/Paris, no job above a load of 0.7 per core, protects blog (under 800 ms)'
+      expect(resourcesLines(readCiPlacement({ ...base, ci }).resources)).toContain(`  mac-mini      ${expected}`)
+      expect(placementLines(readCiPlacement({ ...base, ci }))).toContain(`Resources: github, local (this computer), mac-mini (${expected})`)
+    })
+  })
 })
 
 describe('sf ci placement --json', () => {
@@ -235,6 +290,36 @@ describe('sf ci resources list', () => {
       machines: [{ label: 'box', platform: 'linux', arch: 'arm64', trusted: false }],
       issues: []
     })
+  })
+
+  // #1420: an executor reads the commitment from this JSON, so a key the reader holds reaches it as it was recorded, labels and thresholds only
+  it('carries the time zone, the load threshold and the protected sites to an executor as recorded, in the same version, and no address', () => {
+    const commitment = {
+      maxCores: 2,
+      windows: [{ days: ['fri'], from: '20:00', to: '07:00' }],
+      timezone: 'Europe/Paris',
+      lowPriority: true,
+      maxLoadPerCore: 0.7,
+      protect: [{ label: 'blog', maxResponseMs: 800 }]
+    }
+    const resources = readCiPlacement({ ...base, ci: { resources: { machines: [machine({ commitment })] } } }).resources
+    const json = resourcesJsonView(resources) as { resourcesVersion: number; machines: Array<{ commitment: unknown }>; issues: unknown[] }
+    expect(json.resourcesVersion).toBe(1)
+    expect(json.issues).toEqual([])
+    expect(json.machines[0].commitment).toEqual(commitment)
+    expect(JSON.stringify(json)).not.toMatch(/https?:|\.example|host|url/i)
+  })
+
+  it('reads a site address that someone wrote by hand as an issue by its key, and the JSON still carries the label and the threshold only', () => {
+    const resources = readCiPlacement({
+      ...base,
+      ci: { resources: { machines: [machine({ commitment: { protect: [{ label: 'blog', maxResponseMs: 800, url: 'https://blog.invalid/secret-path' }] } })] } }
+    }).resources
+    const json = JSON.stringify(resourcesJsonView(resources))
+    expect(json).toContain('"protect":[{"label":"blog","maxResponseMs":800}]')
+    expect(json).toContain('ci.resources.machines[0].commitment.protect[0].url')
+    expect(json).not.toContain('secret-path')
+    expect(issueLines(resources.issues).join('\n')).not.toContain('secret-path')
   })
 })
 

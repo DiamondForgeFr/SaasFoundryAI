@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 
 import { CI_KINDS, CI_KIND_LABELS, DEFAULT_CI_PLACEMENT } from '../../../ci/placement'
-import { CI_COMMITMENT_KEYS, CI_GITHUB_PLANS, CI_MACHINE_KEYS, CI_MACHINE_LABEL_MAX_LENGTH, readCiResources } from '../../../ci/resources'
+import { CI_COMMITMENT_KEYS, CI_GITHUB_PLANS, CI_MACHINE_KEYS, CI_MACHINE_LABEL_MAX_LENGTH, CI_PROTECT_KEYS, readCiResources } from '../../../ci/resources'
 
 // #1415 (FR-CIP-001) — the placement of the CI is documented where a person looks for it: the CLI page of `sf ci`, the manifest schema page (the one
 // the harness installs and the one the scaffold ships), the exit codes page and the migration playbook, in English and in French where the docs have
@@ -21,7 +21,9 @@ describe.each([
     refusal: 'without a terminal and without `--yes`, it shows the placement, writes nothing and exits `2`',
     hook: 'the guard hook refuses a real run to a delegated agent',
     mandatory: 'The manifest names a machine, it never locates or unlocks it.',
-    shape: `at most ${CI_MACHINE_LABEL_MAX_LENGTH} letters and digits`
+    shape: `at most ${CI_MACHINE_LABEL_MAX_LENGTH} letters and digits`,
+    dayRule: ['**A window belongs to the day it opens.**', 'covers Friday from 20:00 and Saturday until 07:00'],
+    siteRule: ['The URL or host name of a site resolves to the machine, so it never enters the manifest', 'keyed by the same label']
   },
   {
     name: 'the French CLI page of sf ci',
@@ -30,9 +32,11 @@ describe.each([
     refusal: "sans terminal et sans `--yes`, elle montre le placement, n'écrit rien et sort avec `2`",
     hook: "le hook de garde refuse l'exécution réelle à un agent délégué",
     mandatory: 'Le manifeste nomme une machine, il ne la localise ni ne la déverrouille jamais.',
-    shape: `au plus ${CI_MACHINE_LABEL_MAX_LENGTH} lettres et chiffres`
+    shape: `au plus ${CI_MACHINE_LABEL_MAX_LENGTH} lettres et chiffres`,
+    dayRule: ["**Une fenêtre appartient au jour où elle s'ouvre.**", "couvre le vendredi à partir de 20:00 et le samedi jusqu'à 07:00"],
+    siteRule: ["L'URL ou le nom d'hôte d'un site mène à la machine : il n'entre donc jamais dans le manifeste", 'indexé par le même label']
   }
-])('$name', ({ file, headings, refusal, hook, mandatory, shape }) => {
+])('$name', ({ file, headings, refusal, hook, mandatory, shape, dayRule, siteRule }) => {
   const page = read(file)
   const text = flat(file)
 
@@ -76,6 +80,15 @@ describe.each([
     expect(reading.issues).toEqual([])
     expect(reading.machines.map((machine) => machine.label)).toEqual(['mac-mini'])
     expect(reading.github.plan).toBe('free')
+    // #1420: the example commits everything a commitment can hold, so that what a person copies reads without a word
+    expect(Object.keys(reading.machines[0].commitment ?? {}).sort()).toEqual([...CI_COMMITMENT_KEYS].sort())
+  })
+
+  // #1420 (FR-CIP-006): the keys the onboarding adds, the day a window belongs to, and where the address of a site stays
+  it('says what each key of a commitment is, that a window belongs to the day it opens, and that the address of a protected site never enters the manifest', () => {
+    for (const key of [...CI_COMMITMENT_KEYS, ...CI_PROTECT_KEYS]) expect(page).toContain(`\`${key}\``)
+    for (const sentence of [...dayRule, ...siteRule]) expect(text).toContain(sentence)
+    expect(text).not.toContain('whenBusy')
   })
 
   it('documents the exit codes of policy set: 2 for a refusal on purpose, 1 for a command that cannot be used', () => {

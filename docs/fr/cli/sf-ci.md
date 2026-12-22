@@ -303,7 +303,16 @@ qu'on en sait : le plan du propriétaire du dépôt (`free`, `pro`, `team` ou `e
       "platform": "macos",
       "arch": "arm64",
       "trusted": true,
-      "commitment": { "maxCores": 4, "maxMemoryGb": 8, "maxDiskGb": 40, "windows": [{ "days": ["mon", "tue", "wed", "thu", "fri"], "from": "20:00", "to": "07:00" }], "lowPriority": true },
+      "commitment": {
+        "maxCores": 4,
+        "maxMemoryGb": 8,
+        "maxDiskGb": 40,
+        "windows": [{ "days": ["mon", "tue", "wed", "thu", "fri"], "from": "20:00", "to": "07:00" }],
+        "timezone": "Europe/Paris",
+        "lowPriority": true,
+        "maxLoadPerCore": 0.7,
+        "protect": [{ "label": "blog", "maxResponseMs": 800 }]
+      },
       "via": "executor"
     }
   ]
@@ -314,13 +323,34 @@ qu'on en sait : le plan du propriétaire du dépôt (`free`, `pro`, `team` ou `e
 tourné, `runner` quand elle est enregistrée comme runner auto-hébergé du dépôt, dont les verdicts sont les vérifications propres au forge. La porte « prête pour la revue » lit la première comme des
 statuts locaux et la seconde comme les vérifications obligatoires de GitHub. Un `via` qui n'est ni l'un ni l'autre écarte la machine, et l'ajouter ne demande aucune migration.
 
+**L'engagement** est ce que le propriétaire prête. Chaque clé est facultative, et une clé absente veut dire aucune limite de cette sorte : `maxCores`, `maxMemoryGb` et `maxDiskGb` (les plafonds),
+`windows` (quand la CI peut tourner), `timezone`, `lowPriority`, `maxLoadPerCore` et `protect`. Une valeur qui ne tient pas écarte la machine entière, comme un plafond qui ne tient pas : une machine
+n'est jamais utilisée au-delà de ce que son propriétaire engage.
+
+- **Une fenêtre appartient au jour où elle s'ouvre.** `{ "days": ["fri"], "from": "20:00", "to": "07:00" }` couvre le vendredi à partir de 20:00 et le samedi jusqu'à 07:00 : le samedi à 03:00 est
+  dedans, le vendredi à 03:00 et le samedi à 20:30 n'y sont pas, puisque le samedi n'ouvre rien. `from` est dans la fenêtre et `to` n'y est pas. Une fenêtre dont `to` précède `from` passe minuit, et
+  celle dont `from` égale `to` est refusée, car on ne sait pas si elle dit aucun temps ou la journée entière. C'est ainsi que `sf ci` lit les fenêtres, et ainsi que doit le faire un exécuteur qui les
+  respecte.
+- **`timezone`** est le nom IANA dans lequel les fenêtres sont écrites (`Europe/Paris`, `UTC`) : au plus 64 caractères, orthographié comme la zone l'est. Absent, les fenêtres suivent l'horloge de la
+  machine elle-même. Le schéma tient la forme du nom et la CLI vérifie que la zone existe : un nom qui n'en est pas un écarte la machine. Un fuseau horaire dit à un dépôt public à peu près où se
+  trouve la machine : laissez-le de côté quand cela compte.
+- **`maxLoadPerCore`** est un nombre supérieur à 0 et d'au plus 16 : la charge moyenne sur une minute divisée par le nombre de cœurs logiques, au-delà de laquelle aucun job ne démarre. Absent, la
+  charge n'arrête aucun job.
+- **`protect`** liste les sites que la machine sert aussi et que la CI ne doit pas ralentir, chacun un `label` et un `maxResponseMs`, comme dans `{ "label": "blog", "maxResponseMs": 800 }` : un label
+  de la forme d'un label de machine (sans point, jamais uniquement des chiffres, aucun en double quelle que soit la casse) et un temps de réponse de 50 à 60000 millisecondes. L'URL ou le nom d'hôte
+  d'un site mène à la machine : il n'entre donc jamais dans le manifeste, il reste sur votre ordinateur, dans la configuration locale du clone, indexé par le même label.
+
+Ces clés sont facultatives avec une valeur par défaut égale à ce qui tenait avant elles : un manifeste qui n'en porte aucune se lit et s'affiche exactement comme avant, et les ajouter ne demande
+aucune migration. Un lecteur qui ne les liste pas encore les signale par leur nom, comme toute clé qu'il ne connaît pas.
+
 **Le manifeste nomme une machine, il ne la localise ni ne la déverrouille jamais.** Il porte un label, une plateforme, un indicateur de confiance (les secrets peuvent-ils y aller) et ce que le
 propriétaire engage, et jamais une adresse, un nom d'hôte, un utilisateur, une clé ou un jeton : comment joindre la machine reste sur votre ordinateur, dans votre configuration SSH ou celle de
 l'exécuteur, jamais dans un dépôt que d'autres clonent. Le schéma refuse toute autre clé dans le bloc `ci`, où qu'elle se trouve (dans `ci` lui-même à côté de `resources`, `needs`, `policy`,
 `placement` et `overflow`, dans `ci.policy`, dans `ci.overflow`, dans un besoin, à côté de `github`, `local` et `machines`, dans `github`, dans `local`, qui ne porte rien, dans une machine, dans son
-engagement ou dans l'une de ses fenêtres), et le lecteur en signale une (`sf ci placement`, `sf workflow validate`) par son nom, sans en répéter la valeur, et lit l'objet sans elle. Tant qu'une clé
-est signalée, `sf ci policy set` n'écrit rien (sortie `2`), pour que la clé ne soit jamais réécrite avec le placement. Un label fait au plus 32 lettres et chiffres joints par un seul `_` ou `-`,
-jamais uniquement des chiffres, et n'a pas de point : un nom d'hôte ou une adresse ne peut donc pas en être un ; `github` et `local` sont réservés, quelle que soit la casse.
+engagement, dans l'une de ses fenêtres ou dans l'un de ses sites protégés), et le lecteur en signale une (`sf ci placement`, `sf workflow validate`) par son nom, sans en répéter la valeur, et lit
+l'objet sans elle. Tant qu'une clé est signalée, `sf ci policy set` n'écrit rien (sortie `2`), pour que la clé ne soit jamais réécrite avec le placement. Un label fait au plus 32 lettres et chiffres
+joints par un seul `_` ou `-`, jamais uniquement des chiffres, et n'a pas de point : un nom d'hôte ou une adresse ne peut donc pas en être un ; `github` et `local` sont réservés, quelle que soit la
+casse.
 
 `sf ci resources list` affiche les ressources déclarées et ce que chaque machine engage :
 

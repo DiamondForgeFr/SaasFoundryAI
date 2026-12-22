@@ -787,14 +787,54 @@
         "windows": {
           "type": "array",
           "minItems": 1,
-          "description": "When the CI may run on the machine, in its local time. Absent means at any time.",
+          "description": "When the CI may run on the machine, in its local time (or in timezone when it is given). Absent means at any time. A window belongs to the day it opens.",
           "items": {
             "$ref": "#/definitions/ciWindow"
           }
         },
+        "timezone": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[A-Za-z]+(/[A-Za-z0-9_+-]+){0,2}$",
+          "description": "The IANA time zone the windows are written in, such as Europe/Paris or UTC. Absent means the clock of the machine itself. The schema holds the shape of the name, and the CLI checks that the zone exists."
+        },
         "lowPriority": {
           "type": "boolean",
           "description": "Run the CI at low priority, so that the owner's own work comes first."
+        },
+        "maxLoadPerCore": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 16,
+          "description": "The one-minute load average per logical core above which no job starts. Absent means the load does not stop a job."
+        },
+        "protect": {
+          "type": "array",
+          "minItems": 1,
+          "description": "The sites the machine serves and the CI must not slow down, each named by a label with its response-time threshold. The URL or host name of a site resolves to the machine, so it never enters the manifest: it stays on the developer's computer, keyed by the same label.",
+          "items": {
+            "$ref": "#/definitions/ciProtectedSite"
+          }
+        }
+      }
+    },
+    "ciProtectedSite": {
+      "type": "object",
+      "required": ["label", "maxResponseMs"],
+      "additionalProperties": false,
+      "description": "A site that the machine also serves and that the CI must not slow down. It holds a label and a threshold, never a URL or a host name. Two sites of one machine never have the same label, in any case (the CLI checks it).",
+      "properties": {
+        "label": {
+          "type": "string",
+          "maxLength": 32,
+          "pattern": "^(?![0-9]+$)[A-Za-z0-9]+([_-][A-Za-z0-9]+)*$",
+          "description": "Which site, never where: at most 32 letters and digits joined by one underscore or hyphen, never only digits. It has no dot, so a host name or an address cannot be one."
+        },
+        "maxResponseMs": {
+          "type": "integer",
+          "minimum": 50,
+          "maximum": 60000,
+          "description": "The response time of the site, in milliseconds, past which it is slowed down and the CI gives way."
         }
       }
     },
@@ -802,7 +842,7 @@
       "type": "object",
       "required": ["days", "from", "to"],
       "additionalProperties": false,
-      "description": "A time window, in the local time of the machine. to before from crosses midnight; from and to are never the same (the CLI checks it).",
+      "description": "A time window, in the local time of the machine (or the timezone of its commitment). to before from crosses midnight; from and to are never the same (the CLI checks it). A window belongs to the day it opens: fri 20:00-07:00 covers Friday from 20:00 and Saturday until 07:00. from is inside the window and to is not.",
       "properties": {
         "days": {
           "type": "array",

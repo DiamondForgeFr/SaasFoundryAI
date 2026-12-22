@@ -283,7 +283,11 @@ export type CiPlatform = 'linux' | 'macos' | 'windows'
 export type CiArch = 'x64' | 'arm64'
 export type CiDay = 'mon' | 'tue' | 'wed' | 'thu' | 'fri' | 'sat' | 'sun'
 
-/** A time window of a machine, in the local time of that machine: `from` and `to` are `HH:MM`, and `to` before `from` crosses midnight. */
+/**
+ * A time window of a machine, in the local time of that machine (or of the commitment's `timezone`): `from` and `to` are `HH:MM`, and `to` before
+ * `from` crosses midnight. **A window belongs to the day it opens** (#1420): `fri 20:00-07:00` covers Friday from 20:00 and Saturday until 07:00, so
+ * Saturday 03:00 is inside it and Friday 03:00 is not. `from` is inside the window and `to` is not (`windowCovers`, `src/ci/resources.ts`).
+ */
 export interface CiWindow {
   days: CiDay[]
   from: string
@@ -291,16 +295,33 @@ export interface CiWindow {
 }
 
 /**
- * What the owner of a machine lends to the CI (#1415). Every key is optional: absence means no limit of that kind. The caps
- * are the ones nameable today; the onboarding of a machine (#1420) adds what it records beside them, without a migration.
+ * A site that a lent machine also serves and that the CI must not slow down (#1420, DS-CIP-004): named by a label, never located. The URL or host
+ * name of a site resolves to the machine, so it stays in the clone's local configuration, keyed by the same label, and never in the manifest.
+ */
+export interface CiProtectedSite {
+  /** Which site, in the shape of a machine label (letters and digits joined by one `_` or `-`, never only digits, no dot). */
+  label: string
+  /** The response time, in milliseconds, past which the site is slowed down and the CI gives way. */
+  maxResponseMs: number
+}
+
+/**
+ * What the owner of a machine lends to the CI (#1415, #1420). Every key is optional: absence means no limit of that kind, and a manifest that
+ * holds none of the keys of #1420 (`timezone`, `maxLoadPerCore`, `protect`) reads and prints as it did before them, without a migration.
  */
 export interface CiCommitment {
   maxCores?: number
   maxMemoryGb?: number
   maxDiskGb?: number
-  /** When the CI may run on the machine. Absent: at any time. */
+  /** When the CI may run on the machine. Absent: at any time. A window belongs to the day it opens (see `CiWindow`). */
   windows?: CiWindow[]
+  /** The IANA time zone the windows are written in (`Europe/Paris`). Absent: the clock of the machine itself. */
+  timezone?: string
   lowPriority?: boolean
+  /** The one-minute load average per logical core above which no job starts. Absent: the load does not stop a job. */
+  maxLoadPerCore?: number
+  /** The sites the machine serves and the CI must not slow down, each with its response-time threshold. Absent: none to protect. */
+  protect?: CiProtectedSite[]
 }
 
 /**
