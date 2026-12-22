@@ -151,9 +151,17 @@ export function sshEnv(source: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
 /** What `spawn` has to be: a function that starts a process without a shell. Injected, so that no spec starts `ssh`. */
 export type SpawnFunction = (file: string, args: readonly string[], options: SpawnOptions) => ChildProcess
 
+/**
+ * How long a session that was ended (a time limit, a stream cap) or whose process exited may take to close its pipes before the runner settles
+ * without them. `close` waits for the pipes, and a descendant that holds them (a `ProxyCommand`, a multiplexed connection) keeps it from ever firing.
+ */
+export const KILL_GRACE_MS = 2000
+
 export interface SshRunnerDeps {
   spawn?: SpawnFunction
   env?: NodeJS.ProcessEnv
+  /** The grace period above, in milliseconds: `KILL_GRACE_MS` unless a spec shortens it. */
+  graceMs?: number
 }
 
 /**
@@ -177,16 +185,33 @@ export function createSshRunner(alias: string, deps: SshRunnerDeps = {}): Remote
         let truncated = false
         let spawnFailed = false
         let settled = false
+        let graceTimer: ReturnType<typeof setTimeout> | undefined
+        const grace = deps.graceMs ?? KILL_GRACE_MS
 
         const child = spawn('ssh', args, { shell: false, stdio: ['ignore', 'pipe', 'pipe'], env: sshEnv(deps.env ?? process.env) })
         const end = (code: number | null) => {
           if (settled) return
           settled = true
           clearTimeout(timer)
+          clearTimeout(graceTimer)
           const stderr = decodeOutput(Buffer.concat(err))
           const killed = timedOut || truncated
           const failure: RemoteFailure | null = spawnFailed ? 'ssh-missing' : code !== 0 && !killed ? classifyStderr(stderr) : null
           resolve({ stdout: decodeOutput(Buffer.concat(out)), exitCode: spawnFailed || killed ? null : code, timedOut, truncated, failure })
+          // what a descendant still writes after this is nobody's: the pipes are let go so that they hold nothing of this process open
+          for (const pipe of [child.stdout, child.stderr]) {
+            try {
+              pipe?.destroy?.()
+            } catch {
+              // already closed
+            }
+          }
+        }
+        // `close` waits for the pipes as well as for the process: one that a descendant holds open would keep the run, and the analysis with it, waiting
+        // for ever. After the process was ended or has exited, the runner waits this long for the pipes and then settles with what it has.
+        const settleSoon = (code: number | null) => {
+          if (settled || graceTimer !== undefined) return
+          graceTimer = setTimeout(() => end(code), grace)
         }
         const stop = () => {
           try {
@@ -194,6 +219,7 @@ export function createSshRunner(alias: string, deps: SshRunnerDeps = {}): Remote
           } catch {
             // the process is already gone
           }
+          settleSoon(null)
         }
         const timer = setTimeout(() => {
           timedOut = true
@@ -201,7 +227,7 @@ export function createSshRunner(alias: string, deps: SshRunnerDeps = {}): Remote
         }, limits.timeoutMs)
 
         child.stdout?.on('data', (chunk: Buffer) => {
-          if (truncated) return
+          if (truncated || settled) return
           const room = STREAM_OUTPUT_CAP - outBytes
           if (chunk.length > room) {
             out.push(chunk.subarray(0, Math.max(room, 0)))
@@ -215,7 +241,7 @@ export function createSshRunner(alias: string, deps: SshRunnerDeps = {}): Remote
         })
         child.stderr?.on('data', (chunk: Buffer) => {
           const room = STDERR_CAP - errBytes
-          if (room <= 0) return
+          if (room <= 0 || settled) return
           err.push(chunk.subarray(0, room))
           errBytes += Math.min(chunk.length, room)
         })
@@ -223,6 +249,7 @@ export function createSshRunner(alias: string, deps: SshRunnerDeps = {}): Remote
           spawnFailed = true
           end(null)
         })
+        child.on('exit', (code: number | null) => settleSoon(code))
         child.on('close', (code: number | null) => end(code))
       })
     }
