@@ -116,6 +116,21 @@ describe('the hours of each machine, from the timings of the forge (AC-1)', () =
     expect(built.forge.notCounted).toBe(0)
   })
 
+  it('counts a job the workflow skipped nowhere either, although GitHub lists the labels it asked for: it never reached a runner', () => {
+    const built = report(
+      read([
+        forgeJob('2026-12-03T10:00:00Z', '2026-12-03T10:00:00Z', { labels: ['self-hosted', 'mac-mini'], conclusion: 'skipped' }),
+        forgeJob('2026-12-03T10:00:00Z', '2026-12-03T10:00:00Z', { labels: ['ubuntu-latest'], conclusion: 'skipped' }),
+        forgeJob('2026-12-03T10:00:00Z', '2026-12-03T10:00:00Z', { labels: ['self-hosted', 'an-undeclared-box'], conclusion: 'skipped' }),
+        forgeJob('2026-12-03T10:00:00Z', '2026-12-03T11:00:00Z', { labels: ['self-hosted', 'mac-mini'] })
+      ])
+    )
+    expect(machineOf(built, 'mac-mini')).toMatchObject({ jobs: 1, seconds: 3600 })
+    expect(built.githubHosted).toEqual({ jobs: 0, seconds: 0, hours: 0 })
+    expect(built.unclaimed).toEqual({ jobs: 0, seconds: 0, hours: 0 })
+    expect(built.forge.notCounted).toBe(0)
+  })
+
   describe('a job across the boundary of the month', () => {
     it('counts for the part that fell in December, when it started in November', () => {
       const built = report(read([forgeJob('2026-11-30T23:00:00Z', '2026-12-01T01:00:00Z')]))

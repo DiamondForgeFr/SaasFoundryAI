@@ -374,12 +374,12 @@ compte, parce qu'une relance est du temps passé par une machine (`re-run` dans 
 exploitable n'est pas compté, et le rapport dit combien. Un job va à une machine d'après les labels qu'il a demandés à son runner, jamais d'après le nom du runner, qui est souvent celui de son hôte et
 n'est jamais lu :
 
-| Les labels du job                                                  | Il est compté pour                                                                                             |
-| ------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------- |
-| `self-hosted` et le label d'une machine déclarée                   | Cette machine (`ci.resources.machines[].label`, comparé sans tenir compte de la casse, comme le fait GitHub)   |
-| pas de `self-hosted`                                               | Les runners hébergés par GitHub, sur une ligne à part : ce ne sont pas des machines que vous prêtez            |
-| `self-hosted` et le label d'aucune machine déclarée, ou de deux    | Les runners auto-hébergés qu'aucune machine déclarée ne revendique, sur une ligne à part, sans nommer de label |
-| aucun (un `if` au niveau du job l'a empêché d'atteindre un runner) | Rien : il n'a tourné nulle part                                                                                |
+| Les labels du job                                                   | Il est compté pour                                                                                             |
+| ------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| `self-hosted` et le label d'une machine déclarée                    | Cette machine (`ci.resources.machines[].label`, comparé sans tenir compte de la casse, comme le fait GitHub)   |
+| pas de `self-hosted`                                                | Les runners hébergés par GitHub, sur une ligne à part : ce ne sont pas des machines que vous prêtez            |
+| `self-hosted` et le label d'aucune machine déclarée, ou de deux     | Les runners auto-hébergés qu'aucune machine déclarée ne revendique, sur une ligne à part, sans nommer de label |
+| aucun, ou un job que le workflow a sauté (un `if` au niveau du job) | Rien : il n'a jamais atteint un runner, donc il n'a tourné nulle part                                          |
 
 Une machine pilotée par un exécuteur (`via: executor`, le défaut) montre les jobs que le forge a vus : ceux que l'exécuteur lance lui-même en SSH ne sont pas des jobs du forge, et le rapport le dit.
 
