@@ -29,21 +29,37 @@ the exit code of a failed read, and the guards of `workflow-cli.sh` let a failed
 guards were absent. The adapter now declares what it implements, and `workflow-cli.sh` tells the two apart.
 
 `<tool>-cli.sh capabilities [--json]` prints the declaration, locally (no `gh`, no network, no manifest): `{"contract": 1, "commands": [...], "optional": {"<capability>": [...]}}`. `contract` is the
-version of the declaration, `commands` the required core, and `optional` the capabilities an adapter may leave out (`milestone`, `ui`, `label`, `issue-types`, `pull-request`), each with its commands.
-`workflow-cli.sh` reads it once per run:
+version of the declaration, `commands` the core (the commands a guard or a rule of `workflow-cli.sh` reads through: `status`, `update-status`, `get-labels`, `get-issue-type`, `get-parent`,
+`list-incomplete-children`), and `optional` every other command the adapter implements, grouped by capability (`ticket`, `complexity`, `hierarchy`, `srs`, `milestone`, `ui`, `label`, `issue-types`,
+`pull-request`). `workflow-cli.sh` reads it once per run:
 
-| What `workflow-cli.sh` finds                                                                             | Exit      | What it does                                                                                               |
-| -------------------------------------------------------------------------------------------------------- | --------- | ---------------------------------------------------------------------------------------------------------- |
-| No `capabilities`, or an answer that is not a JSON object (any tool but `github-projects`)               | `2`       | Names the tool and the missing contract. Nothing is sent to the adapter, no guard reads through it.        |
-| A `contract` version it does not read, or a required command left out                                    | `2`       | Names the version, or each missing command.                                                                |
-| An optional capability the adapter does not declare (`milestone`, `label ensure`, `set-ui`, `create-pr`) | `2`       | `The 'jira' adapter does not implement …`; nothing is sent to it. A caller can tell "cannot" from "broke". |
-| A command the adapter declares, and that fails (offline, an API error)                                   | as before | A failed read: the interactive guards let it through, the privileged paths refuse.                         |
-| `workflow.tool: none`                                                                                    | as before | No adapter, nothing to declare: the git-only commands answer, a board command exits `1`.                   |
-| A `github-projects` adapter with no `capabilities` (a project refreshed in part)                         | as before | It is taken to implement what the workflow asked of it before the contract, and says so once on stderr.    |
+| What `workflow-cli.sh` finds                                                                                                                  | Exit      | What it does                                                                                                                                                                                             |
+| --------------------------------------------------------------------------------------------------------------------------------------------- | --------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| No `capabilities`, or an answer that is not a JSON object (any tool but `github-projects`)                                                    | `2`       | Names the tool and the missing contract. Nothing is sent to the adapter, no guard reads through it.                                                                                                      |
+| A `contract` version it does not read, or a shape it cannot read                                                                              | `2`       | Names the version, or what is malformed. The whole adapter is refused.                                                                                                                                   |
+| A core command left out, for a command whose guards read it (`update-status` without `get-labels`, `Done` without `list-incomplete-children`) | `2`       | `The 'jira' adapter does not declare 'get-labels', which update-status reads through`; that command alone is refused, the guard is never skipped. A read that does not read it (`status`) still answers. |
+| A command the adapter does not declare (`create-ticket`, `get-ticket`, `milestone`, `label ensure`, `set-ui`, `create-pr`)                    | `2`       | `The 'jira' adapter does not implement …`; that command alone, nothing is sent to it. A caller can tell "cannot" from "broke".                                                                           |
+| A command the adapter declares, and that fails (offline, an API error)                                                                        | as before | A failed read: the interactive guards let it through, the privileged paths refuse.                                                                                                                       |
+| `workflow.tool: none`                                                                                                                         | as before | No adapter, nothing to declare: the git-only commands answer, a board command exits `1`.                                                                                                                 |
+| A `github-projects` adapter with no `capabilities` (a project refreshed in part)                                                              | as before | It is taken to implement what the workflow asked of it before the contract, and says so once on stderr.                                                                                                  |
 
 The last row is the only tolerated gap: a project whose GitHub adapter is a hand-edited copy kept beside its `.saasfoundry.new` sidecar keeps working until `sf update` and a merge refresh it, and
 `sf status` warns about it. `sf workflow use` and `sf new --tracker` refuse a tool whose adapter ships no `capabilities` (today `jira`, `notion` and `linear`) and write nothing; `sf status` reports a
-manifest that names one as `fail`.
+manifest that names one as `fail`, and an installed adapter that is not the GitHub one and declares nothing, or declares a contract the script cannot read, as `fail` too.
+
+### Growing the list, or bumping the version
+
+The invariant is that **no guard is ever skipped because a command is missing**: a guard that cannot read stops the command, naming the command. The core (`WF_CORE_COMMANDS` in `workflow-cli.sh`) is
+what keeps that true, so it follows rules:
+
+1. **A command added for a new feature is not core.** Declare it as a capability in the adapter's `optional`, and ask for it where `workflow-cli.sh` sends it (`adapter_declares` / `adapter_permits`).
+   No version change, and an older adapter refuses that one command only.
+2. **A command a guard or a rule starts reading through joins the core**, in the same change as: `WF_CORE_COMMANDS`, the `require_adapter_commands` call of every command whose guard reads it, and the
+   `commands` of every adapter this repository ships. A spec keeps the three equal. An adapter left behind (a project refreshed in part) is refused for those commands only, naming the command, until
+   `sf update`: this is why no version is bumped.
+3. **Bump `WF_CONTRACT_VERSION`, and `contract` in every adapter, only when an older reader cannot survive the change**: a renamed key, another shape, a command that means something else. Script and
+   adapter then refuse each other whole until `sf update` brings both to one release, so it is never done to add a command. A change to the files an adapter deposits is a module-file-set change: read
+   `.claude/docs/migration-framework.md` first.
 
 ## The queue of full runs (`sf ci queue run`, #1330)
 

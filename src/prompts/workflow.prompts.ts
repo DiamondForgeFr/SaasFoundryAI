@@ -780,23 +780,34 @@ export async function promptWorkflowConfiguration(
   let aiRulesConfig: AIRules | undefined
 
   if (existingWorkflows.length > 0) {
+    // A template that names a tracker whose adapter declares no contract is listed, and cannot be picked (#1503). When none can
+    // be, a picker of disabled choices has nothing to return, so it is not shown: the only way on is a new workflow.
+    const usableWorkflows = existingWorkflows.filter((w) => !boardToolRefusal(w.tool))
     console.log(chalk.gray('Found existing workflow templates:\n'))
     existingWorkflows.forEach((w) => {
-      console.log(chalk.gray(`  - ${w.name}: ${w.description || w.tool}`))
+      const unusable = boardToolRefusal(w.tool) ? ` (cannot be used: ${w.tool} has no adapter contract yet)` : ''
+      console.log(chalk.gray(`  - ${w.name}: ${w.description || w.tool}${unusable}`))
     })
     console.log()
 
-    const { useExisting } = await inquirer.prompt([
-      {
-        type: 'list',
-        name: 'useExisting',
-        message: 'Use an existing workflow or create a new one?',
-        choices: [
-          { name: 'Use existing workflow template', value: true },
-          { name: 'Create new workflow', value: false }
-        ]
-      }
-    ])
+    if (usableWorkflows.length === 0) {
+      console.log(chalk.yellow('None of these templates can be used yet, so a new workflow is created instead.\n'))
+    }
+
+    const { useExisting } =
+      usableWorkflows.length === 0
+        ? { useExisting: false }
+        : await inquirer.prompt([
+            {
+              type: 'list',
+              name: 'useExisting',
+              message: 'Use an existing workflow or create a new one?',
+              choices: [
+                { name: 'Use existing workflow template', value: true },
+                { name: 'Create new workflow', value: false }
+              ]
+            }
+          ])
 
     if (useExisting) {
       const { selectedWorkflow } = await inquirer.prompt([

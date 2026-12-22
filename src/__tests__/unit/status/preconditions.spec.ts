@@ -218,6 +218,53 @@ describe('evaluatePreconditions', () => {
       expect(workflow?.remediation).toContain('.saasfoundry.new')
     })
 
+    // The report was `ok` for any adapter whose text had a `capabilities` case, whatever it declared: the script refuses what it cannot read
+    const declaring = (declaration: object) => `#!/bin/bash\ncmd_capabilities() {\n  cat <<'JSON'\n${JSON.stringify(declaration)}\nJSON\n}\ncase "$1" in\n  capabilities) cmd_capabilities ;;\nesac\n`
+    const CORE = ['status', 'update-status', 'get-labels', 'get-issue-type', 'get-parent', 'list-incomplete-children']
+
+    it('fails for an adapter whose declaration is of another contract version: the scripts refuse every ticket command of it', () => {
+      install('github-projects', declaring({ contract: 2, commands: CORE }))
+
+      const workflow = workflowOf(reportFor('github-projects'))
+
+      expect(workflow?.status).toBe('fail')
+      expect(workflow?.details).toContain('declares a contract the workflow scripts cannot read')
+      expect(workflow?.details).toContain('contract 2 is declared, and the workflow script reads contract 1')
+      expect(workflow?.remediation).toContain('sf update')
+    })
+
+    it('fails for an adapter whose declaration is no contract at all', () => {
+      install('github-projects', declaring({}))
+
+      expect(workflowOf(reportFor('github-projects'))?.status).toBe('fail')
+    })
+
+    it('warns for an adapter that lacks a core command, names it, and says the other commands work', () => {
+      install('github-projects', declaring({ contract: 1, commands: CORE.filter((command) => command !== 'get-labels') }))
+
+      const workflow = workflowOf(reportFor('github-projects'))
+
+      expect(workflow?.status).toBe('warn')
+      expect(workflow?.details).toContain("does not declare 'get-labels'")
+      expect(workflow?.details).toContain('and the others work')
+      expect(workflow?.remediation).toContain('sf update')
+    })
+
+    it('stays ok for an adapter that declares the version and every core command', () => {
+      install('github-projects', declaring({ contract: 1, commands: CORE }))
+
+      const workflow = workflowOf(reportFor('github-projects'))
+
+      expect(workflow?.status).toBe('ok')
+      expect(workflow?.details).toBe('tool: github-projects')
+    })
+
+    it('says the legacy GitHub adapter keeps working only because it is the one the scripts let through', () => {
+      install('github-projects', '#!/bin/bash\ncase "$1" in\n  create-ticket) echo ok ;;\nesac\n')
+
+      expect(workflowOf(reportFor('github-projects'))?.details).toContain('as they do only for this adapter')
+    })
+
     it('leaves the tool none as it was: a warn for no workflow tool, never a failure of a contract', () => {
       const workflow = workflowOf(reportFor('none'))
 
@@ -228,7 +275,11 @@ describe('evaluatePreconditions', () => {
     it('never runs the adapter: a script that would fail loudly is only read', () => {
       install('github-projects', '#!/bin/bash\ntouch ran-the-adapter\ncase "$1" in\n  capabilities) echo "{}" ;;\nesac\n')
 
-      expect(workflowOf(reportFor('github-projects'))?.status).toBe('ok')
+      const workflow = workflowOf(reportFor('github-projects'))
+
+      expect(workflow?.status).toBe('ok')
+      // the text does not say what it declares, so the report does not say it is valid
+      expect(workflow?.details).toContain('only known once it runs')
       expect(existsSync(join(dir, 'ran-the-adapter'))).toBe(false)
     })
   })

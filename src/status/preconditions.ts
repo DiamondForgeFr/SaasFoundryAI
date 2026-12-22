@@ -36,6 +36,8 @@ function checkManifest(report: StatusReport): Precondition {
   return { name: 'manifest', description: 'Manifest present', status: 'ok', details: `version ${report.manifest.version}` }
 }
 
+const REFRESH_ADAPTER = 'Run `sf update` to refresh the adapter and the workflow skill; a copy you edited is kept as it is and the new one is written next to it as `<file>.saasfoundry.new`: merge it.'
+
 function checkWorkflow(report: StatusReport): Precondition {
   const workflow = report.manifest?.workflow
   if (!report.manifest) {
@@ -53,13 +55,32 @@ function checkWorkflow(report: StatusReport): Precondition {
   // The workflow scripts refuse every ticket command of a tool whose adapter declares no contract (#1503): that is a
   // project that cannot move a ticket, not a board to attach, so it comes before the board
   const standing = boardAdapterStanding(report.projectRoot, workflow.tool)
-  if (standing === 'unsupported') {
+  if (standing.state === 'unsupported') {
     return {
       name: 'workflow',
       description: 'Workflow configured',
       status: 'fail',
       details: `tool: ${workflow.tool}, whose adapter declares no contract (no \`capabilities\` command): the workflow scripts refuse every ticket command`,
       remediation: `Supported today: ${supportedBoardTools().join(', ')}. Select one with \`sf workflow create <name>\`, then \`sf workflow use <name>\`; a tool that is not listed needs an adapter that declares its capabilities first.`
+    }
+  }
+  // The scripts let only the GitHub adapter through without a declaration; any other that predates the contract is refused whole
+  if (standing.state === 'outdated') {
+    return {
+      name: 'workflow',
+      description: 'Workflow configured',
+      status: 'fail',
+      details: `tool: ${workflow.tool}, whose installed adapter predates the adapter contract (no \`capabilities\` command): the workflow scripts refuse every ticket command, and only the github-projects adapter is let through without a declaration`,
+      remediation: REFRESH_ADAPTER
+    }
+  }
+  if (standing.state === 'invalid') {
+    return {
+      name: 'workflow',
+      description: 'Workflow configured',
+      status: 'fail',
+      details: `tool: ${workflow.tool}, whose installed adapter declares a contract the workflow scripts cannot read (${standing.why}): they refuse every ticket command`,
+      remediation: `${REFRESH_ADAPTER} The adapter and the workflow skill must come from one release.`
     }
   }
   if (isMissingBoard(workflow)) {
@@ -71,16 +92,27 @@ function checkWorkflow(report: StatusReport): Precondition {
       remediation: boardRemediation(workflow)
     }
   }
-  if (standing === 'stale') {
+  if (standing.state === 'legacy') {
     return {
       name: 'workflow',
       description: 'Workflow configured',
       status: 'warn',
-      details: `tool: ${workflow.tool}, whose installed adapter predates the adapter contract (no \`capabilities\` command): the workflow scripts keep working with it and say so on every run`,
-      remediation: 'Run `sf update` to refresh the adapter; a copy you edited is kept as it is and the new one is written next to it as `<file>.saasfoundry.new`: merge it.'
+      details: `tool: ${workflow.tool}, whose installed adapter predates the adapter contract (no \`capabilities\` command): the workflow scripts keep working with it, as they do only for this adapter, and say so on every run`,
+      remediation: REFRESH_ADAPTER
     }
   }
-  return { name: 'workflow', description: 'Workflow configured', status: 'ok', details: `tool: ${workflow.tool}` }
+  if (standing.state === 'incomplete') {
+    return {
+      name: 'workflow',
+      description: 'Workflow configured',
+      status: 'warn',
+      details: `tool: ${workflow.tool}, whose installed adapter does not declare ${standing.missing.map((command) => `'${command}'`).join(', ')}: the commands whose guards read ${standing.missing.length === 1 ? 'it' : 'them'} are refused, naming ${standing.missing.length === 1 ? 'it' : 'them'}, and the others work`,
+      remediation: REFRESH_ADAPTER
+    }
+  }
+  // The text of an adapter that builds its declaration at run time does not say what it declares, and this check never runs it
+  const unverified = standing.state === 'unverified' ? ', whose adapter declares a contract that is only known once it runs (this check reads text and never runs it)' : ''
+  return { name: 'workflow', description: 'Workflow configured', status: 'ok', details: `tool: ${workflow.tool}${unverified}` }
 }
 
 function checkSrs(report: StatusReport): Precondition {

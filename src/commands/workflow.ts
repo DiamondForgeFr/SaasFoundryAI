@@ -258,11 +258,13 @@ async function useTemplate(manifest: SaaSFoundryManifest, args: string[]) {
   // tool, URLs and branch config come from the current manifest, only the
   // status set (and docs) change. Tickets, issue types and labels stay valid.
   let template = await loadGlobalWorkflow(templateName)
+  let templateFromManifest = false
 
   if (!template) {
     const presetKey = templateName.toLowerCase() as keyof typeof WORKFLOW_PRESETS
     const preset = WORKFLOW_PRESETS[presetKey]
     if (preset) {
+      templateFromManifest = true
       template = {
         name: preset.name,
         tool: manifest.workflow?.tool ?? 'none',
@@ -287,7 +289,9 @@ async function useTemplate(manifest: SaaSFoundryManifest, args: string[]) {
   // A tool whose adapter declares no contract would be refused by every workflow script (#1503): nothing is written
   const refusal = boardToolRefusal(template.tool)
   if (refusal) {
-    console.error(chalk.red(`\n❌ Template "${templateName}" names ${template.tool}, which cannot be used yet.`))
+    // A preset takes its tool from the manifest of the project, not from itself: say whose tool it is
+    const subject = templateFromManifest ? `The workflow tool of this project is ${template.tool}` : `Template "${templateName}" names ${template.tool}`
+    console.error(chalk.red(`\n❌ ${subject}, which cannot be used yet.`))
     console.error(chalk.red(`   ${refusal}\n`))
     console.log('Run: sf workflow create <name> to pick a supported tool, then sf workflow use <name>\n')
     process.exit(1)

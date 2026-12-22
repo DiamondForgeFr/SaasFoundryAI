@@ -145,9 +145,16 @@ Under D1 these belong to the workflow layer, so that every adapter gets them. Ru
 ### 2.6 Proposed shape of the contract (input to the SRS)
 
 1. **A required core**, without which a tool cannot be selected:
+
    - `status --json`, `update-status`, `get-labels`, `get-issue-type`, `get-parent`, `list-incomplete-children`, `comment`
    - `create-ticket`, `create-subtask`, `create-epic`, `add-to-project`, `link-subtask`, `unlink-subtask`
    - `set-complexity`, `get-ticket`, `inspect-srs-tickets`
+
+   As built in #1503, the core is narrower than this list: it holds only what a guard or a rule of `workflow-cli.sh` reads through (`status`, `update-status`, `get-labels`, `get-issue-type`,
+   `get-parent`, `list-incomplete-children`). The tickets (`create-*`, `get-ticket`, `edit-ticket`, `comment`, `add-to-project`, `list`), the complexity label, the hierarchy (`link-subtask`,
+   `unlink-subtask`) and the SRS inspection are capabilities, declared under `optional` and asked for one command at a time, so that an adapter that lacks one is refused for that command alone. The
+   rule for growing the core, and for the version, is in `.claude/docs/exit-codes.md`, "Board adapters".
+
 2. **Optional capabilities**, declared by the adapter (a `capabilities` command printing JSON) instead of the hardcoded `milestone_supported` and `ui_supported` lists: `milestone`, `ui`,
    `issue-types`, and `label` (#1437): `label ensure <name> [--description <text>]`, which `sf workflow line create --stream` calls to make the label the tickets of a stream carry, and which prints
    `created` or `already` (the Jira adapter maps it onto a label, which Jira creates on first use, so it prints `already`). The `milestone` capability includes three reads the lines depend on (#1433,

@@ -478,31 +478,42 @@ a manifest or a network:
 ```json
 {
   "contract": 1,
-  "commands": ["status", "update-status", "get-labels", "…"],
-  "optional": { "milestone": ["milestone"], "ui": ["set-ui", "…"], "label": ["ensure-label"], "issue-types": ["…"], "pull-request": ["create-pr", "…"] }
+  "commands": ["status", "update-status", "get-labels", "get-issue-type", "get-parent", "list-incomplete-children"],
+  "optional": { "ticket": ["create-ticket", "…"], "complexity": ["set-complexity", "get-complexity"], "milestone": ["milestone"], "ui": ["set-ui", "…"], "pull-request": ["create-pr", "…"] }
 }
 ```
 
 - `contract` is the version of the declaration; `workflow-cli.sh` reads one version and refuses another.
-- `commands` is the required core: the commands the guards read through (`get-labels`, `get-parent`, `list-incomplete-children`, …) and the ones that write the board.
-- `optional` lists the capabilities an adapter may leave out, each with its commands: milestones, the ui marker, labels created on demand, issue types and the pull request layer.
+- `commands` is the core: the commands a guard or a rule of the workflow scripts reads through (`status`, `get-labels`, `get-issue-type`, `get-parent`, `list-incomplete-children`) and the one that
+  moves a ticket (`update-status`).
+- `optional` lists every other command an adapter implements, grouped by capability: the tickets (`create-ticket`, `get-ticket`, `comment`, …), the complexity label, the hierarchy (`link-subtask`),
+  the SRS inspection, milestones, the ui marker, labels created on demand, issue types and the pull request layer.
 
 `workflow-cli.sh` reads it once per run and tells two things apart that used to look alike. An adapter that lacks a command answered `Unknown command` with exit `1`, the exit code of a failed read,
 and the guards let a failed read through so that being offline never blocks a move: on a tool without `get-labels`, the SRS and complexity guards were simply absent. Now:
 
-- an adapter that declares no contract, a contract of another version, or one that leaves a required command out is **refused as a whole, with exit `2`**, naming the tool and what is missing. Nothing
-  is sent to it and no guard reads through it;
-- a command the adapter does not declare (a milestone, a label, a ui marker, a pull request command) exits `2` and says that the adapter does not implement it
+- an adapter that declares no contract, or a contract of another version or shape, is **refused as a whole, with exit `2`**, naming the tool and what is wrong. Nothing is sent to it and no guard reads
+  through it;
+- an adapter that declares its contract but lacks a **core** command is refused **command by command**, with exit `2`, naming the missing command: a move of a ticket that a guard of it would have read
+  through that command is refused (`The 'jira' adapter does not declare 'get-labels', which update-status reads through`), and a plain read such as `status` that does not read it keeps answering. A
+  guard is never skipped because a command is missing: the move stops instead;
+- a command the adapter does not declare (a ticket command, a milestone, a label, a ui marker, a pull request command) exits `2` for that command alone and says that the adapter does not implement it
   (`The 'jira' adapter does not implement milestones yet`);
 - a command the adapter declares and that fails, because you are offline or the API answered an error, behaves as before: the interactive guards let it through, the privileged paths refuse;
 - `workflow.tool: none` has no adapter and nothing to declare, so the git-only commands keep answering.
+
+**Growing the core.** A command added for a new feature is a capability, not core: declare it under `optional` and ask for it where it is sent, with no version change. A command a guard or a rule
+starts reading through joins the core and the list that each command passes to `require_adapter_commands`, and the adapters of the repository declare it in the same change; an adapter left behind is
+refused for those commands only, naming the command, until `sf update` refreshes it. The version is bumped (here and in every adapter) only for a change an older reader cannot survive: a renamed key,
+another shape, a command that means something else. It is never bumped to add a command, or a project refreshed in part would be wedged. The same rule is in `.claude/docs/exit-codes.md`.
 
 The exit codes are in `.claude/docs/exit-codes.md` (the "Board adapters" section).
 
 ::: warning A project refreshed in part
 
 A `github-projects` adapter that predates the contract (a copy you edited, kept next to its `.saasfoundry.new` sidecar) has no `capabilities`. It keeps working: `workflow-cli.sh` takes it to implement
-what it asked of it before the contract, and says so once per run on stderr. `sf status` warns about it. Run `sf update` and merge the sidecar to clear both.
+what it asked of it before the contract, and says so once per run on stderr. `sf status` warns about it. Run `sf update` and merge the sidecar to clear both. This is the only adapter let through
+without a declaration: any other one that declares none is refused as a whole, and `sf status` reports it as a failure.
 
 :::
 

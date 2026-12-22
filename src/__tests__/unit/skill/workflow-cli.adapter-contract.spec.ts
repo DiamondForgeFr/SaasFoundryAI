@@ -12,6 +12,17 @@ const execFileP = promisify(execFile)
 const CLI = path.resolve(__dirname, '../../../../.claude/skills/sf-workflow/workflow-cli.sh')
 const BASH = '/bin/bash'
 
+/**
+ * The core of contract 1, as the workflow layer reads it: what the guards and the rules read through. Written out here, not read from the
+ * adapter, so that the spec states the contract and does not follow whatever the adapter declares.
+ */
+const CORE = ['status', 'update-status', 'get-labels', 'get-issue-type', 'get-parent', 'list-incomplete-children']
+
+/** A contract that declares the core less `without`, and the capabilities of `keep` (a name, with the commands it adds). */
+function coreContract({ without = [], keep = {} }: { without?: string[]; keep?: Record<string, string[]> } = {}): BoardContract {
+  return { contract: 1, commands: CORE.filter((command) => !without.includes(command)), optional: keep }
+}
+
 /** What the stub answers to `capabilities`: nothing (an adapter without the command), text that is not JSON, or a declared contract. */
 type Capabilities = 'absent' | 'not-json' | 'real-adapter' | BoardContract
 
@@ -54,6 +65,15 @@ case "$1" in
     exit 0
     ;;
   get-issue-type) exit 1 ;;
+  get-ticket)
+    if [ "\${FAKE_TICKET_UNTITLED:-}" = "1" ]; then
+      printf 'Number: 42\\n'
+      exit 0
+    fi
+    printf 'Title: Fix a typo\\nDescription:\\nA small bug in a label.\\n'
+    ;;
+  status) printf '{"status":"%s"}\\n' "\${FAKE_STATUS:-Backlog}" ;;
+  list-incomplete-children) echo '[]' ;;
   update-status) echo "✓ Ticket #$2 → $3" ;;
   comment) cat > /dev/null ;;
   milestone) echo "milestone-answer" ;;
@@ -177,14 +197,111 @@ describe('workflow-cli.sh — the board adapter contract (#1503)', () => {
     })
   })
 
-  describe('an adapter that declares its contract but leaves a required command out', () => {
-    it('refuses everything, naming each missing command: a guard cannot read through a command the adapter lacks', async () => {
-      sandbox = await buildSandbox({ capabilities: declaredContract({ without: ['get-labels', 'get-parent'] }) })
+  // The core is what the guards read through; an adapter that lacks one is not refused whole (a project refreshed in part, a hand-edited
+  // adapter kept beside its sidecar, would wedge on the first slice that grows the list): each command asks, before its guards run, for the
+  // core commands its guards read, and the ones that read the missing command are refused, alone, naming it. A guard is never skipped.
+  describe('an adapter that declares its contract but lacks a core command', () => {
+    const lacking = (...commands: string[]) => buildSandbox({ capabilities: coreContract({ without: commands }) })
+    const moves = (sb: Sandbox) => adapterCalls(sb).filter((call) => call.startsWith('update-status'))
 
-      const res = await runCli(['update-status', '42', 'In progress'], sandbox)
+    it('still answers a plain read of a command it declares: `status` does not need get-parent', async () => {
+      sandbox = await lacking('get-parent')
+
+      const res = await runCli(['status', '42'], sandbox)
+
+      expect(res.code).toBe(0)
+      expect(res.stdout).toContain('Ticket #42 is currently in status: Backlog')
+      expect(adapterCalls(sandbox)).toEqual(['status 42 --json'])
+    })
+
+    it('refuses `status` when `status` is the command it lacks, naming it and sending it nothing', async () => {
+      sandbox = await lacking('status')
+
+      const res = await runCli(['status', '42'], sandbox)
 
       expect(res.code).toBe(2)
-      expect(res.stderr).toContain("The 'jira' adapter does not declare get-labels, get-parent")
+      expect(res.stderr).toContain("The 'jira' adapter does not declare 'status'")
+      expect(adapterCalls(sandbox)).toEqual([])
+    })
+
+    it('still moves a ticket that needs no guard to read a command the adapter lacks: get-parent', async () => {
+      sandbox = await lacking('get-parent')
+
+      const res = await runCli(['update-status', '42', 'In progress'], sandbox, { FAKE_LABELS: 'complexity: low' })
+
+      expect(res.code).toBe(0)
+      expect(moves(sandbox)).toEqual(['update-status 42 In progress'])
+      // the rollup of a parent is a rule, not a guard: it is left undone, and says so instead of looking silent
+      expect(res.stderr).toContain("the 'jira' adapter does not declare 'get-parent', so no parent was looked for to roll up")
+      expect(adapterCalls(sandbox).filter((call) => call.startsWith('get-parent'))).toEqual([])
+    })
+
+    // The guard of a bundled ticket fails closed: it refuses when it cannot read the parent, and says that the adapter was never asked
+    it('says why the guard of a bundled-PR ticket could not read its parent when the adapter does not declare get-parent', async () => {
+      sandbox = await lacking('get-parent')
+
+      const res = await runCli(['update-status', '42', 'Done'], sandbox, { FAKE_STATUS: 'AI Testing', FAKE_LABELS: 'complexity: low\nnature:bundled-pr' })
+
+      expect(res.code).not.toBe(0)
+      expect(res.stderr).toContain('unable to verify that bundled-PR ticket #42 is a native child issue')
+      expect(res.stderr).toContain("The 'jira' adapter does not declare 'get-parent', so it was not asked")
+      expect(moves(sandbox)).toEqual([])
+      expect(adapterCalls(sandbox).filter((call) => call.startsWith('get-parent'))).toEqual([])
+    })
+
+    it.each([
+      ['get-labels', 'In progress', 'the SRS, complexity and nature guards read the labels'],
+      ['status', 'In progress', 'the nature guard reads the status the ticket is in'],
+      ['get-issue-type', 'AI testing', 'the guard that keeps an Epic out of testing reads the type'],
+      ['get-issue-type', 'In review', 'the guard that keeps an Epic out of review reads the type'],
+      ['list-incomplete-children', 'Done', 'the children guard reads the children']
+    ])('refuses the move when %s is missing and the guard of %s would be skipped (%s)', async (missing, target) => {
+      sandbox = await lacking(missing)
+
+      const res = await runCli(['update-status', '42', target], sandbox, { FAKE_LABELS: 'complexity: low' })
+
+      expect(res.code).toBe(2)
+      expect(res.stderr).toContain(`The 'jira' adapter does not declare '${missing}'`)
+      expect(res.stderr).toContain('update-status')
+      expect(adapterCalls(sandbox)).toEqual([])
+    })
+
+    it('does not refuse a move for a command that only the guards of another target read: get-issue-type, to In progress', async () => {
+      sandbox = await lacking('get-issue-type')
+
+      const res = await runCli(['update-status', '42', 'In progress'], sandbox, { FAKE_LABELS: 'complexity: low' })
+
+      expect(res.code).toBe(0)
+      expect(moves(sandbox)).toEqual(['update-status 42 In progress'])
+    })
+
+    it('refuses a pull request command whose Epic check would be skipped without get-issue-type', async () => {
+      sandbox = await buildSandbox({ capabilities: coreContract({ without: ['get-issue-type'], keep: { 'pull-request': ['create-pr'] } }) })
+
+      const res = await runCli(['create-pr', '42', '--draft'], sandbox)
+
+      expect(res.code).toBe(2)
+      expect(res.stderr).toContain("The 'jira' adapter does not declare 'get-issue-type'")
+      expect(adapterCalls(sandbox)).toEqual([])
+    })
+
+    it('refuses the transitions of the drafting lifecycle when get-labels is missing, since they read the labels to know which one applies', async () => {
+      sandbox = await lacking('get-labels')
+
+      const res = await runCli(['transition-drafting', '42', 'done'], sandbox)
+
+      expect(res.code).toBe(2)
+      expect(res.stderr).toContain("The 'jira' adapter does not declare 'get-labels'")
+      expect(adapterCalls(sandbox)).toEqual([])
+    })
+
+    it('is refused per command, not as a missing contract, when it declares a contract with no command at all', async () => {
+      sandbox = await buildSandbox({ capabilities: { contract: 1, commands: [], optional: {} } })
+
+      const res = await runCli(['status', '42'], sandbox)
+
+      expect(res.code).toBe(2)
+      expect(res.stderr).toContain("does not declare 'status'")
       expect(adapterCalls(sandbox)).toEqual([])
     })
 
@@ -197,6 +314,52 @@ describe('workflow-cli.sh — the board adapter contract (#1503)', () => {
       expect(res.stderr).toContain('contract 2')
       expect(res.stderr).toContain('reads contract 1')
       expect(adapterCalls(sandbox)).toEqual([])
+    })
+  })
+
+  // Every command that is not core is a capability the adapter declares, and the one place that sends it asks first: the command is refused
+  // alone, with exit 2, and the adapter that declares the core keeps answering the rest.
+  describe('an adapter that declares the core and nothing else', () => {
+    beforeEach(async () => {
+      sandbox = await buildSandbox({ capabilities: coreContract() })
+    })
+
+    it.each([
+      ['create-ticket', ['create-ticket', 'task', 'A title']],
+      ['create-subtask', ['create-subtask', '7', 'A child']],
+      ['create-epic', ['create-epic', 'A feature']],
+      ['add-to-project', ['add-to-project', '42']],
+      ['list', ['list']],
+      ['inspect-srs-tickets', ['inspect-srs-tickets']],
+      ['link-subtask', ['link-subtask', '7', '42']],
+      ['unlink-subtask', ['unlink-subtask', '7', '42']],
+      ['get-ticket', ['get-ticket', '42']],
+      ['edit-ticket', ['edit-ticket', '42', '--title', 'x']],
+      ['comment', ['comment', '42', '-']],
+      ['set-complexity', ['retag', '42', 'low']]
+    ])('refuses %s alone, with exit 2, naming it, and sends it nothing', async (command, args) => {
+      const res = await runCli(args, sandbox)
+
+      expect(res.code).toBe(2)
+      expect(res.stderr).toContain(`'${command}'`)
+      expect(adapterCalls(sandbox)).toEqual([])
+    })
+
+    it('keeps answering what it declares: the same adapter answers `status` and moves a ticket', async () => {
+      const read = await runCli(['status', '42'], sandbox)
+      const moved = await runCli(['update-status', '42', 'In progress'], sandbox, { FAKE_LABELS: 'complexity: low' })
+
+      expect(read.code).toBe(0)
+      expect(moved.code).toBe(0)
+    })
+
+    it('routes the command once the adapter declares the capability that holds it', async () => {
+      await rm(sandbox.dir, { recursive: true, force: true })
+      sandbox = await buildSandbox({ capabilities: coreContract({ keep: { ticket: ['create-ticket'] } }) })
+
+      await runCli(['create-ticket', 'task', 'A title'], sandbox)
+
+      expect(adapterCalls(sandbox)).toEqual(['create-ticket task A title'])
     })
   })
 
@@ -336,6 +499,52 @@ describe('workflow-cli.sh — the board adapter contract (#1503)', () => {
       expect(res.code).toBe(1)
       expect(res.stderr).toContain("Tool skill for 'none' not found")
       expect(res.stderr).not.toContain('contract')
+    })
+  })
+
+  // detect-complexity.sh used to call the adapter itself, whatever it declared: an adapter that could not answer `get-ticket` scored as an empty title
+  describe('detect-complexity.sh', () => {
+    // SF_DETECT_COMPLEXITY_UNDER_TEST runs the spec against another copy of the script (an older one, to see it fail)
+    const DETECT = process.env.SF_DETECT_COMPLEXITY_UNDER_TEST ?? path.resolve(__dirname, '../../../../.claude/skills/sf-workflow/scripts/detect-complexity.sh')
+    const detect = async (env: NodeJS.ProcessEnv = {}) => {
+      try {
+        const { stdout, stderr } = await execFileP(BASH, [DETECT, '42'], { cwd: sandbox.dir, env: { ...process.env, PWD: sandbox.dir, ...env } })
+        return { stdout, stderr, code: 0 }
+      } catch (err) {
+        const e = err as NodeJS.ErrnoException & { stdout?: string; stderr?: string; code?: number }
+        return { stdout: e.stdout ?? '', stderr: e.stderr ?? '', code: typeof e.code === 'number' ? e.code : 1 }
+      }
+    }
+
+    it('fails visibly, with exit 2 and the missing command named, when the adapter does not declare get-ticket', async () => {
+      sandbox = await buildSandbox({ capabilities: coreContract() })
+
+      const res = await detect()
+
+      expect(res.code).toBe(2)
+      expect(res.stderr).toContain("'get-ticket'")
+      expect(res.stdout).not.toContain('Suggested Complexity')
+      expect(adapterCalls(sandbox)).toEqual([])
+    })
+
+    it('fails visibly, naming the tool and the command, when the adapter answers with no title', async () => {
+      sandbox = await buildSandbox({ capabilities: coreContract({ keep: { ticket: ['get-ticket'] } }) })
+
+      const res = await detect({ FAKE_TICKET_UNTITLED: '1' })
+
+      expect(res.code).toBe(2)
+      expect(res.stderr).toContain("the 'jira' adapter answered `get-ticket 42` with no `Title:` line")
+      expect(res.stdout).not.toContain('Suggested Complexity')
+    })
+
+    it('scores the ticket of an adapter that declares get-ticket', async () => {
+      sandbox = await buildSandbox({ capabilities: coreContract({ keep: { ticket: ['get-ticket'] } }) })
+
+      const res = await detect()
+
+      expect(res.code).toBe(0)
+      expect(res.stdout).toContain('Suggested Complexity')
+      expect(adapterCalls(sandbox)).toEqual(['get-ticket 42'])
     })
   })
 

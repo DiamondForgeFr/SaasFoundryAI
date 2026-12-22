@@ -4348,16 +4348,18 @@ ${MILESTONE_ACK_MARKER} released with ${open} open — ${acknowledge}" >/dev/nul
 #
 # An adapter that lacks a command used to answer "Unknown command" with exit 1, which is also the exit code of a failed
 # read, and the guards of workflow-cli.sh let a failed read through: on a tool without `get-labels` they were absent.
-# workflow-cli.sh now asks this command once and refuses, with exit 2, an adapter that does not answer it, one that does
-# not declare every required command, and any command the adapter does not declare. See .claude/docs/exit-codes.md.
+# workflow-cli.sh now asks this command once and refuses, with exit 2, an adapter that does not answer it or whose
+# contract it cannot read, and any command the adapter does not declare, that command alone. See .claude/docs/exit-codes.md.
 #
 #   contract   the version of this declaration; workflow-cli.sh reads one version and refuses another
-#   commands   the required core: the commands the workflow layer calls without asking, the guards read through them
-#   optional   capabilities, each with the commands it adds; an adapter that declares none of them is still a board
+#   commands   the core: the commands the guards and rules of workflow-cli.sh read through. One an adapter lacks refuses the
+#              commands whose guards read it, naming it, and nothing else
+#   optional   capabilities, each with the commands it adds; every other command is declared here, and is asked for by the
+#              one place that sends it
 #
 # Local on purpose: no .saasfoundry.json, no gh, no network, so that being offline never reads as "no contract". It
-# always prints JSON (--json is accepted for symmetry with the other reads). A spec keeps this list equal to the
-# commands of the usage below and to what workflow-cli.sh requires.
+# always prints JSON (--json is accepted for symmetry with the other reads). A spec keeps `commands` equal to the core of
+# workflow-cli.sh (WF_CORE_COMMANDS) and every command declared here equal to a command of the usage below.
 cmd_capabilities() {
   local arg
   for arg in "$@"; do
@@ -4376,21 +4378,13 @@ cmd_capabilities() {
     "get-labels",
     "get-issue-type",
     "get-parent",
-    "list-incomplete-children",
-    "comment",
-    "create-ticket",
-    "create-subtask",
-    "create-epic",
-    "add-to-project",
-    "link-subtask",
-    "unlink-subtask",
-    "set-complexity",
-    "get-ticket",
-    "edit-ticket",
-    "inspect-srs-tickets",
-    "list"
+    "list-incomplete-children"
   ],
   "optional": {
+    "ticket": ["create-ticket", "create-subtask", "create-epic", "add-to-project", "get-ticket", "edit-ticket", "comment", "list"],
+    "complexity": ["set-complexity", "get-complexity"],
+    "hierarchy": ["link-subtask", "unlink-subtask"],
+    "srs": ["inspect-srs-tickets"],
     "milestone": ["milestone"],
     "ui": ["set-ui", "clear-ui", "record-ui-validation", "get-ui-validation"],
     "label": ["ensure-label"],
@@ -4414,7 +4408,7 @@ print_usage() {
   echo ""
   echo "Available commands:"
   echo "  help | --help | -h                       Print this usage"
-  echo "  capabilities [--json]                    The contract this adapter declares: its version, the required commands and the optional"
+  echo "  capabilities [--json]                    The contract this adapter declares: its version, its core commands and the optional"
   echo "                                           capabilities (what workflow-cli.sh reads once; local, it asks neither gh nor the network)"
   echo "  create-ticket <story|task|issue> <title> [--body-file <f>] [--complexity <c>] [--nature <n>] [--milestone <m>] [--ui]"
   echo "                [--internal | --drafting <new|update>]"

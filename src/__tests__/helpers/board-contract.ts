@@ -32,13 +32,21 @@ export function githubContract(): BoardContract {
   return github
 }
 
-/** The contract of an adapter that implements the required commands and the optional capabilities named, and nothing else. */
+/**
+ * The contract of an adapter that implements the core and the optional capabilities named in `keep`, and nothing else; `without` leaves
+ * commands out of either.
+ */
 export function declaredContract({ keep = [], without = [], contract }: { keep?: string[]; without?: string[]; contract?: number } = {}): BoardContract {
   const real = githubContract()
+  const prune = (commands: string[]): string[] => commands.filter((command) => !without.includes(command))
   return {
     contract: contract ?? real.contract,
-    commands: real.commands.filter((command) => !without.includes(command)),
-    optional: Object.fromEntries(Object.entries(real.optional).filter(([capability]) => keep.includes(capability)))
+    commands: prune(real.commands),
+    optional: Object.fromEntries(
+      Object.entries(real.optional)
+        .filter(([capability]) => keep.includes(capability))
+        .map(([capability, commands]) => [capability, prune(commands)])
+    )
   }
 }
 
