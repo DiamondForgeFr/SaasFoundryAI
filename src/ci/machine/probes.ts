@@ -113,7 +113,12 @@ export const MACOS_PROBES: readonly Probe[] = [
   { id: 'vmstat', command: 'vm_stat', what: 'the free memory', slow: false },
   { id: 'disk', command: DISK_COMMAND, what: 'the size and the free space of the root and of the home directory', slow: false },
   { id: 'processes', command: PS_MACOS, what: 'the names of the running processes and their use (never their arguments, which can hold secrets)', slow: false },
-  { id: 'listening', command: 'netstat -anv -p tcp', what: 'the TCP connections, of which only the listening ports are kept', slow: false },
+  {
+    id: 'listening',
+    command: 'netstat -anL',
+    what: 'the TCP ports that listen (the queue of each listening socket and its local address: no connection, no remote address, no process)',
+    slow: false
+  },
   ...sharedHostingProbes(HOST_PROCS_MACOS).filter((probe) => HOSTING_COMMON_IDS.includes(probe.id)),
   DOCKER_PROBE
 ]
@@ -178,7 +183,7 @@ const ALLOWED_FORMS: readonly RegExp[] = [
   /^sar -q -i 3600 -f "\$f"$/,
   /^sysctl -n (hw\.logicalcpu|hw\.memsize|vm\.loadavg)$/,
   /^vm_stat$/,
-  /^netstat -anv -p tcp$/,
+  /^netstat -anL$/,
   /^test -[ed] \/[A-Za-z0-9_./-]+$/,
   /^test -f "\$f"$/,
   /^ls -d \/[A-Za-z0-9_./*-]+$/,

@@ -365,13 +365,16 @@ export function parseListeningLinux(frame: Frame | undefined): ListeningPorts | 
   return portsOf(lines(frame).map((line) => (line.trim().startsWith('LISTEN') ? portFrom(line.trim().split(/\s+/)[3], ':') : null)))
 }
 
-/** `netstat -anv -p tcp` on macOS: the rows that say LISTEN, whose fourth field is `*.80` or `127.0.0.1.631`. */
+/**
+ * `netstat -anL` on macOS: the queue of each listening socket (`0/0/128`) and its local address (`*.80`, `127.0.0.1.631`, `::1.631`), the port following the
+ * last dot. A row is these two fields and nothing else: the title, the header and anything that is not a queue are not read.
+ */
 export function parseListeningMac(frame: Frame | undefined): ListeningPorts | null {
   if (frame === undefined || stateOf(frame) !== 'ok') return null
   return portsOf(
     lines(frame).map((line) => {
       const fields = line.trim().split(/\s+/)
-      return /^tcp/.test(fields[0] ?? '') && fields.includes('LISTEN') ? portFrom(fields[3], '.') : null
+      return fields.length === 2 && /^[0-9]{1,10}\/[0-9]{1,10}\/[0-9]{1,10}$/.test(fields[0]) ? portFrom(fields[1], '.') : null
     })
   )
 }

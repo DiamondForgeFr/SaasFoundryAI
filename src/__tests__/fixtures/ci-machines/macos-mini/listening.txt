@@ -1,6 +1,5 @@
-Active Internet connections (including servers)
-Proto Recv-Q Send-Q  Local Address          Foreign Address        (state)      rhiwat shiwat    pid   epid state  options
-tcp4       0      0  127.0.0.1.5432         *.*                    LISTEN       131072 131072    512      0 0x0100 0x00000006
-tcp6       0      0  *.22                   *.*                    LISTEN       131072 131072      1      0 0x0100 0x00000006
-tcp4       0      0  *.22                   *.*                    LISTEN       131072 131072      1      0 0x0100 0x00000006
-tcp4       0      0  192.0.2.10.22          198.51.100.7.50122     ESTABLISHED  131768 132432    610      0 0x0102 0x00000008
+Current listen queue sizes (qlen/incqlen/maxqlen)
+Listen         Local Address
+0/0/128        127.0.0.1.5432
+0/0/128        *.22
+0/0/128        *.22
