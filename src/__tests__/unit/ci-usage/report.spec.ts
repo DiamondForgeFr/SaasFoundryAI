@@ -1,7 +1,7 @@
 import { readCiResources } from '../../../ci/resources'
+import { usagePeriod } from '../../../ci/usage-core'
 import type { ExecutorReading, ExecutorUsage } from '../../../ci/usage-executor'
 import type { ForgeJob, ForgeReading } from '../../../ci/usage-forge'
-import { usagePeriod } from '../../../ci/usage-period'
 import { buildUsageReport, PRE_JOB_STEP_NAME, skippedByPreJob, whereRan } from '../../../ci/usage-report'
 import { MACHINES_CI } from '../../helpers/report-sandbox'
 

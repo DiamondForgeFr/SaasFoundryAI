@@ -1,11 +1,10 @@
 import { readProjectManifest } from './placement-record'
 import { readPushRepository, type GhRunner } from './repo-context'
 import { readCiResources } from './resources'
+import { usagePeriod } from './usage-core'
 import { executorJournalPath, readExecutorJournal, type ExecutorReading } from './usage-executor'
 import { ghRunnerIn, readForgeJobs, type ForgeReading } from './usage-forge'
-import { usagePeriod } from './usage-period'
-import { buildUsageReport, type UsageReport } from './usage-report'
-import { usageJson, usageLines } from './usage-view'
+import { buildUsageReport, usageJson, usageLines, type UsageReport } from './usage-report'
 import { issueLines } from './placement-view'
 
 /**

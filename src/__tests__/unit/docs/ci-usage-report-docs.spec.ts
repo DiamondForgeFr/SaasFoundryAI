@@ -4,11 +4,10 @@ import { resolve } from 'node:path'
 import chalk from 'chalk'
 
 import { readCiResources } from '../../../ci/resources'
+import { usagePeriod } from '../../../ci/usage-core'
 import { EXECUTOR_EVENT_TYPES, EXECUTOR_EVENT_VERSION, EXECUTOR_JOURNAL_FILE, type ExecutorReading } from '../../../ci/usage-executor'
 import { FORGE_MAX_REQUESTS, FORGE_RERUN_DAYS, FORGE_SEARCH_CAP, type ForgeJob, type ForgeReading } from '../../../ci/usage-forge'
-import { usagePeriod } from '../../../ci/usage-period'
-import { buildUsageReport, PRE_JOB_STEP_NAME, USAGE_REPORT_VERSION } from '../../../ci/usage-report'
-import { usageLines } from '../../../ci/usage-view'
+import { buildUsageReport, PRE_JOB_STEP_NAME, usageLines, USAGE_REPORT_VERSION } from '../../../ci/usage-report'
 import { MACHINES_CI } from '../../helpers/report-sandbox'
 
 // #1424 (FR-CIP-009) — `sf ci report` is documented where a person looks for it, in English and in French: the page of `sf ci`. The page and the code

@@ -1,11 +1,10 @@
 import chalk from 'chalk'
 
 import { readCiResources } from '../../../ci/resources'
+import { usagePeriod } from '../../../ci/usage-core'
 import type { ExecutorReading, ExecutorUsage } from '../../../ci/usage-executor'
 import type { ForgeJob, ForgeReading } from '../../../ci/usage-forge'
-import { usagePeriod } from '../../../ci/usage-period'
-import { buildUsageReport, PRE_JOB_STEP_NAME } from '../../../ci/usage-report'
-import { usageJson, usageLines } from '../../../ci/usage-view'
+import { buildUsageReport, PRE_JOB_STEP_NAME, usageJson, usageLines } from '../../../ci/usage-report'
 import { MACHINES_CI } from '../../helpers/report-sandbox'
 
 // #1424 (FR-CIP-009) — what `sf ci report` prints: the machines with their hours and their commitments, what is unavailable said as unavailable, and a
