@@ -19,6 +19,7 @@ import { assessHosting } from '../../../ci/machine/hosting'
 import { emptyCensus, type ServiceCensus } from '../../../ci/machine/parse'
 import { checkReadOnly } from '../../../ci/machine/probes'
 import { createSshRunner, remoteCommand, type SpawnFunction } from '../../../ci/machine/remote'
+import type { WindowStatus } from '../../../ci/machine/sampling'
 import { countingFactory, fakeMachine, NONCE, type FakeMachineOptions } from './fake-machine'
 
 /**
@@ -176,6 +177,7 @@ describe('a virtual server', () => {
       maxMemoryGb: 2.5,
       maxDiskGb: 24,
       window: { days: ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'], from: '23:00', to: '06:00', measured: true },
+      windowStatus: 'measured',
       lowPriority: true,
       maxLoadPerCore: report.proposal?.maxLoadPerCore,
       notes: []
@@ -194,7 +196,62 @@ describe('a virtual server', () => {
     const report = reportOf((await run('linux-vps', { overrides: { sysstat: { text: '', exit: 1 } } })).outcome)
     expect(report.history).toBeNull()
     expect(report.proposal?.window).toMatchObject({ from: '20:00', to: '07:00', measured: false })
-    expect(report.questions.map((question) => question.id)).toContain('quiet-hours')
+    expect(report.proposal?.windowStatus).toBe('default-no-history')
+    const question = report.questions.find((entry) => entry.id === 'quiet-hours')
+    expect(question?.why).toBe('No history of its load could be read, so the proposed window is a default and was not measured.')
+  })
+
+  // The hours of a history that sysstat kept, one row an hour, on a four-core machine: `load` is the load per core of each hour, `null` an hour without a row.
+  const sysstatOf = (perCore: (hour: number) => number | null): string => {
+    const rows = Array.from({ length: 24 }, (_unused, hour) => {
+      const value = perCore(hour)
+      const load = value === null ? null : (value * 4).toFixed(2)
+      return load === null ? null : `${String(hour).padStart(2, '0')}:00:01            1       299      ${load}      ${load}      ${load}         0`
+    })
+    return [
+      'Linux 5.15.0-91-generic (vps-demo) \t2026-12-20 \t_x86_64_\t(4 CPU)',
+      '',
+      '00:00:01        runq-sz  plist-sz   ldavg-1   ldavg-5  ldavg-15   blocked',
+      ...rows.filter((row) => row !== null),
+      ''
+    ].join('\n')
+  }
+
+  describe('the quiet window, said as it is', () => {
+    it('says none was found, and proposes no window, when the machine kept a day of history in which it is never quiet for four hours', async () => {
+      const report = reportOf((await run('linux-vps', { overrides: { sysstat: { text: sysstatOf((hour) => (hour % 3 === 0 ? 0.05 : 0.8)) } } })).outcome)
+      expect(report.history?.days).toBe(1)
+      expect(report.proposal?.window).toBeNull()
+      expect(report.proposal?.windowStatus).toBe('none-found')
+      expect(report.proposal?.notes.some((note) => /never quiet for four hours/.test(note))).toBe(true)
+      expect(proposedCommitment(report.proposal as Proposal).windows).toBeUndefined()
+      // the question does not claim there is no history: there is one, and it holds no quiet stretch
+      const question = report.questions.find((entry) => entry.id === 'quiet-hours')
+      expect(question?.why).toBe('Its load history has no stretch of four quiet hours in a row, so no window is proposed: if there is one, only you know it.')
+      expect(question?.why).not.toMatch(/no history/i)
+    })
+
+    it('does not call a gap in the history a busy hour: with half the day missing it says the history is too little, and proposes the default as a default', async () => {
+      const report = reportOf((await run('linux-vps', { overrides: { sysstat: { text: sysstatOf((hour) => (hour < 12 ? 0.8 : null)) } } })).outcome)
+      expect(report.proposal?.windowStatus).toBe('default-too-little')
+      expect(report.proposal?.window).toMatchObject({ from: '20:00', to: '07:00', measured: false })
+      expect(report.questions.find((entry) => entry.id === 'quiet-hours')?.why).toBe(
+        'It kept too little history of its load to find a quiet stretch (under twelve hours, or not the whole day), so the proposed window is a default and was not measured.'
+      )
+    })
+
+    it('needs no window, and asks no question about one, when every hour was quiet', async () => {
+      const report = reportOf((await run('linux-vps', { overrides: { sysstat: { text: sysstatOf(() => 0.05) } } })).outcome)
+      expect(report.proposal?.windowStatus).toBe('not-needed')
+      expect(report.proposal?.window).toBeNull()
+      expect(report.questions.map((question) => question.id)).not.toContain('quiet-hours')
+    })
+
+    it('asks no question about a window that was measured', async () => {
+      const report = reportOf((await run('linux-vps')).outcome)
+      expect(report.proposal?.windowStatus).toBe('measured')
+      expect(report.questions.map((question) => question.id)).not.toContain('quiet-hours')
+    })
   })
 
   it('proposes a default window when sysstat is not installed at all', async () => {
@@ -464,7 +521,7 @@ describe('the proposal', () => {
   })
 
   it("leaves out of the commitment what was not proposed, and never carries a time zone or a protected site, which are the developer's answers", () => {
-    const proposal: Proposal = { maxCores: null, maxMemoryGb: null, maxDiskGb: null, window: null, lowPriority: true, maxLoadPerCore: null, notes: [] }
+    const proposal: Proposal = { maxCores: null, maxMemoryGb: null, maxDiskGb: null, window: null, windowStatus: 'none-found', lowPriority: true, maxLoadPerCore: null, notes: [] }
     expect(proposedCommitment(proposal)).toEqual({ lowPriority: true })
     const full = proposedCommitment(propose(input()))
     expect(Object.keys(full)).not.toContain('timezone')
@@ -488,20 +545,23 @@ describe('the questions', () => {
     expect(questions.find((question) => question.id === 'protect-sites')?.why).toContain('nginx, apache')
   })
 
-  it('asks when the machine is quiet only when the window was not measured', () => {
-    const proposal = (measured: boolean | null): Proposal => ({
+  it('asks when the machine is quiet only when the window was not measured, or none was found', () => {
+    const proposal = (windowStatus: WindowStatus): Proposal => ({
       maxCores: 1,
       maxMemoryGb: 1,
       maxDiskGb: 1,
-      window: measured === null ? null : { days: ['mon'], from: '00:00', to: '06:00', measured },
+      window: windowStatus === 'not-needed' || windowStatus === 'none-found' ? null : { days: ['mon'], from: '00:00', to: '06:00', measured: windowStatus === 'measured' },
+      windowStatus,
       lowPriority: false,
       maxLoadPerCore: 0.5,
       notes: []
     })
     const ids = (value: Proposal | null) => questionsFor({ ...vps, verdict: 'vps-or-dedicated' }, census([]), value).map((question) => question.id)
-    expect(ids(proposal(false))).toContain('quiet-hours')
-    expect(ids(proposal(true))).not.toContain('quiet-hours')
-    expect(ids(proposal(null))).not.toContain('quiet-hours')
+    expect(ids(proposal('default-no-history'))).toContain('quiet-hours')
+    expect(ids(proposal('default-too-little'))).toContain('quiet-hours')
+    expect(ids(proposal('none-found'))).toContain('quiet-hours')
+    expect(ids(proposal('measured'))).not.toContain('quiet-hours')
+    expect(ids(proposal('not-needed'))).not.toContain('quiet-hours')
     expect(ids(null)).not.toContain('quiet-hours')
   })
 

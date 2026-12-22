@@ -4,6 +4,7 @@ import {
   DEFAULT_WINDOW_MINUTES,
   hourlyProfile,
   MAX_SAMPLES,
+  MIN_MEASURED_HOURS,
   MIN_QUIET_HOURS,
   percentile,
   planSampling,
@@ -134,38 +135,61 @@ describe('the quiet window of a machine', () => {
 
   it('proposes the longest run of quiet hours, wrapping past midnight, as a measured window', () => {
     const busy = (hour: number) => (hour >= 6 && hour < 23 ? 0.6 : 0.1)
-    expect(proposeWindow(profileOf(busy))).toEqual({ days: ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'], from: '23:00', to: '06:00', measured: true })
+    expect(proposeWindow(profileOf(busy))).toEqual({
+      status: 'measured',
+      window: { days: ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'], from: '23:00', to: '06:00', measured: true }
+    })
   })
 
   it('takes the longest of two quiet runs', () => {
     const profile = profileOf((hour) => (hour >= 1 && hour < 4 ? 0.1 : hour >= 10 && hour < 17 ? 0.1 : 0.9))
-    expect(proposeWindow(profile)).toMatchObject({ from: '10:00', to: '17:00', measured: true })
+    expect(proposeWindow(profile)).toMatchObject({ status: 'measured', window: { from: '10:00', to: '17:00', measured: true } })
   })
 
   it('counts an hour at the threshold as quiet', () => {
     const profile = profileOf((hour) => (hour < 6 ? QUIET_LOAD_PER_CORE : 0.9))
-    expect(proposeWindow(profile)).toMatchObject({ from: '00:00', to: '06:00', measured: true })
+    expect(proposeWindow(profile)).toMatchObject({ status: 'measured', window: { from: '00:00', to: '06:00', measured: true } })
   })
 
-  it('proposes no window when the machine is quiet at every hour', () => {
-    expect(proposeWindow(profileOf(() => 0.05))).toBeNull()
+  it('proposes no window when the machine is quiet at every hour, and says it needs none', () => {
+    expect(proposeWindow(profileOf(() => 0.05))).toEqual({ status: 'not-needed', window: null })
   })
 
-  it('falls back to the default, said not to be measured, when no stretch is long enough', () => {
+  // A history that is long enough to say, and that never has four quiet hours in a row, says the machine has no quiet stretch. Proposing the default night
+  // there would put the jobs on a machine that was measured busy at that hour, under the label "a default": it proposes nothing, and says none was found.
+  it('proposes no window, and says none was found, when the history is long enough and has no quiet stretch', () => {
     const profile = profileOf((hour) => (hour >= 2 && hour < 2 + (MIN_QUIET_HOURS - 1) ? 0.1 : 0.9))
-    expect(proposeWindow(profile)).toEqual({ ...DEFAULT_WINDOW, days: [...DEFAULT_WINDOW.days] })
+    expect(proposeWindow(profile)).toEqual({ status: 'none-found', window: null })
+    expect(proposeWindow(profileOf(() => 0.9))).toEqual({ status: 'none-found', window: null })
+  })
+
+  it('falls back to the default, said not to be measured, when the history holds too few hours to say', () => {
+    const proposal = proposeWindow(profileOf((hour) => (hour < 8 ? 0.1 : null)))
+    expect(proposal).toEqual({ status: 'default-too-little', window: { ...DEFAULT_WINDOW, days: [...DEFAULT_WINDOW.days] } })
     expect(DEFAULT_WINDOW).toMatchObject({ from: '20:00', to: '07:00', measured: false })
   })
 
-  it('falls back to the default when the history holds too few hours to say, or none', () => {
-    expect(proposeWindow(profileOf((hour) => (hour < 8 ? 0.1 : null)))).toMatchObject({ measured: false })
-    expect(proposeWindow(null)).toMatchObject({ measured: false })
+  it('falls back to the default, said not to be measured, when the machine kept no history', () => {
+    expect(proposeWindow(null)).toEqual({ status: 'default-no-history', window: { ...DEFAULT_WINDOW, days: [...DEFAULT_WINDOW.days] } })
   })
 
   it('does not share the days of the default between its callers', () => {
     const first = proposeWindow(null)
-    first?.days.pop()
-    expect(proposeWindow(null)?.days).toHaveLength(7)
+    first.window?.days.pop()
+    expect(proposeWindow(null).window?.days).toHaveLength(7)
     expect(DEFAULT_WINDOW.days).toHaveLength(7)
+  })
+
+  it('says none was found only when every hour of the day was measured: a gap in the history is not a busy hour', () => {
+    expect(MIN_MEASURED_HOURS).toBe(12)
+    // eleven busy hours are too little to say anything; twelve busy hours and twelve that were never measured may hide the quiet stretch
+    expect(proposeWindow(profileOf((hour) => (hour < MIN_MEASURED_HOURS - 1 ? 0.9 : null))).status).toBe('default-too-little')
+    expect(proposeWindow(profileOf((hour) => (hour < MIN_MEASURED_HOURS ? 0.9 : null))).status).toBe('default-too-little')
+    expect(proposeWindow(profileOf(() => 0.9)).status).toBe('none-found')
+  })
+
+  it('measures a window from a partial history only when it holds at least half a day', () => {
+    expect(proposeWindow(profileOf((hour) => (hour < 8 ? 0.1 : null))).status).toBe('default-too-little')
+    expect(proposeWindow(profileOf((hour) => (hour < 12 ? 0.1 : null)))).toMatchObject({ status: 'measured', window: { from: '00:00', to: '12:00', measured: true } })
   })
 })
