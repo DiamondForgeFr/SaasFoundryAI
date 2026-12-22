@@ -30,7 +30,8 @@ describe.each([
     heading: '## Definitions',
     github: 'docs/workflow/github-integration.md',
     guide: 'docs/guide/impact-aware-validation.md',
-    link: '/cli/sf-ci#definitions'
+    link: '/cli/sf-ci#definitions',
+    words: { unread: 'treated as public', poll: 'every 30 seconds', link: 'symbolic link' }
   },
   {
     name: 'the French CLI page of sf ci',
@@ -38,9 +39,10 @@ describe.each([
     heading: '## Définitions',
     github: 'docs/fr/workflow/github-integration.md',
     guide: 'docs/fr/guide/impact-aware-validation.md',
-    link: '/fr/cli/sf-ci#definitions'
+    link: '/fr/cli/sf-ci#definitions',
+    words: { unread: 'traitée comme publique', poll: 'toutes les 30 secondes', link: 'lien symbolique' }
   }
-])('$name', ({ file, heading, github, guide, link }) => {
+])('$name', ({ file, heading, github, guide, link, words }) => {
   const page = read(file)
   const text = flat(file)
 
@@ -63,6 +65,18 @@ describe.each([
 
   it('says what never leaves GitHub-hosted runners, and what a self-hosted runner is refused for', () => {
     for (const word of ['workflow_dispatch', 'merge queue', 'self-hosted', '`.molten/project.json`']) expect(text).toContain(word)
+  })
+
+  // what the review of the first delivery asked the pages to say (#1419): the lines are the ones of the code, so the page and the command cannot part
+  it('says what the generation does not trust: an unread visibility, the status anyone can post, the jobs the list leaves out, a link', () => {
+    expect(text).toContain(words.unread)
+    expect(text).toContain(words.poll)
+    expect(text).toContain('`statuses: write`')
+    expect(text).toContain('`sf workflow set-local-ci --from-molten`')
+    expect(text).toContain('"lentMachine": true')
+    expect(text).toContain(words.link)
+    expect(text).toContain('Apply these template updates now?')
+    expect(text).toContain('`sf ci generate --dry-run`')
   })
 
   it('shows the output of the command: the example is what it prints for a project on this computer', async () => {
