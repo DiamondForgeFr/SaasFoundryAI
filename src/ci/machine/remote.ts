@@ -26,14 +26,27 @@ export const isSshAlias = (value: unknown): value is string => typeof value === 
 export const SSH_ALIAS_RULE = 'an SSH alias starts with a letter or a digit and holds only letters, digits, ".", "_", "@" and "-" (at most 253 characters)'
 
 /**
- * The options of every session. `BatchMode` makes `ssh` fail instead of asking for a password or accepting an unknown host key (the developer
- * connects once by hand), nothing is forwarded (agent, display, ports), no local command runs, and a session that stops answering ends. `-T` asks for no
- * terminal, so that a login banner or a prompt of the machine cannot sit between the output and the parser.
+ * The options of every session. `BatchMode` makes `ssh` fail instead of asking for a password, nothing is forwarded (agent, display, ports), no local
+ * command runs, and a session that stops answering ends. `-T` asks for no terminal, so that a login banner or a prompt of the machine cannot sit between
+ * the output and the parser.
+ *
+ * The host key is not left to the file of the developer, which a command-line option beats: `StrictHostKeyChecking=yes` ends the session on a key that is
+ * unknown or has changed (the developer connects once by hand, which records it), whatever `~/.ssh/config` says (`accept-new`, `no`), and
+ * `UpdateHostKeys=no` stops the session from adding keys to the known hosts file. `ControlMaster=no` and `ControlPath=none` keep it from sharing, or
+ * leaving behind, a multiplexed connection that a `Host *` block of the configuration asks for.
  */
 export const SSH_FIXED_OPTIONS: readonly string[] = [
   '-T',
   '-o',
   'BatchMode=yes',
+  '-o',
+  'StrictHostKeyChecking=yes',
+  '-o',
+  'UpdateHostKeys=no',
+  '-o',
+  'ControlMaster=no',
+  '-o',
+  'ControlPath=none',
   '-o',
   'ConnectTimeout=10',
   '-o',

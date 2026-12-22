@@ -1,6 +1,9 @@
 import { spawnSync } from 'node:child_process'
 import type { ChildProcess } from 'node:child_process'
 import { EventEmitter } from 'node:events'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 
 import { factsScript, identifyScript } from '../../../ci/machine/probes'
 import {
@@ -125,6 +128,53 @@ describe('the arguments of ssh', () => {
     expect(options).toMatch(/ConnectTimeout=\d+/)
     expect(options).toMatch(/ServerAliveInterval=\d+/)
     expect(options).not.toMatch(/StrictHostKeyChecking=(no|accept-new)|UserKnownHostsFile|-A\b|-X\b|-L\b|-R\b|-D\b|-t\b/)
+  })
+
+  it('says, whatever the configuration of the developer says, that an unknown or changed host key ends the session and is never learned', () => {
+    expect(SSH_FIXED_OPTIONS).toContain('StrictHostKeyChecking=yes')
+    expect(SSH_FIXED_OPTIONS).toContain('UpdateHostKeys=no')
+  })
+
+  it('shares no connection with another session, and leaves no socket behind', () => {
+    expect(SSH_FIXED_OPTIONS).toContain('ControlMaster=no')
+    expect(SSH_FIXED_OPTIONS).toContain('ControlPath=none')
+  })
+
+  // The promise of the analysis (a host key is never accepted on its own) must not depend on the file of the developer: `Host * / StrictHostKeyChecking
+  // no` or `UpdateHostKeys yes` or `ControlMaster auto` in `~/.ssh/config` would otherwise win over the defaults. `ssh -G` prints the options a
+  // connection would use after reading a configuration, and opens none: it is run here on an invented alias of a documentation address, with a
+  // configuration written for the spec that asks for everything the options above forbid.
+  const sshAvailable = process.platform !== 'win32' && spawnSync('ssh', ['-V']).error === undefined
+  const withSsh = sshAvailable ? it : it.skip
+  withSsh('overrides a configuration that accepts any host key, learns new ones and shares a connection', () => {
+    const directory = mkdtempSync(join(tmpdir(), 'sf-ssh-'))
+    try {
+      const configuration = join(directory, 'config')
+      writeFileSync(
+        configuration,
+        ['Host lent.example', '  HostName 192.0.2.10', '  StrictHostKeyChecking no', '  UpdateHostKeys yes', '  SendEnv LANG LC_*', '  ControlMaster auto', '  ControlPath /tmp/sf-spec-%C', ''].join(
+          '\n'
+        )
+      )
+      const printed = spawnSync('ssh', ['-G', '-F', configuration, ...SSH_FIXED_OPTIONS, '--', 'lent.example'], { encoding: 'utf8' })
+      expect(printed.status).toBe(0)
+      const effective = new Map(
+        printed.stdout
+          .split('\n')
+          .map((line) => line.split(' '))
+          .map(([key, ...value]) => [key, value.join(' ')] as const)
+      )
+      expect(effective.get('stricthostkeychecking')).toBe('true')
+      expect(effective.get('updatehostkeys')).toBe('false')
+      expect(effective.get('controlmaster')).toBe('false')
+      expect(effective.has('controlpath')).toBe(false)
+      expect(effective.get('batchmode')).toBe('yes')
+      expect(effective.get('forwardagent')).toBe('no')
+      // what the configuration sends is not stopped here, and does not need to be: the script fixes its own locale (`REMOTE_LOCALE`)
+      expect(printed.stdout).toContain('sendenv LC_*')
+    } finally {
+      rmSync(directory, { recursive: true, force: true })
+    }
   })
 
   it('wraps the script for /bin/sh, so that the login shell of the account does not read it', () => {
