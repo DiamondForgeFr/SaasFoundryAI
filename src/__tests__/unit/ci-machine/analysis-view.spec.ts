@@ -95,7 +95,7 @@ describe('the text of a virtual server', () => {
 
   it('says that nothing of the usual was found when a Docker daemon answers and lists no container', async () => {
     const quiet = {
-      overrides: { processes: { text: 'systemd 0.0 0.1\n' }, services: { text: 'ssh.service loaded active running x\n' }, docker: { text: '' } }
+      overrides: { processes: { text: '0.0 0.1 systemd\n' }, services: { text: 'ssh.service loaded active running x\n' }, docker: { text: '' } }
     }
     const text = analysisLines(await outcomeOf('linux-vps', quiet)).join('\n')
     expect(text).toContain('Docker: 0 running')
@@ -240,7 +240,7 @@ describe('hostile output never reaches a report', () => {
     overrides: {
       identify: { text: `Linux 5.15.0${ESC}[31m x86_64\n` },
       processes: {
-        text: [`${INJECTION} 0.0 0.0`, `evil${BIDI_OVERRIDE}gpj.exe 0.0 0.0`, `${ESC}[31mred 0.0 0.0`, `nginx${NUL} 0.0 0.0`, 'nginx 0.0 0.0', ''].join('\n')
+        text: [`0.0 0.0 ${INJECTION}`, `0.0 0.0 evil${BIDI_OVERRIDE}gpj.exe`, `0.0 0.0 ${ESC}[31mred`, `0.0 0.0 nginx${NUL}`, '0.0 0.0 nginx', ''].join('\n')
       },
       services: { text: [`${INJECTION}.service loaded active running ${INJECTION}`, 'nginx.service loaded active running x', ''].join('\n') },
       docker: { text: [INJECTION, `img${BIDI_OVERRIDE}gpj`, `${ESC}[1mbold`, 'ok/image:1', ''].join('\n') },

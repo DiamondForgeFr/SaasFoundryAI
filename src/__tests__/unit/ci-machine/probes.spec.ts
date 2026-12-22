@@ -77,7 +77,8 @@ describe('the catalogue of probes', () => {
 
   it('reads the names of processes, never their arguments (which can hold secrets)', () => {
     const ps = [...LINUX_PROBES, ...MACOS_PROBES].filter((probe) => probe.id === 'processes').map((probe) => probe.command)
-    expect(ps).toEqual(['ps -eo comm=,pcpu=,pmem=', 'ps -axo comm=,pcpu=,pmem='])
+    // the name is the last column: macOS cuts a name to 16 characters when another column follows it
+    expect(ps).toEqual(['ps -eo pcpu=,pmem=,comm=', 'ps -axo pcpu=,pmem=,comm='])
     expect(ps.join(' ')).not.toMatch(/\b(args|command|cmd)\b|aux|-ef|-f\b/)
   })
 
@@ -159,7 +160,8 @@ describe('the read-only check', () => {
     ['a command substitution', 'echo $(id)'],
     ['a backtick substitution', 'echo `id`'],
     ['a variable expansion with braces', 'echo ${HOME}'],
-    ['a pipe', 'ps -eo comm=,pcpu=,pmem= | sh'],
+    ['a pipe', 'ps -eo pcpu=,pmem=,comm= | sh'],
+    ['ps with the name before the numbers, which macOS cuts at 16 characters', 'ps -axo comm=,pcpu=,pmem='],
     ['a pipe to a file reader', 'cat /proc/loadavg | head -n 1'],
     ['ps aux, which carries arguments', 'ps aux'],
     ['ps with arguments', 'ps -eo args='],

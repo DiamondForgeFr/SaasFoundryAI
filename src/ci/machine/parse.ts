@@ -297,8 +297,9 @@ function censusOf(names: ReadonlyArray<string | null>): ServiceCensus {
 const baseName = (command: string): string => command.slice(command.lastIndexOf('/') + 1)
 
 /**
- * `ps -eo comm=,pcpu=,pmem=`: the name of a process then two numbers. The numbers are read from the right, so a name that holds a space (some do)
- * stays whole, and a line whose last two fields are not numbers is unreadable. The name is a command, never its arguments.
+ * `ps -eo pcpu=,pmem=,comm=`: two numbers then the name of a process. The numbers are read from the left, so the name is the rest of the line: whole
+ * (macOS cuts a name to 16 characters when another column follows it), and a name that holds a space (some do) stays in one piece. A line whose first
+ * two fields are not numbers is unreadable. The name is a command, never its arguments.
  */
 export function parseProcesses(frame: Frame | undefined): ServiceCensus | null {
   if (frame === undefined || stateOf(frame) !== 'ok') return null
@@ -306,8 +307,8 @@ export function parseProcesses(frame: Frame | undefined): ServiceCensus | null {
     .filter((line) => line.trim() !== '')
     .map((line) => {
       const fields = line.trim().split(/\s+/)
-      if (fields.length < 3 || decimal(fields[fields.length - 1], 10_000) === null || decimal(fields[fields.length - 2], 100_000) === null) return null
-      const name = baseName(fields.slice(0, -2).join(' '))
+      if (fields.length < 3 || decimal(fields[0], 100_000) === null || decimal(fields[1], 10_000) === null) return null
+      const name = baseName(fields.slice(2).join(' '))
       // a name of a shape that no program of the vocabulary has is a process like any other: counted, never named
       return /^[A-Za-z0-9._+-]{1,64}$/.test(name) ? name : 'unnamed'
     })

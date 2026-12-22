@@ -215,7 +215,7 @@ describe('a virtual server', () => {
     const report = reportOf(
       (
         await run('linux-vps', {
-          overrides: { processes: { text: 'systemd 0.0 0.1\nsshd 0.0 0.1\n' }, services: { text: 'ssh.service loaded active running x\n' }, docker: null, listening: { text: '' } }
+          overrides: { processes: { text: '0.0 0.1 systemd\n0.0 0.1 sshd\n' }, services: { text: 'ssh.service loaded active running x\n' }, docker: null, listening: { text: '' } }
         })
       ).outcome
     )

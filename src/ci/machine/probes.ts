@@ -48,6 +48,13 @@ export const IDENTIFY_PROBE: Probe = { id: 'identify', command: 'uname -srm', wh
 /** The home directory and the root, the two filesystems a CI job writes to. */
 const DISK_COMMAND = 'df -Pk / "$HOME"'
 
+/**
+ * The processes, with the name **last**: on macOS `ps` cuts a name to 16 characters when another column follows it (`/opt/homebrew/opt` for a daemon
+ * started by its full path), so a name that is not the last column is lost. The two numbers come first and are read from the left (`parse.ts`).
+ */
+const PS_LINUX = 'ps -eo pcpu=,pmem=,comm='
+const PS_MACOS = 'ps -axo pcpu=,pmem=,comm='
+
 const SHARED_HOSTING_PROBES: readonly Probe[] = [
   { id: 'host-cpanel', command: 'test -e /usr/local/cpanel', what: 'whether cPanel is installed', slow: false },
   { id: 'host-plesk', command: 'test -e /usr/local/psa', what: 'whether Plesk is installed', slow: false },
@@ -68,7 +75,7 @@ export const LINUX_PROBES: readonly Probe[] = [
   { id: 'nproc-all', command: 'nproc --all', what: 'the number of cores the machine has', slow: false },
   { id: 'meminfo', command: 'head -n 5 /proc/meminfo', what: 'the total, free and available memory', slow: false },
   { id: 'disk', command: DISK_COMMAND, what: 'the size and the free space of the root and of the home directory', slow: false },
-  { id: 'processes', command: 'ps -eo comm=,pcpu=,pmem=', what: 'the names of the running processes and their use (never their arguments, which can hold secrets)', slow: false },
+  { id: 'processes', command: PS_LINUX, what: 'the names of the running processes and their use (never their arguments, which can hold secrets)', slow: false },
   { id: 'listening', command: 'ss -ltnH', what: 'the TCP ports that listen (no process name)', slow: false },
   ...SHARED_HOSTING_PROBES,
   { id: 'services', command: 'systemctl list-units --type=service --state=running --no-pager --plain --no-legend', what: 'the services that run', slow: true },
@@ -87,7 +94,7 @@ export const MACOS_PROBES: readonly Probe[] = [
   { id: 'memsize', command: 'sysctl -n hw.memsize', what: 'the total memory', slow: false },
   { id: 'vmstat', command: 'vm_stat', what: 'the free memory', slow: false },
   { id: 'disk', command: DISK_COMMAND, what: 'the size and the free space of the root and of the home directory', slow: false },
-  { id: 'processes', command: 'ps -axo comm=,pcpu=,pmem=', what: 'the names of the running processes and their use (never their arguments, which can hold secrets)', slow: false },
+  { id: 'processes', command: PS_MACOS, what: 'the names of the running processes and their use (never their arguments, which can hold secrets)', slow: false },
   { id: 'listening', command: 'netstat -anv -p tcp', what: 'the TCP connections, of which only the listening ports are kept', slow: false },
   ...SHARED_HOSTING_PROBES.filter((probe) => HOSTING_COMMON_IDS.includes(probe.id)),
   { id: 'docker', command: 'docker ps --format "{{.Image}}"', what: 'the images of the running Docker containers (when Docker answers)', slow: true },
@@ -138,7 +145,7 @@ export function plannedCommands(platform: ProbePlatform, plan: SamplingPlan): st
 
 /**
  * The only forms a command of a script may take. Each is matched against the whole command, so that an argument or a flag that is not listed makes
- * the command refused: `ps` is only ever `comm=,pcpu=,pmem=`, `systemctl` is only ever `list-units`, `docker` is only ever `ps` with a format, `sar`
+ * the command refused: `ps` is only ever `pcpu=,pmem=,comm=`, `systemctl` is only ever `list-units`, `docker` is only ever `ps` with a format, `sar`
  * never takes `-o`, `sysctl` never takes `-w`, and nothing writes, starts, stops or installs.
  */
 const ALLOWED_FORMS: readonly RegExp[] = [
@@ -147,7 +154,7 @@ const ALLOWED_FORMS: readonly RegExp[] = [
   /^cat \/proc\/loadavg$/,
   /^head -n 5 \/proc\/meminfo$/,
   /^df -Pk \/ "\$HOME"$/,
-  /^ps -(eo|axo) comm=,pcpu=,pmem=$/,
+  /^ps -(eo|axo) pcpu=,pmem=,comm=$/,
   /^systemctl list-units --type=service --state=running --no-pager --plain --no-legend$/,
   /^ss -ltnH$/,
   /^(docker|podman) ps --format "\{\{\.Image\}\}"$/,
