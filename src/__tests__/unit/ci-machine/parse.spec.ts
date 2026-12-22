@@ -293,6 +293,31 @@ describe('memory and disk', () => {
     const row = '/dev/a 1000000 400000 600000 40% /x\n'
     expect(parseDisks(frameFrom(`h\n${row.repeat(10)}`))).toHaveLength(2)
   })
+
+  // `df -Pk / "$HOME"` exits 1 when `$HOME` cannot be read (an account whose home does not exist, a directory it may not enter) and still prints the row of
+  // `/`: that row is valid, and discarding it for the status of the other path threw away the one disk figure the machine had given.
+  describe('when df fails on one of its two paths', () => {
+    const header = 'Filesystem 1024-blocks Used Available Capacity Mounted on\n'
+    const root = '/dev/a 82045092 31457280 50587812 39% /\n'
+
+    it('keeps the valid row of the root', () => {
+      expect(parseDisks(frameFrom(`${header}${root}`, 1))).toEqual([{ where: 'root', sizeGb: 78.24, freeGb: 48.24, usedPercent: 39 }])
+    })
+
+    it('keeps both rows when df failed for another reason but printed both', () => {
+      expect(parseDisks(frameFrom(`${header}${root}/dev/b 1000000 400000 600000 40% /home\n`, 1))).toHaveLength(2)
+    })
+
+    it('does not take a lone row of another mount point for the root', () => {
+      expect(parseDisks(frameFrom(`${header}/dev/b 1000000 400000 600000 40% /home\n`, 1))).toEqual([])
+    })
+
+    it('reads nothing when df is not there, or printed no row', () => {
+      expect(parseDisks(frameFrom(`${header}${root}`, 127))).toEqual([])
+      expect(parseDisks(frameFrom(header, 1))).toEqual([])
+      expect(parseDisks(frameFrom('', 1))).toEqual([])
+    })
+  })
 })
 
 describe('what runs', () => {

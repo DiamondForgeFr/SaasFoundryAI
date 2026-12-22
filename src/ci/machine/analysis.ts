@@ -63,8 +63,12 @@ export type AnalysisOutcome =
   | { status: 'unsupported'; system: 'windows' | 'other'; message: string }
   | { status: 'done' | 'interrupted'; report: AnalysisReport }
 
-/** The probes that are not read, and why: absent is a fact about the machine (no Docker), the others are about the run. */
-export type NotReadReason = 'absent' | 'failed' | 'interrupted' | 'missing' | 'unreadable'
+/**
+ * The probes that are not read, and why: absent is a fact about the machine (no Docker), the others are about the run. `truncated` is a probe whose
+ * output went past the cap and was cut, so that what was counted from it is a minimum; `partial` is one that failed after it had printed part of what
+ * it was asked (`df`, for one of its two paths).
+ */
+export type NotReadReason = 'absent' | 'failed' | 'interrupted' | 'missing' | 'unreadable' | 'truncated' | 'partial'
 
 export interface Question {
   id: 'terms' | 'dedicated-or-shared' | 'protect-sites' | 'secrets' | 'quiet-hours'
@@ -232,14 +236,23 @@ interface NotReadInputs {
 function notRead(platform: ProbePlatform, frames: readonly Frame[], read: NotReadInputs): Array<{ id: string; why: NotReadReason }> {
   const out: Array<{ id: string; why: NotReadReason }> = []
   for (const probe of probesOf(platform)) {
+    const frame = frameOf(frames, probe.id)
+    const state = stateOf(frame)
+    // output past the cap was cut: the counts, the ports and the names read from it are a minimum, and the report must not present them as the whole
+    if (frame?.truncated === true) {
+      out.push({ id: probe.id, why: 'truncated' })
+      continue
+    }
     if (probe.id.startsWith('host-')) {
-      const state = stateOf(frameOf(frames, probe.id))
       if (state === 'missing' || state === 'interrupted') out.push({ id: probe.id, why: state })
       continue
     }
-    const state = stateOf(frameOf(frames, probe.id))
     if (state === 'missing' || state === 'interrupted') {
       out.push({ id: probe.id, why: state })
+      continue
+    }
+    if (state === 'failed' && probe.id === 'disk' && read.disks.length > 0) {
+      out.push({ id: probe.id, why: 'partial' })
       continue
     }
     if (state === 'absent' || state === 'failed') {
