@@ -67,6 +67,13 @@ const HOST_PROCS_LINUX: Probe = {
 }
 const HOST_PROCS_MACOS: Probe = { id: 'host-procs', command: 'ulimit -u', what: 'the number of processes the account may run', slow: false }
 
+/**
+ * The containers Docker runs. Podman is deliberately not asked: the first `podman ps` of a rootless account creates its storage (`~/.local/share/containers`,
+ * a runtime directory) and leaves a pause process behind, which is a change to the machine. A running Podman container has a `conmon` process, which the
+ * process list already shows (`parse.ts`).
+ */
+const DOCKER_PROBE: Probe = { id: 'docker', command: 'docker ps --format "{{.Image}}"', what: 'the images of the running Docker containers (when Docker answers)', slow: true }
+
 const sharedHostingProbes = (hostProcs: Probe): readonly Probe[] => [
   { id: 'host-cpanel', command: 'test -e /usr/local/cpanel', what: 'whether cPanel is installed', slow: false },
   { id: 'host-plesk', command: 'test -e /usr/local/psa', what: 'whether Plesk is installed', slow: false },
@@ -91,8 +98,7 @@ export const LINUX_PROBES: readonly Probe[] = [
   { id: 'listening', command: 'ss -ltnH', what: 'the TCP ports that listen (no process name)', slow: false },
   ...sharedHostingProbes(HOST_PROCS_LINUX),
   { id: 'services', command: 'systemctl list-units --type=service --state=running --no-pager --plain --no-legend', what: 'the services that run', slow: true },
-  { id: 'docker', command: 'docker ps --format "{{.Image}}"', what: 'the images of the running Docker containers (when Docker answers)', slow: true },
-  { id: 'podman', command: 'podman ps --format "{{.Image}}"', what: 'the images of the running Podman containers (when Podman answers)', slow: true },
+  DOCKER_PROBE,
   {
     id: 'sysstat',
     command: 'for f in /var/log/sa/sa[0-3][0-9] /var/log/sysstat/sa[0-3][0-9]; do test -f "$f" && sar -q -i 3600 -f "$f"; done',
@@ -109,8 +115,7 @@ export const MACOS_PROBES: readonly Probe[] = [
   { id: 'processes', command: PS_MACOS, what: 'the names of the running processes and their use (never their arguments, which can hold secrets)', slow: false },
   { id: 'listening', command: 'netstat -anv -p tcp', what: 'the TCP connections, of which only the listening ports are kept', slow: false },
   ...sharedHostingProbes(HOST_PROCS_MACOS).filter((probe) => HOSTING_COMMON_IDS.includes(probe.id)),
-  { id: 'docker', command: 'docker ps --format "{{.Image}}"', what: 'the images of the running Docker containers (when Docker answers)', slow: true },
-  { id: 'podman', command: 'podman ps --format "{{.Image}}"', what: 'the images of the running Podman containers (when Podman answers)', slow: true }
+  DOCKER_PROBE
 ]
 
 /** What one sample of the load reads: the same line, in the form each system gives it. */
@@ -169,7 +174,7 @@ const ALLOWED_FORMS: readonly RegExp[] = [
   /^ps -(eo|axo) pcpu=,pmem=,comm=$/,
   /^systemctl list-units --type=service --state=running --no-pager --plain --no-legend$/,
   /^ss -ltnH$/,
-  /^(docker|podman) ps --format "\{\{\.Image\}\}"$/,
+  /^docker ps --format "\{\{\.Image\}\}"$/,
   /^sar -q -i 3600 -f "\$f"$/,
   /^sysctl -n (hw\.logicalcpu|hw\.memsize|vm\.loadavg)$/,
   /^vm_stat$/,

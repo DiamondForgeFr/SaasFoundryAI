@@ -44,7 +44,6 @@ export function loadScenario(name: string): Scenario {
     'listening',
     'services',
     'docker',
-    'podman',
     'sysstat',
     'host-cpanel',
     'host-plesk',

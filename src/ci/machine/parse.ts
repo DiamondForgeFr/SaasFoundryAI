@@ -262,9 +262,14 @@ export interface ServiceCensus {
   other: number
   /** Lines that were not a process or a service of the shape the probe gives. */
   unreadable: number
+  /**
+   * How many `conmon` processes run: the monitor that Podman and CRI-O start for each container they run. Their daemon is never asked (the first
+   * `podman ps` of a rootless account creates its storage and leaves a process behind), so this is how their containers are seen.
+   */
+  containerMonitors: number
 }
 
-export const emptyCensus = (): ServiceCensus => ({ found: { webServer: [], database: [], container: [], runtime: [] }, other: 0, unreadable: 0 })
+export const emptyCensus = (): ServiceCensus => ({ found: { webServer: [], database: [], container: [], runtime: [] }, other: 0, unreadable: 0, containerMonitors: 0 })
 
 /** Merges what a process list and a service list found: the same name once, the counts of what is outside the vocabulary the larger of the two. */
 export function mergeCensus(...censuses: ServiceCensus[]): ServiceCensus {
@@ -272,6 +277,7 @@ export function mergeCensus(...censuses: ServiceCensus[]): ServiceCensus {
   for (const category of SERVICE_CATEGORIES) merged.found[category] = [...new Set(censuses.flatMap((census) => census.found[category]))].sort()
   merged.other = Math.max(0, ...censuses.map((census) => census.other))
   merged.unreadable = Math.max(0, ...censuses.map((census) => census.unreadable))
+  merged.containerMonitors = Math.max(0, ...censuses.map((census) => census.containerMonitors))
   return merged
 }
 
@@ -283,6 +289,7 @@ function censusOf(names: ReadonlyArray<string | null>): ServiceCensus {
       census.unreadable += 1
       continue
     }
+    if (name === 'conmon') census.containerMonitors += 1
     const known = categorize(name)
     if (known === null) census.other += 1
     else if (!seen.has(known.name)) {
@@ -375,8 +382,9 @@ export interface ContainerReading {
 }
 
 /**
- * `docker ps --format "{{.Image}}"` or the same for Podman: one image per running container. A missing command (127) is "absent"; a command that
- * ran and failed, which is a permission that is refused or a daemon that is not there, is "unreadable": a fact about the machine, not a failure.
+ * `docker ps --format "{{.Image}}"`: one image per running container. A missing command (127) is "absent"; a command that ran and failed, which is a
+ * permission that is refused or a daemon that is not there, is "unreadable": a fact about the machine, not a failure. Podman is not asked (see
+ * `ServiceCensus.containerMonitors`).
  */
 export function parseContainers(frame: Frame | undefined): ContainerReading {
   const none = { count: 0, images: [], otherImages: 0 }
