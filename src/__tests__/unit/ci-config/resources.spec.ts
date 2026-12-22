@@ -1,17 +1,22 @@
 import {
+  CI_COMMITMENT_KEYS,
   CI_MACHINE_KEYS,
   CI_MACHINE_LABEL_MAX_LENGTH,
   CI_MACHINE_LABEL_PATTERN,
   CI_MACHINE_VIAS,
   CI_MACHINE_VIA_DEFAULT,
+  CI_PROTECT_KEYS,
   CI_RESERVED_RESOURCE_IDS,
   CI_RESOURCE_GITHUB,
   CI_RESOURCE_LOCAL,
   declaredResourceIds,
   isMachineLabel,
   isReservedResourceId,
-  readCiResources
+  isTimeZone,
+  readCiResources,
+  windowCovers
 } from '../../../ci/resources'
+import type { CiDay, CiWindow } from '../../../types'
 
 // #1415 (FR-CIP-001, AC-4) — the resources a project declares: GitHub, this computer, and the machines a developer lends, named by a label that
 // says which machine and never where it is. The reader never throws, and a machine that does not hold is left out and reported.
@@ -463,5 +468,376 @@ describe('readCiResources — a block that does not hold', () => {
     ]) {
       expect(() => read(value)).not.toThrow()
     }
+  })
+})
+
+// #1420 (FR-CIP-006, DS-CIP-004) — what the onboarding of a machine records beside the caps: the time zone the windows are written in, the load per
+// core above which no job starts, and the sites to protect with their response-time threshold. Each key is optional with a default equal to what held
+// before it, the flat names shipped by #1415 stay, and a site is named by a label because its URL resolves to the machine.
+describe('the commitment of a machine — a time zone, a load threshold and the sites to protect (#1420)', () => {
+  const committed = (value: unknown) => read(machines(machine({ commitment: value })))
+  const secret = 'value-that-must-not-be-echoed-0123456789'
+
+  it('lists the keys of a commitment and of a protected site, the shipped flat names first and in the order the schema holds them', () => {
+    expect(CI_COMMITMENT_KEYS).toEqual(['maxCores', 'maxMemoryGb', 'maxDiskGb', 'windows', 'timezone', 'lowPriority', 'maxLoadPerCore', 'protect'])
+    expect(CI_PROTECT_KEYS).toEqual(['label', 'maxResponseMs'])
+    // whenBusy (D9) is not decided: it is a key this release does not know
+    expect(CI_COMMITMENT_KEYS).not.toContain('whenBusy')
+  })
+
+  it('reads a commitment with everything at once, and carries each new key as it was written', () => {
+    const value = {
+      maxCores: 4,
+      maxMemoryGb: 8,
+      maxDiskGb: 40,
+      windows: [{ days: ['fri'], from: '20:00', to: '07:00' }],
+      timezone: 'Europe/Paris',
+      lowPriority: true,
+      maxLoadPerCore: 0.7,
+      protect: [
+        { label: 'blog', maxResponseMs: 800 },
+        { label: 'shop_2', maxResponseMs: 50 }
+      ]
+    }
+    const reading = committed(value)
+    expect(reading.issues).toEqual([])
+    expect(reading.machines[0].commitment).toEqual(value)
+  })
+
+  it('reads each new key without the others, and a commitment with none of them as it was read before them', () => {
+    expect(committed({ timezone: 'UTC' }).machines[0].commitment).toEqual({ timezone: 'UTC' })
+    expect(committed({ maxLoadPerCore: 2 }).machines[0].commitment).toEqual({ maxLoadPerCore: 2 })
+    expect(committed({ protect: [{ label: 'blog', maxResponseMs: 800 }] }).machines[0].commitment).toEqual({ protect: [{ label: 'blog', maxResponseMs: 800 }] })
+    const before = { maxCores: 4, maxMemoryGb: 8, maxDiskGb: 40, windows: [{ days: ['mon', 'tue'], from: '20:00', to: '07:00' }], lowPriority: true }
+    const reading = committed(before)
+    expect(reading.issues).toEqual([])
+    expect(reading.machines[0].commitment).toEqual(before)
+    for (const key of ['timezone', 'maxLoadPerCore', 'protect']) expect(key in reading.machines[0].commitment!).toBe(false)
+  })
+
+  describe('a time zone', () => {
+    it.each(['UTC', 'Europe/Paris', 'America/New_York', 'Asia/Kolkata', 'America/Argentina/Buenos_Aires', 'America/Port-au-Prince', 'Pacific/Auckland', 'US/Pacific', 'Etc/GMT+5'])(
+      'is read as %s: a name in daily use is never dropped for being absent from a list of the runtime',
+      (zone) => {
+        expect(isTimeZone(zone)).toBe(true)
+        expect(committed({ timezone: zone }).machines[0].commitment).toEqual({ timezone: zone })
+      }
+    )
+
+    it.each([
+      ['an empty name', ''],
+      ['a name that is not a zone', 'Mars/Olympus_Mons'],
+      ['a city with no region', 'Paris'],
+      ['a name with a space', 'Europe/Paris '],
+      ['a name that starts with a space', ' Europe/Paris'],
+      ['a name that ends with a line break', 'Europe/Paris\n'],
+      ['a name with an empty part', 'Europe//Paris'],
+      ['a name that ends with a slash', 'Europe/'],
+      ['a name that starts with a slash', '/Paris'],
+      ['a name of four parts', 'America/Argentina/Buenos_Aires/Extra'],
+      ['an offset', 'UTC+1'],
+      ['an offset written as a zone', 'GMT+01:00'],
+      ['a legacy name with digits in its first part', 'EST5EDT'],
+      ['a name that only differs by its case', 'europe/paris'],
+      ['a name in capitals', 'EUROPE/PARIS'],
+      ['utc in lowercase', 'utc'],
+      ['a name of 65 characters', `Europe/${'a'.repeat(58)}`],
+      ['an address', '10.0.0.1'],
+      ['a host name', 'ci.example.com'],
+      ['a shell fragment', 'Europe/Paris;rm']
+    ])('is refused when it is %s', (_name, zone) => {
+      expect(isTimeZone(zone)).toBe(false)
+      const reading = committed({ timezone: zone })
+      expect(reading.machines).toEqual([])
+      expect(reading.issues).toEqual([
+        expect.objectContaining({
+          path: 'ci.resources.machines[0].commitment.timezone',
+          issue: expect.stringContaining('which is not an IANA time zone name such as Europe/Paris'),
+          remediation: expect.stringContaining('the windows then follow the clock of the machine')
+        })
+      ])
+    })
+
+    it.each([[7], [null], [true], [['UTC']], [{ zone: 'UTC' }]])('is refused when it is %p, and drops the machine', (zone) => {
+      expect(isTimeZone(zone)).toBe(false)
+      const reading = committed({ timezone: zone })
+      expect(reading.machines).toEqual([])
+      expect(reading.issues[0].path).toBe('ci.resources.machines[0].commitment.timezone')
+    })
+  })
+
+  describe('a load threshold', () => {
+    it.each([0.01, 0.7, 1, 4, 16])('reads %s per core', (value) => {
+      expect(committed({ maxLoadPerCore: value }).machines[0].commitment).toEqual({ maxLoadPerCore: value })
+    })
+
+    it.each([[0], [-1], [16.01], [100], ['0.7'], [null], [true], [Infinity], [[0.7]]])('drops a machine whose maxLoadPerCore is %p, never half-read', (value) => {
+      const reading = committed({ maxCores: 2, maxLoadPerCore: value })
+      expect(reading.machines).toEqual([])
+      expect(reading.issues).toEqual([
+        expect.objectContaining({
+          path: 'ci.resources.machines[0].commitment.maxLoadPerCore',
+          issue: expect.stringContaining('which is not a number above 0 and at most 16: this machine is not used')
+        })
+      ])
+    })
+  })
+
+  describe('the sites to protect', () => {
+    const sites = (...list: unknown[]) => committed({ protect: list })
+
+    it('reads the sites in the order they are written, each with its label and its threshold, at the bounds', () => {
+      const reading = sites({ label: 'b', maxResponseMs: 60000 }, { label: 'a', maxResponseMs: 50 }, { label: 'A1_b-c', maxResponseMs: 800 })
+      expect(reading.issues).toEqual([])
+      expect(reading.machines[0].commitment?.protect).toEqual([
+        { label: 'b', maxResponseMs: 60000 },
+        { label: 'a', maxResponseMs: 50 },
+        { label: 'A1_b-c', maxResponseMs: 800 }
+      ])
+    })
+
+    it.each([
+      ['a list that is empty', []],
+      ['a string', 'blog'],
+      ['an object', { label: 'blog', maxResponseMs: 800 }],
+      ['null', null],
+      ['a number', 3]
+    ])('drops a machine whose protect is %s', (_name, protect) => {
+      const reading = committed({ protect })
+      expect(reading.machines).toEqual([])
+      expect(reading.issues).toEqual([
+        expect.objectContaining({ path: 'ci.resources.machines[0].commitment.protect', issue: expect.stringContaining('which is not a list of at least one protected site: this machine is not used') })
+      ])
+    })
+
+    it.each([
+      ['a string', 'blog'],
+      ['null', null],
+      ['a number', 3],
+      ['a list', []]
+    ])('drops a machine with a protected site that is %s', (_name, site) => {
+      const reading = sites({ label: 'ok', maxResponseMs: 800 }, site)
+      expect(reading.machines).toEqual([])
+      expect(reading.issues).toEqual([
+        expect.objectContaining({ path: 'ci.resources.machines[0].commitment.protect[1]', issue: expect.stringContaining('which is not an object: this machine is not used') })
+      ])
+    })
+
+    it.each(['blog.example.com', '10.0.0.1', 'https://blog.example.com', '12345', '', 'mon blog', 'blog--x', 'a'.repeat(33), 7, null])(
+      'drops a machine with a site labelled %p, and says what a label is',
+      (label) => {
+        const reading = sites({ label, maxResponseMs: 800 })
+        expect(reading.machines).toEqual([])
+        expect(reading.issues).toHaveLength(1)
+        expect(reading.issues[0].path).toBe('ci.resources.machines[0].commitment.protect[0].label')
+        expect(reading.issues[0].issue).toContain('which is not a site label (at most 32 letters and digits, joined by one "_" or "-", and not only digits): this machine is not used')
+        expect(reading.issues[0].remediation).toContain('A label never locates a site: no dot, no address.')
+      }
+    )
+
+    it('drops a machine with a site that has no label, and one that names a site twice whatever the case', () => {
+      const missing = sites({ maxResponseMs: 800 })
+      expect(missing.machines).toEqual([])
+      expect(missing.issues).toEqual([
+        expect.objectContaining({ path: 'ci.resources.machines[0].commitment.protect[0].label', issue: expect.stringContaining('label is missing: this machine is not used') })
+      ])
+      const twice = sites({ label: 'blog', maxResponseMs: 800 }, { label: 'BLOG', maxResponseMs: 500 })
+      expect(twice.machines).toEqual([])
+      expect(twice.issues).toEqual([
+        expect.objectContaining({
+          path: 'ci.resources.machines[0].commitment.protect[1].label',
+          issue: expect.stringContaining('which another protected site already has (labels are compared without regard to case)')
+        })
+      ])
+    })
+
+    it('lets two machines name a site of the same label: the sites of one machine are a list of their own', () => {
+      const reading = read(
+        machines(machine({ label: 'a', commitment: { protect: [{ label: 'blog', maxResponseMs: 800 }] } }), machine({ label: 'b', commitment: { protect: [{ label: 'blog', maxResponseMs: 500 }] } }))
+      )
+      expect(reading.issues).toEqual([])
+      expect(reading.machines.map((one) => one.commitment?.protect)).toEqual([[{ label: 'blog', maxResponseMs: 800 }], [{ label: 'blog', maxResponseMs: 500 }]])
+    })
+
+    it.each([
+      ['below the lower bound', 49],
+      ['zero', 0],
+      ['negative', -800],
+      ['above the upper bound', 60001],
+      ['a fraction', 800.5],
+      ['a string', '800'],
+      ['null', null],
+      ['a boolean', true],
+      ['infinite', Infinity]
+    ])('drops a machine with a threshold that is %s', (_name, maxResponseMs) => {
+      const reading = sites({ label: 'blog', maxResponseMs })
+      expect(reading.machines).toEqual([])
+      expect(reading.issues).toEqual([
+        expect.objectContaining({
+          path: 'ci.resources.machines[0].commitment.protect[0].maxResponseMs',
+          issue: expect.stringContaining('which is not a whole number of milliseconds from 50 to 60000: this machine is not used')
+        })
+      ])
+    })
+
+    it('drops a machine with a site that has no threshold', () => {
+      const reading = sites({ label: 'blog' })
+      expect(reading.machines).toEqual([])
+      expect(reading.issues[0].path).toBe('ci.resources.machines[0].commitment.protect[0].maxResponseMs')
+    })
+
+    // a site is named, never located: its URL resolves to the machine (NFR-CIP-001, the repository is public)
+    it.each(['url', 'host', 'hostname', 'address', 'endpoint', 'healthCheck', 'path', 'token', 'user', 'password'])(
+      'reports a protected site that carries %s: the key is named and its value never echoed, and the site is read without it',
+      (key) => {
+        const reading = sites({ label: 'blog', maxResponseMs: 800, [key]: secret })
+        expect(reading.machines[0].commitment?.protect).toEqual([{ label: 'blog', maxResponseMs: 800 }])
+        expect(reading.issues).toHaveLength(1)
+        expect(reading.issues[0]).toEqual(
+          expect.objectContaining({
+            path: `ci.resources.machines[0].commitment.protect[0].${key}`,
+            kind: 'key',
+            issue: expect.stringContaining(
+              `ci.resources.machines[0].commitment.protect[0] carries "${key}", which the manifest never holds (a protected site is named by a label with a threshold, it is not located): the key is ignored.`
+            ),
+            remediation: expect.stringContaining('resolves to the machine, so it stays on your computer, in the local configuration of this clone, never in the repository.')
+          })
+        )
+        expect(JSON.stringify(reading)).not.toContain(secret)
+      }
+    )
+
+    it('reports a key of a site that is dropped for another reason too, and keeps a control character of the key out of the message', () => {
+      const reading = sites({ label: 'blog.example.com', maxResponseMs: 800, '\u009burl': secret })
+      expect(reading.machines).toEqual([])
+      // plainText turns the control character into a "?": the key is still named, and the path holds nothing a terminal would act on
+      expect(reading.issues.map((issue) => issue.path).sort()).toEqual(['ci.resources.machines[0].commitment.protect[0].?url', 'ci.resources.machines[0].commitment.protect[0].label'].sort())
+      for (const issue of reading.issues) {
+        expect(JSON.stringify(issue)).not.toContain('\u009b')
+        expect(JSON.stringify(issue)).not.toContain(secret)
+      }
+    })
+
+    it('returns copies: the caller cannot change the manifest through the reading', () => {
+      const protect = [{ label: 'blog', maxResponseMs: 800 }]
+      const reading = read(machines(machine({ commitment: { protect } })))
+      reading.machines[0].commitment!.protect![0].maxResponseMs = 1
+      expect(protect).toEqual([{ label: 'blog', maxResponseMs: 800 }])
+    })
+  })
+
+  // D9 is not decided: whenBusy is no key of this release, so it is reported by its name and nothing else
+  it('reports a key of the commitment that a later release adds (whenBusy), by its name and never its value, and reads the rest', () => {
+    const reading = committed({ maxCores: 2, whenBusy: secret })
+    expect(reading.machines[0].commitment).toEqual({ maxCores: 2 })
+    expect(reading.issues).toEqual([expect.objectContaining({ path: 'ci.resources.machines[0].commitment.whenBusy', kind: 'key' })])
+    expect(JSON.stringify(reading)).not.toContain(secret)
+  })
+
+  it('reports a problem in the new keys of each of several machines and keeps the usable ones', () => {
+    const reading = read(
+      machines(
+        machine({ label: 'a', commitment: { timezone: 'Europe/Paris' } }),
+        machine({ label: 'b', commitment: { timezone: 'Nowhere/Land' } }),
+        machine({ label: 'c', commitment: { maxLoadPerCore: 0 } }),
+        machine({ label: 'd', commitment: { protect: [{ label: 'blog', maxResponseMs: 800 }] } })
+      )
+    )
+    expect(reading.machines.map((one) => one.label)).toEqual(['a', 'd'])
+    expect(reading.issues.map((issue) => issue.path)).toEqual(['ci.resources.machines[1].commitment.timezone', 'ci.resources.machines[2].commitment.maxLoadPerCore'])
+  })
+
+  it('never throws on what a hand edit can leave in the new keys', () => {
+    for (const commitment of [
+      { timezone: { a: 1 }, maxLoadPerCore: [], protect: [null, 3, {}, [], { label: {}, maxResponseMs: {} }] },
+      { protect: [{ label: 'a', maxResponseMs: 800, '\u0000': 1 }] },
+      { timezone: 'Europe/Paris', maxLoadPerCore: 0.5, protect: 'x' }
+    ]) {
+      expect(() => committed(commitment)).not.toThrow()
+    }
+  })
+})
+
+// #1420: a window belongs to the day it opens. The rule is the one the runner's gate, an executor and the views share, so it is pinned here once.
+describe('a window belongs to the day it opens (#1420)', () => {
+  const window = (days: CiDay[], from: string, to: string): CiWindow => ({ days, from, to })
+  const minutes = (time: string) => Number(time.slice(0, 2)) * 60 + Number(time.slice(3))
+  const covers = (windows: CiWindow[] | undefined, day: CiDay, time: string) => windowCovers(windows, day, minutes(time))
+
+  describe('fri 20:00-07:00, which crosses midnight', () => {
+    const friday = [window(['fri'], '20:00', '07:00')]
+
+    it.each([
+      ['fri', '20:00', true],
+      ['fri', '23:59', true],
+      ['sat', '00:00', true],
+      ['sat', '03:00', true],
+      ['sat', '06:59', true]
+    ] as const)('covers %s %s: the window opened on Friday', (day, time, expected) => {
+      expect(covers(friday, day, time)).toBe(expected)
+    })
+
+    it.each([
+      ['fri', '19:59'],
+      ['fri', '03:00'],
+      ['fri', '00:00'],
+      ['sat', '07:00'],
+      ['sat', '12:00'],
+      ['sat', '20:30'],
+      ['sun', '03:00'],
+      ['thu', '23:00'],
+      ['thu', '03:00']
+    ] as const)('does not cover %s %s: Friday morning is not the Thursday window, and Saturday night opens nothing', (day, time) => {
+      expect(covers(friday, day, time)).toBe(false)
+    })
+  })
+
+  it('opens on the day it is listed for, whatever the next day lists: sat 20:00-07:00 does not cover Saturday 03:00', () => {
+    const saturday = [window(['sat'], '20:00', '07:00')]
+    expect(covers(saturday, 'sat', '03:00')).toBe(false)
+    expect(covers(saturday, 'sat', '21:00')).toBe(true)
+    expect(covers(saturday, 'sun', '03:00')).toBe(true)
+  })
+
+  it('crosses the end of the week: sun 22:00-06:00 covers Monday 05:00, and mon 22:00-06:00 does not', () => {
+    expect(covers([window(['sun'], '22:00', '06:00')], 'mon', '05:00')).toBe(true)
+    expect(covers([window(['sun'], '22:00', '06:00')], 'sun', '05:00')).toBe(false)
+    expect(covers([window(['mon'], '22:00', '06:00')], 'mon', '05:00')).toBe(false)
+    expect(covers([window(['mon'], '22:00', '06:00')], 'tue', '05:00')).toBe(true)
+  })
+
+  it('keeps a window that does not cross midnight on its own day, `from` inside and `to` outside', () => {
+    const office = [window(['mon', 'tue'], '08:00', '12:00')]
+    expect(covers(office, 'mon', '08:00')).toBe(true)
+    expect(covers(office, 'mon', '11:59')).toBe(true)
+    expect(covers(office, 'mon', '12:00')).toBe(false)
+    expect(covers(office, 'mon', '07:59')).toBe(false)
+    expect(covers(office, 'wed', '09:00')).toBe(false)
+    expect(covers(office, 'tue', '23:00')).toBe(false)
+  })
+
+  it('takes the union of several windows', () => {
+    const windows = [window(['mon', 'tue', 'wed', 'thu', 'fri'], '20:00', '07:00'), window(['sat', 'sun'], '00:00', '23:59')]
+    expect(covers(windows, 'sat', '12:00')).toBe(true)
+    expect(covers(windows, 'mon', '03:00')).toBe(false)
+    expect(covers(windows, 'tue', '03:00')).toBe(true)
+    expect(covers(windows, 'sat', '03:00')).toBe(true)
+    expect(covers(windows, 'wed', '12:00')).toBe(false)
+  })
+
+  it('covers every moment of the week for a window of every day that crosses midnight, and any moment when there is no window', () => {
+    const always = [window(['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'], '22:00', '06:00')]
+    for (const day of ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'] as const) {
+      expect(covers(always, day, '23:00')).toBe(true)
+      expect(covers(always, day, '03:00')).toBe(true)
+      expect(covers(always, day, '12:00')).toBe(false)
+    }
+    expect(covers(undefined, 'wed', '12:00')).toBe(true)
+  })
+
+  it('reads the windows that the reader returns', () => {
+    const [lent] = read(machines(machine({ commitment: { windows: [{ days: ['fri'], from: '20:00', to: '07:00' }] } }))).machines
+    expect(windowCovers(lent.commitment?.windows, 'sat', 3 * 60)).toBe(true)
+    expect(windowCovers(lent.commitment?.windows, 'fri', 3 * 60)).toBe(false)
   })
 })
