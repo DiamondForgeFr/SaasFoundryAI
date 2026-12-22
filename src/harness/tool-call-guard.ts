@@ -15,8 +15,10 @@
  */
 import { posix } from 'path'
 
+import type { LineBranch, LineBranchReader } from '../lines/line-branches'
 import { getSkillDirectory, type HookProvider } from './agent-registry'
 import type { CheckoutKind } from './checkout-kind'
+import { pushRewrites, type PushRewrite } from './git-push'
 import { analyzeShellShape, queuedInner, readAnsiCString, SHELLS, squash, unwrap, WRAPPERS, type ShapeAnalysis, type ShapeFinding, type ShapeKind } from './shell-shape'
 
 /** The hosts whose hooks the harness installs: the agents whose profile declares `capabilities.hooks`. */
@@ -39,6 +41,7 @@ export type GuardRule =
   | 'line-sync'
   | 'line-move'
   | 'line-land'
+  | 'line-rewrite'
   | 'primary-checkout'
   | 'shell-substitution'
   | 'shell-compound'
@@ -67,6 +70,10 @@ export interface ToolCall {
   workingBranch?: string
   /** Whether a directory lies in the primary checkout or in a linked worktree (#1332). Without it, or without `cwd`, the primary checkout rule does not apply. */
   checkoutOf?: (dir: string) => CheckoutKind | undefined
+  /** What a branch name is to the lines of the project, read from its manifest (#1473): a line, a branch that is never rewritten, or neither. Without it the line rewrite rule does not apply. */
+  lineBranchOf?: LineBranchReader
+  /** The branch checked out in a directory (#1473), asked when a forced push names no branch. Without it such a push has no destination the guard can read. */
+  currentBranchOf?: (dir: string) => string | undefined
 }
 
 export interface GuardDecision {
@@ -469,8 +476,8 @@ function writesNatureThroughApi(gh: GhCall, command: SimpleCommand): boolean {
 // Rules
 // ───────────────────────────────────────────────────────────────────────────
 
-/** The rules of the escape hatches and of the developer's own decisions (R1 to R9); the shell shape rules have their own reasons. */
-type HatchRule = Exclude<GuardRule, `shell-${string}` | 'primary-checkout'>
+/** The rules of the escape hatches and of the developer's own decisions (R1 to R9); the line rewrite, the primary checkout and the shell shape rules have their own reasons. */
+type HatchRule = Exclude<GuardRule, `shell-${string}` | 'primary-checkout' | 'line-rewrite'>
 
 interface Finding {
   rule: HatchRule
@@ -913,14 +920,22 @@ interface GitCall {
   args: string[]
   /** The `-C` directories, in order. */
   directories: string[]
+  /** The `-c name=value` pairs, in order. */
+  config: string[]
   /** `--git-dir` or `--work-tree`: the repository is not the directory's, and the rule does not guess. */
   elsewhere: boolean
+  /** A variable that sets `GIT_DIR`, `GIT_WORK_TREE` or `GIT_COMMON_DIR` in the call does the same: the line rewrite rule reads the branch checked out, and not for such a command. */
+  relocated: boolean
 }
+
+/** The variables that point git at another repository than the directory's. */
+const GIT_LOCATION_VARIABLE = /^GIT_(DIR|WORK_TREE|COMMON_DIR)=/
 
 function gitCall(command: SimpleCommand): GitCall | undefined {
   const found = programOf(command.words)
   if (found?.program !== 'git') return undefined
   const directories: string[] = []
+  const config: string[] = []
   let elsewhere = false
   let i = 0
   for (; i < found.args.length && found.args[i].startsWith('-'); i++) {
@@ -928,9 +943,12 @@ function gitCall(command: SimpleCommand): GitCall | undefined {
     if (/^--(git-dir|work-tree)(=|$)/.test(word)) elsewhere = true
     if (!GIT_VALUE_OPTIONS.has(word)) continue
     if (word === '-C' && found.args[i + 1] !== undefined) directories.push(found.args[i + 1])
+    if (word === '-c' && found.args[i + 1] !== undefined) config.push(found.args[i + 1])
     i++
   }
-  return { subcommand: found.args[i], args: found.args.slice(i + 1), directories, elsewhere }
+  // in front of the command or after `env`: any word of the call that sets one, as the line was written
+  const relocated = (command.written ?? command.words).some((word) => GIT_LOCATION_VARIABLE.test(word))
+  return { subcommand: found.args[i], args: found.args.slice(i + 1), directories, config, elsewhere, relocated }
 }
 
 const asksForHelp = (args: string[]): boolean => args.some((word) => word === '-h' || word === '--help')
@@ -994,31 +1012,100 @@ function primaryCheckoutReason(move: CheckoutMove, dir: string, workingBranch: s
   return `${HEAD} ${what} Build the ticket in a worktree of its own, a trivial change included, one command per call: \`git fetch origin\`, then \`git worktree add <path> -b <ticket branch> origin/${branch}\` (a path outside this checkout, for example \`../<repo>-<ticket>\`), then work in that path.${restore}`
 }
 
+/**
+ * The directory each command of the line runs in: the working directory of the call, moved by the `cd` and `pushd` that come before it (and by nothing else:
+ * a command read out of another one, `builtin cd web`, is the same `cd` and moves the directory once). `undefined` where it cannot be told without a shell
+ * (no working directory, `cd ~`, `cd $HOME`).
+ */
+function directoriesOf(call: ToolCall, commands: SimpleCommand[]): (string | undefined)[] {
+  let dir: string | undefined = call.cwd === undefined ? undefined : posix.normalize(call.cwd.replace(/\\/g, '/'))
+  return commands.map((command) => {
+    const at = dir
+    const found = programOf(command.words)
+    if ((found?.program === 'cd' || found?.program === 'pushd') && command.written === undefined) {
+      dir = moveTo(
+        dir,
+        found.args.find((word) => !word.startsWith('-'))
+      )
+    }
+    return at
+  })
+}
+
 /** The decision of the primary checkout rule: the first git command of the line that switches or stashes in the primary checkout. */
 function primaryCheckoutDecision(call: ToolCall, commands: SimpleCommand[]): GuardDecision | undefined {
   if (!call.checkoutOf || !call.cwd) return undefined
-  let dir: string | undefined = posix.normalize(call.cwd.replace(/\\/g, '/'))
-  for (const command of commands) {
+  const directories = directoriesOf(call, commands)
+  for (const [index, command] of commands.entries()) {
     const found = programOf(command.words)
-    if (found?.program === 'cd' || found?.program === 'pushd') {
-      // a command read out of another one (`builtin cd web`) is the same `cd`: it moves the directory once
-      if (command.written === undefined) {
-        dir = moveTo(
-          dir,
-          found.args.find((word) => !word.startsWith('-'))
-        )
-      }
-      continue
-    }
+    if (found?.program === 'cd' || found?.program === 'pushd') continue
     const git = gitCall(command)
     if (!git || git.elsewhere) continue
     const move = checkoutMove(git, call.workingBranch)
     if (!move) continue
-    const target = git.directories.reduce<string | undefined>((from, to) => moveTo(from, to), dir)
+    const target = git.directories.reduce<string | undefined>((from, to) => moveTo(from, to), directories[index])
     if (target === undefined || call.checkoutOf(target) !== 'primary') continue
     return { decision: 'deny', rule: 'primary-checkout', reason: primaryCheckoutReason(move, target, call.workingBranch) }
   }
   return undefined
+}
+
+// ───────────────────────────────────────────────────────────────────────────
+// A line rewritten by hand (#1473)
+// ───────────────────────────────────────────────────────────────────────────
+
+/**
+ * R12: a `git push` of a delegated agent that rewrites or deletes a line on origin (#1473). `sf workflow line sync` rewrites the lines, under a lease on
+ * the commit it read and in one atomic push; `line move` and `line land` push to them and delete them. They refuse a delegated agent, and so does
+ * the rule above for the push that does the same by hand: `git push --force`, `--force-with-lease`, a `+` refspec, `--mirror`, `--delete`, an empty source
+ * (`:branch`), and `--all` or `--prune` that carry one of them (`git-push.ts` reads them). What is refused is the push whose destination is a line (a
+ * release, a milestone or a stream line, `lineBranchOf`) or a branch that is never rewritten (the working, PR-target and release branches, the trunk names).
+ * Force-pushing the agent's own ticket branch, which the workflow asks for after a rebase, and a push that only moves a branch forward, stay allowed.
+ *
+ * A destination the guard cannot tell is refused too, and on purpose: a forced push that names no branch goes where the current branch goes, and when
+ * that branch cannot be read (a detached HEAD, a rebase in the middle, a `--git-dir` or `GIT_DIR` that points elsewhere) or the refspec is a pattern
+ * (`+refs/heads/*:refs/heads/*`), the push could be rewriting a line. An agent that names the branch it pushes (`HEAD:<ticket branch>`) is never
+ * refused for it, so the cost of refusing is one more word, and the cost of letting it through is a line rewritten that other clones hold.
+ */
+function lineRewriteDecision(call: ToolCall, commands: SimpleCommand[]): GuardDecision | undefined {
+  const lineOf = call.lineBranchOf
+  if (!lineOf) return undefined
+  const directories = directoriesOf(call, commands)
+  for (const [index, command] of commands.entries()) {
+    const git = gitCall(command)
+    if (git?.subcommand !== 'push') continue
+    const dir = git.elsewhere || git.relocated ? undefined : git.directories.reduce<string | undefined>((from, to) => moveTo(from, to), directories[index])
+    const currentBranch = (): string | undefined => (dir === undefined || call.currentBranchOf === undefined ? undefined : call.currentBranchOf(dir))
+    for (const rewrite of pushRewrites(git.args, { config: git.config, currentBranch })) {
+      const line = rewrite.kind === 'branch' ? lineOf(rewrite.branch) : undefined
+      if (rewrite.kind === 'branch' && line === undefined) continue
+      return { decision: 'deny', rule: 'line-rewrite', reason: lineRewriteReason(rewrite, line, call.host) }
+    }
+  }
+  return undefined
+}
+
+/** The command of the line family that does what the push did, for the developer to run in the coordinating session. `--dry-run` prints what it would do. */
+const LINE_COMMANDS =
+  '`sf workflow line sync` rewrites a line (a rebase or a merge on the line before it, pushed under a lease on the commit it read), `sf workflow line move` moves a ticket onto another milestone, `sf workflow line land` lands a line and deletes it'
+
+function lineRewriteReason(rewrite: PushRewrite, line: LineBranch | undefined, host: GuardHost): string {
+  const ask = `Stop, report which line you meant to change and why, and ask the developer. If they decide, ${developerPath(host)}.`
+  const own = 'Force-pushing your own ticket branch stays allowed: name it (`git push --force-with-lease origin HEAD:<ticket branch>`).'
+  if (rewrite.kind === 'every-branch') {
+    return `${HEAD} a delegated agent never rewrites the branches of origin as a whole: ${rewrite.form} rewrites or deletes every branch the remote has, the lines among them. ${own} The lines are the developer's: ${LINE_COMMANDS}. ${ask}`
+  }
+  if (rewrite.kind === 'unresolved') {
+    return `${HEAD} a delegated agent never force-pushes or deletes a branch the guard cannot name: ${rewrite.form} is refused because ${rewrite.why}, so it could be rewriting a line (a milestone, stream or release line, or the working branch). Name the branch it pushes. ${own} The lines are the developer's: ${LINE_COMMANDS}. ${ask}`
+  }
+  const what = line?.what ?? 'a line'
+  const verb = rewrite.deletes ? 'delete' : 'rewrite'
+  const head = `${HEAD} a delegated agent never rewrites a line on origin: ${rewrite.form} would ${verb} \`${rewrite.branch}\`, ${what}, which every other clone and every pull request into it holds.`
+  if (line?.kind === 'milestone' || line?.kind === 'stream') {
+    const command = rewrite.deletes ? 'sf workflow line land' : 'sf workflow line sync'
+    return `${head} A line is changed by the line commands, which the developer runs in the coordinating session: ${LINE_COMMANDS}. Ask the developer for \`${command}\` (it takes --dry-run, which prints what it would do and changes nothing). ${own} ${ask}`
+  }
+  return `${head} No command of the harness rewrites or deletes it: the working branch, the release branch and the release lines are never force-pushed, not even by the line commands. ${own} ${ask}`
 }
 
 // ───────────────────────────────────────────────────────────────────────────
@@ -1144,7 +1231,8 @@ function shellShapeDecision(call: ToolCall, mode: 'refuse' | 'warn'): GuardDecis
  * `agentId`, or that runs in a worktree of `.claude/worktrees/` or `.codex/worktrees/`, by its working directory or
  * by a `cd`/`git -C` in the command. From the primary checkout, the session and the developer run them. The same holds for the
  * rules of `sf security`, `sf ci policy set`, `sf workflow line` and, since #1471, for a full test run outside `sf ci queue run --` and for
- * `sf ci queue limit`.
+ * `sf ci queue limit`. The line rewrite rule (#1473) is of that kind too: a `git push` of a delegated agent that rewrites or deletes a line
+ * (`lineRewriteDecision`) comes right after them, with the same reading of the line.
  *
  * Every rule reads each command of the line, and the commands a command starts: behind a wrapper (`env -u FOO`, `timeout -s KILL 600`), `npx`,
  * `npm exec` and `sf ci queue run [options] -- <command>`. What the queue starts is a command of its own, marked `queued`: it is the one place a
@@ -1173,6 +1261,8 @@ export function evaluateToolCall(call: ToolCall): GuardDecision | undefined {
       }
     }
   }
+  const lineRewrite = delegated ? lineRewriteDecision(call, commands) : undefined
+  if (lineRewrite) return lineRewrite
   const checkout = primaryCheckoutDecision(call, commands)
   if (checkout) return checkout
   const mode = call.shellShape ?? 'refuse'

@@ -1,7 +1,7 @@
 import { captureFromBranch, readBranches, type BranchPlace, type BranchesRead } from './branches'
 import { withDistances } from './distance'
 import { MILESTONE_UNAVAILABLE, offlineMilestoneSource, workflowCliMilestoneSource, type Milestone, type MilestoneRead, type MilestoneSource, type MilestoneUnavailable } from './milestones'
-import { readLineSettings, readReleasePattern, streamBranch, type LineSettings, type LineSettingsIssue } from './settings'
+import { readLineSettings, readReleasePattern, streamBranch, workingBranchOf, type LineSettings, type LineSettingsIssue } from './settings'
 import { compareVersions, parseVersionTitle, type Version } from './version'
 
 /**
@@ -604,17 +604,8 @@ export interface ReadLinesOptions {
 
 export type ReadLinesResult = { ok: true; report: LinesReport } | { ok: false; error: string }
 
-const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value)
-
-/** The default `workflow.workingBranch`, which `sf workflow` has always recorded. */
-const DEFAULT_WORKING_BRANCH = 'develop'
-
-/** The working branch the manifest names (`workflow.workingBranch`), `develop` when it names none. */
-export function workingBranchOf(manifest: unknown): string {
-  const workflow = isRecord(manifest) ? manifest.workflow : undefined
-  const branch = isRecord(workflow) ? workflow.workingBranch : undefined
-  return typeof branch === 'string' && branch !== '' ? branch : DEFAULT_WORKING_BRANCH
-}
+// `workingBranchOf` lives with the settings (#1473): the guard hook reads it through `rewrite.ts` and loads nothing of the milestones or the history. It is exported from here as it always was.
+export { workingBranchOf }
 
 /**
  * The versions the branches name as a release or a milestone line: the ones a milestone has to exist for. A branch that matches

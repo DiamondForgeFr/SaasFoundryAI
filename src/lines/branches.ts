@@ -81,17 +81,5 @@ export function readBranches(cwd: string, options: ReadBranchesOptions = {}): Br
   return { ok: true, read: { remote, refs, ...(fetchError === undefined ? {} : { fetchError }) } }
 }
 
-const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-
-/**
- * What a branch name holds in the place of the one `placeholder` of `pattern` (`{version}` or `{name}`), or `null` when the
- * branch is not that pattern. The match is anchored on both ends and the placeholder takes at least one character: `rc-{version}`
- * matches `rc-1.6.0` (and `rc-feature`, whose capture is not a version: the caller decides what that is) and does not
- * match `arc-1.6.0` or `rc-`. A pattern that does not hold the placeholder exactly once matches nothing.
- */
-export function captureFromBranch(pattern: string, placeholder: '{version}' | '{name}', branch: string): string | null {
-  const parts = pattern.split(placeholder)
-  if (parts.length !== 2) return null
-  const match = new RegExp(`^${escapeRegExp(parts[0])}(.+)${escapeRegExp(parts[1])}$`).exec(branch)
-  return match === null ? null : match[1]
-}
+// `captureFromBranch` lives with the patterns it reads (`settings.ts`, #1473), so that the guard hook can match a branch against them without loading git. It is exported from here as it always was.
+export { captureFromBranch } from './settings'
