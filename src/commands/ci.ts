@@ -17,6 +17,7 @@ import { setCiPolicy, type PolicySetOptions } from '../ci/policy-set'
 import { contextOf, readRepositoryFacts, type RepositoryFacts } from '../ci/repo-context'
 import { QUEUE_LIMIT_DEFAULT, QUEUE_LIMIT_MAX, QUEUE_LIMIT_MIN, readQueueLimit, type QueueLimitReading } from '../ci/queue-limit'
 import { gitOutput, isQueueStage, QUEUE_STAGES, QueueError, queueDirFor, queueStatus, runQueued, systemQueueHost, type QueueDeps, type QueueStage } from '../ci/queue'
+import { usageReportCommand, type UsageReportOptions } from '../ci/usage-run'
 
 /**
  * `sf ci`: the CI commands of the project. `sf ci queue` (#1330) keeps the full test runs of delegated agents within the limit
@@ -214,6 +215,11 @@ export async function generateCommand(options: GenerateOptions = {}): Promise<vo
   await generateCiDefinitions({ root, options }, { out: (text) => console.log(text), readFacts: () => readRepositoryFacts({ cwd: root }) })
 }
 
+/** `sf ci report [--month [YYYY-MM]] [--json]`: the hours each machine ran in a month, and what an executor measured (#1424). Reads only. */
+export async function reportCommand(options: UsageReportOptions = {}): Promise<void> {
+  await usageReportCommand(await checkoutRoot(), options)
+}
+
 /** Register `sf ci` and its verbs. */
 export function registerCiCommands(ci: Command): Command {
   ci.command('placement')
@@ -241,6 +247,11 @@ export function registerCiCommands(ci: Command): Command {
     .description('List the declared resources: GitHub, this computer and the machines, with what each commits')
     .option('--json', 'Output the versioned list')
     .action((options: { json?: boolean }) => runCiCli('sf ci resources list', () => resourcesListCommand(options)))
+  ci.command('report')
+    .description('Report the hours of CI each machine you lend ran in a month, from the forge, and what an executor measured')
+    .option('--month [month]', 'the month as YYYY-MM, UTC (the current month, to date, without a value)')
+    .option('--json', 'Output the versioned report')
+    .action((options: UsageReportOptions) => runCiCli('sf ci report', () => reportCommand(options)))
   const queue = ci.command('queue').description('Keep the full test runs of delegated agents within the limit of the clone (#1330)')
   queue
     .command('run')
