@@ -1,0 +1,6 @@
+/sbin/launchd                                            0.0  0.1
+/usr/libexec/logd                                        0.1  0.2
+/usr/sbin/cfprefsd                                       0.0  0.0
+/opt/homebrew/opt/postgresql@16/bin/postgres             0.2  0.4
+/usr/local/bin/node                                      1.8  1.1
+/Applications/Example App.app/Contents/MacOS/Example App 0.3  0.9

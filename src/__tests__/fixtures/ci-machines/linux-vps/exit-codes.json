@@ -1,0 +1,10 @@
+{
+  "host-cpanel": 1,
+  "host-plesk": 1,
+  "host-directadmin": 1,
+  "host-cloudlinux": 1,
+  "host-cagefs": 1,
+  "host-homes": 2,
+  "host-vhosts": 2,
+  "sysstat": 1
+}
