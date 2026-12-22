@@ -1,4 +1,4 @@
-import { spawnSync } from 'node:child_process'
+import { spawn as nodeSpawn, spawnSync } from 'node:child_process'
 import type { ChildProcess } from 'node:child_process'
 import { EventEmitter } from 'node:events'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
@@ -11,6 +11,7 @@ import {
   createSshRunner,
   decodeOutput,
   isSshAlias,
+  KILL_GRACE_MS,
   REMOTE_LOCALE,
   remoteCommand,
   SSH_ALIAS_RULE,
@@ -35,7 +36,7 @@ interface FakeChild extends EventEmitter {
   kill: jest.Mock
 }
 
-function fakeSpawn(script?: (child: FakeChild) => void) {
+function fakeSpawn(script?: (child: FakeChild) => void, behaviour: { closeOnKill?: boolean } = {}) {
   const calls: Array<{ file: string; args: readonly string[]; options: Parameters<SpawnFunction>[2] }> = []
   const children: FakeChild[] = []
   const spawn: SpawnFunction = (file, args, options) => {
@@ -43,7 +44,9 @@ function fakeSpawn(script?: (child: FakeChild) => void) {
     child.stdout = new EventEmitter()
     child.stderr = new EventEmitter()
     child.kill = jest.fn(() => {
-      setImmediate(() => child.emit('close', null))
+      // a process that was killed exits, and its pipes close with it, unless a descendant (a ControlMaster, a ProxyCommand) still holds them
+      if (behaviour.closeOnKill !== false) setImmediate(() => child.emit('close', null))
+      else setImmediate(() => child.emit('exit', null, 'SIGKILL'))
       return true
     })
     calls.push({ file, args, options })
@@ -55,6 +58,8 @@ function fakeSpawn(script?: (child: FakeChild) => void) {
 }
 
 const nonce = NONCE
+// the specs that run a real process (a shell, ssh -G) are for systems that have one
+const posixOnly = process.platform === 'win32' ? it.skip : it
 const plan = (() => {
   const result = planSampling(1, 30)
   if (!result.ok) throw new Error('the plan of the specs does not hold')
@@ -191,7 +196,6 @@ describe('the arguments of ssh', () => {
   // whatever the environment of the session was: a configuration that sends `LANG` or `LC_*` (`SendEnv`, accepted by `AcceptEnv` on most distributions)
   // changes nothing. On a machine that has French installed, `sysctl -n vm.loadavg` prints `{ 8,17 8,86 9,47 }`, `ps` prints `0,0`, and `sar` changes its
   // date and its clock: with the locale forced, none of that reaches a parser.
-  const posixOnly = process.platform === 'win32' ? it.skip : it
   posixOnly('runs the script under the C locale even when the session carries a French one', () => {
     const { stdout, status } = spawnSync('/bin/sh', ['-c', remoteCommand('echo "$LC_ALL:$LANG:$S_TIME_FORMAT"')], {
       encoding: 'utf8',
@@ -355,6 +359,65 @@ describe('the runner over ssh', () => {
     })
     const result = await createSshRunner('vps-demo', { spawn }).run(identifyScript(nonce), { timeoutMs: 5000 })
     expect(result.failure).toBe('connect')
+  })
+
+  // `close` fires when the process has exited AND its pipes have closed: a descendant that kept them open (a `ProxyCommand`, a multiplexed connection)
+  // keeps it from firing for ever, and the analysis would hang past its own time limit with nothing left to end it. The runner settles by itself.
+  describe('a process whose pipes stay open', () => {
+    it('settles after the kill at the time limit, with what was read, instead of waiting for a close that never comes', async () => {
+      const { spawn, children } = fakeSpawn((child) => child.stdout.emit('data', Buffer.from('partial\n')), { closeOnKill: false })
+      const result = await createSshRunner('vps-demo', { spawn, graceMs: 20 }).run(identifyScript(nonce), { timeoutMs: 20 })
+      expect(result).toEqual({ stdout: 'partial\n', exitCode: null, timedOut: true, truncated: false, failure: null })
+      expect(children[0].kill).toHaveBeenCalledWith('SIGKILL')
+    })
+
+    it('settles after the kill at the stream cap', async () => {
+      const { spawn } = fakeSpawn((child) => child.stdout.emit('data', Buffer.alloc(STREAM_OUTPUT_CAP + 10, 'a')), { closeOnKill: false })
+      const result = await createSshRunner('vps-demo', { spawn, graceMs: 20 }).run(identifyScript(nonce), { timeoutMs: 5000 })
+      expect(result.truncated).toBe(true)
+      expect(result.stdout.length).toBe(STREAM_OUTPUT_CAP)
+    })
+
+    it('settles shortly after the process exits, with its status, when something else holds the pipes', async () => {
+      const { spawn } = fakeSpawn((child) => {
+        child.stdout.emit('data', Buffer.from('answer\n'))
+        child.emit('exit', 0, null)
+      })
+      const result = await createSshRunner('vps-demo', { spawn, graceMs: 20 }).run(identifyScript(nonce), { timeoutMs: 5000 })
+      expect(result).toEqual({ stdout: 'answer\n', exitCode: 0, timedOut: false, truncated: false, failure: null })
+    })
+
+    it('ignores what comes after it settled, and does not wait the grace out when the pipes do close', async () => {
+      const { spawn, children } = fakeSpawn(
+        (child) => {
+          child.stdout.emit('data', Buffer.from('answer\n'))
+          child.emit('exit', 0, null)
+          child.emit('close', 0)
+        },
+        { closeOnKill: false }
+      )
+      const started = Date.now()
+      const result = await createSshRunner('vps-demo', { spawn, graceMs: 60_000 }).run(identifyScript(nonce), { timeoutMs: 5000 })
+      expect(Date.now() - started).toBeLessThan(5000)
+      expect(result.stdout).toBe('answer\n')
+      children[0].stdout.emit('data', Buffer.from('late'))
+      children[0].emit('close', 255)
+      expect(result.stdout).toBe('answer\n')
+    })
+
+    // not a fake: a real process, standing in for ssh, whose background child keeps its output open for three seconds after the process itself is killed
+    posixOnly('really settles after the kill when a descendant keeps the output open', async () => {
+      const spawn: SpawnFunction = (_file, _args, options) => nodeSpawn('/bin/sh', ['-c', 'sleep 3 & echo partial; wait'], options)
+      const started = Date.now()
+      const result = await createSshRunner('vps-demo', { spawn, graceMs: 100, env: { PATH: process.env.PATH } }).run(identifyScript(nonce), { timeoutMs: 300 })
+      expect(Date.now() - started).toBeLessThan(2000)
+      expect(result).toEqual({ stdout: 'partial\n', exitCode: null, timedOut: true, truncated: false, failure: null })
+    })
+
+    it('has a grace period of a few seconds by default', () => {
+      expect(KILL_GRACE_MS).toBeGreaterThanOrEqual(500)
+      expect(KILL_GRACE_MS).toBeLessThanOrEqual(10_000)
+    })
   })
 
   it('settles once when the process closes after it was killed', async () => {
