@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 
-import { EXECUTOR_JOURNAL_FILE } from '../../ci/usage-executor'
+import { EXECUTOR_JOURNAL_FILE } from '../../ci/usage-read'
 import { spawnSync } from '../helpers/bounded-child'
 import { installFakeGh, type FakeGh, type FakeGhState } from '../helpers/fake-gh'
 import { MACHINES_CI, reportSandbox, type ReportSandbox } from '../helpers/report-sandbox'

@@ -2,16 +2,15 @@ import { readProjectManifest } from './placement-record'
 import { readPushRepository, type GhRunner } from './repo-context'
 import { readCiResources } from './resources'
 import { usagePeriod } from './usage-core'
-import { executorJournalPath, readExecutorJournal, type ExecutorReading } from './usage-executor'
-import { ghRunnerIn, readForgeJobs, type ForgeReading } from './usage-forge'
 import { buildUsageReport, usageJson, usageLines, type UsageReport } from './usage-report'
+import { executorJournalPath, ghRunnerIn, readExecutorJournal, readForgeJobs, type ExecutorReading, type ForgeReading } from './usage-read'
 import { issueLines } from './placement-view'
 
 /**
  * `sf ci report [--month [YYYY-MM]] [--json]` (#1424, FR-CIP-009): per machine the project lends, the hours of CI the forge's job timings give, the
  * jobs the pre-job step skipped, and, when an executor recorded them, its breaches, suspensions and protected-site incidents. It reads the forge
  * and the clone and writes nothing, in the project or on GitHub. This file wires the readers together; the reading of the facts is
- * `usage-report.ts`, and what each reader contracts to give is in `usage-forge.ts` and `usage-executor.ts`.
+ * `usage-report.ts`, and what each reader contracts to give is in `usage-read.ts`.
  *
  * Exit codes: `0` for a report, **a partial one included** (it says so, in the text and in `partial` of the JSON); `1` when there is no report to
  * give: the month is not a month, the checkout or its manifest cannot be used, or the forge could not be read at all (the report is still printed,

@@ -1,8 +1,7 @@
 import { readCiResources } from '../../../ci/resources'
 import { usagePeriod } from '../../../ci/usage-core'
-import type { ExecutorReading, ExecutorUsage } from '../../../ci/usage-executor'
-import type { ForgeJob, ForgeReading } from '../../../ci/usage-forge'
 import { buildUsageReport, PRE_JOB_STEP_NAME, skippedByPreJob, whereRan } from '../../../ci/usage-report'
+import type { ExecutorReading, ExecutorUsage, ForgeJob, ForgeReading } from '../../../ci/usage-read'
 import { MACHINES_CI } from '../../helpers/report-sandbox'
 
 // #1424 (FR-CIP-009) — the reading of the facts: where a job ran, how many seconds of it fall in the month, what the pre-job step skipped, and the

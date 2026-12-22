@@ -3,7 +3,7 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 import { CiPlacementError } from '../../../ci/placement-record'
-import { EXECUTOR_JOURNAL_FILE } from '../../../ci/usage-executor'
+import { EXECUTOR_JOURNAL_FILE } from '../../../ci/usage-read'
 import { PRE_JOB_STEP_NAME } from '../../../ci/usage-report'
 import { readUsageReport, usageReportCommand, type UsageReportDeps } from '../../../ci/usage-run'
 import { fakeForge, ghError, job, type FakeRun } from '../../helpers/fake-forge'

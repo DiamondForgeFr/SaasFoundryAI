@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { usagePeriod } from '../../../ci/usage-core'
-import { EXECUTOR_JOURNAL_FILE, EXECUTOR_MAX_KEYS, EXECUTOR_MAX_LINES, executorJournalPath, readExecutorJournal, type ExecutorReading } from '../../../ci/usage-executor'
+import { EXECUTOR_JOURNAL_FILE, EXECUTOR_MAX_KEYS, EXECUTOR_MAX_LINES, executorJournalPath, readExecutorJournal, type ExecutorReading } from '../../../ci/usage-read'
 import { reportSandbox, withoutGitEnv } from '../../helpers/report-sandbox'
 
 // #1424 (FR-CIP-009, AC-2) — the journal an executor keeps in the clone, which the report reads for the breaches of a commitment, the suspensions and the
