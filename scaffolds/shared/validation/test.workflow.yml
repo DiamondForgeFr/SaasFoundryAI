@@ -334,20 +334,29 @@ jobs:
               core.setFailed('Missing local CI statuses or head commit.');
               return;
             }
+            const pollMs = 30000;
             const deadline = Date.now() + 80 * 60 * 1000;
+            let limited = 0;
             while (Date.now() < deadline) {
               let statuses;
               try {
                 statuses = await github.paginate('GET /repos/{owner}/{repo}/commits/{ref}/statuses', { ...context.repo, ref: sha, per_page: 100 });
+                limited = 0;
               } catch (error) {
-                // A 4xx is a failure to read, never a green check; a 5xx or a network error is tried again at the next poll.
+                // A rate limit (HTTP 429, or a 403 that says it is one), a 5xx and a network error are tried again, a rate limit after a longer wait that doubles.
+                // Any other 4xx is a failure to read, never a green check.
                 const status = typeof error?.status === 'number' ? error.status : null;
-                if (status !== null && status < 500) {
+                const headers = error?.response?.headers ?? {};
+                const rateLimited = status === 429 || (status === 403 && (headers['retry-after'] !== undefined || headers['x-ratelimit-remaining'] === '0' || /rate limit/i.test(String(error?.message))));
+                if (status !== null && status < 500 && !rateLimited) {
                   core.setFailed(`GitHub API call failed with HTTP ${status}, not retried: ${String(error?.message).split('\n')[0].slice(0, 200)}`);
                   return;
                 }
-                core.warning(`GitHub API call failed (${status === null ? 'network error' : `HTTP ${status}`}), trying again in 15s.`);
-                await new Promise(resolve => setTimeout(resolve, 15000));
+                limited = rateLimited ? limited + 1 : 0;
+                const advised = Number(headers['retry-after']);
+                const wait = rateLimited ? Math.min(Math.max(pollMs * 2 ** limited, Number.isFinite(advised) ? advised * 1000 : 0), 10 * 60 * 1000) : pollMs;
+                core.warning(`GitHub API call failed (${status === null ? 'network error' : `HTTP ${status}`}), trying again in ${Math.round(wait / 1000)}s.`);
+                await new Promise(resolve => setTimeout(resolve, wait));
                 continue;
               }
               // The API lists the newest status of a context first.
@@ -364,7 +373,7 @@ jobs:
                 return;
               }
               core.info(`Waiting for the local CI statuses of ${sha}: ${waiting.join(', ')}.`);
-              await new Promise(resolve => setTimeout(resolve, 15000));
+              await new Promise(resolve => setTimeout(resolve, pollMs));
             }
             core.setFailed(`Timed out waiting for the local CI statuses of ${sha}. Run the local CI on this head, then re-run this job.`);
 

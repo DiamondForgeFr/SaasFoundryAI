@@ -92,7 +92,7 @@ import {
   type SelectedAgentInstructionsSummary
 } from '../installers/agent-topology'
 import type { AgentInstructionsPreview } from '../harness/agent-instructions'
-import { renderPlacedWorkflows } from '../ci/definitions'
+import { renderPlacedWorkflows, type PlacedWorkflowsReport } from '../ci/definitions'
 import { renderTechnicalStack } from '../renderers/technical-stack.renderer'
 import { readLivePackageIdentity } from '../utils/package-identity'
 import { legacyRenderSettings, readLiveRenderSettings, sameRenderSettings, type RenderSettings } from '../utils/live-render-settings'
@@ -518,7 +518,7 @@ export async function regenerateInTempDir(
   manifest: SaaSFoundryManifest,
   liveRoot = '.',
   renderSettings?: RenderSettings
-): Promise<{ tempDir: string; hashes: Record<string, string>; settings: RenderSettings }> {
+): Promise<{ tempDir: string; hashes: Record<string, string>; settings: RenderSettings; placedWorkflows: PlacedWorkflowsReport }> {
   // Template regeneration only applies to projects scaffolded by `sf new`.
   // Harness-only manifests carry a `modules` block too, but have no stack to regenerate.
   if (!isScaffoldManifest(manifest)) {
@@ -602,7 +602,7 @@ export async function regenerateInTempDir(
 
     // Where the checks run follows the placement the manifest records: the workflow is rendered the way `sf ci generate` renders it (#1419),
     // so a project that chose a place for its checks is not offered the default workflow back as a template update.
-    await renderPlacedWorkflows({ projectRoot: projectDir, manifest, liveRoot })
+    const placedWorkflows = await renderPlacedWorkflows({ projectRoot: projectDir, manifest, liveRoot })
 
     // Re-run skills installer
     const apiPath = manifest.structure === 'monorepo' ? 'apps/api' : `apps/${manifest.projectName}-api`
@@ -628,7 +628,7 @@ export async function regenerateInTempDir(
     // Compute hashes of the regenerated project
     const hashes = await computeFileHashes(projectDir)
 
-    return { tempDir, hashes, settings }
+    return { tempDir, hashes, settings, placedWorkflows }
   } catch (error) {
     await rm(tempDir, { recursive: true, force: true }).catch(() => {})
     throw error
@@ -1674,6 +1674,13 @@ async function updateCommandInternal(opts: UpdateCommandOptions = {}) {
             if (conflictCount) console.log(chalk.yellow(`    ${conflictCount} conflict(s) — strategy: ${conflictStrategy}`))
             if (obsolete.length) console.log(chalk.yellow(`    ${obsolete.length} obsolete template file(s) to remove — unchanged since they were generated`))
             console.log()
+
+            // Where the checks run (#1419): what the placed workflow warns of, or why the placement was not rendered into it, before the developer is asked to apply it.
+            const workflowNotes = result.placedWorkflows
+            if (workflowNotes.lines.length > 0 && updates.some((update) => workflowNotes.paths.includes(update.path))) {
+              for (const line of workflowNotes.lines) console.log(chalk.yellow(`  ${line}`))
+              console.log()
+            }
 
             if (dryRunReport) {
               dryRunReport.templateUpdate = {

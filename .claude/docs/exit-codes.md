@@ -37,8 +37,9 @@ asks: the preview is printed and nothing is written). It exits `1` when the comm
 preview, or a manifest write that is refused (a technical transition in progress, a file that changed under the lock).
 
 `sf ci generate` (#1419) exits `2` when it refuses on purpose and writes nothing: the reading of the placement reports a `state` or a `key` issue (or a `shape` one outside `ci.overflow`), a place that
-a hard constraint refuses (a self-hosted runner on a public repository included), or a local CI whose statuses cannot be baked into the workflow. A workflow the developer edited is not a refusal: it
-is left as it is, the render goes to a `.saasfoundry.new` sidecar, and the command exits `0`. It exits `1` when the command cannot be used: no checkout or no `.saasfoundry.json`.
+a hard constraint refuses (a self-hosted runner on a public repository included, and on one whose visibility could not be read, which is treated as public), or a local CI whose statuses cannot be
+baked into the workflow. A workflow the developer edited is not a refusal: it is left as it is, the render goes to a `.saasfoundry.new` sidecar, and the command exits `0`; a sidecar that is a link is
+left alone and reported. It exits `1` when the command cannot be used: no checkout or no `.saasfoundry.json`.
 
 ## Rules for new CLIs
 

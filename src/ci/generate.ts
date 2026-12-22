@@ -1,7 +1,18 @@
-import { applyDefinitions, needsGeneration, outcomeLines, planDefinitions, planLines, workflowTargets, type TargetOutcome } from './definitions'
+import {
+  applyDefinitions,
+  existingWorkflowReach,
+  needsGeneration,
+  outcomeLines,
+  planDefinitions,
+  planDefinitionsAsked,
+  planLines,
+  reachLines,
+  workflowTargets,
+  type TargetOutcome
+} from './definitions'
 import { contextOf, type RepositoryFacts } from './repo-context'
 import { CiPlacementError, readProjectManifest } from './placement-record'
-import { WORKFLOW_KINDS, placeText, type WorkflowRefusal } from './workflow-plan'
+import { WORKFLOW_KINDS, isGithubOnly, placeText, type WorkflowRefusal } from './workflow-plan'
 
 /**
  * `sf ci generate` (#1419, FR-CIP-005): writes the CI definitions of the project from its placement, and says what it did. The logic is here,
@@ -37,8 +48,10 @@ export async function generateCiDefinitions(params: { root: string; options: Gen
   const planning = planDefinitions(manifest, root, context)
 
   if (!planning.ok) {
-    if (options.json) deps.out(JSON.stringify({ definitionsVersion: DEFINITIONS_VERSION, written: false, refused: true, refusals: planning.refusals }, null, 2))
-    else deps.out(['The CI definitions cannot be generated from the placement as it stands:', ...refusalLines(planning.refusals)].join('\n'))
+    // nothing is changed, so a workflow that was generated onto a lent machine keeps running there: the developer is told whether it does
+    const reach = await existingWorkflowReach(root, manifest)
+    if (options.json) deps.out(JSON.stringify({ definitionsVersion: DEFINITIONS_VERSION, written: false, refused: true, refusals: planning.refusals, workflows: reach }, null, 2))
+    else deps.out(['The CI definitions cannot be generated from the placement as it stands:', ...refusalLines(planning.refusals), ...(reach.length > 0 ? ['', ...reachLines(reach)] : [])].join('\n'))
     throw new CiPlacementError(
       'not generated: the placement does not hold, so no definition was written.',
       2,
@@ -83,25 +96,30 @@ export interface DefinitionsStatus {
   state: 'none' | 'current' | 'outdated' | 'refused'
   /** What to tell the developer. Empty when there is nothing to do. */
   lines: string[]
+  /** The placement puts work off GitHub-hosted runners, so the workflow is one the placement shapes (`outdated` and `current` only). */
+  placed?: boolean
 }
 
 /**
- * Whether the generated workflow still matches the placement the manifest records now: what `sf ci policy set` says after it writes the policy.
- * It writes nothing, and asks nothing of GitHub unless `readFacts` is given.
+ * Whether the generated workflow still matches the placement the manifest records now: what `sf ci policy set` says after it writes the policy,
+ * and `sf workflow set-local-ci` after it records the statuses the workflow waits for. It writes nothing, and asks nothing of GitHub unless
+ * `readFacts` is given and the placement puts work off GitHub-hosted runners (`planDefinitionsAsked`).
  */
 export async function definitionsStatus(params: { root: string }, deps: Pick<GenerateDeps, 'readFacts'> = {}): Promise<DefinitionsStatus> {
   const manifest = await readProjectManifest(params.root)
   if (workflowTargets(manifest).length === 0) return { state: 'none', lines: [] }
-  const planning = planDefinitions(manifest, params.root, contextOf(deps.readFacts === undefined ? undefined : await deps.readFacts()))
+  const planning = await planDefinitionsAsked(manifest, params.root, deps.readFacts)
   if (!planning.ok)
     return {
       state: 'refused',
       lines: [`The CI definitions cannot follow this placement yet: ${planning.refusals[0].issue} Run sf ci generate to see everything that stops them.`]
     }
+  const placed = !isGithubOnly(planning.plan)
   const outcomes = await applyDefinitions({ root: params.root, manifest, plan: planning.plan, dryRun: true })
-  if (!needsGeneration(outcomes)) return { state: 'current', lines: [] }
+  if (!needsGeneration(outcomes)) return { state: 'current', lines: [], placed }
   return {
     state: 'outdated',
-    lines: ['The CI definitions follow the placement: run sf ci generate to update the GitHub workflow (sf ci generate --dry-run shows what changes first).']
+    lines: ['The CI definitions follow the placement: run sf ci generate to update the GitHub workflow (sf ci generate --dry-run shows what changes first).'],
+    placed
   }
 }

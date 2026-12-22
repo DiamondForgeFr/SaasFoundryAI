@@ -29,6 +29,7 @@ export type GuardRule =
   | 'delegation-consent'
   | 'security-choice'
   | 'ci-policy'
+  | 'ci-generate'
   | 'queue-limit'
   | 'full-test-run'
   | 'ready-pr'
@@ -549,10 +550,33 @@ function ciPolicy(command: SimpleCommand): Finding | undefined {
   const spoken = commandWords(words)
   for (let n = 0; n + 2 < spoken.length; n++) {
     if (spoken[n].word !== 'ci' || spoken[n + 1].word !== 'policy' || spoken[n + 2].word !== 'set') continue
-    // `--dry-run` counts as the flag only before the next `--`: what follows one is an operand, and the guard does not rely on what the CLI makes of it
-    const after = words.slice(spoken[n + 2].index + 1)
-    const end = after.indexOf('--')
-    return (end === -1 ? after : after.slice(0, end)).includes('--dry-run') ? undefined : { rule: 'ci-policy' }
+    return hasDryRun(words.slice(spoken[n + 2].index + 1)) ? undefined : { rule: 'ci-policy' }
+  }
+  return undefined
+}
+
+/**
+ * `--dry-run` counts as the flag only before the next `--`: what follows one is an operand, and the guard does not rely on what the CLI makes of it.
+ * `--dry-run=no` and `--json=--dry-run` are other words, so they are not it.
+ */
+function hasDryRun(after: string[]): boolean {
+  const end = after.indexOf('--')
+  return (end === -1 ? after : after.slice(0, end)).includes('--dry-run')
+}
+
+/**
+ * The CI definitions (#1419): `sf ci generate` writes the GitHub workflow of the project from where its CI runs, which decides what runs on GitHub-hosted
+ * runners and on a lent machine, and may set a file beside one the developer edited. Like the placement it follows, it is the developer's call
+ * (UR-CIP-001), so a delegated agent never runs it for real. `--dry-run` prints the plan and writes nothing, and stays allowed.
+ */
+function ciGenerate(command: SimpleCommand): Finding | undefined {
+  const { words } = command
+  const spoken = commandWords(words)
+  for (let n = 0; n + 1 < spoken.length; n++) {
+    if (spoken[n].word !== 'ci' || spoken[n + 1].word !== 'generate') continue
+    // reading its help writes nothing either, as for the limit of the queue
+    const rest = words.slice(spoken[n + 1].index + 1)
+    return hasDryRun(rest) || asksForHelp(beforeDashes(rest)) ? undefined : { rule: 'ci-generate' }
   }
   return undefined
 }
@@ -787,7 +811,7 @@ function lineWrite(command: SimpleCommand): Finding | undefined {
 }
 
 const EVERYWHERE = [bypassVariable, skipLocalCi, natureLabel]
-const DELEGATED_ONLY = [delegationConsent, securityChoice, ciPolicy, queueLimit, unqueuedFullRun, readyPr, mergePr, natureAtCreation, lineWrite]
+const DELEGATED_ONLY = [delegationConsent, securityChoice, ciPolicy, ciGenerate, queueLimit, unqueuedFullRun, readyPr, mergePr, natureAtCreation, lineWrite]
 
 /** Whether a path lies in a worktree an agent was given: `.claude/worktrees/…` or `.codex/worktrees/…`. */
 const inWorktree = (path: string | undefined): boolean => path !== undefined && WORKTREE_PATH.test(`${path}/`)
@@ -833,6 +857,8 @@ function reasonFor(finding: Finding, host: GuardHost): string {
       return `${HEAD} a delegated agent never chooses the project's dependency scan: whether the project keeps its own scan or uses the harness's (sf security scan keep|replace|clear), and which declaration stands when .molten/project.json differs (sf security declare --molten …), is the developer's decision, because it installs or removes a CI workflow. Stop, report what was found (sf security scan status) and ask the developer. If they decide, ${developerPath(host)}.`
     case 'ci-policy':
       return `${HEAD} a delegated agent never records where the CI runs: putting every kind of work (the agent's tests, the pull-request-ready check, the nightly suites, the release builds) on one resource (sf ci policy set) is the developer's choice, because it changes the gate and the workflows of the project. Stop, show the placement (sf ci policy set fixed <resource> --dry-run prints it and writes nothing) to the developer and ask. If they decide, ${developerPath(host)}.`
+    case 'ci-generate':
+      return `${HEAD} a delegated agent never writes the CI definitions: sf ci generate rewrites the GitHub workflow from where the CI runs, which decides what runs on GitHub-hosted runners and what runs on a lent machine, and it can set a version beside a workflow the developer edited. It is the developer's choice, as the placement it follows is. Stop, show what it would do (sf ci generate --dry-run prints the plan and writes nothing) to the developer and ask. If they decide, ${developerPath(host)}.`
     case 'queue-limit':
       return `${HEAD} a delegated agent never changes the limit of full test runs at once (sf ci queue limit): how many the computer takes is the developer's to say, and the queue holds the agent to it. Stop, and if the runs wait too long, report it (sf ci queue status shows who holds the slots) and ask the developer. If they decide, ${developerPath(host)}.`
     case 'full-test-run': {

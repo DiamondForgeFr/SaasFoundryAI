@@ -116,6 +116,12 @@ const LINE_WRITE_PATTERNS: readonly (readonly string[])[] = [['workflow', 'line'
 const CI_POLICY_PATTERNS: readonly (readonly string[])[] = [['ci', 'policy']]
 
 /**
+ * What the CI definitions rule needs it to mention (#1419): `sf ci generate` writes the GitHub workflow of the project from its placement, which the developer
+ * decides. One pair, `ci` then `generate`, in that order, on the same terms as the policy pair. `sf ci placement` and `sf ci queue status` pay for no Node start.
+ */
+const CI_GENERATE_PATTERNS: readonly (readonly string[])[] = [['ci', 'generate']]
+
+/**
  * What the full test run rule needs it to mention (#1471): `npm test`, `npm run test:pre-push|full|docker*` and `molten ci run`, which a delegated agent runs
  * through `sf ci queue run --`. `npm` then `test` (also `npm --prefix web test`, `npm run test:full` and `npm install-test`), `molten` then `run` (the words
  * between them are not matched, so an option or a `--` in between cannot slip past), and the aliases of `npm test` that hold no `test`: `tst`, `it`, `cit` and
@@ -156,6 +162,7 @@ const GUARD_PATTERNS = [
   ...SECURITY_CHOICE_PATTERNS.map(pairPattern),
   ...LINE_WRITE_PATTERNS.map(pairPattern),
   ...CI_POLICY_PATTERNS.map(pairPattern),
+  ...CI_GENERATE_PATTERNS.map(pairPattern),
   ...FULL_RUN_PATTERNS.map(pairPattern),
   NPM_T_PATTERN,
   ...QUEUE_LIMIT_PATTERNS.map(pairPattern)

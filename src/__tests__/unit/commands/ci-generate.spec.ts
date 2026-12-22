@@ -148,6 +148,41 @@ describe('sf ci generate', () => {
     expect(report.warnings.length).toBeGreaterThan(0)
   })
 
+  describe('what the gate rests on, said in the report and in the JSON', () => {
+    it('warns when GitHub waits only for the status the agent posts itself (M2)', async () => {
+      await project(LOCAL_CI)
+      await generate()
+      expect(output.join('\n')).toContain('Warning: GitHub runs no validation of the pull-request-ready check')
+      expect(output.join('\n')).toContain('anyone who can write commit statuses on the repository')
+    })
+
+    it('carries the same warning in the JSON report', async () => {
+      await project(LOCAL_CI)
+      await generate({ json: true })
+      expect((JSON.parse(output.join('\n')).warnings as string[]).join('\n')).toContain('anyone who can write commit statuses on the repository')
+    })
+
+    it('does not say it when the statuses are the ones a Molten pipeline publishes', async () => {
+      await project(LOCAL_CI)
+      await mkdir(path.join(root, '.molten'), { recursive: true })
+      await writeFile(path.join(root, '.molten/project.json'), JSON.stringify({ ci: { statuses: 'github', jobs: [{ name: 'lint' }, { name: 'unit' }] } }))
+      await generate()
+      expect(output.join('\n')).toContain('GitHub waits for these commit statuses on the pull request: local-lint, local-unit')
+      expect(output.join('\n')).not.toContain('anyone who can write commit statuses')
+    })
+
+    it('warns about the jobs of the pipeline that the recorded list does not require (L3)', async () => {
+      await project(LOCAL_CI, render(), { workflow: { tool: 'none', workingBranch: 'develop', localCi: { requiredStatuses: ['local-lint'] } } })
+      await mkdir(path.join(root, '.molten'), { recursive: true })
+      await writeFile(path.join(root, '.molten/project.json'), JSON.stringify({ ci: { statuses: 'github', jobs: [{ name: 'lint' }, { name: 'unit' }] } }))
+
+      await generate()
+
+      expect(output.join('\n')).toContain('Warning: .molten/project.json also runs local-unit, which workflow.localCi.requiredStatuses does not require')
+      expect(output.join('\n')).toContain('sf workflow set-local-ci --from-molten')
+    })
+  })
+
   describe('it refuses, writes nothing, and exits 2 while the placement does not hold', () => {
     it('shows each thing that stops it, with how to fix it', async () => {
       await project({ ...LOCAL_CI, policy: { mode: 'fixed', resource: 'github' } })
@@ -190,6 +225,66 @@ describe('sf ci generate', () => {
       expect(await read(WORKFLOW)).toContain(`'["self-hosted","build-box"]'`)
     })
 
+    // fail closed, as the constraints do: a visibility nobody could read is treated as public
+    it.each([
+      ['GitHub did not say', async () => ({ source: 'unknown' }) as RepositoryFacts],
+      ['nothing was read', undefined]
+    ])('refuses a self-hosted runner when the visibility of the repository was not read (%s), and exits 2', async (_name, readFacts) => {
+      await project(RUNNER_CI)
+
+      const error = await refused(generate({}, readFacts))
+
+      expect(error.exitCode).toBe(2)
+      expect(output.join('\n')).toContain('build-box is a self-hosted runner and the visibility of the repository could not be read, so it is treated as public')
+      expect(await read(WORKFLOW)).toBe(render())
+      expect(existsSync(path.join(root, `${WORKFLOW}.saasfoundry.new`))).toBe(false)
+    })
+
+    describe('says whether the workflow that is there still targets a lent machine, since a refusal changes nothing (L5)', () => {
+      const RUNNER_PLAN: CiWorkflowPlan = {
+        places: { prReady: { type: 'runner', label: 'build-box' }, nightly: { type: 'runner', label: 'build-box' }, release: { type: 'runner', label: 'build-box' } },
+        localStatuses: []
+      }
+      const PUBLIC = async (): Promise<RepositoryFacts> => ({ source: 'github', visibility: 'public' })
+
+      it('says it still does, when the workflow was generated onto the machine and the repository turned out public', async () => {
+        await project(RUNNER_CI, render(RUNNER_PLAN))
+        await refused(generate({}, PUBLIC))
+        expect(output.join('\n')).toContain(`${WORKFLOW} still sends work to a lent machine (a self-hosted runner): nothing was changed, so it keeps doing so until the placement is fixed`)
+      })
+
+      it('says it does not, when the workflow is the default one', async () => {
+        await project(RUNNER_CI)
+        await refused(generate({}, PUBLIC))
+        expect(output.join('\n')).toContain(`${WORKFLOW} sends no work to a lent machine.`)
+        expect(output.join('\n')).not.toContain('still sends work to a lent machine')
+      })
+
+      it('says it in JSON too, one entry per workflow file', async () => {
+        await project(RUNNER_CI, render(RUNNER_PLAN))
+        await refused(generate({ json: true }, PUBLIC))
+        expect(JSON.parse(output.join('\n')).workflows).toEqual([{ path: WORKFLOW, lentMachine: true }])
+      })
+
+      it('recognises the label of a declared machine as well as self-hosted, and ignores a comment', async () => {
+        await project(RUNNER_CI, `${render()}\n# build-box and self-hosted are named in this comment only\n`)
+        await refused(generate({ json: true }, PUBLIC))
+        expect(JSON.parse(output.join('\n')).workflows).toEqual([{ path: WORKFLOW, lentMachine: false }])
+        output.length = 0
+        await project(RUNNER_CI, render().replace('runs-on: ubuntu-latest', 'runs-on: build-box'))
+        await refused(generate({ json: true }, PUBLIC))
+        expect(JSON.parse(output.join('\n')).workflows).toEqual([{ path: WORKFLOW, lentMachine: true }])
+      })
+
+      it('says nothing of it for a project that has no workflow file', async () => {
+        await project(RUNNER_CI)
+        await rm(path.join(root, WORKFLOW))
+        await refused(generate({}, PUBLIC))
+        expect(output.join('\n')).not.toContain('lent machine.')
+        expect(output.join('\n')).not.toContain('still sends work')
+      })
+    })
+
     it('does not read the manifest of a checkout that has none', async () => {
       const error = await refused(generate())
       expect(error.exitCode).toBe(1)
@@ -211,7 +306,32 @@ describe('what sf ci policy set says about the definitions', () => {
 
   it('says nothing when the workflow is what the placement renders', async () => {
     await project(LOCAL_CI, render(LOCAL_PLAN))
-    expect(await definitionsStatus({ root })).toEqual({ state: 'current', lines: [] })
+    expect(await definitionsStatus({ root })).toEqual({ state: 'current', lines: [], placed: true })
+  })
+
+  it('says whether the placement puts work off GitHub-hosted runners, so that a caller can keep quiet about a default workflow', async () => {
+    await project(DEFAULT_CI, `${render()}# older template\n`, { fileHashes: { [WORKFLOW]: hashFileContent(`${render()}# older template\n`) } })
+    const status = await definitionsStatus({ root })
+    expect(status.placed).toBe(false)
+  })
+
+  it('asks GitHub nothing for a project that chose nothing, and asks for a runner', async () => {
+    const readFacts = jest.fn(async (): Promise<RepositoryFacts> => ({ source: 'github', visibility: 'private' }))
+    await project(DEFAULT_CI)
+    await definitionsStatus({ root }, { readFacts })
+    expect(readFacts).not.toHaveBeenCalled()
+
+    await project(RUNNER_CI)
+    const status = await definitionsStatus({ root }, { readFacts })
+    expect(readFacts).toHaveBeenCalledTimes(1)
+    expect(status.state).toBe('outdated')
+  })
+
+  it('says a runner cannot be generated while the visibility is not read', async () => {
+    await project(RUNNER_CI)
+    const status = await definitionsStatus({ root }, { readFacts: async () => ({ source: 'unknown' }) })
+    expect(status.state).toBe('refused')
+    expect(status.lines[0]).toContain('the visibility of the repository could not be read, so it is treated as public')
   })
 
   it('says nothing for a project with no workflow', async () => {

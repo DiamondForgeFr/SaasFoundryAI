@@ -164,15 +164,32 @@ describe('a self-hosted runner and a public repository', () => {
   })
 
   it.each(['private', 'internal'] as const)('allows a runner when the repository is %s', (visibility) => {
-    const result = plan(runnerCi, { context: { visibility } })
-    expect(result.ok).toBe(true)
-    if (result.ok) expect(result.warnings.join('\n')).not.toContain('visibility of the repository was not read')
+    expect(plan(runnerCi, { context: { visibility } }).ok).toBe(true)
   })
 
-  it('allows a runner when the visibility was not read, and warns', () => {
+  // fail closed, as the constraints do: a repository whose visibility nobody read is treated as public
+  it.each([
+    ['nothing was asked', {}],
+    ['the visibility was asked and not answered', { visibilityAsked: true }]
+  ] as const)('refuses a runner when the visibility was not read (%s), saying it is treated as public', (_name, context) => {
+    const lines = refusals(plan(runnerCi, { context }))
+    expect(lines).toHaveLength(1)
+    expect(lines[0]).toContain('ci.resources.machines')
+    expect(lines[0]).toContain('mac-mini is a self-hosted runner and the visibility of the repository could not be read, so it is treated as public')
+    expect(lines[0]).not.toContain('the repository is public')
+  })
+
+  it('tells how to go on when the visibility was not read: let the CLI read it, or leave the runner', () => {
     const result = plan(runnerCi)
-    if (!result.ok) throw new Error('refused')
-    expect(result.warnings.join('\n')).toContain('The visibility of the repository was not read')
+    if (result.ok) throw new Error('expected a refusal')
+    expect(result.refusals[0].remediation).toContain('gh must be signed in')
+    expect(result.refusals[0].remediation).toContain('sf ci policy set fixed github')
+    expect(result.refusals[0].remediation).toContain('via: executor')
+  })
+
+  it('does not ask for the visibility when no kind is on a runner', () => {
+    expect(plan(DEFAULT_CI).ok).toBe(true)
+    expect(plan({ ...DEFAULT_CI, policy: { mode: 'fixed', resource: 'local' }, placement: everywhere('local') }).ok).toBe(true)
   })
 
   it('warns that a macOS or Windows runner cannot start the service container of the lifecycle job, and that a Linux one needs Docker', () => {
@@ -181,5 +198,68 @@ describe('a self-hosted runner and a public repository', () => {
     if (!mac.ok || !linux.ok) throw new Error('refused')
     expect(mac.warnings.join('\n')).toContain('mac-mini is macos')
     expect(linux.warnings.join('\n')).toContain('mac-mini needs Docker')
+  })
+})
+
+describe('what the gate rests on when GitHub runs no validation', () => {
+  const local = { ...DEFAULT_CI, policy: { mode: 'fixed', resource: 'local' }, placement: everywhere('local') }
+  const warningsOf = (result: WorkflowPlanResult): string => {
+    if (!result.ok) throw new Error('refused')
+    return result.warnings.join('\n')
+  }
+
+  it('warns, in the plan, that a gate made of the status the agent posts rests on whoever can write commit statuses', () => {
+    const warnings = warningsOf(plan(local))
+    expect(warnings).toContain('GitHub runs no validation of the pull-request-ready check')
+    expect(warnings).toContain('AI testing / Local CI')
+    expect(warnings).toContain('anyone who can write commit statuses')
+    expect(warnings).toContain('statuses: write')
+  })
+
+  it('warns when the manifest lists only that status, as well as when it is derived', () => {
+    expect(warningsOf(plan(local, { gate: { source: 'manifest', requiredStatuses: ['AI testing / Local CI'] } }))).toContain('anyone who can write commit statuses')
+  })
+
+  it('warns when a Molten pipeline exists whose verdicts the gate cannot read, the agent status standing alone', () => {
+    const gate: LocalCiGateResult = { source: 'agent', requiredStatuses: ['AI testing / Local CI'], moltenNote: '.molten/project.json declares a pipeline but not "ci": { "statuses": "github" }' }
+    expect(warningsOf(plan(local, { gate }))).toContain('anyone who can write commit statuses')
+  })
+
+  it('says nothing of it when the statuses are the ones a pipeline publishes', () => {
+    const gate: LocalCiGateResult = { source: 'molten', requiredStatuses: ['local-lint', 'local-unit'] }
+    expect(warningsOf(plan(local, { gate }))).not.toContain('anyone who can write commit statuses')
+  })
+
+  it('says nothing of it when the pull-request-ready check stays on GitHub, which waits for no status', () => {
+    expect(warningsOf(plan(DEFAULT_CI))).not.toContain('anyone who can write commit statuses')
+    const nightlyOffGithub = { ...DEFAULT_CI, placement: { ...DEFAULT_CI.placement, prReady: 'github', nightly: 'local' } }
+    expect(warningsOf(plan(nightlyOffGithub))).not.toContain('anyone who can write commit statuses')
+  })
+
+  it('warns about the jobs of the Molten pipeline that the recorded list does not require, once the check is off GitHub', () => {
+    const gate: LocalCiGateResult = { source: 'manifest', requiredStatuses: ['local-lint'], unrequiredMoltenStatuses: ['local-unit', 'local-e2e'] }
+    const warnings = warningsOf(plan(local, { gate }))
+    expect(warnings).toContain('.molten/project.json also runs local-unit and local-e2e, which workflow.localCi.requiredStatuses does not require')
+    expect(warnings).toContain('sf workflow set-local-ci --from-molten')
+  })
+
+  it('does not warn about unrequired jobs when the check stays on GitHub, where the list is not read', () => {
+    const gate: LocalCiGateResult = { source: 'manifest', requiredStatuses: ['local-lint'], unrequiredMoltenStatuses: ['local-unit'] }
+    expect(warningsOf(plan(DEFAULT_CI, { gate }))).not.toContain('does not require')
+  })
+})
+
+describe('a project that chose nothing is never refused for a need it declared', () => {
+  it('keeps the workflow as before for a kind nobody placed, whatever the constraints say of GitHub for that need', () => {
+    // the default of the pull-request-ready check is this computer, so the reading puts it there; the legacy workflow runs it on GitHub-hosted
+    // runners and uses no secret of the project: a need declared for a place nobody chose yet is not a reason to refuse it
+    const ci = { ...DEFAULT_CI, needs: { prReady: { secrets: true } } }
+    const result = plan(ci)
+    expect(planned(result)).toEqual(GITHUB_ONLY_PLAN)
+  })
+
+  it('still checks a kind somebody placed, whatever the need', () => {
+    const ci = { ...DEFAULT_CI, needs: { prReady: { secrets: true } }, policy: { mode: 'fixed', resource: 'github' }, placement: everywhere('github') }
+    expect(plan(ci).ok).toBe(false)
   })
 })

@@ -54,6 +54,20 @@ describe('the permission rules of the CI placement', () => {
     expect(HARNESS_ASK_COMMANDS).toContain(`Bash(${entry} ci policy set*)`)
   })
 
+  // #1419 — `sf ci generate` rewrites the GitHub workflow from the placement: it asks too, whatever its flags
+  it('never allows the definitions to be generated: it asks, whatever the flags', () => {
+    for (const command of ['sf ci generate', 'sf ci generate --dry-run', 'sf ci generate --json', 'sf ci generate --dry-run --json']) {
+      expect(allowed(command)).toBe(false)
+      expect(asks(command)).toBe(true)
+    }
+    expect(HARNESS_ALLOWED_COMMANDS.filter((pattern) => pattern.includes('generate'))).toEqual([])
+  })
+
+  it.each(['sf', 'saasfoundryai', 'npx saasfoundryai', 'node bin/sf.js'])('asks for the definitions through %s, the way the project runs its CLI', (entry) => {
+    expect(asks(`${entry} ci generate`)).toBe(true)
+    expect(HARNESS_ASK_COMMANDS).toContain(`Bash(${entry} ci generate*)`)
+  })
+
   it('leaves the rules of the queue as they were', () => {
     expect(HARNESS_ALLOWED_COMMANDS).toEqual(expect.arrayContaining(['Bash(sf ci queue status)', 'Bash(sf ci queue status *)']))
     expect(HARNESS_ASK_COMMANDS).toEqual(expect.arrayContaining(['Bash(sf ci queue limit*)', 'Bash(sf ci queue limit *)']))
@@ -72,6 +86,9 @@ describe('the permission rules of the CI placement', () => {
       expect(settings.permissions?.allow).toEqual(expect.arrayContaining(['Bash(sf ci placement)', 'Bash(sf ci placement --json*)', 'Bash(sf ci resources list)', 'Bash(sf ci resources list *)']))
       expect(settings.permissions?.ask).toEqual(
         expect.arrayContaining(['Bash(sf ci policy set*)', 'Bash(saasfoundryai ci policy set*)', 'Bash(npx saasfoundryai ci policy set*)', 'Bash(node bin/sf.js ci policy set*)'])
+      )
+      expect(settings.permissions?.ask).toEqual(
+        expect.arrayContaining(['Bash(sf ci generate*)', 'Bash(saasfoundryai ci generate*)', 'Bash(npx saasfoundryai ci generate*)', 'Bash(node bin/sf.js ci generate*)'])
       )
     }
   })

@@ -25,9 +25,10 @@ import { getRemoteUrl } from '../utils/git-info'
 import { LOCAL_PROBE_BOUNDS } from '../utils/local-probe-bounds'
 import { AGENT_LOCAL_CI_CONTEXT, moltenPublishesToGithub, moltenStatusContexts } from '../local-ci-gate'
 import { readLineSettings } from '../lines/settings'
+import { definitionsStatus } from '../ci/generate'
 import { readCiPlacement } from '../ci/placement'
 import { prReadyGateSummary, resolvePrReadyGate } from '../ci/pr-ready-gate'
-import { localPlatformOf } from '../ci/repo-context'
+import { localPlatformOf, readRepositoryFacts } from '../ci/repo-context'
 import { workflowLine } from './workflow-line'
 import { MOLTEN_PROJECT_FILE } from '../molten-pipeline'
 import { workflowStatusNames } from '../status/render'
@@ -551,6 +552,11 @@ async function setLocalCi(manifest: SaaSFoundryManifest, args: string[]) {
   }
   if (manifest.workflow.tool !== 'github-projects') {
     console.log(chalk.yellow(`⚠️  The gate reads GitHub commit statuses; it is applied by the github-projects tool only (this project uses ${manifest.workflow.tool}).`))
+  }
+  // The workflow GitHub runs waits for these statuses when the pull-request-ready check is on this computer (#1419): say when it no longer matches them.
+  const definitions = await definitionsStatus({ root: process.cwd() }, { readFacts: () => readRepositoryFacts({ cwd: process.cwd() }) }).catch(() => undefined)
+  if (definitions !== undefined && (definitions.state === 'refused' || (definitions.state === 'outdated' && definitions.placed === true))) {
+    for (const line of definitions.lines) console.log(chalk.yellow(`⚠️  ${line}`))
   }
   console.log(chalk.gray('   Commit the manifest change with your branch.\n'))
 }

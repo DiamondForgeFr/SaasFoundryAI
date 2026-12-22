@@ -76,7 +76,7 @@ describe('the job that waits for the local statuses', () => {
       green
     ])
     await run.start()
-    expect(run.delays).toEqual([15000, 15000])
+    expect(run.delays).toEqual([30000, 30000])
     expect(run.core.setFailed).not.toHaveBeenCalled()
     expect(run.core.info).toHaveBeenCalledWith(`The local CI is green on ${SHA}.`)
   })
@@ -145,15 +145,52 @@ describe('the job that waits for the local statuses', () => {
   it.each([500, 502, 503])('tries again after a %i, logs it, and goes green on the answer that follows', async (status) => {
     const run = await harness([httpError(status), green])
     await run.start()
-    expect(run.core.warning).toHaveBeenCalledWith(`GitHub API call failed (HTTP ${status}), trying again in 15s.`)
+    expect(run.core.warning).toHaveBeenCalledWith(`GitHub API call failed (HTTP ${status}), trying again in 30s.`)
     expect(run.core.setFailed).not.toHaveBeenCalled()
   })
 
   it('tries again after a network error', async () => {
     const run = await harness([new TypeError('fetch failed'), green])
     await run.start()
-    expect(run.core.warning).toHaveBeenCalledWith('GitHub API call failed (network error), trying again in 15s.')
+    expect(run.core.warning).toHaveBeenCalledWith('GitHub API call failed (network error), trying again in 30s.')
     expect(run.core.setFailed).not.toHaveBeenCalled()
+  })
+
+  // a rate limit is a wait, never a red job and never a green one
+  it.each([
+    ['a 429', httpError(429, 'Too Many Requests')],
+    ['a 403 that carries Retry-After', Object.assign(httpError(403, 'Forbidden'), { response: { headers: { 'retry-after': '90' } } })],
+    ['a 403 with no request left', Object.assign(httpError(403, 'Forbidden'), { response: { headers: { 'x-ratelimit-remaining': '0' } } })],
+    ['a 403 that says it is a rate limit', httpError(403, 'API rate limit exceeded for installation')]
+  ])('waits longer, and goes green on the answer that follows, after %s', async (_name, limit) => {
+    const run = await harness([limit, green])
+    await run.start()
+    expect(run.core.setFailed).not.toHaveBeenCalled()
+    expect(run.core.info).toHaveBeenCalledWith(`The local CI is green on ${SHA}.`)
+    expect(run.delays).toHaveLength(1)
+    expect(run.delays[0]).toBeGreaterThan(30000)
+  })
+
+  it('doubles the wait while the rate limit lasts, honours Retry-After when it asks for more, and never waits more than ten minutes', async () => {
+    const limit = (seconds?: string) => Object.assign(httpError(429, 'Too Many Requests'), { response: { headers: seconds === undefined ? {} : { 'retry-after': seconds } } })
+    const run = await harness([limit(), limit(), limit('400'), limit('9999'), green])
+    await run.start()
+    expect(run.delays).toEqual([60000, 120000, 400000, 600000])
+    expect(run.core.setFailed).not.toHaveBeenCalled()
+  })
+
+  it('starts the backoff over once a poll is answered', async () => {
+    const limit = httpError(429, 'Too Many Requests')
+    const run = await harness([limit, [], limit, green])
+    await run.start()
+    expect(run.delays).toEqual([60000, 30000, 60000])
+  })
+
+  it('times out when the rate limit never lifts, never going green', async () => {
+    const run = await harness([httpError(429, 'Too Many Requests')])
+    await run.start()
+    expect(run.core.setFailed).toHaveBeenCalledWith(expect.stringContaining('Timed out waiting for the local CI statuses'))
+    expect(run.core.info).not.toHaveBeenCalledWith(`The local CI is green on ${SHA}.`)
   })
 
   it('logs one short line of an error whose body is a page', async () => {

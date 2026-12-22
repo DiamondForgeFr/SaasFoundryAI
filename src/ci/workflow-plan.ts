@@ -1,4 +1,5 @@
-import type { LocalCiGateResult } from '../local-ci-gate'
+import { AGENT_LOCAL_CI_CONTEXT, type LocalCiGateResult } from '../local-ci-gate'
+import { MOLTEN_PROJECT_FILE } from '../molten-pipeline'
 import type { CiKind, CiResourceId } from '../types'
 import { andList, orList } from './config-issue'
 import { CI_CONSTRAINTS, type PlacementConstraint, type PlacementContext } from './constraints'
@@ -151,7 +152,10 @@ export function planCiWorkflow({ reading, context = {}, localGate, constraints =
     }
     places[kind] = decided.place
     // The constraints once more, on the place itself: a kind that needs secrets is never rendered onto a resource they refuse, whatever the manifest records.
-    const refused = firstRefusal(kind, resourceOf(decided.place), { ...context, resources: reading.resources, needs: reading.needs, isForkPr: false }, constraints)
+    // Not for a kind nobody chose a place for: it is rendered as before the placement existed, the legacy workflow uses no secret of the project, and a
+    // project that declared a need but chose nothing keeps the workflow it has (its need is for a place it has not chosen yet).
+    const refused =
+      placed.reason.type === 'default' ? undefined : firstRefusal(kind, resourceOf(decided.place), { ...context, resources: reading.resources, needs: reading.needs, isForkPr: false }, constraints)
     if (refused !== undefined)
       refusals.push({
         path: `ci.placement.${kind}`,
@@ -185,18 +189,32 @@ export function planCiWorkflow({ reading, context = {}, localGate, constraints =
   }
 
   // A self-hosted runner of a public repository runs the code of any pull request that edits the workflow file: GitHub does not stop a fork's
-  // pull request from naming the runner in the copy of the workflow it carries, so the generated conditions cannot keep a fork off it. Known public: refused.
+  // pull request from naming the runner in the copy of the workflow it carries, so the generated conditions cannot keep a fork off it. Only a
+  // repository known to be private or internal may have one: a visibility that was not read is treated as public, as the constraints treat it (the safe side).
   const runnerLabels = runnerLabelsOf(places)
-  if (runnerLabels.length > 0 && context.visibility === 'public')
-    refusals.push({
-      path: 'ci.resources.machines',
-      issue: `${orList(runnerLabels)} ${runnerLabels.length === 1 ? 'is' : 'are'} a self-hosted runner and the repository is public: a pull request from a fork runs the workflow file it carries, and can name the runner in it, so no condition of the generated workflow keeps a fork's code off ${runnerLabels.length === 1 ? 'that machine' : 'those machines'}.`,
-      remediation: 'Run the work on GitHub-hosted runners (sf ci policy set fixed github), drive the machine through an executor instead of a runner (via: executor), or make the repository private.'
-    })
+  if (runnerLabels.length > 0 && context.visibility !== 'private' && context.visibility !== 'internal') {
+    const subject = `${orList(runnerLabels)} ${runnerLabels.length === 1 ? 'is' : 'are'} a self-hosted runner`
+    const reach = `a pull request from a fork runs the workflow file it carries, and can name the runner in it, so no condition of the generated workflow keeps a fork's code off ${runnerLabels.length === 1 ? 'that machine' : 'those machines'}`
+    refusals.push(
+      context.visibility === 'public'
+        ? {
+            path: 'ci.resources.machines',
+            issue: `${subject} and the repository is public: ${reach}.`,
+            remediation:
+              'Run the work on GitHub-hosted runners (sf ci policy set fixed github), drive the machine through an executor instead of a runner (via: executor), or make the repository private.'
+          }
+        : {
+            path: 'ci.resources.machines',
+            issue: `${subject} and the visibility of the repository could not be read, so it is treated as public (as the constraints do): ${reach}.`,
+            remediation:
+              'Let the CLI read the repository (the push remote must be a GitHub repository, and gh must be signed in), then generate the definitions again; or run the work on GitHub-hosted runners (sf ci policy set fixed github), or drive the machine through an executor instead of a runner (via: executor).'
+          }
+    )
+  }
 
   if (refusals.length > 0) return { ok: false, refusals }
   const plan: CiWorkflowPlan = { places: places as Record<WorkflowKind, CiPlace>, localStatuses }
-  return { ok: true, plan, warnings: warningsOf(plan, reading, context) }
+  return { ok: true, plan, warnings: warningsOf(plan, reading, localGate) }
 }
 
 /** The labels of the self-hosted runners the places use, each once. */
@@ -216,12 +234,18 @@ export function placeText(place: CiPlace): string {
 }
 
 /** What the developer should know about a plan that is allowed: it is never a reason to refuse. */
-function warningsOf(plan: CiWorkflowPlan, reading: CiPlacementReading, context: PlacementContext): string[] {
+function warningsOf(plan: CiWorkflowPlan, reading: CiPlacementReading, localGate: LocalCiGateResult | undefined): string[] {
   const warnings: string[] = []
   const runners = runnerLabelsOf(plan.places)
-  if (runners.length > 0 && context.visibility !== 'private' && context.visibility !== 'internal') {
+  if (plan.localStatuses.length > 0 && plan.localStatuses.every((context) => context === AGENT_LOCAL_CI_CONTEXT)) {
     warnings.push(
-      `The visibility of the repository was not read, and ${orList(runners)} ${runners.length === 1 ? 'is' : 'are'} registered as a self-hosted runner: if the repository is public, a pull request from a fork runs the workflow file it carries and can name the runner in it. A self-hosted runner belongs to a private repository (sf ci generate refuses it on a public one once it can read the visibility).`
+      `GitHub runs no validation of the pull-request-ready check, and the job that waits for ${AGENT_LOCAL_CI_CONTEXT} rests on a commit status the agent posts itself: anyone who can write commit statuses on the repository (a collaborator, a token, a workflow with statuses: write) can post it, so the gate trusts whoever posts that status, not a check GitHub ran. Name the statuses a pipeline publishes (sf workflow set-local-ci) to rest the gate on the verdicts of your local CI.`
+    )
+  }
+  const unrequired = plan.localStatuses.length > 0 && localGate !== undefined && !('error' in localGate) ? (localGate.unrequiredMoltenStatuses ?? []) : []
+  if (unrequired.length > 0) {
+    warnings.push(
+      `${MOLTEN_PROJECT_FILE} also runs ${andList(unrequired)}, which workflow.localCi.requiredStatuses does not require: the workflow waits only for the statuses it lists, so ${unrequired.length === 1 ? 'that job' : 'those jobs'} can fail on a pull request while GitHub stays green. Record ${unrequired.length === 1 ? 'it' : 'them'} with sf workflow set-local-ci --from-molten.`
     )
   }
   for (const label of runners) {
