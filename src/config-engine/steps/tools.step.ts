@@ -3,6 +3,7 @@ import chalk from 'chalk'
 import { Answers, ToolSelection } from '../../types'
 import { findTool, SINGLE_SELECT_CATEGORIES, ToolCategory, toolsByCategory } from '../../tools/catalogue'
 import { checkConnection } from '../../tools/connection-checks'
+import { boardToolRefusal } from '../../utils/board-adapter-contract'
 import { ConfigState, RecapDecision, StepContext, StepDefinition } from '../types'
 
 const NONE = '__none__'
@@ -84,8 +85,13 @@ async function collectInteractive(ctx: StepContext): Promise<ConfigState> {
 
 async function pickSingle(render: StepContext['render'], category: ToolCategory, message: string, suggested?: string): Promise<string | undefined> {
   if (!SINGLE_SELECT_CATEGORIES.has(category)) throw new Error(`pickSingle called on multi-select category "${category}"`)
-  const choices = [...toolsByCategory(category).map((t) => ({ name: t.displayName, value: t.name })), { name: 'None', value: NONE }]
-  const isKnown = suggested && choices.some((c) => c.value === suggested)
+  // A tracker whose adapter declares no contract is listed and cannot be picked: the workflow scripts would refuse
+  // every ticket command of a project that uses it (#1503)
+  const choices: Array<{ name: string; value: string; disabled?: string }> = [
+    ...toolsByCategory(category).map((t) => ({ name: t.displayName, value: t.name, ...(category === 'tracker' && boardToolRefusal(t.name) ? { disabled: 'no adapter contract yet' } : {}) })),
+    { name: 'None', value: NONE }
+  ]
+  const isKnown = suggested && choices.some((c) => c.value === suggested && !c.disabled)
   const answer = (await render([{ type: 'list', name: `tool_${category}`, message, choices, default: isKnown ? suggested : NONE }])) as unknown as Record<string, string>
   const value = answer[`tool_${category}`]
   return value && value !== NONE ? value : undefined

@@ -7,6 +7,7 @@ import { execFileSync } from 'child_process'
 import type { WorkflowConfig, AIRules, WorkflowTemplate, WorkflowStatus, GitHubProjectColor } from '../types'
 import { fileExists } from '../utils'
 import { githubRepoOf } from '../status/collect'
+import { boardToolRefusal } from '../utils/board-adapter-contract'
 import { configureBoardView } from './workflow.board-view'
 
 const WORKFLOWS_DIR = path.join(os.homedir(), '.claude', 'workflows')
@@ -803,9 +804,11 @@ export async function promptWorkflowConfiguration(
           type: 'list',
           name: 'selectedWorkflow',
           message: 'Select workflow template:',
+          // A template that names a tracker whose adapter declares no contract is listed, and cannot be picked (#1503)
           choices: existingWorkflows.map((w) => ({
             name: `${w.name} - ${w.description || w.tool}`,
-            value: w.name
+            value: w.name,
+            ...(boardToolRefusal(w.tool) ? { disabled: `${w.tool} has no adapter contract yet` } : {})
           }))
         }
       ])
@@ -815,6 +818,8 @@ export async function promptWorkflowConfiguration(
       if (!template) {
         throw new Error(`Failed to load workflow template: ${selectedWorkflow}`)
       }
+      const unsupportedTemplate = boardToolRefusal(template.tool)
+      if (unsupportedTemplate) throw new Error(unsupportedTemplate)
 
       workflowConfig = { ...template }
       aiRulesConfig = template.aiRules || {}
@@ -943,22 +948,29 @@ export async function promptWorkflowConfiguration(
   }
 
   // Step 3: Create new workflow - offer auto-creation for GitHub Projects
+  // A tracker whose adapter declares no contract is shown but cannot be picked: the workflow scripts would refuse
+  // every ticket command of a project that uses it (#1503)
+  const selectable = (tool: string) => (boardToolRefusal(tool) ? { disabled: 'no adapter contract yet' } : {})
   const choices = [
     {
       name: available.includes('github-projects') ? chalk.green('✓ GitHub Projects (built-in, authenticated)') : 'GitHub Projects (built-in)',
-      value: 'github-projects'
+      value: 'github-projects',
+      ...selectable('github-projects')
     },
     {
       name: available.includes('jira') ? chalk.green('✓ Jira (Atlassian, credentials found)') : 'Jira (Atlassian)',
-      value: 'jira'
+      value: 'jira',
+      ...selectable('jira')
     },
     {
       name: available.includes('notion') ? chalk.green('✓ Notion (credentials found)') : 'Notion',
-      value: 'notion'
+      value: 'notion',
+      ...selectable('notion')
     },
     {
       name: available.includes('linear') ? chalk.green('✓ Linear (credentials found)') : 'Linear',
-      value: 'linear'
+      value: 'linear',
+      ...selectable('linear')
     },
     { name: 'None (no project management integration)', value: 'none' }
   ]
@@ -977,10 +989,13 @@ export async function promptWorkflowConfiguration(
         name: 'tool',
         message: 'Choose your project management tool:',
         choices,
-        default: recommended !== 'none' ? recommended : 'github-projects'
+        default: recommended !== 'none' && !boardToolRefusal(recommended) ? recommended : 'github-projects'
       }
     ]))
   }
+
+  const unsupportedTool = boardToolRefusal(tool)
+  if (unsupportedTool) throw new Error(unsupportedTool)
 
   if (tool === 'none') {
     return {

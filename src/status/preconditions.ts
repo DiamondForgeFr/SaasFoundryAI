@@ -6,6 +6,7 @@ import { CAPTURE_ERROR_WINDOW_DAYS } from '../harness/capture-errors'
 import { hookCliText } from '../harness/hook-cli'
 import { BOOTSTRAP_COMMAND } from '../installers/harness-provisioning'
 import { srsTicketGateOf, srsTicketGateSummary } from '../srs/ticket-gate'
+import { boardAdapterStanding, supportedBoardTools } from '../utils/board-adapter-contract'
 import { boardRemediation, isMissingBoard } from '../utils/workflow-board'
 import { appPaths, type StatusReport } from './collect'
 import { CODEX_INSTRUCTION_LIMIT, compareCliVersions, compareVersions, MIN_CLAUDE_CODE_VERSION } from './instruction-diagnostics'
@@ -49,6 +50,18 @@ function checkWorkflow(report: StatusReport): Precondition {
       remediation: 'Run `sf workflow use <template>` to configure a workflow.'
     }
   }
+  // The workflow scripts refuse every ticket command of a tool whose adapter declares no contract (#1503): that is a
+  // project that cannot move a ticket, not a board to attach, so it comes before the board
+  const standing = boardAdapterStanding(report.projectRoot, workflow.tool)
+  if (standing === 'unsupported') {
+    return {
+      name: 'workflow',
+      description: 'Workflow configured',
+      status: 'fail',
+      details: `tool: ${workflow.tool}, whose adapter declares no contract (no \`capabilities\` command): the workflow scripts refuse every ticket command`,
+      remediation: `Supported today: ${supportedBoardTools().join(', ')}. Select one with \`sf workflow create <name>\`, then \`sf workflow use <name>\`; a tool that is not listed needs an adapter that declares its capabilities first.`
+    }
+  }
   if (isMissingBoard(workflow)) {
     return {
       name: 'workflow',
@@ -56,6 +69,15 @@ function checkWorkflow(report: StatusReport): Precondition {
       status: 'warn',
       details: `tool: ${workflow.tool}, no board attached (workflow.projectUrl is empty)`,
       remediation: boardRemediation(workflow)
+    }
+  }
+  if (standing === 'stale') {
+    return {
+      name: 'workflow',
+      description: 'Workflow configured',
+      status: 'warn',
+      details: `tool: ${workflow.tool}, whose installed adapter predates the adapter contract (no \`capabilities\` command): the workflow scripts keep working with it and say so on every run`,
+      remediation: 'Run `sf update` to refresh the adapter; a copy you edited is kept as it is and the new one is written next to it as `<file>.saasfoundry.new`: merge it.'
     }
   }
   return { name: 'workflow', description: 'Workflow configured', status: 'ok', details: `tool: ${workflow.tool}` }
