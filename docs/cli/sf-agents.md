@@ -951,15 +951,35 @@ deletes it.
   expects, not that the line may be rewritten), a `+` refspec (`+HEAD:milestone/1.7.0`), `--mirror`, `--delete` and `-d`, an empty source (`:milestone/1.7.0`), `--all` that carries a force or a
   deletion, and `--prune` with `--all` or a pattern. `--force-if-includes` forces nothing by itself.
 - **Read the way git reads it.** An option stands before or after the remote and the refspecs, after `--` it is a refspec, a long option may be abbreviated down to what is unambiguous (`--force-w`,
-  `--del`), `--no-force` and `--no-dry-run` cancel the option before them, and the options that take a value (`-o`, `--push-option`, `--receive-pack`, `--exec`, `--repo`) do not leave it behind as a
-  refspec. `HEAD:refs/heads/<branch>`, `refs/heads/<branch>` and several refspecs are read, and so are `git -C <dir> push`, `git -c <key>=<value> push`, a variable or `env` in front, quotes,
-  `bash -c '…'` and the command a queue starts (`sf ci queue run -- git push …`). A tag is no branch: `--force origin tag <name>` and `refs/tags/…` are allowed.
+  `--del`), `--no-force`, `--no-dry-run` and every `--no-<option>` cancel the option before them, and the options that take a value as the next word (`-o`, `--push-option`, `--receive-pack`, `--exec`,
+  `--repo`, and `--recurse-submodules`: `--recurse-submodules no`) do not leave it behind as a refspec. The ones git reads attached only (`--signed=<value>`, `--force-with-lease=<ref>:<sha>`) and the
+  negated ones (`--no-exec`, `--no-recurse-submodules`) take no next word, so `--signed no origin` has `no` as its remote. The first operand is always the remote (`--repo` serves a push with none).
+  Each of these arities was checked against git itself.
+- **The name of the destination.** The remote resolves a destination the way `git push` matches it to a ref, and the hook reads it the same way: `<branch>`, `refs/heads/<branch>` and `heads/<branch>`
+  are one branch, so `HEAD:heads/develop` rewrites `develop`, and so do `:heads/milestone/1.7.0` and `--delete heads/<branch>`. `tags/<name>`, `remotes/<name>` and `refs/tags/<name>` name no branch of
+  the line (git creates a branch of that name instead, or refuses), and a tag is no branch: `--force origin tag <name>` is allowed. Several refspecs are read, and so are `git -C <dir> push`,
+  `git -c <key>=<value> push`, `git --attr-source <tree> push`, a variable or `env` in front, quotes, `bash -c '…'` and the command a queue starts (`sf ci queue run -- git push …`).
+- **The program, spelled the other ways.** `git` is read in any case (`GIT push`, `Git push`, which a file system that ignores case runs), `git-push` called by its own name (with or without a path:
+  `/usr/lib/git-core/git-push`), `xcrun git push` (and `xcrun --sdk <sdk> git push`), and an alias given on the command line, `git -c alias.pf='push --force' pf origin HEAD:develop`, in lower or upper
+  case as git reads it, the last one given winning, through up to eight levels, and a shell alias (`-c alias.x='!git push -f origin HEAD:develop'`) read as the script it is. The variables
+  `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_<n>` with `GIT_CONFIG_VALUE_<n>`, and `GIT_CONFIG_PARAMETERS` (what `git -c` leaves for the processes below it, in its two forms) give git the same configuration
+  as `-c`, and are read the same way.
 - **A destination it cannot name.** A forced or deleting push that names no branch goes where the checked-out branch goes (`git push --force`, `git push -f origin HEAD`). The hook reads that branch
   from the `HEAD` file of the checkout the command runs in, as it reads the [primary checkout](#the-primary-checkout) (no `git` process): the working directory, a `cd` or a `git -C`. When it cannot be
   read (a detached HEAD, which a rebase in the middle leaves, a `GIT_DIR`, `--git-dir` or `--work-tree` that points elsewhere, a directory it cannot know without a shell, no checkout), when the
-  refspec is a pattern (`+refs/heads/*:refs/heads/*`) or holds an expansion (`"HEAD:$BRANCH"`, `$(…)`: a branch the shell names and the hook does not evaluate), or when `push.default` is `matching`,
+  refspec is a pattern (`+refs/heads/*:refs/heads/*`) or holds an expansion the shell makes and the hook does not evaluate (`"HEAD:$BRANCH"`, `$(…)`, a backtick), or when `push.default` is `matching`,
   `upstream` or `tracking` on the command line, the push could be rewriting a line, and it is **refused**. That is deliberate: an agent that names the branch it pushes (`HEAD:<ticket branch>`) is
-  never refused for it, so the cost of refusing is one more word, and the cost of letting it through is a line rewritten under every clone that holds it.
+  never refused for it, so the cost of refusing is one more word, and the cost of letting it through is a line rewritten under every clone that holds it. The same goes for:
+  - **a brace expansion** (`HEAD:{develop,feature/x}`, `milestone/1.{5..6}.0`) in a push that forces or deletes: the shell makes several words of one, and one of them can be a line. A brace word that
+    could be an option (`{--force,}`) is refused whatever the push says. A glob (`*`, `?`, `[`) in a refspec of such a push is a pattern;
+  - **a push that `xargs` completes** (`printf HEAD:develop | xargs git push --force origin`, `echo '--force origin develop' | xargs git push`): `xargs` adds the words it reads from its input to the
+    push, a force, a deletion or a branch among them, and the hook does not read them. Any `git push` that `xargs` completes is refused, a dry run included; an agent that needs a push in a pipe writes
+    the branch in the command;
+  - **a push the line cuts at a backtick** (`git push --force origin HEAD:`printf
+    develop``): the words the backtick expansion produces are more words of the push. It is refused when what stands before the backtick forces, deletes, or names a refspec with a `+` or an empty source, whatever the [shell shape mode](#a-shell-line-that-is-not-one-plain-command) is (`warn`and`off`
+    allow the line, but the destination it names is not read). A cut push that only moves a branch forward stays allowed;
+  - **a configuration given from the environment**: `--config-env=remote.<name>.push=<variable>` or `GIT_CONFIG_KEY_<n>=remote.<name>.push` with a value from a variable, which the hook cannot read,
+    names where an unqualified push goes, so such a push with no refspec is refused; a `push.default` read from the environment in a push that forces is refused too.
 - **What stays allowed.** Everything that does not rewrite or delete a line: a push that only moves a branch forward, a line included; the force-push of the agent's own ticket branch, which the
   workflow asks for after a rebase (`git push --force-with-lease origin HEAD:<ticket branch>`), and its deletion; a dry run (`--dry-run`, `-n`), which sends nothing; the tags; `--all` and `--prune`
   that carry no force, no deletion and no pattern.
@@ -968,10 +988,15 @@ deletes it.
 - **The refusal.** It says what the push would rewrite or delete and what kind of branch it is, names the line command the developer runs to do it (`sf workflow line sync`, `sf workflow line land` for
   a deletion; `--dry-run` prints what it would do and changes nothing), says that no command rewrites the working branch, the release branch or a release line, and asks the agent to stop, report which
   line it meant to change and why, and ask. It names no way round the guard, and no escape hatch lifts it.
-- **Limits.** The rule reads the command the agent wrote. A force that comes from the configuration of the repository (`remote.<name>.push` in `.git/config`, `push.default` there), an alias, a script,
-  an option that a variable expands to (`git push $FLAGS …`), or a call to the forge (`gh api` that moves or deletes a ref, `gh repo sync --force`) is not seen. The working, PR-target and release
-  branches are read from the manifest of the worktree: a project that names them other than `main`, `master` or `develop` has them protected as long as that manifest says so, and an agent that edits
-  its own copy lifts that name. The deny-list is the one `line sync` refuses, with one difference: the default branch of origin is not read, since it takes a git call.
+- **Limits.** The rule reads the command the agent wrote, and the aliases and the configuration it gives git on that command. A force that comes from the configuration of the repository
+  (`remote.<name>.push` in `.git/config`, `push.default` there), an alias of a configuration file, a configuration file that a variable names (`GIT_CONFIG_GLOBAL=<file>`, `GIT_CONFIG_SYSTEM=<file>`,
+  which git reads and which can hold a `+` refspec of the remote), a script, a shell function, an option that a variable expands to (`git push $FLAGS …`, whose expansion the hook does not evaluate: it
+  refuses an expansion in a refspec, not one that hides an option), a program another program starts (`find -exec git push …`, `parallel`, `env -S`), a program whose name a glob or an expansion writes
+  (`/usr/bin/gi? push`), or a call to the forge (`gh api` that moves or deletes a ref, `gh repo sync --force`) is not seen. Two readings err on the side of refusing: `git` is read in any case, so a
+  `GIT push` that a case-sensitive file system would not run is refused all the same, and a quoted brace (`'HEAD:{a,b}'`), which the shell leaves alone, is read as one it expands, since the hook sees
+  the words with their quotes already taken off. The working, PR-target and release branches are read from the manifest of the worktree: a project that names them other than `main`, `master` or
+  `develop` has them protected as long as that manifest says so, and an agent that edits its own copy lifts that name. The deny-list is the one `line sync` refuses, with one difference: the default
+  branch of origin is not read, since it takes a git call.
 
 ### The primary checkout
 
@@ -1066,17 +1091,19 @@ a shell (`| bash`), or, for [the full test run rule](#a-full-test-run-outside-th
 ` tst`, ` it`, ` cit` or ` sit` (the aliases of `npm test` and of its install variants that hold no `test`), `npm` followed by ` t` as a whole word (a space before the `t`, a character that is not
 part of a word after it: `npm -s t`, `npm -w api t`, `npm  t` and `npm t | tail` pass, while `npm run type-check` and `npm install typescript`, whose words only start with a `t`, do not), a tab (`\t`
 in the JSON: no agent command needs one, and the copy of the payload without its backslashes would turn `npm\tt` into `npmtt`), `molten` followed by `run`, or `queue` followed by `limit`, or, for
-[the line rewrite rule](#a-line-rewritten-by-hand) (#1473), `git` followed by `push`. The words between the two pieces of a pair are not matched, so an option, a `-C <dir>`, a `-c <key>=<value>` or a
-`--` between them cannot slip past. The filter is a deliberate superset: a plain command, a pipe and a redirection pay for no process, a payload that passes it only costs one fast Node start, and no
-keyword is matched (`for`, `if`), because the description of a call is prose. A shell drops the quotes and the backslashes of a word, so `pol''icy`, `li\ne`, `"line"` and `'ci' 'policy'` run what
-`policy`, `line` and `ci policy` run, and no pattern written as a literal would see them: the filter matches the payload, then a copy of it with every quote and backslash taken off (one `tr`, a few
-milliseconds, only when the payload does not already match; plain POSIX `sh`). The characters that only the raw JSON holds (`\n`, a `&` before the closing quote) are matched on the payload. An ANSI-C
-string (`$'\x6c'ine`, `$'\154'ine`, `$'\u006c'ine`) holds no word at all in either text, so the two characters `$'` also let a payload through, and the guard decodes the escapes (`\xHH`, `\nnn`,
-`\uHHHH`, `\UHHHHHHHH`, `\cX`, `\n`…) before it reads the words: a `$'` that is not ANSI-C quoting (`grep 'x$'`) costs one Node start too. What the full test run and push patterns cost an ordinary
-command: `npm run build`, `npm install`, `npm run lint`, `npm run type-check`, `molten ci status`, `sf ci queue status` and every plain `git` call but a push (`git status`, `git log`, `git diff`,
-`git commit`, `git fetch`) and every plain `gh` call still leave before Node starts, while `npm run test:unit`, `npm run test:staged`, `npm install some-test-lib`, `npm test --help` and a `git push`
-that rewrites nothing pay for one Node start and the guard allows them: about 60 to 90 ms measured on a laptop, where a bare Node start is about 45 ms. The guard reads the lines of the project from
-the settings of its manifest and the branch checked out from a file, and loads none of the git engine of `sf workflow line`. Then it runs the CLI the project resolves:
+[the line rewrite rule](#a-line-rewritten-by-hand) (#1473), `git` (in any case: `[Gg][Ii][Tt]`, since a file system that ignores case runs `GIT push`) followed by `push`. The words between the two
+pieces of a pair are not matched, so an option, a `-C <dir>`, a `-c <key>=<value>`, a `--`, a path (`/usr/bin/git`, `/usr/lib/git-core/git-push`) or a wrapper (`xcrun git`, `xargs git`) between them
+cannot slip past. The filter reads the whole payload, not the command, so it cannot tell a push from a call that only mentions the two words: `git log --grep push`, a description or a commit message
+starts Node too, and the guard allows them. The filter is a deliberate superset: a plain command, a pipe and a redirection pay for no process, a payload that passes it only costs one fast Node start,
+and no keyword is matched (`for`, `if`), because the description of a call is prose. A shell drops the quotes and the backslashes of a word, so `pol''icy`, `li\ne`, `"line"` and `'ci' 'policy'` run
+what `policy`, `line` and `ci policy` run, and no pattern written as a literal would see them: the filter matches the payload, then a copy of it with every quote and backslash taken off (one `tr`, a
+few milliseconds, only when the payload does not already match; plain POSIX `sh`). The characters that only the raw JSON holds (`\n`, a `&` before the closing quote) are matched on the payload. An
+ANSI-C string (`$'\x6c'ine`, `$'\154'ine`, `$'\u006c'ine`) holds no word at all in either text, so the two characters `$'` also let a payload through, and the guard decodes the escapes (`\xHH`,
+`\nnn`, `\uHHHH`, `\UHHHHHHHH`, `\cX`, `\n`…) before it reads the words: a `$'` that is not ANSI-C quoting (`grep 'x$'`) costs one Node start too. What the full test run and push patterns cost an
+ordinary command: `npm run build`, `npm install`, `npm run lint`, `npm run type-check`, `molten ci status`, `sf ci queue status` and every plain `git` call but a push (`git status`, `git log`,
+`git diff`, `git commit`, `git fetch`) and every plain `gh` call still leave before Node starts, while `npm run test:unit`, `npm run test:staged`, `npm install some-test-lib`, `npm test --help` and a
+`git push` that rewrites nothing pay for one Node start and the guard allows them: about 60 to 90 ms measured on a laptop, where a bare Node start is about 45 ms. The guard reads the lines of the
+project from the settings of its manifest and the branch checked out from a file, and loads none of the git engine of `sf workflow line`. Then it runs the CLI the project resolves:
 `node_modules/.bin/saasfoundryai`, then this repository's own `bin/sf.js` when `dist/` is built, then `saasfoundryai` on the PATH. `bin/sf.js` answers `agents guard --host <claude-code|codex>` through
 a dedicated entry that loads only the guard (no commander, no other command, not the ledger), so a refused call costs a Node start, tens of milliseconds, where the whole CLI takes about half a second
 to a second; any other form (`--help`, an unknown host) is the full CLI. With no CLI, or one that lacks `agents guard`, the call goes through; a CLI that lacks it exits non-zero, and the hook writes
@@ -1095,8 +1122,8 @@ and each call that reaches that CLI costs the full CLI: upgrade it (`sf status` 
 - It reads the text of the call, not what a script does once it runs: `node script.js` is a plain command whatever the script holds, and a program that wraps another one the lexer does not know
   (`find … -exec sh -c '…' \;`, `ssh host 'a && b'`) is not looked into. `sf ci queue run -- <command>` is not one of them: the command it starts is read as a command of its own, with
   [every rule above](#what-the-queue-starts-is-read-too).
-- A push that rewrites a line is read from its words: [the limits of the rule](#a-line-rewritten-by-hand) (a force set in the repository configuration, an alias, an option a variable expands to, the
-  forge's API) are stated where it is described.
+- A push that rewrites a line is read from its words: [the limits of the rule](#a-line-rewritten-by-hand) (a force set in the repository configuration or in an alias of a configuration file, an option
+  a variable expands to, a program another program starts, the forge's API) are stated where it is described.
 - `sf status` reports the state on the `routing:` line for each declared agent, naming the CLI the hook reaches when it cannot run it (`guard enforced`, `guard declared`,
   `guard hook declared but the CLI it reaches (…) cannot run sf agents guard`, `guard hook missing`, `guard not enforced`, and `guard unavailable (<reason>)` for a tool whose profile declares no
   hooks, such as Kimi Code) and ending with the mode (`shell shape: refuse`, or `warn`, or `off`), and the `guardHook` precondition **fails** when that CLI cannot run the hook, and warns when it is
