@@ -434,11 +434,17 @@ export function parseShell(frame: Frame | undefined): string | null {
   return /^[A-Za-z0-9._+-]{1,32}$/.test(name) ? name : null
 }
 
-/** `ulimit -u`: a number of processes, or `unlimited` (`Infinity`). `null` when it says anything else. */
+const limitOf = (text: string | undefined): number | null => (text === 'unlimited' ? Number.POSITIVE_INFINITY : integer(text, 2 ** 40))
+
+/**
+ * The number of processes the account may run, or `unlimited` (`Infinity`): the soft limit, which is the one that stops it. On Linux the line of
+ * `/proc/self/limits` (`Max processes  <soft>  <hard>  processes`), on macOS the bare answer of `ulimit -u`. `null` when it says anything else.
+ */
 export function parseProcessLimit(frame: Frame | undefined): number | null {
   if (frame === undefined || stateOf(frame) !== 'ok') return null
   const text = lines(frame)[0]?.trim()
-  return text === 'unlimited' ? Number.POSITIVE_INFINITY : integer(text, 2 ** 40)
+  const kernel = /^Max processes\s+(unlimited|[0-9]{1,15})\s+(?:unlimited|[0-9]{1,15})\s+processes$/.exec(text ?? '')
+  return kernel !== null ? limitOf(kernel[1]) : limitOf(text)
 }
 
 /** How many lines of an `ls -d` listing end with `/<suffix>` (or are any line when `suffix` is empty). The names are other people's accounts: only the count is kept. */

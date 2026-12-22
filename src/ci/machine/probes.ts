@@ -55,14 +55,26 @@ const DISK_COMMAND = 'df -Pk / "$HOME"'
 const PS_LINUX = 'ps -eo pcpu=,pmem=,comm='
 const PS_MACOS = 'ps -axo pcpu=,pmem=,comm='
 
-const SHARED_HOSTING_PROBES: readonly Probe[] = [
+/**
+ * The number of processes the account may run. `ulimit -u` is not a builtin of dash, which is `/bin/sh` on Debian and Ubuntu ("Illegal option -u",
+ * status 2), so on Linux the kernel is asked through the one line of a file that says it, which any shell can print. macOS's `/bin/sh` has the builtin.
+ */
+const HOST_PROCS_LINUX: Probe = {
+  id: 'host-procs',
+  command: 'grep "^Max processes" /proc/self/limits',
+  what: 'the number of processes the account may run (the limit the kernel sets, from /proc/self/limits)',
+  slow: false
+}
+const HOST_PROCS_MACOS: Probe = { id: 'host-procs', command: 'ulimit -u', what: 'the number of processes the account may run', slow: false }
+
+const sharedHostingProbes = (hostProcs: Probe): readonly Probe[] => [
   { id: 'host-cpanel', command: 'test -e /usr/local/cpanel', what: 'whether cPanel is installed', slow: false },
   { id: 'host-plesk', command: 'test -e /usr/local/psa', what: 'whether Plesk is installed', slow: false },
   { id: 'host-directadmin', command: 'test -e /usr/local/directadmin', what: 'whether DirectAdmin is installed', slow: false },
   { id: 'host-cloudlinux', command: 'test -e /etc/cloudlinux-release', what: 'whether the system is CloudLinux', slow: false },
   { id: 'host-cagefs', command: 'test -d /var/cagefs', what: 'whether accounts are jailed with CageFS', slow: false },
   { id: 'host-shell', command: 'echo "$SHELL"', what: 'the login shell of the account (a restricted one says shared hosting)', slow: false },
-  { id: 'host-procs', command: 'ulimit -u', what: 'the number of processes the account may run', slow: false },
+  hostProcs,
   { id: 'host-homes', command: 'ls -d /home/*/public_html', what: 'how many accounts keep a public_html directory (only the count is kept)', slow: false },
   { id: 'host-vhosts', command: 'ls -d /var/www/vhosts/*', what: 'how many virtual hosts a panel keeps (only the count is kept)', slow: false }
 ]
@@ -77,7 +89,7 @@ export const LINUX_PROBES: readonly Probe[] = [
   { id: 'disk', command: DISK_COMMAND, what: 'the size and the free space of the root and of the home directory', slow: false },
   { id: 'processes', command: PS_LINUX, what: 'the names of the running processes and their use (never their arguments, which can hold secrets)', slow: false },
   { id: 'listening', command: 'ss -ltnH', what: 'the TCP ports that listen (no process name)', slow: false },
-  ...SHARED_HOSTING_PROBES,
+  ...sharedHostingProbes(HOST_PROCS_LINUX),
   { id: 'services', command: 'systemctl list-units --type=service --state=running --no-pager --plain --no-legend', what: 'the services that run', slow: true },
   { id: 'docker', command: 'docker ps --format "{{.Image}}"', what: 'the images of the running Docker containers (when Docker answers)', slow: true },
   { id: 'podman', command: 'podman ps --format "{{.Image}}"', what: 'the images of the running Podman containers (when Podman answers)', slow: true },
@@ -96,7 +108,7 @@ export const MACOS_PROBES: readonly Probe[] = [
   { id: 'disk', command: DISK_COMMAND, what: 'the size and the free space of the root and of the home directory', slow: false },
   { id: 'processes', command: PS_MACOS, what: 'the names of the running processes and their use (never their arguments, which can hold secrets)', slow: false },
   { id: 'listening', command: 'netstat -anv -p tcp', what: 'the TCP connections, of which only the listening ports are kept', slow: false },
-  ...SHARED_HOSTING_PROBES.filter((probe) => HOSTING_COMMON_IDS.includes(probe.id)),
+  ...sharedHostingProbes(HOST_PROCS_MACOS).filter((probe) => HOSTING_COMMON_IDS.includes(probe.id)),
   { id: 'docker', command: 'docker ps --format "{{.Image}}"', what: 'the images of the running Docker containers (when Docker answers)', slow: true },
   { id: 'podman', command: 'podman ps --format "{{.Image}}"', what: 'the images of the running Podman containers (when Podman answers)', slow: true }
 ]
@@ -166,6 +178,7 @@ const ALLOWED_FORMS: readonly RegExp[] = [
   /^test -f "\$f"$/,
   /^ls -d \/[A-Za-z0-9_./*-]+$/,
   /^ulimit -u$/,
+  /^grep "\^Max processes" \/proc\/self\/limits$/,
   /^sleep [0-9]{1,3}$/,
   /^echo "\$SHELL"$/,
   /^echo "@@SF:(BEGIN|END):[0-9a-f]{24}:[a-z0-9.-]{1,32}(:\$\?)?"$/

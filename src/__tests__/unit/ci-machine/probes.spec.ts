@@ -11,7 +11,8 @@ import {
   PROBE_ID_PATTERN,
   plannedCommands,
   probesOf,
-  SAMPLE_COMMANDS
+  SAMPLE_COMMANDS,
+  type Probe
 } from '../../../ci/machine/probes'
 import { planSampling } from '../../../ci/machine/sampling'
 import { NONCE } from './fake-machine'
@@ -80,6 +81,16 @@ describe('the catalogue of probes', () => {
     // the name is the last column: macOS cuts a name to 16 characters when another column follows it
     expect(ps).toEqual(['ps -eo pcpu=,pmem=,comm=', 'ps -axo pcpu=,pmem=,comm='])
     expect(ps.join(' ')).not.toMatch(/\b(args|command|cmd)\b|aux|-ef|-f\b/)
+  })
+
+  // `ulimit -u` fails in dash ("Illegal option -u", status 2), which is /bin/sh on Debian and Ubuntu: the probe would have said nothing there, and the
+  // process limit, a signal of shared hosting, would never have been read. The kernel says it in a file that any shell can print.
+  it('reads the process limit of a Linux machine from the kernel, with no shell builtin that dash does not have', () => {
+    const procs = (platform: readonly Probe[]) => platform.find((probe) => probe.id === 'host-procs')?.command
+    expect(procs(LINUX_PROBES)).toBe('grep "^Max processes" /proc/self/limits')
+    expect(procs(MACOS_PROBES)).toBe('ulimit -u')
+    expect(LINUX_PROBES.map((probe) => probe.command).join('\n')).not.toMatch(/\bulimit\b/)
+    expect(checkReadOnly(factsScript('linux', NONCE, plan)).ok).toBe(true)
   })
 
   it('lists, for the consent text, every command that runs and the sampling', () => {
@@ -166,6 +177,9 @@ describe('the read-only check', () => {
     ['ps aux, which carries arguments', 'ps aux'],
     ['ps with arguments', 'ps -eo args='],
     ['cat of another file', 'cat /etc/shadow'],
+    ['grep of another file', 'grep "^Max processes" /etc/shadow'],
+    ['grep of another pattern', 'grep root /proc/self/limits'],
+    ['a recursive grep', 'grep -r password /home'],
     ['head of another file', 'head -n 5 /etc/passwd'],
     ['a line break that starts another command', 'nproc\nrm -rf /'],
     ['a carriage return', 'nproc\rrm -rf /'],
