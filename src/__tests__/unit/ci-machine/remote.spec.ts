@@ -1,0 +1,295 @@
+import type { ChildProcess } from 'node:child_process'
+import { EventEmitter } from 'node:events'
+
+import { factsScript, identifyScript } from '../../../ci/machine/probes'
+import {
+  classifyStderr,
+  createSshRunner,
+  decodeOutput,
+  isSshAlias,
+  remoteCommand,
+  SSH_ALIAS_RULE,
+  SSH_ENV_KEYS,
+  SSH_FIXED_OPTIONS,
+  sshArgs,
+  sshEnv,
+  STREAM_OUTPUT_CAP,
+  type SpawnFunction
+} from '../../../ci/machine/remote'
+import { planSampling } from '../../../ci/machine/sampling'
+import { NONCE } from './fake-machine'
+
+/**
+ * The transport: one `ssh` process per session, started without a shell, with fixed options, towards an alias that is checked and placed after `--`.
+ * No spec starts `ssh`: a fake `spawn` records what it was given and replays the streams of a process.
+ */
+
+interface FakeChild extends EventEmitter {
+  stdout: EventEmitter
+  stderr: EventEmitter
+  kill: jest.Mock
+}
+
+function fakeSpawn(script?: (child: FakeChild) => void) {
+  const calls: Array<{ file: string; args: readonly string[]; options: Parameters<SpawnFunction>[2] }> = []
+  const children: FakeChild[] = []
+  const spawn: SpawnFunction = (file, args, options) => {
+    const child = new EventEmitter() as FakeChild
+    child.stdout = new EventEmitter()
+    child.stderr = new EventEmitter()
+    child.kill = jest.fn(() => {
+      setImmediate(() => child.emit('close', null))
+      return true
+    })
+    calls.push({ file, args, options })
+    children.push(child)
+    if (script !== undefined) setImmediate(() => script(child))
+    return child as unknown as ChildProcess
+  }
+  return { spawn, calls, children }
+}
+
+const nonce = NONCE
+const plan = (() => {
+  const result = planSampling(1, 30)
+  if (!result.ok) throw new Error('the plan of the specs does not hold')
+  return result.plan
+})()
+
+describe('the SSH alias', () => {
+  it.each(['vps-demo', 'deploy@vps.example.com', 'host_1', 'a', 'Host.Example-2', '203.0.113.9', 'x'.repeat(253)])('accepts %s', (alias) => {
+    expect(isSshAlias(alias)).toBe(true)
+  })
+
+  it.each([
+    ['an option', '-oProxyCommand=touch'],
+    ['an option that reads a file', '-F/etc/hosts'],
+    ['a dash alone', '-'],
+    ['a leading space', ' host'],
+    ['a space inside', 'host name'],
+    ['a trailing newline', 'host\n'],
+    ['a newline inside', 'host\nProxyCommand'],
+    ['a semicolon', 'host;id'],
+    ['a substitution', 'host$(id)'],
+    ['a backtick', 'host`id`'],
+    ['an equals sign', 'a=b'],
+    ['a pipe', 'host|id'],
+    ['an ampersand', 'host&id'],
+    ['a single quote', "host'"],
+    ['a double quote', 'host"'],
+    ['a slash', 'host/path'],
+    ['a backslash', 'host\\x'],
+    ['a colon (an IPv6 literal is reached through an alias)', '::1'],
+    ['brackets', '[::1]'],
+    ['a non-ASCII letter', 'h\u00f4te'],
+    ['a right-to-left override', 'host\u202e'],
+    ['a NUL', 'host\u0000'],
+    ['an empty string', ''],
+    ['254 characters', 'x'.repeat(254)]
+  ])('refuses %s', (_name, alias) => {
+    expect(isSshAlias(alias)).toBe(false)
+  })
+
+  it('refuses what is not a string', () => {
+    for (const value of [undefined, null, 42, {}, [], ['host']]) expect(isSshAlias(value)).toBe(false)
+  })
+
+  it('states its rule without the alias', () => {
+    expect(SSH_ALIAS_RULE).toMatch(/starts with a letter or a digit/)
+  })
+})
+
+describe('the arguments of ssh', () => {
+  it('puts the fixed options first, then "--", then the alias, then the one command', () => {
+    const script = identifyScript(nonce)
+    const args = sshArgs('vps-demo', script)
+    expect(args.slice(0, SSH_FIXED_OPTIONS.length)).toEqual([...SSH_FIXED_OPTIONS])
+    expect(args.slice(SSH_FIXED_OPTIONS.length)).toEqual(['--', 'vps-demo', remoteCommand(script)])
+  })
+
+  it('never reads the alias as an option: it comes after "--", and one that starts with a dash is refused', () => {
+    expect(sshArgs('vps-demo', identifyScript(nonce)).indexOf('--')).toBeLessThan(sshArgs('vps-demo', identifyScript(nonce)).indexOf('vps-demo'))
+    expect(() => sshArgs('-oProxyCommand=touch', identifyScript(nonce))).toThrow(/SSH alias does not hold/)
+  })
+
+  it('asks for no password, forwards nothing, runs no local command, and uses no terminal', () => {
+    const options = SSH_FIXED_OPTIONS.join(' ')
+    expect(options).toContain('-T')
+    expect(options).toContain('BatchMode=yes')
+    expect(options).toContain('ForwardAgent=no')
+    expect(options).toContain('ForwardX11=no')
+    expect(options).toContain('ClearAllForwardings=yes')
+    expect(options).toContain('PermitLocalCommand=no')
+    expect(options).toMatch(/ConnectTimeout=\d+/)
+    expect(options).toMatch(/ServerAliveInterval=\d+/)
+    expect(options).not.toMatch(/StrictHostKeyChecking=(no|accept-new)|UserKnownHostsFile|-A\b|-X\b|-L\b|-R\b|-D\b|-t\b/)
+  })
+
+  it('wraps the script for /bin/sh, so that the login shell of the account does not read it', () => {
+    expect(remoteCommand('nproc')).toBe("exec /bin/sh -c 'nproc'")
+    expect(() => remoteCommand("nproc'; rm -rf /; '")).toThrow(/single quote/)
+  })
+
+  it('refuses a script that is not made of the read-only commands, before anything is started', () => {
+    expect(() => sshArgs('vps-demo', 'rm -rf /')).toThrow(/not made of the read-only commands/)
+    expect(() => sshArgs('vps-demo', `${identifyScript(nonce)}; touch /tmp/x`)).toThrow(/read-only/)
+  })
+
+  it('accepts the scripts the catalogue builds', () => {
+    expect(() => sshArgs('vps-demo', factsScript('linux', nonce, plan))).not.toThrow()
+    expect(() => sshArgs('vps-demo', factsScript('macos', nonce, plan))).not.toThrow()
+  })
+})
+
+describe('the environment of ssh', () => {
+  it('carries only what ssh needs to find its configuration and its agent', () => {
+    const env = sshEnv({
+      PATH: '/usr/bin',
+      HOME: '/home/example',
+      USER: 'example',
+      SSH_AUTH_SOCK: '/run/agent.sock',
+      GITHUB_TOKEN: 'ghp_not_a_real_token',
+      SF_PROJECTS_TOKEN: 'not-a-real-token',
+      AWS_SECRET_ACCESS_KEY: 'not-a-real-key',
+      NPM_TOKEN: 'not-a-real-token',
+      SSH_ASKPASS: '/tmp/askpass'
+    })
+    expect(Object.keys(env).sort()).toEqual(['HOME', 'PATH', 'SSH_AUTH_SOCK', 'USER'])
+    expect(JSON.stringify(env)).not.toMatch(/token|secret|askpass/i)
+  })
+
+  it("lists its keys, none of which is a credential of the developer's session", () => {
+    expect([...SSH_ENV_KEYS]).toEqual(['PATH', 'HOME', 'USER', 'LOGNAME', 'SSH_AUTH_SOCK', 'TMPDIR', 'LANG', 'LC_ALL'])
+  })
+})
+
+describe('what a session writes', () => {
+  it('decodes bytes that are not UTF-8 into the replacement character instead of failing', () => {
+    expect(decodeOutput(Buffer.from('6f6bff6f6b', 'hex'))).toBe('ok\ufffdok')
+    expect(decodeOutput(Buffer.from('c328', 'hex'))).toBe('\ufffd(')
+  })
+
+  it.each([
+    ['Permission denied (publickey).', 'auth'],
+    ['Too many authentication failures', 'auth'],
+    ['Host key verification failed.', 'host-key'],
+    ['@@@ WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED! @@@', 'host-key'],
+    ['ssh: Could not resolve hostname vps-demo: Name or service not known', 'resolve'],
+    ['ssh: connect to host vps-demo port 22: Connection refused', 'connect'],
+    ['ssh: connect to host vps-demo port 22: Operation timed out', 'connect'],
+    ['ssh: connect to host vps-demo port 22: No route to host', 'connect'],
+    ["'exec' is not recognized as an internal or external command", 'not-posix'],
+    ['something nobody expected', 'other'],
+    ['', 'other']
+  ] as const)('reads %j as %s', (text, failure) => {
+    expect(classifyStderr(text)).toBe(failure)
+  })
+})
+
+describe('the runner over ssh', () => {
+  it('refuses an alias that does not hold when it is built, before anything is started', () => {
+    const { spawn, calls } = fakeSpawn()
+    expect(() => createSshRunner('-oProxyCommand=touch', { spawn })).toThrow(/SSH alias does not hold/)
+    expect(calls).toHaveLength(0)
+  })
+
+  it('starts ssh with no shell, no input, the fixed arguments and the closed environment', async () => {
+    const { spawn, calls } = fakeSpawn((child) => {
+      child.stdout.emit('data', Buffer.from('answer\n'))
+      child.emit('close', 0)
+    })
+    const runner = createSshRunner('vps-demo', { spawn, env: { PATH: '/usr/bin', HOME: '/home/example', GITHUB_TOKEN: 'ghp_not_a_real_token' } })
+    const script = identifyScript(nonce)
+    const result = await runner.run(script, { timeoutMs: 5000 })
+    expect(calls).toHaveLength(1)
+    expect(calls[0].file).toBe('ssh')
+    expect(calls[0].args).toEqual(sshArgs('vps-demo', script))
+    expect(calls[0].options.shell).toBe(false)
+    expect(calls[0].options.stdio).toEqual(['ignore', 'pipe', 'pipe'])
+    expect(calls[0].options.env).toEqual({ PATH: '/usr/bin', HOME: '/home/example' })
+    expect(result).toEqual({ stdout: 'answer\n', exitCode: 0, timedOut: false, truncated: false, failure: null })
+  })
+
+  it('rejects a script that is not read-only without starting anything', async () => {
+    const { spawn, calls } = fakeSpawn()
+    const runner = createSshRunner('vps-demo', { spawn })
+    await expect(runner.run('rm -rf /', { timeoutMs: 5000 })).rejects.toThrow(/read-only/)
+    expect(calls).toHaveLength(0)
+  })
+
+  it('names why ssh failed, from its error stream, and never returns the text of that stream', async () => {
+    const { spawn } = fakeSpawn((child) => {
+      child.stderr.emit('data', Buffer.from('deploy@vps-demo: Permission denied (publickey).\n'))
+      child.emit('close', 255)
+    })
+    const result = await createSshRunner('vps-demo', { spawn }).run(identifyScript(nonce), { timeoutMs: 5000 })
+    expect(result.failure).toBe('auth')
+    expect(result.exitCode).toBe(255)
+    expect(JSON.stringify(result)).not.toContain('deploy@')
+  })
+
+  it('keeps what a session wrote before it was cut at the time limit, and says it was cut', async () => {
+    const { spawn, children } = fakeSpawn((child) => child.stdout.emit('data', Buffer.from('partial\n')))
+    const result = await createSshRunner('vps-demo', { spawn }).run(identifyScript(nonce), { timeoutMs: 20 })
+    expect(result).toEqual({ stdout: 'partial\n', exitCode: null, timedOut: true, truncated: false, failure: null })
+    expect(children[0].kill).toHaveBeenCalledWith('SIGKILL')
+  })
+
+  it('ends a session that writes more than the stream cap, keeps what came before the cap and says so', async () => {
+    const { spawn, children } = fakeSpawn((child) => {
+      child.stdout.emit('data', Buffer.alloc(200 * 1024, 'a'))
+      child.stdout.emit('data', Buffer.alloc(200 * 1024, 'b'))
+      child.stdout.emit('data', Buffer.alloc(200 * 1024, 'c'))
+    })
+    const result = await createSshRunner('vps-demo', { spawn }).run(identifyScript(nonce), { timeoutMs: 5000 })
+    expect(result.truncated).toBe(true)
+    expect(result.stdout.length).toBe(STREAM_OUTPUT_CAP)
+    expect(result.stdout).not.toContain('c')
+    expect(children[0].kill).toHaveBeenCalledWith('SIGKILL')
+  })
+
+  it('survives a stream of ten megabytes without holding it', async () => {
+    const { spawn } = fakeSpawn((child) => {
+      for (let index = 0; index < 160; index += 1) child.stdout.emit('data', Buffer.alloc(64 * 1024, 'x'))
+    })
+    const result = await createSshRunner('vps-demo', { spawn }).run(identifyScript(nonce), { timeoutMs: 5000 })
+    expect(result.truncated).toBe(true)
+    expect(result.stdout.length).toBe(STREAM_OUTPUT_CAP)
+  })
+
+  it('decodes bytes that are not text and does not throw', async () => {
+    const { spawn } = fakeSpawn((child) => {
+      child.stdout.emit('data', Buffer.from('6f6bff00fe6f6b', 'hex'))
+      child.emit('close', 0)
+    })
+    const result = await createSshRunner('vps-demo', { spawn }).run(identifyScript(nonce), { timeoutMs: 5000 })
+    expect(result.stdout).toBe('ok\ufffd\u0000\ufffdok')
+  })
+
+  it('reports a missing ssh, and a process that cannot start, as a result', async () => {
+    const { spawn } = fakeSpawn((child) => child.emit('error', new Error('spawn ssh ENOENT')))
+    const result = await createSshRunner('vps-demo', { spawn }).run(identifyScript(nonce), { timeoutMs: 5000 })
+    expect(result).toEqual({ stdout: '', exitCode: null, timedOut: false, truncated: false, failure: 'ssh-missing' })
+  })
+
+  it('classifies a failure from the first 4 KiB of an error stream that is much longer', async () => {
+    const { spawn } = fakeSpawn((child) => {
+      child.stderr.emit('data', Buffer.from(`Connection refused\n${'z'.repeat(1024 * 1024)}`))
+      child.emit('close', 255)
+    })
+    const result = await createSshRunner('vps-demo', { spawn }).run(identifyScript(nonce), { timeoutMs: 5000 })
+    expect(result.failure).toBe('connect')
+  })
+
+  it('settles once when the process closes after it was killed', async () => {
+    const { spawn } = fakeSpawn((child) => {
+      child.stdout.emit('data', Buffer.from('a'))
+      child.emit('close', 0)
+      child.emit('close', 255)
+      child.emit('error', new Error('late'))
+    })
+    const result = await createSshRunner('vps-demo', { spawn }).run(identifyScript(nonce), { timeoutMs: 5000 })
+    expect(result.exitCode).toBe(0)
+    expect(result.failure).toBeNull()
+  })
+})

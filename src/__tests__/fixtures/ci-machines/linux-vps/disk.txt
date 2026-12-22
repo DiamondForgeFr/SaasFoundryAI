@@ -1,0 +1,3 @@
+Filesystem     1024-blocks      Used Available Capacity Mounted on
+/dev/vda1         82045092  31457280  50587812      39% /
+/dev/vda1         82045092  31457280  50587812      39% /
