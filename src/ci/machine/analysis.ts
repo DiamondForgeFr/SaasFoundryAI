@@ -85,6 +85,15 @@ export interface Proposal {
   notes: string[]
 }
 
+export interface Containers {
+  docker: ContainerReading
+  /**
+   * The containers Podman or CRI-O run, counted from their `conmon` processes in the process list: their daemon is never asked, because the first
+   * `podman ps` of a rootless account creates its storage and leaves a process behind.
+   */
+  monitors: number
+}
+
 export interface AnalysisReport {
   platform: ProbePlatform
   arch: CiArch | null
@@ -94,7 +103,7 @@ export interface AnalysisReport {
   memory: MemoryReading | null
   disks: DiskReading[]
   services: ServiceCensus
-  containers: { docker: ContainerReading; podman: ContainerReading }
+  containers: Containers
   listening: ListeningPorts | null
   sampling: SamplingPlan
   load: LoadSummary | null
@@ -166,8 +175,7 @@ export function buildReport(platform: ProbePlatform, identity: Identity, frames:
   const services = platform === 'linux' ? parseServices(frame('services')) : null
   const census = mergeCensus(...[processes, services].filter((entry): entry is ServiceCensus => entry !== null), emptyCensus())
 
-  const docker = parseContainers(frame('docker'))
-  const podman = parseContainers(frame('podman'))
+  const containers: Containers = { docker: parseContainers(frame('docker')), monitors: census.containerMonitors }
   const listening = platform === 'linux' ? parseListeningLinux(frame('listening')) : parseListeningMac(frame('listening'))
 
   const samples: LoadAverages[] = frames
@@ -193,7 +201,7 @@ export function buildReport(platform: ProbePlatform, identity: Identity, frames:
     memory,
     disks,
     services: census,
-    containers: { docker, podman },
+    containers,
     listening,
     sampling: plan,
     load,
@@ -202,7 +210,7 @@ export function buildReport(platform: ProbePlatform, identity: Identity, frames:
     capacity
   }
   const withoutProposal = { ...base, proposal: null, questions: [] as Question[], notRead: notRead(platform, frames, { memory, disks, processes, services, listening, usable }) }
-  const proposal = hosting.verdict === 'shared-hosting' ? null : propose({ cores, load, memory, home, census, containers: { docker, podman }, history })
+  const proposal = hosting.verdict === 'shared-hosting' ? null : propose({ cores, load, memory, home, census, containers, history })
   return { ...withoutProposal, proposal, questions: questionsFor(hosting, census, proposal) }
 }
 
@@ -233,8 +241,8 @@ function notRead(platform: ProbePlatform, frames: readonly Frame[], read: NotRea
       continue
     }
     if (state === 'absent' || state === 'failed') {
-      // Docker and Podman are optional: a command that is not there or is refused is a fact the report states, not a gap in it
-      if (probe.id === 'docker' || probe.id === 'podman' || probe.id === 'sysstat' || probe.id === 'services') continue
+      // Docker, sysstat and systemd are optional: a command that is not there or is refused is a fact the report states, not a gap in it
+      if (probe.id === 'docker' || probe.id === 'sysstat' || probe.id === 'services') continue
       out.push({ id: probe.id, why: state })
       continue
     }
@@ -252,9 +260,11 @@ function notRead(platform: ProbePlatform, frames: readonly Frame[], read: NotRea
   return out
 }
 
-/** Whether a container runs: the command answered and listed at least one (a daemon with no container serves nothing). */
-export const containersRun = (containers: { docker: ContainerReading; podman: ContainerReading }): boolean =>
-  [containers.docker, containers.podman].some((reading) => reading.state === 'running' && reading.count > 0)
+/**
+ * Whether a container runs: Docker answered and listed at least one (a daemon with no container serves nothing), or Podman or CRI-O has a container
+ * monitor running.
+ */
+export const containersRun = (containers: Containers): boolean => (containers.docker.state === 'running' && containers.docker.count > 0) || containers.monitors > 0
 
 interface ProposeInputs {
   cores: number | null
@@ -262,7 +272,7 @@ interface ProposeInputs {
   memory: MemoryReading | null
   home: DiskReading | undefined
   census: ServiceCensus
-  containers: { docker: ContainerReading; podman: ContainerReading }
+  containers: Containers
   history: { days: number; hourly: Array<number | null> } | null
 }
 

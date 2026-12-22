@@ -331,6 +331,15 @@ describe('what runs', () => {
     expect(census?.unreadable).toBe(0)
   })
 
+  it('counts the container monitors, which are the containers Podman or CRI-O run, because their daemon is not asked', () => {
+    const census = parseProcesses(frameFrom('0.0 0.1 conmon\n0.0 0.1 /usr/bin/conmon\n0.0 0.0 podman\n0.0 0.0 sshd\n'))
+    expect(census?.containerMonitors).toBe(2)
+    expect(census?.found.container).toEqual(['podman'])
+    expect(parseProcesses(frameFrom('0.0 0.0 podman\n'))?.containerMonitors).toBe(0)
+    expect(emptyCensus().containerMonitors).toBe(0)
+    expect(mergeCensus(parseProcesses(frameFrom('0.0 0.1 conmon\n')) ?? emptyCensus(), emptyCensus()).containerMonitors).toBe(1)
+  })
+
   it('never names a process that is not of the vocabulary, whatever it is called', () => {
     const text = [`0.0 0.0 ${INJECTION}`, `0.0 0.0 evil${BIDI_OVERRIDE}gpj.exe`, `0.0 0.0 ${ESC}[31mred`, '1.0 1.0 a-secret-launcher'].join('\n')
     const census = parseProcesses(frameFrom(`${text}\n`))

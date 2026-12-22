@@ -162,7 +162,7 @@ describe('a virtual server', () => {
     ])
     expect(report.services.found).toEqual({ webServer: ['nginx'], database: ['postgres'], container: ['containerd', 'docker'], runtime: ['node'] })
     expect(report.containers.docker).toEqual({ state: 'running', count: 2, images: ['example/web-app:2.4.1', 'redis:7-alpine'], otherImages: 0 })
-    expect(report.containers.podman.state).toBe('absent')
+    expect(report.containers.monitors).toBe(0)
     expect(report.listening).toEqual({ ports: [22, 80, 443, 3000, 5432], count: 5 })
     expect(report.load).toMatchObject({ samples: 20, expected: 20, interrupted: false, load: { min: 0.41, avg: 0.57, p90: 0.71, max: 0.88 } })
     expect(report.history?.days).toBe(2)
@@ -204,11 +204,21 @@ describe('a virtual server', () => {
   })
 
   it('says a refused Docker is a fact about the machine and not a gap in the report', async () => {
-    const report = reportOf((await run('linux-vps', { overrides: { docker: { text: '', exit: 1 }, podman: null } })).outcome)
+    const report = reportOf((await run('linux-vps', { overrides: { docker: { text: '', exit: 1 } } })).outcome)
     expect(report.containers.docker.state).toBe('unreadable')
-    expect(report.containers.podman.state).toBe('absent')
     expect(report.notRead.map((entry) => entry.id)).not.toContain('docker')
-    expect(report.notRead.map((entry) => entry.id)).not.toContain('podman')
+  })
+
+  it('never asks Podman anything, and sees its containers through their monitors in the process list', async () => {
+    const { machine, outcome } = await run('linux-vps', { overrides: { processes: { text: '0.0 0.1 systemd\n0.0 0.1 conmon\n0.0 0.1 conmon\n' }, services: { text: '' }, docker: null } })
+    expect(machine.scripts.join('\n')).not.toMatch(/podman/)
+    const report = reportOf(outcome)
+    expect(report.containers.monitors).toBe(2)
+    expect(report.proposal?.lowPriority).toBe(true)
+    // a Podman that runs nothing (no monitor) serves nothing, like a Docker daemon that lists no container
+    const idle = reportOf((await run('linux-vps', { overrides: { processes: { text: '0.0 0.1 systemd\n0.0 0.0 podman\n' }, docker: null, services: { text: '' } } })).outcome)
+    expect(idle.containers.monitors).toBe(0)
+    expect(idle.proposal?.lowPriority).toBe(false)
   })
 
   it('proposes no low priority for a machine that serves nothing, and no web-site question', async () => {
@@ -387,7 +397,7 @@ describe('the proposal', () => {
     memory: { totalGb: 16, availableGb: 10 },
     home: { where: 'home', sizeGb: 100, freeGb: 60, usedPercent: 40 },
     census: emptyCensus(),
-    containers: { docker: { state: 'absent', count: 0, images: [], otherImages: 0 }, podman: { state: 'absent', count: 0, images: [], otherImages: 0 } },
+    containers: { docker: { state: 'absent', count: 0, images: [], otherImages: 0 }, monitors: 0 },
     history: null,
     ...change
   })
@@ -430,10 +440,12 @@ describe('the proposal', () => {
     expect(propose(input({ census: census({ webServer: ['nginx'] }) })).lowPriority).toBe(true)
     expect(propose(input({ census: census({ database: ['postgres'] }) })).lowPriority).toBe(true)
     expect(propose(input({ census: census({ runtime: ['node'] }) })).lowPriority).toBe(false)
-    expect(propose(input({ containers: { docker: { state: 'running', count: 1, images: ['x'], otherImages: 0 }, podman: input().containers.podman } })).lowPriority).toBe(true)
-    expect(propose(input({ containers: { docker: { state: 'unreadable', count: 0, images: [], otherImages: 0 }, podman: input().containers.podman } })).lowPriority).toBe(false)
+    expect(propose(input({ containers: { docker: { state: 'running', count: 1, images: ['x'], otherImages: 0 }, monitors: 0 } })).lowPriority).toBe(true)
+    expect(propose(input({ containers: { docker: { state: 'unreadable', count: 0, images: [], otherImages: 0 }, monitors: 0 } })).lowPriority).toBe(false)
     // a daemon that answers and lists no container serves nothing
-    expect(propose(input({ containers: { docker: { state: 'running', count: 0, images: [], otherImages: 0 }, podman: input().containers.podman } })).lowPriority).toBe(false)
+    expect(propose(input({ containers: { docker: { state: 'running', count: 0, images: [], otherImages: 0 }, monitors: 0 } })).lowPriority).toBe(false)
+    // a container monitor is a container that Podman or CRI-O runs
+    expect(propose(input({ containers: { docker: input().containers.docker, monitors: 1 } })).lowPriority).toBe(true)
   })
 
   it('records as a commitment that the manifest reader accepts as it is', () => {

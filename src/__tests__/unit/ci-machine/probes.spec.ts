@@ -83,6 +83,16 @@ describe('the catalogue of probes', () => {
     expect(ps.join(' ')).not.toMatch(/\b(args|command|cmd)\b|aux|-ef|-f\b/)
   })
 
+  // The first `podman ps` of a rootless account creates its storage (`~/.local/share/containers`, a runtime directory) and leaves a pause process behind:
+  // that is a change, and the analysis promises none. A running Podman container has a `conmon` process, which the process list already shows.
+  it('asks Podman nothing: its first command would create files and start a process on the machine', () => {
+    for (const platform of [LINUX_PROBES, MACOS_PROBES]) expect(platform.map((probe) => probe.id)).not.toContain('podman')
+    expect([...LINUX_PROBES, ...MACOS_PROBES].map((probe) => probe.command).join('\n')).not.toMatch(/podman/)
+    expect(checkReadOnly('podman ps --format "{{.Image}}"').ok).toBe(false)
+    expect(checkReadOnly('podman info').ok).toBe(false)
+    expect(checkReadOnly('docker ps --format "{{.Image}}"').ok).toBe(true)
+  })
+
   // `ulimit -u` fails in dash ("Illegal option -u", status 2), which is /bin/sh on Debian and Ubuntu: the probe would have said nothing there, and the
   // process limit, a signal of shared hosting, would never have been read. The kernel says it in a file that any shell can print.
   it('reads the process limit of a Linux machine from the kernel, with no shell builtin that dash does not have', () => {

@@ -102,6 +102,14 @@ describe('the text of a virtual server', () => {
     expect(text).toContain('No web server, database, container or runtime of the usual ones was found.')
   })
 
+  it('says how many containers Podman or CRI-O run, counted from their monitors in the process list, in the text and in the JSON', async () => {
+    const outcome = await outcomeOf('linux-vps', { overrides: { processes: { text: '0.0 0.1 conmon\n0.0 0.1 conmon\n0.0 0.1 conmon\n' }, services: { text: '' }, docker: null } })
+    expect(analysisLines(outcome).join('\n')).toContain('  Podman or CRI-O: 3 running (counted from the process list)')
+    expect((analysisJson(outcome).containers as { monitors: number }).monitors).toBe(3)
+    const none = await outcomeOf('linux-vps', { overrides: { docker: null } })
+    expect(analysisLines(none).join('\n')).not.toContain('Podman')
+  })
+
   it('says a Docker that this account may not read is a fact, and a missing one is not mentioned', async () => {
     const refused = analysisLines(await outcomeOf('linux-vps', { overrides: { docker: { text: '', exit: 1 } } })).join('\n')
     expect(refused).toContain('Docker: installed, and this account may not read it')
@@ -211,7 +219,8 @@ describe('the JSON', () => {
 
   it('marks everything the machine wrote as untrusted, under observed, and nowhere else', async () => {
     const json = analysisJson(await outcomeOf('linux-vps'))
-    expect(json.observed).toMatchObject({ untrusted: true, kernelRelease: '5.15.0-91-generic', images: { docker: ['example/web-app:2.4.1', 'redis:7-alpine'], podman: [] } })
+    expect(json.observed).toMatchObject({ untrusted: true, kernelRelease: '5.15.0-91-generic' })
+    expect((json.observed as { images: unknown }).images).toEqual({ docker: ['example/web-app:2.4.1', 'redis:7-alpine'] })
     const outside = strings({ ...json, observed: undefined })
     for (const [path, value] of outside) {
       expect([path, value]).not.toEqual([path, '5.15.0-91-generic'])
