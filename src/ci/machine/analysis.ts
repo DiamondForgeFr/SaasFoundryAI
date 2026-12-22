@@ -29,7 +29,7 @@ import {
 } from './parse'
 import { factsScript, identifyScript, newNonce, probesOf, SAMPLE_PROBE_ID, type ProbePlatform } from './probes'
 import type { RemoteFailure, RemoteRunner } from './remote'
-import { hourlyProfile, planSampling, proposeWindow, sessionTimeoutMs, summarizeLoad, type LoadAverages, type LoadSummary, type ProposedWindow, type SamplingPlan } from './sampling'
+import { hourlyProfile, planSampling, proposeWindow, sessionTimeoutMs, summarizeLoad, type LoadAverages, type LoadSummary, type ProposedWindow, type SamplingPlan, type WindowStatus } from './sampling'
 
 /**
  * The analysis of a machine the developer lends (#1420, FR-CIP-006, AC-1): with the developer's consent, over SSH, with read-only commands, it reads
@@ -77,8 +77,10 @@ export interface Proposal {
   maxCores: number | null
   maxMemoryGb: number | null
   maxDiskGb: number | null
-  /** `null`: the machine is quiet at every hour of the history, so no window is needed. */
+  /** `null` when no window is proposed: the machine was quiet at every hour (`not-needed`), or never quiet for long enough (`none-found`). */
   window: ProposedWindow | null
+  /** What the window says about the history it comes from (`sampling.ts`): measured, not needed, none found, or a default that was not measured. */
+  windowStatus: WindowStatus
   lowPriority: boolean
   maxLoadPerCore: number | null
   /** Why a cap is not proposed, in words of this release. */
@@ -323,8 +325,26 @@ export function propose(input: ProposeInputs): Proposal {
   if (maxLoadPerCore === null) notes.push('No load per core was measured, so no load threshold is proposed.')
 
   const serves = input.census.found.webServer.length > 0 || input.census.found.database.length > 0 || containersRun(input.containers)
-  const window = proposeWindow(input.history === null ? null : input.history.hourly)
-  return { maxCores, maxMemoryGb, maxDiskGb, window, lowPriority: serves, maxLoadPerCore, notes }
+  const proposedWindow = proposeWindow(input.history === null ? null : input.history.hourly)
+  if (proposedWindow.status === 'none-found') {
+    notes.push('The machine was never quiet for four hours in a row in the history it kept, so no window is proposed: with none, the caps and the load limit are what protect it.')
+  }
+  return { maxCores, maxMemoryGb, maxDiskGb, window: proposedWindow.window, windowStatus: proposedWindow.status, lowPriority: serves, maxLoadPerCore, notes }
+}
+
+const QUIET_HOURS_ASK = 'When is this machine quiet: which days, which hours, on its own clock?'
+
+/** What is asked about the quiet hours, and why, by what the window came from. A measured window and one that is not needed raise no question. */
+const QUIET_HOURS: Partial<Record<WindowStatus, { ask: string; why: string }>> = {
+  'default-no-history': { ask: QUIET_HOURS_ASK, why: 'No history of its load could be read, so the proposed window is a default and was not measured.' },
+  'default-too-little': {
+    ask: QUIET_HOURS_ASK,
+    why: 'It kept too little history of its load to find a quiet stretch (under twelve hours, or not the whole day), so the proposed window is a default and was not measured.'
+  },
+  'none-found': {
+    ask: 'Is there a time when this machine is quiet: which days, which hours, on its own clock?',
+    why: 'Its load history has no stretch of four quiet hours in a row, so no window is proposed: if there is one, only you know it.'
+  }
 }
 
 /**
@@ -357,13 +377,8 @@ export function questionsFor(hosting: HostingAssessment, census: ServiceCensus, 
     ask: 'May secrets (signing keys, tokens) be used by jobs that run on this machine?',
     why: 'It sets the trusted flag, which decides which work may be placed there.'
   })
-  if (proposal !== null && proposal.window !== null && !proposal.window.measured) {
-    questions.push({
-      id: 'quiet-hours',
-      ask: 'When is this machine quiet: which days, which hours, on its own clock?',
-      why: 'It kept no history of its load, so the proposed window is a default and was not measured.'
-    })
-  }
+  const quiet = proposal === null ? undefined : QUIET_HOURS[proposal.windowStatus]
+  if (quiet !== undefined) questions.push({ id: 'quiet-hours', ...quiet })
   return questions
 }
 

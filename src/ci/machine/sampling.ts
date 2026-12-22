@@ -129,15 +129,39 @@ export const DEFAULT_WINDOW: ProposedWindow = { days: [...CI_DAYS], from: '20:00
 
 const hourText = (hour: number): string => `${String(((hour % 24) + 24) % 24).padStart(2, '0')}:00`
 
+/** The fewest hours of the day a history has to hold for the quiet stretch to be looked for in it: under this, it says too little. */
+export const MIN_MEASURED_HOURS = 12
+
+/**
+ * What a history says about the quiet window, said as it is:
+ * - `measured`: a quiet stretch was found, and it is the window;
+ * - `not-needed`: every hour was quiet, so no window is needed;
+ * - `none-found`: the whole day was measured and holds no quiet stretch long enough, so **no window is proposed** (the default night would put the
+ *   jobs on a machine that was measured busy at that hour);
+ * - `default-too-little`: the history holds too few hours, or has hours it never measured, to say there is none: the default window, said not to be measured;
+ * - `default-no-history`: nothing was kept (or could be read): the default window, said not to be measured.
+ */
+export type WindowStatus = 'measured' | 'not-needed' | 'none-found' | 'default-too-little' | 'default-no-history'
+
+export interface WindowProposal {
+  status: WindowStatus
+  /** The window to propose: `null` for `not-needed` and `none-found`. */
+  window: ProposedWindow | null
+}
+
+const defaultWindow = (): ProposedWindow => ({ ...DEFAULT_WINDOW, days: [...DEFAULT_WINDOW.days] })
+
 /**
  * The quiet window of a machine: the longest run of hours (the day wraps) whose mean load per core stays under `QUIET_LOAD_PER_CORE`, at least
- * `MIN_QUIET_HOURS` long, on every day. `null` when every hour is quiet (no window is needed). The default window when the profile is empty or has no
- * stretch long enough: nothing is claimed that was not measured.
+ * `MIN_QUIET_HOURS` long, on every day. Nothing is claimed that was not measured: a history that holds no quiet stretch says so (`none-found`) when it
+ * covers the whole day, and is too little to say otherwise, a gap in it being no proof of a busy hour.
  */
-export function proposeWindow(profile: ReadonlyArray<number | null> | null): ProposedWindow | null {
-  if (profile === null || profile.filter((hour) => hour !== null).length < 12) return { ...DEFAULT_WINDOW, days: [...DEFAULT_WINDOW.days] }
+export function proposeWindow(profile: ReadonlyArray<number | null> | null): WindowProposal {
+  if (profile === null) return { status: 'default-no-history', window: defaultWindow() }
+  const measuredHours = profile.filter((hour) => hour !== null).length
+  if (measuredHours < MIN_MEASURED_HOURS) return { status: 'default-too-little', window: defaultWindow() }
   const quiet = profile.map((hour) => hour !== null && hour <= QUIET_LOAD_PER_CORE)
-  if (quiet.every(Boolean)) return null
+  if (quiet.every(Boolean)) return { status: 'not-needed', window: null }
   let best = { start: 0, length: 0 }
   for (let start = 0; start < 24; start += 1) {
     if (!quiet[start] || quiet[(start + 23) % 24]) continue // a run begins where the hour before it is not quiet
@@ -145,6 +169,8 @@ export function proposeWindow(profile: ReadonlyArray<number | null> | null): Pro
     while (length < 24 && quiet[(start + length) % 24]) length += 1
     if (length > best.length) best = { start, length }
   }
-  if (best.length < MIN_QUIET_HOURS) return { ...DEFAULT_WINDOW, days: [...DEFAULT_WINDOW.days] }
-  return { days: [...CI_DAYS], from: hourText(best.start), to: hourText(best.start + best.length), measured: true }
+  if (best.length >= MIN_QUIET_HOURS) {
+    return { status: 'measured', window: { days: [...CI_DAYS], from: hourText(best.start), to: hourText(best.start + best.length), measured: true } }
+  }
+  return measuredHours < profile.length ? { status: 'default-too-little', window: defaultWindow() } : { status: 'none-found', window: null }
 }

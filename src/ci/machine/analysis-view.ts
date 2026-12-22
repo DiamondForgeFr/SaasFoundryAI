@@ -73,11 +73,17 @@ function capacityLine(report: AnalysisReport): string {
   return `  Free: ${parts.join(', ')}`
 }
 
+function windowText(proposal: Proposal): string {
+  if (proposal.window === null) {
+    return proposal.windowStatus === 'none-found'
+      ? 'none proposed: the machine was never quiet for four hours in a row in the history it kept'
+      : 'no window needed: the machine was quiet at every hour it kept'
+  }
+  return `${proposal.window.days.length === 7 ? 'every day' : proposal.window.days.join(', ')} ${proposal.window.from}-${proposal.window.to}${proposal.window.measured ? ' (measured)' : ' (a default, not measured)'}`
+}
+
 function proposalLines(proposal: Proposal): string[] {
-  const windows =
-    proposal.window === null
-      ? 'no window needed: the machine was quiet at every hour it kept'
-      : `${proposal.window.days.length === 7 ? 'every day' : proposal.window.days.join(', ')} ${proposal.window.from}-${proposal.window.to}${proposal.window.measured ? ' (measured)' : ' (a default, not measured)'}`
+  const windows = windowText(proposal)
   return [
     'Proposed commitment (yours to change; nothing is recorded by this report):',
     `  cores:      ${proposal.maxCores ?? 'none proposed'}`,

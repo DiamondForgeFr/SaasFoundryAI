@@ -86,6 +86,19 @@ describe('the text of a virtual server', () => {
     expect(vps).toContain('History: the machine kept none (sysstat is not installed or kept nothing)')
   })
 
+  it('says no window was proposed, and why, when the history holds no quiet stretch, and puts the status in the JSON', async () => {
+    const rows = Array.from({ length: 24 }, (_unused, hour) => `${String(hour).padStart(2, '0')}:00:01            1       299      ${hour % 3 === 0 ? '0.20' : '3.20'}      0.50      0.50         0`)
+    const sysstat = { text: ['Linux 5.15.0-91-generic (vps-demo) \t2026-12-20 \t_x86_64_\t(4 CPU)', '', ...rows, ''].join('\n') }
+    const outcome = await outcomeOf('linux-vps', { overrides: { sysstat } })
+    const text = analysisLines(outcome).join('\n')
+    expect(text).toContain('  window:     none proposed: the machine was never quiet for four hours in a row in the history it kept')
+    expect(text).not.toContain('a default, not measured')
+    expect(text).toContain('Is there a time when this machine is quiet')
+    expect((analysisJson(outcome).proposal as { windowStatus: string; window: unknown }).windowStatus).toBe('none-found')
+    expect((analysisJson(outcome).proposal as { window: unknown }).window).toBeNull()
+    expect((analysisJson(outcome).commitment as Record<string, unknown>).windows).toBeUndefined()
+  })
+
   it('says a run that ended early was interrupted, with how many samples it kept', async () => {
     const text = analysisLines(await outcomeOf('linux-vps', { cutAfterFrames: 21, transform: (result) => ({ ...result, exitCode: null, timedOut: true }) }))
     expect(text[0]).toBe('Analysis of a lent machine (read-only): the run ended early, and what was read is kept')
