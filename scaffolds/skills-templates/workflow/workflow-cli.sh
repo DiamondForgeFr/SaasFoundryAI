@@ -3256,8 +3256,6 @@ sync_pr_review() {
   fi
   load_config
   [[ "$WORKFLOW_TOOL" == github-projects ]] || { echo "Error: review synchronization requires github-projects." >&2; return 2; }
-  # The privileged path reads through the adapter: one that declares no usable contract is refused before any read (#1503)
-  require_adapter_contract
   if [[ "$(jq -r '.action // empty' "$event_path" 2>/dev/null)" == closed ]]; then
     sync_pr_merge "$pr_number" "$repo" "$event_path"
     return $?
@@ -3459,6 +3457,9 @@ sync_pr_review() {
 sync_pr_tickets() {
   local repo=$1 pr_number=$2 target=$3 fn=$4 t rc failed=0 output plain line esc=$'\033'
   shift 4
+  # The event and the live pull request are verified by now, and no adapter has been asked anything: this is the first read
+  # through the adapter. One that declares no usable contract is refused here, before it (#1503), not before the event is checked.
+  require_adapter_contract
   if [[ "$#" -eq 1 ]]; then
     "$fn" "$repo" "$1"
     return $?
