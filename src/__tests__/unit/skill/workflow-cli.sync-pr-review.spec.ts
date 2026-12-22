@@ -5,6 +5,8 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
 
+import { declaredContract, stubDeclares } from '../../helpers/board-contract'
+
 const exec = promisify(execFile)
 // SF_WORKFLOW_CLI_UNDER_TEST runs the spec against another copy of the script (an older one, to see it fail)
 const CLI = process.env.SF_WORKFLOW_CLI_UNDER_TEST ?? path.resolve(__dirname, '../../../../.claude/skills/sf-workflow/workflow-cli.sh')
@@ -76,7 +78,7 @@ case "$1 $2" in
 esac
 `
     const tool = `#!/bin/bash
-printf 'tool %s\\n' "$*" >> "$CALLS"
+${stubDeclares()}printf 'tool %s\\n' "$*" >> "$CALLS"
 case "$1" in
   status) v="STATUS_$2"; jq -n --arg status "\${!v:-$STATUS}" '{status: $status}';;
   get-labels) [ "$LABEL_FAIL" = 1 ] && exit 1; printf '%s\\n' "$LABELS";;
@@ -129,6 +131,36 @@ esac
     expect(calls()).toContain(`gh pr view 100 --repo ${repo}`)
     expect(calls()).toContain('tool update-status 42 In review')
     expect(calls()).not.toContain('graphql')
+  })
+  // #1503 — the adapter is asked only once the event and the live pull request are verified, and an adapter whose contract the script cannot read moves nothing
+  describe('the adapter contract', () => {
+    const toolPath = () => path.join(dir, '.claude/skills/sf-tool-github-projects/github-projects-cli.sh')
+    const declareContract = (contract: number) => writeFileSync(toolPath(), readFileSync(toolPath(), 'utf8').replace(stubDeclares(), stubDeclares(declaredContract({ contract }))))
+
+    it('refuses an adapter of another contract version, names it, and moves no ticket', async () => {
+      declareContract(9)
+
+      const result = await run()
+
+      expect(result.code).toBe(2)
+      expect(result.stderr).toContain('declares contract 9')
+      expect(calls()).toContain(`gh pr view 100 --repo ${repo}`)
+      expect(calls()).not.toContain('tool update-status')
+      expect(calls()).not.toContain('tool get-labels')
+    })
+    it('refuses the merge of a delivery the same way, before reading the labels of its ticket', async () => {
+      declareContract(9)
+      const mergedEvent = { ...event, action: 'closed', pull_request: { ...event.pull_request, state: 'closed', merged: true, merge_commit_sha: 'c'.repeat(40) } }
+      await writeFile(path.join(dir, 'event.json'), JSON.stringify(mergedEvent))
+      const mergedLive = { ...live, state: 'MERGED', mergeCommit: { oid: 'c'.repeat(40) } }
+
+      const result = await run({ LIVE: JSON.stringify(mergedLive) })
+
+      expect(result.code).toBe(2)
+      expect(result.stderr).toContain('declares contract 9')
+      expect(calls()).not.toContain('tool get-labels')
+      expect(calls()).not.toContain('tool update-status')
+    })
   })
   it('moves the single verified release ticket for the configured RC into review', async () => {
     const releaseEvent = {
