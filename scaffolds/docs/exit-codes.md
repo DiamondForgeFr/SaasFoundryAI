@@ -36,6 +36,10 @@ recorded placement that is no longer what the constraints give is not a refusal:
 asks: the preview is printed and nothing is written). It exits `1` when the command cannot be used: no checkout or no `.saasfoundry.json`, a manifest that is not JSON, a `ci` block changed since the
 preview, or a manifest write that is refused (a technical transition in progress, a file that changed under the lock).
 
+`sf ci generate` (#1419) exits `2` when it refuses on purpose and writes nothing: the reading of the placement reports a `state` or a `key` issue (or a `shape` one outside `ci.overflow`), a place that
+a hard constraint refuses (a self-hosted runner on a public repository included), or a local CI whose statuses cannot be baked into the workflow. A workflow the developer edited is not a refusal: it
+is left as it is, the render goes to a `.saasfoundry.new` sidecar, and the command exits `0`. It exits `1` when the command cannot be used: no checkout or no `.saasfoundry.json`.
+
 ## Rules for new CLIs
 
 1. **Prefer `2` for "the CLI said no on purpose"** — reserve `1` for actual errors. This lets agents recognise a rule refusal and try the remediation path (e.g. add `--bypass-srs <reason>`) without
