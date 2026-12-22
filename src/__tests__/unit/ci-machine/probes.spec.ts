@@ -85,6 +85,19 @@ describe('the catalogue of probes', () => {
 
   // The first `podman ps` of a rootless account creates its storage (`~/.local/share/containers`, a runtime directory) and leaves a pause process behind:
   // that is a change, and the analysis promises none. A running Podman container has a `conmon` process, which the process list already shows.
+  // `netstat -anv -p tcp` lists every TCP connection of the machine, with the address of the machine at the other end and the process that holds it: a read of
+  // other people's connections that the analysis has no use for. `netstat -anL` lists only the queue of each listening socket and its local address.
+  it('reads the listening ports of a Mac from the queues of the listening sockets, never from the list of connections', () => {
+    const listening = MACOS_PROBES.find((probe) => probe.id === 'listening')
+    expect(listening?.command).toBe('netstat -anL')
+    expect(listening?.what).toMatch(/listen/i)
+    expect(listening?.what).not.toMatch(/connections/i)
+    expect(checkReadOnly('netstat -anv -p tcp').ok).toBe(false)
+    expect(checkReadOnly('netstat -an').ok).toBe(false)
+    expect(checkReadOnly('netstat -anL').ok).toBe(true)
+    expect(checkReadOnly(factsScript('macos', NONCE, plan)).ok).toBe(true)
+  })
+
   it('asks Podman nothing: its first command would create files and start a process on the machine', () => {
     for (const platform of [LINUX_PROBES, MACOS_PROBES]) expect(platform.map((probe) => probe.id)).not.toContain('podman')
     expect([...LINUX_PROBES, ...MACOS_PROBES].map((probe) => probe.command).join('\n')).not.toMatch(/podman/)

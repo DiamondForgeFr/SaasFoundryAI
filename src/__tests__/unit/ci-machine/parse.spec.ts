@@ -429,8 +429,27 @@ describe('what runs', () => {
   it('reads the listening ports of Linux and of macOS, without a process name', () => {
     const linux = 'LISTEN 0 511 0.0.0.0:80 0.0.0.0:*\nLISTEN 0 128 [::]:22 [::]:*\nLISTEN 0 128 127.0.0.1:5432 0.0.0.0:*\nESTAB 0 0 127.0.0.1:1 127.0.0.1:2\nLISTEN 0 1 0.0.0.0:99999 0.0.0.0:*\n'
     expect(parseListeningLinux(frameFrom(linux))).toEqual({ ports: [22, 80, 5432], count: 3 })
-    const mac = 'Active Internet connections\ntcp4 0 0 127.0.0.1.5432 *.* LISTEN 131072 131072 512 0\ntcp6 0 0 *.22 *.* LISTEN 1 1 1 0\ntcp4 0 0 192.0.2.10.22 198.51.100.7.50122 ESTABLISHED 1 1 1 0\n'
-    expect(parseListeningMac(frameFrom(mac))).toEqual({ ports: [22, 5432], count: 2 })
+    // `netstat -anL`: the queue of each listening socket, then the local address, whose port follows its last dot (a port is a number of 1 to 65535)
+    const mac = [
+      'Current listen queue sizes (qlen/incqlen/maxqlen)',
+      'Listen         Local Address         ',
+      '0/0/128        127.0.0.1.5432         ',
+      '0/0/128        *.22                   ',
+      '0/0/128        *.22                   ',
+      '0/0/8          ::1.631                ',
+      '0/0/128        192.0.2.10.8080        ',
+      '0/0/128        *.99999                '
+    ].join('\n')
+    expect(parseListeningMac(frameFrom(`${mac}\n`))).toEqual({ ports: [22, 631, 5432, 8080], count: 4 })
+  })
+
+  // `netstat -anv -p tcp` listed every connection with its remote address and its state: more than the listening ports, and so not asked. Its rows are not
+  // the rows of the form that is, and are not read as listening ones.
+  it('reads no port from the rows of a listing of connections, which is not what the probe asks', () => {
+    const connections = 'tcp4 0 0 127.0.0.1.5432 *.* LISTEN 131072 131072 512 0\ntcp4 0 0 192.0.2.10.22 198.51.100.7.50122 ESTABLISHED 1 1 1 0\n'
+    expect(parseListeningMac(frameFrom(connections))).toEqual({ ports: [], count: 0 })
+    expect(parseListeningMac(frameFrom(`0/0/128 ${INJECTION}\n0/0/128 *.22 extra\n`))).toEqual({ ports: [], count: 0 })
+    expect(parseListeningMac(frameFrom('', 1))).toBeNull()
   })
 
   it('keeps at most the cap of ports and counts the rest', () => {

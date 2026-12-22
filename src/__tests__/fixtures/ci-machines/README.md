@@ -6,6 +6,16 @@ of a lent machine (`src/ci/machine/`, #1420) is replayed against them.
 A fixture is the output a machine of that kind would give, so it shows the shape each parser reads and not what any provider really prints. A real machine can differ (another version of a command,
 another locale, another column). That is the reason for the hostile-output specs, and the reason this folder says what it is: **a green spec on these files is not a measurement of a real machine.**
 
+## What the formats were checked against
+
+A fixture written from memory is where a wrong format hides (a decimal comma, a column cut at 16 characters, an option a shell does not have), so the **shape** of each command's output was compared
+with the real thing, and the fixtures were corrected where they differed. Only the shape was kept: no output of any machine is stored here.
+
+- The macOS commands (`sysctl`, `vm_stat`, `df`, `ps`, `netstat -anL`, `ulimit -u`) were run on a Mac, under the `C` locale and under a French one, and each parser was run on what they printed.
+- `nproc`, `df`, `ps`, `/proc/meminfo`, `/proc/loadavg`, `/proc/self/limits` and `ulimit -u` under dash were run in a disposable Ubuntu container with no network.
+- **Not checked** against a real system: `ss`, `systemctl list-units`, `sar` (sysstat), `docker ps`, and the Linux and macOS output of any provider's own tooling. Those fixtures are still written from
+  the documented format, and a green spec on them says only that the parser reads that format.
+
 Names are invented (host names such as `vps-demo`, accounts such as `site01`, images such as `example/web-app`). The only addresses are the wildcard and loopback addresses a listening socket shows and
 the ranges reserved for documentation (`192.0.2.0/24`, `198.51.100.0/24`, `203.0.113.0/24`). There is no real host, account, credential or path of any computer in here, and the repository is public,
 so nothing recorded from a real machine may be added: `fixtures.spec.ts` refuses an address outside those ranges.
