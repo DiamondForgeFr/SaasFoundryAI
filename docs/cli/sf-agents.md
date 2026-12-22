@@ -990,13 +990,14 @@ deletes it.
   line it meant to change and why, and ask. It names no way round the guard, and no escape hatch lifts it.
 - **Limits.** The rule reads the command the agent wrote, and the aliases and the configuration it gives git on that command. A force that comes from the configuration of the repository
   (`remote.<name>.push` in `.git/config`, `push.default` there), an alias of a configuration file, a configuration file that a variable names (`GIT_CONFIG_GLOBAL=<file>`, `GIT_CONFIG_SYSTEM=<file>`,
-  which git reads and which can hold a `+` refspec of the remote), a script, a shell function, an option that a variable expands to (`git push $FLAGS …`, whose expansion the hook does not evaluate: it
-  refuses an expansion in a refspec, not one that hides an option), a program another program starts (`find -exec git push …`, `parallel`, `env -S`), a program whose name a glob or an expansion writes
-  (`/usr/bin/gi? push`), or a call to the forge (`gh api` that moves or deletes a ref, `gh repo sync --force`) is not seen. Two readings err on the side of refusing: `git` is read in any case, so a
-  `GIT push` that a case-sensitive file system would not run is refused all the same, and a quoted brace (`'HEAD:{a,b}'`), which the shell leaves alone, is read as one it expands, since the hook sees
-  the words with their quotes already taken off. The working, PR-target and release branches are read from the manifest of the worktree: a project that names them other than `main`, `master` or
-  `develop` has them protected as long as that manifest says so, and an agent that edits its own copy lifts that name. The deny-list is the one `line sync` refuses, with one difference: the default
-  branch of origin is not read, since it takes a git call.
+  which git reads and which can hold a `+` refspec of the remote), an alias whose value a variable holds (`git --config-env=alias.x=P x …`), a script, a push inside a script that `xargs` completes
+  (`xargs -I{} sh -c 'git push …'`, which only the shell shape rule refuses, in `refuse` mode), a shell function, an option that a variable expands to (`git push $FLAGS …`, whose expansion the hook
+  does not evaluate: it refuses an expansion in a refspec, not one that hides an option), a program another program starts (`find -exec git push …`, `parallel`, `env -S`), a program whose name a glob
+  or an expansion writes (`/usr/bin/gi? push`), or a call to the forge (`gh api` that moves or deletes a ref, `gh repo sync --force`) is not seen. Two readings err on the side of refusing: `git` is
+  read in any case, so a `GIT push` that a case-sensitive file system would not run is refused all the same, and a quoted brace (`'HEAD:{a,b}'`), which the shell leaves alone, is read as one it
+  expands, since the hook sees the words with their quotes already taken off. The working, PR-target and release branches are read from the manifest of the worktree: a project that names them other
+  than `main`, `master` or `develop` has them protected as long as that manifest says so, and an agent that edits its own copy lifts that name. The deny-list is the one `line sync` refuses, with one
+  difference: the default branch of origin is not read, since it takes a git call.
 
 ### The primary checkout
 

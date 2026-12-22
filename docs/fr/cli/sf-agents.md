@@ -1051,13 +1051,15 @@ est une ligne et dont la forme la réécrit ou la supprime.
   de release, et demande à l'agent de s'arrêter, de dire quelle ligne il voulait changer et pourquoi, et de demander. Il ne nomme aucun moyen de contourner le garde, et aucune échappatoire ne le lève.
 - **Limites.** La règle lit la commande que l'agent a écrite, et les alias et la configuration qu'elle donne à git sur cette commande. Un force qui vient de la configuration du dépôt
   (`remote.<nom>.push` dans `.git/config`, `push.default` à cet endroit), d'un alias d'un fichier de configuration, d'un fichier de configuration qu'une variable nomme (`GIT_CONFIG_GLOBAL=<fichier>`,
-  `GIT_CONFIG_SYSTEM=<fichier>`, que git lit et qui peut porter un refspec en `+` du remote), d'un script, d'une fonction du shell, d'une option qu'une variable développe (`git push $FLAGS …`, dont le
-  hook n'évalue pas l'expansion : il refuse une expansion dans un refspec, pas celle qui cache une option), d'un programme qu'un autre programme lance (`find -exec git push …`, `parallel`, `env -S`),
-  d'un programme dont un glob ou une expansion écrit le nom (`/usr/bin/gi? push`), ou un appel à la forge (`gh api` qui déplace ou supprime une ref, `gh repo sync --force`) n'est pas vu. Deux lectures
-  se trompent du côté du refus : `git` est lu quelle que soit la casse, donc un `GIT push` qu'un système de fichiers sensible à la casse n'exécuterait pas est refusé quand même, et une accolade entre
-  guillemets (`'HEAD:{a,b}'`), que le shell laisse telle quelle, est lue comme une accolade qu'il développe, puisque le hook voit les mots dont les guillemets sont déjà retirés. Les branches de
-  travail, de cible des PR et de release sont lues dans le manifeste du worktree : un projet qui les nomme autrement que `main`, `master` ou `develop` les voit protégées tant que ce manifeste le dit,
-  et un agent qui édite sa propre copie lève ce nom. La liste de refus est celle de `line sync`, à une différence près : la branche par défaut d'origin n'est pas lue, car cela demande un appel à git.
+  `GIT_CONFIG_SYSTEM=<fichier>`, que git lit et qui peut porter un refspec en `+` du remote), d'un alias dont une variable contient la valeur (`git --config-env=alias.x=P x …`), d'un script, d'un push
+  dans un script que `xargs` complète (`xargs -I{} sh -c 'git push …'`, que seule la règle de forme du shell refuse, en mode `refuse`), d'une fonction du shell, d'une option qu'une variable développe
+  (`git push $FLAGS …`, dont le hook n'évalue pas l'expansion : il refuse une expansion dans un refspec, pas celle qui cache une option), d'un programme qu'un autre programme lance
+  (`find -exec git push …`, `parallel`, `env -S`), d'un programme dont un glob ou une expansion écrit le nom (`/usr/bin/gi? push`), ou un appel à la forge (`gh api` qui déplace ou supprime une ref,
+  `gh repo sync --force`) n'est pas vu. Deux lectures se trompent du côté du refus : `git` est lu quelle que soit la casse, donc un `GIT push` qu'un système de fichiers sensible à la casse
+  n'exécuterait pas est refusé quand même, et une accolade entre guillemets (`'HEAD:{a,b}'`), que le shell laisse telle quelle, est lue comme une accolade qu'il développe, puisque le hook voit les
+  mots dont les guillemets sont déjà retirés. Les branches de travail, de cible des PR et de release sont lues dans le manifeste du worktree : un projet qui les nomme autrement que `main`, `master` ou
+  `develop` les voit protégées tant que ce manifeste le dit, et un agent qui édite sa propre copie lève ce nom. La liste de refus est celle de `line sync`, à une différence près : la branche par
+  défaut d'origin n'est pas lue, car cela demande un appel à git.
 
 ### Le checkout principal
 
