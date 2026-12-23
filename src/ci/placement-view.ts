@@ -32,7 +32,8 @@ export function policyText(reading: Pick<CiPlacementReading, 'policy'>): string 
   return policy.resource === undefined ? `${policy.mode}, default placement` : `${policy.mode} on ${policy.resource}`
 }
 
-const windowText = (window: { days: string[]; from: string; to: string }): string => {
+/** `mon-fri 20:00-07:00`, or `sat,sun 08:00-12:00`: a window as the manifest's reader and the preview of a machine say it. */
+export const windowText = (window: { days: string[]; from: string; to: string }): string => {
   const indexes = window.days.map((day) => (CI_DAYS as readonly string[]).indexOf(day)).sort((a, b) => a - b)
   const consecutive = indexes.length > 2 && indexes.every((index, position) => position === 0 || index === indexes[position - 1] + 1)
   const days = consecutive ? `${CI_DAYS[indexes[0]]}-${CI_DAYS[indexes[indexes.length - 1]]}` : indexes.map((index) => CI_DAYS[index]).join(',')
