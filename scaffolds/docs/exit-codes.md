@@ -84,6 +84,13 @@ a hard constraint refuses (a self-hosted runner on a public repository included,
 baked into the workflow. A workflow the developer edited is not a refusal: it is left as it is, the render goes to a `.saasfoundry.new` sidecar, and the command exits `0`; a sidecar that is a link is
 left alone and reported. It exits `1` when the command cannot be used: no checkout or no `.saasfoundry.json`.
 
+`sf ci machine analyze` and `sf ci machine commit` (#1420) exit `2` when they say no on purpose, and nothing connected or was written: `analyze` has no consent to the commands it prints (no `--yes`,
+and no terminal or `--json`, which never asks); `commit` has a machine nobody validated (the preview is printed first), a `ci` block that does not hold (the reading reports an issue, or a part of `ci`
+that is not the shape a machine can be recorded in), or a machine that the last analysis found to look like shared hosting while `--terms-allow-ci` is absent (the statement is printed, `--dry-run`
+included). They exit `1` when the command cannot be used: a label, an SSH alias, an option or a value that does not hold (the message names the option, never the value), the store the clone keeps
+beside its Git directory being a link, readable by others or not valid (it is read before anything connects), a machine that cannot be reached or is not supported (the report is printed first, and
+says why), a `ci` block changed since the preview, or a write that failed. A report, a `--dry-run`, a "no" at the prompt and a machine already recorded as shown exit `0`.
+
 ## Rules for new CLIs
 
 1. **Prefer `2` for "the CLI said no on purpose"** — reserve `1` for actual errors. This lets agents recognise a rule refusal and try the remediation path (e.g. add `--bypass-srs <reason>`) without

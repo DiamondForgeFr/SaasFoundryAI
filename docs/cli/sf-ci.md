@@ -5,8 +5,8 @@ Where each kind of CI work runs, and the full test runs of delegated agents kept
 `sf ci placement`, `sf ci policy set` and `sf ci resources list` say where the project's CI runs: the agent's tests while coding, the pull-request-ready check, the nightly full suites and the release
 builds, each on GitHub, on this computer or on a machine you lend. The choice is yours and is recorded in `.saasfoundry.json`, so changing it later does not mean rewriting workflows by hand. Three
 hard constraints keep it safe whatever you choose: a fork's pull requests stay on GitHub, secrets go only where they may, and work runs only on a platform it exists on. `sf ci generate` then writes
-the GitHub workflow from that placement, so a check runs in one place and never in two. See [Placement](#placement), [Constraints](#constraints), [Policy](#policy), [Definitions](#definitions) and
-[Resources](#resources).
+the GitHub workflow from that placement, so a check runs in one place and never in two. `sf ci machine` onboards a machine you lend: it reads the machine with your consent, then records what you
+commit of it. See [Placement](#placement), [Constraints](#constraints), [Policy](#policy), [Definitions](#definitions), [Resources](#resources) and [Lending a machine](#lending-a-machine).
 
 Several agents build tickets at once, each in its own worktree of the same clone. Each one runs the full suites at the end of its AI testing, and two or three full suites on one computer fight for
 every core and slow each other down. `sf ci queue` makes the runs wait in line: at most N of them go at once in the clone, the heavy local validation before the suites, first in first out within each
@@ -19,6 +19,8 @@ sf ci placement [--json]
 sf ci policy set fixed <resource> [--yes] [--dry-run] [--json]
 sf ci generate [--dry-run] [--json]
 sf ci resources list [--json]
+sf ci machine analyze <label> [--ssh <alias>] [--window <minutes>] [--yes] [--dry-run] [--json]
+sf ci machine commit <label> [--from-analysis] [--platform <platform>] [--arch <arch>] [--trusted|--not-trusted] [--max-cores <n>] [--max-memory-gb <n>] [--max-disk-gb <n>] [--window <window>]... [--timezone <zone>] [--low-priority|--no-low-priority] [--max-load-per-core <n>] [--protect <site>]... [--site-url <site=address>]... [--terms-allow-ci] [--yes] [--dry-run] [--json]
 sf ci report [--month [YYYY-MM]] [--json]
 sf ci queue run [--ticket <n>] [--stage local-ci|suites] [--wait <minutes>] [--no-wait] [--no-reuse] -- <command...>
 sf ci queue status [--json]
@@ -29,16 +31,18 @@ sf ci queue limit <n|default>
 
 ## The verbs
 
-| Verb             | What it does                                                                                                                                                 | Permission for an agent                                          |
-| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------- |
-| `placement`      | Prints, for each kind of work, the resource it runs on and why, with the constraint that moved it. `--json` gives the same as a versioned object             | Allowed                                                          |
-| `policy set`     | Shows the placement a policy gives, once the constraints are applied, and writes `ci.policy` and `ci.placement` to `.saasfoundry.json` after you validate it | Asks, and the guard hook refuses a real run to a delegated agent |
-| `generate`       | Writes the GitHub workflow the placement gives, and sets aside in a sidecar what you edited by hand. `--dry-run` shows the change and writes nothing         | Asks, and the guard hook refuses a real run to a delegated agent |
-| `resources list` | Lists GitHub, this computer and the machines you lend, with what each commits. `--json` gives the same as a versioned object                                 | Allowed                                                          |
-| `report`         | Reports the hours each machine you lend ran in a month, from the forge, and what an executor measured. `--json` gives the same as a versioned object         | Asks: it reads GitHub                                            |
-| `queue run`      | Waits for a slot, runs the command, releases the slot and exits with the command's code                                                                      | Asks: it runs any command                                        |
-| `queue status`   | Prints the limit and where it comes from, the holders, the line in order and the last green runs. `--json` gives the same as a versioned object              | Allowed                                                          |
-| `queue limit`    | Records N in `modules.harness.tests.maxConcurrentFullRuns` of `.saasfoundry.json`. `default` removes the key, which means one run at a time                  | Asks, and the guard hook refuses it to a delegated agent         |
+| Verb              | What it does                                                                                                                                                                             | Permission for an agent                                          |
+| ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------- |
+| `placement`       | Prints, for each kind of work, the resource it runs on and why, with the constraint that moved it. `--json` gives the same as a versioned object                                         | Allowed                                                          |
+| `policy set`      | Shows the placement a policy gives, once the constraints are applied, and writes `ci.policy` and `ci.placement` to `.saasfoundry.json` after you validate it                             | Asks, and the guard hook refuses a real run to a delegated agent |
+| `generate`        | Writes the GitHub workflow the placement gives, and sets aside in a sidecar what you edited by hand. `--dry-run` shows the change and writes nothing                                     | Asks, and the guard hook refuses a real run to a delegated agent |
+| `resources list`  | Lists GitHub, this computer and the machines you lend, with what each commits. `--json` gives the same as a versioned object                                                             | Allowed                                                          |
+| `machine analyze` | Reads a machine you lend, with your consent, over SSH and with read-only commands, and prints what it found and a commitment to start from. Records no commitment in `.saasfoundry.json` | Asks, and the guard hook refuses a real run to a delegated agent |
+| `machine commit`  | Shows what recording a machine's commitment under its label changes, and writes it to `ci.resources.machines` after you validate it                                                      | Asks, and the guard hook refuses a real run to a delegated agent |
+| `report`          | Reports the hours each machine you lend ran in a month, from the forge, and what an executor measured. `--json` gives the same as a versioned object                                     | Asks: it reads GitHub                                            |
+| `queue run`       | Waits for a slot, runs the command, releases the slot and exits with the command's code                                                                                                  | Asks: it runs any command                                        |
+| `queue status`    | Prints the limit and where it comes from, the holders, the line in order and the last green runs. `--json` gives the same as a versioned object                                          | Allowed                                                          |
+| `queue limit`     | Records N in `modules.harness.tests.maxConcurrentFullRuns` of `.saasfoundry.json`. `default` removes the key, which means one run at a time                                              | Asks, and the guard hook refuses it to a delegated agent         |
 
 ## Placement
 
@@ -351,7 +355,137 @@ CI resources (recorded in .saasfoundry.json)
 No machine is lent to the CI.
 ```
 
-Adding, removing and onboarding a machine come with later tickets: until then a machine is declared by hand in `.saasfoundry.json`, and `sf workflow validate` checks it.
+[`sf ci machine analyze` and `sf ci machine commit`](#lending-a-machine) add a machine to this list after you have read it and validated what is recorded. Removing a machine, and a teammate's
+connection to a machine that is already recorded, have no command yet: until then an entry is removed by hand in `.saasfoundry.json`, and `sf workflow validate` checks it.
+
+## Lending a machine
+
+`sf ci machine` onboards a machine you lend to the CI in two steps, and each one is yours to allow. `analyze` logs in to the machine with your consent, reads it with read-only commands, and prints
+what it found with a commitment to start from. `commit` records what you commit of it, under its label, in `ci.resources.machines`, after showing you the change. Neither decides where any work runs:
+that stays [`sf ci policy set`](#policy).
+
+### Analyze a machine
+
+```bash
+sf ci machine analyze <label> [--ssh <alias>] [--window <minutes>] [--yes] [--dry-run] [--json]
+```
+
+`<label>` names the machine in the manifest (at most 32 letters and digits joined by one `_` or `-`; a host name or an address is refused). `--ssh` is the alias your SSH configuration gives the
+machine; the first time, it is passed once, and the clone remembers it for that label.
+
+- **Your consent comes first, and it is given to the command.** Without `--yes` the command prints the exact commands it would run, connects to nothing and exits `2`; at a terminal it asks instead,
+  and the default answer is no. `--json` never asks: it prints the same refusal as JSON and exits `2`. A coding agent shows you those commands and passes `--yes` only on your answer; the guard hook
+  refuses a real run to a delegated agent. `--dry-run` prints the commands and connects to nothing, whatever else is passed.
+- **It only reads.** A first login runs `uname -srm` to know the system. A second session runs the fixed catalogue of read-only commands of that system (the cores, the memory, the disks, what runs and
+  listens, the signs of shared hosting, the Docker images) and reads the load for a window of 1 to 60 minutes (10 by default), once every 30 seconds, in that same session: one login, not one per
+  sample. Nothing is installed, written or started on the machine; the machine records the SSH login in its own logs. It asks for no password (it uses the login your SSH agent and configuration
+  already give), and a host key it does not know ends the session instead of being accepted: connect once by hand first.
+- **What the machine answers is data.** Control and bidirectional characters are removed before anything is printed, and the text is never run, never followed, and never decides a consent or a limit.
+- **The alias and the result stay on your computer.** They are kept in `saasfoundry/ci-machines.json` of the Git directory of the clone, outside version control, readable only by you (mode `0600`, in
+  a folder `0700`), shared by the worktrees of the clone, and the file is refused if it is a link or readable by others. The alias is never printed, never recorded in `.saasfoundry.json` and never put
+  in an error. `analyze` writes nothing else: the manifest is unchanged.
+- **The report stays on your computer too.** It describes a machine that may serve other people, so it goes into no ticket, no pull request, no commit and no SRS page. A machine that looks like shared
+  web hosting is said so first: its terms very likely forbid CI.
+
+For a machine that answers like a small Linux server, the report reads:
+
+```text
+Analysis of a lent machine (read-only)
+
+  System: linux x64, kernel "5.15.0-91-generic" (the machine's own text)
+  Cores: 4
+  Memory: 7.77 GB, 5.17 GB available
+  Disk (/): 78.24 GB, 48.24 GB free, 39% used
+  Disk (home directory): 78.24 GB, 48.24 GB free, 39% used
+
+What runs:
+  Web servers: nginx
+  Databases: postgres
+  Containers: containerd, docker
+  Runtimes: node
+  Docker: 2 running: example/web-app:2.4.1, redis:7-alpine
+  6 other processes or services, not named.
+  Listening TCP ports: 22, 80, 443, 3000, 5432
+
+  Load over the window: 20 of 20 samples, 30 seconds apart
+    one-minute average: min 0.41, mean 0.57, 90th percentile 0.71, max 0.88
+    per core: min 0.1, mean 0.14, 90th percentile 0.18, max 0.22
+  Free: about 3.3 of 4 cores, 5.17 GB of memory, 48.24 GB of disk
+  History: 2 days kept by the machine (sysstat), read by the hour.
+
+No sign of shared hosting was found.
+
+Proposed commitment (yours to change; nothing is recorded by this report):
+  cores:      2
+  memory:     2.5 GB
+  disk:       24 GB
+  window:     every day 23:00-06:00 (measured)
+  priority:   low, since something is served here
+  load limit: no job above 0.43 per core
+
+Questions for you:
+  1. Is this machine yours alone, or does it also serve sites, services or other people?
+  2. Which sites does it serve that the CI must not slow down, and past what response time, in milliseconds, should the CI give way?
+  3. May secrets (signing keys, tokens) be used by jobs that run on this machine?
+
+Nothing was installed, written or started on the machine. Its own logs record the SSH login, which is the system's doing and not the analysis's.
+This report stays on your computer: it describes a machine that may serve other people, so it goes into no ticket, no pull request, no commit and no SRS page.
+
+The SSH alias and a summary of this analysis are kept in the Git directory of this clone, outside version control.
+To record a commitment for mac-mini: sf ci machine commit mac-mini --from-analysis (it shows the change first, and writes only what you validate).
+```
+
+The proposal is a starting point, not a decision: the three questions are the ones only you can answer, and `commit` takes your answers as flags. `--json` prints the same report as a versioned object
+(`analysisVersion`).
+
+### Commit what you lend
+
+```bash
+sf ci machine commit <label> [--from-analysis] [options] [--yes] [--dry-run] [--json]
+```
+
+`commit` records the machine in `ci.resources.machines` under its label: the platform, whether secrets may go there, and the commitment (the caps, the windows, the priority, the load limit and the
+sites to protect). It builds the entry key by key, from what is already recorded, then from the proposal of the last analysis when `--from-analysis` is passed, then from your flags, which win.
+
+| Option                                            | What it records                                                                                                                                                 |
+| ------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--platform`, `--arch`                            | `linux`, `macos` or `windows`, and `x64` or `arm64`. The platform is required for a machine that was not analysed; `--from-analysis` takes it from the analysis |
+| `--trusted`, `--not-trusted`                      | Whether secrets (signing certificates, keys) may go to the machine. A new machine is not trusted unless you say so                                              |
+| `--max-cores`, `--max-memory-gb`, `--max-disk-gb` | The caps of what the CI may use. An absent cap means no limit of that kind                                                                                      |
+| `--window "mon-fri 20:00-07:00"` (repeat it)      | When the machine is lent: days (`mon-fri`, `sat,sun`, `daily`) and a time range, which may cross midnight. It replaces the windows already recorded             |
+| `--timezone`                                      | The IANA zone the windows are read in, such as `Europe/Paris`                                                                                                   |
+| `--low-priority`, `--no-low-priority`             | Whether jobs run at low priority                                                                                                                                |
+| `--max-load-per-core`                             | No job starts above this one-minute load average per core                                                                                                       |
+| `--protect blog:800` (repeat it)                  | A site the machine serves and the CI must not slow down: its label and a response time in milliseconds                                                          |
+| `--site-url blog=<address>` (repeat it)           | The address of a protected site. It stays in this clone, never in the manifest, and it is the one thing here that holds an address                              |
+| `--terms-allow-ci`                                | Only for a machine that looks like shared hosting: you checked that its host's terms allow CI jobs. Not recorded                                                |
+
+- **It shows before it writes.** `commit` prints the machine as it will be recorded and what changes (the kinds of work that would run somewhere else under the constraints, with the reason), then asks
+  for your validation: `--yes`, or an answer at a terminal. Without it the command exits `2` and writes nothing; `--dry-run` shows the same and never writes; `--json` never asks.
+- **It writes the label and the commitment, nothing else.** The manifest never holds an address, a host name, a user, an SSH alias or a key; `commit` refuses an entry that would, and it checks that
+  the entry reads back exactly as shown. It does not touch `ci.policy` or `ci.placement`: when a kind of work would move, the preview says so, and `sf ci policy set` and `sf ci generate` are the
+  commands that record and apply a placement.
+- **Shared hosting needs your word.** When the last analysis of the machine found signs of shared web hosting, `commit` prints that statement and refuses (exit `2`) until you pass `--terms-allow-ci`,
+  after checking the terms of the host.
+- **A `ci` block that does not hold is never written to.** A block that reports an issue, or that changed since the preview, stops the command: fix it, then run it again.
+
+```bash
+sf ci machine commit mac-mini --from-analysis --window "mon-fri 20:00-07:00" --timezone Europe/Paris --protect blog:800 --site-url blog=https://example.com/health --not-trusted --yes
+```
+
+```text
+Machine mac-mini: new
+  linux x64, not trusted, 2 cores at most, 2.5 GB memory at most, 24 GB disk at most, only mon-fri 20:00-07:00 (Europe/Paris), low priority, no job above a load of 0.43 per core, protects blog (under 800 ms)
+
+No kind of work runs somewhere else because of it.
+
+Kept in this clone only, never in the manifest: the address of blog.
+
+Writes this machine in ci.resources.machines of .saasfoundry.json, and nothing else of it.
+Recorded in .saasfoundry.json.
+The address of blog is kept in the Git directory of this clone, outside version control.
+sf ci placement shows where each kind of work runs now; sf ci policy set records a placement.
+```
 
 ## Usage report
 
@@ -538,14 +672,15 @@ documented with [the workflow system](../guide/workflow-system.md); the queue do
 
 ## Exit codes
 
-| Code | Meaning                                                                                                                                                                                                                                                                                                                  |
-| ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `N`  | The command's own exit code, passed through by `queue run`                                                                                                                                                                                                                                                               |
-| `75` | No slot came in time (`--wait`), or none was free under `--no-wait`: the holders are named, and a retry keeps the place                                                                                                                                                                                                  |
-| `2`  | `policy set` said no on purpose: a resource that is not declared, a mode that is not `fixed`, a `ci` block that does not hold, a kind that no resource can take, or a placement that nobody validated (no `--yes`, and no terminal or `--json`); `generate` refused: the placement does not hold, so nothing was written |
-| `1`  | The command cannot be used: not a Git checkout, no `.saasfoundry.json` or not JSON, an unwritable queue directory, a bad argument, no command after `--`, or a `ci` block changed since the preview                                                                                                                      |
+| Code | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `N`  | The command's own exit code, passed through by `queue run`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `75` | No slot came in time (`--wait`), or none was free under `--no-wait`: the holders are named, and a retry keeps the place                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `2`  | `policy set` said no on purpose: a resource that is not declared, a mode that is not `fixed`, a `ci` block that does not hold, a kind that no resource can take, or a placement that nobody validated (no `--yes`, and no terminal or `--json`); `generate` refused: the placement does not hold, so nothing was written; `machine analyze` refused: nobody consented to the commands (no `--yes`, and no terminal or `--json`), so nothing connected; `machine commit` refused: a machine that nobody validated, a `ci` block that does not hold, or a machine that looks like shared hosting without `--terms-allow-ci`, so nothing was written |
+| `1`  | The command cannot be used: not a Git checkout, no `.saasfoundry.json` or not JSON, an unwritable queue directory, a bad argument, no command after `--`, or a `ci` block changed since the preview; for `machine`: a label, an alias, an option or a value that does not hold, a store of the clone that is a link, readable by others or not valid, a machine that cannot be reached (the report says why), or a write that failed                                                                                                                                                                                                              |
 
-`sf ci placement` and `sf ci resources list` exit `0` even when the block has issues: the default is read and the issues are shown.
+`sf ci placement` and `sf ci resources list` exit `0` even when the block has issues: the default is read and the issues are shown. `machine analyze` and `machine commit` exit `0` for a report, a
+`--dry-run`, a machine that is already recorded as shown, and a "no" typed at the prompt.
 
 ## Examples
 
@@ -572,6 +707,26 @@ sf ci generate --dry-run
 ```bash
 # Write the GitHub workflow the placement gives (a workflow you edited goes to a .saasfoundry.new sidecar)
 sf ci generate
+```
+
+```bash
+# The commands the analysis of a machine would run, and nothing connected
+sf ci machine analyze mac-mini --ssh builder --dry-run
+```
+
+```bash
+# Read the machine, once you have read those commands (the alias comes from your own SSH configuration)
+sf ci machine analyze mac-mini --ssh builder --yes
+```
+
+```bash
+# What recording the commitment of that machine would change, and nothing written
+sf ci machine commit mac-mini --from-analysis --dry-run
+```
+
+```bash
+# Record it, once you have read the change
+sf ci machine commit mac-mini --from-analysis --yes
 ```
 
 ```bash

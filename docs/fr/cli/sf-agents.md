@@ -1061,6 +1061,19 @@ est une ligne et dont la forme la réécrit ou la supprime.
   `develop` les voit protégées tant que ce manifeste le dit, et un agent qui édite sa propre copie lève ce nom. La liste de refus est celle de `line sync`, à une différence près : la branche par
   défaut d'origin n'est pas lue, car cela demande un appel à git.
 
+### Une machine que le développeur prête
+
+[`sf ci machine analyze`](/fr/cli/sf-ci#preter-une-machine) se connecte en SSH à une machine pour la lire, et `sf ci machine commit` enregistre dans `ci.resources.machines` ce que son propriétaire en
+engage. Les deux reviennent au développeur : la première demande son propre consentement aux commandes exactes qu'elle lance, la seconde sa validation de ce qu'elle écrit, et aucun agent ne peut les
+donner de lui-même. Pour un agent délégué, le hook refuse une exécution réelle de l'une comme de l'autre (`ci-machine-analyze`, `ci-machine-commit`) : le refus dit que le consentement du développeur
+est nécessaire, et nomme la forme qui ne se connecte à rien et n'écrit rien (`sf ci machine analyze <label> --dry-run` affiche les commandes, `sf ci machine commit <label> --dry-run` affiche le
+changement). `--dry-run` et `--help` restent permis, de même que la session et le développeur dans le checkout principal. La ligne du hook nomme les mots `ci` et `machine` : un appel qui contient les
+deux atteint le garde, et aucune autre commande n'en paie le prix. La règle se lit comme les autres (guillemets, wrappers, `--` entre les mots, et la commande que la file lance) ; le refus ne répète
+jamais ce que l'agent a passé, puisqu'un alias SSH ou une adresse ne doit pas atteindre un journal.
+
+Les deux commandes demandent aussi une permission dans `.claude/settings.json` (`Bash(sf ci machine analyze*)` et `Bash(sf ci machine commit*)`, pour chaque façon dont un projet lance sa CLI), jamais
+autorisées, pour qu'un hôte qui n'exécute pas le hook demande quand même.
+
 ### Le checkout principal
 
 Des agents de plusieurs hôtes et le développeur peuvent travailler dans un même dossier, comme plusieurs développeurs sur un même dépôt : chaque ticket se construit dans un worktree à lui, et le

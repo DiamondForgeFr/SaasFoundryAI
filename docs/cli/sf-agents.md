@@ -999,6 +999,18 @@ deletes it.
   than `main`, `master` or `develop` has them protected as long as that manifest says so, and an agent that edits its own copy lifts that name. The deny-list is the one `line sync` refuses, with one
   difference: the default branch of origin is not read, since it takes a git call.
 
+### A machine the developer lends
+
+[`sf ci machine analyze`](/cli/sf-ci#lending-a-machine) logs in to a machine over SSH, and `sf ci machine commit` records what its owner commits of it in `ci.resources.machines`. Both are the
+developer's: the first needs their own consent to the exact commands it runs, the second their validation of what it writes, and neither can be given by an agent on its own. For a delegated agent the
+hook refuses a real run of either (`ci-machine-analyze`, `ci-machine-commit`): the refusal says that the developer's own consent is needed, and names the form that connects to nothing and writes
+nothing (`sf ci machine analyze <label> --dry-run` prints the commands, `sf ci machine commit <label> --dry-run` prints the change). `--dry-run` and `--help` stay allowed, and so are the session and
+the developer in the primary checkout. The hook line names the words `ci` and `machine`, so a call that holds both reaches the guard and no other command pays for it. The rule is read like the others
+(quotes, wrappers, `--` between the words, and the command the queue starts); the refusal never repeats what the agent passed, since an SSH alias or an address must not reach a log.
+
+Both commands also ask for permission in `.claude/settings.json` (`Bash(sf ci machine analyze*)` and `Bash(sf ci machine commit*)`, for each way a project runs its CLI), never allowed, so that a host
+that does not run the hook still prompts.
+
 ### The primary checkout
 
 Agents of several hosts and the developer may work in one folder, like several developers on one repository: each ticket is built in a worktree of its own, and the primary checkout stays on
