@@ -157,7 +157,7 @@
     ".agents/skills/sf-workflow/scripts/plan.sh": "cec9907f9800b41a22251352ef8cc2d589a6e55212f75ce743dcbc1f7a9cbac6",
     ".agents/skills/sf-workflow/SKILL.md": "6b3fe30248bfa651a1bcabe6c0fe33b269d5cf589be84b62ed03f9dadca1de58",
     ".agents/skills/sf-workflow/statuses/1-backlog.md": "8f85751b2dc1371f416d06518c5316fc213485bf6049015b7890f0c4acb1d213",
-    ".agents/skills/sf-workflow/workflow-cli.sh": "e0de94738090491ced3ab537a7598da7eed35ad2d70e6cb730fc8dfa79a324bb",
+    ".agents/skills/sf-workflow/workflow-cli.sh": "c6f4f5859f57eb0a7564ffb57f00b2211aea2f3ce90350f3821bea09f2d1a8be",
     ".claude/rules/claude-code.md": "b9a7b837945734b7caae39675a88b03b3b301e0f7d212b4bb0bd85b7a82c0a62",
     ".claude/agents/sf-light.md": "a30463e393bfb1a79a1fc751a02e310bae7d25aed83ee28e99b099dab4562a73",
     ".claude/agents/sf-edit.md": "f3ecee7e934533245ef042d02b57f389b2ad27c7d8e4c1825a176b7fabd6393f",
@@ -197,7 +197,7 @@
     "scripts/saasfoundry/dependency-policy.cjs": "c465e31489d531d98ddc1880f1560d46092b225131736744e91dd416d63de8b5",
     "scripts/saasfoundry/dependency-report.schema.json": "ba78fac82e65cf65ac0d8647271fca733b4d57c31853330fe159e6e7f2451fe7",
     ".github/workflows/dependency-security.yml": "d898163cdbe1d045fef53d69f8f92558f7340e889502cee03f750a3f22add207",
-    ".agents/skills/sf-workflow/github-pr-cli.sh": "a36068f24c625b5717c9a329f4b43c861bdf160ed41df9a0c2deb59484dad93c"
+    ".agents/skills/sf-workflow/github-pr-cli.sh": "c1be6bdb65ed8c1092a629dceae7d5fdb23ce63e2dc643531a3321ad9ef30e11"
   },
   "manifestVersion": 5,
   "security": {

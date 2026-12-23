@@ -52,9 +52,10 @@ it lacks are a `warn`.
 
 The pull request commands (`create-pr`, `ready-pr`, `draft-pr`, `local-ci-gate`) are not in that table: they are the code host's, not the board's (`github-pr-cli.sh`, #1513). Their refusal tests the
 host of `origin`, never `workflow.tool`: exit `2` with "needs the code on GitHub" when `origin` is not a repository of GitHub (nothing is sent to it). Whatever the board, they run when the code is on
-GitHub. The two steps of them that read the board (the Epic check, the line `create-pr` targets) go through an adapter that declares its contract, refused as above when it lacks the command; an
-adapter that cannot be asked (no contract, a contract that cannot be read, none installed) is left out of those two steps, and the command says so once on stderr, since the pull request itself never
-needs the board.
+GitHub. The steps of them that read the board (the Epic check, the line `create-pr` targets, the release milestone gate of `ready-pr`) go through the adapter, refused as above when it lacks the
+command or cannot be read: a contract that cannot be read exits `2` and an adapter that is not installed exits `1`, for every tool, as before the commands moved, and the GitHub Projects adapter is
+always read. Only where there is nothing to ask are those steps left out, and the command names each one on stderr: `workflow.tool: none` (it says nothing, there is no board) and an adapter of another
+tool that declares no contract at all, since the pull request itself never needs the board.
 
 ### Growing the list, or bumping the version
 

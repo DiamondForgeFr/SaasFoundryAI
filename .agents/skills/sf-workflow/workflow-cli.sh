@@ -2,18 +2,66 @@
 
 SKILL_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
+# >>> the code host (#1513). This block is the same in workflow-cli.sh and github-pr-cli.sh: a spec compares them.
+#
+# Where `origin` points is read the way git uses it: the URL `git remote get-url origin` prints, a rewrite (`url.<base>.insteadOf`)
+# applied. The question "is the code on GitHub?" and the GH_REPO that gh is pointed at below both read that one URL (sf_origin_url),
+# so gh is never sent to a host the question did not look at. A URL that git does not use (the one configured before a rewrite)
+# decides nothing, except where the URL git uses names no host at all: a rewrite to a local mirror or a path cannot point gh anywhere,
+# and the repository is then the one the configured URL names, whose host is checked the same way.
+#
+# sf_remote_parts <url>: sets SF_REMOTE_HOST (lower case), SF_REMOTE_OWNER and SF_REMOTE_NAME (without .git) of a URL of one of the
+# two shapes a remote takes, scheme://[user@]host[:port]/owner/name and [user@]host:owner/name; returns 1 for any other.
+sf_remote_parts() {
+  local url=$1 word='[A-Za-z0-9_.-]+'
+  local url_form="^(https?|git|ssh)://([^/@]+@)?([^/:@]+)(:[0-9]+)?/(${word})/(${word})/?$" scp_form="^([^/@:]+@)?([^/:@]+):(${word})/(${word})/?$"
+  if [[ "$url" =~ $url_form ]]; then
+    SF_REMOTE_HOST=${BASH_REMATCH[3]} SF_REMOTE_OWNER=${BASH_REMATCH[5]} SF_REMOTE_NAME=${BASH_REMATCH[6]}
+  elif [[ "$url" =~ $scp_form ]]; then
+    SF_REMOTE_HOST=${BASH_REMATCH[2]} SF_REMOTE_OWNER=${BASH_REMATCH[3]} SF_REMOTE_NAME=${BASH_REMATCH[4]}
+  else
+    return 1
+  fi
+  SF_REMOTE_HOST=$(printf '%s' "$SF_REMOTE_HOST" | tr '[:upper:]' '[:lower:]')
+  SF_REMOTE_NAME=${SF_REMOTE_NAME%.git}
+}
+
+# The URL of `origin` that the code host and GH_REPO are read from: the one git uses, else (when that names no host) the configured one.
+sf_origin_url() {
+  local used configured
+  used=$(git remote get-url origin 2>/dev/null || true)
+  if ! sf_remote_parts "$used"; then
+    configured=$(git config --get remote.origin.url 2>/dev/null || true)
+    if sf_remote_parts "$configured"; then used=$configured; fi
+  fi
+  printf '%s' "$used"
+}
+
+# Is the code of this project on GitHub? The URL of its `origin` is a repository of github.com, or of the host GH_HOST names (a
+# GitHub Enterprise Server). A project whose tickets are GitHub issues (`workflow.tool: github-projects`) has its code there by
+# construction, whatever its clone says: it keeps working as it did. Needs WORKFLOW_TOOL (load_config).
+code_host_is_github() {
+  [[ "${WORKFLOW_TOOL:-}" == github-projects ]] && return 0
+  sf_remote_parts "$(sf_origin_url)" || return 1
+  [[ "$SF_REMOTE_HOST" == github.com ]] && return 0
+  [[ -n "${GH_HOST:-}" && "$SF_REMOTE_HOST" == "$(printf '%s' "$GH_HOST" | tr '[:upper:]' '[:lower:]')" ]]
+}
+
+# The refusal of a command that needs the code on GitHub, on stderr (the caller exits 2: "this host cannot", not "this broke").
+refuse_not_github() {
+  local command=$1 where="it is not set, or not a URL this script reads"
+  if sf_remote_parts "$(sf_origin_url)"; then where="it is on ${SF_REMOTE_HOST}"; fi
+  echo -e "${ERR_RED}✗ ${command} needs the code on GitHub, and the origin of this project is not: ${where}.${ERR_NC}" >&2
+  echo "  The pull request commands read git, gh and .saasfoundry.json, whatever tool holds the tickets, but only for a repository of GitHub (a GitHub Enterprise Server host counts when GH_HOST names it). Nothing was sent to GitHub." >&2
+}
+# <<< the code host
+
 # Every gh call targets the repository the project lives in: its `origin`
 # remote. gh otherwise follows its own default repository, which a conventional
 # `upstream` remote silently retargets — "Could not find issue #3", or a pull
 # request opened against the upstream project (#840). An explicit GH_REPO wins.
-if [[ -z "${GH_REPO:-}" ]]; then
-  _sf_origin=$(git remote get-url origin 2>/dev/null || true)
-  if [[ "$_sf_origin" =~ ^(git@|ssh://([^@/]+@)?)([^:/]+)[:/]([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)$ ]] \
-    || [[ "$_sf_origin" =~ ^https?://([^@/]+@)?()([^/]+)/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)$ ]]; then
-    _sf_host=${BASH_REMATCH[3]} _sf_owner=${BASH_REMATCH[4]} _sf_name=${BASH_REMATCH[5]%.git}
-    if [[ "$_sf_host" == github.com ]]; then export GH_REPO="$_sf_owner/$_sf_name"; else export GH_REPO="$_sf_host/$_sf_owner/$_sf_name"; fi
-  fi
-  unset _sf_origin _sf_host _sf_owner _sf_name
+if [[ -z "${GH_REPO:-}" ]] && sf_remote_parts "$(sf_origin_url)"; then
+  if [[ "$SF_REMOTE_HOST" == github.com ]]; then export GH_REPO="$SF_REMOTE_OWNER/$SF_REMOTE_NAME"; else export GH_REPO="$SF_REMOTE_HOST/$SF_REMOTE_OWNER/$SF_REMOTE_NAME"; fi
 fi
 
 # Colors, only on a terminal and never when NO_COLOR is set (https://no-color.org, #1346): a tool that runs this
@@ -108,78 +156,33 @@ route_to_tool() {
 # The script of the pull request commands: next to this one, in the workflow skill, whichever copy of the skill runs.
 PR_CLI="$SKILL_DIR/github-pr-cli.sh"
 
-# The host of a remote URL, printed in lower case; nothing (and exit 1) when it is not a URL this reads.
-remote_url_host() {
-  local url=$1 name='[A-Za-z0-9_.-]+'
-  # The two shapes of a remote, as src/lines/protection.ts reads them: scheme://[user@]host[:port]/owner/name, and [user@]host:owner/name
-  local url_form="^(https?|git|ssh)://([^/@]+@)?([^/:@]+)(:[0-9]+)?/(${name})/(${name})/?$" scp_form="^([^/@:]+@)?([^/:@]+):(${name})/(${name})/?$"
-  if [[ "$url" =~ $url_form ]]; then
-    printf '%s' "${BASH_REMATCH[3]}" | tr '[:upper:]' '[:lower:]'
-    return 0
-  fi
-  if [[ "$url" =~ $scp_form ]]; then
-    printf '%s' "${BASH_REMATCH[2]}" | tr '[:upper:]' '[:lower:]'
-    return 0
-  fi
-  return 1
-}
+# (`code_host_is_github` and `refuse_not_github` are in the block at the top of this script, shared with github-pr-cli.sh.)
 
-# The hosts of `origin`, one per line, the one git uses first: `git remote get-url` expands a rewrite (`url.<base>.insteadOf`), so the URL
-# that was configured is read too, as `sf workflow line` reads both (originUrls in src/lines/cut.ts).
-origin_hosts() {
-  local url host
-  for url in "$(git remote get-url origin 2>/dev/null || true)" "$(git config --get remote.origin.url 2>/dev/null || true)"; do
-    [[ -n "$url" ]] || continue
-    host=$(remote_url_host "$url") || continue
-    printf '%s\n' "$host"
-  done
-}
-
-# Is the code of this project on GitHub? Its `origin` is a repository of github.com (or of the host GH_HOST names: a GitHub
-# Enterprise Server), the rule `sf workflow line` reads origin by (src/lines/protection.ts). A project whose tickets are GitHub
-# issues (`workflow.tool: github-projects`) has its code there by construction, whatever its clone says: it keeps working as it did.
-code_host_is_github() {
-  local host enterprise=""
-  [[ "${WORKFLOW_TOOL:-}" == github-projects ]] && return 0
-  [[ -z "${GH_HOST:-}" ]] || enterprise=$(printf '%s' "$GH_HOST" | tr '[:upper:]' '[:lower:]')
-  while IFS= read -r host; do
-    [[ "$host" == github.com ]] && return 0
-    [[ -n "$enterprise" && "$host" == "$enterprise" ]] && return 0
-  done < <(origin_hosts)
-  return 1
-}
-
-# The refusal of a command that needs the code on GitHub, on stderr (the caller exits 2: "this host cannot", not "this broke").
-refuse_not_github() {
-  local command=$1 host where="it is not set, or not a URL this script reads"
-  host=$(origin_hosts | head -n 1)
-  [[ -z "$host" ]] || where="it is on ${host}"
-  echo -e "${ERR_RED}✗ ${command} needs the code on GitHub, and the origin of this project is not: ${where}.${ERR_NC}" >&2
-  echo "  The pull request commands read git, gh and .saasfoundry.json, whatever tool holds the tickets, but only for a repository of GitHub (a GitHub Enterprise Server host counts when GH_HOST names it). Nothing was sent to GitHub." >&2
-}
-
-# Does the configured board take part in a pull request command? Only an adapter that declares a usable contract is asked, for the
-# two steps of a pull request command that read the board: the Epic check and the line a ticket's pull request targets. `none` has
-# no board, and an adapter that declares no contract, one whose contract cannot be read and one that is not installed cannot be
-# asked, so those two steps are left out (said once on stderr) and the pull request itself, which never needs the board, goes on.
+# Does a pull request command ask the board? Three steps of it read the board: the Epic check, the line a ticket's pull request
+# targets (create-pr) and the release milestone gate (ready-pr). The pull request itself never needs it, so there are two cases
+# where nothing is asked and the three steps are left out: `workflow.tool: none` (no board) and an adapter of another tool than
+# github-projects that declares no contract (`absent`: it cannot say what it implements, and the pull request commands are not
+# its). Every other case asks, through `require_adapter_contract`, which refuses what it cannot trust: a contract that cannot be read
+# (`invalid`, exit 2), an adapter that is not installed (`missing`, exit 1), and every state of github-projects, whose adapter has
+# always been read there. A guard that cannot read is never skipped.
 # Run in this shell, never in $(...): it loads the contract.
 board_takes_part_in_pull_requests() {
   [[ -n "${WORKFLOW_TOOL:-}" && "$WORKFLOW_TOOL" != none ]] || return 1
+  [[ "$WORKFLOW_TOOL" == github-projects ]] && return 0
   load_adapter_contract "$WORKFLOW_TOOL"
-  case "$ADAPTER_CONTRACT_STATE" in
-    declared | legacy) return 0 ;;
-    *) return 1 ;;
-  esac
+  [[ "$ADAPTER_CONTRACT_STATE" != absent ]]
 }
 
-# Said once by a pull request command that did not ask the board, when a tool is configured and its adapter could not be asked
-# (`none` says nothing: there is no board to ask). Run after `board_takes_part_in_pull_requests`, which loads the contract.
+# Said once by a pull request command that did not ask the board because its adapter declares no contract, with everything it
+# skipped (`none` says nothing: there is no board to ask). Run after `board_takes_part_in_pull_requests`, which loads the contract.
 note_board_not_asked() {
-  local command=$1 tool=${WORKFLOW_TOOL:-} why steps="the aggregate Epic check"
+  local command=$1 tool=${WORKFLOW_TOOL:-} steps="the aggregate Epic check"
   [[ -n "$tool" && "$tool" != none ]] || return 0
-  if [[ "$ADAPTER_CONTRACT_STATE" == missing ]]; then why="no adapter for '${tool}' is installed"; else why="the '${tool}' adapter ${ADAPTER_CONTRACT_WHY}"; fi
-  [[ "$command" != create-pr ]] || steps="the aggregate Epic check and the line the pull request targets"
-  echo -e "${ERR_YELLOW}⚠ ${why}, so the board was not asked. ${command} skips what reads it (${steps}); the pull request itself does not need the board.${ERR_NC}" >&2
+  case "$command" in
+    create-pr) steps="the aggregate Epic check and the line the pull request targets (it goes to the pull request target branch, not to the line of the ticket)" ;;
+    ready-pr) steps="the aggregate Epic check and the release milestone gate" ;;
+  esac
+  echo -e "${ERR_YELLOW}⚠ The '${tool}' adapter ${ADAPTER_CONTRACT_WHY}, so the board was not asked. ${command} skips what reads it: ${steps}. The pull request itself does not need the board.${ERR_NC}" >&2
 }
 
 # Run a command of the code-host script. A copy of this skill that lacks it (a project refreshed in part) says how to get it.
@@ -4196,8 +4199,11 @@ case "$COMMAND" in
     ;;
 
   # The pull request commands (#1513): the code-host script runs them, whatever tool holds the tickets. What they need is the code
-  # on GitHub, never a ticket tool, so `none` and an adapter that declares no contract run them too. Only their two steps that read the
-  # board (the Epic check, the line a pull request targets) ask the adapter, and only one that declares a usable contract.
+  # on GitHub, never a ticket tool, so `none` and an adapter that declares no contract run them too. Their three steps that read the
+  # board (the Epic check, the line a pull request targets, the release milestone gate) ask the adapter as they always did, and are
+  # left out only where there is nothing to ask: `none`, or another tool than github-projects whose adapter declares no contract
+  # (said on stderr, with each step). An adapter whose contract cannot be read, one that is not installed, and every state of the
+  # github-projects one are refused by `require_adapter_contract`, as before: a guard that cannot read is never skipped.
   create-pr|ready-pr|draft-pr|local-ci-gate)
     load_config
     refuse_in_delegated_worktree "$COMMAND" "$@"
@@ -4207,7 +4213,9 @@ case "$COMMAND" in
     fi
     TICKET=$1
     ISSUE_TYPE=""
+    BOARD_ASKED=0
     if board_takes_part_in_pull_requests; then
+      BOARD_ASKED=1
       require_adapter_contract
       # The Epic check below lets a type that cannot be read through: an adapter that cannot say a type is refused here, not skipped
       require_adapter_commands "$COMMAND" get-issue-type
@@ -4220,12 +4228,12 @@ case "$COMMAND" in
       exit 2
     fi
     # The pull request of a ticket of a line goes to that line (#1434): the script is told its base
-    if [[ "$COMMAND" == create-pr ]] && board_takes_part_in_pull_requests; then
+    if [[ "$COMMAND" == create-pr && "$BOARD_ASKED" -eq 1 ]]; then
       line_base_args "$@" || exit $?
       set -- "$@" ${LINE_BASE_ARGS[@]+"${LINE_BASE_ARGS[@]}"}
     fi
     # A release pull request leaves draft once the milestone of its line holds no open ticket (#1436)
-    if [[ "$COMMAND" == ready-pr ]]; then
+    if [[ "$COMMAND" == ready-pr && "$BOARD_ASKED" -eq 1 ]]; then
       release_milestone_gate "$@" || exit $?
     fi
     route_to_pr_cli "$COMMAND" "$@"

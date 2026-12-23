@@ -657,33 +657,38 @@ describe('workflow-cli.sh — the board adapter contract (#1503)', () => {
   })
 
   // #1513 — the pull request commands read git, gh and the manifest, and work whatever tool holds the tickets. What they need is the code on GitHub.
-  // An adapter that declares no contract, or no pull request capability, is not asked to take part: only the steps that read the board (the Epic
-  // check, the line a pull request targets) are left out, with a notice, and the pull request goes on.
+  // Their three steps that read the board (the Epic check, the line a pull request targets, the release milestone gate) are left out, with a
+  // notice naming each, only where there is nothing to ask: no ticket tool, or an adapter of another tool than github-projects that declares no
+  // contract. A guard that cannot read is never skipped: an adapter whose contract cannot be read, one that is not installed, and any state of
+  // the GitHub Projects adapter are refused as they were before the commands moved, with the same exit codes.
   describe('the pull request commands, which need the code on GitHub and no ticket tool (#1513)', () => {
     const prCalls = (s: Sandbox): string[] => readLog(s.prLogPath)
+    const PR_COMMANDS: Array<[string, string[]]> = [
+      ['create-pr', ['create-pr', '42', '--draft']],
+      ['ready-pr', ['ready-pr', '42']],
+      ['draft-pr', ['draft-pr', '42', '--pr', '7']],
+      ['local-ci-gate', ['local-ci-gate', '42']]
+    ]
 
-    describe.each([
-      ['an adapter that declares no contract', 'absent' as Capabilities],
-      ['an adapter whose `capabilities` prints text that is no contract', 'not-json' as Capabilities],
-      ['an adapter of another contract version', { contract: 2, commands: CORE, optional: {} } as BoardContract]
-    ])('with %s', (_label, capabilities) => {
+    describe('with an adapter of another tool than github-projects that declares no contract', () => {
       beforeEach(async () => {
-        sandbox = await buildSandbox({ capabilities })
+        sandbox = await buildSandbox({ capabilities: 'absent' })
       })
 
       it.each([
-        ['create-pr', ['create-pr', '42', '--draft']],
-        ['ready-pr', ['ready-pr', '42']],
-        ['draft-pr', ['draft-pr', '42', '--pr', '7']],
-        ['local-ci-gate', ['local-ci-gate', '42']]
-      ])('runs %s, asks the adapter nothing but its contract, and says the board was not asked', async (_command, args) => {
+        ['create-pr', ['create-pr', '42', '--draft'], 'the aggregate Epic check and the line the pull request targets'],
+        ['ready-pr', ['ready-pr', '42'], 'the aggregate Epic check and the release milestone gate'],
+        ['draft-pr', ['draft-pr', '42', '--pr', '7'], 'the aggregate Epic check.'],
+        ['local-ci-gate', ['local-ci-gate', '42'], 'the aggregate Epic check.']
+      ])('runs %s, asks the adapter nothing but its contract, and names every step it skipped', async (command, args, skipped) => {
         const res = await runCli(args, sandbox)
 
         expect(res.code).toBe(0)
         expect(prCalls(sandbox)).toEqual([args.join(' ')])
         expect(readLog(sandbox.toolLogPath)).toEqual(['capabilities --json'])
         expect(res.stderr).toContain('so the board was not asked')
-        expect(res.stderr).toContain("the 'jira' adapter")
+        expect(res.stderr).toContain("The 'jira' adapter declares no contract")
+        expect(res.stderr).toContain(`${command} skips what reads it: ${skipped}`)
       })
 
       it('still refuses a move of a ticket, which a guard that reads the board would have to let through', async () => {
@@ -695,6 +700,66 @@ describe('workflow-cli.sh — the board adapter contract (#1503)', () => {
       })
     })
 
+    // A guard that cannot read is never skipped: these ran no pull request command before, and run none now
+    describe.each([
+      ['jira', 'an adapter whose `capabilities` prints text that is no contract', 'not-json' as Capabilities, 'declares a contract this workflow-cli.sh cannot read'],
+      ['jira', 'an adapter of another contract version', { contract: 2, commands: CORE, optional: {} } as BoardContract, 'declares contract 2'],
+      ['jira', 'an adapter of contract 999', { contract: 999, commands: [] } as unknown as BoardContract, 'declares contract 999'],
+      ['github-projects', 'the GitHub Projects adapter of contract 999', { contract: 999, commands: [] } as unknown as BoardContract, 'declares contract 999'],
+      ['github-projects', 'the GitHub Projects adapter whose `capabilities` prints text that is no contract', 'not-json' as Capabilities, 'declares a contract this workflow-cli.sh cannot read']
+    ])('with %s: %s', (tool, _label, capabilities, why) => {
+      beforeEach(async () => {
+        sandbox = await buildSandbox({ tool, capabilities })
+      })
+
+      it.each(PR_COMMANDS)('refuses %s with exit 2, reaches neither the pull request script nor the adapter, and skips nothing', async (_command, args) => {
+        const res = await runCli(args, sandbox)
+
+        expect(res.code).toBe(2)
+        expect(res.stderr).toContain(why)
+        expect(res.stderr).not.toContain('skips what reads it')
+        expect(prCalls(sandbox)).toEqual([])
+        expect(adapterCalls(sandbox)).toEqual([])
+      })
+    })
+
+    describe.each(['jira', 'github-projects'])('with %s, whose adapter is not installed', (tool) => {
+      beforeEach(async () => {
+        sandbox = await buildSandbox({ tool, capabilities: 'absent' })
+        await rm(path.join(sandbox.dir, `.claude/skills/sf-tool-${tool}`), { recursive: true })
+      })
+
+      it.each(PR_COMMANDS)('refuses %s with exit 1, naming the tool, and reaches nothing', async (_command, args) => {
+        const res = await runCli(args, sandbox)
+
+        expect(res.code).toBe(1)
+        expect(res.stderr).toContain(`Tool skill for '${tool}' not found`)
+        expect(res.stderr).not.toContain('skips what reads it')
+        expect(prCalls(sandbox)).toEqual([])
+      })
+    })
+
+    describe('with the GitHub Projects adapter of a project refreshed in part (no `capabilities` command)', () => {
+      beforeEach(async () => {
+        sandbox = await buildSandbox({ tool: 'github-projects', capabilities: 'absent' })
+      })
+
+      // create-pr and ready-pr go on to read the milestone of the ticket through gh (the line, the release gate): their specs, which stub gh,
+      // are workflow-cli.base-branch.spec.ts and workflow-cli.release-gate.spec.ts. Nothing here may reach the real GitHub.
+      it.each(PR_COMMANDS.filter(([command]) => command === 'draft-pr' || command === 'local-ci-gate'))(
+        'runs %s as it did, with the notice that the adapter is older, and asks the board',
+        async (_command, args) => {
+          const res = await runCli(args, sandbox)
+
+          expect(res.code).toBe(0)
+          expect(prCalls(sandbox)).toEqual([args.join(' ')])
+          expect(res.stderr).toContain('predates the adapter contract')
+          expect(res.stderr).not.toContain('skips what reads it')
+          expect(readLog(sandbox.toolLogPath)).toContain('get-issue-type 42')
+        }
+      )
+    })
+
     it('runs them with no ticket tool at all (workflow.tool: none), without a word about a board', async () => {
       sandbox = await buildSandbox({ tool: 'none', capabilities: 'absent' })
 
@@ -704,17 +769,6 @@ describe('workflow-cli.sh — the board adapter contract (#1503)', () => {
       expect(prCalls(sandbox)).toEqual(['create-pr 42 --draft'])
       expect(res.stderr).not.toContain('board')
       expect(readLog(sandbox.toolLogPath)).toEqual([])
-    })
-
-    it('runs them with a tool whose adapter is not installed, and says so', async () => {
-      sandbox = await buildSandbox({ tool: 'jira', capabilities: 'absent' })
-      await rm(path.join(sandbox.dir, '.claude/skills/sf-tool-jira'), { recursive: true })
-
-      const res = await runCli(['ready-pr', '42'], sandbox)
-
-      expect(res.code).toBe(0)
-      expect(prCalls(sandbox)).toEqual(['ready-pr 42'])
-      expect(res.stderr).toContain("no adapter for 'jira' is installed")
     })
 
     it('runs them for an adapter that declares its contract and no pull request capability, and asks it only for what the guards read', async () => {
@@ -803,6 +857,29 @@ describe('workflow-cli.sh — the board adapter contract (#1503)', () => {
 
       expect(res.code).toBe(2)
       expect(res.stderr).toContain('it is on ghe.example.test')
+    })
+
+    it('reads the URL git uses, not the one that was configured: a GitHub URL that git rewrites to another host is no GitHub', async () => {
+      sandbox = await buildSandbox({ capabilities: coreContract(), origin: 'none' })
+      setOrigin(sandbox.dir, 'https://github.com/team/project.git')
+      execFileSync('git', ['config', 'url.https://mirror.example.test/.insteadOf', 'https://github.com/'], { cwd: sandbox.dir })
+
+      const res = await runCli(['draft-pr', '42'], sandbox)
+
+      expect(res.code).toBe(2)
+      expect(res.stderr).toContain('it is on mirror.example.test')
+      expect(prCalls(sandbox)).toEqual([])
+    })
+
+    it('takes an alias that git rewrites to a GitHub URL for GitHub: the URL git uses decides, whatever was configured', async () => {
+      sandbox = await buildSandbox({ capabilities: coreContract(), origin: 'none' })
+      setOrigin(sandbox.dir, 'work:team/project')
+      execFileSync('git', ['config', 'url.git@github.com:.insteadOf', 'work:'], { cwd: sandbox.dir })
+
+      const res = await runCli(['draft-pr', '42'], sandbox)
+
+      expect(res.code).toBe(0)
+      expect(prCalls(sandbox)).toEqual(['draft-pr 42'])
     })
 
     it('keeps a project whose tickets are GitHub issues working, whatever its clone says of its origin', async () => {
