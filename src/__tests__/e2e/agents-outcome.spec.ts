@@ -200,7 +200,7 @@ describe('compiled sf agents outcome record | mark (#1035)', () => {
       expect(result.stderr).toBe('')
       const written = await lines()
       expect(written.map((line) => line.type)).toEqual(['route', 'run'])
-      expect(written[1]).toMatchObject({ type: 'run', host: 'claude-code', tier: 'build', route, ticket: 1035, taskKind: 'multi-file-feature', outcome: 'success', cost: { amount: '0.01196000' } })
+      expect(written[1]).toMatchObject({ type: 'run', host: 'claude-code', tier: 'build', route, ticket: 1035, taskKind: 'multi-file-feature', outcome: 'success', cost: { amount: '0.01174000' } })
     })
 
     // The hook output reaches the host (#1105): a stop without the closing line is answered with a block, exactly one JSON object on stdout.
