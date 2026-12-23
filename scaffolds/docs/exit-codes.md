@@ -90,9 +90,9 @@ that is not the shape a machine can be recorded in), or a machine that the last 
 before any preview or proposal, and `--dry-run` and `--from-analysis` are refused the same way). They exit `1` when the command cannot be used: a label, an SSH alias, an option or a value that does
 not hold (the message names the option, never the value), a word after the label or after `--` that nobody asked for, a `--clear` key that does not hold or that is given with the flag that sets it, a
 cap above what the last analysis measured on the machine (the message names the capacity), an analysis that was interrupted or that is of another platform than the one given or recorded, the store the
-clone keeps beside its Git directory being a link, readable by others, not valid or locked by another command for too long (it is read before anything connects), a machine that cannot be reached or is
-not supported (the report is printed first, and says why), a `ci` block changed since the preview, or a write that failed. A report, a `--dry-run` (an `analyze --dry-run` needs no alias), a "no" at
-the prompt and a machine already recorded as shown exit `0`.
+clone keeps beside its Git directory being a link, readable by others, not valid, locked by another command for too long or locked by something that is not a lock file (it is read, and its lock taken
+and given back, before anything connects), a machine that cannot be reached or is not supported (the report is printed first, and says why), a `ci` block changed since the preview, or a write that
+failed (for `analyze`, after the report was printed). A report, a `--dry-run` (an `analyze --dry-run` needs no alias), a "no" at the prompt and a machine already recorded as shown exit `0`.
 
 ## Rules for new CLIs
 

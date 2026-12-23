@@ -60,6 +60,11 @@ export const isLeftoverHandBack = (run: Pick<DelegationRunRecord, 'evidenceRefs'
 const LOCK_WAIT_MS = 5_000
 /** A lock older than this is broken even when its pid looks alive (the pid may have been reused). */
 const LOCK_HARD_STALE_MS = 10 * 60_000
+/**
+ * A lock is created empty and its holder writes its token a moment later. One that is still empty after this was left by a holder killed between the two,
+ * so it is broken at once instead of after the long wait a held lock gets (its pid is unknown, so the hard limit above was all that could free it).
+ */
+const LOCK_EMPTY_STALE_MS = 5_000
 
 /** Who recorded a run: a host whose capture hook the harness installs (its profile declares `capabilities.hooks`), or the session by hand. */
 export type LedgerHost = HookProvider | 'manual'
@@ -196,9 +201,29 @@ export class LedgerValidationError extends Error {
 }
 
 export class LedgerLockTimeout extends Error {
-  constructor() {
-    super('The delegation ledger is locked by another process (delegations.lock). Retry in a moment.')
+  constructor(message = 'The delegation ledger is locked by another process (delegations.lock). Retry in a moment.') {
+    super(message)
     this.name = 'LedgerLockTimeout'
+  }
+}
+
+/**
+ * What stands where a lock file should be, when it is not a file: a directory, a link (whatever it points to), a pipe. Waiting cannot free it and nothing
+ * here may remove it (a folder may hold somebody's files, and a link is never followed), so the writer is told at once what it is and what to do. It is a
+ * `LedgerLockTimeout` all the same: a caller that spools a line when the lock stays taken (the delegation ledger) keeps doing so, only without waiting
+ * for nothing.
+ */
+export class LedgerLockNotAFile extends LedgerLockTimeout {
+  /** The name of the lock, and what stands in its place (`a directory`, `a link`, `something that is not a file`). */
+  readonly lock: string
+  readonly found: string
+  constructor(lock: string, found: string) {
+    super(
+      `The lock ${lock} is not a lock file: it is ${found}. Nothing can take the lock while it stands there. Remove it from the private folder of this clone (in its Git directory), then run the command again.`
+    )
+    this.name = 'LedgerLockNotAFile'
+    this.lock = lock
+    this.found = found
   }
 }
 
@@ -783,12 +808,31 @@ function alive(pid: number): boolean {
   }
 }
 
-/** A lock is broken only when its holder is gone: a dead pid, or a hold so old the pid must have been reused. */
+/**
+ * What stands at the place of a lock, when it is not a regular file: `undefined` for a file (or nothing), else what it is, as a phrase for the message.
+ * Judged without following a link: a lock behind a link is not a lock, whatever the link points to.
+ */
+async function notALockFile(path: string): Promise<string | undefined> {
+  const info = await lstat(path).catch(() => undefined)
+  if (!info || info.isFile()) return undefined
+  if (info.isSymbolicLink()) return 'a link'
+  if (info.isDirectory()) return 'a directory'
+  return 'something that is not a file'
+}
+
+/**
+ * A lock is broken only when its holder is gone: a dead pid, a hold so old the pid must have been reused, or a lock its holder never wrote a token in (it was
+ * killed between the creation of the file and the write). What is not a regular file is never judged: it is neither read (a pipe would block the read) nor
+ * removed.
+ */
 async function lockIsStale(path: string): Promise<boolean> {
+  if ((await notALockFile(path)) !== undefined) return false
   const [content, info] = await Promise.all([readFile(path, 'utf8').catch(() => undefined), stat(path).catch(() => undefined)])
   if (content === undefined || !info) return false
+  const age = Date.now() - info.mtimeMs
+  if (age > LOCK_HARD_STALE_MS) return true
+  if (content === '') return age > LOCK_EMPTY_STALE_MS
   const pid = Number(content.split(':')[0])
-  if (Date.now() - info.mtimeMs > LOCK_HARD_STALE_MS) return true
   return Number.isInteger(pid) && pid > 0 && !alive(pid)
 }
 
@@ -820,9 +864,11 @@ async function breakStaleLock(path: string): Promise<void> {
  * Run `action` holding an exclusive lock file in the clone-private directory. The ledger and the local
  * routing layer each take their own lock (`name`), so appending a run never waits for an adjustment to
  * be written. The lock names its holder (`pid:token`): a lock is broken only when that pid is gone (or the
- * hold is so old the pid must have been reused), and a holder releases only the lock that still carries its
- * own token, so a late release never frees somebody else's lock. A writer that cannot get the lock in
- * `waitMs` gets a `LedgerLockTimeout`.
+ * hold is so old the pid must have been reused, or the lock was left empty by a holder killed before it wrote
+ * its token), and a holder releases only the lock that still carries its own token, so a late release never
+ * frees somebody else's lock. A writer that cannot get the lock in `waitMs` gets a `LedgerLockTimeout`; one
+ * that finds something that is not a file at the place of the lock (a directory, a link) gets, at once, a
+ * `LedgerLockNotAFile` (a `LedgerLockTimeout` that says what to do).
  */
 export async function withLock<T>(dir: string, action: () => Promise<T>, name = LOCK_FILE, waitMs = LOCK_WAIT_MS): Promise<T> {
   await mkdir(dir, { recursive: true, mode: 0o700 })
@@ -840,6 +886,9 @@ export async function withLock<T>(dir: string, action: () => Promise<T>, name = 
       break
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+      // a directory or a link at the place of the lock never frees by waiting: say so now instead of at the end of the wait, with a message no retry fixes
+      const found = await notALockFile(path)
+      if (found !== undefined) throw new LedgerLockNotAFile(name, found)
       if (await lockIsStale(path)) {
         await breakStaleLock(path)
         continue
