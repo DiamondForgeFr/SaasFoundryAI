@@ -89,9 +89,17 @@ describe('statistics by version (#1517, FR-AEX-017)', () => {
       expect(evaluateKind('multi-file-feature', 'claude-code', context(next))).toMatchObject({ action: 'escalate' })
     })
 
-    it('comes back to the old window when the latest run resolved to the old version again', () => {
+    // The ticket said "the version its latest attributed run ran": that flipped every decision of a family on one odd run (#1538 review)
+    it('does not come back to the old window on one run of the old version: the failures of the version in use stay seen', () => {
       const next = history(failing(), [one({ model: 'claude-sonnet-5-6' })], [one({ model: 'claude-sonnet-5-5' })])
-      expect(evaluateKind('multi-file-feature', 'claude-code', context(next, { shared: ALIASES }))).toMatchObject({ action: 'escalate' })
+      expect(evaluateKind('multi-file-feature', 'claude-code', context(next, { shared: ALIASES }))).toMatchObject({ action: 'hold', hold: 'trial-not-proven' })
+    })
+
+    it('goes back to the old window when a full window of runs ran the old version again', () => {
+      const back = history(failing(), [one({ model: 'claude-sonnet-5-6' })], runs(20, { model: 'claude-sonnet-5-5', outcome: 'fail' }))
+      expect(evaluateKind('multi-file-feature', 'claude-code', context(back, { shared: ALIASES }))).toMatchObject({ action: 'escalate', evidence: { from: { candidate: 'claude-sonnet-5-5/xhigh' } } })
+      const short = history(failing(), [one({ model: 'claude-sonnet-5-6' })], runs(19, { model: 'claude-sonnet-5-5', outcome: 'fail' }))
+      expect(evaluateKind('multi-file-feature', 'claude-code', context(short, { shared: ALIASES }))).toMatchObject({ action: 'hold', hold: 'trial-not-proven' })
     })
 
     it('reads a trial of the cheaper tier on its current version only: eight successes of the version before prove nothing about the next', () => {
@@ -112,6 +120,66 @@ describe('statistics by version (#1517, FR-AEX-017)', () => {
     })
   })
 
+  // One run of another version, in either direction, must not hide a failure of the version in use, offer a trial while it fails, or move a kind twice
+  describe('one odd run of another version changes nothing (the current version is the newest seen, not the latest run)', () => {
+    const A = { model: 'claude-sonnet-5-5' }
+    const B = { model: 'claude-sonnet-5-6' }
+    const failingOnB = (): LedgerRun[] => history(runs(10, A), sequence('sssssssfff', B))
+    const decide = (all: LedgerRun[], overrides: Parameters<typeof context>[1] = { shared: ALIASES }) => evaluateKind('multi-file-feature', 'claude-code', context(all, overrides))
+
+    it('escalates on the failures of the version in use, with the same figures, after one run of the older version', () => {
+      const ledger = failingOnB()
+      const alone = decide(ledger)
+      expect(alone).toMatchObject({ action: 'escalate', from: 'build', to: 'fix', evidence: { from: { candidate: 'claude-sonnet-5-6/xhigh' }, window: { rated: 10, successes: 7, failures: 3 } } })
+      const odd = decide(history(ledger, [one(A)]))
+      expect(odd).toMatchObject({ action: 'escalate', from: 'build', to: 'fix' })
+      expect(odd.evidence).toEqual(alone.evidence)
+    })
+
+    it('offers no trial of the cheaper tier while the version in use fails, whatever ran last', () => {
+      const trial = (all: LedgerRun[]) => selectTrial('multi-file-feature', 'claude-code', context(all, { shared: ALIASES }))
+      // Twenty runs of the older version, then ten of the newer one that fails three times, then one run of the older one
+      expect(trial(history(runs(20, A), sequence('sssssssfff', B), [one(A)]))).toBeUndefined()
+      // The same ledger with a healthy newer version is offered one: it is the failures that stop it, not the odd run
+      expect(trial(history(runs(20, A), sequence('ssssssssss', B), [one(A)]))).toMatchObject({ tier: 'edit', direction: 'down' })
+    })
+
+    it('is not moved by a run of another kind, a cancelled run or a run of another family after it either', () => {
+      const others = [one({ ...A, kind: 'tests' }), one({ ...A, outcome: 'cancelled' }), one({ tier: 'fix', model: 'claude-opus-5-5' })]
+      expect(decide(history(failingOnB(), others))).toMatchObject({ action: 'escalate', from: 'build', evidence: { from: { candidate: 'claude-sonnet-5-6/xhigh' } } })
+    })
+
+    it('does not move a kind back and forth when two versions alternate: the decision is the same run after run', () => {
+      // The newer version succeeds and the older one fails, run by run: read by the latest run, the decision escalated, held, escalated, held...
+      const alternating = Array.from({ length: 16 }, (_, index) => one({ ...(index % 2 ? A : B), outcome: index % 2 ? 'fail' : 'success' }))
+      const seen = alternating.map((_, index) => {
+        const decision = decide(alternating.slice(0, index + 1))
+        return `${decision.action}:${decision.evidence?.from?.candidate ?? '-'}`
+      })
+      expect(new Set(seen.slice(7))).toEqual(new Set(['escalate:claude-sonnet-5-5/xhigh']))
+    })
+
+    it('holds both ways: after a return, one run of the version left behind changes nothing either', () => {
+      const returned = history(failingOnB(), runs(20, { ...A, outcome: 'fail' }))
+      const before = decide(returned)
+      expect(before).toMatchObject({ action: 'escalate', evidence: { from: { candidate: 'claude-sonnet-5-5/xhigh' } } })
+      expect(decide(history(returned, [one({ ...B, outcome: 'success' })])).evidence).toEqual(before.evidence)
+    })
+
+    it('counts the window the project sets: a smaller one goes back sooner', () => {
+      const small = { ...context(history(failingOnB(), runs(5, { ...A, outcome: 'fail' })), { shared: ALIASES }), policy: resolveAdjustPolicy({ window: 5 }) }
+      expect(evaluateKind('multi-file-feature', 'claude-code', small).evidence).toMatchObject({ from: { candidate: 'claude-sonnet-5-5/xhigh' } })
+      const short = { ...context(history(failingOnB(), runs(4, { ...A, outcome: 'fail' })), { shared: ALIASES }), policy: resolveAdjustPolicy({ window: 5 }) }
+      expect(evaluateKind('multi-file-feature', 'claude-code', short).evidence).toMatchObject({ from: { candidate: 'claude-sonnet-5-6/xhigh' } })
+    })
+
+    it('waits for the window of a version it has never seen: nothing escalates or descends on the first run of it, whatever the version before did', () => {
+      const first = history(failingOnB(), [one({ model: 'claude-sonnet-5-7' })])
+      expect(decide(first)).toMatchObject({ action: 'hold', hold: 'trial-not-proven' })
+      expect(adjustRouting(context(first, { shared: ALIASES })).moved).toBe(false)
+    })
+  })
+
   describe('a run with no version is counted in no window (AC-1)', () => {
     it('does not let ten failures of a run that never said its version escalate the tier', () => {
       const unnamed = Array.from({ length: 10 }, () => unknown({ model: 'sonnet', outcome: 'fail' }))
@@ -122,6 +190,25 @@ describe('statistics by version (#1517, FR-AEX-017)', () => {
       const marked = Array.from({ length: 10 }, () => unknown({ outcome: 'fail' }))
       expect(evaluateKind('multi-file-feature', 'claude-code', context(marked))).toMatchObject({ action: 'hold', hold: 'no-evidence' })
       expect(evaluateKind('multi-file-feature', 'claude-code', context(marked, { shared: ALIASES }))).toMatchObject({ action: 'hold', hold: 'no-evidence' })
+    })
+
+    // Lines written before the capture mapped cloud ids hold the raw form: an update of the CLI, or the switch of the grid, must not move a kind by itself
+    describe('a line that holds a raw cloud id is read as version unknown, under both grids', () => {
+      const raw = { model: 'us.anthropic.claude-sonnet-5-5-v1:0' }
+      const both = (all: LedgerRun[]) => [evaluateKind('multi-file-feature', 'claude-code', context(all)), evaluateKind('multi-file-feature', 'claude-code', context(all, { shared: ALIASES }))]
+
+      it('moves nothing on ten failures of it, whether the tier pins an id or names its family', () => {
+        for (const decision of both(sequence('sssssssfff', raw))) expect(decision).toMatchObject({ action: 'hold', hold: 'no-evidence' })
+      })
+
+      it('counts only the runs stored with the Anthropic id next to them, as a window of its own', () => {
+        const mixed = history(sequence('sssssssfff', raw), [one({ model: 'claude-sonnet-5-5' })])
+        for (const decision of both(mixed)) expect(decision).toMatchObject({ action: 'hold', evidence: null })
+      })
+
+      it('counts the dated snapshots the host reports, as before', () => {
+        for (const decision of both(sequence('sssssssfff', { model: 'claude-sonnet-5-5-20261001' }))) expect(decision).toMatchObject({ action: 'escalate', from: 'build', to: 'fix' })
+      })
     })
 
     it('counts the runs that named a version next to the ones that did not', () => {
@@ -246,7 +333,7 @@ describe('statistics by version (#1517, FR-AEX-017)', () => {
       const state = (shared?: RoutingOverrides): RoutingState => ({
         root: '/project',
         dir: undefined,
-        project: { routing: shared } as ProjectRouting,
+        project: { routing: shared, decision: { routing: shared, policy: resolveAdjustPolicy(undefined) } } as unknown as ProjectRouting,
         ledger: { runs: sequence('sssssssfff'), routes: [], statuses: [], skipped: 0, unmatchedSignals: 0 },
         local: emptyLocalRouting()
       })
@@ -296,8 +383,10 @@ describe('statistics by version (#1517, FR-AEX-017)', () => {
       expect(excludedBy(rule, 'claude-code', { model: 'sonnet', effort: 'high' })).toBe(false)
       expect(excludedBy(rule, 'claude-code', { model: 'claude-sonnet-5-5', effort: 'high' })).toBe(false)
       expect(excludedBy(rule, 'codex', { model: 'haiku', effort: 'high' })).toBe(false)
-      // A model nobody listed is of no family: it is excluded by its own name, as before, never by what its name looks like
-      expect(excludedBy(rule, 'claude-code', { model: 'claude-haiku-9-9', effort: 'high' })).toBe(false)
+      // A model nobody listed is kept off too when its name plainly says it is of the family (a floor only ever excludes), a cloud form of it included
+      for (const model of ['claude-haiku-9-9', 'us.anthropic.claude-haiku-5-6-v1:0', 'claude-haiku-5-6@20261201']) expect(excludedBy(rule, 'claude-code', { model, effort: 'high' })).toBe(true)
+      expect(excludedBy(rule, 'claude-code', { model: 'claude-sonnet-9-9', effort: 'high' })).toBe(false)
+      expect(excludedBy(rule, 'claude-code', { model: 'claude-haiku-9-9', effort: 'high' })).toBe(true)
       expect(excludedBy([{ provider: 'claude-code', model: 'claude-haiku-9-9' }], 'claude-code', { model: 'claude-haiku-9-9', effort: 'high' })).toBe(true)
       const limited = [{ provider: 'claude-code' as const, model: 'claude-haiku-5-5', efforts: ['low' as const, 'medium' as const] }]
       expect([excludedBy(limited, 'claude-code', { model: 'haiku', effort: 'low' }), excludedBy(limited, 'claude-code', { model: 'haiku', effort: 'high' })]).toEqual([true, false])

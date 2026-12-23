@@ -46,8 +46,9 @@ import { ExactRational, exactCostEvidence } from '../execution/exact-cost'
  * routing), and, for a descent, only the runs the routing itself offered as a trial.
  *
  * A tier can name a **family alias** (`sonnet`) instead of a version (#1517, FR-AEX-017): the host runs the latest release of it. A candidate is
- * then keyed by the **version** its latest attributed run resolved to, at its effort, so a newer version starts an empty window and escalation,
- * de-escalation and trials read only that window; the older version's runs stay in the ledger and the reports. A run whose host reported no
+ * then keyed by the **version in use**, the newest the ledger has seen for it at its effort (one run of an older version does not change it, a
+ * full window of runs of it does), so a newer version starts an empty window and escalation, de-escalation and trials read only that window;
+ * the older version's runs stay in the ledger and the reports. A run whose host reported no
  * version counts in no window. A run recorded under a pinned id is a run of that version of its family, so changing a tier from the pinned
  * id to its alias starts no window, no trial, no adoption and no move (`routing-versions.ts`).
  */
@@ -71,7 +72,7 @@ export interface WindowStats {
 }
 
 // The key a candidate's statistics follow, and the candidate a run belongs to, are in `routing-versions` (#1517): a tier that names a family
-// alias is keyed by the version its latest run resolved to, a run by the exact version it ran. For a tier that pins a model nothing differs.
+// alias is keyed by the version in use (the newest the ledger has seen), a run by the exact version it ran. For a tier that pins a model nothing differs.
 export { candidateId, runCandidateId }
 
 /** Nearest-rank percentile of an already sorted list. */
@@ -120,7 +121,7 @@ export interface Rung {
   tier: string
   /** The candidate the tier names: a pinned model, or a family alias. The grid's exclusions are judged on it. */
   candidate: RoutingCandidate
-  /** The key its statistics follow: `<exact version>/<effort>`, the version a family alias resolved to being the one its latest run ran. */
+  /** The key its statistics follow: `<exact version>/<effort>`, the version a family alias resolved to being the newest one the ledger has seen. */
   id: string
 }
 
@@ -332,8 +333,8 @@ export function evaluateKind(kind: TaskKind, provider: RoutingProvider, ctx: Adj
   if (ctx.shared?.kinds?.[kind]) return hold(kind, provider, tier, 'developer-override')
   if (!ctx.policy.enabled) return hold(kind, provider, tier, 'disabled')
   if (tierRank(tier) < 0) return hold(kind, provider, tier, 'tier-not-on-ladder')
-  // The tier's current version is the one its latest attributed run resolved to, at its effort: its window holds that version's runs only.
-  const versions = versionResolverOf(ctx.runs, ctx.shared)
+  // The tier's current version is the newest one the ledger has seen at its effort (`currentOf`): its window holds that version's runs only.
+  const versions = versionResolverOf(ctx.runs, ctx.shared, ctx.policy.window)
   const here = rungOf(tier, route.candidate, provider, versions)
   const policy = ctx.policy
   const rungs = ladderRungs(kind, provider, ctx.shared, versions)
@@ -450,7 +451,7 @@ export function selectTrial(kind: TaskKind, provider: RoutingProvider, ctx: Adju
   const route = resolveRoute(kind, provider, ctx.shared, autoKindsFor(ctx.local, provider))
   const policy = ctx.policy
   if (!policy.enabled || ctx.shared?.kinds?.[kind] || tierRank(route.tier) < 0) return undefined
-  const versions = versionResolverOf(ctx.runs, ctx.shared)
+  const versions = versionResolverOf(ctx.runs, ctx.shared, ctx.policy.window)
   const here = versions.candidateId(provider, route.candidate)
   if (stats(ctx, kind, provider, here, { fresh: true, limit: policy.escalateOf }).failures >= policy.escalateFailures) return undefined
   const cutoff = ctx.now.getTime() - policy.trialCooldownDays * DAY_MS

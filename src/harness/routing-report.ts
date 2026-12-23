@@ -44,7 +44,7 @@ interface RunFigures {
  */
 export interface VersionRow extends RunFigures {
   version: string | null
-  /** The version the tier's candidate runs now: the one its latest attributed run resolved to, at the tier's effort. */
+  /** The version the tier's candidate runs now: the newest the ledger has seen at the tier's effort, which one run of an older version does not change. */
   current: boolean
   /** When the latest of these runs stopped. */
   lastAt: string
@@ -56,7 +56,7 @@ export interface TierRow extends RunFigures {
   tier: string
   /** The candidate most of the runs recorded. */
   candidate: { model: string | null; effort: string | null }
-  /** The version the tier's candidate runs now (a pinned model, or what the latest run of a family alias resolved to); null while nothing resolved it. */
+  /** The version the tier's candidate runs now (a pinned model, or the newest version the ledger has seen for a family alias); null while nothing resolved it. */
   currentVersion: string | null
   /** The runs by version, the oldest version first and the runs with no version last. Escalation, de-escalation and trials read the window of the current one only. */
   versions: VersionRow[]
@@ -201,14 +201,21 @@ function figures(runs: readonly LedgerRun[]): RunFigures {
 
 const latestAt = (runs: readonly LedgerRun[]): string => runs.reduce((latest, run) => (run.at > latest ? run.at : latest), '')
 
-/** The runs of a tier by the exact version they ran, the oldest version first; the runs with no version come last, apart. */
+const earliestAt = (runs: readonly LedgerRun[]): string => runs.reduce((earliest, run) => (earliest === '' || run.at < earliest ? run.at : earliest), '')
+
+/**
+ * The runs of a tier by the exact version they ran, in the order the versions first appeared (the order the current one is chosen in); the
+ * runs with no version come last, apart.
+ */
 function versionRows(runs: readonly LedgerRun[], shared: RoutingState['project']['routing'], current: string | undefined): VersionRow[] {
   const byVersion = group(runs, (run) => runVersion(run, shared) ?? '')
+  const first = new Map([...byVersion].map(([version, members]) => [version, earliestAt(members)]))
   const rows = [...byVersion.entries()].map(([version, members]) => ({ version: version || null, current: version !== '' && version === current, ...figures(members), lastAt: latestAt(members) }))
+  const appeared = (row: VersionRow): string => first.get(row.version ?? '') ?? ''
   return rows.sort(
     (left, right) =>
       (left.version === null ? 1 : 0) - (right.version === null ? 1 : 0) ||
-      (left.lastAt < right.lastAt ? -1 : left.lastAt > right.lastAt ? 1 : 0) ||
+      (appeared(left) < appeared(right) ? -1 : appeared(left) > appeared(right) ? 1 : 0) ||
       (left.version ?? '').localeCompare(right.version ?? '')
   )
 }
@@ -238,7 +245,7 @@ function tierRow(
 
 function kindRows(state: RoutingState): KindRow[] {
   const shared = state.project.routing
-  const versions = versionResolverOf(state.ledger.runs, shared)
+  const versions = versionResolverOf(state.ledger.runs, shared, state.project.decision.policy.window)
   // A stop that a later stop of the same agent supersedes is part of that delegation: the final stop stands for it.
   const delegations = state.ledger.runs.filter((run) => !run.superseded && run.taskKind !== null)
   const byKind = group(delegations, (run) => `${run.taskKind}/${run.provider}`)
@@ -462,7 +469,7 @@ export function renderRoutingReport(report: RoutingReport): string {
     lines.push(
       'Feature cost: the cost of delivering the work on that tier, failures included (cost per run + failure rate x the feature cost of the next tier up; at the top, cost per run / success rate).'
     )
-    lines.push('', 'Per version (the version a tier runs now is the one its latest run resolved to: only its window moves the routing, an older version stays here as it was)')
+    lines.push('', 'Per version (the version a tier runs now is the newest the ledger has seen: only its window moves the routing, an older version stays here as it was)')
     const versionRows = report.kinds.flatMap((kind) =>
       kind.tiers.flatMap((row) =>
         row.versions.map((entry) => [

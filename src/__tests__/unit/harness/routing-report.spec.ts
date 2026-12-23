@@ -448,6 +448,27 @@ describe('sf agents routing report (#1035, AC-3)', () => {
       ])
     })
 
+    it('keeps the newest version as the current one when one run of the older version comes after it', async () => {
+      const { row } = await buildRow(history(afterAnUpdate(), [one({ model: 'claude-sonnet-5-5', cost: '1.00000000' })]), ALIASES)
+      expect(row.currentVersion).toBe('claude-sonnet-5-6')
+      expect(row.versions.map((entry) => [entry.version, entry.current, entry.runs])).toEqual([
+        ['claude-sonnet-5-5', false, 11],
+        ['claude-sonnet-5-6', true, 1]
+      ])
+    })
+
+    it('lists a line that holds a raw cloud id as a version nobody can name, under either grid', async () => {
+      const all = history(runs(3, { cost: '1.00000000' }), runs(2, { model: 'us.anthropic.claude-sonnet-5-5-v1:0', cost: '1.00000000' }))
+      for (const shared of [undefined, ALIASES]) {
+        const { report, row } = await buildRow(all, shared)
+        expect(report.ledger).toMatchObject({ runs: 5, versionUnknown: 2 })
+        expect(row.versions.map((entry) => [entry.version, entry.runs])).toEqual([
+          ['claude-sonnet-5-5', 3],
+          [null, 2]
+        ])
+      }
+    })
+
     it('measures the feature cost of the current version alone: a new version starts with nothing behind it', async () => {
       const { row } = await buildRow(afterAnUpdate(), ALIASES)
       // One run at $2 that succeeded: c / s = 2, not the blend of the two versions

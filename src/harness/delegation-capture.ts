@@ -595,7 +595,7 @@ export async function captureHostEvent(host: CaptureHost, payload: unknown, opti
     taskKind: attributed ? route!.taskKind : null,
     complexity: attributed ? route!.complexity : null,
     nature: attributed ? route!.nature : null,
-    model: ran ?? candidate.model,
+    model: ran ?? mapReportedModel(candidate.model) ?? candidate.model,
     effort: candidate.effort,
     trial: attributed && route!.trial,
     durationMs: summary?.activeMs ?? null,

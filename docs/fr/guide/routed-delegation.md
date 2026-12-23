@@ -203,8 +203,10 @@ La grille est un a priori. Les exécutions du projet la corrigent, dans des born
 - **Essai.** Le palier moins coûteux est essayé sur 10 % au plus des exécutions évaluées du type. Un essai raté laisse ce palier tranquille pendant 14 jours.
 - **Planchers.** Un candidat que la grille exclut pour un type (Haiku pour le travail terminal et CI) n'est jamais choisi, et la règle vaut pour toute la famille du modèle qu'elle nomme.
 - **Versions.** Les statistiques portent sur la version exacte que l'hôte dit avoir fait tourner. Un palier qui nomme une famille (`opus`, `sonnet`, `haiku`) repart d'une fenêtre vide à chaque
-  nouvelle version, et une exécution dont l'hôte n'a donné aucune version est conservée sans compter dans aucune fenêtre. Passer un palier d'un modèle fixé à sa famille ne change rien : les exécutions
-  déjà enregistrées restent celles de cette version, aucun essai ni aucune adoption n'en résulte.
+  nouvelle version : la version en service est la plus récente que le registre a vue, retenue dès sa première exécution, et tant que cette fenêtre n'est pas remplie rien ne monte ni ne descend sur
+  elle. Une exécution d'une version plus ancienne ne ramène pas l'ancienne fenêtre : il faut une fenêtre entière (20 exécutions par défaut) de l'ancienne version, à la suite. Une exécution dont l'hôte
+  n'a donné aucune version est conservée sans compter dans aucune fenêtre. Passer un palier d'un modèle fixé à sa famille ne change rien : les exécutions déjà enregistrées restent celles de cette
+  version, aucun essai ni aucune adoption n'en résulte.
 
 Un déplacement reste local au clone et n'est jamais commité. Deux commandes agissent dessus :
 

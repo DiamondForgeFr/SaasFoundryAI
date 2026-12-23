@@ -142,7 +142,7 @@ export function routeRetry(state: RoutingState, kind: TaskKind, provider: Routin
   if (retried.kind !== null && retried.kind !== kind) throw new Error(`--retry-of ${retried.id} is a ${retried.kind} delegation, and this route is for ${kind}: a retry has the same task kind.`)
   const shared = state.project.routing
   const base = resolveRoute(kind, provider, shared, autoKindsFor(state.local, provider))
-  const up = nextRung('up', retried.tier, kind, provider, shared, versionResolverOf(state.ledger.runs, shared))
+  const up = nextRung('up', retried.tier, kind, provider, shared, versionResolverOf(state.ledger.runs, shared, state.project.decision.policy.window))
   if (!up) {
     throw new Error(
       `--retry-of ${retried.id} ran on ${retried.tier}, and no stronger tier of ${provider} is left for ${kind} (or ${retried.tier} is not on the shipped ladder): there is nothing to retry it on, hand the work back to the session.`
