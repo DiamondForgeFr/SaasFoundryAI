@@ -3,8 +3,8 @@ name: tool-saasfoundry
 description: >-
   Orchestrates the `sf` CLI in non-interactive mode for SaaSFoundryAI projects; never runs the interactive Inquirer prompts itself. Use it to scaffold a new project ("sf new", "scaffold a SaaS"), add
   or update modules ("sf update", "add a module", "update my SaaSFoundryAI project"), check project state or installed modules (".saasfoundry.json"), read a POC or prototype before starting properly,
-  resume a flow ("where were we?"), frame a release or version, file a module request, report a CLI or scaffold bug ("file a SaaSFoundryAI bug"), or vote on community proposals ("vote on SaaSFoundryAI
-  modules"). Also use it when a SaaSFoundryAI project is asked to add, build or implement a feature ("add file uploads", "track usage"): the module catalogue is checked before any custom code.
+  resume a flow ("where were we?"), frame a release or version, lend a machine to the CI ("sf ci machine"), file a module request, report a CLI or scaffold bug ("file a SaaSFoundryAI bug"), or vote on
+  community proposals ("vote on SaaSFoundryAI modules"). Also use it when a SaaSFoundryAI project is asked to add, build or implement a feature ("add file uploads", "track usage"): the module catalogue is checked before any custom code.
 ---
 
 # tool-saasfoundry
@@ -34,6 +34,7 @@ Each row gives the first move; the file it names holds the rest, and you read it
 | asks what the project has: profile, modules, version, "am I up to date?"                                       | run `scripts/read-project.sh`; see "Project Awareness"             |
 | asks to add, build or implement a feature inside a project                                                     | see "Anti-Reinvention Guardrail" before any custom code            |
 | talks about releasing, cutting, tagging or shipping a version                                                  | read `flows/milestone.md`                                          |
+| wants to lend a machine (a Mac mini, a server) to the CI, or asks what one can take                            | read `flows/machine.md`                                            |
 | wants a module the catalogue lacks                                                                             | read `flows/feedback-request.md`                                   |
 | reports a crash, a failing build or a broken generated project                                                 | read `flows/feedback-bug.md`                                       |
 
