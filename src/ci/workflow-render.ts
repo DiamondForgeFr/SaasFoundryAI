@@ -1,3 +1,4 @@
+import { isGithubRunnerLabel } from './resources'
 import type { CiPlace, CiWorkflowPlan, WorkflowKind } from './workflow-plan'
 import { isGithubOnly } from './workflow-plan'
 
@@ -34,7 +35,10 @@ function placeName(place: CiPlace): 'github' | 'runner' | 'local' {
 
 /** What a job runs on, as the JSON the `runs-on` of a heavy job reads (`fromJSON`): a string, or the labels of a self-hosted runner. */
 function runsOn(place: CiPlace): string {
-  return place.type === 'runner' ? JSON.stringify(['self-hosted', place.label]) : GITHUB_RUNS_ON
+  if (place.type !== 'runner') return GITHUB_RUNS_ON
+  // the plan refuses such a label already; this is the last line before a `runs-on` that could send the work to a machine that is not the lent one (#1420)
+  if (isGithubRunnerLabel(place.label)) throw new Error('The workflow cannot run on a label that GitHub gives to runners: another machine could take the work.')
+  return JSON.stringify(['self-hosted', place.label])
 }
 
 /** The values the placed render bakes into the workflow, by placeholder. */

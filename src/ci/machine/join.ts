@@ -6,6 +6,7 @@ import { isObject } from '../config-issue'
 import type { LocalPlatform, PlacementContext } from '../constraints'
 import { readCiPlacement, type CiPlacementReading } from '../placement'
 import { CiPlacementError, ciBlockWithMachine, readProjectManifest, recordMachine } from '../placement-record'
+import { githubRunnerLabelProblem } from '../resources'
 import { machineText } from '../placement-view'
 import { blockingIssues } from '../policy-set'
 import { prReadyGateSummary, resolvePrReadyGate, type PrReadyGate } from '../pr-ready-gate'
@@ -35,12 +36,21 @@ import { KIT_TOKEN_VARIABLE, KitError, renderRunnerKit, type KitSection, type Ru
  * refuses with its words (`runnerVisibilityRefusal`); no option lifts it, `--yes` and `--dry-run` included. A kit for a repository that is not a GitHub.com one is
  * not rendered either: the pinned runner release and its checksums are the ones of github.com.
  *
+ * **A label that GitHub gives to runners is refused for a runner** (`linux`, `self-hosted`, `x64`, `ubuntu-latest`...): `runs-on: [self-hosted, linux]` goes to
+ * any self-hosted runner that has the label, so a machine registered under it could be sent work that is not its own. The rule is about the label, so it comes
+ * before anything is read; an executor drives such a machine fine, since its label is only a name there.
+ *
+ * **A runner stays registered** until somebody removes it, also once the machine is recorded as an executor's: the command says so and prints the steps (it
+ * runs none of them and holds no removal token), and says to remove the runner BEFORE the repository goes public.
+ *
+ * **The repository is read once.** The push remote names the repository the visibility is asked of AND the one the kit registers the runner with.
+ *
  * **What it does not do.** The caps, windows and priority of the commitment are recorded and are not applied to the machine by this command or by the kit; the
  * kit's own section for the system limits (`kitLimits`, below) is the seam where the next ticket of the epic (#1423) renders them. The refusals say so.
  *
- * Exit codes: `2` when it says no on purpose (a machine with no recorded commitment, a runner of a repository that may not have one, a system the kit does not
- * cover, a change nobody validated, a `ci` block that does not hold), `1` when it cannot be used as given (a label, `--as`, an option that does not hold, a kit
- * that cannot be rendered, a block that changed since the preview, a write that failed).
+ * Exit codes: `2` when it says no on purpose (a machine with no recorded commitment, a runner under a label of GitHub's, a runner of a repository that may not have
+ * one, a system the kit does not cover, a change nobody validated, a `ci` block that does not hold), `1` when it cannot be used as given (a label, `--as`, an option
+ * that does not hold, a kit that cannot be rendered, a block that changed since the preview, a write that failed).
  */
 
 export type JoinMode = 'runner' | 'executor'
@@ -69,9 +79,12 @@ export interface MachineJoinDeps {
   interactive: boolean
   confirm(message: string): Promise<boolean>
   out(text: string): void
-  /** What is known about the repository (the visibility GitHub answers) and this computer. Read for `--as runner` only. It never throws; a rejection is read as "not read". */
-  readFacts(): Promise<RepositoryFacts>
-  /** The GitHub repository the project pushes to, or `null` when its push remote is not one. Read for `--as runner` only. */
+  /**
+   * What is known about a repository (the visibility GitHub answers) and this computer. Read for `--as runner` only, and for the repository `readRepository` named:
+   * the push remote is read once, so the visibility is asked of the very repository the kit registers the runner with. It never throws; a rejection is read as "not read".
+   */
+  readFacts(repository: GithubRepository): Promise<RepositoryFacts>
+  /** The GitHub repository the project pushes to, or `null` when its push remote is not one. Read once, for `--as runner` only. */
   readRepository(): Promise<GithubRepository | null>
   /** The platform of this computer, which a kind that runs here is placed against. Absent: what Node reports. */
   localPlatform?: LocalPlatform
@@ -82,7 +95,7 @@ export type MachineJoinOutcome = 'written' | 'unchanged' | 'previewed' | 'declin
 export const JOIN_VERSION = 1
 
 /** Why a join was refused, as `--json` says it. */
-export type JoinRefusal = 'no-machine' | 'no-commitment' | 'public-repository' | 'visibility-unread' | 'unsupported-platform' | 'unsupported-repository' | 'unvalidated'
+export type JoinRefusal = 'no-machine' | 'no-commitment' | 'reserved-label' | 'public-repository' | 'visibility-unread' | 'unsupported-platform' | 'unsupported-repository' | 'unvalidated'
 
 const bad = (message: string, remediation: string): CiPlacementError => new CiPlacementError(message, 1, remediation)
 const no = (message: string, remediation: string): CiPlacementError => new CiPlacementError(message, 2, remediation)
@@ -136,6 +149,34 @@ function gateLines(label: string, gate: GateChange): string[] {
   return ['', `The pull-request-ready check is placed on ${label}, and what the gate reads changes:`, `  before  ${gate.before}`, `  after   ${gate.after}`]
 }
 
+// ── a runner that stays registered ─────────────────────────────────────────
+
+/** What a runner left registered on a public repository does: GitHub's own warning about self-hosted runners and the pull requests of forks. */
+const BEFORE_PUBLIC = 'a runner left registered on a public repository runs the code of the pull requests of any fork'
+
+/**
+ * Recording a machine as an executor's removes nothing from GitHub: a runner that the kit registered stays registered with the repository, and keeps taking the
+ * jobs that name its label until somebody removes it (#1420). The steps are GitHub's (https://docs.github.com/en/actions/how-tos/manage-runners/self-hosted-runners/remove-runners
+ * for the removal token and "Force remove this runner"; the configure page for `./svc.sh stop` and `./svc.sh uninstall`), and `./config.sh remove` is the command
+ * of the runner itself (`Constants.cs`), which asks for the removal token when it is not given one. **This command runs none of it, and holds no removal token.**
+ */
+function leftRunnerNotes(label: string): string[] {
+  return [
+    `${label} was recorded as a self-hosted runner. Recording it as a machine an executor drives does not remove it: a runner that the kit registered stays registered with the repository and keeps taking the jobs that name the label ${label} until it is removed.`,
+    `To remove it, on the machine, in the folder actions-runner-${label} of the home folder of the user who ran the kit:`,
+    '  - if its service was installed: ./svc.sh stop, then ./svc.sh uninstall (with sudo on Linux, without it on a Mac);',
+    '  - then ./config.sh remove: it asks for a removal token, which you paste there and never put on a command line. GitHub gives it under Settings, Actions, Runners, the runner, Remove (it expires);',
+    '  - the same page has Force remove this runner for a machine that cannot be reached.',
+    'This command removes nothing, asks for no removal token and connects to nothing.',
+    `Remove it BEFORE you make the repository public: ${BEFORE_PUBLIC}.`
+  ]
+}
+
+/** What a runner of this CLI's kit asks of whoever registers it, in one sentence, so that it is said before the kit and after the write, not only inside the script. */
+function runnerPublicNote(): string {
+  return `Remove this runner BEFORE you make the repository public: ${BEFORE_PUBLIC}. The kit ends with the steps to remove it (./config.sh remove, with a removal token that GitHub gives).`
+}
+
 // ── what the developer does next ───────────────────────────────────────────
 
 function kitLines(kit: RunnerKit, label: string, writes: boolean): string[] {
@@ -148,6 +189,7 @@ function kitLines(kit: RunnerKit, label: string, writes: boolean): string[] {
     '  3. Run it there as an ordinary user, never as root: sh <the file>. It downloads the pinned runner release, checks its checksum before it unpacks it, and registers the runner.',
     `The kit does not apply the caps, windows and priority of the commitment to the machine: they are recorded in the manifest and nothing keeps a job within them yet. It installs no service: it names the commands.`,
     `${writes ? 'Recording it registers nothing' : 'Nothing is registered by this command'}: until the kit has run, a job placed on ${label} waits for a runner that is not there.`,
+    runnerPublicNote(),
     '',
     '-----8<----- the kit',
     kit.script.replace(/\n$/, ''),
@@ -232,6 +274,18 @@ export async function runMachineJoin(params: { root: string; label: string; opti
   let facts: RepositoryFacts | undefined
   let kit: RunnerKit | undefined
   if (as === 'runner') {
+    // `runs-on: [self-hosted, linux]` is satisfied by every Linux runner: a machine registered under a label that GitHub gives to runners could be sent work that
+    // is not its own, and another machine its work. It is a rule about the label, so it comes first: nothing is read, rendered or asked before it
+    const reserved = githubRunnerLabelProblem(existing.label, existing.label)
+    if (reserved !== undefined) {
+      return refuse(
+        'reserved-label',
+        no(
+          `not joined: ${reserved}.`,
+          `Record the machine under a label of your own (sf ci machine commit <label>, then sf ci machine join <label> --as runner), or drive this one through an executor (sf ci machine join ${existing.label} --as executor).`
+        )
+      )
+    }
     if (existing.platform === 'windows') {
       return refuse(
         'unsupported-platform',
@@ -241,24 +295,8 @@ export async function runMachineJoin(params: { root: string; label: string; opti
         )
       )
     }
-    // the visibility is read the way `sf ci generate` reads it, and a rejection of the reader is "not read", which is treated as public
-    try {
-      facts = await deps.readFacts()
-    } catch {
-      facts = { source: 'unknown' }
-    }
-    const refusal = runnerVisibilityRefusal([existing.label], facts.visibility)
-    if (refusal !== undefined) {
-      return refuse(
-        refusal.unread ? 'visibility-unread' : 'public-repository',
-        no(
-          `not joined: ${refusal.issue}`,
-          refusal.unread
-            ? `Let the CLI read the repository (the push remote must be a GitHub repository, and gh must be signed in), then run it again; or drive the machine through an executor instead of a runner (sf ci machine join ${existing.label} --as executor).`
-            : `No option lifts it. Drive the machine through an executor instead of a runner (sf ci machine join ${existing.label} --as executor), or make the repository private.`
-        )
-      )
-    }
+    // the push remote is read ONCE: the visibility is asked of this repository, and the kit registers the runner with this same one. Read twice, a remote that
+    // changes in between could give the visibility of one repository and a runner of another
     let repository: GithubRepository | null
     try {
       repository = await deps.readRepository()
@@ -271,6 +309,24 @@ export async function runMachineJoin(params: { root: string; label: string; opti
         no(
           'the push remote of this checkout is not a repository on github.com, so there is no repository to register a runner with here.',
           'The kit registers a runner with github.com and downloads the release it pins from it. For another host, register the runner by hand with the steps of its Runners page, then set via to runner in .saasfoundry.json; or drive the machine through an executor (--as executor).'
+        )
+      )
+    }
+    // the visibility is read the way `sf ci generate` reads it, and a rejection of the reader is "not read", which is treated as public
+    try {
+      facts = await deps.readFacts(repository)
+    } catch {
+      facts = { source: 'unknown' }
+    }
+    const refusal = runnerVisibilityRefusal([existing.label], facts.visibility)
+    if (refusal !== undefined) {
+      return refuse(
+        refusal.unread ? 'visibility-unread' : 'public-repository',
+        no(
+          `not joined: ${refusal.issue}`,
+          refusal.unread
+            ? `Let the CLI read the repository (the push remote must be a GitHub repository, and gh must be signed in), then run it again; or drive the machine through an executor instead of a runner (sf ci machine join ${existing.label} --as executor).`
+            : `No option lifts it. Drive the machine through an executor instead of a runner (sf ci machine join ${existing.label} --as executor), or make the repository private.`
         )
       )
     }
@@ -314,6 +370,11 @@ export async function runMachineJoin(params: { root: string; label: string; opti
   const gate = gateChange(next.label, resolvePrReadyGate(root, manifest, before), resolvePrReadyGate(root, { ...(manifest as Record<string, unknown>), ci: nextBlock }, held))
   const manifestUnchanged = isDeepStrictEqual(nextBlock, current)
 
+  // what the developer is told besides the change: a runner is to be removed before the repository goes public, and one that the kit registered stays
+  // registered when the machine is recorded as an executor's
+  const leftRunner = as === 'executor' && existing.via === 'runner'
+  const notes = as === 'runner' ? [runnerPublicNote()] : leftRunner ? leftRunnerNotes(next.label) : []
+
   const show = (written: boolean, flags: { refused?: boolean; unchanged?: boolean } = {}) => {
     if (!json) return
     deps.out(
@@ -326,6 +387,7 @@ export async function runMachineJoin(params: { root: string; label: string; opti
           change: machineChangeJson(change),
           gate,
           commitment: { recorded: true, appliedToTheMachine: false },
+          ...(notes.length > 0 ? { notes } : {}),
           ...(kit === undefined
             ? { declaration: { source: 'sf ci resources list --json', connectsTo: 'nothing', runsOnTheMachine: 'nothing' } }
             : { kit: { format: 'sh', runnerVersion: kit.runnerVersion, tokenVariable: kit.tokenVariable, script: kit.script } }),
@@ -347,7 +409,7 @@ export async function runMachineJoin(params: { root: string; label: string; opti
       `  ${machineText(next)}`,
       ...movesLines(change, true),
       ...gateLines(next.label, gate),
-      ...(kit === undefined ? executorLines(next.label, !options.dryRun) : kitLines(kit, next.label, writes)),
+      ...(kit === undefined ? [...executorLines(next.label, !options.dryRun), ...(leftRunner ? ['', ...notes] : [])] : kitLines(kit, next.label, writes)),
       '',
       manifestUnchanged ? 'Writes nothing in .saasfoundry.json: it is recorded as shown.' : `Writes via: ${as} for this machine in ci.resources.machines of .saasfoundry.json, and nothing else of it.`
     ]
@@ -390,6 +452,8 @@ export async function runMachineJoin(params: { root: string; label: string; opti
         as === 'runner'
           ? 'Run the kit on the machine to register the runner. sf ci generate writes the workflow that sends the validation to it (it shows what changes before it writes).'
           : 'Declare the machine in your executor, under the same label.',
+        ...(as === 'runner' ? [runnerPublicNote()] : []),
+        ...(leftRunner ? [`The runner of ${next.label} is not removed: remove it before you make the repository public (the steps are above).`] : []),
         'sf ci placement shows where each kind of work runs now; sf ci policy set records a placement.'
       ].join('\n')
     )

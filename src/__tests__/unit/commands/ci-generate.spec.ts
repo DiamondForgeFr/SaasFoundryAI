@@ -225,6 +225,39 @@ describe('sf ci generate', () => {
       expect(await read(WORKFLOW)).toContain(`'["self-hosted","build-box"]'`)
     })
 
+    // #1420: `runs-on: [self-hosted, linux]` goes to any Linux self-hosted runner, so a machine under a label GitHub gives to runners is never written into a workflow
+    describe.each(['linux', 'Linux', 'self-hosted', 'x64', 'arm64', 'ubuntu-latest', 'macos-15'])('a machine recorded as a runner under %s', (label) => {
+      const under = {
+        resources: { github: {}, local: {}, machines: [{ label, platform: 'linux', arch: 'x64', trusted: true, via: 'runner' }] },
+        policy: { mode: 'fixed', resource: label },
+        placement: { agentTests: label, prReady: label, nightly: label, release: label }
+      }
+
+      it('is refused (exit 2) for a private repository too, with the label named and the executor offered, and the workflow is left as it is', async () => {
+        await project(under)
+
+        const error = await refused(generate({}, async () => ({ source: 'github', visibility: 'private' })))
+
+        expect(error.exitCode).toBe(2)
+        expect(output.join('\n')).toContain(`the label ${label} is `)
+        expect(output.join('\n')).toContain('via: executor')
+        expect(await read(WORKFLOW)).toBe(render())
+        expect(await read(WORKFLOW)).not.toContain('self-hosted')
+        expect(existsSync(path.join(root, `${WORKFLOW}.saasfoundry.new`))).toBe(false)
+      })
+    })
+
+    it('writes the workflow for a runner whose label merely holds such a word', async () => {
+      await project({
+        ...RUNNER_CI,
+        resources: { github: {}, local: {}, machines: [{ label: 'linux-box', platform: 'linux', arch: 'x64', trusted: true, via: 'runner' }] },
+        policy: { mode: 'fixed', resource: 'linux-box' },
+        placement: { agentTests: 'linux-box', prReady: 'linux-box', nightly: 'linux-box', release: 'linux-box' }
+      })
+      await generate({}, async () => ({ source: 'github', visibility: 'private' }))
+      expect(await read(WORKFLOW)).toContain(`'["self-hosted","linux-box"]'`)
+    })
+
     // fail closed, as the constraints do: a visibility nobody could read is treated as public
     it.each([
       ['GitHub did not say', async () => ({ source: 'unknown' }) as RepositoryFacts],

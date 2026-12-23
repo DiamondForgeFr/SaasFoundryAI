@@ -8,8 +8,14 @@
  *
  * **Keeping it current.** The runner updates itself once it is registered (GitHub documents that a self-hosted runner receives automatic updates of the runner
  * application unless they are disabled: https://docs.github.com/en/actions/concepts/runners/self-hosted-runners), so an older pinned version still works. A
- * later release of the CLI moves the pin: change `version` and the four checksums together, from the release notes of that version, and let the spec of this
- * file check their shape. The kit never takes a version or a checksum from the machine, the manifest or the developer's input.
+ * later release of the CLI moves the pin: change `version` and the four checksums together, and let the spec of this file check their shape. The kit never
+ * takes a version or a checksum from the machine, the manifest or the developer's input.
+ *
+ * **How a bump is verified, so that a wrong value is not copied silently** (#1420): the spec checks the shape of a checksum, not that it is the right one, so
+ * the check is the maintainer's. Take each SHA-256 from the `digest` field (`sha256:<hex>`, one per asset) that the releases API of GitHub returns for the new
+ * tag, `gh api repos/actions/runner/releases/tags/v<version>` (https://api.github.com/repos/actions/runner/releases/tags/v<version>), and compare it with the
+ * value in the release notes of that version. Both agreed for 2.339.1. Then download one archive yourself and hash it (`shasum -a 256`): a value is pinned
+ * only when the three sources give the same one, and never copy a value from one place alone (a page, a message, another project) without that comparison.
  */
 
 /** The archives the kit may download: Linux and macOS, x64 and arm64, named as the runner names them. Windows has its own script and is declared by hand. */

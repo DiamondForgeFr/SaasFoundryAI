@@ -493,6 +493,9 @@ sites to protect). It builds the entry key by key, from what is already recorded
   pass `--terms-allow-ci`, after checking the terms of the host. It is the first thing checked: no preview and no proposal comes before it, `--dry-run` and `--from-analysis` included.
 - **A `ci` block that does not hold is never written to.** A block that reports an issue, or that changed since the preview, stops the command: fix it, then run it again. A word after the label, or
   after `--`, is refused (exit `1`) and writes nothing.
+- **A label that GitHub gives to runners is refused for a new machine.** `self-hosted`, `linux`, `macos`, `windows`, `x64`, `x86`, `arm`, `arm64` and the names of GitHub-hosted runners (`ubuntu-*`,
+  `macos-*`, `windows-*`, such as `ubuntu-latest`) are refused in any case (exit `1`, nothing written), because a workflow asks a self-hosted runner for its label and every other runner has them too
+  (see [Joining a machine](#joining-a-machine)). A machine already recorded under one is not refused: it is updated, with a warning that `join` and `sf ci generate` will not use it as a runner.
 
 ```bash
 sf ci machine commit mac-mini --from-analysis --window "mon-fri 20:00-07:00" --timezone Europe/Paris --protect blog:800 --site-url blog=https://example.com/health --not-trusted --yes
@@ -554,6 +557,21 @@ sf ci machine join <label> --as runner|executor [--yes] [--dry-run] [--json]
   release over HTTPS, compares its SHA-256 with the pinned one **before it unpacks anything**, unpacks it in `actions-runner-<label>` of your home folder (it never reuses or replaces a folder that is
   already there), and registers the runner with `config.sh --unattended`, under the label, giving the token to the runner through its environment and never through an argument. It is not `curl | sh`,
   it uses no `sudo`, it installs no service (it names the `svc.sh` commands to run) and it prints nothing of the token.
+- **The token reaches one program, the runner.** `SF_RUNNER_TOKEN` is exported to every program started from the shell where you set it, so the kit copies it into a variable of its own and unsets
+  `SF_RUNNER_TOKEN` before it starts any program (`id`, `curl`, `tar`): only `config.sh` is started with the token, through the one variable the runner reads it from. The runner also reads its options
+  from `ACTIONS_RUNNER_INPUT_<NAME>` variables, in any case (`REPLACE`, `URL`, `NAME`, `LABELS`...): one left in your environment would change what is registered without a word of it in the script you
+  read, so the kit stops when one is set, names the variable, and never says what it holds. Unset it and run the kit again.
+- **A label that GitHub gives to runners is refused.** GitHub gives every self-hosted runner the labels `self-hosted`, its system (`linux`, `macos`, `windows`) and its architecture (`x64`, `x86`,
+  `arm`, `arm64`), and names its own runners `ubuntu-*`, `macos-*` and `windows-*` (`ubuntu-latest`). A job asks for every label it names, so a machine registered as `linux` is selected by every other
+  Linux runner too, and the work for `[self-hosted, linux]` could go to a machine that is not the one you lent. `--as runner` refuses such a label (exit `2`, in any case: `Linux` as well as `linux`)
+  before it reads anything, and `sf ci generate` refuses to write a `runs-on` with one. `sf ci machine commit` refuses it for a new machine (exit `1`) and only warns for a machine already recorded
+  under it, so a manifest stays readable and the machine can still be driven by an executor. `--as executor` accepts it: the label is only a name there.
+- **A runner stays registered until you remove it.** Recording the machine as an executor's changes the manifest and removes nothing from GitHub: a runner that the kit registered keeps taking the jobs
+  that name its label, and you must remove it **before** the repository goes public (a runner left registered on a public repository runs the code of the pull requests of any fork). On the machine, in
+  `actions-runner-<label>` of your home folder: `./svc.sh stop`, then `./svc.sh uninstall` if you installed its service (with `sudo` on Linux), then `./config.sh remove`, which asks for a removal
+  token that you paste at its prompt (GitHub gives it under Settings, Actions, Runners, the runner, Remove, and it expires); **Force remove this runner** on that page does it when the machine cannot
+  be reached. The kit prints these steps at its end, the preview of `--as runner` repeats the warning, and `--as executor` prints the steps for a machine recorded as a runner. This command removes
+  nothing and never asks for a removal token either.
 - **What the kit does not do.** It does not apply the caps, the windows and the priority of the commitment to the machine: they are recorded in the manifest, and nothing keeps a job within them yet.
   The preview and the kit say so. It registers the runner and nothing more: a job placed on the machine waits for a runner until the kit has run. Anyone who can change the workflow of the repository
   can run code on that machine as the user who runs the runner: use a user with no administrator rights and no access to what you do not lend.
@@ -562,7 +580,8 @@ sf ci machine join <label> --as runner|executor [--yes] [--dry-run] [--json]
   answer at a terminal. Without it the command exits `2` and writes nothing; `--dry-run` shows the same and never writes; `--json` never asks. It records `via` and nothing else, through the same
   locked, read-back write as `commit`, and it does not touch `ci.policy` or `ci.placement`. A machine already recorded as shown exits `0`, writes nothing and prints the kit again.
 - **The output as data.** `--json` prints `joinVersion`, `label`, `as`, `driven`, `change`, `gate`, `commitment` (`appliedToTheMachine` is `false`), the `kit` for a runner (`format`, `runnerVersion`,
-  `tokenVariable` and the `script`) or the `declaration` for an executor, and `written`. A refusal prints `refused` and its `reason`. To keep the kit in a file:
+  `tokenVariable` and the `script`) or the `declaration` for an executor, the `notes` (to remove a runner before the repository goes public, and the steps to remove one that stays registered), and
+  `written`. A refusal prints `refused` and its `reason` (`reserved-label` for a label of GitHub's). To keep the kit in a file:
   `sf ci machine join mac-mini --as runner --dry-run --json | jq -r .kit.script > kit.sh`.
 - **A delegated agent never runs it for real.** The guard hook refuses `join` to a delegated agent, and `--dry-run` and `--help` stay allowed: it is how the agent shows you what you would run.
 
@@ -573,7 +592,7 @@ sf ci machine join mac-mini --as runner --dry-run
 ```text
 mac-mini joins the CI as a self-hosted runner of this repository
   driven as  an executor (the default: it is not stated) -> a self-hosted runner
-  linux x64, not trusted, self-hosted runner, 2 cores at most, 2.5 GB memory at most, 24 GB disk at most, only mon-fri 20:00-07:00 (Europe/Paris), low priority, no job above a load of 0.43 per core, protects blog (under 800 ms)
+  macos arm64, not trusted, self-hosted runner, 6 cores at most, 3 GB memory at most, 112 GB disk at most, only mon-fri 20:00-07:00 (Europe/Paris), low priority, no job above a load of 0.36 per core, protects blog (under 800 ms)
 
 No kind of work runs somewhere else because of it.
 
@@ -586,9 +605,10 @@ The kit registers mac-mini as a self-hosted runner. This command runs nothing on
   3. Run it there as an ordinary user, never as root: sh <the file>. It downloads the pinned runner release, checks its checksum before it unpacks it, and registers the runner.
 The kit does not apply the caps, windows and priority of the commitment to the machine: they are recorded in the manifest and nothing keeps a job within them yet. It installs no service: it names the commands.
 Nothing is registered by this command: until the kit has run, a job placed on mac-mini waits for a runner that is not there.
+Remove this runner BEFORE you make the repository public: a runner left registered on a public repository runs the code of the pull requests of any fork. The kit ends with the steps to remove it (./config.sh remove, with a removal token that GitHub gives).
 
 -----8<----- the kit
-(the script, about 120 lines, is printed here)
+(the script, about 150 lines, is printed here)
 -----8<----- end of the kit
 
 Writes via: runner for this machine in ci.resources.machines of .saasfoundry.json, and nothing else of it.

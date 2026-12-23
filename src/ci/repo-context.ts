@@ -74,7 +74,15 @@ export async function readPushRepository(cwd: string, git: GitRunner = gitIn(cwd
 
 /** The visibility of the repository the project pushes to, or `undefined` when GitHub did not say, or when the push remote is not a GitHub repository. */
 export async function readVisibility(cwd: string, gh: GhRunner = ghIn(cwd), git: GitRunner = gitIn(cwd), env: NodeJS.ProcessEnv = process.env): Promise<RepositoryVisibility | undefined> {
-  const repository = await readPushRepository(cwd, git, env)
+  return readVisibilityOf(await readPushRepository(cwd, git, env), gh)
+}
+
+/**
+ * The visibility of a repository that was already read, or `undefined` when GitHub did not say or there is none (`null`). A caller that goes on to use the
+ * repository (the kit of `sf ci machine join` registers a runner with it) reads it once and asks about that same one, so that a push remote that changes in
+ * between cannot make the repository it asked about differ from the one it uses (#1420).
+ */
+export async function readVisibilityOf(repository: GithubRepository | null, gh: GhRunner): Promise<RepositoryVisibility | undefined> {
   if (repository === null) return undefined
   try {
     const answer = (await gh(['api', '--hostname', repository.host, `repos/${repository.owner}/${repository.repo}`, '--jq', '.visibility'])).trim().toLowerCase()
@@ -95,9 +103,21 @@ export function localPlatformOf(platform: string = process.platform, arch: strin
   return mappedArch === undefined ? { platform: mapped } : { platform: mapped, arch: mappedArch }
 }
 
-/** What is known about the repository and this computer, for a placement. Never throws and never waits longer than `VISIBILITY_TIMEOUT_MS`. */
-export async function readRepositoryFacts(params: { cwd: string; gh?: GhRunner; git?: GitRunner; env?: NodeJS.ProcessEnv; platform?: string; arch?: string }): Promise<RepositoryFacts> {
-  const visibility = await readVisibility(params.cwd, params.gh, params.git, params.env)
+/**
+ * What is known about the repository and this computer, for a placement. Never throws and never waits longer than `VISIBILITY_TIMEOUT_MS`.
+ * With `repository` (a repository the caller already read, or `null` for a push remote that is not a GitHub one), the push remote is not read again: GitHub is
+ * asked about that repository, or nothing is asked for `null`.
+ */
+export async function readRepositoryFacts(params: {
+  cwd: string
+  gh?: GhRunner
+  git?: GitRunner
+  env?: NodeJS.ProcessEnv
+  platform?: string
+  arch?: string
+  repository?: GithubRepository | null
+}): Promise<RepositoryFacts> {
+  const visibility = params.repository === undefined ? await readVisibility(params.cwd, params.gh, params.git, params.env) : await readVisibilityOf(params.repository, params.gh ?? ghIn(params.cwd))
   const localPlatform = localPlatformOf(params.platform, params.arch)
   return { ...(visibility !== undefined ? { visibility } : {}), source: visibility !== undefined ? 'github' : 'unknown', ...(localPlatform !== undefined ? { localPlatform } : {}) }
 }

@@ -92,15 +92,17 @@ not hold (the message names the option, never the value), a word after the label
 cap above what the last analysis measured on the machine (the message names the capacity), an analysis that was interrupted or that is of another platform than the one given or recorded, the store the
 clone keeps beside its Git directory being a link, readable by others, not valid, locked by another command for too long or locked by something that is not a lock file (it is read, and its lock taken
 and given back, before anything connects), a machine that cannot be reached or is not supported (the report is printed first, and says why), a `ci` block changed since the preview, or a write that
-failed (for `analyze`, after the report was printed). A report, a `--dry-run` (an `analyze --dry-run` needs no alias), a "no" at the prompt and a machine already recorded as shown exit `0`.
+failed (for `analyze`, after the report was printed), or, for `commit`, a new machine under a label that GitHub gives to runners (`linux`, `x64`, `ubuntu-*`: one already recorded under it is updated,
+with a warning). A report, a `--dry-run` (an `analyze --dry-run` needs no alias), a "no" at the prompt and a machine already recorded as shown exit `0`.
 
 `sf ci machine join` (#1420) follows the same convention. It exits `2` when it says no on purpose, and nothing was written: a machine that no entry records, or that records no commitment (the message
-names `sf ci machine commit <label>`, and never says back a label nobody recorded), a runner (`--as runner`) of a repository that is public or whose visibility could not be read (treated as public: no
-option lifts it, `--yes` and `--dry-run` included), a push remote that is not a repository on github.com or a Windows machine (the kit is for Linux and macOS), a `ci` block that does not hold, or a
-join that nobody validated (no `--yes`, and no terminal or `--json`, which never asks; the preview and the kit are printed first). It exits `1` when the command cannot be used: an `--as` that is
-missing or is not `runner` or `executor`, a label that does not hold, a registration token passed as an option (`--token`, `--registration-token`: it is never read or said back, and a word after the
-label is refused by its count without being said), a value the kit cannot hold (a repository or owner name that cannot be quoted in a script), a `ci` block changed since the preview, or a write that
-failed. A `--dry-run`, a "no" at the prompt and a machine already recorded as shown exit `0`.
+names `sf ci machine commit <label>`, and never says back a label nobody recorded), a runner (`--as runner`) under a label that GitHub gives to runners (`linux`, `x64`, `self-hosted`, `ubuntu-*`:
+refused before anything is read, an executor can still drive that machine), a runner (`--as runner`) of a repository that is public or whose visibility could not be read (treated as public: no option
+lifts it, `--yes` and `--dry-run` included), a push remote that is not a repository on github.com or a Windows machine (the kit is for Linux and macOS), a `ci` block that does not hold, or a join that
+nobody validated (no `--yes`, and no terminal or `--json`, which never asks; the preview and the kit are printed first). It exits `1` when the command cannot be used: an `--as` that is missing or is
+not `runner` or `executor`, a label that does not hold, a registration token passed as an option (`--token`, `--registration-token`: it is never read or said back, and a word after the label is
+refused by its count without being said), a value the kit cannot hold (a repository or owner name that cannot be quoted in a script), a `ci` block changed since the preview, or a write that failed. A
+`--dry-run`, a "no" at the prompt and a machine already recorded as shown exit `0`.
 
 ## Rules for new CLIs
 

@@ -13,7 +13,7 @@ import { reportSandbox, withoutGitEnv } from '../../helpers/report-sandbox'
 import { fakeMachine, NONCE } from '../ci-machine/fake-machine'
 
 // #1420 (FR-CIP-006) — `sf ci machine join` is documented where a person looks for it, in English and in French: the page of `sf ci`, and the page of the guard.
-// The page and the code cannot disagree without this failing: the example is what the code prints for the machine the commit example records, the pinned runner
+// The page and the code cannot disagree without this failing: the example is what the code prints for a Mac mini that was analysed and committed, the pinned runner
 // release and the name of the token variable are the code's, the two languages state the same facts, and nothing a person would not publish (an address, a user,
 // a local path, a token) is in either.
 
@@ -27,7 +27,7 @@ const PAGES = [
 ]
 
 const USAGE = 'sf ci machine join <label> --as runner|executor [--yes] [--dry-run] [--json]'
-const PLACEHOLDER = '(the script, about 120 lines, is printed here)'
+const PLACEHOLDER = '(the script, about 150 lines, is printed here)'
 
 /** The section of a page that starts at a heading and ends at the next `##`. */
 function sectionOf(page: string, heading: string): string {
@@ -57,13 +57,15 @@ describe('sf ci machine join in the documentation (#1420)', () => {
   })
 
   /**
-   * What `sf ci machine join mac-mini --as runner --dry-run` prints for the machine that the commit example of the page records, and the kit it rendered. The
-   * kit is replaced by a line in the page (it is about 120 lines, and specified by its own spec), so the page holds what comes before and after it.
+   * What `sf ci machine join mac-mini --as runner --dry-run` prints for a Mac mini (the analysis of the `macos-mini` fixture, then the commitment it proposes,
+   * recorded the way the commit example of the page records one), and the kit it rendered. The kit is replaced by a line in the page (it is about 150 lines, and
+   * specified by its own spec), so the page holds what comes before and after it. The machine is a Mac on purpose: a label that says `mac-mini` and a platform
+   * that says `linux` in the example of a page that explains the kit of each system would tell a reader the wrong thing.
    */
   async function joinOutput(): Promise<{ page: string; kit: string }> {
     const sandbox = reportSandbox(undefined)
     try {
-      const outcome = await analyzeMachine({ consent: { given: true, by: 'flag' }, runner: () => fakeMachine('linux-vps'), nonce: () => NONCE })
+      const outcome = await analyzeMachine({ consent: { given: true, by: 'flag' }, runner: () => fakeMachine('macos-mini'), nonce: () => NONCE })
       if (outcome.status !== 'done' && outcome.status !== 'interrupted') throw new Error('the fixture did not analyse')
       const analysis = storedAnalysisOf(outcome, new Date('2026-12-01T10:00:00.000Z'))
       await updateMachineLocal((await machineStorePath(sandbox.root)) as string, 'mac-mini', () => ({ ssh: 'builder', analysis }))
@@ -111,7 +113,7 @@ describe('sf ci machine join in the documentation (#1420)', () => {
       expect(flat(page)).toContain(anchor)
     })
 
-    it('prints in its example what the command prints for the machine of the commit example', async () => {
+    it('prints in its example what the command prints for a Mac mini, whose platform is the one its label says', async () => {
       const { page: printed } = await joinOutput()
       expect(textBlock(section)).toEqual(printed)
     })
@@ -119,8 +121,32 @@ describe('sf ci machine join in the documentation (#1420)', () => {
     it('says the size of the kit it elides as the code has it', async () => {
       const { kit } = await joinOutput()
       const count = kit.split('\n').length
-      expect(count).toBeGreaterThan(100)
-      expect(count).toBeLessThan(140)
+      expect(count).toBeGreaterThan(140)
+      expect(count).toBeLessThan(170)
+    })
+
+    // M1 / M2 / L1 / L2 of the review of the slice: what the page tells a person who lends a machine, in the words the code prints
+    it('says that a runner stays registered until it is removed, how to remove it, and to do it BEFORE the repository goes public', () => {
+      const text = flat(section)
+      const french = file.includes('/fr/')
+      expect(text).toContain('./config.sh remove')
+      expect(text).toContain('./svc.sh uninstall')
+      expect(text).toContain('Force remove')
+      expect(text).toContain(french ? 'Retirez-le **avant** de rendre le dépôt public' : 'remove it **before** the repository goes public')
+      expect(text).toContain('--as executor')
+    })
+
+    it('says that a label GitHub gives to runners is refused, for a runner and for a new machine, and that one already recorded is warned of', () => {
+      const lending = flat(sectionOf(page, file.includes('/fr/') ? '## Prêter une machine' : '## Lending a machine'))
+      for (const text of [flat(section), lending]) {
+        for (const label of ['`linux`', '`x64`', '`ubuntu-latest`', '`self-hosted`']) expect(text).toContain(label)
+      }
+    })
+
+    it('says that the kit takes the token out of the environment at once, and stops when a variable of the runner is set', () => {
+      const text = flat(section)
+      expect(text).toContain('`ACTIONS_RUNNER_INPUT_')
+      expect(text).toContain('`REPLACE`')
     })
 
     it('states the pinned runner release and the token variable as the code has them, and the options that refuse a token', () => {
@@ -209,8 +235,12 @@ describe('sf ci machine join in the documentation (#1420)', () => {
     const flow = flat(read('scaffolds/skills-templates/tool-saasfoundry/flows/machine.md'))
     expect(flow).toContain('sf ci machine join <label> --as runner|executor --dry-run')
     expect(flow).toContain(KIT_TOKEN_VARIABLE)
-    expect(flow).toMatch(/Never ask for, read, print or pass a registration token/)
+    expect(flow).toMatch(/Never ask for, read, print or pass a registration or removal token/)
     expect(flow).toMatch(/offer `--as executor`, never a way round/)
     expect(flow).toContain('The kit does not apply the caps')
+    // M1 / M2: a runner stays registered until removed, and a label of GitHub's is refused
+    expect(flow).toContain('A runner stays registered on GitHub until removed')
+    expect(flow).toContain('remove it before the repository goes public')
+    expect(flow).toMatch(/never one GitHub gives to runners/)
   })
 })

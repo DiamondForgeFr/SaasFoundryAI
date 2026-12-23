@@ -259,7 +259,8 @@ export async function machineJoinCommand(label: string, options: MachineJoinOpti
       interactive: isInteractive(),
       confirm: confirmWith,
       out: (text) => console.log(text),
-      readFacts: () => readRepositoryFacts({ cwd: root }),
+      // the push remote is read once (`readRepository`) and the visibility is asked of that same repository, which is the one the kit registers the runner with
+      readFacts: (repository) => readRepositoryFacts({ cwd: root, repository }),
       readRepository: () => readPushRepository(root)
     }
   )

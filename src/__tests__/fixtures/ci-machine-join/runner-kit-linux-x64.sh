@@ -4,15 +4,18 @@
 #
 # What it does:
 #   1. stops unless it runs as an ordinary user on the machine the label names;
-#   2. reads the registration token from the environment variable SF_RUNNER_TOKEN: it never takes it as an argument and never prints it;
+#   2. reads the registration token from the environment variable SF_RUNNER_TOKEN and unsets that variable at once: it never takes it as an argument, never prints it,
+#      and stops if a variable of the runner itself (ACTIONS_RUNNER_INPUT_...) is set, since it would change what is registered;
 #   3. downloads the runner release it names, checks its SHA-256 against the value pinned below, and only then unpacks it in your home folder;
-#   4. registers the runner with the repository under the label, through the config.sh of the runner.
+#   4. registers the runner with the repository under the label, through the config.sh of the runner;
+#   5. says how to remove the runner again, which is to be done BEFORE the repository is made public.
 # What it does not do: use sudo, install a service, or apply the caps, windows and priority of the commitment to the machine (they are recorded in the
 # manifest, and nothing here keeps a job within them yet). It leaves nothing outside the folder it creates in your home folder, and a temporary one it removes.
 #
 # GitHub documents the runner and its registration token (valid for one hour) at
 #   https://docs.github.com/en/actions/how-tos/manage-runners/self-hosted-runners/add-runners
 #   https://docs.github.com/en/actions/how-tos/manage-runners/self-hosted-runners/configure-the-application
+#   https://docs.github.com/en/actions/how-tos/manage-runners/self-hosted-runners/remove-runners
 
 set +x
 set -eu
@@ -39,7 +42,13 @@ kit_sha256_for() {
 say() { printf '%s\n' "$*"; }
 stop() { printf 'sf runner kit: %s\n' "$*" >&2; exit 1; }
 
-# 1. who runs it, and where
+# 1. the registration token comes first of all. The variable that holds it is exported to every program started from the shell it was set in, so it is
+# copied into a variable of this script and unset on the next line, before this script starts any program: none of them is started with it.
+unset token
+token=${SF_RUNNER_TOKEN:-}
+unset SF_RUNNER_TOKEN
+
+# 2. who runs it, and where
 [ "$(id -u)" -ne 0 ] || stop 'do not run this as root: the runner refuses it, and a job must never run as root. Run it as an ordinary user that is meant to run the CI jobs.'
 case "$(uname -s)" in
   Linux) kit_os=linux ;;
@@ -56,18 +65,26 @@ if [ -n "$KIT_WANT_ARCH" ] && [ "$kit_arch" != "$KIT_WANT_ARCH" ]; then
   stop "this is not the machine recorded under the label $KIT_LABEL (that one is $KIT_WANT_ARCH, this one is $kit_arch): run the kit on the machine the label names."
 fi
 
-# 2. the registration token, from the environment of this machine. Only its shape is checked, and nothing says what was found.
-token=${SF_RUNNER_TOKEN:-}
+# 3. what the machine needs, and the options of the runner that must not be left in the environment. The runner reads its options from variables named
+# like ACTIONS_RUNNER_INPUT_ (REPLACE, URL, LABELS...), whatever the case: one that is set would change what is registered, so the kit stops, and names
+# the variable and never what it holds.
+for kit_tool in curl tar mktemp cut env sed; do
+  command -v "$kit_tool" >/dev/null 2>&1 || stop "$kit_tool is needed and was not found on this machine."
+done
+kit_inputs=$(env | sed -n 's/^\([Aa][Cc][Tt][Ii][Oo][Nn][Ss]_[Rr][Uu][Nn][Nn][Ee][Rr]_[Ii][Nn][Pp][Uu][Tt]_[A-Za-z0-9_]*\)=.*$/\1/p')
+if [ -n "$kit_inputs" ]; then
+  set -- $kit_inputs
+  stop "the runner reads its options from variables named like ACTIONS_RUNNER_INPUT_, and these are set in your environment: $*. Each one changes what is registered, and nothing in this script says so: unset it and run the kit again."
+fi
+
+# 4. the token: only its shape is checked, and nothing says what was found
 [ -n "$token" ] || stop 'SF_RUNNER_TOKEN is not set. Put the registration token of the repository in it (in bash or zsh: read -rs SF_RUNNER_TOKEN, then export SF_RUNNER_TOKEN), and run the kit again. The token expires after one hour.'
 [ "${#token}" -le 512 ] || stop 'SF_RUNNER_TOKEN is too long to be a registration token: it must hold the token alone.'
 case $token in
   *[!A-Za-z0-9._~+/=-]*) stop 'SF_RUNNER_TOKEN holds characters that a registration token does not have: it must hold the token alone, nothing else of what you copied.' ;;
 esac
 
-# 3. what the machine needs, and where the runner goes
-for kit_tool in curl tar mktemp cut; do
-  command -v "$kit_tool" >/dev/null 2>&1 || stop "$kit_tool is needed and was not found on this machine."
-done
+# 5. where the runner goes
 kit_sha256_of() {
   if command -v sha256sum >/dev/null 2>&1; then
     sha256sum "$1" | cut -d ' ' -f 1
@@ -89,7 +106,7 @@ kit_work=$(mktemp -d "${TMPDIR:-/tmp}/sf-runner.XXXXXXXX") || stop 'a temporary 
 trap 'rm -rf "$kit_work"' EXIT
 trap 'exit 1' HUP INT TERM
 
-# 4. download, check, unpack
+# 6. download, check, unpack
 say "Downloading $kit_asset (runner version $KIT_RUNNER_VERSION)..."
 curl --fail --silent --show-error --location --proto '=https' --output "$kit_work/$kit_asset" "$kit_url" || stop "the download failed. You can take the runner from the repository settings instead (Settings, Actions, Runners, New self-hosted runner) and register it there."
 kit_actual=$(kit_sha256_of "$kit_work/$kit_asset")
@@ -97,12 +114,12 @@ kit_actual=$(kit_sha256_of "$kit_work/$kit_asset")
 mkdir "$kit_dir"
 tar -xzf "$kit_work/$kit_asset" -C "$kit_dir"
 
-# 5. register: the token goes to the runner through its environment, never through an argument
+# 7. register: the token goes to the runner through its environment, never through an argument
 cd "$kit_dir"
 kit_repo_url="https://github.com/$KIT_REPO_OWNER/$KIT_REPO_NAME"
 say "Registering $KIT_LABEL with $KIT_REPO_OWNER/$KIT_REPO_NAME..."
 ACTIONS_RUNNER_INPUT_TOKEN="$token" ./config.sh --unattended --url "$kit_repo_url" --name "$KIT_LABEL" --labels "$KIT_LABEL" || stop "the registration failed (a token is valid for one hour and for one registration). The folder was left as it is: remove it before you run the kit again."
-unset token SF_RUNNER_TOKEN
+unset token
 
 say ''
 say "The runner is registered as $KIT_LABEL, but it is not running yet. To keep it running, install its service, from $kit_dir:"
@@ -116,4 +133,16 @@ fi
 say 'The runner registers under the label of the machine, beside the labels GitHub gives every self-hosted runner: a workflow written by sf ci generate asks for [self-hosted, <label>].'
 say "This kit does not apply the caps, windows and priority of the commitment of $KIT_LABEL to this machine: they are recorded in the manifest, and nothing here keeps a job within them yet."
 say 'Anyone who can change the workflow of the repository can run code on this machine as this user: keep that user without administrator rights and without access to what you do not lend.'
-say 'The registration token is for one registration: unset SF_RUNNER_TOKEN in the shell where you set it.'
+say 'The registration token is for one registration: unset SF_RUNNER_TOKEN in the shell where you set it, so that nothing started from that shell (the runner and its service included) inherits it.'
+say ''
+say "To remove this runner (from the folder $kit_dir):"
+if [ "$kit_os" = linux ]; then
+  say '  sudo ./svc.sh stop        (only if you installed its service)'
+  say '  sudo ./svc.sh uninstall'
+else
+  say '  ./svc.sh stop             (only if you installed its service)'
+  say '  ./svc.sh uninstall'
+fi
+say '  ./config.sh remove        (it asks for a removal token: paste it there, never on a command line)'
+say 'GitHub gives the removal token, which expires, under Settings, Actions, Runners, this runner, Remove. If this machine cannot be reached, use Force remove this runner on that page.'
+say 'Remove this runner BEFORE you make the repository public: a runner left registered on a public repository runs the code of the pull requests of any fork.'

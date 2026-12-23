@@ -7,6 +7,7 @@ import { readCiPlacement, type CiPlacementReading } from '../placement'
 import { CiPlacementError, ciBlockWithMachine, readProjectManifest, recordMachine } from '../placement-record'
 import { blockingIssues } from '../policy-set'
 import { localPlatformOf } from '../repo-context'
+import { githubRunnerLabelProblem } from '../resources'
 import {
   CI_ARCHES,
   CI_COMMITMENT_KEYS,
@@ -305,6 +306,18 @@ export async function runMachineCommit(params: { root: string; label: string; op
     )
   }
   const existing = machineIn(early, label)
+  // `runs-on: [self-hosted, linux]` goes to any self-hosted runner that has the label, and GitHub gives `linux`, `x64`... to every one of them: a NEW machine is
+  // not recorded under such a label (#1420). One that is already recorded under it is warned of below and never refused, so that a manifest stays readable and
+  // its commitment can still be edited. The label that was typed is not said back: nothing is recorded under it, and a mistyped secret is not echoed
+  if (existing === undefined) {
+    const reserved = githubRunnerLabelProblem(label)
+    if (reserved !== undefined) {
+      throw bad(
+        `the machine cannot be recorded: ${reserved}.`,
+        'Choose a label of your own, a name such as mac-mini or build-box: the label is what a workflow asks a self-hosted runner for, so it must be one that only this machine has.'
+      )
+    }
+  }
 
   // what the last analysis proposed, when the developer asks for it
   let analysis: StoredAnalysis | undefined
@@ -407,6 +420,12 @@ export async function runMachineCommit(params: { root: string; label: string; op
   const notes: string[] = []
   for (const [word, { key }] of Object.entries(CLEARABLE)) {
     if (flags.clear.has(key) && sources.find((entry) => entry.field === key)?.replaces === null) notes.push(`Nothing to clear for ${word}: no value is recorded for it.`)
+  }
+  const reservedLabel = existing === undefined ? undefined : githubRunnerLabelProblem(existing.label, existing.label)
+  if (existing !== undefined && reservedLabel !== undefined) {
+    notes.push(
+      `Note: ${reservedLabel}. sf ci machine join and sf ci generate refuse it as a self-hosted runner, so until it is recorded under a label of your own this machine can only be driven by an executor (sf ci machine join ${existing.label} --as executor).`
+    )
   }
   const addresses = Object.keys(local?.sites ?? {})
   if (flags.clear.has('protect') && addresses.length > 0) {

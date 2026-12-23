@@ -1,5 +1,5 @@
 import type { CiArch } from '../../types'
-import { CI_ARCHES, isMachineLabel, isReservedResourceId } from '../resources'
+import { CI_ARCHES, isGithubRunnerLabel, isMachineLabel, isReservedResourceId } from '../resources'
 import { RUNNER_RELEASE, RUNNER_RELEASE_ASSETS, isRunnerRelease, type RunnerRelease } from './runner-release'
 
 /**
@@ -14,7 +14,14 @@ import { RUNNER_RELEASE, RUNNER_RELEASE_ASSETS, isRunnerRelease, type RunnerRele
  * **The registration token.** It is the one secret of the kit, and the kit never holds it as a value: the script reads it from the environment variable
  * `SF_RUNNER_TOKEN` of the machine, checks only its shape (it never says what it found), and hands it to the runner's own `config.sh` through the environment
  * of that one command (`ACTIONS_RUNNER_INPUT_TOKEN`), never as an argument, so it is on no command line that `ps` shows. Nothing prints it, and the script
- * turns tracing off first, so that a run under `sh -x` does not print its expansion.
+ * turns tracing off first, so that a run under `sh -x` does not print its expansion. The variable is exported to every program started from the shell it was
+ * set in, so the script copies it into a variable of its own and unsets the variable on the next line, before it starts any program (`id`, `curl`, `tar`...):
+ * only `config.sh` is started with the token, and through the one variable that the runner reads it from.
+ *
+ * **The options of the runner in the environment.** The runner reads its options from `ACTIONS_RUNNER_INPUT_<NAME>` variables, whatever the case of the name
+ * (`src/Runner.Listener/CommandSettings.cs`: a `StartsWith("ACTIONS_RUNNER_INPUT_", OrdinalIgnoreCase)` over the environment), so one left there (`REPLACE`, `URL`,
+ * `LABELS`...) changes what the kit registers without a word of it in the script the developer read. The kit stops when one is set, names the variable and never
+ * says what it holds.
  *
  * **Where each flag comes from** (checked on 2026-12-23, against the runner at the pinned tag):
  * - `./config.sh --url <repository> --token <token> --labels <label>`: https://docs.github.com/en/actions/how-tos/manage-runners/self-hosted-runners/apply-labels
@@ -29,6 +36,13 @@ import { RUNNER_RELEASE, RUNNER_RELEASE_ASSETS, isRunnerRelease, type RunnerRele
  *   sudo and installs a launchd agent of the user (https://docs.github.com/en/actions/how-tos/manage-runners/self-hosted-runners/configure-the-application,
  *   `src/Misc/layoutbin/systemd.svc.sh.template` and `darwin.svc.sh.template`). The kit names these commands and runs none of them: the one that needs
  *   administrator rights is the developer's.
+ * - **Removing the runner.** The kit prints how, and runs none of it. The page https://docs.github.com/en/actions/how-tos/manage-runners/self-hosted-runners/remove-runners
+ *   says to take the removal command and its token from Settings, Actions, Runners, the runner, Remove (the token is time-limited; it is created with
+ *   `POST /repos/{owner}/{repo}/actions/runners/remove-token`, admin access), and to use "Force remove this runner" when the machine cannot be reached. That page
+ *   does not name `config.sh remove`: the command is read from the runner source (`Constants.cs`: `remove`), where `GetRunnerDeletionToken` asks for the token
+ *   ("Enter runner remove token:") when it is neither an argument nor in the environment, so the kit says to paste it at that prompt. Stopping and removing the
+ *   service is `./svc.sh stop` and `./svc.sh uninstall` (`sudo` on Linux, not on a Mac), from the page of "configure the application" cited above.
+ *   The token to remove is as secret as the one to register: the kit takes none.
  *
  * **What it does not do.** It applies none of the caps, windows or priority of the commitment to the machine (they are recorded in the manifest; limits on the
  * runner's service come with the next ticket of the epic, through `limits` below), and it installs no service. The script says both plainly.
@@ -78,6 +92,9 @@ const MOVES_A_TERMINAL = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u202a-\u202e\
 
 const OS_OF: Readonly<Record<RunnerKitInput['platform'], 'linux' | 'osx'>> = { linux: 'linux', macos: 'osx' }
 
+/** `ACTIONS_RUNNER_INPUT_` as a `sed` pattern that matches it in any case: the runner reads the variables it names whatever the case of their name. */
+const RUNNER_INPUT_PATTERN = [...'ACTIONS_RUNNER_INPUT_'].map((char) => (/[A-Z]/.test(char) ? `[${char}${char.toLowerCase()}]` : char)).join('')
+
 /** A value as a single-quoted shell word, or a refusal. It has no quote, no backslash and no metacharacter by the time it gets here; this holds if one day it does not. */
 function quote(value: string, kind: string): string {
   if (value !== '' && !QUOTABLE.test(value)) throw new KitError(`the ${kind} cannot be written into the kit.`)
@@ -87,6 +104,8 @@ function quote(value: string, kind: string): string {
 function validated(input: RunnerKitInput): { label: string; owner: string; name: string; os: 'linux' | 'osx'; arch: CiArch | ''; release: RunnerRelease } {
   const { label, platform, arch, repository } = input
   if (typeof label !== 'string' || !isMachineLabel(label) || isReservedResourceId(label) || !QUOTABLE.test(label)) throw new KitError('the label of the machine does not hold.')
+  // GitHub gives `linux`, `x64`... to every self-hosted runner: a runner registered under one would be selected by the jobs of every other machine too (#1420)
+  if (isGithubRunnerLabel(label)) throw new KitError('the label of the machine is one that GitHub gives to runners: choose a label of your own.')
   if (platform !== 'linux' && platform !== 'macos') throw new KitError('the kit covers Linux and macOS machines only: a Windows machine is declared by hand.')
   if (arch !== undefined && !(CI_ARCHES as readonly unknown[]).includes(arch)) throw new KitError('the architecture of the machine does not hold.')
   const owner = repository?.owner
@@ -119,15 +138,18 @@ export function renderRunnerKit(input: RunnerKitInput): RunnerKit {
     '#',
     '# What it does:',
     '#   1. stops unless it runs as an ordinary user on the machine the label names;',
-    `#   2. reads the registration token from the environment variable ${KIT_TOKEN_VARIABLE}: it never takes it as an argument and never prints it;`,
+    `#   2. reads the registration token from the environment variable ${KIT_TOKEN_VARIABLE} and unsets that variable at once: it never takes it as an argument, never prints it,`,
+    '#      and stops if a variable of the runner itself (ACTIONS_RUNNER_INPUT_...) is set, since it would change what is registered;',
     '#   3. downloads the runner release it names, checks its SHA-256 against the value pinned below, and only then unpacks it in your home folder;',
-    '#   4. registers the runner with the repository under the label, through the config.sh of the runner.',
+    '#   4. registers the runner with the repository under the label, through the config.sh of the runner;',
+    '#   5. says how to remove the runner again, which is to be done BEFORE the repository is made public.',
     '# What it does not do: use sudo, install a service, or apply the caps, windows and priority of the commitment to the machine (they are recorded in the',
     '# manifest, and nothing here keeps a job within them yet). It leaves nothing outside the folder it creates in your home folder, and a temporary one it removes.',
     '#',
     '# GitHub documents the runner and its registration token (valid for one hour) at',
     '#   https://docs.github.com/en/actions/how-tos/manage-runners/self-hosted-runners/add-runners',
     '#   https://docs.github.com/en/actions/how-tos/manage-runners/self-hosted-runners/configure-the-application',
+    '#   https://docs.github.com/en/actions/how-tos/manage-runners/self-hosted-runners/remove-runners',
     '',
     'set +x',
     'set -eu',
@@ -151,7 +173,13 @@ export function renderRunnerKit(input: RunnerKitInput): RunnerKit {
     'say() { printf \'%s\\n\' "$*"; }',
     'stop() { printf \'sf runner kit: %s\\n\' "$*" >&2; exit 1; }',
     '',
-    '# 1. who runs it, and where',
+    '# 1. the registration token comes first of all. The variable that holds it is exported to every program started from the shell it was set in, so it is',
+    '# copied into a variable of this script and unset on the next line, before this script starts any program: none of them is started with it.',
+    'unset token',
+    `token=\${${KIT_TOKEN_VARIABLE}:-}`,
+    `unset ${KIT_TOKEN_VARIABLE}`,
+    '',
+    '# 2. who runs it, and where',
     `[ "$(id -u)" -ne 0 ] || stop 'do not run this as root: the runner refuses it, and a job must never run as root. Run it as an ordinary user that is meant to run the CI jobs.'`,
     'case "$(uname -s)" in',
     '  Linux) kit_os=linux ;;',
@@ -168,18 +196,26 @@ export function renderRunnerKit(input: RunnerKitInput): RunnerKit {
     '  stop "this is not the machine recorded under the label $KIT_LABEL (that one is $KIT_WANT_ARCH, this one is $kit_arch): run the kit on the machine the label names."',
     'fi',
     '',
-    '# 2. the registration token, from the environment of this machine. Only its shape is checked, and nothing says what was found.',
-    `token=\${${KIT_TOKEN_VARIABLE}:-}`,
+    '# 3. what the machine needs, and the options of the runner that must not be left in the environment. The runner reads its options from variables named',
+    '# like ACTIONS_RUNNER_INPUT_ (REPLACE, URL, LABELS...), whatever the case: one that is set would change what is registered, so the kit stops, and names',
+    '# the variable and never what it holds.',
+    'for kit_tool in curl tar mktemp cut env sed; do',
+    '  command -v "$kit_tool" >/dev/null 2>&1 || stop "$kit_tool is needed and was not found on this machine."',
+    'done',
+    `kit_inputs=$(env | sed -n 's/^\\(${RUNNER_INPUT_PATTERN}[A-Za-z0-9_]*\\)=.*$/\\1/p')`,
+    'if [ -n "$kit_inputs" ]; then',
+    '  set -- $kit_inputs',
+    '  stop "the runner reads its options from variables named like ACTIONS_RUNNER_INPUT_, and these are set in your environment: $*. Each one changes what is registered, and nothing in this script says so: unset it and run the kit again."',
+    'fi',
+    '',
+    '# 4. the token: only its shape is checked, and nothing says what was found',
     `[ -n "$token" ] || stop '${KIT_TOKEN_VARIABLE} is not set. Put the registration token of the repository in it (in bash or zsh: read -rs ${KIT_TOKEN_VARIABLE}, then export ${KIT_TOKEN_VARIABLE}), and run the kit again. The token expires after one hour.'`,
     `[ "\${#token}" -le 512 ] || stop '${KIT_TOKEN_VARIABLE} is too long to be a registration token: it must hold the token alone.'`,
     'case $token in',
     `  *[!A-Za-z0-9._~+/=-]*) stop '${KIT_TOKEN_VARIABLE} holds characters that a registration token does not have: it must hold the token alone, nothing else of what you copied.' ;;`,
     'esac',
     '',
-    '# 3. what the machine needs, and where the runner goes',
-    'for kit_tool in curl tar mktemp cut; do',
-    '  command -v "$kit_tool" >/dev/null 2>&1 || stop "$kit_tool is needed and was not found on this machine."',
-    'done',
+    '# 5. where the runner goes',
     'kit_sha256_of() {',
     '  if command -v sha256sum >/dev/null 2>&1; then',
     '    sha256sum "$1" | cut -d \' \' -f 1',
@@ -201,7 +237,7 @@ export function renderRunnerKit(input: RunnerKitInput): RunnerKit {
     `trap 'rm -rf "$kit_work"' EXIT`,
     "trap 'exit 1' HUP INT TERM",
     '',
-    '# 4. download, check, unpack',
+    '# 6. download, check, unpack',
     'say "Downloading $kit_asset (runner version $KIT_RUNNER_VERSION)..."',
     `curl --fail --silent --show-error --location --proto '=https' --output "$kit_work/$kit_asset" "$kit_url" || stop "the download failed. You can take the runner from the repository settings instead (Settings, Actions, Runners, New self-hosted runner) and register it there."`,
     'kit_actual=$(kit_sha256_of "$kit_work/$kit_asset")',
@@ -209,12 +245,12 @@ export function renderRunnerKit(input: RunnerKitInput): RunnerKit {
     'mkdir "$kit_dir"',
     'tar -xzf "$kit_work/$kit_asset" -C "$kit_dir"',
     '',
-    '# 5. register: the token goes to the runner through its environment, never through an argument',
+    '# 7. register: the token goes to the runner through its environment, never through an argument',
     'cd "$kit_dir"',
     'kit_repo_url="https://github.com/$KIT_REPO_OWNER/$KIT_REPO_NAME"',
     'say "Registering $KIT_LABEL with $KIT_REPO_OWNER/$KIT_REPO_NAME..."',
     'ACTIONS_RUNNER_INPUT_TOKEN="$token" ./config.sh --unattended --url "$kit_repo_url" --name "$KIT_LABEL" --labels "$KIT_LABEL" || stop "the registration failed (a token is valid for one hour and for one registration). The folder was left as it is: remove it before you run the kit again."',
-    `unset token ${KIT_TOKEN_VARIABLE}`,
+    'unset token',
     ...section(input.limits),
     '',
     "say ''",
@@ -229,7 +265,19 @@ export function renderRunnerKit(input: RunnerKitInput): RunnerKit {
     "say 'The runner registers under the label of the machine, beside the labels GitHub gives every self-hosted runner: a workflow written by sf ci generate asks for [self-hosted, <label>].'",
     'say "This kit does not apply the caps, windows and priority of the commitment of $KIT_LABEL to this machine: they are recorded in the manifest, and nothing here keeps a job within them yet."',
     "say 'Anyone who can change the workflow of the repository can run code on this machine as this user: keep that user without administrator rights and without access to what you do not lend.'",
-    `say 'The registration token is for one registration: unset ${KIT_TOKEN_VARIABLE} in the shell where you set it.'`
+    `say 'The registration token is for one registration: unset ${KIT_TOKEN_VARIABLE} in the shell where you set it, so that nothing started from that shell (the runner and its service included) inherits it.'`,
+    "say ''",
+    'say "To remove this runner (from the folder $kit_dir):"',
+    'if [ "$kit_os" = linux ]; then',
+    "  say '  sudo ./svc.sh stop        (only if you installed its service)'",
+    "  say '  sudo ./svc.sh uninstall'",
+    'else',
+    "  say '  ./svc.sh stop             (only if you installed its service)'",
+    "  say '  ./svc.sh uninstall'",
+    'fi',
+    "say '  ./config.sh remove        (it asks for a removal token: paste it there, never on a command line)'",
+    "say 'GitHub gives the removal token, which expires, under Settings, Actions, Runners, this runner, Remove. If this machine cannot be reached, use Force remove this runner on that page.'",
+    "say 'Remove this runner BEFORE you make the repository public: a runner left registered on a public repository runs the code of the pull requests of any fork.'"
   ]
   const script = `${lines.join('\n')}\n`
   if (MOVES_A_TERMINAL.test(script)) throw new KitError('the kit holds a character that moves a terminal.')

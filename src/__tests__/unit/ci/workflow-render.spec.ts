@@ -165,6 +165,13 @@ describe('the placed render', () => {
     const quote: CiWorkflowPlan = { ...LOCAL, localStatuses: ["it's"] }
     expect(() => renderWorkflowTemplate(template, quote)).toThrow('CI_LOCAL_STATUSES_JSON cannot be written')
   })
+
+  // #1420: `runs-on: [self-hosted, linux]` goes to any self-hosted runner of that system, so a label GitHub gives to runners is never written as the machine
+  it.each(['linux', 'Linux', 'self-hosted', 'macOS', 'x64', 'arm64', 'ubuntu-latest', 'macos-15', 'windows-2025'])('never writes the label %s as the machine of a self-hosted runner', (label) => {
+    const plan: CiWorkflowPlan = { ...RUNNER, places: { ...RUNNER.places, prReady: { type: 'runner', label } } }
+    expect(() => placedValues(plan)).toThrow('GitHub gives to runners')
+    expect(() => renderWorkflowTemplate(template, plan)).toThrow('GitHub gives to runners')
+  })
 })
 
 describe('the markers of the template', () => {

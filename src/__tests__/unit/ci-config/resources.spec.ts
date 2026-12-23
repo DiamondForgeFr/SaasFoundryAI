@@ -10,6 +10,9 @@ import {
   CI_RESOURCE_GITHUB,
   CI_RESOURCE_LOCAL,
   declaredResourceIds,
+  githubRunnerLabelKind,
+  githubRunnerLabelProblem,
+  isGithubRunnerLabel,
   isMachineLabel,
   isReservedResourceId,
   isTimeZone,
@@ -54,6 +57,49 @@ describe('the ids of a resource', () => {
   it('lists GitHub, this computer, then the labels of the machines', () => {
     expect(declaredResourceIds({ machines: [] })).toEqual(['github', 'local'])
     expect(declaredResourceIds(read(machines(machine(), machine({ label: 'box_2' }))))).toEqual(['github', 'local', 'mac-mini', 'box_2'])
+  })
+})
+
+// #1420: the labels that GitHub gives to runners itself. A self-hosted runner is selected by `runs-on: [self-hosted, <label>]`, and a job goes to any runner
+// that has every label it names, so a machine registered under `linux` is selected by the workflow of every other Linux runner too.
+describe('the labels GitHub gives to runners (#1420)', () => {
+  it.each(['self-hosted', 'linux', 'macos', 'windows', 'x64', 'arm', 'arm64'])('is the default label %s, in any case', (label) => {
+    for (const spelled of [label, label.toUpperCase(), `${label[0].toUpperCase()}${label.slice(1)}`]) {
+      expect(githubRunnerLabelKind(spelled)).toBe('default')
+      expect(isGithubRunnerLabel(spelled)).toBe(true)
+    }
+  })
+
+  it.each(['ubuntu-latest', 'ubuntu-24-04-arm', 'ubuntu-slim', 'macos-15', 'macos-latest', 'windows-2025', 'windows-11-arm', 'Ubuntu-22', 'MACOS-26', 'ubuntu-x'])(
+    'is the name of a GitHub-hosted runner: %s',
+    (label) => {
+      expect(githubRunnerLabelKind(label)).toBe('hosted')
+      expect(isGithubRunnerLabel(label)).toBe(true)
+    }
+  )
+
+  it.each(['mac-mini', 'builder', 'linux-box', 'build-linux', 'mini-arm', 'ubuntu', 'macos_15', 'x64box', 'selfhosted', 'self_hosted', 'arm-2', 'xcode-27', 'a1'])(
+    'is no label of GitHub: %s',
+    (label) => {
+      expect(githubRunnerLabelKind(label)).toBeUndefined()
+      expect(isGithubRunnerLabel(label)).toBe(false)
+    }
+  )
+
+  it('says why in a sentence, and says the label only when it is asked to', () => {
+    expect(githubRunnerLabelProblem('mac-mini')).toBeUndefined()
+    expect(githubRunnerLabelProblem('linux')).toBe(
+      'this label is one that GitHub gives to every self-hosted runner (self-hosted, the system, the architecture): a job that asks for it can go to any self-hosted runner that has it, not to this machine alone'
+    )
+    expect(githubRunnerLabelProblem('ubuntu-latest', 'ubuntu-latest')).toContain('the label ubuntu-latest is the name of a runner that GitHub hosts')
+    // a label that was typed and is recorded nowhere is not said back
+    expect(githubRunnerLabelProblem('macos-ghp0123456789abcdef')).not.toContain('ghp0123456789abcdef')
+  })
+
+  it('leaves the reading of a manifest alone: a machine under such a label is read, and reports nothing', () => {
+    const reading = read(machines(machine({ label: 'linux' }), machine({ label: 'ubuntu-latest' })))
+    expect(reading.issues).toEqual([])
+    expect(reading.machines.map((entry) => entry.label)).toEqual(['linux', 'ubuntu-latest'])
   })
 })
 

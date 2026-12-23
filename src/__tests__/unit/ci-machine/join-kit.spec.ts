@@ -153,7 +153,7 @@ describe('the runner kit (#1420)', () => {
 
     it('never reaches an argument: the runner reads it from its own environment, and the kit passes no --token', () => {
       expect(code.join('\n')).not.toMatch(/--token\b/)
-      const registration = code.filter((line) => line.includes('./config.sh'))
+      const registration = code.filter((line) => line.includes('./config.sh --unattended'))
       expect(registration).toHaveLength(1)
       expect(registration[0]).toMatch(/^\s*ACTIONS_RUNNER_INPUT_TOKEN="\$token" \.\/config\.sh --unattended --url "\$kit_repo_url" --name "\$KIT_LABEL" --labels "\$KIT_LABEL" \|\| stop /)
     })
@@ -178,8 +178,56 @@ describe('the runner kit (#1420)', () => {
       expect(text).toMatch(/\*\[!A-Za-z0-9._~\+\/=-\]\*\) stop (["'])[^$"']*\1 ;;/)
     })
 
-    it('is dropped from the environment of the script once the runner is registered', () => {
-      expect(code.join('\n')).toMatch(/unset token SF_RUNNER_TOKEN/)
+    // L1 of the review: the variable is exported to every program started from the shell it was set in. The kit copies it, unsets the variable on the next line,
+    // and does it before the first program it starts (`id`, `uname`, `curl`, `tar`, the runner): none of them is started with it
+    it('is copied into a variable of the kit and unset at once, before the kit starts any program', () => {
+      const lines = code
+      const copy = lines.indexOf('token=${SF_RUNNER_TOKEN:-}')
+      expect(copy).toBeGreaterThan(-1)
+      expect(lines[copy - 1]).toBe('unset token')
+      expect(lines[copy + 1]).toBe('unset SF_RUNNER_TOKEN')
+      const firstProgram = lines.findIndex((line) => /\$\(|\|\||\bcurl\b|\bid\b|\buname\b|\btar\b|\bmktemp\b|\benv\b|\bsed\b/.test(line) && !line.startsWith('stop()') && !line.startsWith('say()'))
+      expect(firstProgram).toBeGreaterThan(copy + 1)
+    })
+
+    it('is dropped from the shell of the script once the runner is registered', () => {
+      expect(code.join('\n')).toMatch(/^unset token$/m)
+    })
+  })
+
+  // L2 of the review: the runner reads ACTIONS_RUNNER_INPUT_<NAME> variables as its own options (REPLACE, URL, LABELS, ...): one left in the environment changes
+  // what the kit registers, so the kit stops, names it and never says its value
+  describe('the options the runner reads from the environment', () => {
+    const code = render()
+      .split('\n')
+      .filter((line) => !line.trimStart().startsWith('#'))
+    const text = code.join('\n')
+
+    it('stops when any variable of the runner is set, before it reads the token, and says the name only', () => {
+      // the runner matches the prefix whatever the case, so the kit does too: every letter of it is a bracket of both cases
+      expect(text).toContain("kit_inputs=$(env | sed -n 's/^\\([Aa][Cc][Tt][Ii][Oo][Nn][Ss]_[Rr][Uu][Nn][Nn][Ee][Rr]_[Ii][Nn][Pp][Uu][Tt]_[A-Za-z0-9_]*\\)=.*$/\\1/p')")
+      const check = text.indexOf('kit_inputs=$(env | sed -n')
+      expect(check).toBeGreaterThan(-1)
+      expect(check).toBeLessThan(text.indexOf('[ -n "$token" ]'))
+      // what the message expands is the list of names that the check built (`$*` of its positional parameters), and nothing that holds a value
+      expect(text).toMatch(/if \[ -n "\$kit_inputs" \]; then\n {2}set -- \$kit_inputs\n {2}stop "[^"$]*: \$\*\.[^"$]*unset it[^"$]*"\nfi/)
+    })
+
+    it('registers with the options the script names, and no other: the registration line sets one variable of the runner, the token', () => {
+      const registration = code.filter((line) => line.includes('./config.sh --unattended'))
+      expect(registration).toHaveLength(1)
+      expect(registration[0].match(/ACTIONS_RUNNER_INPUT_/g)).toHaveLength(1)
+    })
+  })
+
+  // L6 of the review: where the pinned values come from, and how a bump verifies them
+  describe('the pinned checksums, and how a new version is checked', () => {
+    const source = readFileSync(join(HERE, '../../../ci/machine/runner-release.ts'), 'utf8')
+
+    it('says that the digest of each asset of the release, in the releases API of GitHub, is what a bump compares them with', () => {
+      expect(source).toMatch(/digest/)
+      expect(source).toContain('https://api.github.com/repos/actions/runner/releases/tags/')
+      expect(source).toMatch(/never copy a value from one place/i)
     })
   })
 
@@ -217,6 +265,31 @@ describe('the runner kit (#1420)', () => {
     })
   })
 
+  // M1 of the review: a runner stays registered with the repository, and keeps taking the jobs that name its label, until it is removed; on a repository that
+  // goes public later it would run the code of any fork
+  describe('how to remove the runner', () => {
+    const script = render()
+
+    it('says how, in the folder of the runner, with a removal token that expires, and how when the machine is out of reach', () => {
+      expect(script).toContain('To remove this runner')
+      expect(script).toContain('./config.sh remove')
+      expect(script).toContain('svc.sh stop')
+      expect(script).toContain('svc.sh uninstall')
+      expect(script).toContain('Settings, Actions, Runners')
+      expect(script).toContain('Force remove')
+    })
+
+    it('says to remove it before the repository is made public', () => {
+      expect(script).toContain('Remove this runner BEFORE you make the repository public')
+    })
+
+    it('never runs the removal, and never takes a removal token as an argument or a value', () => {
+      const code = script.split('\n').filter((line) => !line.trimStart().startsWith('#') && !line.trimStart().startsWith('say '))
+      expect(code.join('\n')).not.toMatch(/config\.sh remove|svc\.sh (?:stop|uninstall)/)
+      expect(script).not.toMatch(/--token/)
+    })
+  })
+
   describe('what it says it does not do', () => {
     it('says that the caps, the windows and the priority of the commitment are recorded and are not applied by this kit', () => {
       const script = render()
@@ -251,6 +324,19 @@ describe('the runner kit (#1420)', () => {
 
     it('refuses a label that is not the shape of a machine label, though it is safe to quote', () => {
       for (const label of ['mac.mini', '12345', 'github', 'local', 'a'.repeat(33), '_mini', '-mini']) expect(attempt({ label })).toThrow(KitError)
+    })
+
+    // M2 of the review: `runs-on: [self-hosted, linux]` is satisfied by every Linux runner, so a machine registered under it could be sent work that is not its own
+    it.each(['linux', 'Linux', 'self-hosted', 'macOS', 'windows', 'x64', 'x86', 'arm', 'arm64', 'ubuntu-latest', 'macos-15', 'Windows-2025', 'ubuntu-24-04-arm'])(
+      'refuses the label %s: GitHub gives it to runners, so it does not tell this machine from the others',
+      (label) => {
+        expect(attempt({ label })).toThrow(KitError)
+        expect(attempt({ label })).toThrow(/GitHub gives to runners/)
+      }
+    )
+
+    it.each(['linux-box', 'build-linux', 'mini-arm', 'ubuntu', 'macos_15', 'x64box'])('renders the kit for %s, which merely holds such a word', (label) => {
+      expect(render({ label })).toContain(`KIT_LABEL='${label}'`)
     })
 
     it('refuses a platform the kit does not cover, and an architecture it does not know', () => {

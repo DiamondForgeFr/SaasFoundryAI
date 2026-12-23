@@ -108,6 +108,46 @@ export function isMachineLabel(value: unknown): value is string {
 }
 
 /**
+ * The labels GitHub gives to every self-hosted runner, whatever the developer asks for (#1420): `self-hosted`, the system and the architecture of the machine.
+ * The runner adds the three itself (`src/Runner.Listener/Configuration/ConfigurationManager.cs` at the tag the kit pins: `self-hosted`, then the system and
+ * the architecture it runs on; its architectures are X86, X64, Arm and Arm64), and a workflow selects with `runs-on: [self-hosted, linux]`, where a job goes to
+ * any runner that has all the labels (https://docs.github.com/en/actions/how-tos/write-workflows/choose-where-workflows-run/choose-the-runner-for-a-job).
+ * A machine recorded under one of them would be named by the label of every other self-hosted runner of that system, so the work meant for it could run on
+ * another machine. Labels are not case-sensitive (https://docs.github.com/en/actions/how-tos/manage-runners/self-hosted-runners/apply-labels).
+ */
+export const CI_GITHUB_DEFAULT_RUNNER_LABELS: readonly string[] = ['self-hosted', 'linux', 'macos', 'windows', 'x64', 'x86', 'arm', 'arm64']
+
+/** The names of the runners GitHub hosts (`ubuntu-latest`, `ubuntu-24.04-arm`, `macos-15`, `windows-2025`, ...): a family of names, matched by their first word. */
+const GITHUB_HOSTED_RUNNER_LABEL = /^(ubuntu|macos|windows)-/i
+
+/**
+ * Whether a label is one that GitHub already gives to runners: a default label of a self-hosted runner (`default`) or the name of a GitHub-hosted runner
+ * (`hosted`), in any case. `undefined` for a label of the project's own.
+ */
+export function githubRunnerLabelKind(value: string): 'default' | 'hosted' | undefined {
+  if (CI_GITHUB_DEFAULT_RUNNER_LABELS.includes(value.toLowerCase())) return 'default'
+  return GITHUB_HOSTED_RUNNER_LABEL.test(value) ? 'hosted' : undefined
+}
+
+/** Whether a machine registered as a self-hosted runner under this label could be selected by what is not its own: see `githubRunnerLabelKind`. */
+export function isGithubRunnerLabel(value: string): boolean {
+  return githubRunnerLabelKind(value) !== undefined
+}
+
+/**
+ * Why a label cannot name a self-hosted runner, in a sentence, or `undefined` when it can. It says the label only when `echo` is given: a label that was typed
+ * and is not recorded anywhere is never said back.
+ */
+export function githubRunnerLabelProblem(value: string, echo?: string): string | undefined {
+  const kind = githubRunnerLabelKind(value)
+  if (kind === undefined) return undefined
+  const which = echo === undefined ? 'this label' : `the label ${echo}`
+  return kind === 'default'
+    ? `${which} is one that GitHub gives to every self-hosted runner (self-hosted, the system, the architecture): a job that asks for it can go to any self-hosted runner that has it, not to this machine alone`
+    : `${which} is the name of a runner that GitHub hosts: a job that asks for it could be sent to this machine instead of GitHub`
+}
+
+/**
  * Whether a value is an IANA time zone name this runtime knows. The shape is the schema's (`CI_TIMEZONE_PATTERN`, at most
  * `CI_TIMEZONE_MAX_LENGTH`), and the existence is what a schema cannot say, so the reader asks the runtime's own zone database. It does not ask
  * `Intl.supportedValuesOf('timeZone')`: that list leaves out names in daily use (`UTC`, `Asia/Kolkata` and `America/Argentina/Buenos_Aires` are
