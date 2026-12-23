@@ -149,6 +149,9 @@ For npm, "runtime" is read from the lockfile: a package reached from a workspace
 development; one only reached from a workspace under a `documentation` directory is documentation. What the lockfile cannot place counts as runtime, so the scan never hides a finding it could not
 classify.
 
+A finding that blocks is not always the pull request's doing: an advisory published overnight turns the scan red on every open pull request. `sf security classify` reads the report of the failing run
+and the pull request's diff, and says which blocking advisories the pull request brings and which are a shared blocker (see [`sf security classify`](/cli/sf-security#sf-security-classify)).
+
 ## Exit codes and statuses
 
 | Exit code | Status                  | Meaning                                                                                    |
