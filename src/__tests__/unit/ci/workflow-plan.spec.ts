@@ -210,12 +210,37 @@ describe('a self-hosted runner and a public repository', () => {
     expect(plan({ ...DEFAULT_CI, policy: { mode: 'fixed', resource: 'local' }, placement: everywhere('local') }).ok).toBe(true)
   })
 
-  it('warns that a macOS or Windows runner cannot start the service container of the lifecycle job, and that a Linux one needs Docker', () => {
-    const mac = plan({ ...runnerCi, resources: { ...runnerCi.resources, machines: [machine({ via: 'runner', platform: 'macos', arch: 'arm64' })] } }, { context: { visibility: 'private' } })
+  it('warns that a Linux runner needs Docker for the service container of the lifecycle job', () => {
     const linux = plan(runnerCi, { context: { visibility: 'private' } })
-    if (!mac.ok || !linux.ok) throw new Error('refused')
-    expect(mac.warnings.join('\n')).toContain('mac-mini is macos')
+    if (!linux.ok) throw new Error('refused')
     expect(linux.warnings.join('\n')).toContain('mac-mini needs Docker')
+  })
+
+  // #1423 (D2, D10): a Mac or a Windows machine joins through an executor only, so no workflow is written that puts a kind on one as a runner
+  it.each(['macos', 'windows'])('refuses a %s machine recorded as a runner, whatever the visibility, and says to drive it through an executor', (platform) => {
+    const ci = { ...runnerCi, resources: { ...runnerCi.resources, machines: [machine({ via: 'runner', platform, arch: 'arm64' })] } }
+    const lines = refusals(plan(ci, { context: { visibility: 'private' } })).join('\n')
+    expect(lines).toContain('runner-limits: mac-mini is recorded as a self-hosted runner')
+    expect(lines).toContain('sf ci machine join mac-mini --as executor')
+  })
+
+  it('refuses it even when the reading is edited to say a policy put the work there: the constraints are looked at again on the place', () => {
+    const ci = { ...runnerCi, resources: { ...runnerCi.resources, machines: [machine({ via: 'runner', platform: 'macos', arch: 'arm64' })] } }
+    const lies = (reading: CiPlacementReading): CiPlacementReading => ({
+      ...reading,
+      kinds: reading.kinds.map((placed) => (placed.kind === 'prReady' ? { ...placed, resource: 'mac-mini', reason: { type: 'policy' as const, detail: 'recorded in ci.placement' } } : placed))
+    })
+    expect(refusals(plan(ci, { context: { visibility: 'private' }, edit: lies })).join('\n')).toContain('The pull-request-ready check cannot run on mac-mini: runner-limits')
+  })
+
+  it('does not refuse a Mac driven by an executor: it runs nothing in the workflow, and its caps are kept in its commitment', () => {
+    const ci = {
+      resources: { github: {}, local: {}, machines: [machine({ via: 'executor', platform: 'macos', arch: 'arm64', commitment: { maxCores: 2 } })] },
+      policy: { mode: 'fixed' },
+      placement: { ...DEFAULT_CI.placement, prReady: 'mac-mini' }
+    }
+    const result = plan(ci, { context: { visibility: 'private' } })
+    expect(planned(result).places.prReady).toEqual({ type: 'elsewhere', resource: 'mac-mini' })
   })
 })
 
@@ -392,22 +417,16 @@ describe('the commitment of a lent machine in the plan', () => {
   describe('what it warns about', () => {
     it('warns, on Linux, that only the PostgreSQL container is held to the caps and any other container is not', () => {
       const text = warningsOf(planAt(runnerCi({ maxCores: 4 }))).join('\n')
-      expect(text).toContain('mac-mini caps its cores or its memory: the PostgreSQL service container')
-      expect(text).toContain('half of each cap (--cpus, --memory)')
-      expect(text).toContain('Any other container a job starts (docker run, docker compose, a container action) runs under the Docker daemon')
+      expect(text).toContain("mac-mini caps its cores or its memory: the runner's own processes are held to them by the service limits that sf ci machine join renders")
+      expect(text).toContain('sf ci machine verify mac-mini says whether they are in effect')
+      expect(text).toContain('the PostgreSQL service container of the lifecycle job is held to half of each cap (--cpus, --memory)')
+      expect(text).toContain(
+        'Any other container a job starts (docker run, docker compose, a container action) runs under the Docker daemon, outside the cgroup of the runner service and so outside its limits'
+      )
     })
 
-    it('warns, on macOS and Windows, that the caps are not enforced, and says what is checked instead', () => {
-      for (const platform of ['macos', 'windows']) {
-        const text = warningsOf(planAt(runnerCi({ maxMemoryGb: 4 }, { platform, arch: 'arm64' }))).join('\n')
-        expect(text).toContain(`mac-mini is ${platform}`)
-        expect(text).toContain('its caps on them are not enforced')
-      }
-    })
-
-    it('warns that the load is not measured on Windows, and not on another system', () => {
-      expect(warningsOf(planAt(runnerCi({ maxLoadPerCore: 0.5 }, { platform: 'windows' }))).join('\n')).toContain('mac-mini is windows, where the load average is not measured')
-      expect(warningsOf(planAt(runnerCi({ maxLoadPerCore: 0.5 }))).join('\n')).not.toContain('load average is not measured')
+    it('has no warning about the caps of a Mac or a Windows runner any more: such a runner is refused, never planned', () => {
+      for (const platform of ['macos', 'windows']) expect(planAt(runnerCi({ maxMemoryGb: 4 }, { platform, arch: 'arm64' })).ok).toBe(false)
     })
 
     it('says nothing of caps for a machine that has none, and nothing at all for a project that chose nothing', () => {

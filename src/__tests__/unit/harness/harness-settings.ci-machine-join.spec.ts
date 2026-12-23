@@ -47,6 +47,16 @@ describe('the permission rules of sf ci machine join (#1420)', () => {
     for (const entry of ENTRIES) expect(HARNESS_ASK_COMMANDS).toEqual(expect.arrayContaining([`Bash(${entry} ci machine analyze*)`, `Bash(${entry} ci machine commit*)`]))
   })
 
+  // #1423: `sf ci machine verify` logs in to the machine over SSH to read the service of its runner, so it asks on the same terms as the analysis, by every way a project
+  // runs its CLI, and it is never pre-approved
+  it.each(ENTRIES)('asks for the verification through %s, never allowed, whatever the flags', (entry) => {
+    expect(HARNESS_ASK_COMMANDS).toContain(`Bash(${entry} ci machine verify*)`)
+    for (const flags of ['', ' --yes', ' --dry-run', ' --ssh builder --yes --json']) {
+      expect(asks(`${entry} ci machine verify build-box${flags}`)).toBe(true)
+      expect(allowed(`${entry} ci machine verify build-box${flags}`)).toBe(false)
+    }
+  })
+
   it('is what the settings of this repository and of the scaffold templates carry, entry for entry', () => {
     const files = [
       '.claude/settings.json',
@@ -54,11 +64,11 @@ describe('the permission rules of sf ci machine join (#1420)', () => {
       'scaffolds/blueprints/web/.claude/settings.json',
       'scaffolds/overlays/monorepo/root/.claude/settings.json'
     ]
-    const expected = ENTRIES.map((entry) => `Bash(${entry} ci machine join*)`)
+    const expected = ENTRIES.flatMap((entry) => [`Bash(${entry} ci machine join*)`, `Bash(${entry} ci machine verify*)`])
     for (const file of files) {
       const settings = JSON.parse(readFileSync(join(__dirname, '../../../..', file), 'utf8')) as { permissions?: { allow?: string[]; ask?: string[] } }
       expect(settings.permissions?.ask).toEqual(expect.arrayContaining(expected))
-      expect(settings.permissions?.allow?.filter((pattern) => pattern.includes('machine join'))).toEqual([])
+      expect(settings.permissions?.allow?.filter((pattern) => pattern.includes('ci machine'))).toEqual([])
       // the order the code generates, so that a regeneration changes nothing
       const asked = (settings.permissions?.ask ?? []).filter((pattern) => pattern.includes('ci machine'))
       expect(asked).toEqual(HARNESS_ASK_COMMANDS.filter((pattern) => pattern.includes('ci machine')))

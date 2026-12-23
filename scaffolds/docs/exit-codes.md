@@ -113,11 +113,19 @@ executor only, and refuses nothing (`join --as runner` and `sf ci generate` are 
 `sf ci machine join` (#1420) follows the same convention. It exits `2` when it says no on purpose, and nothing was written: a machine that no entry records, or that records no commitment (the message
 names `sf ci machine commit <label>`, and never says back a label nobody recorded), a runner (`--as runner`) under a label that GitHub gives to runners (`linux`, `x64`, `self-hosted`, `ubuntu-latest`,
 `macos-15`...: refused before anything is read, an executor can still drive that machine), a runner (`--as runner`) of a repository that is public or whose visibility could not be read (treated as
-public: no option lifts it, `--yes` and `--dry-run` included), a push remote that is not a repository on github.com or a Windows machine (the kit is for Linux and macOS), a `ci` block that does not
+public: no option lifts it, `--yes` and `--dry-run` included), a push remote that is not a repository on github.com, a Mac or a Windows machine joined as a runner (#1423: nothing there holds a process
+to the cores and the memory its owner commits, so it joins through an executor only; the refusal comes before any kit is rendered and the message names `--as executor`), a `ci` block that does not
 hold, or a join that nobody validated (no `--yes`, and no terminal or `--json`, which never asks; the preview and the kit are printed first). It exits `1` when the command cannot be used: an `--as`
 that is missing or is not `runner` or `executor`, a label that does not hold, a registration token passed as an option (`--token`, `--registration-token`: it is never read or said back, and a word
-after the label is refused by its count without being said), a value the kit cannot hold (a repository or owner name that cannot be quoted in a script), a `ci` block changed since the preview, or a
-write that failed. A `--dry-run`, a "no" at the prompt and a machine already recorded as shown exit `0`.
+after the label is refused by its count without being said), a value the kit cannot hold (a repository or owner name that cannot be quoted in a script, a runner service whose name the runner would
+cut, a memory cap under 64 MiB), a `ci` block changed since the preview, or a write that failed. A `--dry-run`, a "no" at the prompt and a machine already recorded as shown exit `0`.
+
+`sf ci machine verify` (#1423) reads, read-only and over SSH, what the service of a Linux runner really has, and compares it with the limits of the commitment. It exits `0` when the limits are in
+effect, when the commitment holds no cap and no priority (nothing to verify: nothing is contacted), for a `--dry-run` and for a "no" at the prompt. It exits `2` when it says no on purpose: the limits
+are NOT in effect (the exact difference and the steps that put them in effect are printed first), no consent to the commands it prints (no `--yes`, and no terminal or `--json`, which never asks), a
+machine that no entry records, a Mac or a Windows machine (no service of a runner), or a machine that is not recorded as a self-hosted runner. It exits `1` when it cannot be done as given: a label, an
+alias or an option that does not hold, no alias known for the machine, a memory cap under 64 MiB, a machine that cannot be reached, answers as another system than Linux or ends its session before it
+has answered everything (a machine that cannot be read is never "in effect" and never a difference), or a store that does not hold. It changes nothing on the machine and keeps nothing in the clone.
 
 ## Rules for new CLIs
 

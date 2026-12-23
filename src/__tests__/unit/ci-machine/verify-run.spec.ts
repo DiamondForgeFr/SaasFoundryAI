@@ -1,0 +1,470 @@
+import { existsSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
+
+import { systemLimitsOf } from '../../../ci/machine/limits'
+import type { RemoteResult, RemoteRunner } from '../../../ci/machine/remote'
+import { machineStorePath, updateMachineLocal } from '../../../ci/machine/store'
+import { runMachineVerify, verifyConsentJson, verifyConsentLines, VERIFY_VERSION, type MachineVerifyDeps, type MachineVerifyOptions } from '../../../ci/machine/verify-run'
+import { plannedVerifyCommands } from '../../../ci/machine/probes'
+import { CiPlacementError } from '../../../ci/placement-record'
+import { reportSandbox, withoutGitEnv, type ReportSandbox } from '../../helpers/report-sandbox'
+import { framesOfScript, NONCE } from './fake-machine'
+
+// #1423 (FR-CIP-008, AC-1) — `sf ci machine verify`: read-only over SSH, with the consent of the developer and the commands shown first; "in effect" or the exact difference.
+// The command refuses before it connects whatever has nothing to verify (a Mac, a Windows machine, a machine an executor drives, a commitment with no cap), keeps nothing
+// in the clone (not the alias, not the result) and writes nothing in the manifest. The transport is a stand-in that prints what `systemctl show` and the cgroup files print:
+// no `ssh` starts here, and no real machine was read (the end-to-end spec starts a fake `ssh` through the compiled CLI).
+
+const ALIAS = 'lent-box-alias'
+const UNIT = 'actions.runner.example-project.build-box.service'
+const CONTROL = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/
+const NIGHT = { days: ['mon', 'tue', 'wed', 'thu', 'fri'], from: '20:00', to: '07:00' }
+
+const machine = (extra: Record<string, unknown> = {}) => ({
+  label: 'build-box',
+  platform: 'linux',
+  arch: 'x64',
+  trusted: false,
+  via: 'runner',
+  commitment: { maxCores: 2, maxMemoryGb: 4, lowPriority: true, windows: [NIGHT], timezone: 'Europe/Paris' },
+  ...extra
+})
+const resources = (machines: unknown[]) => ({ resources: { github: {}, local: {}, machines } })
+
+/** What a machine whose runner service holds the limits of the commitment above prints, by probe. */
+const IN_EFFECT: Record<string, string> = {
+  identify: 'Linux 6.8.0-45-generic x86_64',
+  cgroup2: '',
+  systemd: 'systemd 255 (255.4-1ubuntu8)',
+  units: `/etc/systemd/system/${UNIT}`,
+  'drop-ins': ['[Service]', 'CPUQuota=200%', 'MemoryMax=4096M', 'MemorySwapMax=0', 'TasksMax=4096', 'Nice=19', 'CPUWeight=1', 'IOSchedulingClass=idle']
+    .map((line) => `/etc/systemd/system/${UNIT}.d/saasfoundry-limits.conf:${line}`)
+    .join('\n'),
+  show: [
+    `Id=${UNIT}`,
+    'LoadState=loaded',
+    'ActiveState=active',
+    'SubState=running',
+    'NeedDaemonReload=no',
+    `DropInPaths=/etc/systemd/system/${UNIT}.d/saasfoundry-limits.conf`,
+    'CPUQuotaPerSecUSec=2s',
+    'MemoryMax=4294967296',
+    'MemorySwapMax=0',
+    'TasksMax=4096',
+    'Nice=19',
+    'CPUWeight=1',
+    'IOSchedulingClass=3'
+  ].join('\n'),
+  cgroup: Object.entries({ 'cpu.max': '200000 100000', 'memory.max': '4294967296', 'memory.swap.max': '0', 'pids.max': '4096', 'cpu.weight': '1' })
+    .map(([file, value]) => `/sys/fs/cgroup/system.slice/${UNIT}/${file}:${value}`)
+    .join('\n')
+}
+
+interface Machine extends RemoteRunner {
+  scripts: string[]
+}
+
+function machineThat(answers: Record<string, string | null> = {}, extra: Partial<RemoteResult> = {}, around: { before?: string; after?: string } = {}): Machine {
+  const scripts: string[] = []
+  return {
+    scripts,
+    async run(script) {
+      scripts.push(script)
+      const { nonce, ids } = framesOfScript(script)
+      const parts = [around.before ?? '']
+      for (const id of ids) {
+        const answer = id in answers ? answers[id] : IN_EFFECT[id]
+        parts.push(`@@SF:BEGIN:${nonce}:${id}\n`, answer === null ? '' : `${answer}\n`, `@@SF:END:${nonce}:${id}:${answer === null ? 1 : 0}\n`)
+      }
+      parts.push(around.after ?? '')
+      return { stdout: parts.join(''), exitCode: 0, timedOut: false, truncated: false, failure: null, ...extra }
+    }
+  }
+}
+
+interface Run {
+  options?: MachineVerifyOptions
+  label?: string
+  interactive?: boolean
+  answer?: boolean
+  machine?: RemoteRunner
+}
+
+describe('runMachineVerify (#1423)', () => {
+  let restoreEnv: () => void
+  let sandbox: ReportSandbox | undefined
+  beforeEach(() => {
+    restoreEnv = withoutGitEnv()
+  })
+  afterEach(() => {
+    sandbox?.cleanup()
+    sandbox = undefined
+    restoreEnv()
+  })
+
+  function project(ci?: Record<string, unknown>) {
+    sandbox = reportSandbox(ci)
+    return sandbox.root
+  }
+
+  async function run(root: string, input: Run = {}) {
+    const out: string[] = []
+    const prompts: string[] = []
+    const built: string[] = []
+    const transport = input.machine ?? machineThat()
+    const deps: MachineVerifyDeps = {
+      interactive: input.interactive ?? false,
+      confirm: async (message) => {
+        prompts.push(message)
+        return input.answer ?? false
+      },
+      out: (text) => out.push(text),
+      runner: (alias) => {
+        built.push(alias)
+        return transport
+      },
+      nonce: () => NONCE
+    }
+    const result = await runMachineVerify({ root, label: input.label ?? 'build-box', options: input.options ?? {} }, deps).then(
+      (outcome) => ({ outcome, error: undefined as CiPlacementError | undefined }),
+      (error: CiPlacementError) => ({ outcome: undefined, error })
+    )
+    return { ...result, out: out.join('\n'), prompts, built, transport: transport as Machine }
+  }
+
+  const manifestText = (root: string) => readFileSync(join(root, '.saasfoundry.json'), 'utf8')
+  const said = (result: { out: string; error?: CiPlacementError }) => `${result.out}\n${result.error?.message ?? ''}\n${result.error?.remediation ?? ''}`
+  const json = (result: { out: string }) => JSON.parse(result.out) as Record<string, unknown>
+
+  describe('what it consents to', () => {
+    it('prints every command it would run, what they are compared with, and what it never does, then refuses (exit 2) with no terminal and no --yes, and connects to nothing', async () => {
+      const root = project(resources([machine()]))
+      const before = manifestText(root)
+      const result = await run(root, { options: { ssh: ALIAS } })
+      expect(result.error).toBeInstanceOf(CiPlacementError)
+      expect(result.error?.exitCode).toBe(2)
+      expect(result.error?.remediation).toMatch(/--yes/)
+      for (const command of plannedVerifyCommands()) expect(result.out).toContain(`  ${command}`)
+      expect(result.out).toContain('CPUQuota=200%')
+      expect(result.out).toContain('It installs, writes, starts and stops nothing on the machine')
+      expect(result.out).toContain('Nothing is recorded in .saasfoundry.json, and nothing is kept in this clone')
+      expect(result.built).toEqual([])
+      expect(result.transport.scripts).toEqual([])
+      expect(manifestText(root)).toBe(before)
+    })
+
+    it('refuses --json too, as JSON, and never prompts even at a terminal', async () => {
+      const root = project(resources([machine()]))
+      const result = await run(root, { options: { ssh: ALIAS, json: true }, interactive: true, answer: true })
+      expect(result.error?.exitCode).toBe(2)
+      expect(result.prompts).toEqual([])
+      expect(result.built).toEqual([])
+      expect(json(result)).toMatchObject({ verifyVersion: VERIFY_VERSION, status: 'no-consent', label: 'build-box', readOnly: true, manifestWritten: false, contacted: false, kept: [] })
+    })
+
+    it('asks at a terminal, and a no is an answer that exits 0 and runs nothing', async () => {
+      const root = project(resources([machine()]))
+      const result = await run(root, { options: { ssh: ALIAS }, interactive: true, answer: false })
+      expect(result.error).toBeUndefined()
+      expect(result.outcome).toBe('declined')
+      expect(result.prompts).toEqual(['Run this read-only verification on the machine build-box?'])
+      expect(result.built).toEqual([])
+      expect(result.out).toContain('Nothing was run: no consent was given.')
+    })
+
+    it('runs on the answer yes at a terminal, and on --yes without one', async () => {
+      const root = project(resources([machine()]))
+      expect((await run(root, { options: { ssh: ALIAS }, interactive: true, answer: true })).outcome).toBe('in-effect')
+      expect((await run(root, { options: { ssh: ALIAS, yes: true } })).outcome).toBe('in-effect')
+    })
+
+    it('shows the commands without an alias and connects to nothing under --dry-run, with or without --yes, as text or as JSON', async () => {
+      const root = project(resources([machine()]))
+      const before = manifestText(root)
+      for (const options of [{ dryRun: true }, { dryRun: true, yes: true }, { dryRun: true, ssh: ALIAS }]) {
+        const result = await run(root, { options })
+        expect(result.error).toBeUndefined()
+        expect(result.outcome).toBe('previewed')
+        expect(result.out).toContain('This is a dry run: it contacted nothing and kept nothing.')
+        expect(result.built).toEqual([])
+        expect(result.prompts).toEqual([])
+      }
+      const asJson = json(await run(root, { options: { dryRun: true, json: true } }))
+      expect(asJson).toMatchObject({ verifyVersion: 1, status: 'dry-run', commands: plannedVerifyCommands(), readOnly: true, contacted: false, kept: [] })
+      expect(asJson.expected).toEqual(systemLimitsOf({ maxCores: 2, maxMemoryGb: 4, lowPriority: true }).map(({ key, value }) => ({ key, value })))
+      expect(manifestText(root)).toBe(before)
+    })
+
+    it('says in the consent text where the alias comes from, and never what it is', async () => {
+      const root = project(resources([machine()]))
+      const passed = await run(root, { options: { ssh: ALIAS } })
+      expect(passed.out).toContain('the SSH alias you passed')
+      expect(passed.out).not.toContain(ALIAS)
+      const dry = await run(root, { options: { dryRun: true } })
+      expect(dry.out).toMatch(/alias you pass|alias this clone remembers/)
+    })
+  })
+
+  describe('the verdict', () => {
+    it('says the limits are in effect (exit 0), lists what the service holds, what is not covered, and that nothing was changed or kept', async () => {
+      const root = project(resources([machine()]))
+      const result = await run(root, { options: { ssh: ALIAS, yes: true } })
+      expect(result.error).toBeUndefined()
+      expect(result.outcome).toBe('in-effect')
+      expect(result.out).toContain('The limits of the commitment of build-box are in effect on its runner service (systemd 255).')
+      expect(result.out).toContain(`${UNIT}: active (running)`)
+      expect(result.out).toContain('CPUQuota=200%')
+      expect(result.out).toContain('a container that a job starts runs under the Docker daemon, outside the cgroup of this service')
+      expect(result.out).toContain('Nothing was changed on the machine, and nothing was kept in this clone.')
+      expect(result.built).toEqual([ALIAS])
+      expect(result.transport.scripts).toHaveLength(1)
+    })
+
+    it('says the exact difference and the way to put the limits in effect, prints it before it exits 2', async () => {
+      const root = project(resources([machine()]))
+      const machineOf = machineThat({
+        show: IN_EFFECT.show.replace('MemoryMax=4294967296', 'MemoryMax=2147483648'),
+        cgroup: IN_EFFECT.cgroup.replace('memory.max:4294967296', 'memory.max:2147483648')
+      })
+      const result = await run(root, { options: { ssh: ALIAS, yes: true }, machine: machineOf })
+      expect(result.error?.exitCode).toBe(2)
+      expect(result.error?.message).toBe('the limits of build-box are not in effect on its runner service.')
+      expect(result.out).toContain('The limits of the commitment of build-box are NOT in effect on its runner service. What differs:')
+      expect(result.out).toContain(`  - memory of ${UNIT}: the commitment says 4096 MiB; found 2048 MiB (systemd)`)
+      expect(result.out).toContain(`  - memory-kernel of ${UNIT}: the commitment says 4096 MiB; found 2048 MiB (kernel)`)
+      expect(result.out).toContain('sudo ./svc.sh stop')
+      expect(result.out).toContain('sudo sh <the limits script>')
+      expect(result.out.indexOf('sudo sh <the limits script>')).toBeLessThan(result.out.indexOf('sudo ./svc.sh start'))
+      expect(result.out).toContain('then run sf ci machine verify build-box again.')
+      expect(result.out).not.toContain('are in effect on its runner service (')
+    })
+
+    it('says a service that was installed and never started is not in effect: the step that was skipped is the start', async () => {
+      const root = project(resources([machine()]))
+      const result = await run(root, { options: { ssh: ALIAS, yes: true }, machine: machineThat({ show: '', cgroup: '' }) })
+      expect(result.error?.exitCode).toBe(2)
+      expect(result.out).toContain('not loaded: it has not been started since the machine booted')
+      expect(result.out).toContain('the limits file on the machine is as the commitment says')
+    })
+
+    it('says a service that runs with no limit file is not in effect, whatever the rest says (the step that was skipped is the limits script)', async () => {
+      const root = project(resources([machine()]))
+      const uncapped = IN_EFFECT.show
+        .replace('CPUQuotaPerSecUSec=2s', 'CPUQuotaPerSecUSec=infinity')
+        .replace('MemoryMax=4294967296', 'MemoryMax=infinity')
+        .replace('MemorySwapMax=0', 'MemorySwapMax=infinity')
+        .replace('TasksMax=4096', 'TasksMax=infinity')
+        .replace('Nice=19', 'Nice=0')
+        .replace('CPUWeight=1', 'CPUWeight=[not set]')
+        .replace('IOSchedulingClass=3', 'IOSchedulingClass=0')
+      const result = await run(root, {
+        options: { ssh: ALIAS, yes: true },
+        machine: machineThat({ 'drop-ins': null, show: uncapped, cgroup: '/sys/fs/cgroup/system.slice/' + UNIT + '/cpu.max:max 100000' })
+      })
+      expect(result.error?.exitCode).toBe(2)
+      for (const id of ['cpu', 'memory', 'swap', 'tasks', 'nice', 'weight', 'io']) expect(result.out).toContain(`  - ${id} of ${UNIT}`)
+    })
+
+    it('reads a ssh session that cannot be read as not verified (exit 1), and never as in effect or as a difference', async () => {
+      const root = project(resources([machine()]))
+      const failing: RemoteRunner = {
+        async run() {
+          return { stdout: '', exitCode: 255, timedOut: false, truncated: false, failure: 'auth' }
+        }
+      }
+      const result = await run(root, { options: { ssh: ALIAS, yes: true }, machine: failing })
+      expect(result.error?.exitCode).toBe(1)
+      expect(result.error?.message).toContain('not verified: the machine could not be read: SSH refused the login')
+      expect(result.out).not.toContain('NOT in effect')
+    })
+
+    it('reads a system that is not Linux as not verified (exit 1)', async () => {
+      const root = project(resources([machine()]))
+      const result = await run(root, { options: { ssh: ALIAS, yes: true }, machine: machineThat({ identify: 'Darwin 24.1.0 arm64' }) })
+      expect(result.error?.exitCode).toBe(1)
+      expect(result.error?.message).toContain('the machine answered as a Mac, and a runner whose limits are verified is a Linux one')
+    })
+
+    it('reads a session that ended before everything was answered as not verified (exit 1)', async () => {
+      const root = project(resources([machine()]))
+      const result = await run(root, { options: { ssh: ALIAS, yes: true }, machine: machineThat({}, { timedOut: true }) })
+      expect(result.error?.exitCode).toBe(1)
+      expect(result.error?.message).toContain('the session ended before the machine had answered everything, so nothing is said of its limits')
+    })
+
+    it('prints a JSON report of the same facts, with the differences as typed values and no alias', async () => {
+      const root = project(resources([machine()]))
+      const ok = json(await run(root, { options: { ssh: ALIAS, yes: true, json: true } }))
+      expect(ok).toMatchObject({ verifyVersion: 1, label: 'build-box', status: 'in-effect', readOnly: true, contacted: true, kept: [], systemd: 255, differences: [] })
+      expect(JSON.stringify(ok)).not.toContain(ALIAS)
+      const bad = await run(root, { options: { ssh: ALIAS, yes: true, json: true }, machine: machineThat({ show: IN_EFFECT.show.replace('TasksMax=4096', 'TasksMax=100') }) })
+      expect(bad.error?.exitCode).toBe(2)
+      expect(json(bad)).toMatchObject({ status: 'differs', differences: [expect.objectContaining({ id: 'tasks', unit: UNIT, expected: '4096', found: '100 (systemd)' })] })
+    })
+
+    it('prints no character of the machine that moves a terminal, whatever it wrote', async () => {
+      const root = project(resources([machine()]))
+      const hostile = machineThat({ show: `${IN_EFFECT.show}\nDescription=\u001b[2J\u202eevil` }, {}, { before: '\u001b]0;pwned\u0007Welcome\n', after: '\u202e\u001b[31m\n' })
+      const result = await run(root, { options: { ssh: ALIAS, yes: true }, machine: hostile })
+      expect(`${result.out}${result.error?.message ?? ''}`).not.toMatch(CONTROL)
+      expect(result.outcome).toBe('in-effect')
+    })
+  })
+
+  describe('what it refuses before it connects', () => {
+    it('refuses a machine nobody recorded (exit 2), without echoing the label, in JSON too', async () => {
+      const root = project(resources([machine()]))
+      const result = await run(root, { label: 'typo-box', options: { ssh: ALIAS, yes: true, json: true } })
+      expect(result.error?.exitCode).toBe(2)
+      expect(result.error?.message).toBe('no machine is recorded under this label, so there is nothing to verify.')
+      expect(json(result)).toEqual({ verifyVersion: 1, status: 'refused', reason: 'no-machine', contacted: false, kept: [] })
+      expect(said(result)).not.toContain('typo-box')
+      expect(result.built).toEqual([])
+    })
+
+    it.each([
+      ['macos', 'arm64', 'a Mac cannot be held to the cores and the memory its owner commits'],
+      ['windows', 'x64', 'a Windows machine cannot be held to the cores and the memory its owner commits']
+    ])('refuses a %s machine (exit 2): there is no service of a runner to read on it, and says to drive it through an executor', async (platform, arch, words) => {
+      const root = project(resources([machine({ platform, arch })]))
+      const result = await run(root, { options: { ssh: ALIAS, yes: true } })
+      expect(result.error?.exitCode).toBe(2)
+      expect(result.error?.message).toContain(words)
+      expect(result.error?.remediation).toContain('sf ci machine join build-box --as executor')
+      expect(result.built).toEqual([])
+    })
+
+    it.each([
+      ['driven by an executor', { via: 'executor' }],
+      ['whose manner of joining is not stated', { via: undefined }]
+    ])('refuses a machine %s (exit 2): it has no service of a runner whose limits could be read', async (_name, extra) => {
+      const root = project(resources([machine(extra)]))
+      const result = await run(root, { options: { ssh: ALIAS, yes: true, json: true } })
+      expect(result.error?.exitCode).toBe(2)
+      expect(result.error?.message).toContain('is not recorded as a self-hosted runner')
+      expect(json(result)).toMatchObject({ status: 'refused', reason: 'not-a-runner', label: 'build-box', contacted: false })
+      expect(result.built).toEqual([])
+    })
+
+    it.each([
+      ['no commitment at all', undefined],
+      ['windows only', { windows: [NIGHT], timezone: 'Europe/Paris' }],
+      ['a load, a disk and sites to protect', { maxLoadPerCore: 1, maxDiskGb: 20, protect: [{ label: 'blog', maxResponseMs: 800 }] }]
+    ])('says there is nothing to verify, and contacts nothing, for a commitment with %s (exit 0)', async (_name, commitment) => {
+      const root = project(resources([machine({ commitment })]))
+      const result = await run(root, { options: { ssh: ALIAS, yes: true } })
+      expect(result.error).toBeUndefined()
+      expect(result.outcome).toBe('nothing-to-verify')
+      expect(result.out).toContain('holds no cap and no priority, so no limit is applied to the service of its runner and there is nothing to verify. Nothing was contacted.')
+      expect(result.built).toEqual([])
+      expect(json(await run(root, { options: { json: true } }))).toEqual({ verifyVersion: 1, label: 'build-box', status: 'nothing-to-verify', contacted: false, kept: [] })
+    })
+
+    it('refuses a commitment whose memory cap no runner starts inside (exit 1), before it connects', async () => {
+      const root = project(resources([machine({ commitment: { maxMemoryGb: 0.01 } })]))
+      const result = await run(root, { options: { ssh: ALIAS, yes: true } })
+      expect(result.error?.exitCode).toBe(1)
+      expect(result.error?.message).toContain('cannot become limits: the memory cap is under 64 MiB')
+      expect(result.built).toEqual([])
+    })
+
+    it('refuses a label that does not hold, and an alias that does not hold, and a ci block that does not hold', async () => {
+      const root = project(resources([machine()]))
+      await expect(run(root, { label: 'bad label' })).resolves.toMatchObject({ error: expect.any(CiPlacementError) })
+      await expect(run(root, { options: { ssh: '-oProxyCommand=evil' } })).resolves.toMatchObject({ error: expect.any(CiPlacementError) })
+      const broken = project({ resources: { github: {}, local: {}, machines: 'nope' } })
+      const result = await run(broken, { options: { ssh: ALIAS, yes: true } })
+      expect(result.error?.exitCode).toBe(2)
+      expect(result.built).toEqual([])
+    })
+
+    it('needs an alias: passed, or the one analyze kept in this clone, and says so (exit 1) when it has none, naming --dry-run as the way to read the commands', async () => {
+      const root = project(resources([machine()]))
+      const result = await run(root, { options: { yes: true } })
+      expect(result.error?.exitCode).toBe(1)
+      expect(result.error?.message).toBe('no SSH alias is known for this machine.')
+      expect(result.error?.remediation).toContain('--dry-run shows the commands without one')
+      expect(result.built).toEqual([])
+    })
+  })
+
+  describe('what it keeps', () => {
+    it('uses the alias that analyze kept in this clone, and keeps nothing itself: not the alias, not the result, not the manifest', async () => {
+      const root = project(resources([machine()]))
+      const path = await machineStorePath(root)
+      expect(path).toBeDefined()
+      await updateMachineLocal(path as string, 'build-box', () => ({ ssh: ALIAS }))
+      const stored = existsSync(path as string) ? readFileSync(path as string, 'utf8') : ''
+      const before = manifestText(root)
+      const result = await run(root, { options: { yes: true } })
+      expect(result.outcome).toBe('in-effect')
+      expect(result.built).toEqual([ALIAS])
+      expect(readFileSync(path as string, 'utf8')).toBe(stored)
+      expect(manifestText(root)).toBe(before)
+      expect(result.out).not.toContain(ALIAS)
+      // without the consent, the commands are shown with where the alias comes from, and still never the alias
+      const asked = await run(root, { options: {} })
+      expect(asked.error?.exitCode).toBe(2)
+      expect(asked.out).toContain('the SSH alias this clone remembers for it')
+      expect(asked.out).not.toContain(ALIAS)
+      expect(asked.built).toEqual([])
+    })
+
+    it('prefers the alias it is passed to the one this clone remembers, and does not keep it', async () => {
+      const root = project(resources([machine()]))
+      const path = (await machineStorePath(root)) as string
+      await updateMachineLocal(path, 'build-box', () => ({ ssh: 'remembered-alias' }))
+      const stored = readFileSync(path, 'utf8')
+      const result = await run(root, { options: { ssh: ALIAS, yes: true } })
+      expect(result.built).toEqual([ALIAS])
+      expect(readFileSync(path, 'utf8')).toBe(stored)
+      expect(readFileSync(path, 'utf8')).not.toContain(ALIAS)
+    })
+
+    it('never prints the alias, whatever it says: not in the report, the JSON or the refusal', async () => {
+      const root = project(resources([machine()]))
+      const failing: RemoteRunner = {
+        async run() {
+          throw new Error(`could not use ${ALIAS}`)
+        }
+      }
+      const bad = await run(root, { options: { ssh: ALIAS, yes: true }, machine: failing })
+      expect(bad.error?.exitCode).toBe(1)
+      expect(said(bad)).not.toContain(ALIAS)
+      expect(said(bad)).toContain('<alias>')
+      for (const options of [
+        { ssh: ALIAS, yes: true },
+        { ssh: ALIAS, yes: true, json: true },
+        { ssh: ALIAS, dryRun: true }
+      ])
+        expect(said(await run(root, { options }))).not.toContain(ALIAS)
+    })
+  })
+})
+
+describe('the consent text and the JSON of it', () => {
+  const limits = systemLimitsOf({ maxCores: 2, maxMemoryGb: 4 })
+
+  it('prints each command on a line of its own, the limits in words, and the dry-run line only for a dry run', () => {
+    const lines = verifyConsentLines('build-box', limits)
+    for (const command of plannedVerifyCommands()) expect(lines).toContain(`  ${command}`)
+    expect(lines.join('\n')).toContain('CPUQuota=200%  (at most this much CPU time, 100% being one core)')
+    expect(lines.join('\n')).not.toContain('This is a dry run')
+    expect(verifyConsentLines('build-box', limits, 'passed', true).join('\n')).toContain('This is a dry run: it contacted nothing and kept nothing.')
+  })
+
+  it('says in the JSON that it is read-only, writes no manifest, contacted nothing and kept nothing', () => {
+    expect(verifyConsentJson('build-box', limits, 'dry-run')).toEqual({
+      verifyVersion: 1,
+      status: 'dry-run',
+      label: 'build-box',
+      commands: plannedVerifyCommands(),
+      expected: limits.map(({ key, value }) => ({ key, value })),
+      aliasFrom: 'passed',
+      readOnly: true,
+      manifestWritten: false,
+      contacted: false,
+      kept: []
+    })
+  })
+})

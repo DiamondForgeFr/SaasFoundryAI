@@ -10,8 +10,12 @@ import {
   NONCE_PATTERN,
   PROBE_ID_PATTERN,
   plannedCommands,
+  plannedVerifyCommands,
   probesOf,
   SAMPLE_COMMANDS,
+  VERIFY_IDENTIFY,
+  VERIFY_PROBES,
+  verifyScript,
   type Probe
 } from '../../../ci/machine/probes'
 import { planSampling } from '../../../ci/machine/sampling'
@@ -123,6 +127,77 @@ describe('the catalogue of probes', () => {
     expect(commands.some((command) => command.startsWith('cat /proc/loadavg (4 times, 30 seconds apart)'))).toBe(true)
     expect(commands).toContain('docker ps --format "{{.Image}}"')
     expect(plannedCommands('macos', plan)).toContain('vm_stat')
+  })
+})
+
+// #1423 (FR-CIP-008) — `sf ci machine verify` reads a Linux machine with a catalogue of its own, closed the same way: written out in full, and accepted by the one check
+// the transport runs on every script.
+describe('the catalogue of the verification (#1423)', () => {
+  const every = [VERIFY_IDENTIFY, ...VERIFY_PROBES]
+
+  it.each(every.map((probe) => [probe.id, probe] as const))('%s is a literal that holds its own id shape, no quote and no substitution', (_id, probe) => {
+    expect(probe.id).toMatch(PROBE_ID_PATTERN)
+    for (const forbidden of ["'", '${', '$(', '`', '\n', '\\']) expect(probe.command).not.toContain(forbidden)
+    expect(probe.what.length).toBeGreaterThan(10)
+  })
+
+  it.each(every.map((probe) => [probe.id, probe] as const))('%s is, framed, accepted by the read-only check', (_id, probe) => {
+    expect(checkReadOnly(frame(probe.id, probe.command, NONCE))).toEqual({ ok: true, refused: [] })
+  })
+
+  it('has unique ids, none of which is a probe of the analysis or the sample', () => {
+    const ids = every.map((probe) => probe.id)
+    expect(new Set(ids).size).toBe(ids.length)
+    expect(ids).not.toContain('sample')
+    expect(ids).toEqual(['identify', 'cgroup2', 'systemd', 'units', 'drop-ins', 'show', 'cgroup'])
+  })
+
+  it('holds the whole session as one script that the read-only check accepts, in the order of the catalogue', () => {
+    const script = verifyScript(NONCE)
+    expect(checkReadOnly(script)).toEqual({ ok: true, refused: [] })
+    const begins = [...script.matchAll(/echo "@@SF:BEGIN:[0-9a-f]{24}:([a-z0-9.-]+)"/g)].map((match) => match[1])
+    expect(begins).toEqual(every.map((probe) => probe.id))
+  })
+
+  it('names the services of runners by a pattern, never by a name built from the label or the repository', () => {
+    const commands = plannedVerifyCommands()
+    expect(commands).toEqual(every.map((probe) => probe.command))
+    for (const command of commands.filter((one) => one.includes('actions.runner'))) expect(command).toMatch(/actions\.runner\.\*\.service/)
+    expect(commands.join('\n')).not.toMatch(/builder|example|project/)
+  })
+
+  it('only reads: no verb of systemctl but show and --version, and no write, no start, no stop, no network', () => {
+    const text = plannedVerifyCommands().join('\n')
+    const verbs = [...text.matchAll(/systemctl ((?:--version)|(?:[a-z-]+))/g)].map((match) => match[1])
+    expect(verbs).toEqual(['--version', 'show'])
+    expect(text).not.toMatch(/\b(start|stop|restart|enable|disable|daemon-reload|set-property|kill|rm|tee|touch|mkdir|sudo|curl|wget|ssh|chmod|chown|mv|cp)\b/)
+    expect(text).not.toMatch(/[<>|&;]/)
+  })
+
+  it('reads the drop-in and the cgroup files with grep of the empty pattern, which prints every line with the name of its file', () => {
+    const commands = plannedVerifyCommands()
+    expect(commands.filter((command) => command.startsWith('grep -H ""'))).toHaveLength(2)
+    expect(commands.find((command) => command.includes('/sys/fs/cgroup/system.slice'))).toContain('cpu.max')
+  })
+
+  it('refuses a variant of any of its commands: another property, another path, another verb, another flag', () => {
+    const variants = [
+      'systemctl show --no-pager --property=Id "actions.runner.*.service"',
+      'systemctl show --no-pager "actions.runner.*.service"',
+      'systemctl show --no-pager --property=Id,LoadState,ActiveState,SubState,NeedDaemonReload,DropInPaths,CPUQuotaPerSecUSec,MemoryMax,MemorySwapMax,TasksMax,Nice,CPUWeight,IOSchedulingClass "*"',
+      'systemctl status "actions.runner.*.service"',
+      'systemctl cat actions.runner.*.service',
+      'systemctl restart actions.runner.*.service',
+      'ls -la /etc/systemd/system/actions.runner.*.service',
+      'ls -d /etc/systemd/system/actions.runner.*.service /root',
+      'grep -H "" /etc/shadow',
+      'grep -H "" /etc/systemd/system/actions.runner.*.service.d/*.conf',
+      'grep -H "" /sys/fs/cgroup/system.slice/*/memory.max',
+      'grep -rH "" /sys/fs/cgroup',
+      'cat /sys/fs/cgroup/cgroup.controllers',
+      'test -x /etc/passwd'
+    ]
+    for (const variant of variants) expect({ variant, ok: checkReadOnly(frame('show', variant, NONCE)).ok }).toEqual({ variant, ok: false })
   })
 })
 

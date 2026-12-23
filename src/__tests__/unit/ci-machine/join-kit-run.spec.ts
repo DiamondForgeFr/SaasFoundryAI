@@ -160,10 +160,10 @@ describe.each(SHELLS)('the runner kit, run under %s (#1420)', (shell) => {
 
   /** Renders the kit for a machine, writes it, and runs it under the shell with the stand-ins first on the PATH. */
   function run(input: Partial<RunnerKitInput> = {}, machine: Machine = {}, env: Record<string, string | undefined> = {}, args: string[] = []) {
-    const kit = renderRunnerKit({ label: 'mac-mini', platform: 'macos', arch: 'arm64', repository: { owner: 'example', name: 'project' }, release, ...input }).script
+    const kit = renderRunnerKit({ label: 'build-box', platform: 'linux', arch: 'x64', repository: { owner: 'example', name: 'project' }, release, ...input }).script
     const file = join(dir, 'kit.sh')
     writeFileSync(file, kit)
-    const [system, hardware] = machine.uname ?? ['Darwin', 'arm64']
+    const [system, hardware] = machine.uname ?? ['Linux', 'x86_64']
     const environment: NodeJS.ProcessEnv = {
       PATH: `${bin}${delimiter}/usr/bin${delimiter}/bin`,
       HOME: home,
@@ -182,7 +182,7 @@ describe.each(SHELLS)('the runner kit, run under %s (#1420)', (shell) => {
 
   const said = (result: { stdout: string; stderr: string }) => `${result.stdout}\n${result.stderr}`
   const logged = (name: string) => (existsSync(join(log, name)) ? readFileSync(join(log, name), 'utf8') : '')
-  const runnerDir = () => join(home, 'actions-runner-mac-mini')
+  const runnerDir = () => join(home, 'actions-runner-build-box')
 
   describe('on the machine the label names, with a token', () => {
     it('downloads the pinned version over https, checks it, unpacks it in the home folder and registers it under the label', () => {
@@ -190,9 +190,9 @@ describe.each(SHELLS)('the runner kit, run under %s (#1420)', (shell) => {
       expect(result.status).toBe(0)
       const calls = logged('curl.log').split('\n').filter(Boolean)
       expect(calls).toEqual(expect.arrayContaining(['--fail', '--proto', '=https', '--location']))
-      expect(calls[calls.length - 1]).toBe('https://github.com/actions/runner/releases/download/v9.9.9/actions-runner-osx-arm64-9.9.9.tar.gz')
+      expect(calls[calls.length - 1]).toBe('https://github.com/actions/runner/releases/download/v9.9.9/actions-runner-linux-x64-9.9.9.tar.gz')
       expect(existsSync(join(runnerDir(), 'config.sh'))).toBe(true)
-      expect(logged('config.argv').split('\n').filter(Boolean)).toEqual(['--unattended', '--url', 'https://github.com/example/project', '--name', 'mac-mini', '--labels', 'mac-mini'])
+      expect(logged('config.argv').split('\n').filter(Boolean)).toEqual(['--unattended', '--url', 'https://github.com/example/project', '--name', 'build-box', '--labels', 'build-box'])
       expect(readFileSync(join(log, 'config.cwd'), 'utf8').trim()).toBe(runnerDir())
     })
 
@@ -237,7 +237,7 @@ describe.each(SHELLS)('the runner kit, run under %s (#1420)', (shell) => {
     it('never prints the token, and does not name it as a way to run the runner', () => {
       const result = run()
       expect(said(result)).not.toContain(TOKEN)
-      expect(said(result)).toContain('The runner is registered as mac-mini')
+      expect(said(result)).toContain('The runner is registered as build-box')
     })
 
     it('does not print the token under sh -x either: tracing is off before the first command', () => {
@@ -252,15 +252,33 @@ describe.each(SHELLS)('the runner kit, run under %s (#1420)', (shell) => {
       expect(readdirSync(tmp)).toEqual([])
     })
 
-    it('says that the commitment is not applied, and names the service commands without running them', () => {
+    it('names the service commands of a commitment with no limit, without running them, and says that none is applied', () => {
       const result = run()
-      expect(result.stdout).toContain('This kit does not apply the caps, windows and priority of the commitment of mac-mini')
-      expect(result.stdout).toContain('./svc.sh install')
-      // on a Mac the service is the user's own and the runner refuses sudo: the kit names none there
-      expect(result.stdout).not.toContain('sudo')
+      expect(result.stdout).toContain('has no cap and no priority, so no limit is applied to this machine')
+      expect(result.stdout).toContain('sudo ./svc.sh install "$(id -un)"')
+      expect(result.stdout).toContain('sudo ./svc.sh start')
+      // the service is not installed by the kit: nothing was run with sudo, and no program of the machine was called to do it
+      expect(logged('curl.log')).not.toContain('svc.sh')
+      expect(existsSync(join(runnerDir(), '.service'))).toBe(false)
     })
 
-    it('names the administrator step of a Linux machine, as the one the developer runs', () => {
+    // #1423: a commitment with caps has the service start with them, which is an order of three commands, the second of them the limits script
+    it('names the three steps in order for a commitment with limits, and runs none of them', () => {
+      const result = run({ limited: true })
+      expect(result.status).toBe(0)
+      const out = result.stdout
+      const install = out.indexOf('1. sudo ./svc.sh install')
+      const limits = out.indexOf('2. sudo sh <the limits script>')
+      const start = out.indexOf('3. sudo ./svc.sh start')
+      expect(install).toBeGreaterThan(-1)
+      expect(limits).toBeGreaterThan(install)
+      expect(start).toBeGreaterThan(limits)
+      expect(out).toContain('a machine that restarts before step 2 starts the runner uncapped, and so does a step 2 that is never run')
+      expect(out).toContain('sf ci machine verify build-box says what the service has')
+      expect(existsSync(join(runnerDir(), '.service'))).toBe(false)
+    })
+
+    it('registers an x64 machine from the Linux archive, and names the administrator step as the one the developer runs', () => {
       const result = run({ label: 'builder', platform: 'linux', arch: 'x64' }, { uname: ['Linux', 'x86_64'] })
       expect(result.status).toBe(0)
       expect(result.stdout).toContain('sudo ./svc.sh install "$(id -un)"')
@@ -271,10 +289,11 @@ describe.each(SHELLS)('the runner kit, run under %s (#1420)', (shell) => {
       expect(run({ label: 'builder', platform: 'linux', arch: 'x64' }, { uname: ['Linux', 'amd64'] }).status).toBe(0)
       rmSync(join(home, 'actions-runner-builder'), { recursive: true, force: true })
       expect(run({ label: 'builder', platform: 'linux', arch: 'arm64' }, { uname: ['Linux', 'aarch64'] }).status).toBe(0)
+      expect(logged('curl.log')).toContain('actions-runner-linux-arm64-9.9.9.tar.gz')
     })
 
     it('registers a machine whose manifest records no architecture, whichever it is', () => {
-      expect(run({ arch: undefined }, { uname: ['Darwin', 'x86_64'] }).status).toBe(0)
+      expect(run({ arch: undefined }, { uname: ['Linux', 'aarch64'] }).status).toBe(0)
     })
   })
 
@@ -297,21 +316,22 @@ describe.each(SHELLS)('the runner kit, run under %s (#1420)', (shell) => {
       expect(result.stderr).toContain('do not run this as root')
     })
 
-    it('on a machine of another system than the one the label names, and says both', () => {
-      const result = run({ label: 'builder', platform: 'linux', arch: 'x64' }, { uname: ['Darwin', 'arm64'] })
-      expect(result.status).toBe(1)
-      expect(result.stderr).toContain('sf runner kit: this is not the machine recorded under the label builder (that one is linux, this one is osx)')
-      expect(logged('curl.log')).toBe('')
+    // #1423: a Mac is no runner, so a kit that is run on one stops, and says where the machine goes
+    it('on a Mac, which joins through an executor and not as a runner', () => {
+      const result = run({}, { uname: ['Darwin', 'arm64'] })
+      stopped(result)
+      expect(result.stderr).toContain('a Mac or a Windows machine joins through an executor')
     })
 
     it('on a machine of another architecture than the one recorded', () => {
-      const result = run({}, { uname: ['Darwin', 'x86_64'] })
+      const result = run({}, { uname: ['Linux', 'aarch64'] })
       stopped(result)
-      expect(result.stderr).toContain('(that one is arm64, this one is x64)')
+      expect(result.stderr).toContain('(that one is x64, this one is arm64)')
     })
 
     it.each([
       ['FreeBSD', 'amd64'],
+      ['Darwin', 'x86_64'],
       ['Linux', 'riscv64'],
       ['MINGW64_NT', 'x86_64']
     ])('on a system the kit does not cover (%s %s)', (system, hardware) => {
@@ -453,11 +473,11 @@ describe.each(SHELLS)('the runner kit, run under %s (#1420)', (shell) => {
     })
 
     it('checks the checksum of the archive of this system and architecture, not another', () => {
-      // the linux-x64 archive has another checksum pinned: a Mac that is served the archive pinned for a Mac passes, and the same archive on Linux x64 does not
+      // the linux-x64 archive has another checksum pinned: an arm64 machine that is served the archive pinned for arm64 passes, and the same archive on x64 does not
       const mixed: RunnerRelease = { ...release, checksums: { ...release.checksums, 'linux-x64': '0'.repeat(64) } }
-      expect(run({ release: mixed }).status).toBe(0)
+      expect(run({ release: mixed, arch: 'arm64' }, { uname: ['Linux', 'aarch64'] }).status).toBe(0)
       rmSync(runnerDir(), { recursive: true, force: true })
-      const result = run({ release: mixed, label: 'mac-mini', platform: 'linux', arch: 'x64' }, { uname: ['Linux', 'x86_64'] })
+      const result = run({ release: mixed, label: 'build-box', platform: 'linux', arch: 'x64' }, { uname: ['Linux', 'x86_64'] })
       expect(result.status).toBe(1)
       expect(result.stderr).toContain('checksum of the download is not the one pinned')
     })
@@ -474,18 +494,16 @@ describe.each(SHELLS)('the runner kit, run under %s (#1420)', (shell) => {
     })
   })
 
-  describe('the section for the limits', () => {
-    it('runs after the registration and before the last words, and only when the registration worked', () => {
-      const section = { title: 'Limits', script: `printf '%s\\n' 'applying limits' >> "$FAKE_LOG/limits.log"` }
-      const worked = run({ limits: section })
+  describe('a kit whose commitment has limits (#1423)', () => {
+    it('registers the same way, and only prints the three steps after a registration that worked', () => {
+      const worked = run({ limited: true })
       expect(worked.status).toBe(0)
-      expect(logged('limits.log')).toBe('applying limits\n')
-      expect(worked.stdout.indexOf('The runner is registered')).toBeGreaterThan(-1)
+      expect(logged('config.argv').split('\n').filter(Boolean)).toEqual(['--unattended', '--url', 'https://github.com/example/project', '--name', 'build-box', '--labels', 'build-box'])
+      expect(worked.stdout).toContain('1. sudo ./svc.sh install')
       rmSync(runnerDir(), { recursive: true, force: true })
-      rmSync(join(log, 'limits.log'))
-      const failed = run({ limits: section }, {}, { FAKE_CONFIG_FAIL: '1' })
+      const failed = run({ limited: true }, {}, { FAKE_CONFIG_FAIL: '1' })
       expect(failed.status).toBe(1)
-      expect(logged('limits.log')).toBe('')
+      expect(failed.stdout).not.toContain('1. sudo ./svc.sh install')
     })
   })
 })

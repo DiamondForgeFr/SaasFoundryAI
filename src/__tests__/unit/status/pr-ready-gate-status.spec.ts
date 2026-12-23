@@ -77,9 +77,10 @@ describe('the pull-request-ready gate in sf status (#1417)', () => {
   })
 
   it('names the required checks of GitHub, run on the machine, for a self-hosted runner', async () => {
-    await write({ resources: { machines: [machine({ via: 'runner' })] }, placement: { prReady: 'mac-mini' } })
-    expect(await render(renderAgentFriendly)).toContain('- local-ci-gate: the required checks of the base branch on GitHub, run on mac-mini, a self-hosted runner (ci.placement.prReady: mac-mini)\n')
-    expect(JSON.parse(await render(renderJson)).prReadyGate).toMatchObject({ resource: 'mac-mini', mode: 'forge', via: 'runner' })
+    // a self-hosted runner is a Linux machine (#1423): a Mac or a Windows machine recorded as one takes no work
+    await write({ resources: { machines: [{ label: 'build-box', platform: 'linux', arch: 'x64', trusted: true, via: 'runner' }] }, placement: { prReady: 'build-box' } })
+    expect(await render(renderAgentFriendly)).toContain('- local-ci-gate: the required checks of the base branch on GitHub, run on build-box, a self-hosted runner (ci.placement.prReady: build-box)\n')
+    expect(JSON.parse(await render(renderJson)).prReadyGate).toMatchObject({ resource: 'build-box', mode: 'forge', via: 'runner' })
   })
 
   it('shows the local statuses with the reason when the placement cannot be used', async () => {

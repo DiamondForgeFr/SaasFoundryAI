@@ -130,6 +130,8 @@ describe('github-pr-cli pull-request-ready gate: it follows the placement (#1417
   const placed = (prReady: unknown, rest: Record<string, unknown> = {}) => ({ placement: { prReady }, ...rest })
   const machine = (extra: Record<string, unknown> = {}) => ({ label: 'mac-mini', platform: 'macos', trusted: true, ...extra })
   const onMachine = (extra: Record<string, unknown> = {}, rest: Record<string, unknown> = {}) => placed('mac-mini', { resources: { github: {}, local: {}, machines: [machine(extra)] }, ...rest })
+  /** A self-hosted runner is a Linux machine (#1423): a Mac or a Windows machine recorded as one takes no work, so the runner of these tests is not one. */
+  const onRunner = () => placed('build-box', { resources: { github: {}, local: {}, machines: [{ label: 'build-box', platform: 'linux', arch: 'x64', trusted: true, via: 'runner' }] } })
 
   async function run(args: string[], changes: NodeJS.ProcessEnv = {}) {
     try {
@@ -696,18 +698,18 @@ esac
     })
 
     it('reads a machine registered as a self-hosted runner as GitHub: its verdicts are the forge checks', async () => {
-      await manifest(onMachine({ via: 'runner' }))
+      await manifest(onRunner())
       const result = await run(['ready-pr', '42'], forge([checkRun()]))
       expect(result.code).toBe(0)
-      expect(result.stdout).toContain('(placed on mac-mini, a self-hosted runner)')
+      expect(result.stdout).toContain('(placed on build-box, a self-hosted runner)')
       expect(calls()).toContain('rules/branches/develop')
     })
 
     it('says, for a runner, what it is placed on, in the refusal', async () => {
-      await manifest(onMachine({ via: 'runner' }))
+      await manifest(onRunner())
       const result = await gate(forge([]))
       expect(result.code).not.toBe(0)
-      expect(result.stderr).toContain('  Placed on: mac-mini, a self-hosted runner (ci.placement.prReady; sf ci placement shows it).')
+      expect(result.stderr).toContain('  Placed on: build-box, a self-hosted runner (ci.placement.prReady; sf ci placement shows it).')
     })
 
     it('names the command that publishes the statuses (molten ci run) when a pipeline does', async () => {

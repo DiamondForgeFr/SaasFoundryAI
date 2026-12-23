@@ -24,7 +24,7 @@ describeOnPosix('sf ci machine join through the compiled CLI (#1420)', () => {
   let ghBin: string
 
   const COMMITMENT = { maxCores: 2, maxMemoryGb: 4, windows: [{ days: ['mon', 'tue', 'wed', 'thu', 'fri'], from: '20:00', to: '07:00' }] }
-  const MACHINE = { label: 'mac-mini', platform: 'macos', arch: 'arm64', trusted: false, commitment: COMMITMENT }
+  const MACHINE = { label: 'build-box', platform: 'linux', arch: 'x64', trusted: false, commitment: COMMITMENT }
 
   function writeManifest(machines: unknown[]) {
     writeFileSync(
@@ -57,7 +57,7 @@ describeOnPosix('sf ci machine join through the compiled CLI (#1420)', () => {
     spawnSync('git', ['init', '-q'], { cwd: project, env: sandboxGitEnv() })
     spawnSync('git', ['remote', 'add', 'origin', ORIGIN], { cwd: project, env: sandboxGitEnv() })
     writeManifest([MACHINE])
-    fake = installFakeSsh(dir, { scenario: 'macos-mini' })
+    fake = installFakeSsh(dir, { scenario: 'linux-vps' })
     ghBin = join(dir, 'fake-gh-bin')
     mkdirSync(ghBin)
     const shim = join(ghBin, 'gh')
@@ -83,13 +83,14 @@ describeOnPosix('sf ci machine join through the compiled CLI (#1420)', () => {
   describe('--as runner', () => {
     it('prints the change and the kit, writes nothing under --dry-run, asks GitHub only for the visibility, and connects to nothing', () => {
       const before = manifest()
-      const run = sf(['mac-mini', '--as', 'runner', '--dry-run'])
+      const run = sf(['build-box', '--as', 'runner', '--dry-run'])
 
       expect(run.status).toBe(0)
-      expect(run.stdout).toContain('mac-mini joins the CI as a self-hosted runner of this repository')
+      expect(run.stdout).toContain('build-box joins the CI as a self-hosted runner of this repository')
       expect(run.stdout).toContain('-----8<----- the kit')
       expect(run.stdout).toContain('#!/bin/sh')
-      expect(run.stdout).toContain('The kit does not apply the caps, windows and priority of the commitment')
+      expect(run.stdout).toContain('The kit uses no sudo and installs no service')
+      expect(run.stdout).toContain('-----8<----- the limits script')
       expect(manifest()).toBe(before)
       // GitHub is asked for the visibility of the repository, read-only, and nothing else; ssh is never started
       expect(ghCalls()).toEqual(['api --hostname github.com repos/example/project --jq .visibility'])
@@ -97,11 +98,11 @@ describeOnPosix('sf ci machine join through the compiled CLI (#1420)', () => {
     })
 
     it('renders a kit that is valid shell, as the one thing the developer runs, and that holds the repository and the label', () => {
-      const run = sf(['mac-mini', '--as', 'runner', '--dry-run', '--json'])
+      const run = sf(['build-box', '--as', 'runner', '--dry-run', '--json'])
       expect(run.status).toBe(0)
       const kit = JSON.parse(run.stdout).kit.script as string
       expect(kit.startsWith('#!/bin/sh\n')).toBe(true)
-      expect(kit).toContain("KIT_LABEL='mac-mini'")
+      expect(kit).toContain("KIT_LABEL='build-box'")
       expect(kit).toContain("KIT_REPO_OWNER='example'")
       expect(kit).toContain("KIT_REPO_NAME='project'")
       expect(kit).toContain('SF_RUNNER_TOKEN')
@@ -110,12 +111,49 @@ describeOnPosix('sf ci machine join through the compiled CLI (#1420)', () => {
       expect(syntax.status).toBe(0)
     })
 
+    // #1423: a Linux runner gets a second script, as valid shell as the kit, that holds the directives of the commitment and no token
+    it('renders the limits script of the commitment as valid shell too, and neither script holds a token or reaches the network', () => {
+      const run = sf(['build-box', '--as', 'runner', '--dry-run', '--json'])
+      expect(run.status).toBe(0)
+      const json = JSON.parse(run.stdout)
+      const script = json.limits.script as string
+      expect(script.startsWith('#!/bin/sh\n')).toBe(true)
+      expect(script).toContain('CPUQuota=200%')
+      expect(script).toContain('MemoryMax=4096M')
+      expect(script).toContain("SF_UNIT='actions.runner.example-project.build-box.service'")
+      const syntax = spawnSync('/bin/sh', ['-n'], { input: script, encoding: 'utf8' })
+      expect(syntax.status).toBe(0)
+      expect(script).not.toContain('SF_RUNNER_TOKEN')
+      expect(script).not.toMatch(/\b(curl|wget|ssh)\b/)
+    })
+
+    // #1423 (D2, D10): a Mac and a Windows machine join only through an executor, and the command refuses a runner there before it renders a kit
+    it.each([
+      ['macos', 'arm64', 'a Mac cannot be held to the cores and the memory its owner commits'],
+      ['windows', 'x64', 'a Windows machine cannot be held to the cores and the memory its owner commits']
+    ])('refuses a %s machine for a runner (exit 2), before a kit, and still joins it to an executor', (platform, arch, words) => {
+      writeManifest([{ label: 'other-box', platform, arch, trusted: false, commitment: COMMITMENT }])
+      const before = manifest()
+      const refused = sf(['other-box', '--as', 'runner', '--yes'])
+      expect(refused.status).toBe(2)
+      expect(refused.stderr).toContain(words)
+      expect(refused.stderr).toContain('sf ci machine join other-box --as executor')
+      expect(refused.stdout).not.toContain('#!/bin/sh')
+      expect(manifest()).toBe(before)
+      // nothing was asked of GitHub, and nothing was reached over SSH
+      expect(ghCalls()).toEqual([])
+      expect(fake.calls()).toEqual([])
+      const joined = sf(['other-box', '--as', 'executor', '--yes'])
+      expect(joined.status).toBe(0)
+      expect(machines()[0].via).toBe('executor')
+    })
+
     it('records via: runner once --yes validates it, and nothing else of the manifest, and prints the kit', () => {
       const before = JSON.parse(manifest())
-      const run = sf(['mac-mini', '--as', 'runner', '--yes'])
+      const run = sf(['build-box', '--as', 'runner', '--yes'])
 
       expect(run.status).toBe(0)
-      expect(run.stdout).toContain('Recorded in .saasfoundry.json: mac-mini is driven as a self-hosted runner.')
+      expect(run.stdout).toContain('Recorded in .saasfoundry.json: build-box is driven as a self-hosted runner.')
       expect(run.stdout).toContain('-----8<----- the kit')
       expect(machines()).toEqual([{ ...MACHINE, via: 'runner' }])
       const after = JSON.parse(manifest())
@@ -123,7 +161,7 @@ describeOnPosix('sf ci machine join through the compiled CLI (#1420)', () => {
       expect(after.ci.policy).toBeUndefined()
       expect(after.ci.placement).toBeUndefined()
       // a second run finds it as shown: exit 0, nothing written, the kit again
-      const again = sf(['mac-mini', '--as', 'runner', '--yes'])
+      const again = sf(['build-box', '--as', 'runner', '--yes'])
       expect(again.status).toBe(0)
       expect(again.stdout).toContain('Writes nothing in .saasfoundry.json: it is recorded as shown.')
       expect(again.stdout).toContain('-----8<----- the kit')
@@ -131,7 +169,7 @@ describeOnPosix('sf ci machine join through the compiled CLI (#1420)', () => {
 
     it('refuses (exit 2) with no validation: no terminal, no --yes; the preview and the kit are printed, nothing is written', () => {
       const before = manifest()
-      const run = sf(['mac-mini', '--as', 'runner'])
+      const run = sf(['build-box', '--as', 'runner'])
 
       expect(run.status).toBe(2)
       expect(run.stdout).toContain('-----8<----- the kit')
@@ -140,7 +178,7 @@ describeOnPosix('sf ci machine join through the compiled CLI (#1420)', () => {
     })
 
     it('refuses with --json too, as JSON, and never asks', () => {
-      const run = sf(['mac-mini', '--as', 'runner', '--json'])
+      const run = sf(['build-box', '--as', 'runner', '--json'])
 
       expect(run.status).toBe(2)
       expect(JSON.parse(run.stdout)).toMatchObject({ joinVersion: 1, as: 'runner', written: false, refused: true, reason: 'unvalidated' })
@@ -154,10 +192,10 @@ describeOnPosix('sf ci machine join through the compiled CLI (#1420)', () => {
     ])('refuses (exit 2) a public repository with %s, in the words of sf ci generate, and renders and writes nothing', (_name, flags) => {
       visibility('public')
       const before = manifest()
-      const run = sf(['mac-mini', '--as', 'runner', ...flags])
+      const run = sf(['build-box', '--as', 'runner', ...flags])
 
       expect(run.status).toBe(2)
-      expect(run.stderr).toContain('mac-mini is a self-hosted runner and the repository is public: a pull request from a fork runs the workflow file it carries')
+      expect(run.stderr).toContain('build-box is a self-hosted runner and the repository is public: a pull request from a fork runs the workflow file it carries')
       expect(run.stderr).toContain('No option lifts it')
       expect(everythingSaid(run)).not.toContain('#!/bin/sh')
       expect(manifest()).toBe(before)
@@ -169,7 +207,7 @@ describeOnPosix('sf ci machine join through the compiled CLI (#1420)', () => {
     ])('refuses (exit 2) when the visibility cannot be read (%s): it is treated as public', (_name, answer) => {
       visibility(answer)
       const before = manifest()
-      const run = sf(['mac-mini', '--as', 'runner', '--yes'])
+      const run = sf(['build-box', '--as', 'runner', '--yes'])
 
       expect(run.status).toBe(2)
       expect(run.stderr).toContain('the visibility of the repository could not be read, so it is treated as public')
@@ -179,7 +217,7 @@ describeOnPosix('sf ci machine join through the compiled CLI (#1420)', () => {
 
     it('refuses a repository whose push remote is not one of github.com (exit 2), before it asks GitHub anything: the remote is read once, and first', () => {
       spawnSync('git', ['remote', 'set-url', 'origin', 'https://git.example.com/example/project.git'], { cwd: project, env: sandboxGitEnv() })
-      const run = sf(['mac-mini', '--as', 'runner', '--yes'])
+      const run = sf(['build-box', '--as', 'runner', '--yes'])
 
       expect(run.status).toBe(2)
       expect(everythingSaid(run)).not.toContain('#!/bin/sh')
@@ -205,7 +243,7 @@ describeOnPosix('sf ci machine join through the compiled CLI (#1420)', () => {
     })
 
     it('says in the preview and in the JSON to remove the runner before the repository goes public', () => {
-      const run = sf(['mac-mini', '--as', 'runner', '--dry-run', '--json'])
+      const run = sf(['build-box', '--as', 'runner', '--dry-run', '--json'])
       expect(run.status).toBe(0)
       expect((JSON.parse(run.stdout).notes as string[]).join('\n')).toContain('BEFORE you make the repository public')
       expect(JSON.parse(run.stdout).kit.script).toContain('Remove this runner BEFORE you make the repository public')
@@ -223,11 +261,11 @@ describeOnPosix('sf ci machine join through the compiled CLI (#1420)', () => {
 
   describe('--as executor', () => {
     it('records via: executor, says what to declare, asks GitHub nothing and connects to nothing', () => {
-      const run = sf(['mac-mini', '--as', 'executor', '--yes'])
+      const run = sf(['build-box', '--as', 'executor', '--yes'])
 
       expect(run.status).toBe(0)
       expect(machines()).toEqual([{ ...MACHINE, via: 'executor' }])
-      expect(run.stdout).toContain('Nothing is installed or run on mac-mini, and this command connects to nothing.')
+      expect(run.stdout).toContain('Nothing is installed or run on build-box, and this command connects to nothing.')
       expect(run.stdout).toContain('Declare the machine in your executor, under the same label.')
       expect(run.stdout).not.toContain('#!/bin/sh')
       expect(ghCalls()).toEqual([])
@@ -236,20 +274,20 @@ describeOnPosix('sf ci machine join through the compiled CLI (#1420)', () => {
 
     it('is not refused for a public repository, which no code of a fork reaches through it', () => {
       visibility('public')
-      expect(sf(['mac-mini', '--as', 'executor', '--yes']).status).toBe(0)
+      expect(sf(['build-box', '--as', 'executor', '--yes']).status).toBe(0)
     })
 
     // M1 of the review: the runner the kit registered is still registered on GitHub, and takes the jobs that name its label until somebody removes it
     it('says how to remove the runner of a machine that was recorded as one, and to do it before the repository goes public, and removes nothing itself', () => {
       writeManifest([{ ...MACHINE, via: 'runner' }])
-      const run = sf(['mac-mini', '--as', 'executor', '--yes'])
+      const run = sf(['build-box', '--as', 'executor', '--yes'])
 
       expect(run.status).toBe(0)
       expect(machines()[0].via).toBe('executor')
-      expect(run.stdout).toContain('mac-mini was recorded as a self-hosted runner')
+      expect(run.stdout).toContain('build-box was recorded as a self-hosted runner')
       expect(run.stdout).toContain('./config.sh remove')
       expect(run.stdout).toContain('Remove it BEFORE you make the repository public')
-      expect(run.stdout).toContain('The runner of mac-mini is not removed')
+      expect(run.stdout).toContain('The runner of build-box is not removed')
       expect(ghCalls()).toEqual([])
       expect(fake.calls()).toEqual([])
     })
@@ -257,12 +295,12 @@ describeOnPosix('sf ci machine join through the compiled CLI (#1420)', () => {
 
   describe('a machine that has no commitment', () => {
     it('is refused (exit 2) with the command that records it, for a machine with none and for a label nobody recorded', () => {
-      writeManifest([{ label: 'mac-mini', platform: 'macos', arch: 'arm64', trusted: false }])
+      writeManifest([{ label: 'build-box', platform: 'linux', arch: 'x64', trusted: false }])
       const before = manifest()
-      const none = sf(['mac-mini', '--as', 'runner', '--yes'])
+      const none = sf(['build-box', '--as', 'runner', '--yes'])
       expect(none.status).toBe(2)
-      expect(none.stderr).toContain('mac-mini has no commitment recorded')
-      expect(none.stderr).toContain('sf ci machine commit mac-mini')
+      expect(none.stderr).toContain('build-box has no commitment recorded')
+      expect(none.stderr).toContain('sf ci machine commit build-box')
 
       const typed = 'ghp_ThisLooksLikeSecret0123456'
       const unknown = sf([typed, '--as', 'runner', '--yes'])
@@ -276,14 +314,14 @@ describeOnPosix('sf ci machine join through the compiled CLI (#1420)', () => {
 
   describe('the registration token', () => {
     it.each([
-      ['--token=<value>', (token: string) => ['mac-mini', '--as', 'runner', `--token=${token}`, '--yes']],
-      ['--token <value>', (token: string) => ['mac-mini', '--as', 'runner', '--token', token, '--yes']],
-      ['--registration-token=<value>', (token: string) => ['mac-mini', '--as', 'runner', `--registration-token=${token}`, '--dry-run']],
-      ['--registration-token <value>', (token: string) => ['mac-mini', '--registration-token', token, '--as', 'runner']],
-      ['a second word after the label', (token: string) => ['mac-mini', token, '--as', 'runner', '--yes']],
-      ['an option nobody declared, with the token as its value', (token: string) => ['mac-mini', '--as', 'runner', `--pat=${token}`, '--yes']],
-      ['an option nobody declared, with the token apart', (token: string) => ['mac-mini', '--as', 'runner', '--pat', token, '--yes']],
-      ['--as with the token as its value', (token: string) => ['mac-mini', '--as', token, '--yes']]
+      ['--token=<value>', (token: string) => ['build-box', '--as', 'runner', `--token=${token}`, '--yes']],
+      ['--token <value>', (token: string) => ['build-box', '--as', 'runner', '--token', token, '--yes']],
+      ['--registration-token=<value>', (token: string) => ['build-box', '--as', 'runner', `--registration-token=${token}`, '--dry-run']],
+      ['--registration-token <value>', (token: string) => ['build-box', '--registration-token', token, '--as', 'runner']],
+      ['a second word after the label', (token: string) => ['build-box', token, '--as', 'runner', '--yes']],
+      ['an option nobody declared, with the token as its value', (token: string) => ['build-box', '--as', 'runner', `--pat=${token}`, '--yes']],
+      ['an option nobody declared, with the token apart', (token: string) => ['build-box', '--as', 'runner', '--pat', token, '--yes']],
+      ['--as with the token as its value', (token: string) => ['build-box', '--as', token, '--yes']]
     ])('is refused (exit 1) as %s, never said back, never read, and nothing is written, asked or rendered', (_name, args) => {
       const before = manifest()
       const run = sf(args(CANARY))
@@ -297,7 +335,7 @@ describeOnPosix('sf ci machine join through the compiled CLI (#1420)', () => {
     })
 
     it('says, for a token passed as an option, where it goes instead: the environment of the machine, in the kit', () => {
-      const run = sf(['mac-mini', '--as', 'runner', `--token=${CANARY}`])
+      const run = sf(['build-box', '--as', 'runner', `--token=${CANARY}`])
       expect(run.stderr).toContain('a registration token is never an argument of this command')
       expect(run.stderr).toContain('SF_RUNNER_TOKEN')
     })
@@ -305,7 +343,7 @@ describeOnPosix('sf ci machine join through the compiled CLI (#1420)', () => {
     it('is never read from the environment of the CLI, said, put in JSON or recorded, whichever variable holds one', () => {
       const secrets = { SF_RUNNER_TOKEN: CANARY, GH_TOKEN: CANARY, GITHUB_TOKEN: CANARY, ACTIONS_RUNNER_INPUT_TOKEN: CANARY, RUNNER_TOKEN: CANARY }
       for (const flags of [['--dry-run'], ['--dry-run', '--json'], ['--yes'], ['--yes', '--json'], ['--help']]) {
-        const run = sf(['mac-mini', '--as', 'runner', ...flags], secrets)
+        const run = sf(['build-box', '--as', 'runner', ...flags], secrets)
         expect(everythingSaid(run)).not.toContain(CANARY)
         expect(manifest()).not.toContain(CANARY)
         expect(ghCalls().join('\n')).not.toContain(CANARY)
@@ -324,9 +362,9 @@ describeOnPosix('sf ci machine join through the compiled CLI (#1420)', () => {
   describe('what it keeps out of its output', () => {
     it('says no address, user, path of this computer, host name or SSH alias, and no character that moves a terminal', () => {
       for (const args of [
-        ['mac-mini', '--as', 'runner', '--dry-run'],
-        ['mac-mini', '--as', 'executor', '--dry-run'],
-        ['mac-mini', '--as', 'runner', '--dry-run', '--json']
+        ['build-box', '--as', 'runner', '--dry-run'],
+        ['build-box', '--as', 'executor', '--dry-run'],
+        ['build-box', '--as', 'runner', '--dry-run', '--json']
       ]) {
         const run = sf(args)
         const text = everythingSaid(run)

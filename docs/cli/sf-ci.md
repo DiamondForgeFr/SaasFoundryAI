@@ -3,11 +3,12 @@
 Where each kind of CI work runs, and the full test runs of delegated agents kept within a limit.
 
 `sf ci placement`, `sf ci policy set` and `sf ci resources list` say where the project's CI runs: the agent's tests while coding, the pull-request-ready check, the nightly full suites and the release
-builds, each on GitHub, on this computer or on a machine you lend. The choice is yours and is recorded in `.saasfoundry.json`, so changing it later does not mean rewriting workflows by hand. Three
-hard constraints keep it safe whatever you choose: a fork's pull requests stay on GitHub, secrets go only where they may, and work runs only on a platform it exists on. `sf ci generate` then writes
-the GitHub workflow from that placement, so a check runs in one place and never in two. `sf ci machine` onboards a machine you lend: it reads the machine with your consent, records what you commit of
-it, then joins it to the CI as a self-hosted runner or as a machine an executor drives. See [Placement](#placement), [Constraints](#constraints), [Policy](#policy), [Definitions](#definitions),
-[Resources](#resources), [Lending a machine](#lending-a-machine) and [Joining a machine](#joining-a-machine).
+builds, each on GitHub, on this computer or on a machine you lend. The choice is yours and is recorded in `.saasfoundry.json`, so changing it later does not mean rewriting workflows by hand. Four hard
+constraints keep it safe whatever you choose: a fork's pull requests stay on GitHub, secrets go only where they may, work runs only on a platform it exists on, and a Mac or a Windows machine is never
+a self-hosted runner, because nothing there holds it to what you commit. `sf ci generate` then writes the GitHub workflow from that placement, so a check runs in one place and never in two.
+`sf ci machine` onboards a machine you lend: it reads the machine with your consent, records what you commit of it, joins it to the CI as a self-hosted runner (a Linux machine) or as a machine an
+executor drives, and verifies that the limits of a runner are in effect. See [Placement](#placement), [Constraints](#constraints), [Policy](#policy), [Definitions](#definitions),
+[Resources](#resources), [Lending a machine](#lending-a-machine), [Joining a machine](#joining-a-machine) and [Verifying the limits of a runner](#verifying-the-limits-of-a-runner).
 
 Several agents build tickets at once, each in its own worktree of the same clone. Each one runs the full suites at the end of its AI testing, and two or three full suites on one computer fight for
 every core and slow each other down. `sf ci queue` makes the runs wait in line: at most N of them go at once in the clone, the heavy local validation before the suites, first in first out within each
@@ -23,6 +24,7 @@ sf ci resources list [--json]
 sf ci machine analyze <label> [--ssh <alias>] [--window <minutes>] [--yes] [--dry-run] [--json]
 sf ci machine commit <label> [--from-analysis] [--platform <platform>] [--arch <arch>] [--trusted|--not-trusted] [--max-cores <n>] [--max-memory-gb <n>] [--max-disk-gb <n>] [--window <window>]... [--timezone <zone>] [--low-priority|--no-low-priority] [--max-load-per-core <n>] [--protect <site>]... [--site-url <site=address>]... [--terms-allow-ci] [--clear <key>]... [--yes] [--dry-run] [--json]
 sf ci machine join <label> --as runner|executor [--yes] [--dry-run] [--json]
+sf ci machine verify <label> [--ssh <alias>] [--yes] [--dry-run] [--json]
 sf ci report [--month [YYYY-MM]] [--json]
 sf ci queue run [--ticket <n>] [--stage local-ci|suites] [--wait <minutes>] [--no-wait] [--no-reuse] -- <command...>
 sf ci queue status [--json]
@@ -33,19 +35,20 @@ sf ci queue limit <n|default>
 
 ## The verbs
 
-| Verb              | What it does                                                                                                                                                                             | Permission for an agent                                          |
-| ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------- |
-| `placement`       | Prints, for each kind of work, the resource it runs on and why, with the constraint that moved it. `--json` gives the same as a versioned object                                         | Allowed                                                          |
-| `policy set`      | Shows the placement a policy gives, once the constraints are applied, and writes `ci.policy` and `ci.placement` to `.saasfoundry.json` after you validate it                             | Asks, and the guard hook refuses a real run to a delegated agent |
-| `generate`        | Writes the GitHub workflow the placement gives, and sets aside in a sidecar what you edited by hand. `--dry-run` shows the change and writes nothing                                     | Asks, and the guard hook refuses a real run to a delegated agent |
-| `resources list`  | Lists GitHub, this computer and the machines you lend, with what each commits. `--json` gives the same as a versioned object                                                             | Allowed                                                          |
-| `machine analyze` | Reads a machine you lend, with your consent, over SSH and with read-only commands, and prints what it found and a commitment to start from. Records no commitment in `.saasfoundry.json` | Asks, and the guard hook refuses a real run to a delegated agent |
-| `machine commit`  | Shows what recording a machine's commitment under its label changes, and writes it to `ci.resources.machines` after you validate it                                                      | Asks, and the guard hook refuses a real run to a delegated agent |
-| `machine join`    | Prints the kit that registers a machine as a self-hosted runner (it runs nothing and never sees a token), or says what an executor declares, and records `via` after you validate it     | Asks, and the guard hook refuses a real run to a delegated agent |
-| `report`          | Reports the hours each machine you lend ran in a month, from the forge, and what an executor measured. `--json` gives the same as a versioned object                                     | Asks: it reads GitHub                                            |
-| `queue run`       | Waits for a slot, runs the command, releases the slot and exits with the command's code                                                                                                  | Asks: it runs any command                                        |
-| `queue status`    | Prints the limit and where it comes from, the holders, the line in order and the last green runs. `--json` gives the same as a versioned object                                          | Allowed                                                          |
-| `queue limit`     | Records N in `modules.harness.tests.maxConcurrentFullRuns` of `.saasfoundry.json`. `default` removes the key, which means one run at a time                                              | Asks, and the guard hook refuses it to a delegated agent         |
+| Verb              | What it does                                                                                                                                                                                                                                                                       | Permission for an agent                                          |
+| ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------- |
+| `placement`       | Prints, for each kind of work, the resource it runs on and why, with the constraint that moved it. `--json` gives the same as a versioned object                                                                                                                                   | Allowed                                                          |
+| `policy set`      | Shows the placement a policy gives, once the constraints are applied, and writes `ci.policy` and `ci.placement` to `.saasfoundry.json` after you validate it                                                                                                                       | Asks, and the guard hook refuses a real run to a delegated agent |
+| `generate`        | Writes the GitHub workflow the placement gives, and sets aside in a sidecar what you edited by hand. `--dry-run` shows the change and writes nothing                                                                                                                               | Asks, and the guard hook refuses a real run to a delegated agent |
+| `resources list`  | Lists GitHub, this computer and the machines you lend, with what each commits. `--json` gives the same as a versioned object                                                                                                                                                       | Allowed                                                          |
+| `machine analyze` | Reads a machine you lend, with your consent, over SSH and with read-only commands, and prints what it found and a commitment to start from. Records no commitment in `.saasfoundry.json`                                                                                           | Asks, and the guard hook refuses a real run to a delegated agent |
+| `machine commit`  | Shows what recording a machine's commitment under its label changes, and writes it to `ci.resources.machines` after you validate it                                                                                                                                                | Asks, and the guard hook refuses a real run to a delegated agent |
+| `machine join`    | Prints the kit that registers a Linux machine as a self-hosted runner and the script of its limits (they run nothing and never see a token), or says what an executor declares, and records `via` after you validate it. A Mac or a Windows machine joins through an executor only | Asks, and the guard hook refuses a real run to a delegated agent |
+| `machine verify`  | Reads, with your consent, over SSH and read-only, what the service of a Linux runner really has, and says that the limits of the commitment are in effect or the exact difference                                                                                                  | Asks, and the guard hook refuses a real run to a delegated agent |
+| `report`          | Reports the hours each machine you lend ran in a month, from the forge, and what an executor measured. `--json` gives the same as a versioned object                                                                                                                               | Asks: it reads GitHub                                            |
+| `queue run`       | Waits for a slot, runs the command, releases the slot and exits with the command's code                                                                                                                                                                                            | Asks: it runs any command                                        |
+| `queue status`    | Prints the limit and where it comes from, the holders, the line in order and the last green runs. `--json` gives the same as a versioned object                                                                                                                                    | Allowed                                                          |
+| `queue limit`     | Records N in `modules.harness.tests.maxConcurrentFullRuns` of `.saasfoundry.json`. `default` removes the key, which means one run at a time                                                                                                                                        | Asks, and the guard hook refuses it to a delegated agent         |
 
 ## Placement
 
@@ -85,7 +88,7 @@ apply:
 | `local`                                                      | `12 statuses from workflow.localCi.requiredStatuses` (or the Molten jobs, or the agent's status) |
 | A machine an executor drives                                 | The same statuses, `published from mac-mini (ci.placement.prReady: mac-mini)`                    |
 | `github`                                                     | `the required checks of the base branch on GitHub (ci.placement.prReady: github)`                |
-| A machine registered as a self-hosted runner (`via: runner`) | `the required checks of the base branch on GitHub, run on mac-mini, a self-hosted runner (...)`  |
+| A machine registered as a self-hosted runner (`via: runner`) | `the required checks of the base branch on GitHub, run on build-box, a self-hosted runner (...)` |
 
 A placement the gate cannot use shows the local statuses and says why on the same line. A recorded placement that no longer holds against the constraints of the CI shows `refused: ...`: the gate
 refuses until it is fixed. See [The pull-request-ready gate](/workflow/github-integration#the-pull-request-ready-gate) for what each gate reads and what a refusal names. `sf status` and
@@ -97,14 +100,15 @@ It is what the pull-request-ready gate of the harness reads, rather than `ci.pla
 
 ## Constraints
 
-Three hard constraints apply to every policy, `fixed` today and `auto` later. They are checks, not rewrites: a policy says where you want the work, and the placement that is shown and written is the
+Four hard constraints apply to every policy, `fixed` today and `auto` later. They are checks, not rewrites: a policy says where you want the work, and the placement that is shown and written is the
 one where none of them is broken. Each is named when it moves a kind, so that nothing moves silently.
 
-| Constraint        | Rule                                                                                                                                                                                    |
-| ----------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `fork-pr-public`  | The pull requests from a fork of a public repository run on GitHub-hosted runners only: they run code from outside the project, so never on this computer or on a machine you lend      |
-| `secrets-trusted` | Work that needs secrets goes only to this computer, to a machine with `"trusted": true`, or to GitHub when `ci.resources.github.trusted` is `true`                                      |
-| `platform-match`  | Work that names a platform (and an architecture) goes only to a resource that has it: GitHub hosts every one, this computer is the one that reads the placement, a machine says its own |
+| Constraint        | Rule                                                                                                                                                                                                                                                              |
+| ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `fork-pr-public`  | The pull requests from a fork of a public repository run on GitHub-hosted runners only: they run code from outside the project, so never on this computer or on a machine you lend                                                                                |
+| `secrets-trusted` | Work that needs secrets goes only to this computer, to a machine with `"trusted": true`, or to GitHub when `ci.resources.github.trusted` is `true`                                                                                                                |
+| `platform-match`  | Work that names a platform (and an architecture) goes only to a resource that has it: GitHub hosts every one, this computer is the one that reads the placement, a machine says its own                                                                           |
+| `runner-limits`   | A Mac or a Windows machine recorded as a self-hosted runner (`via: runner`) takes no work: nothing there holds a process to the cores and the memory its owner commits, so it joins through an executor only. A Linux runner is held by the limits of its service |
 
 **The fork row.** A fork's pull requests are not a kind of work you place: they are the pull-request-ready check run on code that is not yours. `sf ci placement` shows where they run beside that check
 (`from a fork`), derived from the visibility of the repository and never recorded. It shows nothing on a private or internal repository, and nothing when the check already runs on GitHub. When the
@@ -250,8 +254,8 @@ name of the head repository, and a fork, a fork whose repository was deleted and
 condition is a seat belt and not a wall: a pull request runs the copy of the workflow it carries, so a fork can edit `runs-on` itself. This is why a self-hosted runner belongs to a private repository:
 `sf ci generate` writes one only when GitHub says the repository is private or internal. It refuses (exit `2`) while GitHub says the repository is public, and while the visibility could not be read
 (no GitHub push remote, `gh` not signed in): an unread visibility is treated as public, as the constraints treat it, so the check fails closed. `sf update` renders the default workflow instead, on
-GitHub-hosted runners, and says why before it asks to apply the update. A macOS or Windows runner cannot start the PostgreSQL service container of the lifecycle job, and a Linux one needs Docker: the
-report says so.
+GitHub-hosted runners, and says why before it asks to apply the update. A runner is a Linux machine (a Mac or a Windows machine joins through an executor, see [Joining a machine](#joining-a-machine)),
+and it needs Docker for the PostgreSQL service container of the lifecycle job: the report says so.
 
 ### The commitment of a lent machine
 
@@ -317,8 +321,8 @@ even inside the window. Failed, it runs again with the heavy jobs it held back a
   time zone, and that time is outside every window (the changes of the clocks included), the command says it, and which command changes a window. It moves nothing: the schedule is yours. Without a
   recorded time zone, the clock of the machine is unknown to the command, and it checks nothing.
 - **Containers.** The PostgreSQL service container of the lifecycle job gets `--cpus` and `--memory` at **half** of the caps of the machine, when its kind is on a Linux runner that caps them. Any
-  other container a job starts (`docker run`, `docker compose`, a container action) runs under the Docker daemon, outside the limits of the runner, and the command warns of it. A macOS or Windows
-  machine has no way to hold a process to a number of cores or an amount of memory, so its caps are not enforced, and the load average is not measured on Windows: the report says so.
+  other container a job starts (`docker run`, `docker compose`, a container action) runs under the Docker daemon, outside the cgroup of the service of the runner, and the command warns of it. The caps
+  of a runner are held by the limits of its service, not by the workflow ([Joining a machine](#joining-a-machine)), and a machine whose caps nothing can hold (a Mac, a Windows machine) is no runner.
 
 `sf update` renders the same workflow from the placement, and shows the warnings about the schedule and the containers, but not the one about the required checks: it does not ask GitHub for the
 required checks of your branches. Run `sf ci generate` to get that warning.
@@ -329,7 +333,8 @@ not measure them again, and a heavy job re-reads the window only. The disk read 
 job is started by GitHub when the job is set up, before its first step, so a refusal at that step still starts it for a few seconds. The workflow file is **pull-request code**: a pull request edits
 the workflow it runs, so this check keeps an honest run within the hours a machine lends, and does not stop someone who can change `.github/workflows/`: protect that folder with code owners (see
 [GitHub Actions policy](/guide/impact-aware-validation#github-actions-policy)) and keep a lent machine to a private repository. And a container escapes the cgroup of the runner: the caps hold the
-PostgreSQL container, nothing else. The caps on the machine itself and its system limits are not applied by the workflow ([Joining a machine](#joining-a-machine)).
+PostgreSQL container, nothing else. The caps on the machine itself are applied by the limits of the service of the runner, which you put in place and which `sf ci machine verify` reads
+([Joining a machine](#joining-a-machine), [Verifying the limits of a runner](#verifying-the-limits-of-a-runner)), and not by the workflow.
 
 ### What generation refuses, and what it writes
 
@@ -443,9 +448,10 @@ connection to a machine that is already recorded, have no command yet: until the
 
 ## Lending a machine
 
-`sf ci machine` onboards a machine you lend to the CI in three steps, and each one is yours to allow. `analyze` logs in to the machine with your consent, reads it with read-only commands, and prints
-what it found with a commitment to start from. `commit` records what you commit of it, under its label, in `ci.resources.machines`, after showing you the change. `join` then says how the machine takes
-part in the CI, as a runner or through an executor ([Joining a machine](#joining-a-machine)). None of them decides where any work runs: that stays [`sf ci policy set`](#policy).
+`sf ci machine` onboards a machine you lend to the CI in three steps, and each one is yours to allow (a fourth, `verify`, reads a runner afterwards). `analyze` logs in to the machine with your
+consent, reads it with read-only commands, and prints what it found with a commitment to start from. `commit` records what you commit of it, under its label, in `ci.resources.machines`, after showing
+you the change. `join` then says how the machine takes part in the CI, as a runner (a Linux machine) or through an executor ([Joining a machine](#joining-a-machine)), and `verify` says whether the
+limits of a runner are in effect ([Verifying the limits of a runner](#verifying-the-limits-of-a-runner)). None of them decides where any work runs: that stays [`sf ci policy set`](#policy).
 
 ### Analyze a machine
 
@@ -618,13 +624,19 @@ stays what `commit` recorded.
 sf ci machine join <label> --as runner|executor [--yes] [--dry-run] [--json]
 ```
 
-| `--as`     | What it means                                                                                                                                                                                             | What the command does                                                                                                  |
-| ---------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
-| `runner`   | The machine is registered as a [self-hosted runner](https://docs.github.com/en/actions/how-tos/manage-runners/self-hosted-runners) of the repository, under its label, and the jobs placed on it go to it | Prints a kit, a shell script that you read and run **on the machine**, and records `via: runner` after you validate it |
-| `executor` | An executor that reaches the machine over SSH drives it. This is what a machine is when nothing says otherwise                                                                                            | Records `via: executor` after you validate it, and says what you declare in the executor. It renders no kit            |
+| `--as`     | What it means                                                                                                                                                                                                 | What the command does                                                                                                                                                           |
+| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `runner`   | A Linux machine is registered as a [self-hosted runner](https://docs.github.com/en/actions/how-tos/manage-runners/self-hosted-runners) of the repository, under its label, and the jobs placed on it go to it | Prints a kit, a shell script that you read and run **on the machine**, then a second script that holds its service to the caps, and records `via: runner` after you validate it |
+| `executor` | An executor that reaches the machine over SSH drives it. This is what a machine is when nothing says otherwise, and the only way a Mac or a Windows machine joins                                             | Records `via: executor` after you validate it, and says what you declare in the executor. It renders no kit                                                                     |
 
 - **It needs a commitment.** A machine joins the CI within what its owner commits. A label that no entry of `ci.resources.machines` holds, and an entry that records no commitment, are refused (exit
   `2`) with the command that records it, `sf ci machine commit <label>`. The refusal never says back a label that nobody recorded.
+- **A Mac or a Windows machine joins through an executor only.** `--as runner` refuses a machine recorded as `macos` or `windows` (exit `2`, reason `unsupported-platform`) before it reads the
+  repository or renders anything, and says to use `--as executor`: this release holds a runner to its cores and its memory with the service limits of systemd, which exist on Linux, and a Mac or a
+  Windows machine has nothing it can set and verify in their place, so a runner there would take jobs and keep no promise. A Linux runner gets caps that are enforced (below). The same refusal stands
+  on the other side, as the fourth [constraint](#constraints), `runner-limits`: a Mac or a Windows machine that the manifest already records as `via: runner` has no kind of work placed on it,
+  `sf ci generate` and `sf ci policy set` refuse with the same reason, and nothing is moved to another resource without a word. Record it as an executor's (`sf ci machine join <label> --as executor`)
+  instead. A Windows machine you declare by hand is read the same way: an executor drives it. There is no kit for either: the runner releases the kit pins are the Linux ones (x64 and arm64).
 - **The CLI runs nothing on the machine.** It connects to nothing, registers no runner, reads no SSH configuration and not the store of the clone, and starts no process there. The kit is yours: you
   read it, you save it on the machine and you run it there.
 - **The registration token stays on the machine.** The kit reads it from the environment variable `SF_RUNNER_TOKEN`, in the shell where you run it. Get the token in the repository's settings
@@ -632,13 +644,13 @@ sf ci machine join <label> --as runner|executor [--yes] [--dry-run] [--json]
   without a word of what was given, and so is any other word after the label. Nothing prompts for it, and the output, the JSON and the manifest never hold it.
 - **A public repository is refused, and so is one that could not be read.** A pull request from a fork runs the workflow file it carries, so no condition of a workflow keeps a fork's code off a
   self-hosted runner. `--as runner` is refused (exit `2`) when the repository is public, and when its visibility could not be read (the safe side): the same reading and the same words as
-  [`sf ci generate`](#definitions). No option lifts it, `--yes` and `--dry-run` included. `--as executor` reads no visibility. The kit is for a repository on github.com, and for a Linux or macOS
-  machine: a Windows machine, or a push remote on another host, is refused (exit `2`) and says to register the runner by hand, or to use `--as executor`.
+  [`sf ci generate`](#definitions). No option lifts it, `--yes` and `--dry-run` included. `--as executor` reads no visibility. The kit is for a repository on github.com, and for a Linux machine: a
+  push remote on another host is refused (exit `2`) and says to register the runner by hand, or to use `--as executor`.
 - **What the kit does.** It is a script of `sh` made only of values that were checked: the label, the repository, the system and the architecture of the machine, and the runner release it pins
-  (version 2.339.1, with the SHA-256 of each of its four archives). It stops unless it runs as an ordinary user, never as root, on a machine of the system the label records. It downloads the pinned
-  release over HTTPS, compares its SHA-256 with the pinned one **before it unpacks anything**, unpacks it in `actions-runner-<label>` of your home folder (it never reuses or replaces a folder that is
-  already there), and registers the runner with `config.sh --unattended`, under the label, giving the token to the runner through its environment and never through an argument. It is not `curl | sh`,
-  it uses no `sudo`, it installs no service (it names the `svc.sh` commands to run) and it prints nothing of the token.
+  (version 2.339.1, with the SHA-256 of each of its two archives, Linux x64 and Linux arm64). It stops unless it runs as an ordinary user, never as root, on a machine of the system the label records.
+  It downloads the pinned release over HTTPS, compares its SHA-256 with the pinned one **before it unpacks anything**, unpacks it in `actions-runner-<label>` of your home folder (it never reuses or
+  replaces a folder that is already there), and registers the runner with `config.sh --unattended`, under the label, giving the token to the runner through its environment and never through an
+  argument. It is not `curl | sh`, it uses no `sudo`, it installs no service (it names the `svc.sh` commands to run) and it prints nothing of the token.
 - **The token reaches one program, the runner.** `SF_RUNNER_TOKEN` is exported to every program started from the shell where you set it, so the kit copies it into a variable of its own and unsets
   `SF_RUNNER_TOKEN` before it starts any program (`id`, `curl`, `tar`): only `config.sh` is started with the token, through the one variable the runner reads it from. The runner also reads its options
   from `ACTIONS_RUNNER_INPUT_<NAME>` variables, in any case (`REPLACE`, `URL`, `NAME`, `LABELS`...): one left in your environment would change what is registered without a word of it in the script you
@@ -656,45 +668,98 @@ sf ci machine join <label> --as runner|executor [--yes] [--dry-run] [--json]
   token that you paste at its prompt (GitHub gives it under Settings, Actions, Runners, the runner, Remove, and it expires); **Force remove this runner** on that page does it when the machine cannot
   be reached. The kit prints these steps at its end, the preview of `--as runner` repeats the warning, and `--as executor` prints the steps for a machine recorded as a runner. This command removes
   nothing and never asks for a removal token either.
-- **What the kit does not do.** It does not apply the caps, the windows and the priority of the commitment to the machine. The workflow that [`sf ci generate`](#the-commitment-of-a-lent-machine)
-  writes checks the windows, the load and the disk before a heavy job starts, and holds its PostgreSQL container to half of the caps; the caps and the priority are not applied to the machine itself
-  yet. The preview and the kit say so. It registers the runner and nothing more: a job placed on the machine waits for a runner until the kit has run. Anyone who can change the workflow of the
-  repository can run code on that machine as the user who runs the runner: use a user with no administrator rights and no access to what you do not lend.
+- **The caps are a second script, which you read and run with `sudo`.** When the commitment holds a cap on the cores or the memory, or a low priority, `join` prints a second script, after the kit,
+  that you read and run with `sudo` on the machine (about 90 lines, most of them comments): the kit runs as an ordinary user, and a systemd drop-in lives under `/etc/systemd/system`, which only root
+  writes. The script takes no token, reads nothing and writes nothing on the network, and does one thing: it writes the file `/etc/systemd/system/<service>.d/saasfoundry-limits.conf` for the service
+  of the runner and runs `systemctl daemon-reload`. It **never starts, stops, enables or disables a service**, and it changes nothing in the unit file that `svc.sh` wrote. It stops, and writes
+  nothing, unless it runs as root on Linux with systemd and the unified cgroup hierarchy (cgroup v2), from the folder of the runner, where `svc.sh install` left the file `.service` that names the
+  unit: the name must be the one it was rendered for, the unit file must be installed and run from that folder, and the service must not be running (a service that runs already took jobs without the
+  limits). This is the safest shape for a CLI that holds no administrator rights: nothing here runs on its own, and nothing in it was run for you. The directives come from the commitment, and nothing
+  else is written:
+
+  | The commitment                   | The drop-in                                                                                                                                  |
+  | -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+  | `--max-cores 2`                  | `CPUQuota=200%` (100% is one core)                                                                                                           |
+  | `--max-memory-gb 4`              | `MemoryMax=4096M` and `MemorySwapMax=0`, so that the cap is not escaped through swap. A cap under 64 MiB is refused: no runner starts        |
+  | a cap on the cores or the memory | `TasksMax=`, 1024 tasks per committed core and at least 4096, so that a job cannot exhaust the process table of a machine that serves others |
+  | `--low-priority`                 | `Nice=19`, `CPUWeight=1` (the lowest share when the machine is busy; the default is 100) and `IOSchedulingClass=idle`                        |
+
+  The directives are documented by systemd in [systemd.resource-control](https://www.freedesktop.org/software/systemd/man/latest/systemd.resource-control.html) and
+  [systemd.exec](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html), and the drop-in directory in
+  [systemd.unit](https://www.freedesktop.org/software/systemd/man/latest/systemd.unit.html). GitHub documents the service of the runner, `svc.sh` and its `.service` file in
+  [Configuring the self-hosted runner application as a service](https://docs.github.com/en/actions/how-tos/manage-runners/self-hosted-runners/configure-the-application). The windows, the load and the
+  disk are not limits of a service: the workflow checks them when a job starts ([the commitment of a lent machine](#the-commitment-of-a-lent-machine)).
+
+- **The order matters, and it is printed in one block.** `sudo ./svc.sh install` enables the unit and does not start it: run it first, then `sudo sh <the limits script>` from the same folder, then
+  `sudo ./svc.sh start`. The service starts capped, and no job runs before the limits are in place. If the second step is never run, the service is not capped: it starts whenever somebody starts it,
+  and at the next boot of the machine, because the first step enabled it. A machine that reboots between the first step and the second does the same. Nothing can stop that (systemd has no "start only
+  with a drop-in"), so [`sf ci machine verify`](#verifying-the-limits-of-a-runner) reads what the service really has and says the difference. To take the limits off again:
+  `sudo rm -r /etc/systemd/system/<service>.d`, then `sudo systemctl daemon-reload` and a restart of the service.
+- **What the limits do not hold.** The service is a cgroup: the processes the runner starts are inside it. A container that a job starts (`docker run`, `docker compose`, a container action) runs under
+  the Docker daemon, **outside the cgroup of the service**, so these limits do not hold it: the workflow holds its own PostgreSQL service container to half of the caps (`--cpus`, `--memory`), and any
+  other container is outside the commitment. Anyone who can change the workflow of the repository can run code on that machine as the user who runs the runner, and a pull request edits the workflow it
+  runs: use a user with no administrator rights and no access to what you do not lend, on a private repository.
+- **No job-started hook.** The job-started hook of the runner (`ACTIONS_RUNNER_HOOK_JOB_STARTED`) is not used. The runner can run a script before each job, set in the `.env` file of the runner, and a
+  script that exits with a non-zero code fails the job, as [GitHub documents](https://docs.github.com/en/actions/how-tos/manage-runners/self-hosted-runners/run-scripts). A refusal there would end the
+  run as a failed job, before the commitment job has run: it could never become the check `CI / Commitment`, which reports a refusal as action required and never as a failure of the tests, and it
+  would be a second place where the window is decided, to keep in step with the first. The windows, the load and the disk stay checked by the workflow, in the commitment job and again at the start of
+  each heavy job.
 - **It shows before it writes.** `join` prints the entry as it will be recorded, how the machine is driven before and after, the kinds of work that would run somewhere else under the constraints, and
-  what changes for the pull-request-ready gate (it reads the required checks on GitHub for a runner, and the local statuses for an executor), then the kit. It asks for your validation: `--yes`, or an
-  answer at a terminal. Without it the command exits `2` and writes nothing; `--dry-run` shows the same and never writes; `--json` never asks. It records `via` and nothing else, through the same
-  locked, read-back write as `commit`, and it does not touch `ci.policy` or `ci.placement`. A machine already recorded as shown exits `0`, writes nothing and prints the kit again.
-- **The output as data.** `--json` prints `joinVersion`, `label`, `as`, `driven`, `change`, `gate`, `commitment` (`appliedToTheMachine` is `false`), the `kit` for a runner (`format`, `runnerVersion`,
-  `tokenVariable` and the `script`) or the `declaration` for an executor, the `notes` (to remove a runner before the repository goes public, and the steps to remove one that stays registered), and
-  `written`. A refusal prints `refused` and its `reason` (`reserved-label` for a label of GitHub's). To keep the kit in a file:
-  `sf ci machine join mac-mini --as runner --dry-run --json | jq -r .kit.script > kit.sh`.
+  what changes for the pull-request-ready gate (it reads the required checks on GitHub for a runner, and the local statuses for an executor), then the kit and the limits script. It asks for your
+  validation: `--yes`, or an answer at a terminal. Without it the command exits `2` and writes nothing; `--dry-run` shows the same and never writes; `--json` never asks. It records `via` and nothing
+  else, through the same locked, read-back write as `commit`, and it does not touch `ci.policy` or `ci.placement`. A machine already recorded as shown exits `0`, writes nothing and prints the kit
+  again.
+- **The output as data.** `--json` prints `joinVersion`, `label`, `as`, `driven`, `change`, `gate`, `commitment` (`appliedToTheMachine` is `false`: the CLI applies nothing, the second script does),
+  the `kit` for a runner (`format`, `runnerVersion`, `tokenVariable` and the `script`), the `limits` (`unit`, `dropIn`, the `directives`, the `order` of the three commands and the `script`; only an
+  empty `directives` when the commitment holds no cap and no priority, and then there is no script) or the `declaration` for an executor, the `notes` (to remove a runner before the repository goes
+  public, and the steps to remove one that stays registered), and `written`. A refusal prints `refused` and its `reason` (`reserved-label` for a label of GitHub's, `unsupported-platform` for a Mac or
+  a Windows machine). To keep the two scripts in files: `sf ci machine join build-box --as runner --dry-run --json | jq -r .kit.script > kit.sh` and
+  `sf ci machine join build-box --as runner --dry-run --json | jq -r .limits.script > limits.sh`.
 - **A delegated agent never runs it for real.** The guard hook refuses `join` to a delegated agent, and `--dry-run` and `--help` stay allowed: it is how the agent shows you what you would run.
 
 ```bash
-sf ci machine join mac-mini --as runner --dry-run
+sf ci machine join build-box --as runner --dry-run
 ```
 
 ```text
-mac-mini joins the CI as a self-hosted runner of this repository
+build-box joins the CI as a self-hosted runner of this repository
   driven as  an executor (the default: it is not stated) -> a self-hosted runner
-  macos arm64, not trusted, self-hosted runner, 6 cores at most, 3 GB memory at most, 112 GB disk at most, only mon-fri 20:00-07:00 (Europe/Paris), low priority, no job above a load of 0.36 per core, protects blog (under 800 ms)
+  linux x64, not trusted, self-hosted runner, 2 cores at most, 2.5 GB memory at most, 24 GB disk at most, only mon-fri 20:00-07:00 (Europe/Paris), low priority, no job above a load of 0.43 per core, protects blog (under 800 ms)
 
 No kind of work runs somewhere else because of it.
 
-The pull-request-ready check is not placed on mac-mini, so the gate does not change: it reads AI testing / Local CI, published by ai-status once the project's own suite is green.
+The pull-request-ready check is not placed on build-box, so the gate does not change: it reads AI testing / Local CI, published by ai-status once the project's own suite is green.
 
-The kit registers mac-mini as a self-hosted runner. This command runs nothing on the machine, connects to nothing and never sees the registration token.
+The kit registers build-box as a self-hosted runner. This command runs nothing on the machine, connects to nothing and never sees the registration token.
   1. Save the script below on the machine, and read it. Only its first values (the label, the repository, the system) are the machine's: the rest is the same for every machine.
   2. Get a registration token for the repository (Settings, Actions, Runners, New self-hosted runner: it expires after one hour), and put it in SF_RUNNER_TOKEN in the shell of the machine
      (bash or zsh: read -rs SF_RUNNER_TOKEN, then export SF_RUNNER_TOKEN). It is never an argument of this command, and nothing here asks for it, reads it or prints it.
   3. Run it there as an ordinary user, never as root: sh <the file>. It downloads the pinned runner release, checks its checksum before it unpacks it, and registers the runner.
-The kit does not apply the caps, windows and priority of the commitment to the machine. The workflow that sf ci generate writes checks the windows, the load and the disk before a heavy job starts, and holds its PostgreSQL container to half of the caps; the caps and the priority are not applied to the machine itself yet. It installs no service: it names the commands.
-Nothing is registered by this command: until the kit has run, a job placed on mac-mini waits for a runner that is not there.
+The kit uses no sudo and installs no service: it names the commands, and the ones that need administrator rights are yours.
+The caps and the priority of the commitment are applied to the service of the runner by a second script, after the kit, that you read and run with sudo on the machine. The three commands go in this order (the kit ends with them too):
+  a. sudo ./svc.sh install   (installs the service and enables it; it does not start it)
+  b. sudo sh <the limits script>   (writes a systemd drop-in for that service: /etc/systemd/system/<the service>.d/saasfoundry-limits.conf; no token, nothing from the network)
+  c. sudo ./svc.sh start   (the service starts with the limits in place)
+What b writes for build-box:
+  CPUQuota=200%  (at most this much CPU time, 100% being one core)
+  MemoryMax=2560M  (the processes of the service are killed by the kernel past this memory)
+  MemorySwapMax=0  (no swap)
+  TasksMax=4096  (at most this many processes and threads)
+  Nice=19  (lowest scheduling priority)
+  CPUWeight=1  (the lowest share of the CPU when the machine is busy (the default is 100))
+  IOSchedulingClass=idle  (disk access only when nothing else asks for it)
+If b is never run, the service is not limited: it takes jobs without the caps whenever somebody starts it, and at the next boot of the machine, because step a enabled it. sf ci machine verify build-box reads what the service really has and says the difference.
+The windows, the load and the disk are checked by the workflow that sf ci generate writes, before a heavy job starts. A container that a job starts runs outside the cgroup of the service, so the limits do not hold it (the workflow holds its PostgreSQL container to half of the caps).
+Nothing is registered by this command: until the kit has run, a job placed on build-box waits for a runner that is not there.
 Remove this runner BEFORE you make the repository public: a runner left registered on a public repository runs the code of the pull requests of any fork. The kit ends with the steps to remove it (./config.sh remove, with a removal token that GitHub gives).
 
 -----8<----- the kit
-(the script, about 150 lines, is printed here)
+(the script, about 130 lines, is printed here)
 -----8<----- end of the kit
+
+-----8<----- the limits script (a second file: read it, then run it with sudo between ./svc.sh install and ./svc.sh start)
+(the limits script, about 90 lines, is printed here)
+-----8<----- end of the limits script
 
 Writes via: runner for this machine in ci.resources.machines of .saasfoundry.json, and nothing else of it.
 ```
@@ -702,6 +767,85 @@ Writes via: runner for this machine in ci.resources.machines of .saasfoundry.jso
 Under `--as executor`, nothing is rendered, and the command says what you declare in the executor: the machine under the same label, with how to reach it kept in the executor's own configuration or in
 your SSH configuration (an address, a user and a key never go in this repository); the commitment it reads from `sf ci resources list --json`; and the address of each protected site, which stays in
 the clone.
+
+## Verifying the limits of a runner
+
+```bash
+sf ci machine verify <label> [--ssh <alias>] [--yes] [--dry-run] [--json]
+```
+
+`verify` answers one question, read-only: are the limits of the commitment in effect on the service of the runner? It logs in to the machine over SSH with your consent, runs a closed list of commands
+that only read (the same transport, the same consent and the same handling of what the machine answers as [`analyze`](#analyze-a-machine)), compares what the service has with the limits the commitment
+gives ([Joining a machine](#joining-a-machine)), and says **in effect**, or the exact difference. It installs, writes, starts and stops nothing on the machine, and keeps nothing in the clone: not the
+alias, not the result.
+
+- **What it reads.** Whether the machine uses the unified cgroup hierarchy (`test -e /sys/fs/cgroup/cgroup.controllers`), the version of systemd, the runner services (`ls -d` on
+  `/etc/systemd/system/actions.runner.*.service`), the drop-ins that this CLI writes, what systemd holds for those services (`systemctl show`, with the properties of the limits only) and, for a
+  service that runs, the files the kernel applies them through (`cpu.max`, `memory.max`, `memory.swap.max`, `pids.max` and `cpu.weight` of its cgroup). It shows every command before it runs any of
+  them.
+- **What it compares.** The directives of the commitment, each in the unit (systemd) and, for the ones that are cgroup limits, in the kernel. **A value it did not read, or did not understand, is never
+  in effect**: it is a difference. A service that is installed and never started is reported as not loaded, with what its drop-in file holds; `Nice` and the I/O class are read from the unit, since
+  systemd applies them when the service starts. The service is the one whose runner name is the label: a machine that holds several runners is read for the right one.
+- **What it does not read.** The containers a job starts run outside the cgroup of the service, and the limits do not hold them: they are not read, and the report says it. The windows, the load and
+  the disk are checked by the workflow when a job starts, not by the machine.
+- **Your consent comes first, and it is given to the command.** Without `--yes` it prints the exact commands it would run, connects to nothing and exits `2`; at a terminal it asks instead. `--json`
+  never asks. `--dry-run` prints the commands and connects to nothing, whatever else is passed, and needs no alias. The alias is the one you pass with `--ssh`, or the one `analyze` kept in the clone
+  for that label, and it is never printed. A coding agent shows you the commands and passes `--yes` only on your answer; the guard hook refuses a real run to a delegated agent (`ci-machine-verify`),
+  and `--dry-run` and `--help` stay allowed.
+- **It says no before it connects** for what has nothing to verify: a Mac or a Windows machine, a machine an executor drives, a machine nobody recorded (exit `2`), and a commitment that holds no cap
+  and no priority (exit `0`: no limit is applied to the service, so nothing is in effect and nothing is missing).
+- **Exit codes.** `0` when the limits are in effect, when there is nothing to verify, for a dry run and for a "no" at the prompt; `2` when they are not in effect (the difference is printed first),
+  when no consent was given and when the machine cannot be verified by design; `1` when it cannot be done as given (an alias or an option that does not hold, a machine that could not be reached or
+  read, a session that ended early).
+
+```bash
+sf ci machine verify build-box --ssh builder --yes
+```
+
+When the limits are in effect:
+
+```text
+The limits of the commitment of build-box are in effect on its runner service (systemd 255).
+  actions.runner.example-project.build-box.service: active (running). The service holds these (systemd, and the kernel for the ones that are cgroup limits):
+  CPUQuota=200%  (at most this much CPU time, 100% being one core)
+  MemoryMax=4096M  (the processes of the service are killed by the kernel past this memory)
+  MemorySwapMax=0  (no swap)
+  TasksMax=4096  (at most this many processes and threads)
+  Nice=19  (lowest scheduling priority)
+  CPUWeight=1  (the lowest share of the CPU when the machine is busy (the default is 100))
+  IOSchedulingClass=idle  (disk access only when nothing else asks for it)
+Nice and the I/O class are read from the unit: systemd applies them when the service starts, so restart the service after any change to them.
+Not covered, and not read: a container that a job starts runs under the Docker daemon, outside the cgroup of this service, so these limits do not hold it. The windows, the load and the disk are checked by the workflow, when a job starts.
+Nothing was changed on the machine, and nothing was kept in this clone.
+```
+
+When the service started before the limits script ran, `verify` exits `2` and says what differs and what puts it right (the `[error]` line goes to the error stream):
+
+```text
+The limits of the commitment of build-box are NOT in effect on its runner service. What differs:
+  - cpu of actions.runner.example-project.build-box.service: the commitment says 200% (2 cores); found no limit (systemd)
+  - memory of actions.runner.example-project.build-box.service: the commitment says 4096 MiB; found no limit (systemd)
+  - swap of actions.runner.example-project.build-box.service: the commitment says no swap (0); found no limit (systemd)
+  - tasks of actions.runner.example-project.build-box.service: the commitment says 4096; found 4915 (systemd)
+  - nice of actions.runner.example-project.build-box.service: the commitment says 19; found 0 (systemd)
+  - weight of actions.runner.example-project.build-box.service: the commitment says 1; found no limit (systemd)
+  - io of actions.runner.example-project.build-box.service: the commitment says idle; found not idle (systemd)
+  - cpu-kernel of actions.runner.example-project.build-box.service: the commitment says 200% (2 cores); found no limit (kernel)
+  - memory-kernel of actions.runner.example-project.build-box.service: the commitment says 4096 MiB; found no limit (kernel)
+  - swap-kernel of actions.runner.example-project.build-box.service: the commitment says no swap (0); found no limit (kernel)
+  - tasks-kernel of actions.runner.example-project.build-box.service: the commitment says 4096; found 4915 (kernel)
+  - weight-kernel of actions.runner.example-project.build-box.service: the commitment says 1; found 100 (kernel)
+
+To put them in effect, on the machine, from the folder of the runner (sf ci machine join build-box --as runner --dry-run prints the limits script again):
+  sudo ./svc.sh stop       (only if the service runs: the script refuses to write under a service that already took jobs)
+  sudo sh <the limits script>
+  sudo ./svc.sh start
+then run sf ci machine verify build-box again.
+Nothing was changed on the machine, and nothing was kept in this clone.
+```
+
+Fix it with the steps it prints: `sudo ./svc.sh stop`, `sudo sh <the limits script>`, `sudo ./svc.sh start`, then run `verify` again. `sf ci machine join build-box --as runner --dry-run` prints the
+script again.
 
 ## Usage report
 
@@ -888,15 +1032,16 @@ documented with [the workflow system](../guide/workflow-system.md); the queue do
 
 ## Exit codes
 
-| Code | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| ---- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `N`  | The command's own exit code, passed through by `queue run`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| `75` | No slot came in time (`--wait`), or none was free under `--no-wait`: the holders are named, and a retry keeps the place                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| `2`  | `policy set` said no on purpose: a resource that is not declared, a mode that is not `fixed`, a `ci` block that does not hold, a kind that no resource can take, or a placement that nobody validated (no `--yes`, and no terminal or `--json`); `generate` refused: the placement does not hold, so nothing was written; `machine analyze` refused: nobody consented to the commands (no `--yes`, and no terminal or `--json`), so nothing connected; `machine commit` refused: a machine that nobody validated, a `ci` block that does not hold, or a machine that looks like shared hosting without `--terms-allow-ci` (said first, before any preview), so nothing was written; `machine join` refused: a machine with no recorded commitment, a runner for a repository that is public or whose visibility could not be read, a Windows machine or a push remote that is not on github.com, or a join that nobody validated, so nothing was written |
-| `1`  | The command cannot be used: not a Git checkout, no `.saasfoundry.json` or not JSON, an unwritable queue directory, a bad argument, no command after `--`, or a `ci` block changed since the preview; for `machine`: a label, an alias, an option or a value that does not hold, a word nobody asked for after the label, a cap above what the machine has, an analysis that was interrupted or of another platform, a store of the clone that is a link, readable by others, not valid, locked for too long or locked by something that is not a lock file (checked before anything connects), a machine that cannot be reached (the report says why), or a write that failed (for `analyze`, after the report was printed); for `machine join`: an `--as` that is missing or is not `runner` or `executor`, a registration token passed as an option (it is not read), or a value that the kit cannot hold                                              |
+| Code | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `N`  | The command's own exit code, passed through by `queue run`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `75` | No slot came in time (`--wait`), or none was free under `--no-wait`: the holders are named, and a retry keeps the place                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `2`  | `policy set` said no on purpose: a resource that is not declared, a mode that is not `fixed`, a `ci` block that does not hold, a kind that no resource can take, or a placement that nobody validated (no `--yes`, and no terminal or `--json`); `generate` refused: the placement does not hold, so nothing was written; `machine analyze` refused: nobody consented to the commands (no `--yes`, and no terminal or `--json`), so nothing connected; `machine commit` refused: a machine that nobody validated, a `ci` block that does not hold, or a machine that looks like shared hosting without `--terms-allow-ci` (said first, before any preview), so nothing was written; `machine join` refused: a machine with no recorded commitment, a runner for a repository that is public or whose visibility could not be read, a Mac or a Windows machine as a runner (it joins through an executor only), or a push remote that is not on github.com, or a join that nobody validated, so nothing was written; `machine verify` said no: the limits are not in effect (the difference is printed first), nobody consented to the commands, a Mac or a Windows machine, a machine that an executor drives, or a machine nobody recorded |
+| `1`  | The command cannot be used: not a Git checkout, no `.saasfoundry.json` or not JSON, an unwritable queue directory, a bad argument, no command after `--`, or a `ci` block changed since the preview; for `machine`: a label, an alias, an option or a value that does not hold, a word nobody asked for after the label, a cap above what the machine has, an analysis that was interrupted or of another platform, a store of the clone that is a link, readable by others, not valid, locked for too long or locked by something that is not a lock file (checked before anything connects), a machine that cannot be reached (the report says why), or a write that failed (for `analyze`, after the report was printed); for `machine join`: an `--as` that is missing or is not `runner` or `executor`, a registration token passed as an option (it is not read), or a value that the kit cannot hold; for `machine verify`: a label, an alias or an option that does not hold, no alias known for the machine, a machine that cannot be reached or that ends its session before it has answered everything (a machine that cannot be read is never "in effect")                                                                      |
 
-`sf ci placement` and `sf ci resources list` exit `0` even when the block has issues: the default is read and the issues are shown. `machine analyze`, `machine commit` and `machine join` exit `0` for
-a report, a `--dry-run`, a machine that is already recorded as shown, and a "no" typed at the prompt.
+`sf ci placement` and `sf ci resources list` exit `0` even when the block has issues: the default is read and the issues are shown. `machine analyze`, `machine commit`, `machine join` and
+`machine verify` exit `0` for a report, a `--dry-run`, a machine that is already recorded as shown, and a "no" typed at the prompt; `machine verify` also exits `0` when the limits are in effect, and
+when the commitment holds no cap and no priority (there is nothing to verify, and nothing is contacted).
 
 ## Examples
 
@@ -946,13 +1091,28 @@ sf ci machine commit mac-mini --from-analysis --yes
 ```
 
 ```bash
-# The kit that registers that machine as a self-hosted runner, and what recording it changes; nothing written, nothing run
-sf ci machine join mac-mini --as runner --dry-run
+# What an executor declares for that Mac (a Mac joins through an executor only), and what recording it changes; nothing written
+sf ci machine join mac-mini --as executor --dry-run
 ```
 
 ```bash
-# Record that it is a runner, once you have read the kit (you then run the kit on the machine, with the token in SF_RUNNER_TOKEN)
-sf ci machine join mac-mini --as runner --yes
+# The kit that registers a Linux machine as a self-hosted runner, with the script of its limits, and what recording it changes; nothing written, nothing run
+sf ci machine join build-box --as runner --dry-run
+```
+
+```bash
+# Record that it is a runner, once you have read both scripts (you then run them on the machine, as the output says, with the token in SF_RUNNER_TOKEN)
+sf ci machine join build-box --as runner --yes
+```
+
+```bash
+# The commands that would read the service of that runner, and nothing connected
+sf ci machine verify build-box --ssh builder --dry-run
+```
+
+```bash
+# Are the limits of the commitment in effect on its service? Read-only, over SSH, once you have read those commands
+sf ci machine verify build-box --ssh builder --yes
 ```
 
 ```bash

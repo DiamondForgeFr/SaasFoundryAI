@@ -578,6 +578,103 @@ describe('readCiPlacement — the hard constraints', () => {
     })
   })
 
+  // #1423 (D2, D10) — a Mac or a Windows machine recorded as a self-hosted runner takes no work, and the kind it would have taken is never moved without saying so
+  describe('a Mac or a Windows machine recorded as a self-hosted runner (#1423)', () => {
+    const MAC_RUNNER = mac('mac-box', { via: 'runner' })
+    const LINUX_RUNNER = { label: 'linux-box', platform: 'linux', arch: 'x64', trusted: true, via: 'runner' }
+    const REFUSAL = 'runner-limits: mac-box is recorded as a self-hosted runner, and a Mac cannot be held to the cores and the memory its owner commits'
+
+    it('leaves every kind unplaced, with the reason and the command that fixes it, when the policy put the work on it', () => {
+      const ci = {
+        resources: { machines: [MAC_RUNNER] },
+        policy: { mode: 'fixed', resource: 'mac-box' },
+        placement: { agentTests: 'mac-box', prReady: 'mac-box', nightly: 'mac-box', release: 'mac-box' }
+      }
+      const reading = readCiPlacement(manifest(ci))
+      expect(reading.placement).toEqual({ agentTests: null, prReady: null, nightly: null, release: null })
+      for (const placed of reading.kinds) {
+        expect(placed.reason.type).toBe('unplaced')
+        expect(placed.reason.detail).toContain(REFUSAL)
+        expect(placed.reason.detail).toContain('(sf ci machine join mac-box --as executor)')
+      }
+      expect(reading.issues.map((issue) => [issue.path, issue.kind])).toEqual([
+        ['ci.placement.agentTests', 'state'],
+        ['ci.placement.prReady', 'state'],
+        ['ci.placement.nightly', 'state'],
+        ['ci.placement.release', 'state']
+      ])
+    })
+
+    it('never moves a kind to another machine on its own: the owner chooses, and the placement shows nothing placed', () => {
+      const reading = readCiPlacement(manifest({ resources: { machines: [MAC_RUNNER, LINUX_RUNNER] }, placement: { release: 'mac-box' } }))
+      expect(reading.placement.release).toBeNull()
+      expect(reading.kinds.find((placed) => placed.kind === 'release')?.reason.type).toBe('unplaced')
+    })
+
+    it('refuses sf ci policy set fixed on it, leaves the manifest as it is, and names the executor as the way out', () => {
+      const ci = { resources: { machines: [MAC_RUNNER, LINUX_RUNNER] } }
+      const plan = planFixedPolicy(readCiPlacement(manifest(ci)), 'mac-box', {})
+      expect(plan).toMatchObject({ ok: false, reason: 'unplaced' })
+      if (!plan.ok && plan.reason === 'unplaced') {
+        expect(plan.unplaced.map((placed) => placed.kind)).toEqual(['agentTests', 'prReady', 'nightly', 'release'])
+        expect(plan.unplaced[0].reason.detail).toContain(REFUSAL)
+      }
+      expect(planFixedPolicy(readCiPlacement(manifest(ci)), 'linux-box', {}).ok).toBe(true)
+    })
+
+    it('says how the kind gets a place, in the remediation of the state issue', () => {
+      const reading = readCiPlacement(manifest({ resources: { machines: [MAC_RUNNER] }, placement: { release: 'mac-box' } }))
+      const remediation = reading.issues.find((issue) => issue.path === 'ci.placement.release')?.remediation
+      expect(remediation).toBe(
+        'Declare a machine in ci.resources.machines, or drive mac-box through an executor (sf ci machine join mac-box --as executor), then run sf ci policy set fixed <resource> again.'
+      )
+    })
+
+    it('names every such machine in the remediation, and none that an executor drives or that runs Linux', () => {
+      const context = {
+        resources: {
+          github: {},
+          machines: [
+            { label: 'mac-box', platform: 'macos' as const, trusted: false, via: 'runner' as const },
+            { label: 'win-box', platform: 'windows' as const, trusted: false, via: 'runner' as const },
+            { label: 'mac-exec', platform: 'macos' as const, trusted: false, via: 'executor' as const },
+            { label: 'linux-box', platform: 'linux' as const, trusted: false, via: 'runner' as const }
+          ]
+        }
+      }
+      expect(unplacedRemediation('release', context)).toBe(
+        'Declare a machine in ci.resources.machines, or drive mac-box and win-box through an executor (sf ci machine join mac-box --as executor; sf ci machine join win-box --as executor)'
+      )
+    })
+
+    it('places the kinds again once the machine is driven through an executor, with the caps in its commitment kept', () => {
+      const executor = mac('mac-box', { via: 'executor', commitment: { maxCores: 2 } })
+      const reading = readCiPlacement(
+        manifest({
+          resources: { machines: [executor] },
+          policy: { mode: 'fixed', resource: 'mac-box' },
+          placement: { agentTests: 'mac-box', prReady: 'mac-box', nightly: 'mac-box', release: 'mac-box' }
+        })
+      )
+      expect(reading.placement).toEqual({ agentTests: 'mac-box', prReady: 'mac-box', nightly: 'mac-box', release: 'mac-box' })
+      expect(reading.issues).toEqual([])
+    })
+
+    it('does not touch a Linux runner, nor a manifest with no machine driven through a runner', () => {
+      const linux = readCiPlacement(
+        manifest({
+          resources: { machines: [LINUX_RUNNER] },
+          policy: { mode: 'fixed', resource: 'linux-box' },
+          placement: { agentTests: 'linux-box', prReady: 'linux-box', nightly: 'linux-box', release: 'linux-box' }
+        })
+      )
+      expect(linux.placement.release).toBe('linux-box')
+      expect(linux.issues).toEqual([])
+      const none = readCiPlacement(manifest(defaultCiBlock()), { constraints: [] })
+      expect(readCiPlacement(manifest(defaultCiBlock())).kinds).toEqual(none.kinds)
+    })
+  })
+
   describe('the remediation of a kind no resource can take', () => {
     it.each([
       [{ secrets: true, platform: 'macos' }, 'Declare a trusted macos machine in ci.resources.machines, or set ci.resources.github.trusted to true when the secrets are kept in GitHub'],

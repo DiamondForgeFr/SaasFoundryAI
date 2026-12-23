@@ -1018,6 +1018,11 @@ what the pull-request-ready gate reads, so a delegated agent never runs it for r
 the form that records nothing (`sf ci machine join <label> --as runner --dry-run` prints the change and the kit). `--dry-run` and `--help` stay allowed, as for the others. It asks for permission in
 `.claude/settings.json` too (`Bash(sf ci machine join*)`, for each way a project runs its CLI), never allowed.
 
+[`sf ci machine verify`](/cli/sf-ci#verifying-the-limits-of-a-runner) is the fourth (`ci-machine-verify`): like `analyze` it logs in to the machine over SSH, read-only, to say whether the limits of
+its commitment are in effect on the service of its runner. It changes nothing there, but the login is the developer's to consent to, and what it reads describes a machine that may serve other people,
+so a delegated agent never runs it for real. The refusal names the form that connects to nothing (`sf ci machine verify <label> --dry-run` prints the commands). `--dry-run` and `--help` stay allowed,
+and it asks for permission in `.claude/settings.json` too (`Bash(sf ci machine verify*)`, for each way a project runs its CLI), never allowed.
+
 ### The primary checkout
 
 Agents of several hosts and the developer may work in one folder, like several developers on one repository: each ticket is built in a worktree of its own, and the primary checkout stays on

@@ -1081,6 +1081,12 @@ décide de ce qui tourne sur la machine et de ce que lit la vérification « PR 
 développeur, qu'un jeton n'est jamais un argument, et nomme la forme qui n'enregistre rien (`sf ci machine join <label> --as runner --dry-run` affiche le changement et le kit). `--dry-run` et `--help`
 restent permis, comme pour les autres. Elle demande aussi une permission dans `.claude/settings.json` (`Bash(sf ci machine join*)`, pour chaque façon dont un projet lance sa CLI), jamais autorisée.
 
+[`sf ci machine verify`](/fr/cli/sf-ci#verifier-les-limites-d-un-runner) est la quatrième (`ci-machine-verify`) : comme `analyze`, elle se connecte en SSH à la machine, en lecture seule, pour dire si
+les limites de son engagement sont en vigueur sur le service de son runner. Elle n'y change rien, mais la connexion est au développeur de la consentir, et ce qu'elle lit décrit une machine qui peut
+servir d'autres personnes : un agent délégué ne l'exécute donc jamais pour de vrai. Le refus nomme la forme qui ne se connecte à rien (`sf ci machine verify <label> --dry-run` affiche les commandes).
+`--dry-run` et `--help` restent permis, et elle demande aussi une permission dans `.claude/settings.json` (`Bash(sf ci machine verify*)`, pour chaque façon dont un projet lance sa CLI), jamais
+autorisée.
+
 ### Le checkout principal
 
 Des agents de plusieurs hôtes et le développeur peuvent travailler dans un même dossier, comme plusieurs développeurs sur un même dépôt : chaque ticket se construit dans un worktree à lui, et le

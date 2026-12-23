@@ -337,11 +337,8 @@ function warningsOf(plan: CiWorkflowPlan, reading: CiPlacementReading, localGate
   }
   for (const label of runners) {
     const machine = reading.resources.machines.find((candidate) => candidate.label === label)
-    if (machine !== undefined && machine.platform !== 'linux')
-      warnings.push(
-        `${label} is ${machine.platform}: the lifecycle job starts a PostgreSQL service container, which GitHub supports on Linux runners only. Put the pull-request-ready check on a Linux machine, or run the lifecycle lane there another way.`
-      )
-    else if (machine !== undefined) warnings.push(`${label} needs Docker: the lifecycle job starts a PostgreSQL service container on it.`)
+    // a runner is a Linux machine (a Mac or a Windows machine joins through an executor only, #1423), which GitHub supports for a service container if Docker is there
+    if (machine !== undefined) warnings.push(`${label} needs Docker: the lifecycle job starts a PostgreSQL service container on it.`)
   }
   warnings.push(...commitmentWarnings(plan, reading, now))
   const dropped = WORKFLOW_KINDS.filter((kind) => plan.places[kind].type === 'elsewhere')
@@ -414,16 +411,11 @@ function commitmentWarnings(plan: CiWorkflowPlan, reading: CiPlacementReading, n
     const machine = reading.resources.machines.find((candidate) => candidate.label === label)
     if (machine === undefined) continue
     const caps = commitment.maxCores !== undefined || commitment.maxMemoryGb !== undefined
+    // a Mac or a Windows machine is never a runner (the constraint runner-limits), so a runner here is a Linux machine, which systemd holds to its caps
     if (caps && machine.platform === 'linux')
       warnings.push(
-        `${label} caps its cores or its memory: the PostgreSQL service container of the lifecycle job is held to half of each cap (--cpus, --memory), and that is all the workflow can hold. Any other container a job starts (docker run, docker compose, a container action) runs under the Docker daemon, outside the limits of the runner, and so do the caps of the runner's own processes until the machine's service limits are set.`
+        `${label} caps its cores or its memory: the runner's own processes are held to them by the service limits that sf ci machine join renders (sf ci machine verify ${label} says whether they are in effect), and the PostgreSQL service container of the lifecycle job is held to half of each cap (--cpus, --memory). Any other container a job starts (docker run, docker compose, a container action) runs under the Docker daemon, outside the cgroup of the runner service and so outside its limits.`
       )
-    if (caps && machine.platform !== 'linux')
-      warnings.push(
-        `${label} is ${machine.platform}, which has no way to hold a process to a number of cores or to an amount of memory: its caps on them are not enforced. Only the window, the load and the disk are checked before a job.`
-      )
-    if (commitment.maxLoadPerCore !== undefined && machine.platform === 'windows')
-      warnings.push(`${label} is windows, where the load average is not measured: its maxLoadPerCore is declared and checks nothing.`)
     if (plan.places.nightly.type === 'runner' && plan.places.nightly.label === label) {
       const outside = scheduleOutsideWindows(commitment, now)
       if (outside !== undefined)

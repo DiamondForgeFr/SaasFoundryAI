@@ -30,7 +30,8 @@ describe.each([
     authoritative: '**`ci.placement` is authoritative only while `sf ci placement` reports no `state` issue.**',
     refuse: 'refuses to route when an issue has `"kind": "state"` or a resource is `null`',
     localTrusted: '`local` always counts as trusted for secrets',
-    pushRemote: 'named by its push remote'
+    pushRemote: 'named by its push remote',
+    four: 'Four hard constraints apply to every policy'
   },
   {
     name: 'the French CLI page of sf ci',
@@ -47,9 +48,10 @@ describe.each([
     authoritative: '**`ci.placement` ne fait foi que tant que `sf ci placement` ne signale aucun problème `state`.**',
     refuse: 'refuse d\'aiguiller quand un problème porte `"kind": "state"` ou qu\'une ressource vaut `null`',
     localTrusted: '`local` compte toujours comme de confiance pour les secrets',
-    pushRemote: 'nommé par son remote de push'
+    pushRemote: 'nommé par son remote de push',
+    four: "Quatre contraintes dures s'appliquent à toute politique"
   }
-])('$name', ({ file, heading, anchor, fork, unplaced, absence, neverRecorded, unread, nothingWrites, ownOnly, authoritative, refuse, localTrusted, pushRemote }) => {
+])('$name', ({ file, heading, anchor, fork, unplaced, absence, neverRecorded, unread, nothingWrites, ownOnly, authoritative, refuse, localTrusted, pushRemote, four }) => {
   const page = read(file)
   const text = flat(file)
 
@@ -58,9 +60,13 @@ describe.each([
     expect(page.split(anchor).length - 1).toBeGreaterThanOrEqual(3)
   })
 
-  it('names each of the three constraints, as the code does', () => {
-    expect(CI_CONSTRAINT_IDS).toHaveLength(3)
+  it('names each of the four constraints, as the code does, and says there are four', () => {
+    expect(CI_CONSTRAINT_IDS).toHaveLength(4)
     for (const id of CI_CONSTRAINT_IDS) expect(page).toContain(`\`${id}\``)
+    expect(text).toContain(four)
+    // #1423: the fourth is stated in the section of the constraints itself, not only where the kit is explained
+    const section = page.slice(page.indexOf(`\n${heading}\n`), page.indexOf('\n## ', page.indexOf(`\n${heading}\n`) + heading.length))
+    expect(section).toContain('`runner-limits`')
   })
 
   it('says where a fork pull request runs, that the row is derived and never recorded, and how an unreadable visibility is read', () => {

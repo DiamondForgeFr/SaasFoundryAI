@@ -67,7 +67,7 @@ const PLATFORMS = [
  */
 export type AliasFrom = 'passed' | 'remembered' | 'passed-or-remembered'
 
-const ALIAS_SENTENCE: Readonly<Record<AliasFrom, string>> = {
+export const ALIAS_SENTENCE: Readonly<Record<AliasFrom, string>> = {
   passed: 'the SSH alias you passed',
   remembered: 'the SSH alias this clone remembers for it',
   'passed-or-remembered': 'the SSH alias you pass with --ssh, or the one this clone remembers for it'

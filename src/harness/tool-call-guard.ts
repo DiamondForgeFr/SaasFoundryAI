@@ -36,6 +36,7 @@ export type GuardRule =
   | 'ci-machine-analyze'
   | 'ci-machine-commit'
   | 'ci-machine-join'
+  | 'ci-machine-verify'
   | 'queue-limit'
   | 'full-test-run'
   | 'ready-pr'
@@ -712,11 +713,16 @@ function ciGenerate(command: SimpleCommand): Finding | undefined {
  * reads, and for a runner it renders the kit that registers the machine with GitHub. It runs nothing on the machine and never sees a token, but the validation
  * is the developer's, and a self-hosted runner of a repository is one of the largest decisions a project makes about its CI. `--dry-run` renders the kit and
  * writes nothing, so it stays allowed: it is how an agent shows the developer what they would run.
+ *
+ * `sf ci machine verify` (#1423) is the fourth, and like `analyze` it logs in to the machine over SSH: it reads the service of the runner (what systemd holds and
+ * what the kernel applies) to say whether the limits of the commitment are in effect. It changes nothing there, but the login is the developer's to consent to,
+ * and what it reads describes a machine that may serve other people. `--dry-run` prints the commands and connects to nothing, so it stays allowed.
  */
 const CI_MACHINE_RULES = new Map<string, HatchRule>([
   ['analyze', 'ci-machine-analyze'],
   ['commit', 'ci-machine-commit'],
-  ['join', 'ci-machine-join']
+  ['join', 'ci-machine-join'],
+  ['verify', 'ci-machine-verify']
 ])
 
 function ciMachine(command: SimpleCommand): Finding | undefined {
@@ -1018,6 +1024,8 @@ function reasonFor(finding: Finding, host: GuardHost): string {
       return `${HEAD} a delegated agent never records what is committed of a machine: sf ci machine commit writes the caps, the windows and the sites to protect of a machine that is not the project's into the manifest, and what a machine's owner gives is theirs to say. Stop, show the machine and what it changes (sf ci machine commit <label> --dry-run prints it and writes nothing) to the developer and ask. If they decide, ${developerPath(host)}.`
     case 'ci-machine-join':
       return `${HEAD} a delegated agent never joins a machine to the CI: sf ci machine join records how a machine the developer lends takes part (as a GitHub self-hosted runner, or driven by an executor), which decides what runs on it and what the pull-request-ready gate reads, and for a runner it renders the kit that registers the machine with GitHub, which is run on that machine by the developer and never by the agent. A registration token is never an argument of it and an agent never sees one. Stop, show the change and the kit (sf ci machine join <label> --as runner --dry-run prints them and records nothing) to the developer and ask. If they decide, ${developerPath(host)}.`
+    case 'ci-machine-verify':
+      return `${HEAD} a delegated agent never connects to a machine the developer lends: sf ci machine verify logs in over SSH to read the service of its runner (what systemd holds, what the kernel applies), which needs the developer's own consent to the exact commands it runs, and what it reads describes a machine that may serve other people. Stop, show the commands (sf ci machine verify <label> --dry-run prints the commands and connects to nothing) to the developer and ask. If they consent, ${developerPath(host)}.`
     case 'queue-limit':
       return `${HEAD} a delegated agent never changes the limit of full test runs at once (sf ci queue limit): how many the computer takes is the developer's to say, and the queue holds the agent to it. Stop, and if the runs wait too long, report it (sf ci queue status shows who holds the slots) and ask the developer. If they decide, ${developerPath(host)}.`
     case 'full-test-run': {

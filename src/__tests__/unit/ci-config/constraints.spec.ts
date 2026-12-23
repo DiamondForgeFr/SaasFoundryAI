@@ -1,4 +1,4 @@
-import { CI_CONSTRAINT_IDS, CI_CONSTRAINTS, type PlacementConstraint, type PlacementContext } from '../../../ci/constraints'
+import { CI_CONSTRAINT_IDS, CI_CONSTRAINTS, runnerLimitsRefusal, type PlacementConstraint, type PlacementContext } from '../../../ci/constraints'
 import { CI_KINDS } from '../../../ci/kinds'
 import { CI_PLATFORMS, CI_ARCHES } from '../../../ci/resources'
 import type { CiKind, CiMachine } from '../../../types'
@@ -18,8 +18,8 @@ const verdict = (id: string, kind: CiKind, resource: string, context: PlacementC
 const FORK = 'a pull request from a fork of a public repository runs code from outside the project, so it runs on GitHub-hosted runners only'
 
 describe('the hard constraints', () => {
-  it('are three, in the order their reasons are looked at, and named as sf ci placement names them', () => {
-    expect(CI_CONSTRAINT_IDS).toEqual(['fork-pr-public', 'secrets-trusted', 'platform-match'])
+  it('are four, in the order their reasons are looked at, and named as sf ci placement names them', () => {
+    expect(CI_CONSTRAINT_IDS).toEqual(['fork-pr-public', 'secrets-trusted', 'platform-match', 'runner-limits'])
   })
 
   it('say nothing about a placement that declares no need and is no fork pull request: absence changes nothing', () => {
@@ -177,5 +177,61 @@ describe('platform-match', () => {
     expect(verdict('platform-match', 'nightly', 'mac-mini', { needs: { release: { platform: 'macos' } } })).toBeUndefined()
     expect(constraint('platform-match').requires?.('release', { needs: { release: { platform: 'macos', arch: 'arm64' } } })).toBe('macos arm64')
     expect(constraint('platform-match').requires?.('release', { needs: { release: { secrets: true } } })).toBeUndefined()
+  })
+})
+
+// #1423 (D2, D10) — a Mac and a Windows machine cannot be held to the cores and the memory their owner commits, so recorded as a self-hosted runner they take no work: the
+// kind they would have taken has no place, and it is never moved to another machine without the developer knowing.
+describe('runner-limits (#1423)', () => {
+  const check = (resource: string, context: PlacementContext, kind: CiKind = 'release') => verdict('runner-limits', kind, resource, context)
+  const declared = resources(
+    {},
+    machine({ label: 'mac-runner', platform: 'macos', via: 'runner' }),
+    machine({ label: 'win-runner', platform: 'windows', arch: 'x64', via: 'runner' }),
+    machine({ label: 'mac-executor', platform: 'macos', via: 'executor' }),
+    machine({ label: 'mac-default', platform: 'macos' }),
+    machine({ label: 'linux-runner', platform: 'linux', arch: 'x64', via: 'runner' }),
+    machine({ label: 'win-executor', platform: 'windows', via: 'executor' })
+  )
+
+  it.each(CI_KINDS)('refuses a Mac recorded as a self-hosted runner for %s, with the reason join gives and the command that fixes it', (kind) => {
+    expect(check('mac-runner', { resources: declared }, kind)).toEqual({
+      ok: false,
+      reason:
+        'mac-runner is recorded as a self-hosted runner, and a Mac cannot be held to the cores and the memory its owner commits (it has no cgroups, and nothing else holds a process to a number of cores and an amount of memory), so it joins the CI through an executor only (sf ci machine join mac-runner --as executor)'
+    })
+  })
+
+  it('refuses a Windows machine recorded as a self-hosted runner, and says what is missing there', () => {
+    const verdictOf = check('win-runner', { resources: declared })
+    expect(verdictOf).toMatchObject({ ok: false })
+    expect((verdictOf as { reason: string }).reason).toContain('win-runner is recorded as a self-hosted runner, and a Windows machine cannot be held to the cores and the memory its owner commits')
+    expect((verdictOf as { reason: string }).reason).toContain('(sf ci machine join win-runner --as executor)')
+  })
+
+  it('says nothing of a Mac or a Windows machine driven by an executor, or whose manner is not stated (the default is the executor)', () => {
+    for (const resource of ['mac-executor', 'mac-default', 'win-executor']) expect(check(resource, { resources: declared })).toBeUndefined()
+  })
+
+  it('says nothing of a Linux runner: systemd holds it to its caps', () => {
+    expect(check('linux-runner', { resources: declared })).toBeUndefined()
+  })
+
+  it('says nothing of GitHub, of this computer, of a machine nobody declared, or of a context that carries no resources', () => {
+    expect(check('github', { resources: declared })).toBeUndefined()
+    expect(check('local', { resources: declared })).toBeUndefined()
+    expect(check('ghost', { resources: declared })).toBeUndefined()
+    expect(check('mac-runner', {})).toBeUndefined()
+  })
+
+  it('leaves no place to move the kind to: it names none, so the kind stays unplaced instead of landing somewhere unsaid', () => {
+    expect(constraint('runner-limits').targets?.('release', { resources: declared })).toEqual([])
+    expect(constraint('runner-limits').requires).toBeUndefined()
+  })
+
+  it('has one source for the reason, which is the refusal of the join: Mac and Windows only', () => {
+    expect(runnerLimitsRefusal('macos')).toContain('a Mac cannot be held')
+    expect(runnerLimitsRefusal('windows')).toContain('a Windows machine cannot be held')
+    expect(runnerLimitsRefusal('linux')).toBeUndefined()
   })
 })

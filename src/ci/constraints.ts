@@ -11,6 +11,8 @@ import { CI_RESOURCE_GITHUB, CI_RESOURCE_LOCAL, type CiResourcesReading } from '
  * - `secrets-trusted`: a job that uses secrets (signing certificates, keys) runs only where they may go: this computer, a machine marked
  *   `trusted`, or GitHub when the project says it keeps its secrets there (`ci.resources.github.trusted`).
  * - `platform-match`: a job bound to a platform (and an architecture) runs only on a resource of that platform.
+ * - `runner-limits` (#1423): a Mac or a Windows machine recorded as a self-hosted runner takes no work, because nothing there holds it to the cores and the memory
+ *   its owner commits. It runs jobs only through an executor.
  *
  * A constraint is a predicate, never a rewrite: `check` says whether a resource satisfies it. Where a kind goes when a constraint refuses its
  * resource is decided once, for all of them, by `resolvePlacement` (`placement.ts`), so that a move made for one constraint can never land on a
@@ -133,8 +135,47 @@ const platformMatch: PlacementConstraint = {
   }
 }
 
+/**
+ * The systems whose runner nothing can hold to the cores and the memory its owner commits (#1423): no cgroups on a Mac, and nothing that caps a process
+ * on Windows. `is` names the system in a sentence, `why` says what is missing there. A Linux runner is held by systemd (`limits.ts`).
+ */
+const UNHELD_RUNNERS: Partial<Record<CiPlatform, { is: string; why: string }>> = {
+  macos: { is: 'a Mac', why: 'it has no cgroups, and nothing else holds a process to a number of cores and an amount of memory' },
+  windows: { is: 'a Windows machine', why: 'nothing there holds a process to a number of cores and an amount of memory' }
+}
+
+/**
+ * Why a machine of this system is never joined as a self-hosted runner, or `undefined` for one that can be. The same sentence is the refusal of
+ * `sf ci machine join --as runner` and the reason of the constraint `runner-limits`, so that the two never say two things.
+ */
+export function runnerLimitsRefusal(platform: CiPlatform): string | undefined {
+  const unheld = UNHELD_RUNNERS[platform]
+  if (unheld === undefined) return undefined
+  return `${unheld.is} cannot be held to the cores and the memory its owner commits (${unheld.why}), so it joins the CI through an executor only`
+}
+
+/**
+ * `runner-limits` (#1423): a machine recorded as a self-hosted runner that nothing can hold to its caps takes no work. A kind is never placed on a Mac or on a
+ * Windows machine that is recorded `via: runner`, whatever the policy says and whatever the commitment holds, and it is never moved silently to another
+ * machine: the kind has no place until the machine is driven through an executor (`sf ci machine join <label> --as executor`), which `sf ci placement`
+ * shows and `sf ci generate` refuses with this reason. A machine whose manner of joining is not stated is an executor's (the default), which is fine.
+ */
+const runnerLimits: PlacementConstraint = {
+  id: 'runner-limits',
+  check(_kind, resource, context) {
+    if (resource === CI_RESOURCE_GITHUB || resource === CI_RESOURCE_LOCAL) return undefined
+    const machine = context.resources?.machines.find((candidate) => candidate.label === resource)
+    if (machine === undefined || machine.via !== 'runner') return undefined
+    const refusal = runnerLimitsRefusal(machine.platform)
+    if (refusal === undefined) return undefined
+    return { ok: false, reason: `${resource} is recorded as a self-hosted runner, and ${refusal} (sf ci machine join ${resource} --as executor)` }
+  },
+  // no other resource takes what a machine of this kind refused: the owner decides, and nothing is moved without saying so
+  targets: () => []
+}
+
 /** The hard constraints, in the order their reasons are looked at first. */
-export const CI_CONSTRAINTS: readonly PlacementConstraint[] = [forkPrPublic, secretsTrusted, platformMatch]
+export const CI_CONSTRAINTS: readonly PlacementConstraint[] = [forkPrPublic, secretsTrusted, platformMatch, runnerLimits]
 
 /** The ids of the hard constraints, as `sf ci placement` names them. */
 export const CI_CONSTRAINT_IDS: readonly string[] = CI_CONSTRAINTS.map((constraint) => constraint.id)

@@ -21,6 +21,10 @@ const machine = (extra: Record<string, unknown> = {}) => ({ label: 'mac-mini', p
 const onMachine = (extra: Record<string, unknown> = {}, placement: Record<string, unknown> = {}) => ({
   ci: { resources: { github: {}, local: {}, machines: [machine(extra)] }, placement: { prReady: 'mac-mini', ...placement } }
 })
+/** A self-hosted runner is a Linux machine (#1423): a Mac or a Windows machine recorded as one takes no work, so the runner of these tests is not one. */
+const onRunner = () => ({
+  ci: { resources: { github: {}, local: {}, machines: [{ label: 'build-box', platform: 'linux', arch: 'x64', trusted: true, via: 'runner' }] }, placement: { prReady: 'build-box' } }
+})
 
 describe('the placement block of the AI testing status (#1418)', () => {
   let root: string
@@ -115,9 +119,9 @@ describe('the placement block of the AI testing status (#1418)', () => {
     })
 
     it('says for a machine registered as a runner that the forge starts it, and names the machine', () => {
-      const text = flat(render(onMachine({ via: 'runner' })))
-      expect(text).toContain('6. **Wait for the pull-request-ready check on `mac-mini`** before marking the PR ready')
-      expect(text).toContain('`mac-mini`, a self-hosted runner of the repository, where GitHub starts it (`ci.placement.prReady`: `mac-mini`')
+      const text = flat(render(onRunner()))
+      expect(text).toContain('6. **Wait for the pull-request-ready check on `build-box`** before marking the PR ready')
+      expect(text).toContain('`build-box`, a self-hosted runner of the repository, where GitHub starts it (`ci.placement.prReady`: `build-box`')
       expect(text).toContain('run no local pipeline for it')
     })
   })
