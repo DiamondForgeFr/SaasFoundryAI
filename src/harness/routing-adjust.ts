@@ -14,6 +14,7 @@ import {
   type RoutingProvider,
   type TaskKind
 } from './routing-grid'
+import { candidateId, DECLARED_VERSIONS, runCandidateId, sameLadderCandidate, versionResolverOf, type VersionResolver } from './routing-versions'
 import { ExactRational, exactCostEvidence } from '../execution/exact-cost'
 
 /**
@@ -43,6 +44,12 @@ import { ExactRational, exactCostEvidence } from '../execution/exact-cost'
  *
  * Only decisive runs count: rated, recorded by a host hook (a run recorded by hand asks nothing of the
  * routing), and, for a descent, only the runs the routing itself offered as a trial.
+ *
+ * A tier can name a **family alias** (`sonnet`) instead of a version (#1517, FR-AEX-017): the host runs the latest release of it. A candidate is
+ * then keyed by the **version** its latest attributed run resolved to, at its effort, so a newer version starts an empty window and escalation,
+ * de-escalation and trials read only that window; the older version's runs stay in the ledger and the reports. A run whose host reported no
+ * version counts in no window. A run recorded under a pinned id is a run of that version of its family, so changing a tier from the pinned
+ * id to its alias starts no window, no trial, no adoption and no move (`routing-versions.ts`).
  */
 
 // --- statistics ---------------------------------------------------------------------------------------
@@ -63,17 +70,9 @@ export interface WindowStats {
   runIds: string[]
 }
 
-/** The same model under its dated snapshot is the same candidate. */
-const modelKey = (model: string): string => model.replace(/[-@]\d{8}$/, '')
-export const candidateId = (candidate: { model: string; effort: string }): string => `${modelKey(candidate.model)}/${candidate.effort}`
-
-/** The candidate a run recorded; one that recorded nothing falls back to what its tier runs now. */
-export function runCandidateId(run: LedgerRun, shared: RoutingOverrides | undefined): string | undefined {
-  const fallback = resolveTierCandidate(run.tier, run.provider, shared)
-  const model = run.candidate.model ?? fallback?.model
-  const effort = run.candidate.effort ?? fallback?.effort
-  return model && effort ? candidateId({ model, effort }) : undefined
-}
+// The key a candidate's statistics follow, and the candidate a run belongs to, are in `routing-versions` (#1517): a tier that names a family
+// alias is keyed by the version its latest run resolved to, a run by the exact version it ran. For a tier that pins a model nothing differs.
+export { candidateId, runCandidateId }
 
 /** Nearest-rank percentile of an already sorted list. */
 export function nearestRank<T>(sorted: readonly T[], quantile: number): T | null {
@@ -119,41 +118,51 @@ export const formatCost = (cost: ExactRational | null): string | null => (cost ?
 
 export interface Rung {
   tier: string
+  /** The candidate the tier names: a pinned model, or a family alias. The grid's exclusions are judged on it. */
   candidate: RoutingCandidate
+  /** The key its statistics follow: `<exact version>/<effort>`, the version a family alias resolved to being the one its latest run ran. */
   id: string
 }
 
-const rungOf = (tier: string, candidate: RoutingCandidate): Rung => ({ tier, candidate, id: candidateId(candidate) })
+const rungOf = (tier: string, candidate: RoutingCandidate, provider: RoutingProvider, versions: VersionResolver): Rung => ({ tier, candidate, id: versions.candidateId(provider, candidate) })
 
 /**
  * The next different candidate above or below a tier on the ladder. Tiers that share a candidate (the
  * Codex tiers mostly do) are one rung. Going down, the grid's exclusion for the kind is a hard floor:
  * the first different candidate being excluded ends the descent. Going up, an excluded candidate is skipped.
+ * Two tiers whose candidates resolve to one version at one effort are one rung too, whether they pin it or name its family (#1517).
  */
-export function nextRung(direction: 'up' | 'down', tier: string, kind: TaskKind, provider: RoutingProvider, shared: RoutingOverrides | undefined): Rung | undefined {
+export function nextRung(
+  direction: 'up' | 'down',
+  tier: string,
+  kind: TaskKind,
+  provider: RoutingProvider,
+  shared: RoutingOverrides | undefined,
+  versions: VersionResolver = DECLARED_VERSIONS
+): Rung | undefined {
   const rank = tierRank(tier)
   const here = resolveTierCandidate(tier, provider, shared)
   if (rank < 0 || !here) return undefined
-  const hereId = candidateId(here)
+  const hereId = versions.candidateId(provider, here)
   for (let index = rank + (direction === 'up' ? 1 : -1); index >= 0 && index < TIER_LADDER.length; index += direction === 'up' ? 1 : -1) {
     const candidate = resolveTierCandidate(TIER_LADDER[index], provider, shared)
-    if (!candidate || candidateId(candidate) === hereId) continue
+    if (!candidate || versions.candidateId(provider, candidate) === hereId) continue
     if (isCandidateExcluded(kind, provider, candidate)) {
       if (direction === 'down') return undefined
       continue
     }
-    return rungOf(TIER_LADDER[index], candidate)
+    return rungOf(TIER_LADDER[index], candidate, provider, versions)
   }
   return undefined
 }
 
 /** Every different candidate of the ladder from the lightest to the strongest that the kind may use, one rung each. */
-export function ladderRungs(kind: TaskKind, provider: RoutingProvider, shared: RoutingOverrides | undefined): Rung[] {
+export function ladderRungs(kind: TaskKind, provider: RoutingProvider, shared: RoutingOverrides | undefined, versions: VersionResolver = DECLARED_VERSIONS): Rung[] {
   const rungs: Rung[] = []
   for (const tier of TIER_LADDER) {
     const candidate = resolveTierCandidate(tier, provider, shared)
     if (!candidate || isCandidateExcluded(kind, provider, candidate)) continue
-    const rung = rungOf(tier, candidate)
+    const rung = rungOf(tier, candidate, provider, versions)
     if (!rungs.some((seen) => seen.id === rung.id)) rungs.push(rung)
   }
   return rungs
@@ -290,11 +299,14 @@ function evidenceOf(rule: string, from: Rung, to: Rung, window: WindowStats, ex:
   }
 }
 
-/** Whether a tier's candidate appeared after the adjustment first looked at the ladder and has not been adopted yet. */
+/**
+ * Whether a tier's candidate appeared after the adjustment first looked at the ladder and has not been adopted yet. The memory compares
+ * candidates the way `sameLadderCandidate` does: a tier that pinned a version and now names its family runs the candidate it ran (#1517).
+ */
 export function isNewCandidate(local: LocalRouting, provider: RoutingProvider, tier: string, shared: RoutingOverrides | undefined, now: Date): boolean {
   const entry = local.ladders[provider]?.[tier]
   const candidate = resolveTierCandidate(tier, provider, shared)
-  if (!entry || entry.status !== 'new' || !candidate || entry.candidate !== candidateId(candidate)) return false
+  if (!entry || entry.status !== 'new' || !candidate || !sameLadderCandidate(entry.candidate, candidate)) return false
   return now.getTime() - Date.parse(entry.since) < NEW_CANDIDATE_DAYS * DAY_MS
 }
 
@@ -320,9 +332,11 @@ export function evaluateKind(kind: TaskKind, provider: RoutingProvider, ctx: Adj
   if (ctx.shared?.kinds?.[kind]) return hold(kind, provider, tier, 'developer-override')
   if (!ctx.policy.enabled) return hold(kind, provider, tier, 'disabled')
   if (tierRank(tier) < 0) return hold(kind, provider, tier, 'tier-not-on-ladder')
-  const here = rungOf(tier, route.candidate)
+  // The tier's current version is the one its latest attributed run resolved to, at its effort: its window holds that version's runs only.
+  const versions = versionResolverOf(ctx.runs, ctx.shared)
+  const here = rungOf(tier, route.candidate, provider, versions)
   const policy = ctx.policy
-  const rungs = ladderRungs(kind, provider, ctx.shared)
+  const rungs = ladderRungs(kind, provider, ctx.shared, versions)
   const hereWindow = stats(ctx, kind, provider, here.id, { fresh: true })
   // The expected costs of every rung, the routed one over its own window since the evidence started.
   const costs = featureCosts(rungs, (rung) => (rung.id === here.id ? hereWindow : stats(ctx, kind, provider, rung.id, { fresh: false })))
@@ -330,7 +344,7 @@ export function evaluateKind(kind: TaskKind, provider: RoutingProvider, ctx: Adj
   // Escalate: the failures of the candidate the kind runs on since the evidence started. One rung, whatever the cost.
   const recent = stats(ctx, kind, provider, here.id, { fresh: true, limit: policy.escalateOf })
   if (recent.failures >= policy.escalateFailures) {
-    const up = nextRung('up', tier, kind, provider, ctx.shared)
+    const up = nextRung('up', tier, kind, provider, ctx.shared, versions)
     if (!up) return hold(kind, provider, tier, 'top-of-ladder')
     const upHistory = stats(ctx, kind, provider, up.id, { fresh: false })
     const slow = policy.maxDurationMs !== null && upHistory.durationP95Ms !== null && upHistory.durationP95Ms > policy.maxDurationMs
@@ -349,7 +363,7 @@ export function evaluateKind(kind: TaskKind, provider: RoutingProvider, ctx: Adj
   }
 
   // De-escalate: the cheaper tier, tried on a bounded sample the routing offered, has kept succeeding.
-  const down = nextRung('down', tier, kind, provider, ctx.shared)
+  const down = nextRung('down', tier, kind, provider, ctx.shared, versions)
   if (down) {
     const trial = stats(ctx, kind, provider, down.id, { fresh: true, trialOnly: true })
     if (trial.rated > 0 && proven(policy, trial)) {
@@ -379,11 +393,11 @@ export function evaluateKind(kind: TaskKind, provider: RoutingProvider, ctx: Adj
   }
 
   // Adopt a new stronger candidate: it was tried within the share and delivers the work for less, failures included.
-  const up = nextRung('up', tier, kind, provider, ctx.shared)
+  const up = nextRung('up', tier, kind, provider, ctx.shared, versions)
   if (up && isNewCandidate(ctx.local, provider, up.tier, ctx.shared, ctx.now)) {
     const trial = stats(ctx, kind, provider, up.id, { fresh: true, trialOnly: true })
     if (trial.rated > 0 && proven(policy, trial) && hereWindow.rated) {
-      const above = nextRung('up', up.tier, kind, provider, ctx.shared)
+      const above = nextRung('up', up.tier, kind, provider, ctx.shared, versions)
       const aboveCost = above ? (costs.get(above.id) ?? null) : null
       const ex = costs.get(here.id) ?? null
       const eu = expectedFeatureCost(trial, aboveCost)
@@ -436,7 +450,8 @@ export function selectTrial(kind: TaskKind, provider: RoutingProvider, ctx: Adju
   const route = resolveRoute(kind, provider, ctx.shared, autoKindsFor(ctx.local, provider))
   const policy = ctx.policy
   if (!policy.enabled || ctx.shared?.kinds?.[kind] || tierRank(route.tier) < 0) return undefined
-  const here = candidateId(route.candidate)
+  const versions = versionResolverOf(ctx.runs, ctx.shared)
+  const here = versions.candidateId(provider, route.candidate)
   if (stats(ctx, kind, provider, here, { fresh: true, limit: policy.escalateOf }).failures >= policy.escalateFailures) return undefined
   const cutoff = ctx.now.getTime() - policy.trialCooldownDays * DAY_MS
   const eligible = (rung: Rung, direction: 'down' | 'up'): boolean => {
@@ -450,8 +465,8 @@ export function selectTrial(kind: TaskKind, provider: RoutingProvider, ctx: Adju
     if (failedRecently) return false
     return !proven(policy, stats(ctx, kind, provider, rung.id, { fresh: true, trialOnly: true }))
   }
-  const up = nextRung('up', route.tier, kind, provider, ctx.shared)
-  const down = nextRung('down', route.tier, kind, provider, ctx.shared)
+  const up = nextRung('up', route.tier, kind, provider, ctx.shared, versions)
+  const down = nextRung('down', route.tier, kind, provider, ctx.shared, versions)
   // A new stronger candidate is tried first: it is the one nobody has measured.
   const pick: { rung: Rung; direction: 'down' | 'up' } | undefined =
     up && isNewCandidate(ctx.local, provider, up.tier, ctx.shared, ctx.now) && eligible(up, 'up')
@@ -496,10 +511,11 @@ export function reconcileLadders(local: LocalRouting, shared: RoutingOverrides |
     for (const tier of TIER_LADDER) {
       const candidate = resolveTierCandidate(tier, provider, shared)
       if (!candidate) continue
-      const id = candidateId(candidate)
       const entry = known?.[tier]
-      if (entry?.candidate === id) continue
-      next[tier] = { candidate: id, since: at, status: known ? 'new' : 'accepted' }
+      // The memory is left as it is when the tier runs the candidate it ran, however it is spelled now (#1517): a tier that pinned a version and
+      // names its family was not given a new candidate, and nothing is rewritten, so the entry (its status and its date) keeps meaning what it did.
+      if (entry && sameLadderCandidate(entry.candidate, candidate)) continue
+      next[tier] = { candidate: candidateId(candidate), since: at, status: known ? 'new' : 'accepted' }
       changed = true
     }
     if (changed) ladders = { ...ladders, [provider]: next }

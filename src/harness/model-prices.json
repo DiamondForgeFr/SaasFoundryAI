@@ -5,6 +5,7 @@
   "per": 1000000,
   "models": {
     "claude-haiku-5-5": {
+      "family": "haiku",
       "input": "0.10",
       "output": "0.50",
       "longPrompt": { "abovePromptTokens": 100000, "input": "0.50", "output": "2.50" },
@@ -14,6 +15,7 @@
       "note": "A call whose prompt is over 100K tokens is charged at the long-prompt rates. Cache rates are derived from the input rate of the tier the call falls in."
     },
     "claude-sonnet-5-5": {
+      "family": "sonnet",
       "input": "2.00",
       "output": "10.00",
       "cacheRead": "0.10",
@@ -32,6 +34,7 @@
       "note": "Standard speed. Cache read is 0.05 times the input rate. Cache write derived from the input rate."
     },
     "claude-opus-5-5": {
+      "family": "opus",
       "input": "4.00",
       "output": "20.00",
       "cacheRead": "0.20",
