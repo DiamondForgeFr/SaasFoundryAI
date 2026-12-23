@@ -136,11 +136,22 @@ describe('sf ci machine join in the documentation (#1420)', () => {
       expect(text).toContain('--as executor')
     })
 
-    it('says that a label GitHub gives to runners is refused, for a runner and for a new machine, and that one already recorded is warned of', () => {
-      const lending = flat(sectionOf(page, file.includes('/fr/') ? '## Prêter une machine' : '## Lending a machine'))
+    it('says that a label GitHub gives to runners is refused for a runner and only warned of by commit, and names the hosted labels as the page of GitHub lists them', () => {
+      const french = file.includes('/fr/')
+      const lending = flat(sectionOf(page, french ? '## Prêter une machine' : '## Lending a machine'))
       for (const text of [flat(section), lending]) {
-        for (const label of ['`linux`', '`x64`', '`ubuntu-latest`', '`self-hosted`']) expect(text).toContain(label)
+        for (const label of ['`linux`', '`x64`', '`ubuntu-latest`', '`self-hosted`', '`macos-15`', '`windows-2025`']) expect(text).toContain(label)
+        // not a pattern of names: `ubuntu-*` would read as refusing `ubuntu-box`
+        for (const pattern of ['`ubuntu-*`', '`macos-*`', '`windows-*`']) expect(text).not.toContain(pattern)
+        // what the rule does not include: an ordinary name that only starts like a hosted one
+        expect(text).toContain('`macos-mini`')
       }
+      // the source of the list is linked where the rule is stated; the lending section holds no address but the documentation ones (ci-machine-docs.spec.ts)
+      expect(flat(section)).toContain('https://docs.github.com/en/actions/reference/runners/github-hosted-runners')
+      expect(lending).not.toContain('https://docs.github.com')
+      // `commit` cannot know how the machine is driven: it warns, for a new machine as for a recorded one, and refuses nothing
+      expect(lending).toContain(french ? 'avertit' : 'warns')
+      expect(lending).not.toMatch(french ? /refuse (un|ce) label[^.]*nouvelle machine/ : /is refused for a new machine/)
     })
 
     it('says that the kit takes the token out of the environment at once, and stops when a variable of the runner is set', () => {

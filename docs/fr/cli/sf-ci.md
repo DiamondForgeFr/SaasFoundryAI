@@ -520,10 +520,12 @@ options, qui l'emportent.
   proposition ne la précède, `--dry-run` et `--from-analysis` compris.
 - **Un bloc `ci` qui n'est pas valide n'est jamais écrit.** Un bloc qui signale un problème, ou qui a changé depuis l'aperçu, arrête la commande : corrigez-le, puis relancez-la. Un mot après le label,
   ou après `--`, est refusé (sortie `1`) et n'écrit rien.
-- **Un label que GitHub donne déjà aux runners est refusé pour une nouvelle machine.** `self-hosted`, `linux`, `macos`, `windows`, `x64`, `x86`, `arm`, `arm64` et les noms des runners hébergés par
-  GitHub (`ubuntu-*`, `macos-*`, `windows-*`, comme `ubuntu-latest`) sont refusés quelle que soit la casse (sortie `1`, rien d'écrit), parce qu'un workflow demande un runner auto-hébergé par son label
-  et que tous les autres runners les portent aussi (voir [Rejoindre la CI](#rejoindre-la-ci)). Une machine déjà enregistrée sous l'un d'eux n'est pas refusée : elle est mise à jour, avec un
-  avertissement que `join` et `sf ci generate` ne l'utiliseront pas comme runner.
+- **Un label que GitHub donne déjà aux runners vaut un avertissement.** `commit` enregistre un engagement et jamais la façon dont la machine est pilotée : il ne peut donc pas savoir si la machine sera
+  enregistrée comme runner ou seulement pilotée par un exécuteur, et il ne refuse rien. Il avertit, pour une nouvelle machine comme pour une machine déjà enregistrée, quand le label est l'un de ceux
+  que GitHub donne à tout runner auto-hébergé (`self-hosted`, `linux`, `macos`, `windows`, `x64`, `x86`, `arm`, `arm64`) ou le nom d'un runner hébergé par GitHub (`ubuntu-latest`, `macos-15`,
+  `windows-2025` et les autres de la liste des runners hébergés par GitHub, dont le lien est sous [Rejoindre la CI](#rejoindre-la-ci)), quelle que soit la casse. Une telle machine ne peut être pilotée
+  que par un exécuteur, car `sf ci machine join --as runner` et `sf ci generate` refusent le label ; pour la piloter comme runner, enregistrez-la sous un label bien à vous. Un nom qui commence
+  seulement comme l'un d'eux, tel que `macos-mini` ou `ubuntu-box`, est un label ordinaire et n'avertit pas.
 
 ```bash
 sf ci machine commit mac-mini --from-analysis --window "mon-fri 20:00-07:00" --timezone Europe/Paris --protect blog:800 --site-url blog=https://example.com/health --not-trusted --yes
@@ -591,11 +593,12 @@ sf ci machine join <label> --as runner|executor [--yes] [--dry-run] [--json]
   changerait ce qui est enregistré sans un mot dans le script que vous avez lu, donc le kit s'arrête quand l'une d'elles est définie, nomme la variable et ne dit jamais ce qu'elle contient. Retirez-la
   (`unset`) et relancez le kit.
 - **Un label que GitHub donne déjà aux runners est refusé.** GitHub donne à tout runner auto-hébergé les labels `self-hosted`, son système (`linux`, `macos`, `windows`) et son architecture (`x64`,
-  `x86`, `arm`, `arm64`), et nomme ses propres runners `ubuntu-*`, `macos-*` et `windows-*` (`ubuntu-latest`). Un job demande chacun des labels qu'il nomme : une machine enregistrée sous `linux` est
-  donc choisie aussi par tous les autres runners Linux, et le travail de `[self-hosted, linux]` pourrait aller sur une machine qui n'est pas celle que vous avez prêtée. `--as runner` refuse un tel
-  label (sortie `2`, quelle que soit la casse : `Linux` comme `linux`) avant de rien lire, et `sf ci generate` refuse d'écrire un `runs-on` qui en porte un. `sf ci machine commit` le refuse pour une
-  nouvelle machine (sortie `1`) et se contente d'avertir pour une machine déjà enregistrée sous ce label, de sorte qu'un manifeste reste lisible et que la machine peut encore être pilotée par un
-  exécuteur. `--as executor` l'accepte : le label n'y est qu'un nom.
+  `x86`, `arm`, `arm64`), et nomme les runners qu'il héberge `ubuntu-latest`, `macos-15`, `windows-2025` et ainsi de suite (les runners standard, avec leurs formes `-arm`, `-intel`, `-large` et
+  `-xlarge`, comme [la liste de GitHub](https://docs.github.com/en/actions/reference/runners/github-hosted-runners) les donne). Un job demande chacun des labels qu'il nomme : une machine enregistrée
+  sous `linux` est donc choisie aussi par tous les autres runners Linux, et le travail de `[self-hosted, linux]` pourrait aller sur une machine qui n'est pas celle que vous avez prêtée. `--as runner`
+  refuse un tel label (sortie `2`, quelle que soit la casse : `Linux` comme `linux`) avant de rien lire, et `sf ci generate` refuse d'écrire un `runs-on` qui en porte un. `sf ci machine commit` se
+  contente de l'avertir, puisqu'il ne peut pas savoir que la machine sera un runner, de sorte qu'un manifeste reste lisible. `--as executor` l'accepte : le label n'y est qu'un nom. Un nom qui commence
+  seulement comme l'un d'eux (`macos-mini`, `ubuntu-box`, `windows-laptop`) est un label ordinaire, bien à vous, et rien n'est refusé.
 - **Un runner reste enregistré tant que vous ne le retirez pas.** Enregistrer la machine comme celle d'un exécuteur change le manifeste et ne retire rien de GitHub : un runner que le kit a enregistré
   continue de prendre les jobs qui nomment son label. Retirez-le **avant** de rendre le dépôt public (un runner resté enregistré sur un dépôt public exécute le code des pull requests de n'importe quel
   fork). Sur la machine, dans `actions-runner-<label>` de votre dossier personnel : `./svc.sh stop`, puis `./svc.sh uninstall` si vous avez installé son service (avec `sudo` sous Linux), puis

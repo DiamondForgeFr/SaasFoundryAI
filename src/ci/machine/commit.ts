@@ -306,18 +306,6 @@ export async function runMachineCommit(params: { root: string; label: string; op
     )
   }
   const existing = machineIn(early, label)
-  // `runs-on: [self-hosted, linux]` goes to any self-hosted runner that has the label, and GitHub gives `linux`, `x64`... to every one of them: a NEW machine is
-  // not recorded under such a label (#1420). One that is already recorded under it is warned of below and never refused, so that a manifest stays readable and
-  // its commitment can still be edited. The label that was typed is not said back: nothing is recorded under it, and a mistyped secret is not echoed
-  if (existing === undefined) {
-    const reserved = githubRunnerLabelProblem(label)
-    if (reserved !== undefined) {
-      throw bad(
-        `the machine cannot be recorded: ${reserved}.`,
-        'Choose a label of your own, a name such as mac-mini or build-box: the label is what a workflow asks a self-hosted runner for, so it must be one that only this machine has.'
-      )
-    }
-  }
 
   // what the last analysis proposed, when the developer asks for it
   let analysis: StoredAnalysis | undefined
@@ -421,10 +409,14 @@ export async function runMachineCommit(params: { root: string; label: string; op
   for (const [word, { key }] of Object.entries(CLEARABLE)) {
     if (flags.clear.has(key) && sources.find((entry) => entry.field === key)?.replaces === null) notes.push(`Nothing to clear for ${word}: no value is recorded for it.`)
   }
-  const reservedLabel = existing === undefined ? undefined : githubRunnerLabelProblem(existing.label, existing.label)
-  if (existing !== undefined && reservedLabel !== undefined) {
+  // `runs-on: [self-hosted, linux]` goes to any self-hosted runner that has the label, and GitHub gives `linux`, `x64`... to every one of them (#1420). `commit`
+  // records a commitment and never how the machine is driven, so it cannot know whether this machine is meant for an executor only (where the label is a name and
+  // nothing else): it warns, for a new machine as for one that is recorded, and refuses nothing, so that a manifest stays readable and a commitment can be edited.
+  // `sf ci machine join --as runner` and `sf ci generate` are where such a label is refused. The label is recorded by this very command, so it may be said
+  const reservedLabel = githubRunnerLabelProblem(next.label, next.label)
+  if (reservedLabel !== undefined) {
     notes.push(
-      `Note: ${reservedLabel}. sf ci machine join and sf ci generate refuse it as a self-hosted runner, so until it is recorded under a label of your own this machine can only be driven by an executor (sf ci machine join ${existing.label} --as executor).`
+      `Warning: ${reservedLabel}. sf ci machine join and sf ci generate refuse it as a self-hosted runner, so this machine can only be driven by an executor (sf ci machine join ${next.label} --as executor). To drive it as a runner, record it under a label of your own (sf ci machine commit <label>, a name such as mac-mini or build-box).`
     )
   }
   const addresses = Object.keys(local?.sites ?? {})

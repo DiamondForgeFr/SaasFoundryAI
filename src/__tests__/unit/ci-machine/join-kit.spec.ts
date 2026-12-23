@@ -75,6 +75,16 @@ describe('the runner kit (#1420)', () => {
       }
     })
 
+    // ksh93 predefines aliases (`stop` is `kill -STOP`, and there are `type`, `r`, `history`...), and an alias is expanded before a function of the same name is
+    // looked up: a kit that defined `stop` would send its messages to kill, and still fail, garbled
+    it('names every function it defines with a prefix that no shell predefines, and calls only those', () => {
+      const script = render()
+      const defined = [...script.matchAll(/^([A-Za-z_][A-Za-z0-9_]*)\(\) \{/gm)].map((match) => match[1])
+      expect(defined).toEqual(expect.arrayContaining(['kit_say', 'kit_stop']))
+      for (const name of defined) expect(name).toMatch(/^kit_/)
+      expect(script).not.toMatch(/(^|[\s|&;)])(say|stop) +['"]/m)
+    })
+
     it('matches the kit that was reviewed, for a Mac and for a Linux machine', () => {
       expect(render(base)).toBe(golden('runner-kit-macos-arm64.sh'))
       expect(render(linux)).toBe(golden('runner-kit-linux-x64.sh'))
@@ -155,7 +165,7 @@ describe('the runner kit (#1420)', () => {
       expect(code.join('\n')).not.toMatch(/--token\b/)
       const registration = code.filter((line) => line.includes('./config.sh --unattended'))
       expect(registration).toHaveLength(1)
-      expect(registration[0]).toMatch(/^\s*ACTIONS_RUNNER_INPUT_TOKEN="\$token" \.\/config\.sh --unattended --url "\$kit_repo_url" --name "\$KIT_LABEL" --labels "\$KIT_LABEL" \|\| stop /)
+      expect(registration[0]).toMatch(/^\s*ACTIONS_RUNNER_INPUT_TOKEN="\$token" \.\/config\.sh --unattended --url "\$kit_repo_url" --name "\$KIT_LABEL" --labels "\$KIT_LABEL" \|\| kit_stop /)
     })
 
     it('is never written out: no line that prints, logs, exports or stores it expands it', () => {
@@ -164,7 +174,7 @@ describe('the runner kit (#1420)', () => {
       expect(expanding.length).toBeGreaterThan(0)
       for (const line of expanding) {
         // the text a printing command is given, and the target of a redirection, come after the command word
-        expect(line).not.toMatch(/\b(?:say|stop|printf|echo|cat|tee|logger)\b[^\n]*\$\{?#?(?:token|SF_RUNNER_TOKEN)\b/)
+        expect(line).not.toMatch(/\b(?:kit_say|kit_stop|say|stop|printf|echo|cat|tee|logger)\b[^\n]*\$\{?#?(?:token|SF_RUNNER_TOKEN)\b/)
         // `export` as a command (the word also appears in the text that tells the developer how to set the variable)
         expect(line).not.toMatch(/(?:^\s*|[;&|]\s*)export\b|>>?\s*\S|\bset\s+-x\b|\btrap\b|\beval\b/)
       }
@@ -175,7 +185,7 @@ describe('the runner kit (#1420)', () => {
       const check = text.indexOf('token=${SF_RUNNER_TOKEN:-}')
       expect(check).toBeGreaterThan(-1)
       expect(check).toBeLessThan(text.indexOf('curl'))
-      expect(text).toMatch(/\*\[!A-Za-z0-9._~\+\/=-\]\*\) stop (["'])[^$"']*\1 ;;/)
+      expect(text).toMatch(/\*\[!A-Za-z0-9._~\+\/=-\]\*\) kit_stop (["'])[^$"']*\1 ;;/)
     })
 
     // L1 of the review: the variable is exported to every program started from the shell it was set in. The kit copies it, unsets the variable on the next line,
@@ -186,7 +196,9 @@ describe('the runner kit (#1420)', () => {
       expect(copy).toBeGreaterThan(-1)
       expect(lines[copy - 1]).toBe('unset token')
       expect(lines[copy + 1]).toBe('unset SF_RUNNER_TOKEN')
-      const firstProgram = lines.findIndex((line) => /\$\(|\|\||\bcurl\b|\bid\b|\buname\b|\btar\b|\bmktemp\b|\benv\b|\bsed\b/.test(line) && !line.startsWith('stop()') && !line.startsWith('say()'))
+      const firstProgram = lines.findIndex(
+        (line) => /\$\(|\|\||\bcurl\b|\bid\b|\buname\b|\btar\b|\bmktemp\b|\benv\b|\bsed\b/.test(line) && !line.startsWith('kit_stop()') && !line.startsWith('kit_say()')
+      )
       expect(firstProgram).toBeGreaterThan(copy + 1)
     })
 
@@ -210,7 +222,7 @@ describe('the runner kit (#1420)', () => {
       expect(check).toBeGreaterThan(-1)
       expect(check).toBeLessThan(text.indexOf('[ -n "$token" ]'))
       // what the message expands is the list of names that the check built (`$*` of its positional parameters), and nothing that holds a value
-      expect(text).toMatch(/if \[ -n "\$kit_inputs" \]; then\n {2}set -- \$kit_inputs\n {2}stop "[^"$]*: \$\*\.[^"$]*unset it[^"$]*"\nfi/)
+      expect(text).toMatch(/if \[ -n "\$kit_inputs" \]; then\n {2}set -- \$kit_inputs\n {2}kit_stop "[^"$]*: \$\*\.[^"$]*unset it[^"$]*"\nfi/)
     })
 
     it('registers with the options the script names, and no other: the registration line sets one variable of the runner, the token', () => {
@@ -294,7 +306,7 @@ describe('the runner kit (#1420)', () => {
     })
 
     it('never runs the removal, and never takes a removal token as an argument or a value', () => {
-      const code = script.split('\n').filter((line) => !line.trimStart().startsWith('#') && !line.trimStart().startsWith('say '))
+      const code = script.split('\n').filter((line) => !line.trimStart().startsWith('#') && !line.trimStart().startsWith('kit_say '))
       expect(code.join('\n')).not.toMatch(/config\.sh remove|svc\.sh (?:stop|uninstall)/)
       expect(script).not.toMatch(/--token/)
     })
@@ -312,7 +324,7 @@ describe('the runner kit (#1420)', () => {
       expect(script).toContain('./svc.sh install')
       expect(script).toContain('sudo ./svc.sh install')
       // on a Mac the service is the user's own and the runner refuses sudo
-      expect(script).toMatch(/\n\s+say '  \.\/svc\.sh install'/)
+      expect(script).toMatch(/\n\s+kit_say '  \.\/svc\.sh install'/)
     })
   })
 
@@ -337,7 +349,7 @@ describe('the runner kit (#1420)', () => {
     })
 
     // M2 of the review: `runs-on: [self-hosted, linux]` is satisfied by every Linux runner, so a machine registered under it could be sent work that is not its own
-    it.each(['linux', 'Linux', 'self-hosted', 'macOS', 'windows', 'x64', 'x86', 'arm', 'arm64', 'ubuntu-latest', 'macos-15', 'Windows-2025', 'ubuntu-24-04-arm'])(
+    it.each(['linux', 'Linux', 'self-hosted', 'macOS', 'windows', 'x64', 'x86', 'arm', 'arm64', 'ubuntu-latest', 'macos-15', 'Windows-2025', 'macos-latest', 'xcode-27'])(
       'refuses the label %s: GitHub gives it to runners, so it does not tell this machine from the others',
       (label) => {
         expect(attempt({ label })).toThrow(KitError)
@@ -345,9 +357,12 @@ describe('the runner kit (#1420)', () => {
       }
     )
 
-    it.each(['linux-box', 'build-linux', 'mini-arm', 'ubuntu', 'macos_15', 'x64box'])('renders the kit for %s, which merely holds such a word', (label) => {
-      expect(render({ label })).toContain(`KIT_LABEL='${label}'`)
-    })
+    it.each(['linux-box', 'build-linux', 'mini-arm', 'ubuntu', 'macos_15', 'x64box', 'macos-mini', 'ubuntu-box', 'windows-laptop', 'ubuntu-24-04-arm'])(
+      'renders the kit for %s, which merely starts like a name of GitHub',
+      (label) => {
+        expect(render({ label })).toContain(`KIT_LABEL='${label}'`)
+      }
+    )
 
     it('refuses a platform the kit does not cover, and an architecture it does not know', () => {
       expect(attempt({ platform: 'windows' as never })).toThrow(KitError)
@@ -411,9 +426,9 @@ describe('the runner kit (#1420)', () => {
 
   describe('the seam for the limits of the commitment', () => {
     it('renders a section built from validated values between the registration and the last words, and nowhere else', () => {
-      const script = render({ limits: { title: 'System limits', script: "say 'limits go here'" } })
+      const script = render({ limits: { title: 'System limits', script: "kit_say 'limits go here'" } })
       const registration = script.indexOf('./config.sh')
-      const section = script.indexOf("say 'limits go here'")
+      const section = script.indexOf("kit_say 'limits go here'")
       const closing = script.indexOf('The runner is registered')
       expect(registration).toBeGreaterThan(-1)
       expect(section).toBeGreaterThan(registration)
@@ -426,7 +441,7 @@ describe('the runner kit (#1420)', () => {
     })
 
     it('refuses a section that holds a character that moves a terminal, or a title that is not one line', () => {
-      expect(() => render({ limits: { title: 'x', script: "say 'a\u202eb'" } })).toThrow(KitError)
+      expect(() => render({ limits: { title: 'x', script: "kit_say 'a\u202eb'" } })).toThrow(KitError)
       expect(() => render({ limits: { title: 'two\nlines', script: 'true' } })).toThrow(KitError)
       expect(() => render({ limits: { title: 'x', script: 'a\u0000b' } })).toThrow(KitError)
     })

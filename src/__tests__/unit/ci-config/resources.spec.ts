@@ -70,21 +70,77 @@ describe('the labels GitHub gives to runners (#1420)', () => {
     }
   })
 
-  it.each(['ubuntu-latest', 'ubuntu-24-04-arm', 'ubuntu-slim', 'macos-15', 'macos-latest', 'windows-2025', 'windows-11-arm', 'Ubuntu-22', 'MACOS-26', 'ubuntu-x'])(
-    'is the name of a GitHub-hosted runner: %s',
-    (label) => {
-      expect(githubRunnerLabelKind(label)).toBe('hosted')
-      expect(isGithubRunnerLabel(label)).toBe(true)
-    }
-  )
+  // The labels of the runners GitHub hosts, as the page "GitHub-hosted runners" lists them (Supported runners and hardware resources) and as the page "Larger
+  // runners" lists the macOS ones. A machine label never holds a dot, so the dotted versions are no label of a machine; the rule is about the names themselves.
+  it.each([
+    'ubuntu-latest',
+    'ubuntu-slim',
+    'ubuntu-24.04',
+    'ubuntu-22.04',
+    'ubuntu-26.04',
+    'ubuntu-24.04-arm',
+    'ubuntu-22.04-arm',
+    'ubuntu-26.04-arm',
+    'windows-latest',
+    'windows-2025',
+    'windows-2022',
+    'windows-2025-vs2026',
+    'windows-11-arm',
+    'windows-11-vs2026-arm',
+    'macos-latest',
+    'macos-15',
+    'macos-26',
+    'macos-15-intel',
+    'macos-26-intel',
+    'macos-latest-large',
+    'macos-15-large',
+    'macos-26-large',
+    'macos-latest-xlarge',
+    'macos-15-xlarge',
+    'macos-26-xlarge',
+    'xcode-27',
+    'Ubuntu-Latest',
+    'MACOS-26',
+    'Windows-2025'
+  ])('is the name of a GitHub-hosted runner: %s', (label) => {
+    expect(githubRunnerLabelKind(label)).toBe('hosted')
+    expect(isGithubRunnerLabel(label)).toBe(true)
+  })
 
-  it.each(['mac-mini', 'builder', 'linux-box', 'build-linux', 'mini-arm', 'ubuntu', 'macos_15', 'x64box', 'selfhosted', 'self_hosted', 'arm-2', 'xcode-27', 'a1'])(
-    'is no label of GitHub: %s',
-    (label) => {
-      expect(githubRunnerLabelKind(label)).toBeUndefined()
-      expect(isGithubRunnerLabel(label)).toBe(false)
-    }
-  )
+  // a name that only starts like one: an ordinary name of a machine, which GitHub does not host and a job never asks GitHub for
+  it.each([
+    'mac-mini',
+    'builder',
+    'linux-box',
+    'build-linux',
+    'mini-arm',
+    'ubuntu',
+    'macos_15',
+    'x64box',
+    'selfhosted',
+    'self_hosted',
+    'arm-2',
+    'a1',
+    'macos-mini',
+    'ubuntu-box',
+    'windows-laptop',
+    'Windows-Laptop',
+    'macos-studio',
+    'ubuntu-24-04-arm',
+    'ubuntu-x',
+    'ubuntu-22',
+    'ubuntu-latest-box',
+    'windows-11',
+    'macos-15-box',
+    'macos-latest-intel',
+    'macos-27-mini',
+    'xcode-build',
+    'xcode'
+  ])('is no label of GitHub: %s', (label) => {
+    expect(githubRunnerLabelKind(label)).toBeUndefined()
+    expect(isGithubRunnerLabel(label)).toBe(false)
+    expect(githubRunnerLabelProblem(label, label)).toBeUndefined()
+  })
 
   it('says why in a sentence, and says the label only when it is asked to', () => {
     expect(githubRunnerLabelProblem('mac-mini')).toBeUndefined()
@@ -92,8 +148,7 @@ describe('the labels GitHub gives to runners (#1420)', () => {
       'this label is one that GitHub gives to every self-hosted runner (self-hosted, the system, the architecture): a job that asks for it can go to any self-hosted runner that has it, not to this machine alone'
     )
     expect(githubRunnerLabelProblem('ubuntu-latest', 'ubuntu-latest')).toContain('the label ubuntu-latest is the name of a runner that GitHub hosts')
-    // a label that was typed and is recorded nowhere is not said back
-    expect(githubRunnerLabelProblem('macos-ghp0123456789abcdef')).not.toContain('ghp0123456789abcdef')
+    expect(githubRunnerLabelProblem('Ubuntu-Latest')).not.toContain('Ubuntu-Latest')
   })
 
   it('leaves the reading of a manifest alone: a machine under such a label is read, and reports nothing', () => {

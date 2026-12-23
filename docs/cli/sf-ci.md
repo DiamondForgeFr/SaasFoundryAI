@@ -493,9 +493,11 @@ sites to protect). It builds the entry key by key, from what is already recorded
   pass `--terms-allow-ci`, after checking the terms of the host. It is the first thing checked: no preview and no proposal comes before it, `--dry-run` and `--from-analysis` included.
 - **A `ci` block that does not hold is never written to.** A block that reports an issue, or that changed since the preview, stops the command: fix it, then run it again. A word after the label, or
   after `--`, is refused (exit `1`) and writes nothing.
-- **A label that GitHub gives to runners is refused for a new machine.** `self-hosted`, `linux`, `macos`, `windows`, `x64`, `x86`, `arm`, `arm64` and the names of GitHub-hosted runners (`ubuntu-*`,
-  `macos-*`, `windows-*`, such as `ubuntu-latest`) are refused in any case (exit `1`, nothing written), because a workflow asks a self-hosted runner for its label and every other runner has them too
-  (see [Joining a machine](#joining-a-machine)). A machine already recorded under one is not refused: it is updated, with a warning that `join` and `sf ci generate` will not use it as a runner.
+- **A label that GitHub gives to runners gets a warning.** `commit` records a commitment and never how the machine is driven, so it cannot know whether the machine will be registered as a runner or
+  only driven by an executor, and it refuses nothing. It warns, for a new machine as for one already recorded, when the label is one that GitHub gives to every self-hosted runner (`self-hosted`,
+  `linux`, `macos`, `windows`, `x64`, `x86`, `arm`, `arm64`) or the name of a runner that GitHub hosts (`ubuntu-latest`, `macos-15`, `windows-2025` and the others of the list of GitHub-hosted runners,
+  linked under [Joining a machine](#joining-a-machine)), in any case. Such a machine can only be driven by an executor, because `sf ci machine join --as runner` and `sf ci generate` refuse the label;
+  to drive it as a runner, record it under a label of your own. A name that merely starts like one of them, such as `macos-mini` or `ubuntu-box`, is an ordinary label and gets no warning.
 
 ```bash
 sf ci machine commit mac-mini --from-analysis --window "mon-fri 20:00-07:00" --timezone Europe/Paris --protect blog:800 --site-url blog=https://example.com/health --not-trusted --yes
@@ -562,10 +564,12 @@ sf ci machine join <label> --as runner|executor [--yes] [--dry-run] [--json]
   from `ACTIONS_RUNNER_INPUT_<NAME>` variables, in any case (`REPLACE`, `URL`, `NAME`, `LABELS`...): one left in your environment would change what is registered without a word of it in the script you
   read, so the kit stops when one is set, names the variable, and never says what it holds. Unset it and run the kit again.
 - **A label that GitHub gives to runners is refused.** GitHub gives every self-hosted runner the labels `self-hosted`, its system (`linux`, `macos`, `windows`) and its architecture (`x64`, `x86`,
-  `arm`, `arm64`), and names its own runners `ubuntu-*`, `macos-*` and `windows-*` (`ubuntu-latest`). A job asks for every label it names, so a machine registered as `linux` is selected by every other
-  Linux runner too, and the work for `[self-hosted, linux]` could go to a machine that is not the one you lent. `--as runner` refuses such a label (exit `2`, in any case: `Linux` as well as `linux`)
-  before it reads anything, and `sf ci generate` refuses to write a `runs-on` with one. `sf ci machine commit` refuses it for a new machine (exit `1`) and only warns for a machine already recorded
-  under it, so a manifest stays readable and the machine can still be driven by an executor. `--as executor` accepts it: the label is only a name there.
+  `arm`, `arm64`), and it names the runners it hosts `ubuntu-latest`, `macos-15`, `windows-2025` and so on (the standard ones, with their `-arm`, `-intel`, `-large` and `-xlarge` forms, as
+  [the list of GitHub](https://docs.github.com/en/actions/reference/runners/github-hosted-runners) gives them). A job asks for every label it names, so a machine registered as `linux` is selected by
+  every other Linux runner too, and the work for `[self-hosted, linux]` could go to a machine that is not the one you lent. `--as runner` refuses such a label (exit `2`, in any case: `Linux` as well
+  as `linux`) before it reads anything, and `sf ci generate` refuses to write a `runs-on` with one. `sf ci machine commit` only warns of it, since it cannot know that the machine will be a runner, so
+  a manifest stays readable. `--as executor` accepts it: the label is only a name there. A name that merely starts like one of them (`macos-mini`, `ubuntu-box`, `windows-laptop`) is an ordinary label
+  of your own, and nothing is refused.
 - **A runner stays registered until you remove it.** Recording the machine as an executor's changes the manifest and removes nothing from GitHub: a runner that the kit registered keeps taking the jobs
   that name its label, and you must remove it **before** the repository goes public (a runner left registered on a public repository runs the code of the pull requests of any fork). On the machine, in
   `actions-runner-<label>` of your home folder: `./svc.sh stop`, then `./svc.sh uninstall` if you installed its service (with `sudo` on Linux), then `./config.sh remove`, which asks for a removal
