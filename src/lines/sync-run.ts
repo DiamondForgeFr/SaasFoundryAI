@@ -7,7 +7,7 @@ import { lineBefore, readDistance } from './distance'
 import { runGit } from './git-call'
 import { workflowCliMilestoneSource, type MilestoneSource } from './milestones'
 import { firstGithubRepository, ghApiIn, ghTimeoutFor, readProtection, type GhApi } from './protection'
-import { ghPullRequestSource, unsupportedPullRequestSource, type PullRequestRead, type PullRequestSource } from './pull-requests'
+import { codeHostPullRequestSource, type PullRequestRead, type PullRequestSource } from './pull-requests'
 import { plainText } from './render'
 import { readLines } from './resolve'
 import {
@@ -167,11 +167,8 @@ export async function runLineSync(options: LineSyncRunOptions, deps: LineSyncDep
   const restacks = new Map<string, string>()
   if (mode === 'rebase' && toWrite.length > 0) {
     const manifestTool = (manifest as SaaSFoundryManifest | undefined)?.workflow?.tool
-    const pullSource =
-      deps.pullRequestSource ??
-      (manifestTool === 'github-projects'
-        ? ghPullRequestSource(projectRoot, { env, timeoutMs })
-        : unsupportedPullRequestSource(`the ticket tool of the project (${manifestTool ?? 'none'}) has no pull request list; only GitHub Projects does`))
+    // The pull requests are on the code host (#1513), whatever tool holds the tickets: a project whose tickets are not on GitHub is restacked as one whose tickets are
+    const pullSource = deps.pullRequestSource ?? codeHostPullRequestSource(projectRoot, manifestTool, { env, timeoutMs })
     pullRequests = await pullSource.listOpen()
     if (pullRequests.ok) {
       const chains = ticketChains(pullRequests.pullRequests, new Set(toWrite.map((line) => line.branch)))

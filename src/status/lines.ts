@@ -1,5 +1,5 @@
 import type { MilestoneSource } from '../lines/milestones'
-import { ghPullRequestSource, groupByBase, offlinePullRequestSource, unsupportedPullRequestSource, type PullRequestSource } from '../lines/pull-requests'
+import { codeHostPullRequestSource, groupByBase, offlinePullRequestSource, type PullRequestSource } from '../lines/pull-requests'
 import { readLines, type Line, type LinesReport } from '../lines/resolve'
 import type { SaaSFoundryManifest } from '../types'
 
@@ -45,7 +45,7 @@ export interface CollectLinesOptions {
   network: boolean
   /** Where the milestones come from; the workflow CLI of the project by default. */
   milestoneSource?: MilestoneSource
-  /** Where the open pull requests come from; `gh` for a GitHub Projects workflow, none for any other. */
+  /** Where the open pull requests come from; `gh` for a project whose code is on GitHub (#1513), none for any other. */
   pullRequestSource?: PullRequestSource
   /** The environment of git, of the workflow CLI and of `gh`; the process's own by default. */
   env?: NodeJS.ProcessEnv
@@ -62,10 +62,8 @@ export const hasLines = (report: LinesReport): boolean => report.lines.some((lin
 function pullRequestSourceOf(projectRoot: string, manifest: SaaSFoundryManifest, options: CollectLinesOptions): PullRequestSource {
   if (!options.network) return offlinePullRequestSource
   if (options.pullRequestSource) return options.pullRequestSource
-  if (manifest.workflow?.tool !== 'github-projects') {
-    return unsupportedPullRequestSource(`the ticket tool of the project (${manifest.workflow?.tool ?? 'none'}) has no pull request list; only GitHub Projects does`)
-  }
-  return ghPullRequestSource(projectRoot, { env: options.env, timeoutMs: options.timeoutMs ?? STATUS_CALL_TIMEOUT_MS })
+  // The pull requests are on the code host (#1513), whatever tool holds the tickets
+  return codeHostPullRequestSource(projectRoot, manifest.workflow?.tool, { env: options.env, timeoutMs: options.timeoutMs ?? STATUS_CALL_TIMEOUT_MS })
 }
 
 /**

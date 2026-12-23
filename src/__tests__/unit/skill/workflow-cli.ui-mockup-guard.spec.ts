@@ -6,11 +6,10 @@ import path from 'path'
 import { promisify } from 'util'
 
 import { type BoardContract, declaredContract, stubDeclares } from '../../helpers/board-contract'
+import { installWorkflowWithPrStub } from '../../helpers/pr-script-stub'
 
 const execFileP = promisify(execFile)
 
-const REPO_ROOT = path.resolve(__dirname, '../../../..')
-const CLI = path.resolve(REPO_ROOT, '.claude/skills/sf-workflow/workflow-cli.sh')
 const BASH = '/bin/bash'
 
 const SOLO_STATUSES = [{ name: 'Backlog' }, { name: 'In progress' }, { name: 'AI testing' }, { name: 'In review' }, { name: 'Done' }]
@@ -21,6 +20,8 @@ const SUPPLIED_RECORD = '{"kind":"supplied","supplied":"an exact target screensh
 
 interface Sandbox {
   dir: string
+  /** The workflow script of the sandbox: a copy of the real one, next to a stub of the pull request script. */
+  cli: string
   env: NodeJS.ProcessEnv
   toolLogPath: string
   cleanup: () => Promise<void>
@@ -74,9 +75,6 @@ case "$1" in
   get-issue-type)
     exit 1
     ;;
-  local-ci-gate)
-    exit 0
-    ;;
   update-status)
     echo "✓ Ticket #$2 → $3"
     ;;
@@ -104,13 +102,17 @@ echo '[{"number":1,"headRefName":"feature/42-work","baseRefName":"develop","isDr
   )
   chmodSync(ghPath, 0o755)
 
+  // The local CI gate of the move to Human testing is a command of the pull request script, which the workflow script routes to (#1513):
+  // here it is a stub that answers green and logs its call next to the tool's
+  const { cli } = installWorkflowWithPrStub(dir, { logPath: toolLogPath })
+
   const env: NodeJS.ProcessEnv = { ...process.env, PWD: dir, PATH: `${binDir}:${process.env.PATH}` }
-  return { dir, env, toolLogPath, cleanup: () => rm(dir, { recursive: true, force: true }) }
+  return { dir, cli, env, toolLogPath, cleanup: () => rm(dir, { recursive: true, force: true }) }
 }
 
 async function runCli(args: string[], sandbox: Sandbox, envOverrides: NodeJS.ProcessEnv = {}): Promise<{ stdout: string; stderr: string; code: number }> {
   try {
-    const { stdout, stderr } = await execFileP(BASH, [CLI, ...args], { cwd: sandbox.dir, env: { ...sandbox.env, ...envOverrides } })
+    const { stdout, stderr } = await execFileP(BASH, [sandbox.cli, ...args], { cwd: sandbox.dir, env: { ...sandbox.env, ...envOverrides } })
     return { stdout, stderr, code: 0 }
   } catch (err) {
     const e = err as NodeJS.ErrnoException & { stdout?: string; stderr?: string; code?: number }

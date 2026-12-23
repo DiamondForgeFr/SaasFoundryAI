@@ -88,12 +88,12 @@ A `PreToolUse` hook runs before each Bash call (and each PowerShell call on Clau
 
 and, only for a **delegated agent** (an `agent_id` in the tool event, or a working directory, `cd` or `git -C` under `.claude/worktrees/` or `.codex/worktrees/`):
 
-| The call                    | What is refused                                                              |
-| --------------------------- | ---------------------------------------------------------------------------- |
-| The delegation consent      | `sf agents delegation allow`, `decline` or `clear`                           |
-| A pull request marked ready | `ready-pr` of either script, and `gh pr ready` (`--undo` is allowed)         |
-| A merge                     | `gh pr merge`, and `gh api …/pulls/<n>/merge`                                |
-| A nature at creation        | `github-projects-cli.sh create-ticket … --nature internal` (or `bundled-pr`) |
+| The call                    | What is refused                                                                 |
+| --------------------------- | ------------------------------------------------------------------------------- |
+| The delegation consent      | `sf agents delegation allow`, `decline` or `clear`                              |
+| A pull request marked ready | `ready-pr` of any of the three scripts, and `gh pr ready` (`--undo` is allowed) |
+| A merge                     | `gh pr merge`, and `gh api …/pulls/<n>/merge`                                   |
+| A nature at creation        | `github-projects-cli.sh create-ticket … --nature internal` (or `bundled-pr`)    |
 
 The same calls from the primary checkout are allowed: the session and the developer run them. Every refusal says why and what to do instead (stop, report, ask the developer).
 

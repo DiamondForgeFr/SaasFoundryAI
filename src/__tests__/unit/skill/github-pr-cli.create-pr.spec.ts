@@ -14,7 +14,7 @@ const execFileP = promisify(execFile)
 // error entirely (observed live on #424: exit masked, no PR, no message).
 // The contract pinned here: success = gh exit 0 AND a real `/pull/<n>` URL;
 // anything else must exit non-zero AND surface gh's output.
-const CLI = path.resolve(__dirname, '../../../../.claude/skills/sf-tool-github-projects/github-projects-cli.sh')
+const CLI = path.resolve(__dirname, '../../../../.claude/skills/sf-workflow/github-pr-cli.sh')
 const BASH = '/bin/bash'
 
 async function buildSandbox(): Promise<{ dir: string; env: NodeJS.ProcessEnv; cleanup: () => Promise<void> }> {
@@ -106,7 +106,7 @@ async function runCreatePr(env: NodeJS.ProcessEnv, cwd: string): Promise<{ code:
   }
 }
 
-describe('github-projects-cli create-pr (regression #435)', () => {
+describe('github-pr-cli create-pr (regression #435)', () => {
   let sandbox: Awaited<ReturnType<typeof buildSandbox>>
 
   beforeEach(async () => {
@@ -153,7 +153,7 @@ describe('github-projects-cli create-pr (regression #435)', () => {
  *
  * #435 hardened `gh pr create` four lines below. The push above it was left as it was.
  */
-describe('github-projects-cli create-pr — the push is read (#603)', () => {
+describe('github-pr-cli create-pr — the push is read (#603)', () => {
   let sandbox: Awaited<ReturnType<typeof buildSandbox>>
 
   beforeEach(async () => {

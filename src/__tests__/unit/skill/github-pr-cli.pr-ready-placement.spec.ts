@@ -12,8 +12,8 @@ import { localPlatformOf } from '../../../ci/repo-context'
 import { installPlacementCli, placementCliEnv, writePlacement } from '../../helpers/placement-cli'
 
 const exec = promisify(execFile)
-const CLI = path.resolve(__dirname, '../../../../.claude/skills/sf-tool-github-projects/github-projects-cli.sh')
-const TEMPLATE = path.resolve(__dirname, '../../../../scaffolds/skills-templates/tools/github-projects/github-projects-cli.sh')
+const CLI = path.resolve(__dirname, '../../../../.claude/skills/sf-workflow/github-pr-cli.sh')
+const TEMPLATE = path.resolve(__dirname, '../../../../scaffolds/skills-templates/workflow/github-pr-cli.sh')
 const ACTIONS_APP = 15368
 const GATE_CONTEXT = 'CI / Required gate'
 /** What can write on a terminal or reorder text: a control character, DEL, a C1 control and the bidirectional override. */
@@ -26,7 +26,7 @@ const CONTROL = /[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u202e]/
 // for the project; only `gh` is a shim, and it answers GitHub's own shapes (rulesets, branch protection, check runs, workflow runs and
 // the combined status of one SHA) and applies the `--jq` expression the script sends, so that the projections of the script are the ones
 // under test.
-describe('github-projects-cli pull-request-ready gate: it follows the placement (#1417)', () => {
+describe('github-pr-cli pull-request-ready gate: it follows the placement (#1417)', () => {
   let root: string
   let work: string
   let env: NodeJS.ProcessEnv

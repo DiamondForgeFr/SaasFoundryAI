@@ -2,6 +2,8 @@
 
 The rule for every ticket is in `SKILL.md` ("Draft PR lifecycle").
 
+These four commands run through `github-pr-cli.sh`, the code host's script: they need an `origin` on GitHub, not a particular ticket tool.
+
 ## One pull request, several tickets
 
 A pull request that delivers several tickets carries one line per ticket (`Resolves #170`, `Resolves #171`, …). A ticket with no pull request of its own finds that one, opened from another ticket's

@@ -312,7 +312,13 @@ describe('the filter of the hook line lets through every call the guard refuses 
   /** The calls each rule refuses, in the forms an agent writes them: a rule with no sample here is a type error, so a new rule brings its own. */
   const REFUSED: Record<GuardRule, string[]> = {
     'bypass-variable': ['SF_WORKFLOW_BYPASS_COMPLEXITY_GUARD=1 echo hi', 'SF_WORKFLOW_BYPASS_PR_MERGED_GUARD=1 SF_WORKFLOW_BYPASS_REASON="hotfix" git status'],
-    'skip-local-ci': ['.claude/skills/sf-workflow/workflow-cli.sh update-status 42 "Human testing" --skip-local-ci x'],
+    'skip-local-ci': [
+      '.claude/skills/sf-workflow/workflow-cli.sh update-status 42 "Human testing" --skip-local-ci x',
+      // #1513 — the pull request commands run through the code-host script, and through the shims the board script keeps
+      '.claude/skills/sf-workflow/github-pr-cli.sh local-ci-gate 42 --skip-local-ci x',
+      'bash .claude/skills/sf-workflow/github-pr-cli.sh create-pr 42 --skip-local-ci=x',
+      '.claude/skills/sf-tool-github-projects/github-projects-cli.sh local-ci-gate 42 --skip-local-ci x'
+    ],
     'nature-label': ['gh issue edit 1106 --add-label nature:internal', 'gh issue edit 1106 --add-label NATURE:INTERNAL'],
     'delegation-consent': ['sf agents delegation allow', 'sf agents -- delegation decline', 'npx saasfoundryai agents delegation clear'],
     'security-choice': ['sf security scan keep', 'sf security -- scan replace', 'node bin/sf.js security declare --molten replace'],
@@ -378,7 +384,14 @@ describe('the filter of the hook line lets through every call the guard refuses 
       'npx npm test',
       'npm exec -- npm test'
     ],
-    'ready-pr': ['.claude/skills/sf-workflow/workflow-cli.sh ready-pr 1106', 'gh pr ready 12'],
+    'ready-pr': [
+      '.claude/skills/sf-workflow/workflow-cli.sh ready-pr 1106',
+      'gh pr ready 12',
+      // #1513 — the workflow script, the code-host script it routes to, and the shim of the board script that forwards to it: each is a way to mark a pull request ready
+      '.claude/skills/sf-workflow/github-pr-cli.sh ready-pr 1106',
+      'bash .claude/skills/sf-workflow/github-pr-cli.sh ready-pr 1106 --pr 3',
+      '.claude/skills/sf-tool-github-projects/github-projects-cli.sh ready-pr 1106'
+    ],
     merge: ['gh pr merge 12 --squash', 'gh api -X PUT repos/o/r/pulls/12/merge'],
     'nature-at-creation': ['.claude/skills/sf-tool-github-projects/github-projects-cli.sh create-ticket task "T" --nature internal'],
     'line-create': [
@@ -485,6 +498,10 @@ describe('the filter of the hook line lets through every call the guard refuses 
     'sf workflow show',
     'sf workflow list',
     '.claude/skills/sf-workflow/workflow-cli.sh status 1106',
+    // #1513 — the commands of the code-host script that mark nothing ready and skip nothing are not worth a Node start either
+    '.claude/skills/sf-workflow/github-pr-cli.sh help',
+    '.claude/skills/sf-workflow/github-pr-cli.sh create-pr 1513 --draft',
+    '.claude/skills/sf-workflow/github-pr-cli.sh local-ci-gate 1513',
     'sf status --agent-friendly --no-network',
     'git log --oneline -5'
   ])('leaves before the guard starts for %s', (command) => {

@@ -15,8 +15,15 @@ jest.setTimeout(60_000)
 
 const WORKFLOW_TEMPLATE = path.join(REPO_ROOT, 'scaffolds/skills-templates/workflow/workflow-cli.sh')
 const BOARD_TEMPLATE = path.join(REPO_ROOT, 'scaffolds/skills-templates/tools/github-projects/github-projects-cli.sh')
+const PR_TEMPLATE = path.join(REPO_ROOT, 'scaffolds/skills-templates/workflow/github-pr-cli.sh')
 
 const SCRIPTS = [
+  // #1513 — the code-host script the pull request commands moved to carries the refusals of the gate, so it points to the developer as the others do
+  {
+    name: 'github-pr-cli.sh',
+    template: PR_TEMPLATE,
+    copies: [path.join(REPO_ROOT, '.claude/skills/sf-workflow/github-pr-cli.sh'), path.join(REPO_ROOT, '.agents/skills/sf-workflow/github-pr-cli.sh')]
+  },
   {
     name: 'workflow-cli.sh',
     template: WORKFLOW_TEMPLATE,
@@ -105,6 +112,48 @@ describe('guard refusals point to the developer (#1106)', () => {
     })
 
     it('names the file alone when the project runs the board CLI without the workflow skill', async () => {
+      dir = mkdtempSync(path.join(tmpdir(), 'sf-hatch-line-'))
+      await mkdir(path.join(dir, 'tool'), { recursive: true })
+      const script = path.join(dir, 'tool/line.sh')
+      writeFileSync(script, snippet())
+
+      const stderr = await run(script, dir)
+
+      expect(stderr).toContain('stop and ask the developer')
+      expect(stderr).toContain('(the workflow skill\'s escape-hatches.md, "Local CI guard")')
+    })
+  })
+
+  // #1513 — the code-host script sits in the workflow skill, so the catalogue is in its own directory
+  describe('the line of the code-host script finds the catalogue in its own directory', () => {
+    let dir: string
+    afterEach(async () => dir && rm(dir, { recursive: true, force: true }))
+
+    const snippet = (): string => {
+      const match = readFileSync(PR_TEMPLATE, 'utf8').match(/^ESCAPE_HATCHES_DOC=[\s\S]*?\n}\n/m)
+      if (!match) throw new Error('developer_hatch_line not found in the code-host script')
+      return `#!/bin/bash\n${match[0]}\ndeveloper_hatch_line "Local CI guard"\n`
+    }
+
+    const run = async (script: string, cwd: string) => {
+      const { stderr } = await execFileP(BASH, [script], { cwd })
+      return stderr
+    }
+
+    it('names the catalogue relative to the project when it sits beside the script', async () => {
+      dir = mkdtempSync(path.join(tmpdir(), 'sf-hatch-line-'))
+      await mkdir(path.join(dir, '.claude/skills/sf-workflow'), { recursive: true })
+      await writeFile(path.join(dir, '.claude/skills/sf-workflow/escape-hatches.md'), '# Workflow escape hatches\n')
+      const script = path.join(dir, '.claude/skills/sf-workflow/line.sh')
+      writeFileSync(script, snippet())
+
+      const stderr = await run(script, dir)
+
+      expect(stderr).toContain('stop and ask the developer')
+      expect(stderr).toContain('(.claude/skills/sf-workflow/escape-hatches.md, "Local CI guard")')
+    })
+
+    it('names the file alone when the script runs without the catalogue', async () => {
       dir = mkdtempSync(path.join(tmpdir(), 'sf-hatch-line-'))
       await mkdir(path.join(dir, 'tool'), { recursive: true })
       const script = path.join(dir, 'tool/line.sh')

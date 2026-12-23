@@ -1,5 +1,5 @@
 import { existsSync } from 'fs'
-import { mkdir, readFile, rm, symlink, writeFile } from 'fs/promises'
+import { mkdir, readFile, rm, stat, symlink, writeFile } from 'fs/promises'
 import { tmpdir } from 'os'
 import { join } from 'path'
 
@@ -9,6 +9,7 @@ import { SaaSFoundryManifest, manifestSchemaUrl } from '../../../types'
 import { hashFileContent } from '../../../utils'
 import { SRS_INTENT_HOOK_COMMAND } from '../../../utils/claude-settings'
 import { version as cliVersion } from '../../../../package.json'
+import { spawnSync } from '../../helpers/bounded-child'
 
 jest.mock('inquirer')
 
@@ -140,6 +141,56 @@ describe('updateCommand — harness deposits refresh (FLOW 1b)', () => {
       expect(existsSync(join(projectDir, `${copy}.saasfoundry.new`))).toBe(false)
       expect(manifest.fileHashes[copy]).toBe(hashFileContent(await readFile(join(projectDir, copy), 'utf8')))
     }
+  })
+
+  // #1513: the pull request commands moved from the board script to the workflow skill. A project one version behind has them in
+  // the board script and no `github-pr-cli.sh`: the refresh adds the script (a new file of the workflow skill, in both copies an agent
+  // reads), and brings the board script to its shims, which forward to it. It is a refresh and no migration: nothing is renamed,
+  // split or removed, and the shims keep every command that was called before.
+  it('gives a project one version behind the pull request script, and its refreshed board script forwards to it (#1513)', async () => {
+    const { workflow } = workflowConfigFromPreset('solo', 'github-projects')
+    const agents: ('claude-code' | 'codex')[] = ['claude-code', 'codex']
+    const report = await installHarness({ targetPath: projectDir, projectName: 'acme', version: FRESH_VERSION, workflow, agents })
+    const { computeHarnessFileHashes } = jest.requireActual<typeof import('../../../installers/harness.installer')>('../../../installers/harness.installer')
+    const hashes: Record<string, string> = { ...(await computeHarnessFileHashes(projectDir)), ...report?.fileHashes }
+
+    // What the previous release deposited: no `github-pr-cli.sh`, and a board script whose pull request commands are its own
+    const script = '.claude/skills/sf-workflow/github-pr-cli.sh'
+    const shared = '.agents/skills/sf-workflow/github-pr-cli.sh'
+    const board = '.claude/skills/sf-tool-github-projects/github-projects-cli.sh'
+    const sharedBoard = '.agents/skills/sf-tool-github-projects/github-projects-cli.sh'
+    expect(existsSync(join(projectDir, board))).toBe(true)
+    for (const added of [script, shared]) {
+      await rm(join(projectDir, added), { force: true })
+      delete hashes[added]
+    }
+    const previous = '#!/bin/bash\n# the board script of the previous release, with the pull request commands inside\n'
+    for (const old of [board, sharedBoard]) {
+      await writeFile(join(projectDir, old), previous, { mode: 0o755 })
+      hashes[old] = hashFileContent(previous)
+    }
+    await writeManifest({ modules: { harness: { version: harnessInstallerMeta.currentVersion - 1, managed: true, agents } }, workflow, fileHashes: hashes })
+
+    await updateCommand({ nonInteractive: true })
+
+    const manifest = await readManifest()
+    const template = await readFile(join(__dirname, '../../../../scaffolds/skills-templates/workflow/github-pr-cli.sh'), 'utf8')
+    for (const added of [script, shared]) {
+      expect({ added, content: await readFile(join(projectDir, added), 'utf8') }).toEqual({ added, content: template })
+      expect({ added, executable: (await stat(join(projectDir, added))).mode & 0o111 }).toEqual({ added, executable: 0o111 })
+      expect(manifest.fileHashes[added]).toBe(hashFileContent(template))
+    }
+    // The board script is refreshed in place, to the shims: no sidecar, since nobody had edited it
+    const shim = await readFile(join(projectDir, board), 'utf8')
+    expect(shim).toBe(await readFile(join(__dirname, '../../../../scaffolds/skills-templates/tools/github-projects/github-projects-cli.sh'), 'utf8'))
+    expect(shim).toContain('forward_pull_request_command')
+    expect(existsSync(join(projectDir, `${board}.saasfoundry.new`))).toBe(false)
+    expect(manifest.modules.harness.version).toBe(harnessInstallerMeta.currentVersion)
+
+    // What an agent or a habit still calls works: the shim reaches the refreshed script, which answers its own usage
+    const ran = spawnSync('/bin/bash', [join(projectDir, board), 'create-pr'], { cwd: projectDir, encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' } })
+    expect(ran.status).toBe(1)
+    expect(ran.stderr).toContain('github-pr-cli.sh create-pr <ticket-number>')
   })
 
   it('gives a harness without an agents list its Claude Code tier agents, and leaves its other instruction files alone (#929)', async () => {

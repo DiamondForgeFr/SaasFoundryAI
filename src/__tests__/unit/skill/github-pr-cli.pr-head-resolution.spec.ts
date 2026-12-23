@@ -6,15 +6,16 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
 
+import { installWorkflowWithPrStub } from '../../helpers/pr-script-stub'
+
 const exec = promisify(execFile)
-const CLI = path.resolve(__dirname, '../../../../.claude/skills/sf-tool-github-projects/github-projects-cli.sh')
-const WORKFLOW_CLI = path.resolve(__dirname, '../../../../.claude/skills/sf-workflow/workflow-cli.sh')
+const CLI = path.resolve(__dirname, '../../../../.claude/skills/sf-workflow/github-pr-cli.sh')
 
 // #1036 — a Claude Code agent started with `isolation: "worktree"` works on `worktree-agent-<id>` and pushes
 // `HEAD:feature/<N>-…`. create-pr, ready-pr and draft-pr resolved the ticket branch from the current branch only,
 // so every one of them refused that agent. These tests use a real Git repository and a real bare `origin`: what is
 // pinned is which branch of origin the CLI accepts, not what a stub answers. Only `gh` is a shim.
-describe('github-projects-cli PR commands on a branch the host named (#1036)', () => {
+describe('github-pr-cli PR commands on a branch the host named (#1036)', () => {
   let root: string
   let work: string
   let env: NodeJS.ProcessEnv
@@ -580,9 +581,10 @@ esac
   })
 })
 
-// workflow-cli.sh routes the three commands to the tool adapter with the arguments it was given
-describe('workflow-cli.sh passes --head to the GitHub Projects adapter (#1036)', () => {
+// workflow-cli.sh routes the three commands to the pull request script with the arguments it was given (the script is a stub here: #1513)
+describe('workflow-cli.sh passes --head to the pull request script (#1036)', () => {
   let dir: string
+  let cli: string
   beforeEach(async () => {
     dir = mkdtempSync(path.join(tmpdir(), 'sf-pr-head-route-'))
     const toolDir = path.join(dir, '.claude/skills/sf-tool-github-projects')
@@ -596,6 +598,7 @@ esac
 `
     writeFileSync(path.join(toolDir, 'github-projects-cli.sh'), tool)
     chmodSync(path.join(toolDir, 'github-projects-cli.sh'), 0o755)
+    ;({ cli } = installWorkflowWithPrStub(dir, { logPath: path.join(dir, 'tool.log') }))
     // #1436 — `ready-pr --pr <n>` lists the open pull requests into the release branch, to tell whether it is a release one: none is open here
     await mkdir(path.join(dir, 'bin'), { recursive: true })
     writeFileSync(path.join(dir, 'bin/gh'), `#!/bin/bash\nif [ "$1 $2" = "pr list" ]; then printf '%s' '[]'; exit 0; fi\nexit 1\n`)
@@ -611,13 +614,13 @@ esac
     ['ready-pr', ['42', '--pr', '123']],
     ['draft-pr', ['42', '--pr', '123']]
   ])('%s', async (command, args) => {
-    await exec('/bin/bash', [WORKFLOW_CLI, command, ...args], { cwd: dir, env: { ...process.env, PATH: `${path.join(dir, 'bin')}:${process.env.PATH}` } })
+    await exec('/bin/bash', [cli, command, ...args], { cwd: dir, env: { ...process.env, PATH: `${path.join(dir, 'bin')}:${process.env.PATH}` } })
     expect(readFileSync(path.join(dir, 'tool.log'), 'utf8')).toContain(`${command} ${args.join(' ')}`)
   })
 
   it('documents --head in its usage text', async () => {
     // Without a command the CLI prints its usage and exits 1
-    const result = await exec('/bin/bash', [WORKFLOW_CLI], { cwd: dir, env: process.env }).catch((error) => error as { stdout: string })
+    const result = await exec('/bin/bash', [cli], { cwd: dir, env: process.env }).catch((error) => error as { stdout: string })
     expect(result.stdout).toContain('create-pr <ticket> [--draft] [--head <branch>]')
     expect(result.stdout).toContain('ready-pr <ticket> [--head <branch>]')
     expect(result.stdout).toContain('draft-pr <ticket> [--head <branch>]')

@@ -2,7 +2,18 @@ import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import path from 'path'
 
-import { ghPullRequestSource, groupByBase, LIST_LIMIT, offlinePullRequestSource, parsePullRequests, unsupportedPullRequestSource, type LinePullRequest } from '../../../lines/pull-requests'
+import {
+  codeHostPullRequestSource,
+  ghPullRequestSource,
+  groupByBase,
+  LIST_LIMIT,
+  offlinePullRequestSource,
+  parsePullRequests,
+  pullRequestsAreOnGithub,
+  unsupportedPullRequestSource,
+  type LinePullRequest
+} from '../../../lines/pull-requests'
+import { linesRepo, type LinesRepo } from '../../helpers/lines-git-fixture'
 
 // #1442 (FR-LINES-011) — the open pull requests of the lines: one call to the forge for the whole repository, only with the network, and
 // a forge that does not answer leaves them unread with the reason, never an error.
@@ -173,5 +184,85 @@ exit 1`)
     const read = await ghPullRequestSource(dir, { env: { ...env, PATH: dir } }).listOpen()
 
     expect(read).toEqual({ ok: false, reason: 'unsupported', detail: 'the GitHub CLI (gh) is not installed' })
+  })
+})
+
+// #1513 — the pull requests are on the code host, not on the ticket tool: a project whose tickets are in Jira or Notion, or that has none,
+// has them read on GitHub when its code is there.
+describe('where the pull requests of a project are', () => {
+  let fixture: LinesRepo
+
+  beforeEach(() => {
+    fixture = linesRepo()
+  })
+  afterEach(() => fixture.cleanup())
+
+  const originAt = (url: string): void => {
+    fixture.repo.git(['remote', 'set-url', 'origin', url])
+  }
+
+  it('are on GitHub for a project whose tickets are GitHub issues, whatever its origin says', () => {
+    expect(pullRequestsAreOnGithub(fixture.dir, 'github-projects', fixture.env)).toBe(true)
+  })
+
+  it.each(['jira', 'notion', 'none', undefined])('are on GitHub for a project whose tickets are %s when its origin is a GitHub repository', (tool) => {
+    for (const url of ['https://github.com/example/lines.git', 'git@github.com:example/lines.git', 'ssh://git@github.com:22/example/lines', 'https://GitHub.com/example/lines']) {
+      originAt(url)
+
+      expect(pullRequestsAreOnGithub(fixture.dir, tool, fixture.env)).toBe(true)
+    }
+  })
+
+  it.each(['jira', 'none', undefined])('are not for a project whose tickets are %s when its origin is not on GitHub', (tool) => {
+    for (const url of ['https://gitlab.example.test/example/lines.git', 'git@bitbucket.example.test:example/lines.git', fixture.repo.originDir]) {
+      originAt(url)
+
+      expect(pullRequestsAreOnGithub(fixture.dir, tool, fixture.env)).toBe(false)
+    }
+    fixture.repo.git(['remote', 'remove', 'origin'])
+    expect(pullRequestsAreOnGithub(fixture.dir, tool, fixture.env)).toBe(false)
+  })
+
+  it('count a GitHub Enterprise Server host when GH_HOST names it, and no other', () => {
+    originAt('git@ghe.example.test:example/lines.git')
+
+    expect(pullRequestsAreOnGithub(fixture.dir, 'jira', fixture.env)).toBe(false)
+    expect(pullRequestsAreOnGithub(fixture.dir, 'jira', { ...fixture.env, GH_HOST: 'GHE.example.test' })).toBe(true)
+    expect(pullRequestsAreOnGithub(fixture.dir, 'jira', { ...fixture.env, GH_HOST: 'other.example.test' })).toBe(false)
+  })
+
+  describe('codeHostPullRequestSource', () => {
+    let dir: string
+    let env: NodeJS.ProcessEnv
+
+    beforeEach(() => {
+      dir = mkdtempSync(path.join(tmpdir(), 'sf-gh-code-host-'))
+      writeFileSync(path.join(dir, 'gh'), `#!/bin/sh\necho "$*" >> '${path.join(dir, 'calls.log')}'\nprintf '%s' '${answer(valid)}'\n`)
+      chmodSync(path.join(dir, 'gh'), 0o755)
+      env = { ...fixture.env, PATH: `${dir}${path.delimiter}${process.env.PATH ?? ''}` }
+    })
+    afterEach(() => rmSync(dir, { recursive: true, force: true }))
+
+    it('asks gh for the pull requests of a project whose tickets are in Jira and whose code is on GitHub', async () => {
+      originAt('https://github.com/example/lines.git')
+
+      const read = await codeHostPullRequestSource(fixture.dir, 'jira', { env }).listOpen()
+
+      expect(read.ok).toBe(true)
+      expect(readFileSync(path.join(dir, 'calls.log'), 'utf8')).toContain('pr list --state open')
+    })
+
+    it('asks nothing of a project whose code is not on GitHub, and says so', async () => {
+      originAt('https://gitlab.example.test/example/lines.git')
+
+      const read = await codeHostPullRequestSource(fixture.dir, 'jira', { env }).listOpen()
+
+      expect(read).toEqual({
+        ok: false,
+        reason: 'unsupported',
+        detail: 'the code of the project is not on GitHub (its origin is not a repository of github.com), and only GitHub has a pull request list this reads'
+      })
+      expect(() => readFileSync(path.join(dir, 'calls.log'), 'utf8')).toThrow()
+    })
   })
 })

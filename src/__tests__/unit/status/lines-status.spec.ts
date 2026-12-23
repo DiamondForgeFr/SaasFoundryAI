@@ -313,14 +313,14 @@ describe('the lines in sf status (#1442)', () => {
       expect(lines.lines.every((line: { pullRequests: unknown }) => line.pullRequests === null)).toBe(true)
     })
 
-    it('says a ticket tool without a pull request list has none to give', async () => {
+    it('says a project whose code is not on GitHub has no pull request list to read, whatever its ticket tool (#1513)', async () => {
       await setManifest('jira')
 
       const report = await collectStatus(fixture.dir, { checkNetwork: true, userHome: home, lines: { milestoneSource: milestoneSource(TRAIN), env: fixture.env } })
 
       expect(linesOf(report).sources.pullRequests).toEqual({
         source: 'unsupported',
-        detail: 'the ticket tool of the project (jira) has no pull request list; only GitHub Projects does'
+        detail: 'the code of the project is not on GitHub (its origin is not a repository of github.com), and only GitHub has a pull request list this reads'
       })
     })
 

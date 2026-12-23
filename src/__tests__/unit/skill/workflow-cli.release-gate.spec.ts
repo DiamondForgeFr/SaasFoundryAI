@@ -6,11 +6,10 @@ import path from 'path'
 import { promisify } from 'util'
 
 import { type BoardContract, declaredContract, stubDeclares } from '../../helpers/board-contract'
+import { installWorkflowWithPrStub, setOrigin } from '../../helpers/pr-script-stub'
 
 const execFileP = promisify(execFile)
 
-const REPO_ROOT = path.resolve(__dirname, '../../../..')
-const CLI = path.resolve(REPO_ROOT, '.claude/skills/sf-workflow/workflow-cli.sh')
 const BASH = '/bin/bash'
 
 jest.setTimeout(60_000)
@@ -84,11 +83,14 @@ describe('workflow-cli ready-pr: the milestone gate of a release pull request (#
 ${stubDeclares(contract)}echo "$*" >> '${data}/tool.log'
 case "$1" in
   get-issue-type) printf '%s' '{"name":"sf-story"}' ;;
-  ready-pr|draft-pr|create-pr|local-ci-gate) printf 'ran %s\\n' "$*" ;;
 esac
 `
     )
     chmodSync(toolScript, 0o755)
+    // The pull request commands are the code-host script's (#1513): a stub that logs next to the adapter's calls and answers what the adapter used to
+    const { cli } = installWorkflowWithPrStub(dir, { logPath: `${data}/tool.log`, body: `printf 'ran %s\\n' "$*"` })
+    // A project whose tickets are not on GitHub keeps its code there: the pull request commands read the host of origin
+    if (tool !== 'github-projects') setOrigin(dir)
 
     // gh: the open pull requests from prs.json, or a failure when gh-fail is there
     const ghScript = path.join(binDir, 'gh')
@@ -140,11 +142,12 @@ exit "$code"
       withoutCli: () => rm(sfScript),
       /** The project is a git checkout on `branch` (nothing committed: the branch is all the script reads). */
       onBranch: async (branch: string) => {
-        await execFileP('git', ['init', '-q', '-b', branch], { cwd: dir })
+        await execFileP('git', ['init', '-q'], { cwd: dir })
+        await execFileP('git', ['symbolic-ref', 'HEAD', `refs/heads/${branch}`], { cwd: dir })
       },
       run: async (args: string[]) => {
         try {
-          const { stdout, stderr } = await execFileP(BASH, [CLI, ...args], { cwd: dir, env })
+          const { stdout, stderr } = await execFileP(BASH, [cli, ...args], { cwd: dir, env })
           return { stdout, stderr, code: 0 }
         } catch (error) {
           const failure = error as { stdout?: string; stderr?: string; code?: number }

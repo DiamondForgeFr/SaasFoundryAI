@@ -5,10 +5,10 @@ import { tmpdir } from 'os'
 import path from 'path'
 import { promisify } from 'util'
 
+import { installWorkflowWithPrStub } from '../../helpers/pr-script-stub'
+
 const execFileP = promisify(execFile)
 
-const REPO_ROOT = path.resolve(__dirname, '../../../..')
-const CLI = path.resolve(REPO_ROOT, '.claude/skills/sf-workflow/workflow-cli.sh')
 const BASH = '/bin/bash'
 
 // The PR-existence guard blocks `update-status N "In review"` when no open PR
@@ -33,6 +33,7 @@ async function buildSandbox(
   options: SandboxOptions = {}
 ): Promise<{
   dir: string
+  cli: string
   env: NodeJS.ProcessEnv
   toolLogPath: string
   ghLogPath: string
@@ -123,17 +124,21 @@ exit 0
   writeFileSync(ghPath, ghShim)
   chmodSync(ghPath, 0o755)
 
+  // The local CI gate of the move to Human testing is a command of the pull request script (#1513), which the workflow script routes to: a
+  // stub that answers green and logs its call next to the tool's
+  const { cli } = installWorkflowWithPrStub(dir, { logPath: toolLogPath })
+
   const env: NodeJS.ProcessEnv = {
     ...process.env,
     PWD: dir,
     PATH: `${binDir}:${process.env.PATH ?? ''}`
   }
-  return { dir, env, toolLogPath, ghLogPath, cleanup: () => rm(dir, { recursive: true, force: true }) }
+  return { dir, cli, env, toolLogPath, ghLogPath, cleanup: () => rm(dir, { recursive: true, force: true }) }
 }
 
-async function runCli(args: string[], sandbox: { dir: string; env: NodeJS.ProcessEnv }, envOverrides: NodeJS.ProcessEnv = {}) {
+async function runCli(args: string[], sandbox: { dir: string; cli: string; env: NodeJS.ProcessEnv }, envOverrides: NodeJS.ProcessEnv = {}) {
   try {
-    const { stdout, stderr } = await execFileP(BASH, [CLI, ...args], {
+    const { stdout, stderr } = await execFileP(BASH, [sandbox.cli, ...args], {
       cwd: sandbox.dir,
       env: { ...sandbox.env, ...envOverrides }
     })

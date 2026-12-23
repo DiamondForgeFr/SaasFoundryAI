@@ -10,7 +10,7 @@ import { CI_MACHINE_VIAS, CI_MACHINE_VIA_DEFAULT } from '../../../ci/resources'
 const root = resolve(__dirname, '../../../..')
 const read = (file: string) => readFileSync(resolve(root, file), 'utf8')
 const flat = (file: string) => read(file).replace(/\s+/g, ' ')
-const script = () => read('scaffolds/skills-templates/tools/github-projects/github-projects-cli.sh')
+const script = () => read('scaffolds/skills-templates/workflow/github-pr-cli.sh')
 
 describe.each([
   {

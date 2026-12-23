@@ -7,6 +7,8 @@ import { promisify } from 'util'
 
 import { judgeDeclaration, readContractReader } from '../../../utils/board-adapter-contract'
 import { type BoardContract, declaredContract, GITHUB_ADAPTER } from '../../helpers/board-contract'
+import { execFileSync } from '../../helpers/bounded-child'
+import { installWorkflowWithPrStub, setOrigin } from '../../helpers/pr-script-stub'
 
 const execFileP = promisify(execFile)
 
@@ -29,15 +31,21 @@ type Capabilities = 'absent' | 'silent' | 'not-json' | 'real-adapter' | BoardCon
 
 interface Sandbox {
   dir: string
+  /** The workflow script of the sandbox: a copy of the real one, next to a stub of the pull request script (#1513). */
+  cli: string
   toolLogPath: string
+  /** What the stub of the pull request script was asked, one line per call. */
+  prLogPath: string
   cleanup: () => Promise<void>
 }
 
-async function buildSandbox(options: { tool?: string; capabilities: Capabilities }): Promise<Sandbox> {
+/** `origin`: where the code is. `github` (the default) gives the project an origin on github.com; `none`, a repository with no origin. */
+async function buildSandbox(options: { tool?: string; capabilities: Capabilities; origin?: 'github' | 'none' }): Promise<Sandbox> {
   const tool = options.tool ?? 'jira'
   const dir = mkdtempSync(path.join(tmpdir(), 'sf-wfcli-contract-'))
   const toolDir = path.join(dir, `.claude/skills/sf-tool-${tool}`)
   const toolLogPath = path.join(dir, 'tool-calls.log')
+  const prLogPath = path.join(dir, 'pr-calls.log')
   await mkdir(toolDir, { recursive: true })
   await writeFile(path.join(dir, '.saasfoundry.json'), JSON.stringify({ workflow: { tool, projectUrl: 'https://example.test/board/42', workingBranch: 'develop' } }))
 
@@ -87,12 +95,15 @@ esac
 `
   )
   chmodSync(toolPath, 0o755)
-  return { dir, toolLogPath, cleanup: () => rm(dir, { recursive: true, force: true }) }
+  // The pull request commands are the code host's (#1513): the workflow script routes them to a stub that only writes down what it was asked
+  const { cli } = installWorkflowWithPrStub(dir, { logPath: prLogPath })
+  if (options.origin !== 'none') setOrigin(dir)
+  return { dir, cli, toolLogPath, prLogPath, cleanup: () => rm(dir, { recursive: true, force: true }) }
 }
 
 async function runCli(args: string[], sandbox: Sandbox, env: NodeJS.ProcessEnv = {}): Promise<{ stdout: string; stderr: string; code: number }> {
   try {
-    const { stdout, stderr } = await execFileP(BASH, [CLI, ...args], { cwd: sandbox.dir, env: { ...process.env, PWD: sandbox.dir, ...env } })
+    const { stdout, stderr } = await execFileP(BASH, [sandbox.cli, ...args], { cwd: sandbox.dir, env: { ...process.env, PWD: sandbox.dir, ...env } })
     return { stdout, stderr, code: 0 }
   } catch (err) {
     const e = err as NodeJS.ErrnoException & { stdout?: string; stderr?: string; code?: number }
@@ -154,8 +165,7 @@ describe('workflow-cli.sh — the board adapter contract (#1503)', () => {
       ['label ensure', ['label', 'ensure', 'stream:x']],
       ['milestone', ['milestone', 'list']],
       ['set-ui', ['set-ui', '42']],
-      ['edit-ticket', ['edit-ticket', '42', '--title', 'x']],
-      ['create-pr', ['create-pr', '42', '--draft']]
+      ['edit-ticket', ['edit-ticket', '42', '--title', 'x']]
     ])('refuses %s with exit 2 before it reaches the adapter', async (_label, args) => {
       const res = await runCli(args, sandbox)
 
@@ -413,8 +423,7 @@ describe('workflow-cli.sh — the board adapter contract (#1503)', () => {
 
     it.each([
       ['the ui marker', ['set-ui', '42']],
-      ['labels', ['label', 'ensure', 'stream:x']],
-      ['the pull request commands', ['ready-pr', '42']]
+      ['labels', ['label', 'ensure', 'stream:x']]
     ])('refuses %s it does not declare', async (_label, args) => {
       const res = await runCli(args, sandbox)
 
@@ -644,6 +653,174 @@ describe('workflow-cli.sh — the board adapter contract (#1503)', () => {
       expect(res.code).toBe(0)
       expect(res.stdout).toContain('Suggested Complexity')
       expect(adapterCalls(sandbox)).toEqual(['get-ticket 42'])
+    })
+  })
+
+  // #1513 — the pull request commands read git, gh and the manifest, and work whatever tool holds the tickets. What they need is the code on GitHub.
+  // An adapter that declares no contract, or no pull request capability, is not asked to take part: only the steps that read the board (the Epic
+  // check, the line a pull request targets) are left out, with a notice, and the pull request goes on.
+  describe('the pull request commands, which need the code on GitHub and no ticket tool (#1513)', () => {
+    const prCalls = (s: Sandbox): string[] => readLog(s.prLogPath)
+
+    describe.each([
+      ['an adapter that declares no contract', 'absent' as Capabilities],
+      ['an adapter whose `capabilities` prints text that is no contract', 'not-json' as Capabilities],
+      ['an adapter of another contract version', { contract: 2, commands: CORE, optional: {} } as BoardContract]
+    ])('with %s', (_label, capabilities) => {
+      beforeEach(async () => {
+        sandbox = await buildSandbox({ capabilities })
+      })
+
+      it.each([
+        ['create-pr', ['create-pr', '42', '--draft']],
+        ['ready-pr', ['ready-pr', '42']],
+        ['draft-pr', ['draft-pr', '42', '--pr', '7']],
+        ['local-ci-gate', ['local-ci-gate', '42']]
+      ])('runs %s, asks the adapter nothing but its contract, and says the board was not asked', async (_command, args) => {
+        const res = await runCli(args, sandbox)
+
+        expect(res.code).toBe(0)
+        expect(prCalls(sandbox)).toEqual([args.join(' ')])
+        expect(readLog(sandbox.toolLogPath)).toEqual(['capabilities --json'])
+        expect(res.stderr).toContain('so the board was not asked')
+        expect(res.stderr).toContain("the 'jira' adapter")
+      })
+
+      it('still refuses a move of a ticket, which a guard that reads the board would have to let through', async () => {
+        const res = await runCli(['update-status', '42', 'In progress'], sandbox, { FAKE_LABELS: 'complexity: low' })
+
+        expect(res.code).toBe(2)
+        expect(prCalls(sandbox)).toEqual([])
+        expect(adapterCalls(sandbox)).toEqual([])
+      })
+    })
+
+    it('runs them with no ticket tool at all (workflow.tool: none), without a word about a board', async () => {
+      sandbox = await buildSandbox({ tool: 'none', capabilities: 'absent' })
+
+      const res = await runCli(['create-pr', '42', '--draft'], sandbox)
+
+      expect(res.code).toBe(0)
+      expect(prCalls(sandbox)).toEqual(['create-pr 42 --draft'])
+      expect(res.stderr).not.toContain('board')
+      expect(readLog(sandbox.toolLogPath)).toEqual([])
+    })
+
+    it('runs them with a tool whose adapter is not installed, and says so', async () => {
+      sandbox = await buildSandbox({ tool: 'jira', capabilities: 'absent' })
+      await rm(path.join(sandbox.dir, '.claude/skills/sf-tool-jira'), { recursive: true })
+
+      const res = await runCli(['ready-pr', '42'], sandbox)
+
+      expect(res.code).toBe(0)
+      expect(prCalls(sandbox)).toEqual(['ready-pr 42'])
+      expect(res.stderr).toContain("no adapter for 'jira' is installed")
+    })
+
+    it('runs them for an adapter that declares its contract and no pull request capability, and asks it only for what the guards read', async () => {
+      sandbox = await buildSandbox({ capabilities: coreContract() })
+
+      for (const args of [
+        ['create-pr', '42', '--draft'],
+        ['ready-pr', '42'],
+        ['draft-pr', '42'],
+        ['local-ci-gate', '42']
+      ]) {
+        const res = await runCli(args, sandbox)
+        expect({ args, code: res.code }).toEqual({ args, code: 0 })
+        expect(res.stderr).not.toContain('does not implement')
+      }
+
+      expect(prCalls(sandbox)).toEqual(['create-pr 42 --draft', 'ready-pr 42', 'draft-pr 42', 'local-ci-gate 42'])
+      // the Epic check reads the type of the ticket, and the line of a pull request its labels: the board is asked, once its contract says it can answer
+      expect(adapterCalls(sandbox).filter((call) => !call.startsWith('get-issue-type') && !call.startsWith('get-labels'))).toEqual([])
+    })
+
+    it('does not open a pull request for an aggregate Epic, for a board that can say what the ticket is', async () => {
+      sandbox = await buildSandbox({ capabilities: coreContract() })
+      const adapter = path.join(sandbox.dir, '.claude/skills/sf-tool-jira/jira-cli.sh')
+      writeFileSync(adapter, readFileSync(adapter, 'utf8').replace('get-issue-type) exit 1 ;;', `get-issue-type) printf '%s' '{"name":"sf-epic"}' ;;`))
+
+      const res = await runCli(['create-pr', '42', '--draft'], sandbox)
+
+      expect(res.code).toBe(2)
+      expect(res.stderr).toContain('aggregate Epic #42 owns no branch or pull request')
+      expect(prCalls(sandbox)).toEqual([])
+    })
+
+    it.each([
+      ['create-pr', ['create-pr', '42', '--draft']],
+      ['ready-pr', ['ready-pr', '42']],
+      ['draft-pr', ['draft-pr', '42']],
+      ['local-ci-gate', ['local-ci-gate', '42']]
+    ])('refuses %s, with exit 2 and nothing sent, when the code of the project is not on GitHub', async (_command, args) => {
+      sandbox = await buildSandbox({ capabilities: coreContract(), origin: 'none' })
+
+      const res = await runCli(args, sandbox)
+
+      expect(res.code).toBe(2)
+      expect(res.stderr).toContain('needs the code on GitHub')
+      expect(res.stderr).toContain('Nothing was sent to GitHub')
+      expect(prCalls(sandbox)).toEqual([])
+      expect(adapterCalls(sandbox)).toEqual([])
+    })
+
+    it('names the host of an origin that is not GitHub, and nothing else of it', async () => {
+      sandbox = await buildSandbox({ capabilities: coreContract(), origin: 'none' })
+      setOrigin(sandbox.dir, 'https://token@gitlab.example.test/team/secret-project.git')
+
+      const res = await runCli(['create-pr', '42', '--draft'], sandbox)
+
+      expect(res.code).toBe(2)
+      expect(res.stderr).toContain('it is on gitlab.example.test')
+      expect(res.stderr).not.toContain('token')
+      expect(res.stderr).not.toContain('secret-project')
+    })
+
+    it('accepts the forms of a GitHub origin: scp-like, ssh with a port, and a host GH_HOST names', async () => {
+      sandbox = await buildSandbox({ capabilities: coreContract(), origin: 'none' })
+      const origins: Array<[string, NodeJS.ProcessEnv]> = [
+        ['git@github.com:team/project.git', {}],
+        ['ssh://git@github.com:22/team/project', {}],
+        ['https://GitHub.com/team/project', {}],
+        ['git@ghe.example.test:team/project.git', { GH_HOST: 'ghe.example.test' }]
+      ]
+      execFileSync('git', ['init', '-q'], { cwd: sandbox.dir })
+      for (const [url, env] of origins) {
+        execFileSync('git', ['config', 'remote.origin.url', url], { cwd: sandbox.dir })
+
+        const res = await runCli(['draft-pr', '42'], sandbox, env)
+
+        expect({ url, code: res.code }).toEqual({ url, code: 0 })
+      }
+    })
+
+    it('does not take a GitHub Enterprise Server host for GitHub unless GH_HOST names it', async () => {
+      sandbox = await buildSandbox({ capabilities: coreContract(), origin: 'none' })
+      setOrigin(sandbox.dir, 'git@ghe.example.test:team/project.git')
+
+      const res = await runCli(['draft-pr', '42'], sandbox)
+
+      expect(res.code).toBe(2)
+      expect(res.stderr).toContain('it is on ghe.example.test')
+    })
+
+    it('keeps a project whose tickets are GitHub issues working, whatever its clone says of its origin', async () => {
+      sandbox = await buildSandbox({ tool: 'github-projects', capabilities: declaredContract(), origin: 'none' })
+
+      const res = await runCli(['ready-pr', '42'], sandbox)
+
+      expect(res.code).toBe(0)
+      expect(prCalls(sandbox)).toEqual(['ready-pr 42'])
+    })
+
+    it('gives the pull request script the arguments it was called with, untouched', async () => {
+      sandbox = await buildSandbox({ capabilities: coreContract() })
+
+      await runCli(['ready-pr', '42', '--head', 'feature/42-work'], sandbox)
+      await runCli(['draft-pr', '42', '--pr', '123'], sandbox)
+
+      expect(prCalls(sandbox)).toEqual(['ready-pr 42 --head feature/42-work', 'draft-pr 42 --pr 123'])
     })
   })
 

@@ -122,11 +122,11 @@ is then the human gate.
   for a bundled child, a branch the host named (`worktree-agent-<id>`) against the one ticket branch of `origin`, or, from the primary checkout or a checkout on another ticket's branch, the worktree
   of the ticket branch. Tracked changes (staged or not), a branch `origin` lacks, a commit it does not have, a branch it moved past, an unreachable `origin` and a detached HEAD are refused, and the
   message names the commit, push or `git pull --rebase` command. Untracked files only warn. The same check covers the return from Human testing to AI testing after a fix.
-- **`→ Human testing` needs a green local CI.** With GitHub Projects, the guard reads the head commit of the draft PR it just matched, from any checkout, and requires the project's local CI statuses
-  green on it. They come from `workflow.localCi.requiredStatuses` when it is recorded (`sf workflow set-local-ci`), otherwise from `local-<job>` for each job of `.molten/project.json` when it
-  publishes to GitHub, otherwise from the `AI testing / Local CI` status the agent publishes with `workflow-cli.sh ai-status <ticket> "Local CI" success` once the project's suite is green. The refusal
-  names the source and the command to run (`molten ci run <branch>`, or the suite and the `ai-status` call). `workflow-cli.sh local-ci-gate <ticket>` runs the same check on its own. A project with no
-  local CI records that with `sf workflow set-local-ci --none`.
+- **`→ Human testing` needs a green local CI.** When the code is on GitHub (whatever tool holds the tickets), the guard reads the head commit of the draft PR it just matched, from any checkout, and
+  requires the project's local CI statuses green on it. They come from `workflow.localCi.requiredStatuses` when it is recorded (`sf workflow set-local-ci`), otherwise from `local-<job>` for each job
+  of `.molten/project.json` when it publishes to GitHub, otherwise from the `AI testing / Local CI` status the agent publishes with `workflow-cli.sh ai-status <ticket> "Local CI" success` once the
+  project's suite is green. The refusal names the source and the command to run (`molten ci run <branch>`, or the suite and the `ai-status` call). `workflow-cli.sh local-ci-gate <ticket>` runs the
+  same check on its own. A project with no local CI records that with `sf workflow set-local-ci --none`.
 
 A recorded list is pinned: a job added to `.molten/project.json` afterwards is not required until the list is recorded again, or cleared with `sf workflow set-local-ci --clear` to follow the pipeline.
 `sf workflow show` and `sf status` print the effective list and where it comes from.
@@ -694,8 +694,8 @@ The base is used in two places, and both name it the same way:
 
 - **The worktree.** The delegation brief names it as the branch the agent's worktree is cut from (`git worktree add <path> -b <branch> origin/<base>`), and a ticket built by the session starts from it
   too.
-- **The pull request.** `create-pr` opens the pull request against it, by passing `--base` to the ticket tool's adapter. A release pull request keeps going to the release branch, whatever milestone
-  the release ticket is in, and a `--base` the caller gives wins.
+- **The pull request.** `create-pr` opens the pull request against it, by passing `--base` to the pull request script (`github-pr-cli.sh`). A release pull request keeps going to the release branch,
+  whatever milestone the release ticket is in, and a `--base` the caller gives wins.
 
 A project with no lines never sees a difference: every ticket answers the PR target, as it did before.
 
@@ -1018,12 +1018,13 @@ An escape hatch is your decision, and so is every choice a guard protects: wheth
 session as well as in a delegated agent:
 
 - a `SF_WORKFLOW_BYPASS_<X>=…` assignment in front of a command, in `export`, `env`, `bash -c` or `eval` (the reason variable alone is not refused);
-- `--skip-local-ci` given to `workflow-cli.sh` or `github-projects-cli.sh`;
+- `--skip-local-ci` given to `workflow-cli.sh`, to `github-pr-cli.sh` (the code-host script the pull request commands run through) or to `github-projects-cli.sh`;
 - `nature:internal` or `nature:bundled-pr` put on a ticket with `gh issue edit` or `gh api`.
 
 For a **delegated agent** only (an agent id in the event, or a working directory under `.claude/worktrees/` or `.codex/worktrees/`) it also refuses `sf agents delegation allow|decline|clear`,
-`ready-pr` and `gh pr ready`, `gh pr merge`, and `create-ticket … --nature internal`. The same calls from the primary checkout are allowed. The scripts add a second barrier that does not depend on the
-hook: `update-status`, `create-pr`, `ready-pr`, `draft-pr` and `local-ci-gate` refuse a hatch, `--skip-local-ci` and `ready-pr` themselves when they run in a delegated worktree.
+`ready-pr` (whether it is called through `workflow-cli.sh`, `github-pr-cli.sh` or the shim of `github-projects-cli.sh`) and `gh pr ready`, `gh pr merge`, and `create-ticket … --nature internal`. The
+same calls from the primary checkout are allowed. The scripts add a second barrier that does not depend on the hook: `update-status`, `create-pr`, `ready-pr`, `draft-pr` and `local-ci-gate` refuse a
+hatch, `--skip-local-ci` and `ready-pr` themselves when they run in a delegated worktree, each of the three scripts on its own.
 
 You apply a hatch from the primary checkout, in either of two ways:
 

@@ -52,6 +52,9 @@ Toutes les interactions passent par `.claude/skills/sf-tool-github-projects/gith
 
 Les noms de statut sont résolus à partir du tableau et du manifeste ; ils ne doivent pas être codés en dur dans l'orchestration.
 
+Les quatre commandes de pull request de ce tableau (`create-pr`, `draft-pr`, `ready-pr` et `local-ci-gate`) sont celles de l'hébergeur du code, pas du board : elles passent par `github-pr-cli.sh`, et
+`github-projects-cli.sh` ne fait que lui transmettre l'appel. Voir plus bas la section « Commandes de pull request : l'hébergeur du code, pas le board ».
+
 ### Un ticket qui appartient à une ligne
 
 `workflow-cli.sh base-branch <ticket>` nomme la branche d'où un ticket part et que sa pull request vise : la branche de son stream, ou la ligne de sa milestone, sinon la cible des PR (voir
@@ -473,6 +476,41 @@ tableau.
 - **Complexité incohérente** : utiliser `get-complexity`, puis `set-complexity`.
 - **PR impossible** : vérifier `workflow.prTargetBranch`, la branche distante et la convention qui inclut le numéro du ticket.
 - **Human testing confondu avec la revue** : la PR reste brouillon pendant la validation fonctionnelle et devient prête seulement pour `In review`.
+
+## Commandes de pull request : l'hébergeur du code, pas le board
+
+`create-pr`, `ready-pr`, `draft-pr` et `local-ci-gate` agissent sur une pull request. Elles lisent git, la CLI `gh` et `.saasfoundry.json`, jamais le board : elles vivent donc dans le skill workflow,
+dans `.claude/skills/sf-workflow/github-pr-cli.sh`, et fonctionnent **quel que soit l'outil qui tient les tickets** : GitHub Projects, un autre adaptateur, ou aucun (`workflow.tool: none`). Ce qu'il
+leur faut, c'est le code sur GitHub : un `origin` sur `github.com`, ou sur l'hôte que nomme `GH_HOST` pour un GitHub Enterprise Server. `workflow-cli.sh` route les quatre commandes vers ce script,
+`github-projects-cli.sh` les garde comme des raccourcis qui lui transmettent l'appel (une permission, un document ou une habitude qui nomme l'ancien chemin fonctionne donc encore), et les commandes se
+comportent comme avant sur un projet GitHub Projects : les mêmes vérifications (la tête vérifiée sur origin, le refus dans un worktree délégué, la provenance des statuts de CI locale, le placement de
+la vérification « prête ») ont suivi le code.
+
+```bash
+.claude/skills/sf-workflow/workflow-cli.sh create-pr 42 --draft          # le chemin habituel : les garde-fous, puis le script
+.claude/skills/sf-workflow/github-pr-cli.sh help                          # ce que le script répond seul
+```
+
+Ce qui change selon l'outil :
+
+| Le projet                                                      | `create-pr`, `ready-pr`, `draft-pr`, `local-ci-gate`                                                                                                                                               | Les étapes du board (`update-status`, `get-labels`, …) |
+| -------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------ |
+| GitHub Projects                                                | Comme avant : le contrôle d'Epic et la ligne que vise la pull request d'un ticket sont lus sur le board                                                                                            | Comme avant                                            |
+| Un adaptateur qui déclare son contrat, quel que soit son outil | Elles s'exécutent ; le contrôle d'Epic et la ligne sont lus par l'adaptateur, et refusés en nommant la commande quand il ne la déclare pas                                                         | Comme l'adaptateur les déclare                         |
+| Un adaptateur qui ne déclare aucun contrat, ou aucun installé  | Elles s'exécutent, avec un avertissement sur stderr : le board n'a pas été interrogé, le contrôle d'Epic et la ligne sont donc omis et la pull request vise la cible des PR (ou le `--base` donné) | Refusées avec le code `2`, comme avant                 |
+| `workflow.tool: none`                                          | Elles s'exécutent, sans rien dire d'un board                                                                                                                                                       | Il n'y en a pas                                        |
+
+L'installateur dépose le script avec le skill workflow, qu'un projet en `workflow.tool: none` ne reçoit pas de lui-même : là où le skill est installé, les commandes s'exécutent pour lui comme le dit
+le tableau.
+
+Un projet dont le code n'est pas sur GitHub est refusé avec le code `2` et le nom de son hôte, et rien n'est envoyé à GitHub. La même règle décide d'où `sf workflow line sync` et `sf status` lisent
+les pull requests ouvertes d'un projet : depuis `gh` quand le code est sur GitHub, quel que soit l'outil qui tient les tickets ; un projet dont les tickets sont dans Jira garde donc ses branches de
+ticket sur leur ligne.
+
+Les garde-fous qui arrêtent un agent délégué valent pour les trois scripts. `ready-pr`, et `--skip-local-ci` sur n'importe quelle commande, sont refusés à un agent délégué qu'il appelle
+`workflow-cli.sh`, `github-pr-cli.sh` ou le raccourci de `github-projects-cli.sh` : le hook lit le nom de chaque script, et chaque script refuse de lui-même dans un worktree délégué. `sf update`
+dépose le script avec le reste du skill workflow et ramène `github-projects-cli.sh` à ses raccourcis ; aucune migration n'est nécessaire, puisque rien de ce qu'un projet avait n'est renommé ni
+supprimé.
 
 ## Le contrat d'adaptateur
 
