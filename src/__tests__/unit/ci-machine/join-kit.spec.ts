@@ -224,10 +224,20 @@ describe('the runner kit (#1420)', () => {
   describe('the pinned checksums, and how a new version is checked', () => {
     const source = readFileSync(join(HERE, '../../../ci/machine/runner-release.ts'), 'utf8')
 
+    // the paragraph on its own: the word `digest` is in the paragraph on where the values come from too, so a match anywhere in the file proves nothing
+    const bump = source.slice(source.indexOf('**How a bump is verified'), source.indexOf('*/'))
+
     it('says that the digest of each asset of the release, in the releases API of GitHub, is what a bump compares them with', () => {
-      expect(source).toMatch(/digest/)
-      expect(source).toContain('https://api.github.com/repos/actions/runner/releases/tags/')
-      expect(source).toMatch(/never copy a value from one place/i)
+      expect(bump).not.toBe('')
+      expect(bump).toContain('`digest` field')
+      expect(bump).toContain('gh api repos/actions/runner/releases/tags/v<version>')
+      expect(bump).toContain('https://api.github.com/repos/actions/runner/releases/tags/v<version>')
+    })
+
+    it('says that the value is compared with the release notes and with an archive hashed by hand, and never copied from one place alone', () => {
+      expect(bump).toContain('release notes')
+      expect(bump).toContain('shasum -a 256')
+      expect(bump).toMatch(/never copy a value from one place/i)
     })
   })
 
