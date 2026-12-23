@@ -155,6 +155,11 @@ target = fresh deposit) scoped to the tracked paths. Routine template improvemen
 Reserve `ModuleMigration`s on `harnessInstallerMeta` for **structural** changes to the deposits: renaming a skill directory, splitting a script, removing a file (the refresh never auto-deletes —
 `remove` actions are intentionally dropped). Those migrations use `writeMigratedFile` like any module and bump `modules.harness.version`.
 
+A split needs none when **nothing a project holds stops working**: the old script keeps every command it had, the moved ones as forwarding shims, so a call, a permission or a habit that names the old
+path still works, and the refresh deposits the new file (a template addition, three-way merged like any other). #1513 moved the pull request commands from `github-projects-cli.sh` to the new
+`github-pr-cli.sh` this way. A split that leaves the old path without a command, renames a file the project calls, or needs a project's own edited copy rewritten is structural: it ships a migration.
+Say in the pull request which of the two it is, and why.
+
 Boundaries to respect:
 
 - The `sf-` prefix under `.claude/skills/` is reserved for deposits — user-authored skills outside it are never tracked nor touched.

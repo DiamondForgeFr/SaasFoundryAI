@@ -13,7 +13,8 @@ const read = (file: string) => readFileSync(resolve(root, file), 'utf8')
 /** The comparison collapses the wrapping of the pages, which are written at about 200 columns. */
 const flat = (file: string) => read(file).replace(/\s+/g, ' ')
 
-const GATE = resolve(root, 'scaffolds/skills-templates/tools/github-projects/github-projects-cli.sh')
+// The gate lives in the code-host script of the workflow skill since #1513; the GitHub Projects script only forwards to it
+const GATE = resolve(root, 'scaffolds/skills-templates/workflow/github-pr-cli.sh')
 const NOT_STATED = 'this computer (not stated)'
 const HEADER = 'where each ran, as its publisher states (not verified):'
 const gateSource = () => readFileSync(GATE, 'utf8')

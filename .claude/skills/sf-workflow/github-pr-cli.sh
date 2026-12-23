@@ -11,18 +11,66 @@
 
 set -e
 
+# >>> the code host (#1513). This block is the same in workflow-cli.sh and github-pr-cli.sh: a spec compares them.
+#
+# Where `origin` points is read the way git uses it: the URL `git remote get-url origin` prints, a rewrite (`url.<base>.insteadOf`)
+# applied. The question "is the code on GitHub?" and the GH_REPO that gh is pointed at below both read that one URL (sf_origin_url),
+# so gh is never sent to a host the question did not look at. A URL that git does not use (the one configured before a rewrite)
+# decides nothing, except where the URL git uses names no host at all: a rewrite to a local mirror or a path cannot point gh anywhere,
+# and the repository is then the one the configured URL names, whose host is checked the same way.
+#
+# sf_remote_parts <url>: sets SF_REMOTE_HOST (lower case), SF_REMOTE_OWNER and SF_REMOTE_NAME (without .git) of a URL of one of the
+# two shapes a remote takes, scheme://[user@]host[:port]/owner/name and [user@]host:owner/name; returns 1 for any other.
+sf_remote_parts() {
+  local url=$1 word='[A-Za-z0-9_.-]+'
+  local url_form="^(https?|git|ssh)://([^/@]+@)?([^/:@]+)(:[0-9]+)?/(${word})/(${word})/?$" scp_form="^([^/@:]+@)?([^/:@]+):(${word})/(${word})/?$"
+  if [[ "$url" =~ $url_form ]]; then
+    SF_REMOTE_HOST=${BASH_REMATCH[3]} SF_REMOTE_OWNER=${BASH_REMATCH[5]} SF_REMOTE_NAME=${BASH_REMATCH[6]}
+  elif [[ "$url" =~ $scp_form ]]; then
+    SF_REMOTE_HOST=${BASH_REMATCH[2]} SF_REMOTE_OWNER=${BASH_REMATCH[3]} SF_REMOTE_NAME=${BASH_REMATCH[4]}
+  else
+    return 1
+  fi
+  SF_REMOTE_HOST=$(printf '%s' "$SF_REMOTE_HOST" | tr '[:upper:]' '[:lower:]')
+  SF_REMOTE_NAME=${SF_REMOTE_NAME%.git}
+}
+
+# The URL of `origin` that the code host and GH_REPO are read from: the one git uses, else (when that names no host) the configured one.
+sf_origin_url() {
+  local used configured
+  used=$(git remote get-url origin 2>/dev/null || true)
+  if ! sf_remote_parts "$used"; then
+    configured=$(git config --get remote.origin.url 2>/dev/null || true)
+    if sf_remote_parts "$configured"; then used=$configured; fi
+  fi
+  printf '%s' "$used"
+}
+
+# Is the code of this project on GitHub? The URL of its `origin` is a repository of github.com, or of the host GH_HOST names (a
+# GitHub Enterprise Server). A project whose tickets are GitHub issues (`workflow.tool: github-projects`) has its code there by
+# construction, whatever its clone says: it keeps working as it did. Needs WORKFLOW_TOOL (load_config).
+code_host_is_github() {
+  [[ "${WORKFLOW_TOOL:-}" == github-projects ]] && return 0
+  sf_remote_parts "$(sf_origin_url)" || return 1
+  [[ "$SF_REMOTE_HOST" == github.com ]] && return 0
+  [[ -n "${GH_HOST:-}" && "$SF_REMOTE_HOST" == "$(printf '%s' "$GH_HOST" | tr '[:upper:]' '[:lower:]')" ]]
+}
+
+# The refusal of a command that needs the code on GitHub, on stderr (the caller exits 2: "this host cannot", not "this broke").
+refuse_not_github() {
+  local command=$1 where="it is not set, or not a URL this script reads"
+  if sf_remote_parts "$(sf_origin_url)"; then where="it is on ${SF_REMOTE_HOST}"; fi
+  echo -e "${ERR_RED}✗ ${command} needs the code on GitHub, and the origin of this project is not: ${where}.${ERR_NC}" >&2
+  echo "  The pull request commands read git, gh and .saasfoundry.json, whatever tool holds the tickets, but only for a repository of GitHub (a GitHub Enterprise Server host counts when GH_HOST names it). Nothing was sent to GitHub." >&2
+}
+# <<< the code host
+
 # Every gh call targets the repository the project lives in: its `origin`
 # remote. gh otherwise follows its own default repository, which a conventional
 # `upstream` remote silently retargets — "Could not find issue #3", or a pull
 # request opened against the upstream project (#840). An explicit GH_REPO wins.
-if [[ -z "${GH_REPO:-}" ]]; then
-  _sf_origin=$(git remote get-url origin 2>/dev/null || true)
-  if [[ "$_sf_origin" =~ ^(git@|ssh://([^@/]+@)?)([^:/]+)[:/]([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)$ ]] \
-    || [[ "$_sf_origin" =~ ^https?://([^@/]+@)?()([^/]+)/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)$ ]]; then
-    _sf_host=${BASH_REMATCH[3]} _sf_owner=${BASH_REMATCH[4]} _sf_name=${BASH_REMATCH[5]%.git}
-    if [[ "$_sf_host" == github.com ]]; then export GH_REPO="$_sf_owner/$_sf_name"; else export GH_REPO="$_sf_host/$_sf_owner/$_sf_name"; fi
-  fi
-  unset _sf_origin _sf_host _sf_owner _sf_name
+if [[ -z "${GH_REPO:-}" ]] && sf_remote_parts "$(sf_origin_url)"; then
+  if [[ "$SF_REMOTE_HOST" == github.com ]]; then export GH_REPO="$SF_REMOTE_OWNER/$SF_REMOTE_NAME"; else export GH_REPO="$SF_REMOTE_HOST/$SF_REMOTE_OWNER/$SF_REMOTE_NAME"; fi
 fi
 
 # Colors, only on a terminal and never when NO_COLOR is set (https://no-color.org, #1346): a tool that runs this
@@ -106,6 +154,8 @@ load_config() {
     exit 1
   fi
 
+  # The ticket tool is read for one thing: a project whose tickets are GitHub issues has its code on GitHub (code_host_is_github)
+  WORKFLOW_TOOL=$(jq -r '.workflow.tool // empty' .saasfoundry.json 2>/dev/null || true)
   WORKING_BRANCH=$(jq -r '.workflow.workingBranch // "develop"' .saasfoundry.json)
   DELIVERY_TARGET_BRANCH=$(jq -r '.workflow.prTargetBranch // .workflow.workingBranch // "develop"' .saasfoundry.json)
   RELEASE_BRANCH=$(jq -r '.workflow.releaseBranch // .mainBranch // "master"' .saasfoundry.json)
@@ -1366,6 +1416,20 @@ cmd_draft_pr() { cmd_set_pr_draft true draft "$@"; }
 
 case "$COMMAND" in
   create-pr | ready-pr | local-ci-gate) refuse_in_delegated_worktree "$COMMAND" "$@" ;;
+esac
+
+# Called on its own, through a shim or through workflow-cli.sh, the script points gh at no host that is not GitHub (#1513): the
+# GH_REPO above was read from the origin URL, and when that URL names a host, the same URL decides here, with the words of
+# workflow-cli.sh. An origin that names no host (a path, a file URL) sets no GH_REPO and leaves gh to resolve the repository as it
+# always did; workflow-cli.sh, which routes here, is the one that asks that the code be on GitHub.
+case "$COMMAND" in
+  create-pr | ready-pr | draft-pr | local-ci-gate)
+    load_config
+    if sf_remote_parts "$(sf_origin_url)" && ! code_host_is_github; then
+      refuse_not_github "$COMMAND"
+      exit 2
+    fi
+    ;;
 esac
 
 print_usage() {

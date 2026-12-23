@@ -24,6 +24,12 @@ const PAIRS = [
     inRepo: path.resolve(__dirname, '../../../../.claude/skills/sf-workflow/workflow-cli.sh'),
     scaffolded: path.resolve(__dirname, '../../../../scaffolds/skills-templates/workflow/workflow-cli.sh')
   },
+  // The code-host script the pull request commands moved to (#1513): a copy that drifts would hand new projects another gate than this one
+  {
+    name: 'sf-workflow github-pr-cli.sh',
+    inRepo: path.resolve(__dirname, '../../../../.claude/skills/sf-workflow/github-pr-cli.sh'),
+    scaffolded: path.resolve(__dirname, '../../../../scaffolds/skills-templates/workflow/github-pr-cli.sh')
+  },
   {
     name: 'sf-workflow ui-checklist.md',
     inRepo: path.resolve(__dirname, '../../../../.claude/skills/sf-workflow/ui-checklist.md'),
