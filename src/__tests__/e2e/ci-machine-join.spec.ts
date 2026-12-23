@@ -177,13 +177,38 @@ describeOnPosix('sf ci machine join through the compiled CLI (#1420)', () => {
       expect(manifest()).toBe(before)
     })
 
-    it('refuses a repository whose push remote is not one of github.com (exit 2), after reading its visibility', () => {
+    it('refuses a repository whose push remote is not one of github.com (exit 2), before it asks GitHub anything: the remote is read once, and first', () => {
       spawnSync('git', ['remote', 'set-url', 'origin', 'https://git.example.com/example/project.git'], { cwd: project, env: sandboxGitEnv() })
       const run = sf(['mac-mini', '--as', 'runner', '--yes'])
 
       expect(run.status).toBe(2)
       expect(everythingSaid(run)).not.toContain('#!/bin/sh')
       expect(machines()[0].via).toBeUndefined()
+      expect(ghCalls()).toEqual([])
+    })
+
+    // M2 of the review: `[self-hosted, linux]` is satisfied by every Linux runner. The refusal is about the label, so nothing is asked of GitHub before it
+    it('refuses a machine under a label that GitHub gives to runners (exit 2), asks GitHub nothing and writes nothing, and joins it to an executor', () => {
+      writeManifest([{ ...MACHINE, label: 'linux', platform: 'linux', arch: 'x64' }])
+      const before = manifest()
+      const run = sf(['linux', '--as', 'runner', '--yes'])
+
+      expect(run.status).toBe(2)
+      expect(run.stderr).toContain('the label linux is one that GitHub gives to every self-hosted runner')
+      expect(run.stderr).toContain('sf ci machine join linux --as executor')
+      expect(everythingSaid(run)).not.toContain('#!/bin/sh')
+      expect(manifest()).toBe(before)
+      expect(ghCalls()).toEqual([])
+
+      expect(sf(['linux', '--as', 'executor', '--yes']).status).toBe(0)
+      expect(machines()[0].via).toBe('executor')
+    })
+
+    it('says in the preview and in the JSON to remove the runner before the repository goes public', () => {
+      const run = sf(['mac-mini', '--as', 'runner', '--dry-run', '--json'])
+      expect(run.status).toBe(0)
+      expect((JSON.parse(run.stdout).notes as string[]).join('\n')).toContain('BEFORE you make the repository public')
+      expect(JSON.parse(run.stdout).kit.script).toContain('Remove this runner BEFORE you make the repository public')
     })
 
     it('refuses a Windows machine for a runner (exit 2) and joins it to an executor', () => {
@@ -212,6 +237,21 @@ describeOnPosix('sf ci machine join through the compiled CLI (#1420)', () => {
     it('is not refused for a public repository, which no code of a fork reaches through it', () => {
       visibility('public')
       expect(sf(['mac-mini', '--as', 'executor', '--yes']).status).toBe(0)
+    })
+
+    // M1 of the review: the runner the kit registered is still registered on GitHub, and takes the jobs that name its label until somebody removes it
+    it('says how to remove the runner of a machine that was recorded as one, and to do it before the repository goes public, and removes nothing itself', () => {
+      writeManifest([{ ...MACHINE, via: 'runner' }])
+      const run = sf(['mac-mini', '--as', 'executor', '--yes'])
+
+      expect(run.status).toBe(0)
+      expect(machines()[0].via).toBe('executor')
+      expect(run.stdout).toContain('mac-mini was recorded as a self-hosted runner')
+      expect(run.stdout).toContain('./config.sh remove')
+      expect(run.stdout).toContain('Remove it BEFORE you make the repository public')
+      expect(run.stdout).toContain('The runner of mac-mini is not removed')
+      expect(ghCalls()).toEqual([])
+      expect(fake.calls()).toEqual([])
     })
   })
 

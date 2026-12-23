@@ -249,6 +249,45 @@ describe('what the gate rests on when GitHub runs no validation', () => {
   })
 })
 
+// #1420: `runs-on: [self-hosted, linux]` goes to any self-hosted runner of that system, so a machine registered under a label that GitHub gives to runners
+// could receive work meant for another, and another could receive its work. The manifest stays readable (nothing here changes what it reads); the workflow is
+// never written with such a label.
+describe('a self-hosted runner under a label GitHub already gives to runners', () => {
+  const under = (label: string) => ({
+    resources: { github: {}, local: {}, machines: [machine({ label, via: 'runner' })] },
+    policy: { mode: 'fixed' },
+    placement: { ...DEFAULT_CI.placement, prReady: label }
+  })
+
+  it.each(['linux', 'Linux', 'self-hosted', 'macos', 'windows', 'x64', 'x86', 'arm', 'arm64', 'ubuntu-latest', 'macos-15', 'Windows-2025', 'ubuntu-24-04-arm'])(
+    'refuses %s, so that nothing is written with it, and says how to go on',
+    (label) => {
+      const ci = under(label)
+      expect(readCiPlacement({ ...base, ci }).issues).toEqual([])
+      const result = plan(ci, { context: { visibility: 'private' } })
+      const lines = refusals(result)
+      expect(lines).toHaveLength(1)
+      expect(lines[0]).toContain('ci.placement.prReady')
+      expect(lines[0]).toContain(`the label ${label}`)
+      if (result.ok) throw new Error('expected a refusal')
+      expect(result.refusals[0].remediation).toContain('via: executor')
+    }
+  )
+
+  it('refuses it whatever the visibility, which is a rule about the label and not about the repository', () => {
+    for (const context of [{ visibility: 'private' as const }, { visibility: 'public' as const }, {}]) expect(refusals(plan(under('linux'), { context })).join('\n')).toContain('the label linux')
+  })
+
+  it("writes the workflow for a label of the project's own, even one that contains such a word", () => {
+    for (const label of ['linux-box', 'mini-arm', 'ubuntu', 'macos_15', 'build-linux', 'x64box', 'selfhosted']) expect(plan(under(label), { context: { visibility: 'private' } }).ok).toBe(true)
+  })
+
+  it('does not refuse a machine under such a label that an executor drives: its label is a name, never a runs-on', () => {
+    const ci = { ...under('linux'), resources: { github: {}, local: {}, machines: [machine({ label: 'linux', via: 'executor' })] } }
+    expect(plan(ci, { context: { visibility: 'public' } }).ok).toBe(true)
+  })
+})
+
 describe('a project that chose nothing is never refused for a need it declared', () => {
   it('keeps the workflow as before for a kind nobody placed, whatever the constraints say of GitHub for that need', () => {
     // the default of the pull-request-ready check is this computer, so the reading puts it there; the legacy workflow runs it on GitHub-hosted

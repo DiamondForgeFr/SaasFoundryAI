@@ -5,7 +5,7 @@ import { andList, orList } from './config-issue'
 import { CI_CONSTRAINTS, type PlacementConstraint, type PlacementContext, type RepositoryVisibility } from './constraints'
 import { CI_KIND_LABELS } from './kinds'
 import { firstRefusal, type CiPlacementReading, type PlacedKind } from './placement'
-import { CI_MACHINE_VIA_DEFAULT, CI_RESOURCE_GITHUB, CI_RESOURCE_LOCAL, isMachineLabel } from './resources'
+import { CI_MACHINE_VIA_DEFAULT, CI_RESOURCE_GITHUB, CI_RESOURCE_LOCAL, githubRunnerLabelProblem, isMachineLabel } from './resources'
 
 /**
  * Where the GitHub workflow of the harness runs what (#1419, FR-CIP-005): the plan that `sf ci generate` renders `test.yml` from.
@@ -118,6 +118,17 @@ function placeOf(placed: PlacedKind, reading: CiPlacementReading): { place: CiPl
         path,
         issue: `The ${placed.label} is placed on a machine whose label is not a machine label.`,
         remediation: 'Give the machine a label of letters and digits joined by one "_" or "-" in ci.resources.machines.'
+      }
+    }
+  // `runs-on: [self-hosted, linux]` goes to any self-hosted runner that has the label, and GitHub gives `linux`, `x64`... to every one of them (#1420): a
+  // workflow written with such a label could send this work to a machine that is not the one the developer lent, and the lent one the work of another
+  const reserved = githubRunnerLabelProblem(placed.resource, placed.resource)
+  if (reserved !== undefined)
+    return {
+      refusal: {
+        path,
+        issue: `The ${placed.label} is placed on ${placed.resource}, a self-hosted runner, but ${reserved}.`,
+        remediation: `Record the machine under a label of your own (sf ci machine commit <label>, then sf ci policy set fixed <label>), or record this one as driven by an executor (via: executor, sf ci machine join ${placed.resource} --as executor).`
       }
     }
   return { place: { type: 'runner', label: placed.resource } }

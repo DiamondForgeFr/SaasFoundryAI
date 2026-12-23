@@ -1111,6 +1111,82 @@ describe('runMachineCommit (#1420)', () => {
     })
   })
 
+  // #1420: `runs-on: [self-hosted, linux]` goes to any self-hosted runner of that system, so a machine recorded under a label GitHub gives to runners could be
+  // sent work that is not its own, and could not be told from the others. A NEW machine is refused such a label; one that is already recorded under it is
+  // warned about, never refused: the manifest stays readable, and the machine can still be driven by an executor.
+  describe('a label that GitHub already gives to runners', () => {
+    const FLAGS: MachineCommitOptions = { platform: 'linux', maxCores: '2', yes: true }
+
+    it.each(['linux', 'Linux', 'LINUX', 'self-hosted', 'macOS', 'windows', 'x64', 'x86', 'arm', 'arm64', 'ubuntu-latest', 'macos-15', 'Windows-2025', 'ubuntu-24-04-arm'])(
+      'refuses a new machine named %s (exit 1), says why, and writes nothing',
+      async (label) => {
+        const root = project()
+        const before = manifestText(root)
+        const result = await run(root, { label, options: FLAGS })
+        expect(result.outcome).toBeUndefined()
+        expect(result.error?.exitCode).toBe(1)
+        expect(result.error?.message).toContain('this label is ')
+        expect(result.error?.message).toMatch(/GitHub (gives|hosts)/)
+        expect(result.error?.remediation).toContain('a label of your own')
+        expect(result.out).toBe('')
+        expect(manifestText(root)).toBe(before)
+        expect((await storeOf(root))?.machines ?? {}).toEqual({})
+      }
+    )
+
+    it('refuses it with --dry-run too, since the label is what is wrong and not the write', async () => {
+      const root = project()
+      const result = await run(root, { label: 'linux', options: { ...FLAGS, yes: undefined, dryRun: true } })
+      expect(result.error?.exitCode).toBe(1)
+      expect(result.out).toBe('')
+    })
+
+    it('does not say the tail of a hosted name that was typed: it may be a secret pasted by mistake', async () => {
+      const root = project()
+      const result = await run(root, { label: 'macos-ghp0123456789abcdef', options: FLAGS })
+      expect(result.error?.exitCode).toBe(1)
+      expect(`${result.error?.message}${result.error?.remediation}`).not.toContain('ghp0123456789abcdef')
+    })
+
+    it.each(['linux-box', 'build-linux', 'mini-arm', 'ubuntu', 'macos_15', 'x64box'])('records a new machine named %s, which merely holds such a word', async (label) => {
+      const root = project()
+      const result = await run(root, { label, options: FLAGS })
+      expect(result.error).toBeUndefined()
+      expect(result.outcome).toBe('written')
+      expect(machinesOf(root).map((entry) => entry.label)).toEqual([label])
+      expect(result.out).not.toContain('GitHub gives')
+    })
+
+    it('warns, and does not refuse, for a machine that is already recorded under such a label: the manifest stays readable and its commitment can be edited', async () => {
+      const root = project(resources([machine({ label: 'linux', platform: 'linux', commitment: { maxCores: 2 } })]))
+      const result = await run(root, { label: 'linux', options: { maxCores: '3', yes: true } })
+      expect(result.error).toBeUndefined()
+      expect(result.outcome).toBe('written')
+      expect((machinesOf(root)[0].commitment as { maxCores: number }).maxCores).toBe(3)
+      expect(result.out).toContain('the label linux is one that GitHub gives to every self-hosted runner')
+      expect(result.out).toContain('sf ci machine join and sf ci generate refuse it as a self-hosted runner')
+      expect(result.out).toContain('--as executor')
+    })
+
+    it('says it in --dry-run, in --json and when nothing changes, so that it is never read between the lines', async () => {
+      const root = project(resources([machine({ label: 'ubuntu-latest', platform: 'linux', commitment: { maxCores: 2 } })]))
+      const dry = await run(root, { label: 'ubuntu-latest', options: { maxCores: '3', dryRun: true } })
+      expect(dry.out).toContain('the label ubuntu-latest is the name of a runner that GitHub hosts')
+      const json = await run(root, { label: 'ubuntu-latest', options: { maxCores: '3', dryRun: true, json: true } })
+      expect((JSON.parse(json.out).notes as string[]).join('\n')).toContain('the label ubuntu-latest is the name of a runner that GitHub hosts')
+      const same = await run(root, { label: 'ubuntu-latest', options: { maxCores: '2', yes: true } })
+      expect(same.outcome).toBe('unchanged')
+      expect(same.out).toContain('the label ubuntu-latest is the name of a runner that GitHub hosts')
+    })
+
+    it('says nothing of it for a machine whose label is its own', async () => {
+      const root = project(resources([machine({ commitment: { maxCores: 2 } })]))
+      const result = await run(root, { options: { maxCores: '3', yes: true } })
+      expect(result.out).not.toContain('GitHub gives')
+      expect(result.out).not.toContain('GitHub hosts')
+    })
+  })
+
   describe('what does not hold', () => {
     it.each([
       ['a ci block that is not an object', 'text'],

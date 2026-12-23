@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
 
@@ -28,6 +28,7 @@ const SHELLS = ((): string[] => {
 
 const CURL_STUB = `#!/bin/sh
 # records its arguments, one per line, and serves the archive of the spec (or fails, or serves another one)
+env > "$FAKE_LOG/env.curl.$$"
 log="$FAKE_LOG/curl.log"
 out=''
 prev=''
@@ -41,6 +42,7 @@ cp "\${FAKE_CURL_SERVES:-$FAKE_ARCHIVE}" "$out"
 `
 
 const UNAME_STUB = `#!/bin/sh
+env > "$FAKE_LOG/env.uname.$$"
 case "$1" in
   -s) printf '%s\\n' "$FAKE_UNAME_S" ;;
   -m) printf '%s\\n' "$FAKE_UNAME_M" ;;
@@ -49,6 +51,7 @@ esac
 `
 
 const ID_STUB = `#!/bin/sh
+env > "$FAKE_LOG/env.id.$$"
 case "$1" in
   -u) printf '%s\\n' "$FAKE_UID" ;;
   -un) printf 'builder\\n' ;;
@@ -58,11 +61,16 @@ esac
 
 /** The "runner" the archive holds: it records what the kit gave it, and nothing else. */
 const CONFIG_STUB = `#!/bin/sh
+# by its path: the \`env\` of the PATH is the wrapper that records what each program of the kit was started with, and this is the registration itself
+/usr/bin/env > "$FAKE_LOG/config.env"
 for arg in "$@"; do printf '%s\\n' "$arg" >> "$FAKE_LOG/config.argv"; done
 printf '%s' "\${ACTIONS_RUNNER_INPUT_TOKEN:-}" > "$FAKE_LOG/config.token"
 pwd > "$FAKE_LOG/config.cwd"
 if [ -n "\${FAKE_CONFIG_FAIL:-}" ]; then exit 3; fi
 `
+
+/** The programs the kit starts after it has read the token, besides the ones that are stand-ins. */
+const WRAPPED = ['mktemp', 'tar', 'cut', 'mkdir', 'rm', 'sha256sum', 'shasum', 'env', 'sed']
 
 interface Machine {
   uname?: [string, string]
@@ -92,6 +100,16 @@ beforeAll(() => {
     ['id', ID_STUB]
   ]) {
     writeFileSync(join(bin, name), text)
+    chmodSync(join(bin, name), 0o755)
+  }
+  // every other program the kit starts is the real one behind a wrapper that records the environment it was started with, then becomes it
+  const realOf = (name: string) => ['/usr/bin', '/bin', '/usr/sbin', '/sbin'].map((folder) => join(folder, name)).find((candidate) => existsSync(candidate))
+  const realEnv = realOf('env') as string
+  for (const name of WRAPPED) {
+    const real = realOf(name)
+    if (real === undefined) continue
+    // the wrapper dumps the environment with the real `env`, by its path: `env` itself is wrapped, and must not call itself
+    writeFileSync(join(bin, name), `#!/bin/sh\n'${realEnv}' > "$FAKE_LOG/env.${name}.$$"\nexec '${real}' "$@"\n`)
     chmodSync(join(bin, name), 0o755)
   }
   const pack = (name: string, script: string): string => {
@@ -182,6 +200,36 @@ describe.each(SHELLS)('the runner kit, run under %s (#1420)', (shell) => {
       expect(logged('curl.log')).not.toContain(TOKEN)
     })
 
+    // L1 of the review: the variable that holds the token is exported to every program started from the shell it was set in, the listener included. The kit
+    // copies it into a variable of its own and unsets it first of all, so that no program it starts (`id`, `curl`, `tar`, the runner) is started with it
+    it('copies the token and unsets the variable at once: no program the kit starts holds it, but the one registration, through its own variable', () => {
+      const result = run()
+      expect(result.status).toBe(0)
+      const files = readdirSync(log).filter((name) => name.startsWith('env.'))
+      const programs = new Set(files.map((name) => name.split('.')[1]))
+      for (const program of ['id', 'uname', 'curl', 'mktemp', 'tar', 'cut']) expect(programs).toContain(program)
+      for (const file of files) {
+        const text = readFileSync(join(log, file), 'utf8')
+        expect(text).not.toContain(TOKEN)
+        expect(text).not.toContain(`${KIT_TOKEN_VARIABLE}=`)
+      }
+      // the runner has it in ACTIONS_RUNNER_INPUT_TOKEN, which is how it reads it, and nowhere else
+      const config = logged('config.env')
+      expect(config.split('\n').filter((line) => line.includes(TOKEN))).toEqual([`ACTIONS_RUNNER_INPUT_TOKEN=${TOKEN}`])
+      expect(config).not.toContain(`${KIT_TOKEN_VARIABLE}=`)
+    })
+
+    it('does not leave the token to a variable of the same name that was already exported: the copy is not exported', () => {
+      const result = run({}, {}, { token: 'a-value-that-was-exported' })
+      expect(result.status).toBe(0)
+      for (const file of readdirSync(log).filter((name) => name.startsWith('env.'))) {
+        const text = readFileSync(join(log, file), 'utf8')
+        expect(text).not.toContain(TOKEN)
+        expect(text).not.toMatch(/^token=/m)
+      }
+      expect(logged('config.env')).not.toMatch(/^token=/m)
+    })
+
     it('never prints the token, and does not name it as a way to run the runner', () => {
       const result = run()
       expect(said(result)).not.toContain(TOKEN)
@@ -270,6 +318,71 @@ describe.each(SHELLS)('the runner kit, run under %s (#1420)', (shell) => {
 
     it('with an empty token', () => {
       stopped(run({}, {}, { [KIT_TOKEN_VARIABLE]: '' }))
+    })
+
+    // L2 of the review: the runner reads its options from ACTIONS_RUNNER_INPUT_<NAME> variables (REPLACE, URL, NAME, LABELS...), so one that is left in the
+    // environment changes what this kit registers, without a word of it in the script the developer read
+    describe.each(['ACTIONS_RUNNER_INPUT_REPLACE', 'ACTIONS_RUNNER_INPUT_URL', 'ACTIONS_RUNNER_INPUT_LABELS', 'ACTIONS_RUNNER_INPUT_TOKEN', 'ACTIONS_RUNNER_INPUT_RUNNERGROUP'])(
+      'with %s in the environment',
+      (name) => {
+        it('stops, names the variable, and never says its value', () => {
+          const value = 'CANARYVALUE98765'
+          const result = run({}, {}, { [name]: value })
+          stopped(result)
+          expect(result.stderr).toContain(name)
+          expect(result.stderr).toMatch(/unset it/)
+          expect(said(result)).not.toContain(value)
+          expect(said(result)).not.toContain(TOKEN)
+          expect(existsSync(join(log, 'config.argv'))).toBe(false)
+        })
+
+        it('stops for an empty value too: the runner reads a variable that is set, whatever it holds', () => {
+          const result = run({}, {}, { [name]: '' })
+          stopped(result)
+          expect(result.stderr).toContain(name)
+        })
+      }
+    )
+
+    it('names every one that is set, once each, and nothing else of the environment', () => {
+      const result = run({}, {}, { ACTIONS_RUNNER_INPUT_REPLACE: 'true', ACTIONS_RUNNER_INPUT_NAME: 'evil-name', OTHER_SECRET: 'CANARYVALUE98765' })
+      stopped(result)
+      expect(result.stderr).toContain('ACTIONS_RUNNER_INPUT_REPLACE')
+      expect(result.stderr).toContain('ACTIONS_RUNNER_INPUT_NAME')
+      expect(result.stderr.match(/ACTIONS_RUNNER_INPUT_REPLACE/g)).toHaveLength(1)
+      expect(said(result)).not.toMatch(/evil-name|CANARYVALUE98765|OTHER_SECRET/)
+    })
+
+    it('does not mistake for them a variable that only looks like one', () => {
+      const result = run({}, {}, { ACTIONS_RUNNER_FOO: '1', MY_ACTIONS_RUNNER_INPUT_X: '1', ACTIONS_RUNNER_INPUTS: '1', ACTIONS_RUNNER: '1' })
+      expect(result.status).toBe(0)
+    })
+
+    // the runner matches the prefix whatever the case (OrdinalIgnoreCase in CommandSettings.cs), so a variable in lower case is read too
+    it('stops for a variable in lower or mixed case, which the runner reads as well, and names it as it is spelled', () => {
+      const result = run({}, {}, { actions_runner_input_replace: 'true', Actions_Runner_Input_Name: 'x' })
+      stopped(result)
+      expect(result.stderr).toContain('actions_runner_input_replace')
+      expect(result.stderr).toContain('Actions_Runner_Input_Name')
+    })
+
+    it('stops before it reads the token, so that the order of the checks never decides what is said of it', () => {
+      const result = run({}, {}, { ACTIONS_RUNNER_INPUT_REPLACE: 'true', [KIT_TOKEN_VARIABLE]: undefined })
+      stopped(result)
+      expect(result.stderr).toContain('ACTIONS_RUNNER_INPUT_REPLACE')
+    })
+
+    it('stops, before it changes anything, when a program it needs is not on the machine', () => {
+      for (const missing of ['curl', 'tar', 'mktemp', 'cut', 'env', 'sed']) {
+        const alone = join(dir, `path-without-${missing}`)
+        mkdirSync(alone)
+        for (const name of ['curl', 'uname', 'id', 'tar', 'mktemp', 'cut', 'env', 'sed', 'sha256sum', 'shasum', 'mkdir', 'rm']) {
+          if (name !== missing && existsSync(join(bin, name))) symlinkSync(join(bin, name), join(alone, name))
+        }
+        const result = run({}, {}, { PATH: alone })
+        stopped(result)
+        expect(result.stderr).toContain(`${missing} is needed and was not found`)
+      }
     })
 
     it.each([

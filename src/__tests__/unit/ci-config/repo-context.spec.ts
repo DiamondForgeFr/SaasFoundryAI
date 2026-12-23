@@ -179,6 +179,44 @@ describe('readRepositoryFacts', () => {
   it('carries no platform for a computer the manifest does not name', async () => {
     expect(await readRepositoryFacts({ cwd: CWD, gh: answering('private'), git: PUSH_REMOTE, platform: 'freebsd', arch: 'x64' })).toEqual({ visibility: 'private', source: 'github' })
   })
+
+  // #1420 (L3 of the review): a caller that has already read the push remote asks the visibility of that repository, and does not read the remote again, so that
+  // the repository it asked about is the one it goes on to use even if the remote changes in between
+  describe('for a repository the caller has already read', () => {
+    const REPOSITORY = { host: 'github.com', owner: 'acme', repo: 'widgets' }
+
+    it('asks GitHub about that repository, by its name, and reads no remote', async () => {
+      const git = jest.fn(remote('https://github.com/someone-else/elsewhere.git'))
+      const asked: string[][] = []
+      const gh = async (args: string[]) => {
+        asked.push(args)
+        return 'private\n'
+      }
+      const facts = await readRepositoryFacts({ cwd: CWD, repository: REPOSITORY, gh, git, platform: 'linux', arch: 'x64' })
+      expect(facts).toEqual({ visibility: 'private', source: 'github', localPlatform: { platform: 'linux', arch: 'x64' } })
+      expect(git).not.toHaveBeenCalled()
+      expect(asked).toEqual([['api', '--hostname', 'github.com', 'repos/acme/widgets', '--jq', '.visibility']])
+    })
+
+    it('asks nothing, and reads no remote, for a remote that is no GitHub repository (null)', async () => {
+      const git = jest.fn(remote('https://github.com/acme/widgets.git'))
+      const gh = jest.fn(async () => 'public\n')
+      const facts = await readRepositoryFacts({ cwd: CWD, repository: null, gh, git, platform: 'linux', arch: 'x64' })
+      expect(facts).toEqual({ source: 'unknown', localPlatform: { platform: 'linux', arch: 'x64' } })
+      expect(git).not.toHaveBeenCalled()
+      expect(gh).not.toHaveBeenCalled()
+    })
+
+    it('says unknown when GitHub did not answer, as it does for the repository it reads itself', async () => {
+      expect((await readRepositoryFacts({ cwd: CWD, repository: REPOSITORY, gh: failing(new Error('no access')), git: PUSH_REMOTE, platform: 'linux', arch: 'x64' })).source).toBe('unknown')
+    })
+
+    it('reads the remote itself when it is given no repository, as before', async () => {
+      const git = jest.fn(PUSH_REMOTE)
+      expect((await readRepositoryFacts({ cwd: CWD, gh: answering('public'), git, platform: 'linux', arch: 'x64' })).visibility).toBe('public')
+      expect(git).toHaveBeenCalled()
+    })
+  })
 })
 
 describe('contextOf', () => {

@@ -66,6 +66,8 @@ describe('runMachineJoin (#1420)', () => {
     const out: string[] = []
     const prompts: string[] = []
     const reads = { facts: 0, repository: 0 }
+    /** The repository each question about the visibility was asked of. */
+    const asked: GithubRepository[] = []
     const deps: MachineJoinDeps = {
       interactive: input.interactive ?? false,
       confirm: async (message) => {
@@ -74,8 +76,9 @@ describe('runMachineJoin (#1420)', () => {
         return input.answer ?? false
       },
       out: (text) => out.push(text),
-      readFacts: async () => {
+      readFacts: async (repository) => {
         reads.facts++
+        asked.push(repository)
         const facts = input.facts ?? PRIVATE
         return typeof facts === 'function' ? facts() : facts
       },
@@ -90,7 +93,7 @@ describe('runMachineJoin (#1420)', () => {
       (outcome) => ({ outcome, error: undefined as CiPlacementError | undefined }),
       (error: CiPlacementError) => ({ outcome: undefined, error })
     )
-    return { ...result, out: out.join('\n'), prompts, reads }
+    return { ...result, out: out.join('\n'), prompts, reads, asked }
   }
 
   const manifestText = (root: string) => readFileSync(join(root, '.saasfoundry.json'), 'utf8')
@@ -301,6 +304,39 @@ describe('runMachineJoin (#1420)', () => {
       expect(result.error?.message).toContain('not a repository on github.com')
       expect(result.out).not.toContain('#!/bin/sh')
       expect(machinesOf(root)[0].via).toBeUndefined()
+      // a remote that is no repository of github.com is not asked about: there is no visibility to read
+      expect(result.reads.facts).toBe(0)
+    })
+
+    // L3 of the review: the push remote names the repository the visibility is asked of AND the repository the kit registers the runner with. It is read once,
+    // so that a remote that changes between two reads cannot make the two differ (the visibility of one repository, the runner of another).
+    it('reads the push remote once, asks the visibility of that repository, and renders the kit for that same one', async () => {
+      const root = project(resources([machine()]))
+      let reads = 0
+      const other: GithubRepository = { host: 'github.com', owner: 'someone-else', repo: 'elsewhere' }
+      const result = await run(root, { options: { dryRun: true }, repository: async () => (reads++ === 0 ? REPOSITORY : other) })
+      expect(result.error).toBeUndefined()
+      expect(reads).toBe(1)
+      expect(result.reads.repository).toBe(1)
+      expect(result.asked).toEqual([REPOSITORY])
+      expect(result.out).toContain("KIT_REPO_OWNER='example'")
+      expect(result.out).toContain("KIT_REPO_NAME='project'")
+      expect(result.out).not.toContain('someone-else')
+      expect(result.out).not.toContain('elsewhere')
+    })
+
+    it('reads it once when it is public too, and when its visibility cannot be read, and asks nothing of another repository', async () => {
+      for (const facts of [{ visibility: 'public', source: 'github' } as RepositoryFacts, { source: 'unknown' } as RepositoryFacts]) {
+        const root = project(resources([machine()]))
+        let reads = 0
+        const other: GithubRepository = { host: 'github.com', owner: 'someone-else', repo: 'elsewhere' }
+        const result = await run(root, { options: { yes: true }, facts, repository: async () => (reads++ === 0 ? REPOSITORY : other) })
+        expect(result.error?.exitCode).toBe(2)
+        expect(reads).toBe(1)
+        expect(result.asked).toEqual([REPOSITORY])
+        sandbox?.cleanup()
+        sandbox = undefined
+      }
     })
 
     it('refuses a Windows machine for a runner (the kit is a shell script) and joins it to an executor', async () => {
@@ -411,6 +447,133 @@ describe('runMachineJoin (#1420)', () => {
       expect(machinesOf(root)).toEqual([machine({ via: 'executor' })])
       await run(root, { options: { yes: true } })
       expect(machinesOf(root)).toEqual([machine({ via: 'runner' })])
+    })
+  })
+
+  // M1 of the review: recording a machine as an executor removes nothing from GitHub. A runner the kit registered stays registered, and keeps taking the jobs
+  // that name its label, until somebody removes it; on a repository that later goes public it would take the code of any fork.
+  describe('a runner that is still registered after the machine goes back to an executor', () => {
+    it('says so, and how to remove it, when a machine recorded as a runner is recorded as an executor', async () => {
+      const root = project(resources([machine()]))
+      await run(root, { options: { yes: true } })
+      const result = await run(root, { as: 'executor', options: { yes: true } })
+      expect(result.outcome).toBe('written')
+      expect(result.out).toContain('mac-mini was recorded as a self-hosted runner')
+      expect(result.out).toContain('does not remove it')
+      expect(result.out).toContain('stays registered with the repository and keeps taking the jobs that name the label mac-mini until it is removed')
+      expect(result.out).toContain('actions-runner-mac-mini')
+      expect(result.out).toContain('./config.sh remove')
+      expect(result.out).toContain('./svc.sh stop')
+      expect(result.out).toContain('./svc.sh uninstall')
+      expect(result.out).toContain('Settings, Actions, Runners')
+      expect(result.out).toContain('Force remove')
+      expect(result.out).toContain('Remove it BEFORE you make the repository public')
+      // the CLI removes nothing, and does not hold the removal token either
+      expect(result.out).toContain('This command removes nothing')
+      expect(result.out).not.toMatch(/--token/)
+    })
+
+    it('says it again in the closing lines, after the write', async () => {
+      const root = project(resources([machine({ via: 'runner' })]))
+      const result = await run(root, { as: 'executor', options: { yes: true } })
+      const closing = result.out.slice(result.out.indexOf('Recorded in .saasfoundry.json'))
+      expect(closing).toContain('The runner of mac-mini is not removed')
+      expect(closing).toContain('before you make the repository public')
+    })
+
+    it('says it under --dry-run, and in --json as a note', async () => {
+      const root = project(resources([machine({ via: 'runner' })]))
+      const dry = await run(root, { as: 'executor', options: { dryRun: true } })
+      expect(dry.out).toContain('./config.sh remove')
+      const json = await run(root, { as: 'executor', options: { dryRun: true, json: true } })
+      const notes = JSON.parse(json.out).notes as string[]
+      expect(notes.join('\n')).toContain('./config.sh remove')
+      expect(notes.join('\n')).toContain('BEFORE you make the repository public')
+    })
+
+    it('says it for a machine recorded as a runner whose label GitHub gives to runners: the way out is the executor', async () => {
+      const root = project(resources([machine({ label: 'linux', platform: 'linux', arch: 'x64', via: 'runner' })]))
+      const result = await run(root, { label: 'linux', as: 'executor', options: { yes: true } })
+      expect(result.outcome).toBe('written')
+      expect(result.out).toContain('./config.sh remove')
+      expect(machinesOf(root)[0].via).toBe('executor')
+    })
+
+    it.each([
+      ['a machine that says nothing of how it is driven', {}],
+      ['a machine already stated as an executor', { via: 'executor' }]
+    ])('says nothing of a runner for %s, which no kit of this CLI registered', async (_name, extra) => {
+      const root = project(resources([machine(extra)]))
+      const result = await run(root, { as: 'executor', options: { yes: true } })
+      expect(result.out).not.toContain('config.sh remove')
+      expect(result.out).not.toContain('BEFORE you make the repository public')
+      expect(JSON.stringify(result)).not.toContain('is not removed')
+    })
+
+    it('says to remove the runner before the repository goes public, in the preview of a runner too, and in the closing lines', async () => {
+      const root = project(resources([machine()]))
+      const preview = await run(root, { options: { dryRun: true } })
+      expect(preview.out).toContain('Remove this runner BEFORE you make the repository public')
+      expect(preview.out).toContain('./config.sh remove')
+      const written = await run(root, { options: { yes: true } })
+      const closing = written.out.slice(written.out.indexOf('Recorded in .saasfoundry.json'))
+      expect(closing).toContain('Remove this runner BEFORE you make the repository public')
+    })
+
+    it('says in --json that a runner is to be removed before the repository goes public', async () => {
+      const root = project(resources([machine()]))
+      const result = await run(root, { options: { dryRun: true, json: true } })
+      expect((JSON.parse(result.out).notes as string[]).join('\n')).toContain('BEFORE you make the repository public')
+    })
+  })
+
+  // M2 of the review: a machine registered under `linux` is selected by `runs-on: [self-hosted, linux]`, which every other Linux runner satisfies too.
+  describe('a label that GitHub already gives to runners', () => {
+    const LABELS = ['linux', 'Linux', 'self-hosted', 'macOS', 'windows', 'x64', 'x86', 'arm', 'arm64', 'ubuntu-latest', 'macos-15', 'Windows-2025']
+
+    it.each(LABELS)('refuses a machine named %s as a runner (exit 2), with every way of asking, before anything is read, rendered or written', async (label) => {
+      const root = project(resources([machine({ label })]))
+      const before = manifestText(root)
+      for (const options of [{}, { yes: true }, { dryRun: true }, { json: true, yes: true }, { json: true, dryRun: true }]) {
+        const result = await run(root, { label, options, interactive: true, answer: true })
+        expect(result.outcome).toBeUndefined()
+        expect(result.error?.exitCode).toBe(2)
+        expect(result.error?.message).toContain(`the label ${label} is `)
+        expect(result.error?.message).toMatch(/GitHub (gives|hosts)/)
+        expect(result.error?.remediation).toContain(`sf ci machine join ${label} --as executor`)
+        expect(result.error?.remediation).toContain('sf ci machine commit')
+        expect(result.reads).toEqual({ facts: 0, repository: 0 })
+        expect(result.prompts).toEqual([])
+        expect(result.out).not.toContain('#!/bin/sh')
+        expect(manifestText(root)).toBe(before)
+      }
+    })
+
+    it('says the reason in --json', async () => {
+      const root = project(resources([machine({ label: 'linux' })]))
+      const result = await run(root, { label: 'linux', options: { json: true, yes: true } })
+      expect(JSON.parse(result.out)).toEqual({ joinVersion: 1, label: 'linux', as: 'runner', written: false, refused: true, reason: 'reserved-label' })
+    })
+
+    it('refuses it for a runner whatever the repository, since it is a rule about the label', async () => {
+      const root = project(resources([machine({ label: 'linux' })]))
+      for (const facts of [PRIVATE, { visibility: 'public', source: 'github' } as RepositoryFacts]) {
+        expect((await run(root, { label: 'linux', facts, options: { yes: true } })).error?.message).toContain('the label linux is ')
+      }
+    })
+
+    it('joins such a machine to an executor, which uses its label as a name and never as a runs-on', async () => {
+      const root = project(resources([machine({ label: 'linux' })]))
+      const result = await run(root, { label: 'linux', as: 'executor', options: { yes: true } })
+      expect(result.outcome).toBe('written')
+      expect(machinesOf(root)[0].via).toBe('executor')
+    })
+
+    it.each(['linux-box', 'build-linux', 'mini-arm', 'ubuntu', 'macos_15', 'x64box'])('joins %s as a runner: it merely holds such a word', async (label) => {
+      const root = project(resources([machine({ label })]))
+      const result = await run(root, { label, options: { yes: true } })
+      expect(result.outcome).toBe('written')
+      expect(result.out).toContain(`KIT_LABEL='${label}'`)
     })
   })
 
