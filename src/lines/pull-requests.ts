@@ -1,12 +1,16 @@
 import { execFile } from 'node:child_process'
 
+import { originUrls } from './cut'
+import { firstGithubRepository } from './protection'
+
 /**
  * The open pull requests of the repository, for the lines they go into (#1442, FR-LINES-011).
  *
  * `sf status` shows, for each line, the open pull requests whose base is its branch. They come from one call to the forge for the whole
  * repository, never one per line, and only with the network: `--no-network` asks nothing, and a forge that is slow, unreachable or not
  * GitHub leaves the pull requests unread, with the reason, never an error of the status. The ticket tool adapters have no pull request
- * listing of their own yet (the workflow CLI reads a pull request only to guard a ticket), so the source of a GitHub project is `gh`.
+ * listing of their own (the workflow CLI reads a pull request only to guard a ticket), so the source of a GitHub project is `gh`. Which
+ * project that is depends on where its code is (#1513), never on which tool holds its tickets: see `codeHostPullRequestSource`.
  */
 
 export interface LinePullRequest {
@@ -140,6 +144,25 @@ export function ghPullRequestSource(projectRoot: string, options: GhPullRequestS
         )
       })
   }
+}
+
+/**
+ * Whether the pull requests of the project are on GitHub (#1513): its tickets are GitHub issues (`workflow.tool: github-projects`, whose
+ * code is there by construction), or its `origin` is a repository of github.com (or of the host `GH_HOST` names). The tool that holds the
+ * tickets says nothing else about where the code is, so a project whose tickets are in Jira or Notion, or that has none, has its pull
+ * requests read on GitHub when its code is there.
+ */
+export function pullRequestsAreOnGithub(projectRoot: string, ticketTool: string | undefined, env: NodeJS.ProcessEnv = process.env): boolean {
+  return ticketTool === 'github-projects' || firstGithubRepository(originUrls(projectRoot, { env }), env) !== null
+}
+
+/**
+ * The pull request source of a project: `gh` when its code is on GitHub (whatever tool holds its tickets), else a source that says the
+ * code host has no pull request list this reads, and asks nothing.
+ */
+export function codeHostPullRequestSource(projectRoot: string, ticketTool: string | undefined, options: GhPullRequestSourceOptions = {}): PullRequestSource {
+  if (pullRequestsAreOnGithub(projectRoot, ticketTool, options.env ?? process.env)) return ghPullRequestSource(projectRoot, options)
+  return unsupportedPullRequestSource('the code of the project is not on GitHub (its origin is not a repository of github.com), and only GitHub has a pull request list this reads')
 }
 
 /** The open pull requests of each line, by the branch they go into; a branch no pull request goes into has an empty list. */

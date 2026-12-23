@@ -9,7 +9,7 @@ import { promisify } from 'node:util'
 import { installPlacementCli, placementCliEnv, writePlacement } from '../../helpers/placement-cli'
 
 const exec = promisify(execFile)
-const CLI = path.resolve(__dirname, '../../../../.claude/skills/sf-tool-github-projects/github-projects-cli.sh')
+const CLI = path.resolve(__dirname, '../../../../.claude/skills/sf-workflow/github-pr-cli.sh')
 const AGENT_CONTEXT = 'AI testing / Local CI'
 const NOT_STATED = 'this computer (not stated)'
 
@@ -18,11 +18,11 @@ const NOT_STATED = 'this computer (not stated)'
 // it adds is where each ran: the description of a status that starts `ran on ` is shown as it is, any other is this computer.
 // #1417 — the gate that follows the placement checks that statement against `ci.placement.prReady` and `ci.overflow`: a green status
 // that says it ran where the placement does not allow is refused (the rule P block below; the whole table is in
-// github-projects-cli.pr-ready-placement.spec.ts). The project of these specs declares the overflow `github`, so that the statuses
+// github-pr-cli.pr-ready-placement.spec.ts). The project of these specs declares the overflow `github`, so that the statuses
 // they publish from a run on GitHub are where the placement lets them be. A real Git repository with a bare origin stands in for the
 // project; only `gh` is a shim, and it answers the combined status of one SHA in the shape GitHub does, then applies the `--jq`
 // expression the script sends, so that the projection of the script is the one under test.
-describe('github-projects-cli local CI gate: where each status ran (#1456)', () => {
+describe('github-pr-cli local CI gate: where each status ran (#1456)', () => {
   let root: string
   let work: string
   let env: NodeJS.ProcessEnv
@@ -336,7 +336,7 @@ esac
   })
 
   // #1417 (decision D2): what a status says about where it ran is its publisher's word, so it is read to refuse and never to accept. The
-  // table of the placements, the labels and the descriptions is in github-projects-cli.pr-ready-placement.spec.ts
+  // table of the placements, the labels and the descriptions is in github-pr-cli.pr-ready-placement.spec.ts
   describe('the gate checks where each ran against the placement', () => {
     it('refuses a remote run when the manifest declares no overflow, and names what the placement allows', async () => {
       await manifest({ ci: {} })

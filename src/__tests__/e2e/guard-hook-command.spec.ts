@@ -44,6 +44,9 @@ describe('the PreToolUse guard hook of .claude/settings.json, run through sh -c'
   it.each([
     ['a bypass variable', 'SF_WORKFLOW_BYPASS_COMPLEXITY_GUARD=1 echo hi', 'SF_WORKFLOW_BYPASS_COMPLEXITY_GUARD'],
     ['the skip flag of the local CI', '.claude/skills/sf-workflow/workflow-cli.sh update-status 1 "Human testing" --skip-local-ci x', '--skip-local-ci'],
+    // #1513 — the code-host script and the shim the pull request commands run through carry the same flag
+    ['the skip flag of the local CI, on the code-host script', '.claude/skills/sf-workflow/github-pr-cli.sh local-ci-gate 1106 --skip-local-ci x', '--skip-local-ci'],
+    ['the skip flag of the local CI, on the board script shim', 'bash .claude/skills/sf-tool-github-projects/github-projects-cli.sh ready-pr 1106 --skip-local-ci x', '--skip-local-ci'],
     ['a nature label', 'gh issue edit 1 --add-label nature:internal', 'nature label'],
     ['a nature label in capitals', 'gh issue edit 1 --add-label NATURE:INTERNAL', 'nature label']
   ])('refuses %s from the repository root', (_name, toolCommand, quoted) => {
@@ -57,6 +60,10 @@ describe('the PreToolUse guard hook of .claude/settings.json, run through sh -c'
   it.each([
     ['gh pr merge 12'],
     ['.claude/skills/sf-workflow/workflow-cli.sh ready-pr 1106'],
+    // #1513 — the whole hook line, filter and Node, on the code-host script the pull request commands moved to and on the shim that forwards to it
+    ['.claude/skills/sf-workflow/github-pr-cli.sh ready-pr 1106'],
+    ['bash .claude/skills/sf-workflow/github-pr-cli.sh ready-pr 1106 --pr 3'],
+    ['.claude/skills/sf-tool-github-projects/github-projects-cli.sh ready-pr 1106'],
     ['sf agents delegation allow'],
     ['.claude/skills/sf-tool-github-projects/github-projects-cli.sh create-ticket task T --nature internal'],
     // #1438 — the line before the guard used to leave before Node started for these, so the rule never ran: the whole hook line is run here

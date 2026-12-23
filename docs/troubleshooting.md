@@ -280,7 +280,7 @@ each app formats from its own folder.
 
 ## "GH not authenticated" / `gh auth status` fails
 
-**Symptom** — `sf workflow`, `sf-workflow/workflow-cli.sh`, or `github-projects-cli.sh` print:
+**Symptom** — `sf workflow`, `sf-workflow/workflow-cli.sh`, `sf-workflow/github-pr-cli.sh`, or `github-projects-cli.sh` print:
 
 ```
 ✗ gh CLI not authenticated. Run: gh auth login

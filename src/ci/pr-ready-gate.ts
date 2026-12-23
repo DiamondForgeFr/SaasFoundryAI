@@ -8,7 +8,7 @@ import { CI_MACHINE_VIA_DEFAULT, CI_RESOURCE_GITHUB, CI_RESOURCE_LOCAL } from '.
 
 /**
  * The pull-request-ready gate follows the placement (#1417, FR-CIP-003, DS-CIP-003). `ci.placement.prReady` of `.saasfoundry.json` says where
- * the check that makes a pull request ready runs, and the gate (`github-projects-cli.sh`: `local-ci-gate`, `ready-pr`, `create-pr`) reads
+ * the check that makes a pull request ready runs, and the gate (`github-pr-cli.sh`: `local-ci-gate`, `ready-pr`, `create-pr`) reads
  * the check there:
  *
  * | placed on                                      | mode       | what the gate requires                                                          |
@@ -28,7 +28,7 @@ import { CI_MACHINE_VIA_DEFAULT, CI_RESOURCE_GITHUB, CI_RESOURCE_LOCAL } from '.
  * not guess where the check was meant to run. Only the issues about the check itself (`ci.placement.prReady`) count: another kind of work,
  * and the pull requests of a fork (`ci.placement.forkPullRequests`), are no concern of a gate that never serves a fork's pull request.
  * The shell gate does not read `ci.placement` from the manifest either: it asks `sf ci placement --json` (`resolve_pr_ready_placement`),
- * and the two are kept equal by `github-projects-cli.pr-ready-placement.spec.ts`, which runs both on the same fixtures. The shell also
+ * and the two are kept equal by `github-pr-cli.pr-ready-placement.spec.ts`, which runs both on the same fixtures. The shell also
  * fails closed when that reader cannot be asked (no CLI, a failing CLI, an answer it does not know): it falls back to the local statuses
  * only when the manifest itself puts the check on this computer, and refuses otherwise; this module reads the placement in process, so it
  * has no such case. A pull request from a fork never reaches the gate: the shell refuses it before it reads any evidence.

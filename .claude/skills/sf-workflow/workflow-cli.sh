@@ -97,6 +97,102 @@ route_to_tool() {
 }
 
 # ───────────────────────────────────────────────────────────────────────────
+# The code host (#1513)
+# ───────────────────────────────────────────────────────────────────────────
+#
+# create-pr, ready-pr, draft-pr and local-ci-gate are not a board concern: they read git, gh and .saasfoundry.json, and work the
+# same whatever tool holds the tickets (GitHub Projects, another adapter, none), because the code stays on GitHub. They live in
+# github-pr-cli.sh, the code-host script of this skill, and this script routes to it. What they need is a code host on GitHub,
+# not a ticket tool: a refusal tests the host of `origin`, never `workflow.tool`.
+
+# The script of the pull request commands: next to this one, in the workflow skill, whichever copy of the skill runs.
+PR_CLI="$SKILL_DIR/github-pr-cli.sh"
+
+# The host of a remote URL, printed in lower case; nothing (and exit 1) when it is not a URL this reads.
+remote_url_host() {
+  local url=$1 name='[A-Za-z0-9_.-]+'
+  # The two shapes of a remote, as src/lines/protection.ts reads them: scheme://[user@]host[:port]/owner/name, and [user@]host:owner/name
+  local url_form="^(https?|git|ssh)://([^/@]+@)?([^/:@]+)(:[0-9]+)?/(${name})/(${name})/?$" scp_form="^([^/@:]+@)?([^/:@]+):(${name})/(${name})/?$"
+  if [[ "$url" =~ $url_form ]]; then
+    printf '%s' "${BASH_REMATCH[3]}" | tr '[:upper:]' '[:lower:]'
+    return 0
+  fi
+  if [[ "$url" =~ $scp_form ]]; then
+    printf '%s' "${BASH_REMATCH[2]}" | tr '[:upper:]' '[:lower:]'
+    return 0
+  fi
+  return 1
+}
+
+# The hosts of `origin`, one per line, the one git uses first: `git remote get-url` expands a rewrite (`url.<base>.insteadOf`), so the URL
+# that was configured is read too, as `sf workflow line` reads both (originUrls in src/lines/cut.ts).
+origin_hosts() {
+  local url host
+  for url in "$(git remote get-url origin 2>/dev/null || true)" "$(git config --get remote.origin.url 2>/dev/null || true)"; do
+    [[ -n "$url" ]] || continue
+    host=$(remote_url_host "$url") || continue
+    printf '%s\n' "$host"
+  done
+}
+
+# Is the code of this project on GitHub? Its `origin` is a repository of github.com (or of the host GH_HOST names: a GitHub
+# Enterprise Server), the rule `sf workflow line` reads origin by (src/lines/protection.ts). A project whose tickets are GitHub
+# issues (`workflow.tool: github-projects`) has its code there by construction, whatever its clone says: it keeps working as it did.
+code_host_is_github() {
+  local host enterprise=""
+  [[ "${WORKFLOW_TOOL:-}" == github-projects ]] && return 0
+  [[ -z "${GH_HOST:-}" ]] || enterprise=$(printf '%s' "$GH_HOST" | tr '[:upper:]' '[:lower:]')
+  while IFS= read -r host; do
+    [[ "$host" == github.com ]] && return 0
+    [[ -n "$enterprise" && "$host" == "$enterprise" ]] && return 0
+  done < <(origin_hosts)
+  return 1
+}
+
+# The refusal of a command that needs the code on GitHub, on stderr (the caller exits 2: "this host cannot", not "this broke").
+refuse_not_github() {
+  local command=$1 host where="it is not set, or not a URL this script reads"
+  host=$(origin_hosts | head -n 1)
+  [[ -z "$host" ]] || where="it is on ${host}"
+  echo -e "${ERR_RED}✗ ${command} needs the code on GitHub, and the origin of this project is not: ${where}.${ERR_NC}" >&2
+  echo "  The pull request commands read git, gh and .saasfoundry.json, whatever tool holds the tickets, but only for a repository of GitHub (a GitHub Enterprise Server host counts when GH_HOST names it). Nothing was sent to GitHub." >&2
+}
+
+# Does the configured board take part in a pull request command? Only an adapter that declares a usable contract is asked, for the
+# two steps of a pull request command that read the board: the Epic check and the line a ticket's pull request targets. `none` has
+# no board, and an adapter that declares no contract, one whose contract cannot be read and one that is not installed cannot be
+# asked, so those two steps are left out (said once on stderr) and the pull request itself, which never needs the board, goes on.
+# Run in this shell, never in $(...): it loads the contract.
+board_takes_part_in_pull_requests() {
+  [[ -n "${WORKFLOW_TOOL:-}" && "$WORKFLOW_TOOL" != none ]] || return 1
+  load_adapter_contract "$WORKFLOW_TOOL"
+  case "$ADAPTER_CONTRACT_STATE" in
+    declared | legacy) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+# Said once by a pull request command that did not ask the board, when a tool is configured and its adapter could not be asked
+# (`none` says nothing: there is no board to ask). Run after `board_takes_part_in_pull_requests`, which loads the contract.
+note_board_not_asked() {
+  local command=$1 tool=${WORKFLOW_TOOL:-} why steps="the aggregate Epic check"
+  [[ -n "$tool" && "$tool" != none ]] || return 0
+  if [[ "$ADAPTER_CONTRACT_STATE" == missing ]]; then why="no adapter for '${tool}' is installed"; else why="the '${tool}' adapter ${ADAPTER_CONTRACT_WHY}"; fi
+  [[ "$command" != create-pr ]] || steps="the aggregate Epic check and the line the pull request targets"
+  echo -e "${ERR_YELLOW}⚠ ${why}, so the board was not asked. ${command} skips what reads it (${steps}); the pull request itself does not need the board.${ERR_NC}" >&2
+}
+
+# Run a command of the code-host script. A copy of this skill that lacks it (a project refreshed in part) says how to get it.
+route_to_pr_cli() {
+  if [[ ! -f "$PR_CLI" ]]; then
+    echo -e "${ERR_RED}Error: the pull request commands moved to github-pr-cli.sh, which is not next to this script.${ERR_NC}" >&2
+    echo "Expected: ${PR_CLI}. Run: sf update   (it deposits the workflow skill, this script included)." >&2
+    exit 1
+  fi
+  /bin/bash "$PR_CLI" "$@"
+}
+
+# ───────────────────────────────────────────────────────────────────────────
 # The board adapter contract (#1503)
 # ───────────────────────────────────────────────────────────────────────────
 #
@@ -2971,7 +3067,7 @@ check_pr_existence_guard() {
 
 # Local CI guard (#1104) — Human Testing is where a person starts to test, so the project's local CI
 # must be green on the exact head commit of the ticket's draft pull request before it. Which statuses
-# are required, and where that list comes from, is the tool's `local-ci-gate` command (the manifest list,
+# are required, and where that list comes from, is the `local-ci-gate` command of github-pr-cli.sh (the manifest list,
 # the jobs of the Molten pipeline, or the status the agent publishes after the project's suite ran): the
 # same gate `ready-pr` applies, run on its own, once per open pull request of the ticket (`--pr <number>`,
 # #1403). Fires on `→ Human testing` from any status, so a PR
@@ -2987,8 +3083,9 @@ check_local_ci_guard() {
     fi
     return 0
   fi
-  if [[ "$WORKFLOW_TOOL" != "github-projects" ]]; then
-    echo -e "${ERR_YELLOW}⚠ The local CI gate is not available for ${WORKFLOW_TOOL} (it reads the pull request of github-projects): run the project's heavy validation as statuses/4-ai-testing.md says.${ERR_NC}" >&2
+  # The gate reads the pull request on the code host (#1513), whatever tool holds the tickets: it is not available where the code is not on GitHub
+  if ! code_host_is_github; then
+    echo -e "${ERR_YELLOW}⚠ The local CI gate is not available: the code of this project is not on GitHub (it reads the pull request there): run the project's heavy validation as statuses/4-ai-testing.md says.${ERR_NC}" >&2
     return 0
   fi
   local -a skip_args=() prs=() failed=()
@@ -2998,10 +3095,10 @@ check_local_ci_guard() {
   if [[ ${#prs[@]} -gt 0 ]]; then
     # Every open pull request of the ticket is gated on its own head (#1403); the refusal names each red one
     for pr in "${prs[@]}"; do
-      route_to_tool "$WORKFLOW_TOOL" local-ci-gate "$ticket" --pr "$pr" ${skip_args[@]+"${skip_args[@]}"} || failed+=("#${pr}")
+      route_to_pr_cli local-ci-gate "$ticket" --pr "$pr" ${skip_args[@]+"${skip_args[@]}"} || failed+=("#${pr}")
     done
     [[ ${#failed[@]} -eq 0 ]] && return 0
-  elif route_to_tool "$WORKFLOW_TOOL" local-ci-gate "$ticket" ${skip_args[@]+"${skip_args[@]}"}; then
+  elif route_to_pr_cli local-ci-gate "$ticket" ${skip_args[@]+"${skip_args[@]}"}; then
     return 0
   fi
   # The PR existence guard was bypassed, so no pull request is known to carry the skip: record it on the ticket
@@ -3142,7 +3239,8 @@ ai_status() {
   local ticket=$1 step=${2//|//} state=$3 description=${4//|//} repo pr prs head icon row comment comment_id comment_url body_file
   step=${step//$'\n'/ } description=${description//$'\n'/ }
   load_config
-  [[ "$WORKFLOW_TOOL" == github-projects ]] || { echo "Error: ai-status requires github-projects." >&2; return 2; }
+  # It writes on the pull request, which is on the code host (#1513): the ticket tool is not asked
+  code_host_is_github || { refuse_not_github ai-status; return 2; }
   if [[ "${GH_REPO:-}" =~ ([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)$ ]]; then repo=${BASH_REMATCH[1]}; else repo=$(gh repo view --json nameWithOwner --jq .nameWithOwner 2>/dev/null) || repo=""; fi
   [[ "$repo" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || { echo "Error: unable to resolve the repository." >&2; return 2; }
   # The ticket's pull request is found by its head branch whatever it targets (#1280); several are refused,
@@ -3354,7 +3452,10 @@ sync_pr_review() {
     return 2
   fi
   load_config
-  [[ "$WORKFLOW_TOOL" == github-projects ]] || { echo "Error: review synchronization requires github-projects." >&2; return 2; }
+  # The event is a pull request of the code host (#1513), so the host is what is tested here. What the ticket tool can do is asked
+  # of its adapter's contract by sync_pr_tickets, once the event is verified; a project with no ticket tool has no ticket to move.
+  code_host_is_github || { refuse_not_github sync-pr-review; return 2; }
+  [[ "$WORKFLOW_TOOL" != none ]] || { echo "Error: review synchronization moves a ticket on a board, and this project has none (workflow.tool: none)." >&2; return 2; }
   if [[ "$(jq -r '.action // empty' "$event_path" 2>/dev/null)" == closed ]]; then
     sync_pr_merge "$pr_number" "$repo" "$event_path"
     return $?
@@ -4094,25 +4195,32 @@ case "$COMMAND" in
     route_to_tool "$WORKFLOW_TOOL" ensure-label "$@"
     ;;
 
+  # The pull request commands (#1513): the code-host script runs them, whatever tool holds the tickets. What they need is the code
+  # on GitHub, never a ticket tool, so `none` and an adapter that declares no contract run them too. Only their two steps that read the
+  # board (the Epic check, the line a pull request targets) ask the adapter, and only one that declares a usable contract.
   create-pr|ready-pr|draft-pr|local-ci-gate)
     load_config
     refuse_in_delegated_worktree "$COMMAND" "$@"
-    require_adapter_contract
-    # The pull request layer is still the board adapter's (#1503): one that does not declare it is not asked anything
-    if ! adapter_declares "$WORKFLOW_TOOL" "$COMMAND"; then
-      refuse_undeclared "$WORKFLOW_TOOL" "the pull request commands" "$COMMAND"
+    if ! code_host_is_github; then
+      refuse_not_github "$COMMAND"
       exit 2
     fi
-    # The Epic check below lets a type that cannot be read through: an adapter that cannot say a type is refused here, not skipped
-    require_adapter_commands "$COMMAND" get-issue-type
     TICKET=$1
-    ISSUE_TYPE=$(get_ticket_issue_type "$TICKET" 2>/dev/null || true)
+    ISSUE_TYPE=""
+    if board_takes_part_in_pull_requests; then
+      require_adapter_contract
+      # The Epic check below lets a type that cannot be read through: an adapter that cannot say a type is refused here, not skipped
+      require_adapter_commands "$COMMAND" get-issue-type
+      ISSUE_TYPE=$(get_ticket_issue_type "$TICKET" 2>/dev/null || true)
+    else
+      note_board_not_asked "$COMMAND"
+    fi
     if [[ "$ISSUE_TYPE" == "sf-epic" ]]; then
       echo "Error: aggregate Epic #${TICKET} owns no branch or pull request; deliver work through its child tickets." >&2
       exit 2
     fi
-    # The pull request of a ticket of a line goes to that line (#1434): the adapter is told its base
-    if [[ "$COMMAND" == create-pr ]]; then
+    # The pull request of a ticket of a line goes to that line (#1434): the script is told its base
+    if [[ "$COMMAND" == create-pr ]] && board_takes_part_in_pull_requests; then
       line_base_args "$@" || exit $?
       set -- "$@" ${LINE_BASE_ARGS[@]+"${LINE_BASE_ARGS[@]}"}
     fi
@@ -4120,7 +4228,7 @@ case "$COMMAND" in
     if [[ "$COMMAND" == ready-pr ]]; then
       release_milestone_gate "$@" || exit $?
     fi
-    route_to_tool "$WORKFLOW_TOOL" "$COMMAND" "$@"
+    route_to_pr_cli "$COMMAND" "$@"
     ;;
 
   # Each is declared by the adapter or refused alone: exit 2, nothing sent to it, whatever else the adapter implements
@@ -4447,6 +4555,8 @@ case "$COMMAND" in
     echo "  update-status <ticket> <status> [--skip-local-ci \"<reason>\"]"
     echo "                               Update ticket status (guarded); a move to Human testing needs the required local CI"
     echo "                               statuses green on the pull request head, --skip-local-ci being the recorded hatch"
+    echo "  The pull request commands (local-ci-gate, create-pr, ready-pr, draft-pr) read GitHub and never the ticket tool: they run"
+    echo "  through github-pr-cli.sh, so they work whatever tool holds the tickets, none included, when the origin is on GitHub"
     echo "  local-ci-gate <ticket> [--head <branch> | --pr <number>] [--skip-local-ci \"<reason>\"]"
     echo "                               Check the required local CI statuses on the ticket's pull request head (changes nothing)"
     echo "  create-pr <ticket> [--draft] [--head <branch>]  Create pull request, against the ticket's line (base-branch)"

@@ -18,7 +18,7 @@ export const AGENT_LOCAL_CI_CONTEXT = `AI testing / ${AGENT_LOCAL_CI_STEP}`
  * - `molten`: the key is absent and `.molten/project.json` declares jobs that publish to GitHub: `local-<job>` each.
  * - `agent`: neither, so the status the agent publishes once the project's suite is green.
  *
- * `github-projects-cli.sh` resolves the same list at run time (`resolve_local_ci_required`): the two are kept in
+ * `github-pr-cli.sh` (the code-host script of the workflow skill, #1513) resolves the same list at run time (`resolve_local_ci_required`): the two are kept in
  * step by the specs that run both on the same fixtures.
  */
 export type LocalCiGateSource = 'manifest' | 'manifest-none' | 'molten' | 'agent'

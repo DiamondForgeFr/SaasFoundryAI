@@ -864,7 +864,7 @@ its group. In this repository, `sf agents refresh --scope shared` also brings th
 | Rule            | The call                                                                                                                                                                                                                                                               |
 | --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Bypass variable | A `SF_WORKFLOW_BYPASS_<X>=…` assignment in front of a command, in `export`, `declare -x`, `typeset -x`, `env`, `bash -c '…'` or `eval`. `SF_WORKFLOW_BYPASS_REASON` alone, and the name as a plain argument (`grep SF_WORKFLOW_BYPASS_PUSHED_GUARD file`), are allowed |
-| Local CI skip   | `--skip-local-ci` given to `workflow-cli.sh` or `github-projects-cli.sh`, also through `bash <path>`. `grep -- --skip-local-ci` is allowed                                                                                                                             |
+| Local CI skip   | `--skip-local-ci` given to `workflow-cli.sh`, `github-pr-cli.sh` or `github-projects-cli.sh`, also through `bash <path>`. `grep -- --skip-local-ci` is allowed                                                                                                         |
 | Nature label    | `gh issue edit … --add-label nature:internal\|nature:bundled-pr` (also `--add-label=` and a list of labels), and `gh api` that writes one. Removing `nature:user-facing`, and reading labels, are allowed                                                              |
 
 and, **for a delegated agent only**, that is a tool event with an `agent_id` (Claude Code adds it to every event fired inside a subagent), or a call whose working directory, `cd` or `git -C` target is
@@ -873,7 +873,7 @@ under `.claude/worktrees/` or `.codex/worktrees/`:
 | Rule               | The call                                                                                                                                                                                                     |
 | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | Delegation consent | `sf agents delegation allow\|decline\|clear`, whichever way the CLI is spelled                                                                                                                               |
-| Pull request ready | `ready-pr` of either script, and `gh pr ready` (not `--undo`)                                                                                                                                                |
+| Pull request ready | `ready-pr` of any of the three scripts (`workflow-cli.sh`, `github-pr-cli.sh`, and the shim of `github-projects-cli.sh`), and `gh pr ready` (not `--undo`)                                                   |
 | Merge              | `gh pr merge`, and `gh api …/pulls/<n>/merge`                                                                                                                                                                |
 | Nature at creation | `github-projects-cli.sh create-ticket … --nature internal\|bundled-pr`                                                                                                                                       |
 | Full test run      | `npm test`, `npm run test:pre-push\|test:full\|test:docker*` and `molten ci run`, outside `sf ci queue run --` ([below](#a-full-test-run-outside-the-queue))                                                 |
@@ -1126,8 +1126,8 @@ and each call that reaches that CLI costs the full CLI: upgrade it (`sf status` 
 **Limits, stated plainly.** The hook is a guardrail against the ordinary path the refusals used to teach, not a security boundary.
 
 - It reads the command the agent wrote. A bypass written into a script that is then run, built through a variable (`pol${x}icy`) or decoded at run time is not seen: quotes, backslashes and ANSI-C
-  strings are read, expansions are not. `update-status` still announces every hatch it honours on the ticket, and `workflow-cli.sh` and `github-projects-cli.sh` refuse a hatch, `--skip-local-ci` and
-  `ready-pr` themselves when they run in a delegated worktree.
+  strings are read, expansions are not. `update-status` still announces every hatch it honours on the ticket, and `workflow-cli.sh`, `github-pr-cli.sh` and `github-projects-cli.sh` refuse a hatch,
+  `--skip-local-ci` and `ready-pr` themselves when they run in a delegated worktree.
 - It covers the Bash tool (and PowerShell). A GitHub MCP tool that adds a label is not covered.
 - Claude Code reads its settings when a session starts: a session that is already running keeps its old hooks. A developer can switch hooks off (`disableAllHooks`).
 - Codex runs a project hook only once the `.codex/` layer and the hook's text are trusted. `sf update` says when it added the hook: review and trust it with `/hooks`. A Codex subagent carries no agent

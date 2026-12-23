@@ -35,6 +35,8 @@ export const HARNESS_HOOKS: ClaudeHooksConfig = {
 
 const WORKFLOW_CLI = '.claude/skills/sf-workflow/workflow-cli.sh'
 const BOARD_CLI = '.claude/skills/sf-tool-github-projects/github-projects-cli.sh'
+/** The code-host script the pull request commands moved to (#1513). Only its `help` is allowed: every command of it changes a pull request or reads one through the gate, so each asks. */
+const PR_CLI = '.claude/skills/sf-workflow/github-pr-cli.sh'
 
 /**
  * The read-only commands the harness itself tells the agent to run at every workflow step
@@ -56,6 +58,7 @@ export const HARNESS_ALLOWED_COMMANDS: readonly string[] = [
   'Bash(sf workflow line gate *)',
   `Bash(${WORKFLOW_CLI} help)`,
   `Bash(${BOARD_CLI} help)`,
+  `Bash(${PR_CLI} help)`,
   ...['status', 'get-ticket', 'get-labels', 'get-complexity', 'get-parent', 'get-issue-type', 'list', 'list-incomplete-children'].map((command) => `Bash(${BOARD_CLI} ${command} *)`),
   'Bash(sf status *)',
   'Bash(sf agents list *)',

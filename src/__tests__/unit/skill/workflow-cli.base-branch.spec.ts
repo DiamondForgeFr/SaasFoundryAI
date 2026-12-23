@@ -4,12 +4,12 @@ import path from 'path'
 import { promisify } from 'util'
 
 import { type BoardContract, declaredContract, githubContract, stubDeclares } from '../../helpers/board-contract'
+import { githubOrigin } from '../../helpers/lines-forge-stub'
 import { linesRepo, type LinesRepo } from '../../helpers/lines-git-fixture'
+import { installWorkflowWithPrStub } from '../../helpers/pr-script-stub'
 
 const execFileP = promisify(execFile)
 
-const REPO_ROOT = path.resolve(__dirname, '../../../..')
-const CLI = path.resolve(REPO_ROOT, '.claude/skills/sf-workflow/workflow-cli.sh')
 const BASH = '/bin/bash'
 
 // #1434 (FR-LINES-003) — the branch a ticket starts from and its pull request goes to. The workflow CLI reads what the ticket
@@ -106,10 +106,6 @@ case "$1" in
     fi
     exit 0
     ;;
-  create-pr)
-    echo "fake create-pr: $*"
-    exit 0
-    ;;
   list-incomplete-children) printf '%s' '[]' ;;
   get-issue-type) printf '%s' '{"name":"sf-story"}' ;;
   update-status) echo "✓ Ticket #$2 → $3" ;;
@@ -118,6 +114,11 @@ exit 0
 `
   )
   chmodSync(toolScript, 0o755)
+  // The pull request commands are the code-host script's (#1513): the workflow script routes them to a stub that logs next to the adapter's
+  // calls, and creates the pull request as the adapter's did
+  const { cli } = installWorkflowWithPrStub(dir, { logPath: path.join(data, 'tool-calls.log'), body: `case "$1" in create-pr) echo "fake create-pr: $*" ;; esac` })
+  // The code is on GitHub whoever holds the tickets: origin reads as a repository of github.com, and still fetches from the bare repository of the fixture
+  if (tool !== 'github-projects') githubOrigin(fixture.repo.git, fixture.repo.originDir)
 
   const sfScript = path.join(dir, 'node_modules/.bin/saasfoundryai')
   writeFileSync(
@@ -197,7 +198,7 @@ exit 1
       ),
     run: async (args) => {
       try {
-        const { stdout, stderr } = await execFileP(BASH, [CLI, ...args], { cwd: dir, env })
+        const { stdout, stderr } = await execFileP(BASH, [cli, ...args], { cwd: dir, env })
         return { stdout, stderr, code: 0 }
       } catch (error) {
         const failure = error as { stdout?: string; stderr?: string; code?: number }

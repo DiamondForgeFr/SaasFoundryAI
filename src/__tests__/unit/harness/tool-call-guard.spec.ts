@@ -15,6 +15,8 @@ const rule = (input: ToolCall): GuardRule | undefined => evaluateToolCall(input)
 
 const WORKFLOW = '.claude/skills/sf-workflow/workflow-cli.sh'
 const BOARD = '.claude/skills/sf-tool-github-projects/github-projects-cli.sh'
+// #1513 — the pull request commands moved to the code-host script of the workflow skill; the board script keeps them as shims that forward to it
+const PR_CLI = '.claude/skills/sf-workflow/github-pr-cli.sh'
 
 describe('parseShell', () => {
   const words = (input: string): string[][] => parseShell(input).map((command) => command.words)
@@ -133,7 +135,15 @@ describe('evaluateToolCall', () => {
       ['the board script', `${BOARD} ready-pr 42 --skip-local-ci x`],
       ['through bash', `bash ${BOARD} local-ci-gate 42 --skip-local-ci x`],
       ['a variable path', `"$d/workflow-cli.sh" local-ci-gate 42 --skip-local-ci=x`],
-      ['behind env', `env FOO=1 ${BOARD} create-pr 1 --skip-local-ci x`]
+      ['behind env', `env FOO=1 ${BOARD} create-pr 1 --skip-local-ci x`],
+      // #1513 — the pull request commands run through the code-host script too: a script the rule does not know is a way past it
+      ['the pull request script', `${PR_CLI} ready-pr 42 --skip-local-ci x`],
+      ['the pull request script through bash', `bash ${PR_CLI} local-ci-gate 42 --skip-local-ci x`],
+      ['the pull request script through sh with an option', `sh -e ${PR_CLI} local-ci-gate 42 --skip-local-ci=x`],
+      ['the pull request script behind env', `env FOO=1 ${PR_CLI} create-pr 1 --skip-local-ci x`],
+      ['the pull request script behind timeout', `timeout 60 ${PR_CLI} local-ci-gate 1 --skip-local-ci x`],
+      ['the pull request script by a variable path', `"$d/github-pr-cli.sh" local-ci-gate 42 --skip-local-ci x`],
+      ['the pull request script by an absolute path', `/home/dev/project/.claude/skills/sf-workflow/github-pr-cli.sh ready-pr 42 --skip-local-ci x`]
     ])('refuses %s', (_name, command) => {
       expect(rule(call(command))).toBe('skip-local-ci')
       expect(rule(delegated(command))).toBe('skip-local-ci')
@@ -142,6 +152,9 @@ describe('evaluateToolCall', () => {
     it.each([
       ['grep for the flag', 'grep -- --skip-local-ci notes.md'],
       ['grep for the flag in the script', `grep -n -- '--skip-local-ci' ${WORKFLOW}`],
+      ['grep for the flag in the pull request script', `grep -n -- '--skip-local-ci' ${PR_CLI}`],
+      ['reading the pull request script', `cat ${PR_CLI}`],
+      ['the gate of the pull request script without the flag', `${PR_CLI} local-ci-gate 42`],
       ['the gate without the flag', `${WORKFLOW} update-status 42 "Human testing"`],
       ['another program with the flag', 'mytool --skip-local-ci']
     ])('allows %s', (_name, command) => {
@@ -200,6 +213,20 @@ describe('evaluateToolCall', () => {
       ['security-choice', 'declare with options first', 'sf security declare --non-interactive --molten leave'],
       ['ready-pr', 'the workflow script', `${WORKFLOW} ready-pr 1106`],
       ['ready-pr', 'the board script through bash', `bash ${BOARD} ready-pr 1106 --pr 3`],
+      // #1513 — `ready-pr` is refused whichever script carries it: the workflow script (above), the shim of the board script (above and here), and the code-host script it forwards to
+      ['ready-pr', 'the pull request script', `${PR_CLI} ready-pr 1106`],
+      ['ready-pr', 'the pull request script through bash', `bash ${PR_CLI} ready-pr 1106 --pr 3`],
+      ['ready-pr', 'the pull request script through sh with an option', `sh -e ${PR_CLI} ready-pr 1106`],
+      ['ready-pr', 'the pull request script behind env', `env GH_REPO=o/r ${PR_CLI} ready-pr 1106 --head feature/1106-x`],
+      ['ready-pr', 'the pull request script behind timeout', `timeout 60 ${PR_CLI} ready-pr 1106`],
+      ['ready-pr', 'the pull request script behind nice', `nice -n 10 ${PR_CLI} ready-pr 1106`],
+      ['ready-pr', 'the pull request script by a variable path', `"$d/github-pr-cli.sh" ready-pr 1106`],
+      ['ready-pr', 'the pull request script by an absolute path', `/home/dev/project/.claude/skills/sf-workflow/github-pr-cli.sh ready-pr 1106`],
+      ['ready-pr', 'the pull request script by a relative path', `./github-pr-cli.sh ready-pr 1106`],
+      ['ready-pr', 'the shim of the board script behind env', `env FOO=1 ${BOARD} ready-pr 1106`],
+      ['ready-pr', 'the shim of the board script through sh', `sh ${BOARD} ready-pr 1106 --pr 3`],
+      ['ready-pr', 'the workflow script through bash', `bash ${WORKFLOW} ready-pr 1106 --pr 3`],
+      ['ready-pr', 'the workflow script behind timeout', `timeout 60 ${WORKFLOW} ready-pr 1106`],
       ['ready-pr', 'gh pr ready', 'gh pr ready 12'],
       ['ready-pr', 'gh pr ready with a repository', 'gh -R o/r pr ready'],
       ['merge', 'gh pr merge', 'gh pr merge 12 --squash'],
@@ -427,6 +454,7 @@ describe('evaluateToolCall', () => {
     it.each([
       ['sf agents delegation allow', 'consent'],
       [`${WORKFLOW} ready-pr 1`, 'ready'],
+      [`${PR_CLI} ready-pr 1`, 'ready'],
       ['gh pr merge 1', 'merges'],
       [`${BOARD} create-ticket task T --nature internal`, 'nature']
     ])('tell a delegated agent to stop in AI Testing: %s', (command) => {

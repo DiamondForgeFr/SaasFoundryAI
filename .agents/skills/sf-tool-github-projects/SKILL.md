@@ -59,19 +59,19 @@ a grep-able reason (`meta-srs-tooling`, `bootstrap-epic-<N>`).
 
 ## Pull requests
 
-- `create-pr <ticket> [--draft] [--head <branch>] [--base <branch>]`: push the branch and open the ticket's PR against `workingBranch`, or `--base` (the line `workflow-cli.sh` finds), or reuse it with
-  its draft state.
-- `ready-pr <ticket> [--head <branch> | --pr <number>]` takes the ticket's PR out of draft, through the local CI gate; `draft-pr <ticket> [--head <branch> | --pr <number>]` returns it to draft.
+The four commands are the code host's, not the board's: `sf-workflow/github-pr-cli.sh` runs them for any ticket tool, and this script only forwards to it.
+
+- `create-pr <ticket> [--draft] [--head <branch>] [--base <branch>]`: push the branch and open the ticket's PR against `workingBranch`, or `--base` (the line `workflow-cli.sh` finds), or reuse it.
+- `ready-pr <ticket> [--head <branch> | --pr <number>]` takes the ticket's PR out of draft, through the local CI gate; `draft-pr <ticket> [...]` returns it to draft.
 - `local-ci-gate <ticket> [--head <branch> | --pr <number>]`: check that the PR's head carries every required local CI status; it changes nothing.
 - **The ticket's branch** is the current branch when it follows `workflow.branchNaming`. On a branch the host named (`worktree-agent-<id>`), push first with
   `git push origin HEAD:feature/<N>-<description>`: `create-pr` then finds the ticket's branch at `HEAD` on `origin`, or takes `--head <branch>`. A branch that is missing, behind `HEAD`, another
   ticket's or one of several is refused, and the message names `--head`.
-- **The primary checkout**, on the working branch while the ticket branch lives in an agent's worktree: `ready-pr` and `draft-pr` find the ticket's one open PR on GitHub, and `--pr <number>` picks one
-  of several. Run them there.
+- **The primary checkout**, with the ticket branch in an agent's worktree: `ready-pr` and `draft-pr` find the ticket's one open PR there; `--pr <number>` picks one of several.
 - **`Resolves #<ticket>`** is the body line `create-pr` writes: keep it as written. Before the first `ready-pr`, read "Draft PR lifecycle" in [the workflow skill](../sf-workflow/SKILL.md): it says who
   takes a PR out of draft, and how a PR for several tickets, a stacked one, a `Part of #<ticket>` one and a release one are linked.
-- **The local CI gate**: `create-pr` without `--draft`, `ready-pr` and `local-ci-gate` refuse a head on which a required status is missing or not green, and name the status, where the list comes from
-  ("Local CI guard" in the workflow skill) and the command that publishes it. `--skip-local-ci "<reason>"` bypasses the gate and records the reason on the PR: it is the developer's, never an agent's.
+- **The local CI gate**: `create-pr` without `--draft`, `ready-pr` and `local-ci-gate` refuse a head without every required local CI status green, naming the status, its source and the command that
+  publishes it ("Local CI guard" in the workflow skill). `--skip-local-ci "<reason>"` is the developer's, never an agent's.
 
 ## The `ui` marker
 

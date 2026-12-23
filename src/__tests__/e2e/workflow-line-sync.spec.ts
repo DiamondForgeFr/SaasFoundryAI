@@ -29,8 +29,8 @@ describe('sf workflow line sync through the compiled CLI', () => {
   let hookBaseline = 0
   let ghBaseline = 0
 
-  const writeProjectManifest = async (lines: Record<string, unknown> = STREAMS) => {
-    const { workflow } = workflowConfigFromPreset('solo', 'github-projects')
+  const writeProjectManifest = async (lines: Record<string, unknown> = STREAMS, tool: 'github-projects' | 'jira' | 'none' = 'github-projects') => {
+    const { workflow } = workflowConfigFromPreset('solo', tool)
     await writeManifest(fixture.dir, { version: '1.6.0', generatedAt: new Date().toISOString(), structure: 'cli', projectName: 'external', workflow: { ...workflow, lines } } as never)
   }
 
@@ -209,6 +209,27 @@ esac
       // the pull requests were listed once, and nothing was written on the forge
       expect(gh().filter((call) => call === 'LIST pr')).toHaveLength(1)
       expect(gh().filter((call) => /^(POST|PUT|DELETE|PATCH) /.test(call))).toEqual([])
+    })
+
+    // #1513: the pull requests are on the code host, whatever holds the tickets. A project whose tickets are in Jira, or that has no ticket
+    // tool, and whose code is on GitHub, keeps its ticket branches on their line as a GitHub Projects one does (it used to refuse them).
+    it.each(['jira', 'none'] as const)('restacks the ticket branches of a project whose tickets are not on GitHub (workflow.tool: %s) as it does for one whose tickets are', async (tool) => {
+      await writeProjectManifest(STREAMS, tool)
+      train()
+      openPullRequests()
+      const oldTicket = originRef('feature/1501-x')
+
+      const run = sf()
+
+      expect(run.status).toBe(0)
+      expect(run.stderr).toBe('')
+      expect(run.stdout).not.toContain('open pull requests were not read')
+      expect(pushed()).toEqual(expect.arrayContaining(['milestone/1.7.0', 'feature/1501-x', 'milestone/1.8.0', 'feature/1504-z', 'stream/skylode']))
+      expect(originRef('feature/1501-x')).not.toBe(oldTicket)
+      expect(originCount('milestone/1.7.0..feature/1501-x')).toBe(1)
+      expect(originCount('milestone/1.8.0..feature/1504-z')).toBe(1)
+      expect(run.stdout).toContain('#11 feature/1501-x')
+      expect(gh().filter((call) => call === 'LIST pr')).toHaveLength(1)
     })
 
     it('says "already" for every line on a second run, pushes nothing and exits 0', () => {
@@ -726,6 +747,25 @@ esac
       expect(pushed()).toEqual([])
       expect(originRefs()).toBe(refsBefore)
       expect(scratchLeft()).toEqual([])
+    })
+
+    it('refuses, saying the code is not on GitHub, when neither the tickets nor the code are', async () => {
+      await writeProjectManifest(STREAMS, 'jira')
+      const elsewhere = 'https://gitlab.example.test/example/lines.git'
+      git(['remote', 'set-url', 'origin', elsewhere])
+      git(['config', `url.${fixture.repo.originDir}.insteadOf`, elsewhere])
+      train()
+      openPullRequests()
+      const refsBefore = originRefs()
+
+      const run = sf()
+
+      expect(run.status).toBe(1)
+      expect(run.stderr).toContain('open pull requests were not read')
+      expect(run.stderr).toContain('the code of the project is not on GitHub')
+      expect(pushed()).toEqual([])
+      expect(originRefs()).toBe(refsBefore)
+      expect(gh().filter((call) => call === 'LIST pr')).toEqual([])
     })
 
     it('refuses an argument it does not know, and a line name it was not asked for, exit 1', () => {

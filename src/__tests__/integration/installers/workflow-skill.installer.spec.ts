@@ -1,4 +1,4 @@
-import { mkdir, readFile, rm, writeFile } from 'fs/promises'
+import { mkdir, readFile, rm, stat, writeFile } from 'fs/promises'
 import { join } from 'path'
 import { tmpdir } from 'os'
 
@@ -36,6 +36,19 @@ describe('installWorkflowSkill (integration)', () => {
 
     await expectFileExists(join(tempDir, '.claude/skills/sf-workflow/SKILL.md'))
     await expectFileExists(join(tempDir, '.claude/skills/sf-workflow/workflow-cli.sh'))
+  })
+
+  // #1513 — the pull request commands live in the workflow skill, so every project with a workflow skill has them, whatever tool holds its tickets
+  it.each(['github-projects', 'jira', 'notion'] as const)('deposits the pull request script, executable, next to the workflow script (workflow.tool: %s)', async (tool) => {
+    await installWorkflowSkill({
+      targetPath: tempDir,
+      workflow: { ...baseWorkflow, tool }
+    })
+
+    const script = join(tempDir, '.claude/skills/sf-workflow/github-pr-cli.sh')
+    await expectFileExists(script)
+    expect((await stat(script)).mode & 0o111).toBe(0o111)
+    expect((await stat(join(tempDir, '.claude/skills/sf-workflow/workflow-cli.sh'))).mode & 0o111).toBe(0o111)
   })
 
   it('should replace {{WORKFLOW_NAME}} placeholder in SKILL.md', async () => {

@@ -287,7 +287,13 @@ export function parseShell(input: string): SimpleCommand[] {
 const RESERVED_LEADING = new Set(['!', '{', '}', 'if', 'then', 'else', 'elif', 'while', 'until', 'do', 'done', 'fi'])
 /** Programs whose arguments assign variables. */
 const ASSIGNING = new Set(['export', 'declare', 'typeset', 'local', 'readonly'])
-const SCRIPTS = new Set(['workflow-cli.sh', 'github-projects-cli.sh'])
+/**
+ * The scripts of the workflow skills that carry an escape hatch or a pull request command. `github-pr-cli.sh` is the
+ * code-host script the pull request commands moved to (#1513): `ready-pr` and `--skip-local-ci` run through it as
+ * through `workflow-cli.sh` and the forwarding shims of `github-projects-cli.sh`, so the rules that read a script's
+ * arguments know all three, and a script missing here is a way past them.
+ */
+const SCRIPTS = new Set(['workflow-cli.sh', 'github-projects-cli.sh', 'github-pr-cli.sh'])
 const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/
 const BYPASS_ASSIGNMENT = /^SF_WORKFLOW_BYPASS_([A-Za-z0-9_]*)=/
 /** The reason recorded next to a bypass switches nothing off. */

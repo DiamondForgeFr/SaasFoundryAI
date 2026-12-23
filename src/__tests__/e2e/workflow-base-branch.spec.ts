@@ -3,12 +3,12 @@ import { join, resolve } from 'path'
 
 import { spawnSync } from '../helpers/bounded-child'
 import { linesRepo, milestone, type LinesRepo } from '../helpers/lines-git-fixture'
+import { installWorkflowWithPrStub } from '../helpers/pr-script-stub'
 import { workflowConfigFromPreset } from '../../prompts/workflow.prompts'
 import { writeManifest } from '../../utils'
 import type { Milestone } from '../../lines/milestones'
 
 const CLI_ROOT = resolve(__dirname, '../../..')
-const WORKFLOW_CLI = join(CLI_ROOT, '.claude/skills/sf-workflow/workflow-cli.sh')
 
 // #1434 (FR-LINES-003) — `workflow-cli.sh base-branch` and `create-pr` through the real scripts and the compiled CLI, on a real
 // repository with a real origin. Only what is outside the repository is a script: the board adapter (it answers the labels and the
@@ -21,6 +21,7 @@ const TRAIN: Milestone[] = [milestone('v1.6.0', '2026-12-31'), milestone('v1.7.0
 describe('workflow-cli base-branch and create-pr through the compiled CLI', () => {
   let fixture: LinesRepo
   let data: string
+  let workflowCli: string
 
   beforeEach(async () => {
     fixture = linesRepo()
@@ -39,7 +40,6 @@ echo "$*" >> '${data}/tool-calls.log'
 case "$1" in
   get-labels) cat '${data}/labels' 2>/dev/null; exit 0 ;;
   milestone) [ "$2" = "of" ] && cat '${data}/milestone' 2>/dev/null; exit 0 ;;
-  create-pr) echo "fake create-pr: $*"; exit 0 ;;
 esac
 exit 0
 `
@@ -62,6 +62,14 @@ esac
     )
     chmodSync(join(workflowDir, 'workflow-cli.sh'), 0o755)
 
+    // the workflow script under test: a copy of the real one, whose pull request commands (#1513) reach a stub, never GitHub. It sits apart,
+    // since the project's own `workflow-cli.sh` above is the one the resolver asks.
+    ;({ cli: workflowCli } = installWorkflowWithPrStub(fixture.dir, {
+      logPath: join(data, 'tool-calls.log'),
+      body: 'case "$1" in create-pr) echo "fake create-pr: $*" ;; esac',
+      skillDir: join(fixture.dir, 'workflow-under-test/.claude/skills/sf-workflow')
+    }))
+
     // the SaaSFoundryAI CLI of the project: the compiled one of this repository
     mkdirSync(join(fixture.dir, 'node_modules/.bin'), { recursive: true })
     writeFileSync(join(fixture.dir, 'node_modules/.bin/saasfoundryai'), `#!/bin/sh\nexec '${process.execPath}' '${join(CLI_ROOT, 'bin/sf.js')}' "$@"\n`)
@@ -71,7 +79,7 @@ esac
 
   // No colour, whatever the runner sets (the local CI sets FORCE_COLOR, beside which Node warns when NO_COLOR is set too)
   const env = (): NodeJS.ProcessEnv => ({ ...fixture.env, PWD: fixture.dir, SF_SKILL_NO_WARN: '1', FORCE_COLOR: '0', NO_COLOR: '1' })
-  const workflow = (...args: string[]) => spawnSync('/bin/bash', [WORKFLOW_CLI, ...args], { cwd: fixture.dir, encoding: 'utf8', env: env() })
+  const workflow = (...args: string[]) => spawnSync('/bin/bash', [workflowCli, ...args], { cwd: fixture.dir, encoding: 'utf8', env: env() })
   const ticket = (milestoneTitle: string, ...labels: string[]): void => {
     writeFileSync(join(data, 'milestone'), `${milestoneTitle}\n`)
     writeFileSync(join(data, 'labels'), labels.map((label) => `${label}\n`).join(''))

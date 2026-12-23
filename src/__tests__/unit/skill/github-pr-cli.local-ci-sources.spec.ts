@@ -10,7 +10,7 @@ import { resolveLocalCiGate } from '../../../local-ci-gate'
 import type { SaaSFoundryManifest } from '../../../types'
 
 const exec = promisify(execFile)
-const CLI = path.resolve(__dirname, '../../../../.claude/skills/sf-tool-github-projects/github-projects-cli.sh')
+const CLI = path.resolve(__dirname, '../../../../.claude/skills/sf-workflow/github-pr-cli.sh')
 const AGENT_CONTEXT = 'AI testing / Local CI'
 
 // #1104 — the local CI gate no longer passes silently for a project that declares nothing. The required statuses
@@ -18,7 +18,7 @@ const AGENT_CONTEXT = 'AI testing / Local CI'
 // is a deliberate "no local CI"), the jobs of .molten/project.json published as local-<job>, and otherwise the
 // status the agent publishes after the project's own suite ran. A real Git repository with a bare origin stands in
 // for the project; only `gh` is a shim, and it answers the commit statuses of one SHA.
-describe('github-projects-cli local CI gate: where the required statuses come from (#1104)', () => {
+describe('github-pr-cli local CI gate: where the required statuses come from (#1104)', () => {
   let root: string
   let work: string
   let env: NodeJS.ProcessEnv
