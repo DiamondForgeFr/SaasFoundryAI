@@ -5,6 +5,7 @@ import { tmpdir } from 'os'
 import path from 'path'
 import { promisify } from 'util'
 
+import { judgeDeclaration, readContractReader } from '../../../utils/board-adapter-contract'
 import { type BoardContract, declaredContract, GITHUB_ADAPTER } from '../../helpers/board-contract'
 
 const execFileP = promisify(execFile)
@@ -24,7 +25,7 @@ function coreContract({ without = [], keep = {} }: { without?: string[]; keep?: 
 }
 
 /** What the stub answers to `capabilities`: nothing (an adapter without the command), text that is not JSON, or a declared contract. */
-type Capabilities = 'absent' | 'not-json' | 'real-adapter' | BoardContract
+type Capabilities = 'absent' | 'silent' | 'not-json' | 'real-adapter' | BoardContract
 
 interface Sandbox {
   dir: string
@@ -41,7 +42,8 @@ async function buildSandbox(options: { tool?: string; capabilities: Capabilities
   await writeFile(path.join(dir, '.saasfoundry.json'), JSON.stringify({ workflow: { tool, projectUrl: 'https://example.test/board/42', workingBranch: 'develop' } }))
 
   let capabilitiesCase = ''
-  if (options.capabilities === 'not-json') capabilitiesCase = `capabilities) echo "see the documentation for what this adapter implements" ;;`
+  if (options.capabilities === 'silent') capabilitiesCase = `capabilities) exit 0 ;;`
+  else if (options.capabilities === 'not-json') capabilitiesCase = `capabilities) echo "see the documentation for what this adapter implements" ;;`
   else if (options.capabilities === 'real-adapter') capabilitiesCase = `capabilities) exec /bin/bash '${GITHUB_ADAPTER}' capabilities --json ;;`
   else if (options.capabilities !== 'absent') {
     const declaration = path.join(dir, 'capabilities.json')
@@ -186,13 +188,14 @@ describe('workflow-cli.sh — the board adapter contract (#1503)', () => {
   })
 
   describe('an adapter whose `capabilities` prints something that is not a contract', () => {
-    it('is refused like one without the command', async () => {
+    it('is refused, as a contract it cannot read: it answered, so the command is not absent', async () => {
       sandbox = await buildSandbox({ capabilities: 'not-json' })
 
       const res = await runCli(['update-status', '42', 'In progress'], sandbox)
 
       expect(res.code).toBe(2)
-      expect(res.stderr).toContain("The 'jira' adapter declares no contract")
+      expect(res.stderr).toContain("The 'jira' adapter declares a contract this workflow-cli.sh cannot read")
+      expect(res.stderr).toContain('printed no JSON object')
       expect(adapterCalls(sandbox)).toEqual([])
     })
   })
@@ -464,6 +467,102 @@ describe('workflow-cli.sh — the board adapter contract (#1503)', () => {
       const res = await runCli(['update-status', '42', 'Ready'], sandbox, { FAKE_LABELS: 'complexity: low' })
 
       expect(res.stderr.match(/predates the adapter contract/g)).toHaveLength(1)
+    })
+  })
+
+  // Legacy means the command is absent: the adapter answers "Unknown command" and exits non-zero. A GitHub adapter that answers `capabilities` with
+  // exit 0 claims a contract; if what it prints is no contract it is refused, as `sf status` reports it, and not let through as if it predated it.
+  describe('the GitHub adapter whose `capabilities` answers with something that is not a contract', () => {
+    it.each([
+      ['text that is not JSON', 'not-json' as const],
+      ['an empty declaration', {} as unknown as BoardContract],
+      ['a contract of another version', { contract: 2, commands: CORE, optional: {} }]
+    ])('refuses %s with exit 2 and asks it nothing else, instead of taking it for a legacy adapter', async (_label, capabilities) => {
+      sandbox = await buildSandbox({ tool: 'github-projects', capabilities })
+
+      const res = await runCli(['update-status', '42', 'Ready'], sandbox, { FAKE_LABELS: 'complexity: low' })
+
+      expect(res.code).toBe(2)
+      expect(res.stderr).toMatch(/The 'github-projects' adapter (declares a contract this workflow-cli\.sh cannot read|declares (no contract version|contract 2))/)
+      expect(res.stderr).not.toContain('predates the adapter contract')
+      expect(adapterCalls(sandbox)).toEqual([])
+    })
+
+    it('refuses an answer that is JSON but not an object, the same way', async () => {
+      sandbox = await buildSandbox({ tool: 'github-projects', capabilities: ['status'] as unknown as BoardContract })
+
+      const res = await runCli(['update-status', '42', 'Ready'], sandbox, { FAKE_LABELS: 'complexity: low' })
+
+      expect(res.code).toBe(2)
+      expect(res.stderr).toContain('cannot read')
+    })
+
+    it('still takes a GitHub adapter whose `capabilities` fails for the one that predates the contract', async () => {
+      sandbox = await buildSandbox({ tool: 'github-projects', capabilities: 'absent' })
+
+      const res = await runCli(['update-status', '42', 'Ready'], sandbox, { FAKE_LABELS: 'complexity: low' })
+
+      expect(res.code).toBe(0)
+      expect(res.stderr).toContain('predates the adapter contract')
+    })
+
+    // A catch-all that exits 0 and prints nothing has not answered `capabilities`: that is an absent command, not a contract it claims
+    it('takes a `capabilities` that exits 0 and prints nothing for an absent command: legacy for the GitHub adapter, no contract for another', async () => {
+      sandbox = await buildSandbox({ tool: 'github-projects', capabilities: 'silent' })
+      const legacy = await runCli(['update-status', '42', 'Ready'], sandbox, { FAKE_LABELS: 'complexity: low' })
+      await sandbox.cleanup()
+
+      expect(legacy.code).toBe(0)
+      expect(legacy.stderr).toContain('predates the adapter contract')
+
+      sandbox = await buildSandbox({ tool: 'jira', capabilities: 'silent' })
+      const other = await runCli(['update-status', '42', 'Ready'], sandbox, { FAKE_LABELS: 'complexity: low' })
+
+      expect(other.code).toBe(2)
+      expect(other.stderr).toContain("The 'jira' adapter declares no contract")
+      expect(adapterCalls(sandbox)).toEqual([])
+    })
+  })
+
+  // `sf status` reads the declaration of an adapter as text, and this script reads it by running the adapter: one verdict per declaration, or the
+  // report says a project works that the script refuses (or the other way round). The table runs both on the same declarations.
+  describe('what `sf status` says of a declaration is what this script does with it', () => {
+    const script = readFileSync(CLI, 'utf8')
+    const reader = readContractReader(script)!
+    const cases: Array<[string, unknown]> = [
+      ['another contract version', { contract: 2, commands: CORE }],
+      ['no contract version', { commands: CORE }],
+      ['commands that are no list', { contract: 1, commands: 'status' }],
+      ['optional groups that are no lists', { contract: 1, commands: CORE, optional: { ui: 'set-ui' } }],
+      ['an empty object', {}],
+      ['a list', ['status']],
+      ['a core command that only some moves read missing', { contract: 1, commands: CORE.filter((command) => command !== 'get-parent') }],
+      ['a core command that every move reads missing', { contract: 1, commands: CORE.filter((command) => command !== 'get-labels') }],
+      ['the update of a status missing', { contract: 1, commands: CORE.filter((command) => command !== 'update-status') }],
+      ['every core command', { contract: 1, commands: CORE }]
+    ]
+
+    it.each(cases)('agrees on %s, for a GitHub adapter and for any other', async (_label, declaration) => {
+      const verdict = judgeDeclaration(declaration, reader)
+      for (const tool of ['github-projects', 'jira']) {
+        sandbox = await buildSandbox({ tool, capabilities: declaration as BoardContract })
+        const moved = await runCli(['update-status', '42', 'Ready'], sandbox, { FAKE_LABELS: 'complexity: low' })
+        const backlog = await runCli(['update-status', '42', 'Backlog'], sandbox, { FAKE_LABELS: 'complexity: low' })
+        await sandbox.cleanup()
+
+        if ('invalid' in verdict) {
+          expect([tool, moved.code, backlog.code]).toEqual([tool, 2, 2])
+          expect(moved.stderr).toContain(`adapter declares`)
+          expect(moved.stderr).not.toContain('predates the adapter contract')
+        } else if (verdict.blocking.length > 0) {
+          // sf status fails it because no move succeeds: the script must refuse each of them, naming a command that is missing
+          expect([tool, moved.code, backlog.code]).toEqual([tool, 2, 2])
+          expect(moved.stderr).toContain(`does not declare '${verdict.blocking[0]}'`)
+        } else {
+          // an incomplete adapter that sf status only warns for moves a ticket, and the guards that read what it lacks are not reached by this move
+          expect([tool, moved.code, backlog.code]).toEqual([tool, 0, 0])
+        }
+      }
     })
   })
 

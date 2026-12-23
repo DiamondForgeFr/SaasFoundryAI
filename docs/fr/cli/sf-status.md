@@ -39,9 +39,11 @@ de l'outil, dans le projet comme dans ce CLI, n'a pas de commande `capabilities`
 ticket d'un tel projet, avec le code 2. Sa remédiation nomme les outils utilisables. Elle suit les scripts sans exécuter l'adaptateur : un adaptateur installé qui ne déclare aucun contrat et n'est pas
 l'adaptateur GitHub, ou qui déclare un contrat que les scripts ne savent pas lire (une autre version, une forme qu'ils refusent), est lui aussi en `fail`. Elle est en `warn` quand l'adaptateur GitHub
 du projet est antérieur au contrat (une copie gardée à côté de son fichier `.saasfoundry.new`) : les scripts continuent de fonctionner avec lui, comme ils ne le font que pour cet adaptateur, et le
-disent à chaque exécution, et `sf update` le rafraîchit. Elle est aussi en `warn`, en nommant la commande, quand l'adaptateur déclare son contrat sans une commande du socle : les commandes dont une
-garde la lit sont refusées et les autres fonctionnent. Quand le texte d'un adaptateur ne dit pas ce qu'il déclare (une réponse construite à l'exécution), le rapport reste `ok` et précise que la
-déclaration n'est connue qu'une fois l'adaptateur exécuté. Voir [le contrat d'adaptateur](/fr/workflow/github-integration#le-contrat-d-adaptateur).
+disent à chaque exécution, et `sf update` le rafraîchit. Un adaptateur qui a une commande `capabilities` et déclare quelque chose qui n'est pas un contrat n'est pas ce cas : les scripts le refusent,
+et le rapport aussi. Elle est aussi en `warn`, en nommant la commande, quand l'adaptateur déclare son contrat sans une commande du socle que seuls certains passages lisent : les commandes dont une
+garde la lit sont refusées et les autres fonctionnent. Elle est en `fail` quand la commande manquante est une de celles que tout passage de ticket lit (`update-status`, `status`, `get-labels`),
+puisqu'aucun ticket ne peut bouger, sans attendre qu'un board soit rattaché pour le dire. Quand le texte d'un adaptateur ne dit pas ce qu'il déclare (une réponse construite à l'exécution), le rapport
+reste `ok` et précise que la déclaration n'est connue qu'une fois l'adaptateur exécuté. Voir [le contrat d'adaptateur](/fr/workflow/github-integration#le-contrat-d-adaptateur).
 
 ### Instructions des agents
 

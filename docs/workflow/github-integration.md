@@ -493,10 +493,12 @@ a manifest or a network:
 and the guards let a failed read through so that being offline never blocks a move: on a tool without `get-labels`, the SRS and complexity guards were simply absent. Now:
 
 - an adapter that declares no contract, or a contract of another version or shape, is **refused as a whole, with exit `2`**, naming the tool and what is wrong. Nothing is sent to it and no guard reads
-  through it;
+  through it. "Declares no contract" means no `capabilities` command (it exits non-zero, or prints nothing); an adapter that answers it with something that is no contract (text that is not JSON,
+  another version, a shape the script cannot read) is refused too, whatever the tool;
 - an adapter that declares its contract but lacks a **core** command is refused **command by command**, with exit `2`, naming the missing command: a move of a ticket that a guard of it would have read
   through that command is refused (`The 'jira' adapter does not declare 'get-labels', which update-status reads through`), and a plain read such as `status` that does not read it keeps answering. A
-  guard is never skipped because a command is missing: the move stops instead;
+  guard is never skipped because a command is missing: the move stops instead. The same goes for the base of a ticket, which is found through its labels: without `get-labels`, `base-branch` and
+  `create-pr` (unless you give `--base`) are refused rather than aimed at the working branch, and `ticket-facts` without `get-ticket` says that the tool cannot, rather than that a read failed;
 - a command the adapter does not declare (a ticket command, a milestone, a label, a ui marker, a pull request command) exits `2` for that command alone and says that the adapter does not implement it
   (`The 'jira' adapter does not implement milestones yet`);
 - a command the adapter declares and that fails, because you are offline or the API answered an error, behaves as before: the interactive guards let it through, the privileged paths refuse;
@@ -511,9 +513,13 @@ The exit codes are in `.claude/docs/exit-codes.md` (the "Board adapters" section
 
 ::: warning A project refreshed in part
 
-A `github-projects` adapter that predates the contract (a copy you edited, kept next to its `.saasfoundry.new` sidecar) has no `capabilities`. It keeps working: `workflow-cli.sh` takes it to implement
-what it asked of it before the contract, and says so once per run on stderr. `sf status` warns about it. Run `sf update` and merge the sidecar to clear both. This is the only adapter let through
-without a declaration: any other one that declares none is refused as a whole, and `sf status` reports it as a failure.
+A `github-projects` adapter that predates the contract (a copy you edited, kept next to its `.saasfoundry.new` sidecar) has no `capabilities` command. It keeps working: `workflow-cli.sh` takes it to
+implement what it asked of it before the contract, and says so once per run on stderr. `sf status` warns about it. Run `sf update` and merge the sidecar to clear both. This is the only adapter let
+through without a declaration: any other one that declares none is refused as a whole, and `sf status` reports it as a failure. An adapter that has the command and prints something that is no contract
+is not this case: it claimed a contract, so both the script and `sf status` refuse it.
+
+`sf status` also fails, instead of warning, a project whose adapter lacks a command that every move of a ticket reads (`update-status`, `status` or `get-labels`): no ticket can move. A command that
+only some moves read (`get-issue-type`, `get-parent`, `list-incomplete-children`) stays a warning, since the other moves work.
 
 :::
 

@@ -117,7 +117,9 @@ route_to_tool() {
 # One adapter predates the contract and is still installed in projects refreshed in part (a hand-edited copy kept beside its
 # `.saasfoundry.new` sidecar, a global install): the GitHub one. It implements what this script called before the contract
 # existed, so it keeps working, with a notice that says how to refresh it ("legacy" below), rather than wedging a project whose
-# remedy is one `sf update` away. Any other adapter without a declaration is refused.
+# remedy is one `sf update` away. Any other adapter without a declaration is refused. "Without" means the command is absent: the
+# adapter answers "Unknown command" and exits non-zero, or prints nothing. One that prints something has answered, and claims a
+# contract: if what it printed is no contract it is refused, the GitHub one included (`sf status` reads it the same way).
 #
 # The core, and when to change it. WF_CORE_COMMANDS holds the commands a guard or a rule of this script reads through. An adapter
 # that lacks one is not refused whole: each command of this script asks, in this shell and before any of its guards runs, for the
@@ -133,6 +135,10 @@ route_to_tool() {
 #     until `sf update` brings both to one release. A version is never bumped to add a command, or a project refreshed in part wedges.
 WF_CONTRACT_VERSION=1
 WF_CORE_COMMANDS=(status update-status get-labels get-issue-type get-parent list-incomplete-children)
+# The core commands that every move of a ticket reads (`update-status` asks for them whatever the target; the type of the ticket and
+# its children only for some targets). An adapter that lacks one of these moves no ticket at all: `sf status` fails it, where it only
+# warns for the others. Keep this list equal to the base of the `require_adapter_commands "update-status"` call below.
+WF_EVERY_MOVE_COMMANDS=(update-status status get-labels)
 # The tool whose adapter is read, and what was read of it: declared | legacy | absent | invalid | missing (no adapter installed).
 ADAPTER_CONTRACT_TOOL="" ADAPTER_CONTRACT_STATE="" ADAPTER_CONTRACT_WHY="" ADAPTER_DECLARED="" ADAPTER_LEGACY_NOTED=0
 
@@ -147,15 +153,23 @@ load_adapter_contract() {
     return 0
   fi
   chmod +x "$tool_cli" 2>/dev/null || true
-  answer=$("$tool_cli" capabilities --json 2>/dev/null </dev/null) || answer=""
-  # One read of the answer: its verdict, then the names it declares (an answer that is no JSON object says "none")
-  verdict=$(jq -r --argjson want "$WF_CONTRACT_VERSION" '
-    def names: type == "array" and all(.[]; type == "string");
-    if type != "object" then "none\t"
-    elif .contract != $want then "version\t\(if .contract == null then "no contract version" else "contract " + (.contract | tojson) end)"
-    elif (.commands | names | not) then "shape\t`commands` is not a list of command names"
-    elif ((.optional // {}) | (type != "object") or any(.[]; names | not)) then "shape\t`optional` is not an object whose values are lists of command names"
-    else "ok\t" + ([.commands[], ((.optional // {})[] | .[])] | unique | join(" ")) end' <<<"$answer" 2>/dev/null) || verdict=$'none\t'
+  # An adapter without the command answers "Unknown command" and exits non-zero, or prints nothing: that is "none". One that prints
+  # something has answered, so it claims a contract, and what it printed is read: a declaration that is no JSON object is refused as
+  # one this script cannot read, whatever the tool, not taken for an absent command (and `sf status` reads an adapter that way).
+  if answer=$("$tool_cli" capabilities --json 2>/dev/null </dev/null) && [[ -n "${answer//[[:space:]]/}" ]]; then
+    # One read of the answer: its verdict, then the names it declares
+    verdict=$(jq -r --argjson want "$WF_CONTRACT_VERSION" '
+      def names: type == "array" and all(.[]; type == "string");
+      if type != "object" then "shape\t`capabilities --json` printed no JSON object"
+      elif .contract != $want then "version\t\(if .contract == null then "no contract version" else "contract " + (.contract | tojson) end)"
+      elif (.commands | names | not) then "shape\t`commands` is not a list of command names"
+      elif ((.optional // {}) | (type != "object") or any(.[]; names | not)) then "shape\t`optional` is not an object whose values are lists of command names"
+      else "ok\t" + ([.commands[], ((.optional // {})[] | .[])] | unique | join(" ")) end' <<<"$answer" 2>/dev/null) || verdict=""
+    # An answer with nothing in it, or that jq could not read, is an answer that is no contract
+    [[ "$verdict" == *$'\t'* ]] || verdict=$'shape\t`capabilities --json` printed no JSON object'
+  else
+    verdict=$'none\t'
+  fi
   kind=${verdict%%$'\t'*}
   detail=${verdict#*$'\t'}
   case "$kind" in
@@ -170,7 +184,7 @@ load_adapter_contract() {
         ADAPTER_CONTRACT_STATE=legacy
       else
         ADAPTER_CONTRACT_STATE=absent
-        ADAPTER_CONTRACT_WHY="declares no contract: \`${tool_cli} capabilities --json\` printed no JSON object"
+        ADAPTER_CONTRACT_WHY="declares no contract: \`${tool_cli} capabilities --json\` is not a command it answers (it exits non-zero, or prints nothing)"
       fi
       ;;
   esac
@@ -276,11 +290,17 @@ require_adapter_commands() {
   require_adapter_contract
   for command in "$@"; do
     adapter_declares "$tool" "$command" && continue
-    echo -e "${ERR_RED}✗ The '${tool}' adapter does not declare '${command}', which ${who} reads through.${ERR_NC}" >&2
-    echo "  A guard that cannot read is never skipped, so this command is refused; the ones that do not read '${command}' are not. Nothing was sent to the adapter." >&2
-    echo "  Refresh the adapter and this skill together with \`sf update\`, or declare '${command}' in its \`capabilities\` (.claude/docs/exit-codes.md, \"Board adapters\")." >&2
+    print_core_refusal "$tool" "$who" "$command"
     exit 2
   done
+}
+
+# The refusal of a core command the adapter does not declare, on stderr (the caller exits or returns 2). $2 says who reads it.
+print_core_refusal() {
+  local tool=$1 who=$2 command=$3
+  echo -e "${ERR_RED}✗ The '${tool}' adapter does not declare '${command}', which ${who} reads through.${ERR_NC}" >&2
+  echo "  A guard that cannot read is never skipped, so this command is refused; the ones that do not read '${command}' are not. Nothing was sent to the adapter." >&2
+  echo "  Refresh the adapter and this skill together with \`sf update\`, or declare '${command}' in its \`capabilities\` (.claude/docs/exit-codes.md, \"Board adapters\")." >&2
 }
 
 # Said by a guard that refuses because it could not read: when the cause is a command the adapter does not declare, name it, so
@@ -1312,7 +1332,7 @@ own_prs_of_ticket() {
 # the ticket (state, board status, issue type, milestone, labels), its open pull requests and its merged ones, with the head,
 # the base and, for a merged one, the patch id of its whole diff (`gh pr diff | git patch-id --stable`, null when it cannot be
 # computed), and its children that are not Done (with whether each lands on this ticket's branch: nature bundled-pr). Read-only. Exit 0 answered, 1 misuse or a read that failed (nothing on stdout: an empty answer would read as "no
-# pull request", which is a different one; a list of pull requests that is full, so that the one of the ticket may be beyond it, is a read that failed), 2 when the adapter has no ticket reads or no milestones.
+# pull request", which is a different one; a list of pull requests that is full, so that the one of the ticket may be beyond it, is a read that failed), 2 when the adapter has no ticket reads or no milestones, or does not declare a command this one reads through (named).
 ticket_facts_command() {
   local ticket=${1:-} issue milestone issue_type open_payload merged_payload open_own merged_own number patch_id numbers patches='{}'
   local child_payload nature child_milestone children='[]'
@@ -1327,6 +1347,13 @@ ticket_facts_command() {
     echo "Its capabilities (capabilities --json) do not declare 'milestone'." >&2
     return 2
   fi
+  # A command the adapter does not declare is never sent to it, and is not a failed read: say "this tool cannot" (exit 2, as the
+  # lines command reads it), naming the command, before any read is made (#1503)
+  if ! adapter_declares "$WORKFLOW_TOOL" get-ticket; then
+    refuse_undeclared "$WORKFLOW_TOOL" "reading a ticket back (ticket-facts)" get-ticket
+    return 2
+  fi
+  require_adapter_commands "ticket-facts" get-labels get-issue-type list-incomplete-children
   issue=$(route_to_tool "$WORKFLOW_TOOL" get-ticket "$ticket" --json 2>/dev/null) || {
     echo -e "${ERR_RED}Error: #${ticket} could not be read.${ERR_NC}" >&2
     return 1
@@ -1531,16 +1558,30 @@ line_of_milestone() {
 # base_branch_of_ticket <ticket>: the base branch on stdout, why on stderr. Returns 2, with the base empty, when the ticket
 # belongs to a line whose branch is not there to start from: that is for the developer to settle, never worked around.
 base_branch_of_ticket() {
-  local ticket=$1 target labels="" milestone="" unread="" names count stream branch heads verdict state
+  local ticket=$1 target labels="" milestone="" unread="" older="" names count stream branch heads verdict state
   target=$(pr_target_branch)
+
+  # The stream of a ticket is found by its labels. An adapter that does not declare them was never asked, and the ticket would lose its
+  # stream and go to the working branch with exit 0: a base that cannot be read is refused, as `update-status` refuses (#1503). A read
+  # that fails (offline, an error of the board) is another case, and keeps its warning below. This runs in a subshell when the caller
+  # reads the base: it returns 2 for the caller to refuse, and the declaration it reads was loaded in the main shell.
+  # `workflow.tool: none` has no adapter to declare anything, and is left as it was.
+  if [[ "$WORKFLOW_TOOL" != none ]] && ! adapter_declares "$WORKFLOW_TOOL" get-labels; then
+    print_core_refusal "$WORKFLOW_TOOL" "the choice of the base branch of a ticket (the stream is found by its labels)" get-labels
+    return 2
+  fi
 
   # What the ticket says of itself: its labels, and its milestone when the tool has milestones
   labels=$(route_to_tool "$WORKFLOW_TOOL" get-labels "$ticket" 2>/dev/null) || unread="its labels"
   if adapter_declares "$WORKFLOW_TOOL" milestone; then
-    milestone=$(route_to_tool "$WORKFLOW_TOOL" milestone of "$ticket" 2>/dev/null) || unread="${unread:+${unread} and }its milestone"
+    milestone=$(route_to_tool "$WORKFLOW_TOOL" milestone of "$ticket" 2>/dev/null) || {
+      unread="${unread:+${unread} and }its milestone"
+      # Only a milestone that cannot be read is blamed on an adapter that predates `milestone of`
+      older=" (an adapter older than this workflow CLI may lack \`milestone of\`: run sf update)"
+    }
   fi
   if [[ -n "$unread" ]]; then
-    echo -e "${ERR_YELLOW}⚠ Ticket #${ticket}: ${unread} could not be read (an adapter older than this workflow CLI may lack \`milestone of\`: run sf update), so a line it belongs to may be missed.${ERR_NC}" >&2
+    echo -e "${ERR_YELLOW}⚠ Ticket #${ticket}: ${unread} could not be read${older}, so a line it belongs to may be missed.${ERR_NC}" >&2
   fi
 
   # A stream, by its label or its milestone
@@ -2616,7 +2657,11 @@ merged_into_own_line() {
   [[ -n "$merged" ]] || return 2
   if ! read_ticket_line_facts "$ticket"; then
     echo -e "${ERR_RED}✗ Ticket #${ticket} has a pull request merged into a line, but ${LINE_FACT_UNREAD} could not be read, so whether it is the ticket's own line cannot be verified — cannot transition to 'Done'.${ERR_NC}" >&2
-    echo "  Retry once the ticket tool answers. An adapter older than this workflow CLI may lack \`milestone of\`: run sf update." >&2
+    if [[ "$LINE_FACT_UNREAD" == *milestone* ]]; then
+      echo "  Retry once the ticket tool answers. An adapter older than this workflow CLI may lack \`milestone of\`: run sf update." >&2
+    else
+      echo "  Retry once the ticket tool answers." >&2
+    fi
     developer_hatch_line "PR merged guard"
     return 1
   fi
@@ -3845,7 +3890,7 @@ case "$COMMAND" in
     # guards read it: the labels (SRS, complexity, nature and UI guards) and the status (nature guard) for every move, the type of
     # the ticket for the moves the Epic guard watches, the children for Done. The reads that fail closed (the parent of a bundled
     # ticket, its type) refuse by themselves, saying why.
-    UPDATE_STATUS_READS=(update-status status get-labels)
+    UPDATE_STATUS_READS=("${WF_EVERY_MOVE_COMMANDS[@]}")
     is_epic_barred_target "$TARGET" && UPDATE_STATUS_READS+=(get-issue-type)
     is_done_target "$TARGET" && UPDATE_STATUS_READS+=(list-incomplete-children)
     require_adapter_commands "update-status" "${UPDATE_STATUS_READS[@]}"

@@ -793,3 +793,85 @@ describe('workflow-cli: the Done guard accepts the base-branch of the ticket (#1
     expect(done.code).toBe(0)
   })
 })
+
+// #1503 — the base of a ticket is found from its labels (the stream) and its milestone. An adapter that does not declare `get-labels` was
+// asked nothing, and the ticket lost its stream: `base-branch` and `create-pr` answered the working branch with exit 0, and the pull request
+// of a stream went to the wrong line. A base that cannot be read is refused, naming the command, as `update-status` does; a read that fails
+// (offline) keeps what it did.
+describe('workflow-cli: an adapter that does not declare get-labels cannot give the base of a ticket (#1503)', () => {
+  let b: Box
+  afterEach(() => b.cleanup())
+
+  // `jira` stands for any tool: the contract is the core less get-labels, with the pull request layer and the milestones
+  const lacking = (...keep: string[]): Box => {
+    b = box('jira', declaredContract({ keep: ['pull-request', ...keep], without: ['get-labels'] }))
+    b.fixture.pushed('rc-1.5.1', 'milestone/1.7.0', 'stream/skylode')
+    b.manifest({ lines: { streams: [STREAM] } })
+    b.milestone('v1.7.0')
+    b.report(reportOf(TRAIN))
+    return b
+  }
+  const created = (): string[] => b.toolCalls().filter((call) => call.startsWith('create-pr'))
+
+  it('base-branch exits 2, names get-labels, prints no base and asks the adapter nothing', async () => {
+    lacking('milestone')
+
+    const run = await b.run(['base-branch', '1434'])
+
+    expect(run.code).toBe(2)
+    expect(run.stdout).toBe('')
+    expect(run.stderr).toContain("The 'jira' adapter does not declare 'get-labels'")
+    expect(b.toolCalls()).toEqual([])
+  })
+
+  it('does not blame `milestone of` when get-labels is what is missing', async () => {
+    lacking('milestone')
+
+    const run = await b.run(['base-branch', '1434'])
+
+    expect(run.stderr).not.toContain('milestone of')
+  })
+
+  it('create-pr exits 2, names get-labels and creates no pull request, rather than aiming it at the working branch', async () => {
+    lacking('milestone')
+
+    const run = await b.run(['create-pr', '1434', '--draft', '--head', 'feature/1434-line-base-target'])
+
+    expect(run.code).toBe(2)
+    expect(run.stderr).toContain("does not declare 'get-labels'")
+    expect(run.stderr).toContain('No pull request was created')
+    expect(created()).toEqual([])
+  })
+
+  it('create-pr still goes ahead when the caller chose the base: nothing is read to find it', async () => {
+    lacking()
+
+    const run = await b.run(['create-pr', '1434', '--draft', '--base', 'develop', '--head', 'feature/1434-line-base-target'])
+
+    expect(run.code).toBe(0)
+    expect(created()).toEqual(['create-pr 1434 --draft --base develop --head feature/1434-line-base-target'])
+  })
+
+  it('ready-pr resolves no base, so it is not refused for it', async () => {
+    lacking()
+
+    const run = await b.run(['ready-pr', '1434'])
+
+    expect(run.code).toBe(0)
+    expect(run.stderr).not.toContain("'get-labels'")
+  })
+
+  it('an adapter that declares get-labels and fails to read it keeps what it did: a warning, and the working branch', async () => {
+    b = box()
+    b.fixture.pushed('rc-1.5.1', 'milestone/1.7.0', 'stream/skylode')
+    b.failing('labels')
+    b.report(reportOf(TRAIN))
+
+    const run = await b.run(['base-branch', '1434'])
+
+    expect(run.code).toBe(0)
+    expect(run.stdout).toBe('develop\n')
+    expect(run.stderr).toContain('its labels could not be read')
+    expect(run.stderr).not.toContain('milestone of')
+  })
+})

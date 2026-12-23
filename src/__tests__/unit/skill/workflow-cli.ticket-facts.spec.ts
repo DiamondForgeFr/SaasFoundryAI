@@ -286,6 +286,36 @@ describe('workflow-cli.sh ticket-facts (#1439)', () => {
     expect(res.stderr).toContain("do not declare 'milestone'")
   })
 
+  // `sf workflow line move` tells "this tool cannot" (exit 2) from "this read failed" (exit 1): an adapter that is never asked a command cannot answer it,
+  // and reporting that as a failed read sends the developer after a network or an API error that is not there
+  describe('an adapter that does not declare a command it reads (#1503)', () => {
+    it('exits 2 and names get-ticket, rather than reporting that the ticket could not be read', async () => {
+      box = await sandbox({ tool: 'jira', contract: declaredContract({ keep: ['milestone'] }) })
+
+      const res = await run(box, ['ticket-facts', '42'])
+
+      expect(res).toMatchObject({ code: 2, stdout: '' })
+      expect(res.stderr).toContain("do not declare 'get-ticket'")
+      expect(res.stderr).not.toContain('could not be read')
+    })
+
+    it.each(['get-labels', 'get-issue-type', 'list-incomplete-children'])('exits 2 and names %s, a core command the facts are read through', async (missing) => {
+      box = await sandbox({ tool: 'jira', contract: declaredContract({ keep: ['milestone', 'ticket'], without: [missing] }) })
+
+      const res = await run(box, ['ticket-facts', '42'])
+
+      expect(res).toMatchObject({ code: 2, stdout: '' })
+      expect(res.stderr).toContain(`does not declare '${missing}'`)
+      expect(res.stderr).not.toContain('could not be read')
+    })
+
+    it('answers when it declares them all', async () => {
+      box = await sandbox({ tool: 'jira', contract: declaredContract({ keep: ['milestone', 'ticket'] }) })
+
+      expect((await run(box, ['ticket-facts', '42'])).code).toBe(0)
+    })
+  })
+
   it.each([
     ['no ticket', ['ticket-facts']],
     ['a ticket that is not a number', ['ticket-facts', 'abc']],

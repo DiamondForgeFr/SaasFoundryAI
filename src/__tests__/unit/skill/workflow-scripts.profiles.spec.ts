@@ -5,6 +5,8 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
 
+import { stubDeclares } from '../../helpers/board-contract'
+
 const exec = promisify(execFile)
 const REPO_ROOT = path.resolve(__dirname, '../../../..')
 
@@ -47,7 +49,8 @@ describe.each(SKILL_COPIES)('workflow profile readers — %s (#961)', (_label, s
       await mkdir(toolDir, { recursive: true })
       await writeFile(path.join(dir, '.saasfoundry.json'), JSON.stringify({ workflow: { tool: 'github-projects' } }))
       const tool = path.join(toolDir, 'github-projects-cli.sh')
-      writeFileSync(tool, "#!/bin/bash\nprintf 'Title: Fix a typo\\nDescription:\\nA small bug in a label.\\n'\n")
+      // an adapter that declares its contract (#1503), then answers every command with the ticket
+      writeFileSync(tool, `#!/bin/bash\n${stubDeclares()}printf 'Title: Fix a typo\\nDescription:\\nA small bug in a label.\\n'\n`)
       chmodSync(tool, 0o755)
 
       const out = await script(skillDir, 'detect-complexity.sh', ['1'], dir)

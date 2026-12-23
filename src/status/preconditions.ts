@@ -38,6 +38,8 @@ function checkManifest(report: StatusReport): Precondition {
 
 const REFRESH_ADAPTER = 'Run `sf update` to refresh the adapter and the workflow skill; a copy you edited is kept as it is and the new one is written next to it as `<file>.saasfoundry.new`: merge it.'
 
+const namesOf = (commands: string[]): string => commands.map((command) => `'${command}'`).join(', ')
+
 function checkWorkflow(report: StatusReport): Precondition {
   const workflow = report.manifest?.workflow
   if (!report.manifest) {
@@ -83,6 +85,16 @@ function checkWorkflow(report: StatusReport): Precondition {
       remediation: `${REFRESH_ADAPTER} The adapter and the workflow skill must come from one release.`
     }
   }
+  // A command that every move of a ticket reads: `update-status` is refused for each target, so no ticket moves, which is no warning
+  if (standing.state === 'incomplete' && standing.blocking.length > 0) {
+    return {
+      name: 'workflow',
+      description: 'Workflow configured',
+      status: 'fail',
+      details: `tool: ${workflow.tool}, whose installed adapter does not declare ${namesOf(standing.missing)}: ${namesOf(standing.blocking)} ${standing.blocking.length === 1 ? 'is' : 'are'} read by every move of a ticket, so no ticket can move`,
+      remediation: `${REFRESH_ADAPTER} The adapter and the workflow skill must come from one release.`
+    }
+  }
   if (isMissingBoard(workflow)) {
     return {
       name: 'workflow',
@@ -106,7 +118,7 @@ function checkWorkflow(report: StatusReport): Precondition {
       name: 'workflow',
       description: 'Workflow configured',
       status: 'warn',
-      details: `tool: ${workflow.tool}, whose installed adapter does not declare ${standing.missing.map((command) => `'${command}'`).join(', ')}: the commands whose guards read ${standing.missing.length === 1 ? 'it' : 'them'} are refused, naming ${standing.missing.length === 1 ? 'it' : 'them'}, and the others work`,
+      details: `tool: ${workflow.tool}, whose installed adapter does not declare ${namesOf(standing.missing)}: the commands whose guards read ${standing.missing.length === 1 ? 'it' : 'them'} are refused, naming ${standing.missing.length === 1 ? 'it' : 'them'}, and the others work`,
       remediation: REFRESH_ADAPTER
     }
   }

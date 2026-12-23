@@ -144,16 +144,32 @@ describe('the board adapter contract, seen from the CLI (#1503)', () => {
 
     it('is incomplete, naming the commands, when the declaration lacks a core command', () => {
       install('jira', adapterDeclaring(JSON.stringify({ contract: 1, commands: CORE.filter((command) => command !== 'get-labels' && command !== 'get-parent') })))
-      expect(boardAdapterStanding(project, 'jira')).toEqual({ state: 'incomplete', missing: ['get-labels', 'get-parent'] })
+      expect(boardAdapterStanding(project, 'jira')).toMatchObject({ state: 'incomplete', missing: ['get-labels', 'get-parent'] })
+    })
+
+    // A move of a ticket reads the status, the labels and the update itself whatever its target (#1503): without one of them no ticket can move
+    it('says which of the missing commands every move of a ticket reads, and none when the missing ones are read by some moves only', () => {
+      install('jira', adapterDeclaring(JSON.stringify({ contract: 1, commands: CORE.filter((command) => command !== 'get-labels' && command !== 'get-parent') })))
+      expect(boardAdapterStanding(project, 'jira')).toEqual({ state: 'incomplete', missing: ['get-labels', 'get-parent'], blocking: ['get-labels'] })
+      install('jira', adapterDeclaring(JSON.stringify({ contract: 1, commands: CORE.filter((command) => !['get-issue-type', 'get-parent', 'list-incomplete-children'].includes(command)) })))
+      expect(boardAdapterStanding(project, 'jira')).toEqual({ state: 'incomplete', missing: ['get-issue-type', 'get-parent', 'list-incomplete-children'], blocking: [] })
+      install('jira', adapterDeclaring(JSON.stringify({ contract: 1, commands: CORE.filter((command) => !['status', 'update-status'].includes(command)) })))
+      expect(boardAdapterStanding(project, 'jira')).toEqual({ state: 'incomplete', missing: ['status', 'update-status'], blocking: ['status', 'update-status'] })
     })
 
     // The reader is the workflow script of the project: a script that asks for more is the reader of an adapter that declares less
     it('reads the version and the core from the workflow script of the project, and from this CLI when the project has none that reads a contract', () => {
       const script = path.join(project, '.claude', 'skills', 'sf-workflow', 'workflow-cli.sh')
       fs.mkdirSync(path.dirname(script), { recursive: true })
-      fs.writeFileSync(script, 'WF_CONTRACT_VERSION=7\nWF_CORE_COMMANDS=(status comment)\n')
+      fs.writeFileSync(script, 'WF_CONTRACT_VERSION=7\nWF_CORE_COMMANDS=(status comment)\nWF_EVERY_MOVE_COMMANDS=(status)\n')
       install('jira', adapterDeclaring(JSON.stringify({ contract: 7, commands: ['status'] })))
-      expect(boardAdapterStanding(project, 'jira')).toEqual({ state: 'incomplete', missing: ['comment'] })
+      expect(boardAdapterStanding(project, 'jira')).toEqual({ state: 'incomplete', missing: ['comment'], blocking: [] })
+
+      // a script of the same version that has no list of the commands every move reads claims no move to be impossible
+      fs.writeFileSync(script, 'WF_CONTRACT_VERSION=7\nWF_CORE_COMMANDS=(status comment)\n')
+      expect(boardAdapterStanding(project, 'jira')).toEqual({ state: 'incomplete', missing: ['comment'], blocking: [] })
+      fs.writeFileSync(script, 'WF_CONTRACT_VERSION=7\nWF_CORE_COMMANDS=(status comment)\nWF_EVERY_MOVE_COMMANDS=(status comment)\n')
+      expect(boardAdapterStanding(project, 'jira')).toEqual({ state: 'incomplete', missing: ['comment'], blocking: ['comment'] })
 
       fs.writeFileSync(script, '#!/bin/bash\n# written before the contract\n')
       install('jira', adapterDeclaring(JSON.stringify({ contract: 1, commands: CORE })))
@@ -168,7 +184,7 @@ describe('the board adapter contract, seen from the CLI (#1503)', () => {
 
     // No other tool ships a declaration yet, so the case is built with the disk left out: the day one does, a stale copy of its adapter is refused
     it('is outdated, not legacy, for another installed adapter without a declaration once this CLI ships one for the tool', () => {
-      const reader = { version: 1, core: CORE }
+      const reader = { version: 1, core: CORE, everyMove: ['update-status', 'status', 'get-labels'] }
       const old = '#!/bin/bash\ncase "$1" in\n  create-ticket) echo ok ;;\nesac\n'
       expect(judgeInstalledAdapter('jira', old, true, reader)).toEqual({ state: 'outdated' })
       expect(judgeInstalledAdapter('github-projects', old, true, reader)).toEqual({ state: 'legacy' })
@@ -180,7 +196,11 @@ describe('the board adapter contract, seen from the CLI (#1503)', () => {
   describe('the reader and the declaration of the shipped adapters', () => {
     it('reads the version and the core out of the workflow script this CLI ships', () => {
       const reader = readContractReader(fs.readFileSync(path.join(skillsTemplatesPath, 'workflow', 'workflow-cli.sh'), 'utf8'))
-      expect(reader).toEqual({ version: 1, core: ['status', 'update-status', 'get-labels', 'get-issue-type', 'get-parent', 'list-incomplete-children'] })
+      expect(reader).toEqual({
+        version: 1,
+        core: ['status', 'update-status', 'get-labels', 'get-issue-type', 'get-parent', 'list-incomplete-children'],
+        everyMove: ['update-status', 'status', 'get-labels']
+      })
     })
 
     it('reads from its text exactly what github-projects declares when it runs', () => {

@@ -38,8 +38,10 @@ The `workflow` precondition reads the adapter of the workflow tool as text, and 
 and in this CLI, has no `capabilities` command, which today is `jira`, `notion` and `linear`: the workflow scripts refuse every ticket command of such a project, with exit 2. Its remediation names the
 tools that can be used. It follows the scripts without running the adapter: an installed adapter that declares no contract and is not the GitHub one, or that declares a contract the scripts cannot
 read (another version, a shape they refuse), is a `fail` too. It is a `warn` when the project's own GitHub adapter predates the contract (a copy kept next to its `.saasfoundry.new` sidecar): the
-scripts keep working with it, as they do only for that adapter, and say so on every run, and `sf update` refreshes it. It is also a `warn`, naming the command, when the adapter declares its contract
-without a core command: the commands whose guards read it are refused and the others work. Where the text of an adapter does not say what it declares (an answer built at run time), the report stays
+scripts keep working with it, as they do only for that adapter, and say so on every run, and `sf update` refreshes it. An adapter that has a `capabilities` command and declares something that is no
+contract is not that case: the scripts refuse it, and so does the report. It is also a `warn`, naming the command, when the adapter declares its contract without a core command that only some moves
+read: the commands whose guards read it are refused and the others work. It is a `fail` when the missing command is one that every move of a ticket reads (`update-status`, `status`, `get-labels`),
+since no ticket can move, and the report does not wait for a board to be attached to say so. Where the text of an adapter does not say what it declares (an answer built at run time), the report stays
 `ok` and says that the declaration is only known once the adapter runs. See [the adapter contract](/workflow/github-integration#the-adapter-contract).
 
 ### Agent instructions

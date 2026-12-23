@@ -239,15 +239,50 @@ describe('evaluatePreconditions', () => {
       expect(workflowOf(reportFor('github-projects'))?.status).toBe('fail')
     })
 
-    it('warns for an adapter that lacks a core command, names it, and says the other commands work', () => {
-      install('github-projects', declaring({ contract: 1, commands: CORE.filter((command) => command !== 'get-labels') }))
+    // The script refuses a GitHub adapter that answers `capabilities` with text that is no contract, as it refuses any other: only an adapter without the command is legacy
+    it('fails for a GitHub adapter that declares text that is no JSON, as the scripts refuse it, and does not take it for one that predates the contract', () => {
+      install('github-projects', '#!/bin/bash\ncmd_capabilities() {\n  cat <<\'JSON\'\nnot json at all\nJSON\n}\ncase "$1" in\n  capabilities) cmd_capabilities ;;\nesac\n')
+
+      const workflow = workflowOf(reportFor('github-projects'))
+
+      expect(workflow?.status).toBe('fail')
+      expect(workflow?.details).toContain('declares a contract the workflow scripts cannot read')
+      expect(workflow?.details).not.toContain('predates')
+    })
+
+    it('warns for an adapter that lacks a core command only some moves read, names it, and says the other commands work', () => {
+      install('github-projects', declaring({ contract: 1, commands: CORE.filter((command) => command !== 'get-parent') }))
 
       const workflow = workflowOf(reportFor('github-projects'))
 
       expect(workflow?.status).toBe('warn')
-      expect(workflow?.details).toContain("does not declare 'get-labels'")
+      expect(workflow?.details).toContain("does not declare 'get-parent'")
       expect(workflow?.details).toContain('and the others work')
       expect(workflow?.remediation).toContain('sf update')
+    })
+
+    // `update-status` asks for these three whatever the target: with one missing, no ticket moves, and a project that cannot move one is not a warning
+    it.each(['status', 'update-status', 'get-labels'])('fails for an adapter that does not declare %s, which every move of a ticket reads', (missing) => {
+      install('github-projects', declaring({ contract: 1, commands: CORE.filter((command) => command !== missing) }))
+
+      const workflow = workflowOf(reportFor('github-projects'))
+
+      expect(workflow?.status).toBe('fail')
+      expect(workflow?.details).toContain(`does not declare '${missing}'`)
+      expect(workflow?.details).toContain('no ticket can move')
+      expect(workflow?.remediation).toContain('sf update')
+    })
+
+    it('fails for it before it looks for a board, and names only what blocks when other commands are missing too', () => {
+      install('github-projects', declaring({ contract: 1, commands: CORE.filter((command) => command !== 'get-labels' && command !== 'get-parent') }))
+      const report = reportFor('github-projects')
+      report.manifest!.workflow!.projectUrl = undefined
+
+      const workflow = workflowOf(report)
+
+      expect(workflow?.status).toBe('fail')
+      expect(workflow?.details).toContain("does not declare 'get-labels'")
+      expect(workflow?.details).toContain("'get-parent'")
     })
 
     it('stays ok for an adapter that declares the version and every core command', () => {
