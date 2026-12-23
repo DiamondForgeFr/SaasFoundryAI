@@ -1,0 +1,145 @@
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
+
+import { classifyBlocker } from '../../../security/blocker/classify'
+import { ADVISORY_REASONS, CLASSIFY_VERSION, NOT_CLASSIFIED_REASONS, NOT_SCAN_REASONS, VERDICT_SENTENCES, VERDICTS } from '../../../security/blocker/contract'
+import { ARTIFACT_MAX_BYTES, DIFF_MAX_FILES } from '../../../security/blocker/forge'
+import { OWN_FILES_LIMIT } from '../../../security/blocker/ownership'
+import { REPORT_MAX_BLOCKING, REPORT_MAX_BYTES } from '../../../security/blocker/report'
+import { blockedReport, finding, scenario } from '../../helpers/blocker-forge'
+
+// #1522 (FR-WORKFLOW-09) — `sf security classify` is documented where a person looks for it, in English and in French. The tickets that read its JSON (#1523 to #1526)
+// rely on the page: a verdict, a reason or a key that the code gives and the page does not say is a contract nobody can read. The page and the code cannot disagree
+// without this failing: every verdict and reason of the code is in both pages, the example has the keys of a real answer, in their order, and the message of the code,
+// the limits are the code's, and the two languages carry the same JSON.
+
+const root = resolve(__dirname, '../../../..')
+const read = (file: string) => readFileSync(resolve(root, file), 'utf8')
+
+const PAGES = [
+  {
+    name: 'the English page',
+    file: 'docs/cli/sf-security.md',
+    heading: '## `sf security classify`',
+    answer: '### The answer',
+    exitCodes: '### Exit codes',
+    usage: 'sf security classify --pr <number> --check <name> [--json]'
+  },
+  {
+    name: 'the French page',
+    file: 'docs/fr/cli/sf-security.md',
+    heading: '## `sf security classify`',
+    answer: '### La réponse',
+    exitCodes: '### Codes de sortie',
+    usage: 'sf security classify --pr <numéro> --check <nom> [--json]'
+  }
+]
+
+/** The section of a page that starts at a heading and ends at the next heading of the same or a higher level. */
+function sectionOf(page: string, heading: string): string {
+  const from = page.indexOf(`\n${heading}\n`)
+  if (from < 0) throw new Error(`no section ${heading}`)
+  const level = heading.match(/^#+/)![0].length
+  const rest = page.slice(from + heading.length + 2)
+  const next = rest.search(new RegExp(`\\n#{1,${level}} `))
+  return next < 0 ? rest : rest.slice(0, next)
+}
+
+const jsonBlock = (section: string): unknown => {
+  const open = section.indexOf('```json\n')
+  const close = section.indexOf('\n```', open + 8)
+  return JSON.parse(section.slice(open + 8, close))
+}
+
+const words = (text: string): string[] => [...text.matchAll(/`([a-z][a-z-]*)`/g)].map((match) => match[1])
+
+describe('sf security classify in the documentation (#1522)', () => {
+  describe.each(PAGES)('$name', ({ file, heading, answer, exitCodes, usage }) => {
+    const page = read(file)
+    const section = sectionOf(page, heading)
+
+    it('gives the command in the usage block, with its two required options', () => {
+      expect(page).toContain(usage)
+      expect(section).toContain('`--pr ')
+      expect(section).toContain('`--check ')
+      expect(section).toContain('`--json`')
+    })
+
+    it('names every verdict, in the table of the verdicts', () => {
+      for (const verdict of VERDICTS) expect([verdict, section.includes(`| \`${verdict}\``)]).toEqual([verdict, true])
+    })
+
+    it('names every reason the code can give, and none it cannot', () => {
+      const reasons = [...NOT_SCAN_REASONS, ...NOT_CLASSIFIED_REASONS]
+      for (const reason of reasons) expect([reason, section.includes(`\`${reason}\``)]).toEqual([reason, true])
+      // a reason the page names that the code does not know is a promise nothing keeps
+      const known = new Set<string>([...reasons, ...VERDICTS, ...ADVISORY_REASONS])
+      const reasonRows = [...section.matchAll(/^\| `([a-z]+(?:-[a-z]+)+)`/gm)].map((match) => match[1])
+      expect(reasonRows.filter((row) => !known.has(row))).toEqual([])
+    })
+
+    it('names both reasons an advisory is own or shared', () => {
+      for (const reason of ADVISORY_REASONS) expect([reason, section.includes(`\`${reason}\``)]).toEqual([reason, true])
+    })
+
+    it('says the version, and the exit codes', () => {
+      expect(section).toContain(`\`securityClassifyVersion\` ${CLASSIFY_VERSION}`)
+      const codes = sectionOf(section, exitCodes)
+      expect(codes).toContain('| `0`')
+      expect(codes).toContain('| `1`')
+      expect(codes).not.toContain('| `2`')
+    })
+
+    it('says the limits the code has', () => {
+      expect(section).toContain(`${ARTIFACT_MAX_BYTES / 1024 / 1024} `)
+      expect(section).toContain(`${REPORT_MAX_BYTES / 1024 / 1024} `)
+      expect(section).toContain(`${REPORT_MAX_BLOCKING}`)
+      expect(section).toContain(`${DIFF_MAX_FILES}`)
+      // the files that bring an own advisory: five at most (the page says the number in words, so a change of the limit has to change the page)
+      expect(OWN_FILES_LIMIT).toBe(5)
+      expect(section).toMatch(/five at most|cinq au\s+plus/)
+    })
+
+    it('has the keys of the answer in its table, in the order of the answer', async () => {
+      const forge = scenario()
+      const real = await classifyBlocker(forge.input, { gh: forge.gh })
+      const table = [...sectionOf(section, answer).matchAll(/^\| `([A-Za-z]+)` +\|/gm)].map((match) => match[1])
+      expect(table).toEqual(Object.keys(real))
+    })
+
+    it('shows an example that has the shape of a real answer: the keys, their order, the sentence of the code, and counts that add up', async () => {
+      const example = jsonBlock(sectionOf(section, answer)) as Record<string, unknown> & { own: Array<Record<string, unknown>>; shared: Array<Record<string, unknown>>; counts: Record<string, number> }
+      const forge = scenario({ files: ['web/package-lock.json'], report: blockedReport([finding({ id: 'A', location: 'web' }), finding({ id: 'B', location: 'api' })]) })
+      const real = await classifyBlocker(forge.input, { gh: forge.gh })
+      expect(real.verdict).toBe('split')
+      expect(Object.keys(example)).toEqual(Object.keys(real))
+      expect(example.securityClassifyVersion).toBe(CLASSIFY_VERSION)
+      expect(example.verdict).toBe(real.verdict)
+      expect(example.message).toBe(VERDICT_SENTENCES.split)
+      expect(example.message).toBe(real.message)
+      expect(Object.keys(example.head as object)).toEqual(Object.keys(real.head as object))
+      expect(Object.keys(example.report as object)).toEqual(Object.keys(real.report as object))
+      expect(Object.keys(example.own[0])).toEqual(Object.keys(real.own[0]))
+      expect(Object.keys(example.shared[0])).toEqual(Object.keys(real.shared[0]))
+      expect(example.own[0].reason).toBe(real.own[0].reason)
+      expect(example.shared[0].reason).toBe(real.shared[0].reason)
+      expect(example.shared[0].files).toEqual([])
+      expect(example.counts).toEqual({ blocking: example.own.length + example.shared.length, own: example.own.length, shared: example.shared.length })
+      expect(Object.keys(example.counts)).toEqual(Object.keys(real.counts))
+    })
+
+    it('shows nothing a person would not publish: no address, no account, no path of the machine, no token', () => {
+      expect(section).not.toMatch(/https?:\/\/|ghp_|github_pat_|\/Users\/|\/home\/|@[a-z]/i)
+    })
+  })
+
+  it('carries the same JSON in the two languages', () => {
+    const [english, french] = PAGES.map((page) => jsonBlock(sectionOf(sectionOf(read(page.file), page.heading), page.answer)))
+    expect(french).toEqual(english)
+  })
+
+  it('names the same codes, in the same order, in the two languages', () => {
+    const [english, french] = PAGES.map((page) => words(sectionOf(read(page.file), page.heading)).filter((word) => /-/.test(word) || ['own', 'shared', 'split'].includes(word)))
+    expect(french).toEqual(english)
+  })
+})

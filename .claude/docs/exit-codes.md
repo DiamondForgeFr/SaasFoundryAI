@@ -128,6 +128,11 @@ service is named after it, so nothing is contacted: `--dry-run` included). It ex
 machine, a runner service whose name the runner would cut, a memory cap under 64 MiB, a machine that cannot be reached, answers as another system than Linux or ends its session before it has answered
 everything (a machine that cannot be read is never "in effect" and never a difference), or a store that does not hold. It changes nothing on the machine and keeps nothing in the clone.
 
+`sf security classify` (#1522) exits `0` for every answer it gives, whatever the verdict: `own`, `shared`, `split`, `not-scan`, and `not-classified` with any of its reasons, a missing `gh`, a missing
+access, an expired artifact or no network included. The verdict is a field of the JSON (`securityClassifyVersion` 1), not a failure of the command, and an agent that read a non-zero code of a command
+it ran would read it as the command breaking. It exits `1` when the command cannot be used: no `.saasfoundry.json` or one that is not JSON, a `--pr` that is not the number of a pull request, a
+`--check` that is empty or longer than 500 characters. It never exits `2`: it has no rule to refuse on, it only says what it can tell.
+
 ## Rules for new CLIs
 
 1. **Prefer `2` for "the CLI said no on purpose"** — reserve `1` for actual errors. This lets agents recognise a rule refusal and try the remediation path (e.g. add `--bypass-srs <reason>`) without

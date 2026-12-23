@@ -156,6 +156,10 @@ Pour npm, « exécution » se lit dans le lockfile : un paquet atteint depuis le
 seulement par les `devDependencies` est de développement ; un paquet atteint seulement depuis un workspace situé sous un dossier `documentation` est de documentation. Ce que le lockfile ne sait pas
 placer compte comme exécution : le contrôle ne cache jamais un constat qu'il n'a pas su classer.
 
+Un constat qui bloque n'est pas toujours le fait de la pull request : un avis publié pendant la nuit fait passer le contrôle au rouge sur chaque pull request ouverte. `sf security classify` lit le
+rapport du run en échec et le diff de la pull request, et dit quels avis bloquants la pull request apporte et lesquels sont un blocage partagé (voir
+[`sf security classify`](/fr/cli/sf-security#sf-security-classify)).
+
 ## Codes de sortie et statuts
 
 | Code de sortie | Statut                  | Sens                                                                                                     |

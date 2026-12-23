@@ -614,10 +614,10 @@ describe('sf security (#1386)', () => {
     })
   })
 
-  it('registers declare, status and scan under sf security', () => {
+  it('registers declare, status, scan and classify (#1522) under sf security', () => {
     const security = new Command('security')
     registerSecurityCommands(security)
-    expect(security.commands.map((command) => command.name())).toEqual(['declare', 'status', 'scan'])
+    expect(security.commands.map((command) => command.name())).toEqual(['declare', 'status', 'scan', 'classify'])
     const declare = security.commands[0]
     expect(declare.options.map((option) => option.long)).toEqual(['--molten', '--non-interactive', '--dry-run', '--json'])
     const scan = security.commands[2]

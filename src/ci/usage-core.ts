@@ -79,7 +79,7 @@ export function inPeriod(ms: number, period: Pick<UsagePeriod, 'from' | 'to'>): 
  * (U+2028 to U+202E), the word joiner and the isolates (U+2060 to U+2069), the byte order mark, the tag characters, and a lone surrogate. Written as
  * code points, so that this file holds none of them.
  */
-const isUnsafe = (code: number): boolean =>
+export const isUnsafe = (code: number): boolean =>
   code <= 0x1f ||
   (code >= 0x7f && code <= 0x9f) ||
   code === 0xad ||
