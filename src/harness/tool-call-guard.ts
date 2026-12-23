@@ -32,6 +32,8 @@ export type GuardRule =
   | 'security-choice'
   | 'ci-policy'
   | 'ci-generate'
+  | 'ci-machine-analyze'
+  | 'ci-machine-commit'
   | 'queue-limit'
   | 'full-test-run'
   | 'ready-pr'
@@ -611,6 +613,26 @@ function ciGenerate(command: SimpleCommand): Finding | undefined {
   return undefined
 }
 
+/**
+ * The machines a developer lends to the CI (#1420): `sf ci machine analyze` logs in to one over SSH to read it, and `sf ci machine commit` records what its
+ * owner commits of it in the manifest. The first needs the developer's own consent to the exact commands (the report describes a machine that may serve
+ * other people), the second is a commitment that is the owner's to give, so a delegated agent never runs either for real. `--dry-run` prints what the command
+ * would do and connects to nothing and writes nothing, so it stays allowed, as for the placement and the definitions: it is how an agent finds out what the
+ * command would do, and what it shows the developer. Reading the help writes nothing either.
+ */
+function ciMachine(command: SimpleCommand): Finding | undefined {
+  const { words } = command
+  const spoken = commandWords(words)
+  for (let n = 0; n + 2 < spoken.length; n++) {
+    if (spoken[n].word !== 'ci' || spoken[n + 1].word !== 'machine') continue
+    const verb = spoken[n + 2].word
+    if (verb !== 'analyze' && verb !== 'commit') continue
+    const rest = words.slice(spoken[n + 2].index + 1)
+    return hasDryRun(rest) || asksForHelp(beforeDashes(rest)) ? undefined : { rule: verb === 'analyze' ? 'ci-machine-analyze' : 'ci-machine-commit' }
+  }
+  return undefined
+}
+
 /** The npm options that take the next word as their value when it is written apart (`npm --prefix web test`, `npm -w api run test:full`). */
 const NPM_VALUE_OPTIONS = new Set(['--prefix', '-C', '--workspace', '-w', '--cache', '--userconfig', '--globalconfig', '--loglevel', '--registry', '--script-shell'])
 /**
@@ -841,7 +863,7 @@ function lineWrite(command: SimpleCommand): Finding | undefined {
 }
 
 const EVERYWHERE = [bypassVariable, skipLocalCi, natureLabel]
-const DELEGATED_ONLY = [delegationConsent, securityChoice, ciPolicy, ciGenerate, queueLimit, unqueuedFullRun, readyPr, mergePr, natureAtCreation, lineWrite]
+const DELEGATED_ONLY = [delegationConsent, securityChoice, ciPolicy, ciGenerate, ciMachine, queueLimit, unqueuedFullRun, readyPr, mergePr, natureAtCreation, lineWrite]
 
 /** Whether a path lies in a worktree an agent was given: `.claude/worktrees/…` or `.codex/worktrees/…`. */
 const inWorktree = (path: string | undefined): boolean => path !== undefined && WORKTREE_PATH.test(`${path}/`)
@@ -889,6 +911,10 @@ function reasonFor(finding: Finding, host: GuardHost): string {
       return `${HEAD} a delegated agent never records where the CI runs: putting every kind of work (the agent's tests, the pull-request-ready check, the nightly suites, the release builds) on one resource (sf ci policy set) is the developer's choice, because it changes the gate and the workflows of the project. Stop, show the placement (sf ci policy set fixed <resource> --dry-run prints it and writes nothing) to the developer and ask. If they decide, ${developerPath(host)}.`
     case 'ci-generate':
       return `${HEAD} a delegated agent never writes the CI definitions: sf ci generate rewrites the GitHub workflow from where the CI runs, which decides what runs on GitHub-hosted runners and what runs on a lent machine, and it can set a version beside a workflow the developer edited. It is the developer's choice, as the placement it follows is. Stop, show what it would do (sf ci generate --dry-run prints the plan and writes nothing) to the developer and ask. If they decide, ${developerPath(host)}.`
+    case 'ci-machine-analyze':
+      return `${HEAD} a delegated agent never connects to a machine the developer lends: sf ci machine analyze logs in over SSH to read it, which needs the developer's own consent to the exact commands it runs, and what it finds describes a machine that may serve other people. Stop, show the commands (sf ci machine analyze <label> --dry-run prints the commands and connects to nothing) to the developer and ask. If they consent, ${developerPath(host)}.`
+    case 'ci-machine-commit':
+      return `${HEAD} a delegated agent never records what is committed of a machine: sf ci machine commit writes the caps, the windows and the sites to protect of a machine that is not the project's into the manifest, and what a machine's owner gives is theirs to say. Stop, show the machine and what it changes (sf ci machine commit <label> --dry-run prints it and writes nothing) to the developer and ask. If they decide, ${developerPath(host)}.`
     case 'queue-limit':
       return `${HEAD} a delegated agent never changes the limit of full test runs at once (sf ci queue limit): how many the computer takes is the developer's to say, and the queue holds the agent to it. Stop, and if the runs wait too long, report it (sf ci queue status shows who holds the slots) and ask the developer. If they decide, ${developerPath(host)}.`
     case 'full-test-run': {

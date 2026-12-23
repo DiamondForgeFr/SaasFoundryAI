@@ -68,6 +68,28 @@ describe('the permission rules of the CI placement', () => {
     expect(HARNESS_ASK_COMMANDS).toContain(`Bash(${entry} ci generate*)`)
   })
 
+  // #1420 — a machine the developer lends: `sf ci machine analyze` logs in to it over SSH, `sf ci machine commit` records what its owner commits of it
+  it('never allows a lent machine to be analysed or recorded: each asks, whatever the flags, dry runs included', () => {
+    for (const command of [
+      'sf ci machine analyze mac-mini',
+      'sf ci machine analyze mac-mini --ssh builder --yes',
+      'sf ci machine analyze mac-mini --dry-run',
+      'sf ci machine commit mac-mini --from-analysis',
+      'sf ci machine commit mac-mini --max-cores 2 --yes',
+      'sf ci machine commit mac-mini --dry-run --json'
+    ]) {
+      expect(allowed(command)).toBe(false)
+      expect(asks(command)).toBe(true)
+    }
+    expect(HARNESS_ALLOWED_COMMANDS.filter((pattern) => pattern.includes('machine'))).toEqual([])
+  })
+
+  it.each(['sf', 'saasfoundryai', 'npx saasfoundryai', 'node bin/sf.js'])('asks for the analysis and the commitment of a machine through %s, the way the project runs its CLI', (entry) => {
+    expect(asks(`${entry} ci machine analyze mac-mini --yes`)).toBe(true)
+    expect(asks(`${entry} ci machine commit mac-mini --yes`)).toBe(true)
+    expect(HARNESS_ASK_COMMANDS).toEqual(expect.arrayContaining([`Bash(${entry} ci machine analyze*)`, `Bash(${entry} ci machine commit*)`]))
+  })
+
   it('leaves the rules of the queue as they were', () => {
     expect(HARNESS_ALLOWED_COMMANDS).toEqual(expect.arrayContaining(['Bash(sf ci queue status)', 'Bash(sf ci queue status *)']))
     expect(HARNESS_ASK_COMMANDS).toEqual(expect.arrayContaining(['Bash(sf ci queue limit*)', 'Bash(sf ci queue limit *)']))
@@ -89,6 +111,9 @@ describe('the permission rules of the CI placement', () => {
       )
       expect(settings.permissions?.ask).toEqual(
         expect.arrayContaining(['Bash(sf ci generate*)', 'Bash(saasfoundryai ci generate*)', 'Bash(npx saasfoundryai ci generate*)', 'Bash(node bin/sf.js ci generate*)'])
+      )
+      expect(settings.permissions?.ask).toEqual(
+        expect.arrayContaining(['sf', 'saasfoundryai', 'npx saasfoundryai', 'node bin/sf.js'].flatMap((entry) => [`Bash(${entry} ci machine analyze*)`, `Bash(${entry} ci machine commit*)`]))
       )
     }
   })

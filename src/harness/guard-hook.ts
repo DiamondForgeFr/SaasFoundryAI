@@ -122,6 +122,13 @@ const CI_POLICY_PATTERNS: readonly (readonly string[])[] = [['ci', 'policy']]
 const CI_GENERATE_PATTERNS: readonly (readonly string[])[] = [['ci', 'generate']]
 
 /**
+ * What the lent machine rule needs it to mention (#1420): `sf ci machine analyze …` logs in over SSH to a machine the developer lends, and `sf ci machine
+ * commit …` records what its owner commits of it. One pair, `ci` then `machine`, in that order, on the same terms as the policy pair: a `--` or an option in
+ * between (`sf ci -- machine analyze`) and another entry point cannot slip past the filter. `sf ci placement` and `sf ci resources list` pay for no Node start.
+ */
+const CI_MACHINE_PATTERNS: readonly (readonly string[])[] = [['ci', 'machine']]
+
+/**
  * What the full test run rule needs it to mention (#1471): `npm test`, `npm run test:pre-push|full|docker*` and `molten ci run`, which a delegated agent runs
  * through `sf ci queue run --`. `npm` then `test` (also `npm --prefix web test`, `npm run test:full` and `npm install-test`), `molten` then `run` (the words
  * between them are not matched, so an option or a `--` in between cannot slip past), and the aliases of `npm test` that hold no `test`: `tst`, `it`, `cit` and
@@ -178,6 +185,7 @@ const GUARD_PATTERNS = [
   ...LINE_WRITE_PATTERNS.map(pairPattern),
   ...CI_POLICY_PATTERNS.map(pairPattern),
   ...CI_GENERATE_PATTERNS.map(pairPattern),
+  ...CI_MACHINE_PATTERNS.map(pairPattern),
   ...FULL_RUN_PATTERNS.map(pairPattern),
   NPM_T_PATTERN,
   ...QUEUE_LIMIT_PATTERNS.map(pairPattern),
