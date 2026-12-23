@@ -189,8 +189,8 @@ Un verdict ultérieur s'ajoute comme signal, et la ligne d'origine n'est jamais 
 défaut revenu de Human testing ou de la revue avec `human-defect`. Ces deux écritures demandent une autorisation dans l'agent de développement, car elles modifient ce que le routage fera ensuite.
 
 `sf agents routing report` est en lecture seule. Il montre, par type de tâche et par palier, les exécutions, le taux de réussite, le coût et la durée au p95, et, par ticket, le coût, le temps actif et
-le délai entre In progress et Human testing. Il nomme aussi les blocages et les déplacements que personne n'a promus. Le rapport dit ce qu'il ne voit pas : les jetons que la session dépense à
-planifier et relire ne sont pas mesurés, donc le coût d'un ticket est celui de ses délégations.
+le délai entre In progress et Human testing. Il détaille aussi les exécutions de chaque palier par version, en nommant la version courante, et nomme les blocages et les déplacements que personne n'a
+promus. Le rapport dit ce qu'il ne voit pas : les jetons que la session dépense à planifier et relire ne sont pas mesurés, donc le coût d'un ticket est celui de ses délégations.
 
 ## Ajustement borné
 
@@ -201,7 +201,10 @@ La grille est un a priori. Les exécutions du projet la corrigent, dans des born
 - **Descendre.** Un type de tâche ne descend d'un palier qu'après 8 réussites du palier moins coûteux, sans aucun échec parmi les exécutions qui lui ont été proposées en essai, et à condition que la
   livraison du travail coûte moins cher en espérance, échecs compris. La bande de coût est de 10 %, et à égalité c'est la durée au p95 la plus courte qui décide.
 - **Essai.** Le palier moins coûteux est essayé sur 10 % au plus des exécutions évaluées du type. Un essai raté laisse ce palier tranquille pendant 14 jours.
-- **Planchers.** Un candidat que la grille exclut pour un type (Haiku pour le travail terminal et CI) n'est jamais choisi.
+- **Planchers.** Un candidat que la grille exclut pour un type (Haiku pour le travail terminal et CI) n'est jamais choisi, et la règle vaut pour toute la famille du modèle qu'elle nomme.
+- **Versions.** Les statistiques portent sur la version exacte que l'hôte dit avoir fait tourner. Un palier qui nomme une famille (`opus`, `sonnet`, `haiku`) repart d'une fenêtre vide à chaque
+  nouvelle version, et une exécution dont l'hôte n'a donné aucune version est conservée sans compter dans aucune fenêtre. Passer un palier d'un modèle fixé à sa famille ne change rien : les exécutions
+  déjà enregistrées restent celles de cette version, aucun essai ni aucune adoption n'en résulte.
 
 Un déplacement reste local au clone et n'est jamais commité. Deux commandes agissent dessus :
 

@@ -4,7 +4,7 @@ import { join } from 'path'
 
 import { appendCaptureError } from '../../../harness/capture-errors'
 import { CLAUDE_CAPTURE_HOOKS } from '../../../harness/delegation-hooks'
-import { agentToken, buildRunRecord, buildStatusRecord, foldLedger, type LedgerRun } from '../../../harness/delegation-ledger'
+import { agentToken, buildRunRecord, buildStatusRecord, foldLedger, VERSION_UNKNOWN_REF, type LedgerRun } from '../../../harness/delegation-ledger'
 import { resolveAdjustPolicy, type RoutingAdjustConfig } from '../../../harness/routing-adjust-config'
 import type { RoutingOverrides } from '../../../harness/routing-grid'
 import { emptyLocalRouting, type LocalRouting } from '../../../harness/routing-local'
@@ -412,6 +412,94 @@ describe('sf agents routing report (#1035, AC-3)', () => {
       const report = await buildRoutingReport(state(runs(3), { local }), NOW, { probe: probe(true) })
       expect(report.holds).toEqual([expect.objectContaining({ kind: 'multi-file-feature', provider: 'claude-code', reason: 'top-of-ladder', since: NOW.toISOString() })])
       expect(renderRoutingReport(report)).toContain('multi-file-feature (claude-code): top-of-ladder since 2026-10-20')
+    })
+  })
+
+  // FR-AEX-017 (AC-5): the figures are about a version, and the report says which one a tier runs now
+  describe('by version (#1517)', () => {
+    const ALIASES: RoutingOverrides = { tiers: { build: { 'claude-code': { model: 'sonnet', effort: 'xhigh' } } } }
+    const unknown = (spec: RunSpec = {}): LedgerRun => {
+      const run = one(spec)
+      return { ...run, evidenceRefs: [...run.evidenceRefs, VERSION_UNKNOWN_REF] }
+    }
+    const buildRow = async (all: LedgerRun[], shared?: RoutingOverrides) => {
+      const report = await buildRoutingReport(state(all, { shared }), NOW, { probe: probe(true) })
+      return { report, row: report.kinds[0].tiers.find((entry) => entry.tier === 'build')! }
+    }
+    // TC-AEX-016: ten runs of 5.5 with three failures, then a passing run of 5.6
+    const afterAnUpdate = () => history(sequence('sssssssfff', { cost: '1.00000000' }), [one({ model: 'claude-sonnet-5-6', cost: '2.00000000' })])
+
+    it('groups the runs of a tier by the exact version, the oldest first, and names the current one', async () => {
+      const { row } = await buildRow(afterAnUpdate(), ALIASES)
+      expect(row).toMatchObject({ tier: 'build', runs: 11, currentVersion: 'claude-sonnet-5-6' })
+      expect(row.versions.map((entry) => [entry.version, entry.current, entry.runs, entry.successes, entry.failures])).toEqual([
+        ['claude-sonnet-5-5', false, 10, 7, 3],
+        ['claude-sonnet-5-6', true, 1, 1, 0]
+      ])
+      expect(row.versions[1]).toMatchObject({ successRate: 1, cost: { priced: 1, p95: '2.000000' } })
+    })
+
+    it('names the pinned model as the current version while a tier pins one, and still lists the others apart', async () => {
+      const { row } = await buildRow(afterAnUpdate())
+      expect(row.currentVersion).toBe('claude-sonnet-5-5')
+      expect(row.versions.map((entry) => [entry.version, entry.current])).toEqual([
+        ['claude-sonnet-5-5', true],
+        ['claude-sonnet-5-6', false]
+      ])
+    })
+
+    it('measures the feature cost of the current version alone: a new version starts with nothing behind it', async () => {
+      const { row } = await buildRow(afterAnUpdate(), ALIASES)
+      // One run at $2 that succeeded: c / s = 2, not the blend of the two versions
+      expect(row.expectedFeatureCost).toBe('2.000000')
+      const pinned = await buildRow(afterAnUpdate())
+      // 1 + 0.3 x (what the next tier up costs, never measured: c / s of the same window)
+      expect(pinned.row.expectedFeatureCost).not.toBe('2.000000')
+    })
+
+    it('lists the runs that reported no version apart, last, and counts them in the ledger', async () => {
+      const all = history(runs(3, { cost: '1.00000000' }), [unknown({ model: 'sonnet', cost: '1.00000000' }), unknown({ cost: null })])
+      const { report, row } = await buildRow(all, ALIASES)
+      expect(report.ledger).toMatchObject({ runs: 5, versionUnknown: 2 })
+      expect(row.versions.map((entry) => [entry.version, entry.current, entry.runs])).toEqual([
+        ['claude-sonnet-5-5', true, 3],
+        [null, false, 2]
+      ])
+      // They are kept: their outcome is in the figures of the tier, and in no version's window
+      expect(row.runs).toBe(5)
+      expect(row.currentVersion).toBe('claude-sonnet-5-5')
+    })
+
+    it('does not call a family alias an unpriced model: a run that ran no known version has no model to put a price on', async () => {
+      const all = history(runs(2), [unknown({ model: 'sonnet', cost: null }), unknown({ model: 'claude-sonnet-5-5', cost: null })])
+      const { report } = await buildRow(all, ALIASES)
+      expect(report.unpricedModels).toEqual([])
+      const priced = await buildRoutingReport(state(history(runs(2), runs(2, { model: 'claude-sonnet-5-6', cost: null }))), NOW, { probe: probe(true) })
+      expect(priced.unpricedModels).toEqual(['claude-sonnet-5-6'])
+    })
+
+    it('has no current version for a tier whose family nothing resolved yet, and lists what ran', async () => {
+      const { row } = await buildRow([unknown({ model: 'sonnet' }), unknown({ model: 'sonnet' })], ALIASES)
+      expect(row.currentVersion).toBeNull()
+      expect(row.versions).toMatchObject([{ version: null, current: false, runs: 2 }])
+    })
+
+    it('shows the versions in the text a person reads, the current one marked and the unknown one named', async () => {
+      const all = history(afterAnUpdate(), [unknown({ model: 'sonnet', cost: '1.00000000' })])
+      const text = renderRoutingReport((await buildRow(all, ALIASES)).report)
+      expect(text).toContain('Per version')
+      expect(text).toMatch(/multi-file-feature\s+claude-code\s+build\s+claude-sonnet-5-5\s+10\s+70% of 10/)
+      expect(text).toMatch(/multi-file-feature\s+claude-code\s+build\s+claude-sonnet-5-6 \(current\)\s+1\s+100% of 1/)
+      expect(text).toMatch(/multi-file-feature\s+claude-code\s+build\s+version unknown\s+1/)
+      expect(text).toContain('1 delegation ran a version the host did not report')
+      // Nothing to say when every run named its version
+      expect(renderRoutingReport((await buildRow(afterAnUpdate(), ALIASES)).report)).not.toContain('did not report')
+    })
+
+    it('keeps the JSON a plain value: the fields are added inside the rows, and the order of the envelope is the same', async () => {
+      const { report } = await buildRow(afterAnUpdate(), ALIASES)
+      expect(JSON.parse(JSON.stringify(report))).toEqual(report)
+      expect(Object.keys(report.kinds[0].tiers[0])).toEqual(expect.arrayContaining(['currentVersion', 'versions', 'runs', 'rated', 'expectedFeatureCost']))
     })
   })
 
