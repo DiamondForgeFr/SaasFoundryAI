@@ -97,13 +97,19 @@ export function machineChangeLines(change: MachineChange): string[] {
     lines.push(`Machine ${change.label}: changes`)
     for (const field of change.fields) lines.push(`  ${pad(FIELD_LABELS[field.field] ?? field.field, width)}  ${field.before ?? 'none'} -> ${field.after ?? 'none'}`)
   }
-  if (change.moves.length === 0) {
-    if (change.isNew || change.fields.length > 0) lines.push('', 'No kind of work runs somewhere else because of it.')
-    return lines
-  }
+  lines.push(...movesLines(change, change.isNew || change.fields.length > 0))
+  return lines
+}
+
+/**
+ * The part of the preview about the kinds of work that run somewhere else because of the change: the table of those that do, or, when none does, the statement
+ * of it (`saidWhenNone`: a preview of a change that changes nothing says nothing of it). `sf ci machine join` shows it too (#1420).
+ */
+export function movesLines(change: MachineChange, saidWhenNone: boolean): string[] {
+  if (change.moves.length === 0) return saidWhenNone ? ['', 'No kind of work runs somewhere else because of it.'] : []
   const width = Math.max(...change.moves.map((move) => move.label.length))
   const resourceWidth = Math.max(...change.moves.map((move) => (move.from ?? 'none').length))
-  lines.push('', 'Because of it, these kinds of work run somewhere else:')
+  const lines = ['', 'Because of it, these kinds of work run somewhere else:']
   for (const move of change.moves) {
     const why = move.reason === undefined ? '' : ` (${move.reason.type}: ${move.reason.detail})`
     lines.push(`  ${pad(move.label, width)}  ${pad(move.from ?? 'none', resourceWidth)}  -> ${move.to ?? 'none'}${why}`)
