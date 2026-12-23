@@ -297,10 +297,7 @@ describe('the guard commands v1.5.0 shipped (#1438)', () => {
   })
 
   it('differs from today command only by the pairs the filter learned, and by what it matches the pairs against (#1478)', () => {
-    const today = withTheFilterOfV150(CLAUDE_GUARD_COMMAND).replace(
-      "|*'workflow'*'line'*|*'ci'*'policy'*|*'ci'*'generate'*|*'ci'*'machine'*" + FULL_RUN_FILTER + LINE_REWRITE_FILTER,
-      ''
-    )
+    const today = withTheFilterOfV150(CLAUDE_GUARD_COMMAND).replace("|*'workflow'*'line'*|*'ci'*'policy'*|*'ci'*'generate'*|*'ci'*'machine'*" + FULL_RUN_FILTER + LINE_REWRITE_FILTER, '')
     expect(today).toBe(V1_5_0_GUARD_COMMANDS[0])
   })
 })
@@ -533,6 +530,31 @@ describe('the filter of the hook line lets through every call the guard refuses 
     for (const command of ['sf ci machine analyze mac-mini --dry-run', 'sf ci machine commit mac-mini --from-analysis --dry-run']) {
       expect(reachesTheGuard(command)).toBe(true)
       expect(guard(command)).toBeUndefined()
+    }
+  })
+
+  // #1420 with #1473 — one hook line carries both rules: the filter lets through the force push of a line and the real runs of the machine commands, and the guard
+  // refuses each of them to a delegated agent under its own rule. A rule added beside the other must not shadow it, in the filter or in the guard.
+  it('lets the force push of a line and the real runs of the machine commands through to the guard, which refuses each under its own rule', () => {
+    const refused: Array<[string, GuardRule]> = [
+      ['git push --force origin HEAD:milestone/1.7.0', 'line-rewrite'],
+      ['git push --force-with-lease origin HEAD:develop', 'line-rewrite'],
+      ['git push origin --delete milestone/1.7.0', 'line-rewrite'],
+      ['sf ci machine analyze mac-mini --ssh builder --yes', 'ci-machine-analyze'],
+      ['sf ci machine commit mac-mini --platform linux --yes', 'ci-machine-commit'],
+      ['node bin/sf.js ci machine analyze mac-mini --yes', 'ci-machine-analyze']
+    ]
+    for (const [command, rule] of refused) expect({ command, reached: reachesTheGuard(command), rule: guard(command)?.rule }).toEqual({ command, reached: true, rule })
+  })
+
+  it('still lets a push that only moves the own branch forward, and the dry runs of both rules, through the guard to an agent', () => {
+    for (const command of [
+      `git push --force-with-lease origin HEAD:${OWN_BRANCH}`,
+      'git push --dry-run --force origin HEAD:milestone/1.7.0',
+      'sf ci machine analyze mac-mini --dry-run',
+      'sf ci machine commit mac-mini --dry-run'
+    ]) {
+      expect({ command, reached: reachesTheGuard(command), rule: guard(command)?.rule }).toEqual({ command, reached: true, rule: undefined })
     }
   })
 
