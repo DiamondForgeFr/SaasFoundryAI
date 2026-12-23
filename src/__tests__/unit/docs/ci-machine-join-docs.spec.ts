@@ -150,7 +150,7 @@ describe('sf ci machine join in the documentation (#1420)', () => {
       expect(flat(section)).toContain('https://docs.github.com/en/actions/reference/runners/github-hosted-runners')
       expect(lending).not.toContain('https://docs.github.com')
       // `commit` cannot know how the machine is driven: it warns, for a new machine as for a recorded one, and refuses nothing
-      expect(lending).toContain(french ? 'avertit' : 'warns')
+      expect(lending).toContain(french ? 'Il avertit, pour une nouvelle machine comme pour une machine déjà enregistrée' : 'It warns, for a new machine as for one already recorded')
       expect(lending).not.toMatch(french ? /refuse (un|ce) label[^.]*nouvelle machine/ : /is refused for a new machine/)
     })
 
