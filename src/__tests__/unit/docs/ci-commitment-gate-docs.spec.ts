@@ -51,7 +51,14 @@ describe.each([
       cron: 'Monday 03:00 UTC',
       noZone: 'checks nothing',
       requiredWarning: 'A heavy job that is itself a required check',
-      realFailure: 'A real failure of the tests stays a failure'
+      realFailure: 'A real failure of the tests stays a failure',
+      again: 'The window is read again when each heavy job starts',
+      windowOnly: 'A heavy job reads **only the window**',
+      zone: "A time zone that the machine's Node.js does not know is a failure and not a refusal",
+      readOnce: 'The load and the disk are read once, by the commitment job when the run starts',
+      update: '`sf update` renders the same workflow from the placement',
+      notFork: 'A pull request from a fork is not that case',
+      forkToken: 'the token of a pull request from a fork is read-only'
     }
   },
   {
@@ -71,7 +78,14 @@ describe.each([
       cron: 'lundi 03:00 UTC',
       noZone: 'elle ne vérifie rien',
       requiredWarning: 'Un job lourd qui est lui-même une vérification exigée',
-      realFailure: 'Un vrai échec des tests reste un échec'
+      realFailure: 'Un vrai échec des tests reste un échec',
+      again: 'La fenêtre est relue au démarrage de chaque job lourd',
+      windowOnly: 'Un job lourd ne relit que **la fenêtre**',
+      zone: 'Un fuseau horaire que le Node.js de la machine ne connaît pas est un échec et non un refus',
+      readOnce: "La charge et le disque sont lus une fois, par le job d'engagement au démarrage du run",
+      update: '`sf update` rend le même workflow à partir du placement',
+      notFork: "Une PR depuis un fork n'est pas ce cas",
+      forkToken: "le jeton d'une PR depuis un fork est en lecture seule"
     }
   }
 ])('$name', ({ file, heading, anchor, guide, github, words }) => {
@@ -156,6 +170,28 @@ describe.each([
     expect(section).toContain(words.escape)
     expect(section).toContain('06:59')
     expect(section).toContain('.github/workflows/')
+  })
+
+  it('says that a heavy job reads the window again when it starts, and only the window, and what a re-run does not read again', () => {
+    expect(section).toContain(words.again)
+    expect(section).toContain(words.windowOnly)
+    expect(section).toContain(words.readOnce)
+    expect(section).toContain('06:59')
+  })
+
+  it('says what a time zone that the machine does not know is: a failure, with the command that records another', () => {
+    expect(section).toContain(words.zone)
+    expect(section).toContain('--timezone <')
+  })
+
+  it('says that sf update does not give the warning about the required checks, which sf ci generate does', () => {
+    expect(section).toContain(words.update)
+    expect(section).toContain('`sf ci generate`')
+  })
+
+  it('does not say that the token of a pull request from a fork cannot write the check: a fork never runs on the lent machine', () => {
+    expect(section).not.toContain(words.forkToken)
+    expect(section).toContain(words.notFork)
   })
 
   it('no longer says that nothing keeps a job within the commitment, and says what the caps and the priority still lack', () => {

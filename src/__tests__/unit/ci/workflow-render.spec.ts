@@ -201,6 +201,44 @@ describe('the markers of the template', () => {
     expect(() => renderWorkflowTemplate("# @ci:placed\nx: '{{CI_PLACE_NOTHING}}'\n# @ci:end", LOCAL)).toThrow('which the plan does not give')
   })
 
+  // #1423: a fragment written once and pasted where another job needs the very same lines, so that a check repeated in several jobs is never several copies
+  describe('the copy and paste markers (#1423)', () => {
+    const jobs = ['a:', '  # @ci:copy gate', '  - one', '  - two', '  # @ci:copy-end', 'b:', '  # @ci:runner', '  # @ci:paste gate', '  # @ci:end', '  - three'].join('\n')
+    const COMMITTED: CiWorkflowPlan = { ...RUNNER, places: { ...RUNNER.places, prReady: { type: 'runner', label: 'build-box', commitment: { maxDiskGb: 40 } } } }
+
+    it('pastes the lines of the copy where the paste stands, keeps the copy where it is, and leaves no marker', () => {
+      const rendered = renderWorkflowTemplate(jobs, COMMITTED)
+      expect(rendered).toBe('a:\n  - one\n  - two\nb:\n  - one\n  - two\n  - three')
+      expect(rendered).not.toContain('@ci:')
+    })
+
+    it('filters a paste with the block it stands in: the render that has no such block has no pasted line', () => {
+      expect(renderWorkflowTemplate(jobs)).toBe('a:\n  - one\n  - two\nb:\n  - three')
+      expect(renderWorkflowTemplate(jobs, RUNNER)).toBe('a:\n  - one\n  - two\nb:\n  - three')
+    })
+
+    it('pastes a copy that stands before and after it, and one several times', () => {
+      const text = ['# @ci:runner', '  # @ci:paste late', '# @ci:end', '  # @ci:copy late', '  x', '  # @ci:copy-end', '# @ci:runner', '  # @ci:paste late', '# @ci:end'].join('\n')
+      expect(renderWorkflowTemplate(text, COMMITTED)).toBe('  x\n  x\n  x')
+    })
+
+    it('stays a document that a YAML reader accepts as it is: the markers are comments', () => {
+      expect(load(jobs)).toEqual({ a: ['one', 'two'], b: ['three'] })
+    })
+
+    it.each([
+      ['a copy that is never closed', '# @ci:copy x\ny', /leaves a copy open/],
+      ['a copy that closes without opening', 'y\n# @ci:copy-end', /closes a copy that is not open/],
+      ['a copy inside a copy', '# @ci:copy x\n# @ci:copy y\n# @ci:copy-end\n# @ci:copy-end', /copy inside a copy/],
+      ['a name copied twice', '# @ci:copy x\n# @ci:copy-end\n# @ci:copy x\n# @ci:copy-end', /copies x twice/],
+      ['a paste of a copy that does not exist', '# @ci:paste nothing', /pastes nothing, which it never copies/],
+      ['a paste at another indentation than its copy', '  # @ci:copy x\n  y\n  # @ci:copy-end\n    # @ci:paste x', /another indentation/]
+    ])('refuses %s, in every render', (_name, text, message) => {
+      expect(() => renderWorkflowTemplate(text)).toThrow(message)
+      expect(() => renderWorkflowTemplate(text, COMMITTED)).toThrow(message)
+    })
+  })
+
   // #1423: a block that only a runner that commits to something renders, and a line that says one thing for it and another for the other renders
   describe('the runner markers (#1423)', () => {
     const COMMITTED: CiWorkflowPlan = {

@@ -278,12 +278,17 @@ jobs:
     # per core and the disk. A refusal fails this job on purpose: GitHub gives a job no way to end as action required, and "Re-run failed jobs" runs again only
     # the jobs that failed (the others keep their outputs), so a job that refused and succeeded would refuse again on the re-run. What shows the refusal as
     # action required is the check CI / Commitment, which CI / Validation result publishes.
+    #
+    # The two heavy jobs repeat the window check as their first step, before their checkout, with the very steps of this job (the lines between the markers below
+    # are written once and pasted into them: a copy that could drift is a copy that is not made). A "Re-run failed jobs" after a real test failure keeps this job
+    # as it was, and a job that waited for the machine behind another one may start long after the window closed: both would otherwise run outside it.
     needs: classify
     if: needs.classify.outputs.execute == 'true' && needs.classify.outputs.gated == 'true'
     runs-on: ${{ fromJSON(needs.classify.outputs.runs_on) }}
     timeout-minutes: 10
     # nothing of the repository, and no scope of the token: this job runs on the lent machine
     permissions: {}
+    # @ci:copy gate-outputs
     outputs:
       refused: ${{ steps.gate.outputs.refused }}
       code: ${{ steps.gate.outputs.code }}
@@ -291,9 +296,12 @@ jobs:
       reason: ${{ steps.gate.outputs.reason }}
       title: ${{ steps.gate.outputs.title }}
       summary: ${{ steps.gate.outputs.summary }}
+    # @ci:copy-end
     steps:
+      # @ci:copy gate
       - id: gate
         name: Check the commitment of the machine
+        if: needs.classify.outputs.gated == 'true'
         uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
         env:
           COMMITMENT: ${{ needs.classify.outputs.commitment }}
@@ -306,13 +314,27 @@ jobs:
             const commitment = JSON.parse(process.env.COMMITMENT);
             const machine = commitment.label;
             const zone = typeof commitment.timezone === 'string' ? commitment.timezone : '';
+            // This script is the one of the commitment job, which opens the run and reads everything, and of the heavy jobs, which read the window again when they
+            // start. A heavy job never reads the load or the disk: what it would measure is largely the job that ran on this machine just before it (the one-minute
+            // load of a test run, the folder it checked out), and the machine would refuse the CI for the CI's own work. An unknown job reads everything.
+            const again = ['validate', 'lifecycle'].includes(process.env.GITHUB_JOB || '');
+            const what = again ? 'this job' : 'this run';
             const DAYS = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
             const DAY_OF_GETDAY = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
             const two = number => String(number).padStart(2, '0');
             const minutesOf = time => Number(time.slice(0, 2)) * 60 + Number(time.slice(3, 5));
 
             // The clock the windows are written in: the zone of the commitment when it names one, else the clock of this machine itself.
-            const zoned = zone ? new Intl.DateTimeFormat('en-US', { timeZone: zone, weekday: 'short', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }) : null;
+            let zoned = null;
+            if (zone) {
+              try {
+                zoned = new Intl.DateTimeFormat('en-US', { timeZone: zone, weekday: 'short', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+              } catch {
+                // a zone the machine's Node.js does not know is no refusal: the windows cannot be read, and nothing says the machine allows the run
+                core.setFailed(`The time zone ${zone} of the commitment of ${machine} is not one this machine knows, so its windows cannot be read. This is a failure and not a refusal: record a zone name this machine knows (sf ci machine commit ${machine} --timezone <IANA name>, such as Europe/Paris), or update the time zone data of the machine (its Node.js or its tzdata), then re-run.`);
+                return;
+              }
+            }
             const clockOf = ms => {
               const at = new Date(ms);
               if (!zoned) return { day: DAY_OF_GETDAY[at.getDay()], minutes: at.getHours() * 60 + at.getMinutes() };
@@ -364,7 +386,7 @@ jobs:
               }
             }
 
-            if (typeof commitment.maxLoadPerCore === 'number') {
+            if (!again && typeof commitment.maxLoadPerCore === 'number') {
               const cores = os.cpus().length || 1;
               const load = os.loadavg()[0] / cores;
               if (load > commitment.maxLoadPerCore) {
@@ -377,7 +399,7 @@ jobs:
               }
             }
 
-            if (typeof commitment.maxDiskGb === 'number') {
+            if (!again && typeof commitment.maxDiskGb === 'number') {
               // what the CI holds on the machine is the work folder of the runner, the one the folder of this repository is in
               const work = path.dirname(process.env.RUNNER_WORKSPACE || process.cwd());
               // an empty answer is no size: Number('') is 0, and a machine whose disk cannot be read must not read as an empty one
@@ -410,7 +432,7 @@ jobs:
             core.setOutput('machine', machine);
             if (refusals.length === 0) {
               core.setOutput('refused', 'false');
-              core.info(`${machine} is within what it commits to: the heavy jobs may start.`);
+              core.info(`${machine} is within what it commits to: ${again ? 'this job' : 'the heavy jobs'} may start.`);
               return;
             }
             const first = refusals[0];
@@ -424,7 +446,7 @@ jobs:
               [
                 `**${refusals.map(refusal => refusal.code).join(', ')}**`,
                 ...refusals.map(refusal => refusal.reason),
-                `**What to do.** Nothing is wrong with the change: ${machine} did not let this run start. Re-run the failed jobs of this run ${first.todo}: Actions, this run, Re-run jobs, Re-run failed jobs${runId ? `, or gh run rerun ${runId} --failed` : ''}. This check turns green by itself when the re-run is within the commitment.`
+                `**What to do.** Nothing is wrong with the change: ${machine} did not let ${what} start. Re-run the failed jobs of this run ${first.todo}: Actions, this run, Re-run jobs, Re-run failed jobs${runId ? `, or gh run rerun ${runId} --failed` : ''}. This check turns green by itself when the re-run is within the commitment.`
               ].join('\n\n')
             );
             core.warning(first.reason);
@@ -437,6 +459,7 @@ jobs:
         with:
           script: |
             core.setFailed(`${process.env.CODE}: ${process.env.REASON}`);
+      # @ci:copy-end
 
   # @ci:end
   validate:
@@ -453,7 +476,14 @@ jobs:
        needs.classify.outputs.shared == 'true' || needs.classify.outputs.harness_scaffold == 'true')
     runs-on: ubuntu-latest # @ci:swap runs-on: ${{ fromJSON(needs.classify.outputs.runs_on) }}
     timeout-minutes: 30
+    # @ci:runner
+    # @ci:paste gate-outputs
+    # @ci:end
     steps:
+      # @ci:runner
+      # The window is read again when the job starts, before anything of the repository is fetched: see the commitment job.
+      # @ci:paste gate
+      # @ci:end
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -489,6 +519,10 @@ jobs:
     if: needs.classify.outputs.execute == 'true' && needs.classify.outputs.lifecycle == 'true' # @ci:runner if: ${{ !cancelled() && needs.classify.result == 'success' && (needs.classify.outputs.gated != 'true' || needs.commitment.result == 'success') && needs.classify.outputs.execute == 'true' && needs.classify.outputs.lifecycle == 'true' }}
     runs-on: ubuntu-latest # @ci:swap runs-on: ${{ fromJSON(needs.classify.outputs.runs_on) }}
     timeout-minutes: 30
+    # @ci:runner
+    # @ci:paste gate-outputs
+    # The service container is started by GitHub when the job is set up, before its first step: a refusal of the first step still starts it, for a few seconds.
+    # @ci:end
     services:
       postgres:
         image: postgres:16-alpine
@@ -507,6 +541,10 @@ jobs:
           --health-timeout 5s
           --health-retries 12
     steps:
+      # @ci:runner
+      # The window is read again when the job starts, before anything of the repository is fetched: see the commitment job.
+      # @ci:paste gate
+      # @ci:end
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -660,9 +698,10 @@ jobs:
                 if (verdict.conclusion !== 'success') {
                   # @ci:runner
                   // A commitment that refused the run is the cause, and not a second failure: say so. The gate stays failed, which is what keeps the pull request blocked.
-                  const refusal = jobs.find(job => job.name === 'CI / Commitment gate' && job.conclusion === 'failure' && (job.steps ?? []).some(step => step.name === 'Refuse the run' && step.conclusion === 'failure'));
+                  // The refusal is the step "Refuse the run" of the job that failed: the commitment job, or a heavy job that read the window again when it started.
+                  const refusal = jobs.find(job => job.conclusion === 'failure' && ['CI / Commitment gate', 'CI / Impact validation', 'CI / Lifecycle validation'].includes(job.name) && (job.steps ?? []).some(step => step.name === 'Refuse the run' && step.conclusion === 'failure'));
                   if (refusal) {
-                    core.setFailed('The commitment of the lent machine held this run back, so the validation did not run. See the check CI / Commitment for the machine, the reason and when it opens next. Nothing is wrong with the change: re-run the failed jobs once the machine allows the run.');
+                    core.setFailed('The commitment of the lent machine held this run back, so the validation did not complete. See the check CI / Commitment for the machine, the reason and when it opens next. Nothing is wrong with the change: re-run the failed jobs once the machine allows the run.');
                     return;
                   }
                   # @ci:end
@@ -692,7 +731,8 @@ jobs:
       - id: publish
         name: Publish the check of the commitment
         if: needs.classify.outputs.execute == 'true' && needs.classify.outputs.gated == 'true'
-        # Never the reason a run fails: a token that cannot write a check (a pull request from a fork) leaves the verdict below to say it.
+        # Never the reason a run fails: a token that cannot write a check leaves the verdict below to say it. (Not a pull request from a fork: it runs on GitHub-hosted
+        # runners, where no commitment is checked and this step does not run.)
         continue-on-error: true
         uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
         env:
@@ -701,6 +741,14 @@ jobs:
           MACHINE: ${{ needs.commitment.outputs.machine }}
           TITLE: ${{ needs.commitment.outputs.title }}
           SUMMARY: ${{ needs.commitment.outputs.summary }}
+          VALIDATE_REFUSED: ${{ needs.validate.outputs.refused }}
+          VALIDATE_MACHINE: ${{ needs.validate.outputs.machine }}
+          VALIDATE_TITLE: ${{ needs.validate.outputs.title }}
+          VALIDATE_SUMMARY: ${{ needs.validate.outputs.summary }}
+          LIFECYCLE_REFUSED: ${{ needs.lifecycle.outputs.refused }}
+          LIFECYCLE_MACHINE: ${{ needs.lifecycle.outputs.machine }}
+          LIFECYCLE_TITLE: ${{ needs.lifecycle.outputs.title }}
+          LIFECYCLE_SUMMARY: ${{ needs.lifecycle.outputs.summary }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         with:
           script: |
@@ -712,14 +760,21 @@ jobs:
             // - a check run takes the conclusion action_required, a details_url ("the URL of the integrator's site that has the full details of the check") and an
             //   external_id, and "write permission for the REST API to interact with checks is only available to GitHub Apps" (the token of a run is the one of the GitHub Actions app):
             //   https://docs.github.com/en/rest/checks/runs
-            // - "checks: write permits an action to create a check run", a permission that a job lists sets every other one of that job to none, and the token of a pull request
-            //   from a fork is read-only, so the call below fails there (caught, and the verdict says the reason):
+            // - "checks: write permits an action to create a check run", and a permission that a job lists sets every other one of that job to none; a token that cannot write a
+            //   check makes the call below fail (caught, and the verdict says the reason):
             //   https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax
             // - "Re-run failed jobs" also re-runs the jobs that depend on them, and the jobs that are not re-run keep their outputs: the commitment job fails on a refusal, so that a re-run asks the machine again:
             //   https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs
             // Not documented: whether GitHub keeps the details_url given for a check run made with this token, and how it treats two check runs of one name, which is why this step updates the one it made.
             const NAME = 'CI / Commitment';
-            const refused = process.env.REFUSED === 'true';
+            // Who said no: the commitment job, which opens the run, or a heavy job that read the window again when it started. The first of them that refused is the cause.
+            const env = process.env;
+            const refusal = [
+              { refused: env.REFUSED, title: env.TITLE, summary: env.SUMMARY },
+              { refused: env.VALIDATE_REFUSED, title: env.VALIDATE_TITLE, summary: env.VALIDATE_SUMMARY },
+              { refused: env.LIFECYCLE_REFUSED, title: env.LIFECYCLE_TITLE, summary: env.LIFECYCLE_SUMMARY }
+            ].find(gate => gate.refused === 'true');
+            const refused = refusal !== undefined;
             const machine = process.env.MACHINE || 'the machine';
             const sha = process.env.HEAD_SHA;
             if (!refused && process.env.RESULT !== 'success') {
@@ -738,7 +793,7 @@ jobs:
               const earlier = listed.data.check_runs.filter(run => run.name === NAME && run.app?.slug === 'github-actions').sort((a, b) => b.id - a.id)[0];
               const completed_at = new Date().toISOString();
               if (refused) {
-                const output = { title: process.env.TITLE, summary: process.env.SUMMARY };
+                const output = { title: refusal.title, summary: refusal.summary };
                 const body = { status: 'completed', conclusion: 'action_required', completed_at, details_url: detailsUrl, external_id: String(context.runId), output };
                 if (earlier) await github.rest.checks.update({ ...context.repo, check_run_id: earlier.id, ...body });
                 else await github.rest.checks.create({ ...context.repo, name: NAME, head_sha: sha, ...body });
@@ -793,6 +848,14 @@ jobs:
           COMMITMENT_CODE: ${{ needs.commitment.outputs.code }}
           COMMITMENT_MACHINE: ${{ needs.commitment.outputs.machine }}
           COMMITMENT_REASON: ${{ needs.commitment.outputs.reason }}
+          VALIDATE_REFUSED: ${{ needs.validate.outputs.refused }}
+          VALIDATE_CODE: ${{ needs.validate.outputs.code }}
+          VALIDATE_MACHINE: ${{ needs.validate.outputs.machine }}
+          VALIDATE_REASON: ${{ needs.validate.outputs.reason }}
+          LIFECYCLE_REFUSED: ${{ needs.lifecycle.outputs.refused }}
+          LIFECYCLE_CODE: ${{ needs.lifecycle.outputs.code }}
+          LIFECYCLE_MACHINE: ${{ needs.lifecycle.outputs.machine }}
+          LIFECYCLE_REASON: ${{ needs.lifecycle.outputs.reason }}
           # @ci:end
         run: |
           set -euo pipefail
@@ -852,17 +915,30 @@ jobs:
               failed=1
               ;;
           esac
+          # What a refusal says goes into an annotation, which a line break would cut short: the reason is put on one line, `\r` and `\n` both.
+          refusal() {
+            local held="$1" machine="$2" code="$3" reason="$4"
+            reason="${reason//$'\r'/ }"
+            reason="${reason//$'\n'/ }"
+            echo "$held by the commitment of $machine ($code), which is still a failure: $reason"
+            echo "::error title=Outside the commitment of $machine ($code)::$reason Re-run the failed jobs once the machine allows the run."
+            failed=1
+          }
           if [[ "$EXECUTE" == "true" && "$GATED" == "true" ]]; then
             if [[ "$COMMITMENT_RESULT" == "success" ]]; then
               printf '%-24s %s\n' "commitment" "$COMMITMENT_MACHINE is within what it commits to"
             elif [[ "$COMMITMENT_REFUSED" == "true" ]]; then
-              reason="${COMMITMENT_REASON//$'\n'/ }"
-              echo "The heavy jobs were skipped by the commitment of $COMMITMENT_MACHINE ($COMMITMENT_CODE), which is still a failure: $reason"
-              echo "::error title=Outside the commitment of $COMMITMENT_MACHINE ($COMMITMENT_CODE)::$reason Re-run the failed jobs once the machine allows the run."
-              failed=1
+              refusal "The heavy jobs were skipped" "$COMMITMENT_MACHINE" "$COMMITMENT_CODE" "$COMMITMENT_REASON"
             else
               echo "The commitment gate did not complete (result: $COMMITMENT_RESULT), so nothing says the machine allows this run."
               failed=1
+            fi
+            # A heavy job reads the window again when it starts: a refusal there is the cause of the failure of that job, and not a failure of the tests.
+            if [[ "${VALIDATE_REFUSED:-}" == "true" ]]; then
+              refusal "The impact validation was held back when it started" "${VALIDATE_MACHINE:-}" "${VALIDATE_CODE:-}" "${VALIDATE_REASON:-}"
+            fi
+            if [[ "${LIFECYCLE_REFUSED:-}" == "true" ]]; then
+              refusal "The lifecycle validation was held back when it started" "${LIFECYCLE_MACHINE:-}" "${LIFECYCLE_CODE:-}" "${LIFECYCLE_REASON:-}"
             fi
           else
             expect_result "commitment" "false" "$COMMITMENT_RESULT"

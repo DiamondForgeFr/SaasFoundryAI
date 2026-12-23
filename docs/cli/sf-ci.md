@@ -270,14 +270,23 @@ memory, or only records a priority, has nothing to check before a job: the job i
 a machine an executor drives), a pull request from a fork, the merge queue and a manual run, which all run on GitHub-hosted runners: **a gate that was not asked never holds a job back**, and the
 render of a project that has no such commitment is the one it had before.
 
+**The window is read again when each heavy job starts.** `CI / Impact validation` and `CI / Lifecycle validation` begin with the very steps of the commitment job, before their checkout, so that
+nothing of the repository has been fetched when the machine says no. The workflow template writes those steps once and the renderer pastes them (a copy that could drift is a copy that is not made),
+and the specs check the bytes. Without it, two runs would start outside the window: **Re-run failed jobs** after a real test failure keeps the commitment job as it was (it succeeded, so it does not
+run again), and a job that waited behind another on a single runner starts when the machine is free, which can be after the window closed. A heavy job reads **only the window**: the load and the disk
+it would measure are largely the CI's own work (the one-minute load of the job that has just run, the folder it checked out), and the machine would refuse the CI for what the CI did. A refusal there
+is a refusal like the other: the job fails at its first step with the code, the verdict names it, and `CI / Commitment` is published as `action_required`, never reported as a failure of the tests. A
+time zone that the machine's Node.js does not know is a failure and not a refusal: the job fails with a message that names the zone and says to record one the machine knows
+(`sf ci machine commit <label> --timezone <IANA name>`) or to update the time zone data of the machine, and no `CI / Commitment` check is published.
+
 **A refusal is action required, and never reads as a pass.** When the machine refuses, the job `CI / Commitment gate` fails with the code, the heavy jobs are skipped, `CI / Validation result` fails
 and so does `CI / Required gate`, the only check branch protection requires: the pull request stays blocked. Next to them the workflow publishes a check named `CI / Commitment`, whose conclusion is
 `action_required`: its title says which machine is concerned, its summary says the reason (the window and when it opens next, the load, the disk) and what to do (re-run the failed jobs once the
 machine allows the run, from the page of the run, **Re-run failed jobs**, or `gh run rerun <run id> --failed`), and its link opens the page of the run. A job cannot end as `action_required`: GitHub
 jobs end as `success`, `failure`, `cancelled` or `skipped`. A check run made through the API can, so `CI / Validation result` publishes it with the token of the run. It is the one job of the workflow
 that holds `checks: write`, and the commitment job holds no permission at all. A re-run that is within the commitment turns the check into a success, so a refusal does not stay on a commit that was
-validated since, and a gate that crashed instead of refusing publishes nothing. A token that cannot write a check (the token of a pull request from a fork is read-only) publishes none, and the verdict
-says the reason in its annotation.
+validated since, and a gate that crashed instead of refusing publishes nothing. A token that cannot write a check publishes none, whatever the reason, and the verdict says it in its annotation. A pull
+request from a fork is not that case: it runs on GitHub-hosted runners, where no commitment is checked and no check is published.
 
 **Why the gate itself stays red.** `CI / Required gate` is a job, so it cannot end as `action_required` either: it fails, and its message names the commitment as the cause instead of a plain failure
 of the validation. This is deliberate: "Successful check statuses are `success`, `skipped`, and `neutral`"
@@ -311,9 +320,14 @@ even inside the window. Failed, it runs again with the heavy jobs it held back a
   other container a job starts (`docker run`, `docker compose`, a container action) runs under the Docker daemon, outside the limits of the runner, and the command warns of it. A macOS or Windows
   machine has no way to hold a process to a number of cores or an amount of memory, so its caps are not enforced, and the load average is not measured on Windows: the report says so.
 
-**What it does not do.** The check runs when the job starts: a window decides whether a run may start, not how long it may last, and a job that began at 06:59 ends when it ends. The disk read is the
-work folder of the runner, and the load is a number of the last minute. The workflow file is **pull-request code**: a pull request edits the workflow it runs, so this check keeps an honest run within
-the hours a machine lends, and does not stop someone who can change `.github/workflows/`: protect that folder with code owners (see
+`sf update` renders the same workflow from the placement, and shows the warnings about the schedule and the containers, but not the one about the required checks: it does not ask GitHub for the
+required checks of your branches. Run `sf ci generate` to get that warning.
+
+**What it does not do.** The check runs when a job starts: a window decides whether a run or a job may start, not how long it may last, and a job that began at 06:59 ends when it ends. The load and
+the disk are read once, by the commitment job when the run starts (and again only when that job itself runs again, which it does after a refusal): a re-run of the failed jobs after a test failure does
+not measure them again, and a heavy job re-reads the window only. The disk read is the work folder of the runner, and the load is a number of the last minute. The service container of the lifecycle
+job is started by GitHub when the job is set up, before its first step, so a refusal at that step still starts it for a few seconds. The workflow file is **pull-request code**: a pull request edits
+the workflow it runs, so this check keeps an honest run within the hours a machine lends, and does not stop someone who can change `.github/workflows/`: protect that folder with code owners (see
 [GitHub Actions policy](/guide/impact-aware-validation#github-actions-policy)) and keep a lent machine to a private repository. And a container escapes the cgroup of the runner: the caps hold the
 PostgreSQL container, nothing else. The caps on the machine itself and its system limits are not applied by the workflow ([Joining a machine](#joining-a-machine)).
 

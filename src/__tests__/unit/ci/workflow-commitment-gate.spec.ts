@@ -104,6 +104,32 @@ describe('what the commitment adds to the workflow, and to which workflows', () 
     expect(steps[1].if).toBe("steps.gate.outputs.refused == 'true'")
   })
 
+  // a "Re-run failed jobs" keeps the commitment job as it was, and a job that waited for the machine behind another one starts when it is free: both may start after the window closed
+  it('has each heavy job read the window again as its first steps, before the checkout, with the very steps and outputs of the commitment job', () => {
+    const jobs = jobsOf(COMMITTED)
+    for (const name of ['validate', 'lifecycle']) {
+      expect(jobs[name].steps.slice(0, 2)).toEqual(jobs.commitment.steps)
+      expect(jobs[name].steps[2].uses).toContain('actions/checkout')
+      expect(jobs[name].outputs).toEqual(jobs.commitment.outputs)
+      // the same bytes of the script, and not only the same parsed value
+      expect(scriptOf(COMMITTED, name, 'gate')).toBe(scriptOf(COMMITTED, 'commitment', 'gate'))
+    }
+    const text = render(COMMITTED)
+    const occurrences = (needle: string) => text.split(needle).length - 1
+    expect(occurrences('name: Check the commitment of the machine')).toBe(3)
+    expect(occurrences('const again = [')).toBe(3)
+    expect(occurrences('name: Refuse the run')).toBe(3)
+  })
+
+  it('asks the repeated check only when a commitment is checked for this run, so that it never holds back a run that was not asked for it', () => {
+    const jobs = jobsOf(COMMITTED)
+    for (const name of ['commitment', 'validate', 'lifecycle']) expect(jobs[name].steps[0].if).toBe("needs.classify.outputs.gated == 'true'")
+    for (const name of ['validate', 'lifecycle']) expect(jobs[name].steps[1].if).toBe("steps.gate.outputs.refused == 'true'")
+    expect(jobsOf(NO_COMMITMENT).validate.steps[0].uses).toContain('actions/checkout')
+    expect(jobsOf(NO_COMMITMENT).validate.outputs).toBeUndefined()
+    expect(jobsOf(NO_COMMITMENT).lifecycle.outputs).toBeUndefined()
+  })
+
   it('has no check of two jobs under one name, and none under the name of the check the verdict publishes', () => {
     const names = Object.values(jobsOf(COMMITTED)).map((job) => job.name)
     expect(new Set(names).size).toBe(names.length)
@@ -445,6 +471,67 @@ describe('the disk', () => {
   })
 })
 
+describe('the time zone', () => {
+  it('fails with a plain failure that names the zone and what to do when the machine does not know the zone of the commitment', async () => {
+    const run = await gate({ ...LABEL, windows: [WORKING_WINDOW], timezone: 'Nowhere/Atlantis' }, { utc: '2026-12-22T22:30:00Z' })
+    expect(run.core.setFailed).toHaveBeenCalledTimes(1)
+    const [[message]] = run.core.setFailed.mock.calls as unknown as Array<[string]>
+    expect(message).toContain('The time zone Nowhere/Atlantis of the commitment of build-box is not one this machine knows')
+    expect(message).toContain('This is a failure and not a refusal')
+    expect(message).toContain('sf ci machine commit build-box --timezone <IANA name>')
+    expect(message).toContain('tzdata')
+    // a failure and not a refusal: nothing is said as an output, so the commitment is not published as action required and the verdict says the gate did not complete
+    expect(run.outputs.refused).toBeUndefined()
+    expect(run.outputs.code).toBeUndefined()
+  })
+
+  it.each(['validate', 'lifecycle'])('fails the same way in the %s job, which repeats the check', async (job) => {
+    const run = await gate({ ...LABEL, windows: [WORKING_WINDOW], timezone: 'Nowhere/Atlantis' }, { utc: '2026-12-22T22:30:00Z' }, { GITHUB_JOB: job })
+    expect(run.core.setFailed).toHaveBeenCalledWith(expect.stringContaining('Nowhere/Atlantis'))
+    expect(run.outputs.refused).toBeUndefined()
+  })
+
+  it('reads the clock of the machine when the commitment names no zone', async () => {
+    expect((await gate({ ...LABEL, windows: [WORKING_WINDOW] }, { utc: '2026-12-22T22:30:00Z' })).core.setFailed).not.toHaveBeenCalled()
+  })
+})
+
+describe('the check that a heavy job repeats when it starts', () => {
+  const FULL = { ...WINDOWED, maxLoadPerCore: 0.7, maxDiskGb: 40 }
+  const OUTSIDE = '2026-12-26T13:12:00Z' // Saturday afternoon in Paris
+  const INSIDE = '2026-12-22T22:30:00Z' // Tuesday 23:30 in Paris
+  const BUSY = { cores: 2, load: 4, du: `${50 * 1024 * 1024}\t${WORK}\n` }
+
+  it.each(['validate', 'lifecycle'])('refuses %s outside the window, with the same reason and code as the commitment job, and says it is this job that was held back', async (job) => {
+    const first = await gate(FULL, { utc: OUTSIDE })
+    const again = await gate(FULL, { utc: OUTSIDE }, { GITHUB_JOB: job })
+    expect(again.outputs).toMatchObject({ refused: 'true', code: 'COMMITMENT_WINDOW', machine: 'build-box', reason: first.outputs.reason, title: first.outputs.title })
+    expect(again.outputs.summary).toContain('build-box did not let this job start')
+    expect(first.outputs.summary).toContain('build-box did not let this run start')
+  })
+
+  it.each(['validate', 'lifecycle'])('lets %s start inside the window, whatever the load and the disk are: they are not read again', async (job) => {
+    const run = await gate(FULL, { utc: INSIDE, ...BUSY }, { GITHUB_JOB: job })
+    expect(run.outputs).toMatchObject({ refused: 'false', machine: 'build-box' })
+    expect(run.execFileSync).not.toHaveBeenCalled()
+    expect(run.core.setFailed).not.toHaveBeenCalled()
+  })
+
+  it('reads the load and the disk in the commitment job, and in a job it does not know', async () => {
+    for (const env of [{ GITHUB_JOB: 'commitment' }, { GITHUB_JOB: 'something-else' }, {}] as Array<Record<string, string>>) {
+      const run = await gate(FULL, { utc: INSIDE, ...BUSY }, env)
+      expect(run.outputs.refused).toBe('true')
+      expect(run.outputs.reason).toContain('load of 0.7 per core')
+      expect(run.outputs.reason).toContain('GB of disk at most')
+    }
+  })
+
+  it('has nothing to read in a heavy job of a machine that only commits to a load or a disk, and lets it start', async () => {
+    const run = await gate({ ...LABEL, maxLoadPerCore: 0.7, maxDiskGb: 40 }, { utc: OUTSIDE, ...BUSY }, { GITHUB_JOB: 'validate' })
+    expect(run.outputs.refused).toBe('false')
+  })
+})
+
 describe('what the gate says when several commitments refuse, and what it never says', () => {
   it('names the first as the code and every one in the summary, in the order window, load, disk', async () => {
     const run = await gate({ ...WINDOWED, maxLoadPerCore: 0.7, maxDiskGb: 40 }, { utc: '2026-12-26T13:12:00Z', cores: 2, load: 4, du: `${50 * 1024 * 1024}\t${WORK}\n` })
@@ -525,6 +612,43 @@ describe('the verdict of the validation when a machine commits to something', ()
     expect(run.stdout).toContain(`::error title=Outside the commitment of build-box (${code})::build-box lends itself`)
     expect(run.stdout).toContain('Re-run the failed jobs once the machine allows the run.')
     expect(run.stdout).toContain('skipped by the commitment of build-box')
+  })
+
+  it('puts the reason on one line for the annotation, whether the machine wrote a line feed or a carriage return', async () => {
+    const run = await verdict({ ...REFUSAL, COMMITMENT_REASON: 'build-box lends itself\r\nto the CI\rat night.\n::error::forged' })
+    expect(run.status).toBe(1)
+    expect(run.stdout).not.toContain('\r')
+    const annotations = run.stdout.split('\n').filter((line) => line.startsWith('::'))
+    // the reason is one annotation: the command that its text imitates is mid-line, where GitHub reads none
+    expect(annotations).toEqual([
+      '::error title=Outside the commitment of build-box (COMMITMENT_WINDOW)::build-box lends itself  to the CI at night. ::error::forged Re-run the failed jobs once the machine allows the run.',
+      '::error::The impact-aware validation plan did not complete.'
+    ])
+  })
+
+  // the window is read again when a heavy job starts: a refusal there is the cause of the failure of the job, and the commitment job was within its word
+  it.each([
+    ['VALIDATE', 'The impact validation was held back when it started'],
+    ['LIFECYCLE', 'The lifecycle validation was held back when it started']
+  ])('is red, and names the commitment as the cause, when the %s job read the window again and refused', async (job, held) => {
+    const run = await verdict({
+      [`${job}_RESULT`]: 'failure',
+      [`${job}_REFUSED`]: 'true',
+      [`${job}_CODE`]: 'COMMITMENT_WINDOW',
+      [`${job}_MACHINE`]: 'build-box',
+      [`${job}_REASON`]: REFUSAL.COMMITMENT_REASON
+    })
+    expect(run.status).toBe(1)
+    expect(run.stdout).toContain('build-box is within what it commits to')
+    expect(run.stdout).toContain(`${held} by the commitment of build-box (COMMITMENT_WINDOW), which is still a failure: build-box lends itself`)
+    expect(run.stdout).toContain('::error title=Outside the commitment of build-box (COMMITMENT_WINDOW)::build-box lends itself')
+  })
+
+  it('says nothing of a refusal that no heavy job made, and stays red for a heavy job that failed on its own', async () => {
+    const run = await verdict({ VALIDATE_RESULT: 'failure', VALIDATE_REFUSED: 'false', LIFECYCLE_REFUSED: '' })
+    expect(run.status).toBe(1)
+    expect(run.stdout).not.toContain('held back')
+    expect(run.stdout).not.toContain('Outside the commitment')
   })
 
   // a skipped job reads as a pass for a required check: whatever the heavy jobs did, a refused run is red
@@ -627,6 +751,14 @@ describe('the check CI / Commitment that says a refusal is action required', () 
       MACHINE: '${{ needs.commitment.outputs.machine }}',
       TITLE: '${{ needs.commitment.outputs.title }}',
       SUMMARY: '${{ needs.commitment.outputs.summary }}',
+      VALIDATE_REFUSED: '${{ needs.validate.outputs.refused }}',
+      VALIDATE_MACHINE: '${{ needs.validate.outputs.machine }}',
+      VALIDATE_TITLE: '${{ needs.validate.outputs.title }}',
+      VALIDATE_SUMMARY: '${{ needs.validate.outputs.summary }}',
+      LIFECYCLE_REFUSED: '${{ needs.lifecycle.outputs.refused }}',
+      LIFECYCLE_MACHINE: '${{ needs.lifecycle.outputs.machine }}',
+      LIFECYCLE_TITLE: '${{ needs.lifecycle.outputs.title }}',
+      LIFECYCLE_SUMMARY: '${{ needs.lifecycle.outputs.summary }}',
       HEAD_SHA: '${{ github.event.pull_request.head.sha || github.sha }}'
     })
   })
@@ -648,6 +780,30 @@ describe('the check CI / Commitment that says a refusal is action required', () 
       output: { title: REFUSED_ENV.TITLE, summary: REFUSED_ENV.SUMMARY }
     })
     expect(run.core.setFailed).not.toHaveBeenCalled()
+  })
+
+  it.each(['VALIDATE', 'LIFECYCLE'])('publishes the refusal of the %s job, which read the window again when it started and refused after the commitment job allowed the run', async (job) => {
+    const run = await publish({
+      ...ALLOWED_ENV,
+      [`${job}_REFUSED`]: 'true',
+      [`${job}_MACHINE`]: 'build-box',
+      [`${job}_TITLE`]: 'Action required: build-box is outside its window',
+      [`${job}_SUMMARY`]: 'The window of build-box closed at 07:00.'
+    })
+    expect(run.checks.create).toHaveBeenCalledTimes(1)
+    expect(run.checks.create).toHaveBeenCalledWith(
+      expect.objectContaining({ conclusion: 'action_required', output: { title: 'Action required: build-box is outside its window', summary: 'The window of build-box closed at 07:00.' } })
+    )
+  })
+
+  it('publishes the refusal of the commitment job when a heavy job refused too: the first gate that said no is the cause', async () => {
+    const run = await publish({ ...REFUSED_ENV, VALIDATE_REFUSED: 'true', VALIDATE_TITLE: 'another title', VALIDATE_SUMMARY: 'another summary' })
+    expect(run.checks.create).toHaveBeenCalledWith(expect.objectContaining({ output: { title: REFUSED_ENV.TITLE, summary: REFUSED_ENV.SUMMARY } }))
+  })
+
+  it('replaces the action required check by a success when the heavy jobs of a re-run no longer refuse', async () => {
+    const run = await publish({ ...ALLOWED_ENV, VALIDATE_REFUSED: 'false', LIFECYCLE_REFUSED: '' }, { existing: [own(7, 'action_required')] })
+    expect(run.checks.update).toHaveBeenCalledWith(expect.objectContaining({ check_run_id: 7, conclusion: 'success' }))
   })
 
   it('looks for its own check on that commit first, by name, so that a re-run updates it instead of adding a second', async () => {
@@ -712,7 +868,7 @@ describe('the check CI / Commitment that says a refusal is action required', () 
     ['listing the checks', 'list'],
     ['creating the check', 'create'],
     ['updating the check', 'update']
-  ] as const)('does not fail the verdict, and says why, when the token cannot write a check (a pull request from a fork) while %s', async (_name, failing) => {
+  ] as const)('does not fail the verdict, and says why, when the token cannot write a check while %s', async (_name, failing) => {
     const run = await publish(REFUSED_ENV, { failing, existing: failing === 'update' ? [own(7, 'action_required')] : [] })
     expect(run.core.setFailed).not.toHaveBeenCalled()
     expect(run.core.warning).toHaveBeenCalledWith(expect.stringContaining('could not be published (HTTP 403)'))
@@ -763,6 +919,34 @@ describe('the required gate when a commitment held the run back', () => {
     expect(core.setFailed).toHaveBeenCalledWith(expect.stringContaining('CI / Commitment'))
     expect(core.setFailed).toHaveBeenCalledWith(expect.stringContaining('re-run the failed jobs'))
     expect(core.info).not.toHaveBeenCalledWith('Current validation plan completed successfully.')
+  })
+
+  it.each(['CI / Impact validation', 'CI / Lifecycle validation'])('names the commitment as the cause when %s read the window again when it started and refused', async (name) => {
+    const jobs = [
+      { name: 'CI / Validation result', status: 'completed', conclusion: 'failure', run_id: 101 },
+      { name: 'CI / Commitment gate', status: 'completed', conclusion: 'success', run_id: 101 },
+      { name, status: 'completed', ...REFUSED, run_id: 101 }
+    ]
+    const core = await gateRun(jobs, COMMITTED)
+    expect(core.setFailed).toHaveBeenCalledTimes(1)
+    expect(core.setFailed).toHaveBeenCalledWith(expect.stringContaining('The commitment of the lent machine held this run back'))
+  })
+
+  it('says the plain failure for a heavy job whose tests failed, even when its first step ran: the commitment is blamed for a refusal only', async () => {
+    const tests = {
+      conclusion: 'failure',
+      steps: [
+        { name: 'Check the commitment of the machine', conclusion: 'success' },
+        { name: 'Refuse the run', conclusion: 'skipped' },
+        { name: 'Shared-contract validation', conclusion: 'failure' }
+      ]
+    }
+    const jobs = [
+      { name: 'CI / Validation result', status: 'completed', conclusion: 'failure', run_id: 101 },
+      { name: 'CI / Impact validation', status: 'completed', ...tests, run_id: 101 }
+    ]
+    const core = await gateRun(jobs, COMMITTED)
+    expect(core.setFailed).toHaveBeenCalledWith('Current validation verdict is failure, expected success.')
   })
 
   it.each([
