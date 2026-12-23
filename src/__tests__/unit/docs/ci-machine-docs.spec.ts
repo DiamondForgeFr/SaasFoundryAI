@@ -8,7 +8,7 @@ import { runMachineAnalysis } from '../../../ci/machine/analyze-run'
 import { runMachineCommit } from '../../../ci/machine/commit'
 import { STALE_AFTER_DAYS } from '../../../ci/machine/provenance'
 import { DEFAULT_INTERVAL_SECONDS, DEFAULT_WINDOW_MINUTES, MAX_WINDOW_MINUTES, MIN_WINDOW_MINUTES } from '../../../ci/machine/sampling'
-import { MACHINE_STORE_DIR, MACHINE_STORE_FILE, machineStorePath, storedAnalysisOf, updateMachineLocal } from '../../../ci/machine/store'
+import { MACHINE_STORE_DIR, MACHINE_STORE_FILE, MACHINE_STORE_LOCK, machineStorePath, storedAnalysisOf, updateMachineLocal } from '../../../ci/machine/store'
 import { reportSandbox, withoutGitEnv } from '../../helpers/report-sandbox'
 import { fakeMachine, NONCE } from '../ci-machine/fake-machine'
 
@@ -197,6 +197,16 @@ describe('sf ci machine in the documentation (#1420)', () => {
       expect(text).toMatch(/interrupted|interrompue/)
     })
 
+    it('says what the second review found: a lock that is not a lock file is said at once, the store is checked before the login, and a cap recorded earlier above the machine is warned of', () => {
+      const text = flat(section())
+      expect(text).toContain(MACHINE_STORE_LOCK)
+      expect(text).toMatch(/not a lock file|pas un fichier de verrou/)
+      expect(text).toMatch(/found out before the login|se découvre avant la connexion/)
+      expect(text).toMatch(/the report is printed anyway|le rapport est\s+affiché quand même/)
+      expect(text).toContain('`provenance.capacity.recordedAbove`')
+      expect(text).toMatch(/never refused|jamais refusé/)
+    })
+
     it('holds no address, no user, no path of this computer and no host name but the documentation ones', () => {
       const text = section()
       expect(text).not.toMatch(/\/Users\/|\/home\/[a-z]|C:\\/)
@@ -252,6 +262,7 @@ describe('sf ci machine in the documentation (#1420)', () => {
     expect(text).toContain('exit `2` when they say no on purpose')
     expect(text).toContain('`--terms-allow-ci`')
     expect(text).toContain('never the value')
+    expect(text).toContain('locked by something that is not a lock file')
   })
 
   it('lists the two commands in the table of the exit codes of the CLI page, in both languages', () => {

@@ -22,7 +22,7 @@ import {
 import { checkMachineLabel, openMachineStore } from './command-support'
 import { machineChangeJson, machineChangeLines, machineChangePreview, type MachineChange } from './change-preview'
 import { sharedHostingStatement } from './hosting'
-import { CAP_FIELDS, analysisFacts, checkCaps, fieldSources, notCheckedLines, provenanceLines, type CapField, type CapSetting, type Provenance } from './provenance'
+import { CAP_FIELDS, analysisFacts, checkCaps, fieldSources, notCheckedLines, provenanceLines, recordedAboveLines, type CapField, type CapSetting, type Provenance } from './provenance'
 import { MachineStoreError, checkSiteUrl, machineKey, machineLocalOf, siteUrlOf, updateMachineLocal, type StoredAnalysis } from './store'
 
 /**
@@ -46,7 +46,8 @@ import { MachineStoreError, checkSiteUrl, machineKey, machineLocalOf, siteUrlOf,
  *
  * **The caps are held against the machine.** What a machine says about its size is data, and a cap is a promise to stay under what the machine has: a cap
  * that this run sets (a flag, or the proposal) and that is above what the last analysis measured is refused (exit 1) with the capacity named. With no
- * analysis to compare to, the cap is let through and the preview says it was not checked.
+ * analysis to compare to, the cap is let through and the preview says it was not checked. A cap that is already recorded and that this run leaves alone is
+ * never refused (this run did not set it), but when it is above what the analysis measured, the preview and the JSON warn of it.
  *
  * The placement is not written: the constraints place the kinds of work from what the manifest declares, so a machine that is trusted or of the right
  * platform can move a kind. The preview says which kinds; `sf ci policy set` records a placement.
@@ -373,12 +374,16 @@ export async function runMachineCommit(params: { root: string; label: string; op
   if (analysis !== undefined && flags.platform === undefined && flags.arch === undefined) proposed.add('platform')
   const sources = fieldSources({ existing, next, passed, proposed, cleared: flags.clear, windowIsDefault: analysis?.proposal?.window === 'default' })
   const settings: Partial<Record<CapField, CapSetting>> = {}
+  // a cap already recorded that this run leaves alone is not this run's to refuse: it is warned of when it is above the machine
+  const recorded: Partial<Record<CapField, number>> = {}
   for (const { field, source } of sources) {
     const cap = CAP_FIELDS.find((candidate) => candidate === field)
     const value = cap === undefined ? undefined : next.commitment?.[cap]
-    if (cap !== undefined && value !== undefined && (source === 'passed' || source === 'proposed')) settings[cap] = { value, by: source === 'passed' ? 'flag' : 'proposal' }
+    if (cap === undefined || value === undefined) continue
+    if (source === 'passed' || source === 'proposed') settings[cap] = { value, by: source === 'passed' ? 'flag' : 'proposal' }
+    else if (source === 'recorded') recorded[cap] = value
   }
-  const caps = checkCaps({ settings, analysis: local?.analysis, platform: next.platform, label })
+  const caps = checkCaps({ settings, recorded, analysis: local?.analysis, platform: next.platform, label })
   if (caps.refusal !== undefined) throw bad(caps.refusal.message, caps.refusal.remediation)
   const provenance: Provenance = { analysis: analysis === undefined ? null : analysisFacts(analysis, now), fields: sources, capacity: caps.facts }
 
@@ -430,9 +435,10 @@ export async function runMachineCommit(params: { root: string; label: string; op
     )
   }
 
+  const aboveMachine = recordedAboveLines(provenance.capacity, label)
   if (unchanged) {
     if (options.json) show(false, { unchanged: true })
-    else deps.out([...machineChangeLines(change), ...notes.flatMap((note) => ['', note])].join('\n'))
+    else deps.out([...machineChangeLines(change), ...aboveMachine.flatMap((line) => ['', line]), ...notes.flatMap((note) => ['', note])].join('\n'))
     return 'unchanged'
   }
 
@@ -441,6 +447,7 @@ export async function runMachineCommit(params: { root: string; label: string; op
     const where = provenanceLines(provenance, next)
     if (where.length > 0) lines.push('', ...where)
     for (const line of notCheckedLines(provenance.capacity)) lines.push('', line)
+    for (const line of aboveMachine) lines.push('', line)
     for (const note of notes) lines.push('', note)
     if (kept.length > 0) lines.push('', `${options.dryRun ? 'Would keep' : 'Will keep'} in this clone only, never in the manifest: the address of ${Object.keys(keptSites).join(', ')}.`)
     if (missingSites.length > 0)

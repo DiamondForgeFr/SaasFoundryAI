@@ -515,6 +515,7 @@ describe('runMachineCommit (#1420)', () => {
         measured: null,
         analysisAt: null,
         checked: [],
+        recordedAbove: [],
         notChecked: [
           { field: 'maxCores', reason: 'no analysis of this machine is kept in this clone' },
           { field: 'maxMemoryGb', reason: 'no analysis of this machine is kept in this clone' }
@@ -539,13 +540,141 @@ describe('runMachineCommit (#1420)', () => {
       expect(result.out).toMatch(/the caps \(cores, disk\) were not checked against the machine: the analysis kept did not read the cores of this machine; the analysis kept did not read the disk/)
     })
 
-    it('checks only the caps this run sets: a cap that is recorded and not touched is left as it is, with no note', async () => {
+    it('checks only the caps this run sets: a cap that is recorded and not touched is left as it is, and is never said to be "not checked"', async () => {
       const root = project(resources([machine({ platform: 'linux', arch: undefined, commitment: { maxCores: 64 } })]))
       await keepAnalysis(root, 'linux-vps')
       const result = await run(root, { options: { trusted: true, yes: true } })
       expect(result.error).toBeUndefined()
       expect(result.out).not.toMatch(/not checked/)
       expect((machinesOf(root)[0].commitment as { maxCores: number }).maxCores).toBe(64)
+    })
+
+    // M2 left a gap: only the caps a run sets were held against the machine, so a cap recorded earlier (before the analysis, or on a machine since resized)
+    // stayed above what the machine has and nothing said so. It is warned of, in the preview and in the JSON, and never refused: this run did not set it.
+    describe('a cap recorded earlier that is above the machine and that this run does not touch', () => {
+      const recorded = { maxCores: 64, maxMemoryGb: 64, maxDiskGb: 50 }
+      const stale = (commitment: Record<string, unknown> = recorded) => project(resources([machine({ platform: 'linux', arch: undefined, commitment })]))
+
+      it('is warned of in the preview, naming each cap, what is recorded, what the machine has and the date, and is left as it is, exit 0', async () => {
+        const root = stale()
+        await keepAnalysis(root, 'linux-vps')
+        const result = await run(root, { options: { trusted: true, yes: true } })
+        expect(result.error).toBeUndefined()
+        expect(result.outcome).toBe('written')
+        expect(result.out).toMatch(/^Warning: caps already recorded for this machine are above what the analysis of 2026-12-01 measured on it: /m)
+        expect(result.out).toContain('--max-cores 64 (measured 4)')
+        expect(result.out).toContain('--max-memory-gb 64 (measured 7.77)')
+        expect(result.out).not.toContain('--max-disk-gb')
+        expect(result.out).toMatch(/sf ci machine analyze mac-mini again/)
+        expect(machinesOf(root)[0].commitment).toMatchObject(recorded)
+      })
+
+      it('says it in the singular for one cap', async () => {
+        const root = stale({ maxCores: 64 })
+        await keepAnalysis(root, 'linux-vps')
+        const result = await run(root, { options: { trusted: true, yes: true } })
+        expect(result.out).toMatch(/Warning: a cap already recorded for this machine is above what the analysis of 2026-12-01 measured on it: --max-cores 64 \(measured 4\)\./)
+      })
+
+      it('is in the JSON, as data: the key of the cap, what is recorded and what was measured, and the refusal flag stays off', async () => {
+        const root = stale()
+        await keepAnalysis(root, 'linux-vps')
+        const result = await run(root, { options: { trusted: true, yes: true, json: true } })
+        expect(result.error).toBeUndefined()
+        const json = JSON.parse(result.out)
+        expect(json.written).toBe(true)
+        expect(json.refused).toBeUndefined()
+        expect(json.provenance.capacity.recordedAbove).toEqual([
+          { field: 'maxCores', recorded: 64, measured: 4 },
+          { field: 'maxMemoryGb', recorded: 64, measured: 7.77 }
+        ])
+        expect(json.provenance.capacity.checked).toEqual([])
+        expect(json.provenance.capacity.notChecked).toEqual([])
+      })
+
+      it('is in the preview of a dry run, and in the text of a run that changes nothing, where the cap would otherwise go unsaid', async () => {
+        const root = stale()
+        await keepAnalysis(root, 'linux-vps')
+        const dry = await run(root, { options: { trusted: true, dryRun: true } })
+        expect(dry.outcome).toBe('previewed')
+        expect(dry.out).toContain('--max-cores 64 (measured 4)')
+        const again = await run(root, { options: { platform: 'linux', yes: true } })
+        expect(again.outcome).toBe('unchanged')
+        expect(again.out).toContain('--max-cores 64 (measured 4)')
+        const json = await run(root, { options: { platform: 'linux', yes: true, json: true } })
+        expect(JSON.parse(json.out)).toMatchObject({ unchanged: true, provenance: { capacity: { recordedAbove: [expect.objectContaining({ field: 'maxCores' }), expect.anything()] } } })
+      })
+
+      it('says nothing of a cap that is within the machine, equal to it included, and lists none in the JSON', async () => {
+        const root = stale({ maxCores: 4, maxMemoryGb: 7.77, maxDiskGb: 78.24 })
+        await keepAnalysis(root, 'linux-vps')
+        const result = await run(root, { options: { trusted: true, yes: true, json: true } })
+        expect(result.error).toBeUndefined()
+        expect(JSON.parse(result.out).provenance.capacity.recordedAbove).toEqual([])
+        const text = await run(root, { options: { platform: 'linux', dryRun: true } })
+        expect(text.out).not.toMatch(/Warning/)
+      })
+
+      it('says a cap is above when it is only just above: the comparison is exact', async () => {
+        const root = stale({ maxMemoryGb: 7.78, maxDiskGb: 78.25 })
+        await keepAnalysis(root, 'linux-vps')
+        const result = await run(root, { options: { trusted: true, yes: true, json: true } })
+        expect(JSON.parse(result.out).provenance.capacity.recordedAbove).toEqual([
+          { field: 'maxMemoryGb', recorded: 7.78, measured: 7.77 },
+          { field: 'maxDiskGb', recorded: 78.25, measured: 78.24 }
+        ])
+      })
+
+      it('says nothing of a cap that this run sets: a flag within the machine replaces it, and one above is refused as before', async () => {
+        const root = stale()
+        await keepAnalysis(root, 'linux-vps')
+        const lowered = await run(root, { options: { maxCores: '2', maxMemoryGb: '4', maxDiskGb: '50', yes: true, json: true } })
+        expect(lowered.error).toBeUndefined()
+        expect(JSON.parse(lowered.out).provenance.capacity.recordedAbove).toEqual([])
+        const again = project(resources([machine({ platform: 'linux', arch: undefined, commitment: recorded })]))
+        await keepAnalysis(again, 'linux-vps')
+        const above = await run(again, { options: { maxCores: '64', yes: true } })
+        expect(above.error?.exitCode).toBe(1)
+        expect(above.error?.message).toContain('--max-cores 64')
+      })
+
+      it('says nothing of a cap that this run clears', async () => {
+        const root = stale({ maxCores: 64 })
+        await keepAnalysis(root, 'linux-vps')
+        const result = await run(root, { options: { clear: ['max-cores'], yes: true, json: true } })
+        expect(result.error).toBeUndefined()
+        expect(JSON.parse(result.out).provenance.capacity.recordedAbove).toEqual([])
+      })
+
+      it('says nothing when no analysis is kept, when it is of another platform, or when it did not read that size: there is nothing to compare to', async () => {
+        const none = stale()
+        const bare = await run(none, { options: { trusted: true, yes: true, json: true } })
+        expect(JSON.parse(bare.out).provenance.capacity.recordedAbove).toEqual([])
+        expect((await run(none, { options: { platform: 'linux', dryRun: true } })).out).not.toMatch(/Warning/)
+
+        const other = stale()
+        await keepAnalysis(other, 'macos-mini')
+        const elsewhere = await run(other, { options: { trusted: true, yes: true, json: true } })
+        expect(JSON.parse(elsewhere.out).provenance.capacity.recordedAbove).toEqual([])
+
+        const blind = stale()
+        await keepAnalysis(blind, 'linux-vps')
+        await tamper(blind, (analysis) => ({ ...analysis, capacity: { cores: null, memoryGb: 8, diskGb: null } }))
+        const partly = await run(blind, { options: { trusted: true, yes: true, json: true } })
+        expect(JSON.parse(partly.out).provenance.capacity.recordedAbove).toEqual([{ field: 'maxMemoryGb', recorded: 64, measured: 8 }])
+      })
+
+      it('keeps the exit code of the run, whatever it says: the warning never refuses and never writes', async () => {
+        const root = stale()
+        await keepAnalysis(root, 'linux-vps')
+        const before = manifestText(root)
+        const declined = await run(root, { options: { trusted: true }, interactive: true, answer: false })
+        expect(declined.outcome).toBe('declined')
+        expect(declined.out).toContain('Warning')
+        expect(manifestText(root)).toBe(before)
+        const refused = await run(root, { options: { trusted: true } })
+        expect(refused.error?.exitCode).toBe(2)
+      })
     })
 
     it('says nothing about checking when the run sets no cap', async () => {

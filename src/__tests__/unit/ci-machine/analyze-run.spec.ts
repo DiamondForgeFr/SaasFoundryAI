@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, statSync, symlinkSync, writeFileSync, mkdirSync, rmSync } from 'node:fs'
+import { existsSync, readFileSync, statSync, symlinkSync, utimesSync, writeFileSync, mkdirSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 
 import { CiPlacementError } from '../../../ci/placement-record'
@@ -25,6 +25,10 @@ interface Run {
   machine?: FakeMachine
   scenario?: string
   machineOptions?: FakeMachineOptions
+  /** How long a command waits for the lock of the store, in milliseconds (the default is the one of the store). */
+  storeWaitMs?: number
+  /** Runs when the transport is built: the moment the machine is about to be contacted, after every check that precedes it. */
+  atConnection?: () => void
 }
 
 describe('runMachineAnalysis (#1420)', () => {
@@ -58,10 +62,12 @@ describe('runMachineAnalysis (#1420)', () => {
       out: (text) => out.push(text),
       runner: (alias): RemoteRunner => {
         built.push(alias)
+        input.atConnection?.()
         return machine
       },
       now: () => new Date('2026-12-01T10:00:00.000Z'),
-      nonce: () => NONCE
+      nonce: () => NONCE,
+      ...(input.storeWaitMs === undefined ? {} : { storeWaitMs: input.storeWaitMs })
     }
     const result = await runMachineAnalysis({ root, label: input.label, options: input.options }, deps).then(
       (outcome) => ({ outcome, error: undefined as CiPlacementError | undefined }),
@@ -504,6 +510,130 @@ describe('runMachineAnalysis (#1420)', () => {
       expect(result.error?.exitCode).toBe(1)
       expect(result.built).toEqual([])
       expect(readFileSync(target, 'utf8')).toBe('{"v":1,"machines":{}}')
+    })
+  })
+
+  // a login and a whole sampling window are not given back: a store that cannot be written is found out before the machine is contacted, and when it fails
+  // all the same afterwards (another command took the lock, a folder was swapped), the report that was paid for is shown
+  describe('a store that cannot be written', () => {
+    const folderOf = async (root: string) => join((await machineStorePath(root)) as string, '..')
+    const lockOf = async (root: string) => join(await folderOf(root), 'machines.lock')
+    const onPosixIt = POSIX ? it : it.skip
+
+    it('is found out before the machine is contacted: a lock that is a directory refuses the run, exit 1, with nothing built and nothing sent', async () => {
+      const root = project()
+      mkdirSync(await lockOf(root), { recursive: true, mode: 0o700 })
+      const result = await run(root, { label: 'mac-mini', options: { ssh: ALIAS, yes: true } })
+      expect(result.error?.exitCode).toBe(1)
+      expect(result.error?.message).toMatch(/the machine was not contacted/)
+      expect(result.error?.message).toMatch(/machines\.lock is not a lock file/)
+      expect(result.error?.remediation).toMatch(/run the command again|run the analysis again/i)
+      expect(result.built).toEqual([])
+      expect(result.machine.scripts).toEqual([])
+      expect(result.out).toBe('')
+      expect(statSync(await lockOf(root)).isDirectory()).toBe(true)
+      expect(await storeOf(root)).toBeUndefined()
+    })
+
+    it('is found out before the machine is contacted: a lock another command holds refuses the run, exit 1, once the wait is over', async () => {
+      const root = project()
+      mkdirSync(await folderOf(root), { recursive: true, mode: 0o700 })
+      writeFileSync(await lockOf(root), `${process.pid}:somebody-else`, { mode: 0o600 })
+      const result = await run(root, { label: 'mac-mini', options: { ssh: ALIAS, yes: true }, storeWaitMs: 150 })
+      expect(result.error?.exitCode).toBe(1)
+      expect(result.error?.message).toMatch(/the machine was not contacted/)
+      expect(result.error?.message).toMatch(/locked by another command/)
+      expect(result.built).toEqual([])
+      expect(result.machine.scripts).toEqual([])
+      expect(readFileSync(await lockOf(root), 'utf8')).toBe(`${process.pid}:somebody-else`)
+    })
+
+    onPosixIt('is found out before the machine is contacted: a folder of the store that is a link refuses the run too', async () => {
+      const root = project()
+      const folder = await folderOf(root)
+      mkdirSync(join(folder, '..'), { recursive: true, mode: 0o700 })
+      const elsewhere = join(root, 'elsewhere')
+      mkdirSync(elsewhere, { mode: 0o700 })
+      symlinkSync(elsewhere, folder)
+      const result = await run(root, { label: 'mac-mini', options: { ssh: ALIAS, yes: true } })
+      expect(result.error?.exitCode).toBe(1)
+      expect(result.built).toEqual([])
+      expect(existsSync(join(elsewhere, 'machines.lock'))).toBe(false)
+      expect(existsSync(join(elsewhere, 'machines.json'))).toBe(false)
+    })
+
+    it('checks nothing and creates nothing before the consent: a run nobody agreed to leaves no folder and no lock', async () => {
+      const root = project()
+      const result = await run(root, { label: 'mac-mini', options: { ssh: ALIAS } })
+      expect(result.error?.exitCode).toBe(2)
+      expect(existsSync(await folderOf(root))).toBe(false)
+    })
+
+    it('does not stop a run on a lock that was left empty by a command that was killed: it is cleared, and the result is kept', async () => {
+      const root = project()
+      mkdirSync(await folderOf(root), { recursive: true, mode: 0o700 })
+      writeFileSync(await lockOf(root), '', { mode: 0o600 })
+      const old = new Date(Date.now() - 60_000)
+      utimesSync(await lockOf(root), old, old)
+      const result = await run(root, { label: 'mac-mini', options: { ssh: ALIAS, yes: true } })
+      expect(result.error).toBeUndefined()
+      expect(result.built).toEqual([ALIAS])
+      expect((await storeOf(root))?.machines['mac-mini']?.ssh).toBe(ALIAS)
+    })
+
+    it('leaves no lock behind a run that passed the check: the check gives the lock back before it connects', async () => {
+      const root = project()
+      const lock = await lockOf(root)
+      let lockSeenAtConnection: boolean | undefined
+      const result = await run(root, {
+        label: 'mac-mini',
+        options: { ssh: ALIAS, yes: true },
+        atConnection: () => {
+          lockSeenAtConnection = existsSync(lock)
+        }
+      })
+      expect(result.error).toBeUndefined()
+      expect(lockSeenAtConnection).toBe(false)
+      expect(existsSync(lock)).toBe(false)
+    })
+
+    describe('and that fails once the machine was read', () => {
+      // the store was fine at the check; another command then put a directory where the lock goes
+      const breakLock = (lock: string) => () => mkdirSync(lock, { recursive: true, mode: 0o700 })
+
+      it('prints the report anyway, says it was not kept, exits 1, and does not offer a next step that needs it', async () => {
+        const root = project()
+        const result = await run(root, { label: 'mac-mini', options: { ssh: ALIAS, yes: true }, atConnection: breakLock(await lockOf(root)) })
+        expect(result.built).toEqual([ALIAS])
+        expect(result.machine.scripts).toHaveLength(2)
+        expect(result.out).toContain('Analysis of a lent machine (read-only)')
+        expect(result.out).not.toMatch(/To record a commitment/)
+        expect(result.out).not.toMatch(/are kept in the Git directory/)
+        expect(result.out).not.toContain(ALIAS)
+        expect(result.error?.exitCode).toBe(1)
+        expect(result.error?.message).toMatch(/the report is above, but it could not be kept/)
+        expect(result.error?.message).toMatch(/machines\.lock is not a lock file/)
+        expect(result.error?.message).not.toContain(ALIAS)
+        expect(result.error?.remediation).toMatch(/run the analysis again/i)
+        expect(await storeOf(root)).toBeUndefined()
+      })
+
+      it('prints the JSON report anyway, with nothing kept, and exits 1 too', async () => {
+        const root = project()
+        const result = await run(root, { label: 'mac-mini', options: { ssh: ALIAS, yes: true, json: true }, atConnection: breakLock(await lockOf(root)) })
+        expect(result.error?.exitCode).toBe(1)
+        expect(result.error?.message).toMatch(/could not be kept/)
+        const json = JSON.parse(result.out)
+        expect(json).toMatchObject({ label: 'mac-mini', status: 'done', kept: [] })
+        expect(json.hosting).toBeDefined()
+        expect(result.out).not.toContain(ALIAS)
+      })
+
+      it('keeps the lock that was there: nothing of another command is removed', async () => {
+        const root = project()
+        await run(root, { label: 'mac-mini', options: { ssh: ALIAS, yes: true }, atConnection: breakLock(await lockOf(root)) })
+        expect(statSync(await lockOf(root)).isDirectory()).toBe(true)
+      })
     })
   })
 

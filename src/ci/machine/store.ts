@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { lstat, mkdir, open, readFile, rename, unlink } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 
-import { LedgerLockTimeout, withLock } from '../../harness/delegation-ledger'
+import { LedgerLockNotAFile, LedgerLockTimeout, withLock } from '../../harness/delegation-ledger'
 import { resolveGitCommonDir } from '../../harness/git-agent-scope'
 import type { CiArch, CiCommitment } from '../../types'
 import { isObject } from '../config-issue'
@@ -362,32 +362,53 @@ export async function writeMachineStore(path: string, store: MachineStore): Prom
 }
 
 /**
- * Change what is kept for one machine, and nothing about the others. A store that does not hold is refused, and left as it is. The read, the change and the
- * write are made under the exclusive lock of the store, so that commands that run at the same time keep each other's work; a lock that stays taken for
- * `waitMs` is a refusal that says so, and one whose holder is gone is broken.
+ * Run `action` under the exclusive lock of the store, once its folders are known to be folders. Why the lock could not be had is a `MachineStoreError` that
+ * says it and what to do about it (`prefix` opens the message: what the command did not do): the lock is held by another command (wait a moment), or what
+ * stands at the place of the lock is not a file (a directory, a link: no wait frees it, and it is not this module's to remove).
  */
-export async function updateMachineLocal(path: string, label: string, change: (current: MachineLocal | undefined) => MachineLocal, options: { waitMs?: number } = {}): Promise<void> {
+async function underStoreLock<T>(path: string, prefix: string, waitMs: number, action: () => Promise<T>): Promise<T> {
   // the lock is a file of the folder of the store: a folder that is a link is refused before anything is created in it
   const folders = await foldersProblem(path)
-  if (folders !== undefined && folders !== 'missing') throw new MachineStoreError(`nothing was kept: ${folders.problem}`)
+  if (folders !== undefined && folders !== 'missing') throw new MachineStoreError(`${prefix}${folders.problem}`)
   try {
-    await withLock(
-      dirname(path),
-      async () => {
-        const reading = await readMachineStore(path)
-        if (!reading.ok) throw new MachineStoreError(`nothing was kept: ${reading.problem}`)
-        const machines = { ...reading.store.machines, [machineKey(label)]: change(machineLocalOf(reading.store, label)) }
-        await writeMachineStore(path, { v: MACHINE_STORE_VERSION, machines })
-      },
-      MACHINE_STORE_LOCK,
-      options.waitMs ?? MACHINE_STORE_LOCK_WAIT_MS
-    )
+    return await withLock(dirname(path), action, MACHINE_STORE_LOCK, waitMs)
   } catch (error) {
-    if (error instanceof LedgerLockTimeout) {
+    if (error instanceof LedgerLockNotAFile) {
       throw new MachineStoreError(
-        'nothing was kept: the store of the machines is locked by another command of this clone (one is running, or was stopped a moment ago). Run the command again in a moment.'
+        `${prefix}${MACHINE_STORE_LOCK} is not a lock file: it is ${error.found}, in the ${MACHINE_STORE_DIR} folder of the saasfoundry folder of the Git directory of this clone. Remove it, then run the command again.`
       )
+    }
+    if (error instanceof LedgerLockTimeout) {
+      throw new MachineStoreError(`${prefix}the store of the machines is locked by another command of this clone (one is running, or was stopped a moment ago). Run the command again in a moment.`)
     }
     throw error
   }
+}
+
+/**
+ * Change what is kept for one machine, and nothing about the others. A store that does not hold is refused, and left as it is. The read, the change and the
+ * write are made under the exclusive lock of the store, so that commands that run at the same time keep each other's work; a lock that stays taken for
+ * `waitMs` is a refusal that says so, one whose holder is gone is broken, and one that is not a file is refused at once.
+ */
+export async function updateMachineLocal(path: string, label: string, change: (current: MachineLocal | undefined) => MachineLocal, options: { waitMs?: number } = {}): Promise<void> {
+  await underStoreLock(path, 'nothing was kept: ', options.waitMs ?? MACHINE_STORE_LOCK_WAIT_MS, async () => {
+    const reading = await readMachineStore(path)
+    if (!reading.ok) throw new MachineStoreError(`nothing was kept: ${reading.problem}`)
+    const machines = { ...reading.store.machines, [machineKey(label)]: change(machineLocalOf(reading.store, label)) }
+    await writeMachineStore(path, { v: MACHINE_STORE_VERSION, machines })
+  })
+}
+
+/**
+ * Whether a change of the store would be written, found out without making one: the folders are folders, the lock can be taken (and is given back at once),
+ * and the file, if there is one, holds. A command that reads a machine for a long time calls it before it connects, so that a store that cannot be written
+ * costs the developer a message and not a login and a whole sampling window. The change itself is still made under the lock, later and by `updateMachineLocal`:
+ * a lock another command takes in between is its own refusal there, never a lost update. A refusal says what is wrong and carries no prefix: the caller says
+ * what it did not do.
+ */
+export async function checkMachineStoreWritable(path: string, options: { waitMs?: number } = {}): Promise<void> {
+  await underStoreLock(path, '', options.waitMs ?? MACHINE_STORE_LOCK_WAIT_MS, async () => {
+    const reading = await readMachineStore(path)
+    if (!reading.ok) throw new MachineStoreError(reading.problem)
+  })
 }

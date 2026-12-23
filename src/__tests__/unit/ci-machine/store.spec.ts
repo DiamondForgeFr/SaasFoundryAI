@@ -1,4 +1,4 @@
-import { chmodSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 
@@ -9,6 +9,7 @@ import {
   MACHINE_STORE_LOCK,
   MACHINE_STORE_VERSION,
   MachineStoreError,
+  checkMachineStoreWritable,
   checkSiteUrl,
   machineLocalOf,
   machineStorePath,
@@ -287,6 +288,74 @@ describe('the clone-local store of the machines (#1420)', () => {
     })
   })
 
+  // what a command that reads a machine for minutes asks before it connects: would the result be kept? It changes nothing and holds nothing.
+  describe('whether it can be written', () => {
+    const lockOf = () => join(dirname(path), MACHINE_STORE_LOCK)
+    const onPosix = POSIX ? it : it.skip
+
+    it('says yes for a clone that kept nothing yet, and leaves no file and no lock in the folder it made', async () => {
+      await checkMachineStoreWritable(path)
+      expect(readdirSync(dirname(path))).toEqual([])
+      expect(() => statSync(path)).toThrow()
+    })
+
+    it('says yes for a store that holds, and leaves it as it is', async () => {
+      await writeMachineStore(path, store())
+      const before = readFileSync(path, 'utf8')
+      await checkMachineStoreWritable(path)
+      expect(readFileSync(path, 'utf8')).toBe(before)
+      expect(readdirSync(dirname(path))).toEqual([MACHINE_STORE_FILE])
+    })
+
+    it('clears a lock whose holder is gone, as a change does', async () => {
+      mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
+      writeFileSync(lockOf(), `${GONE_PID}:abandoned`, { mode: 0o600 })
+      await checkMachineStoreWritable(path)
+      expect(readdirSync(dirname(path))).toEqual([])
+    })
+
+    it('refuses a lock that is a directory, at once, and says what it is and what to do', async () => {
+      mkdirSync(lockOf(), { recursive: true, mode: 0o700 })
+      const started = Date.now()
+      const error = await checkMachineStoreWritable(path).catch((caught: Error) => caught)
+      expect(error).toBeInstanceOf(MachineStoreError)
+      expect((error as Error).message).toMatch(/^machines\.lock is not a lock file: it is a directory/)
+      expect((error as Error).message).toMatch(/Remove it/)
+      expect(Date.now() - started).toBeLessThan(2500)
+      expect(statSync(lockOf()).isDirectory()).toBe(true)
+    })
+
+    it('refuses a lock another command holds once the wait is over, and takes nothing from it', async () => {
+      mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
+      writeFileSync(lockOf(), `${process.pid}:somebody-else`, { mode: 0o600 })
+      const error = await checkMachineStoreWritable(path, { waitMs: 150 }).catch((caught: Error) => caught)
+      expect(error).toBeInstanceOf(MachineStoreError)
+      expect((error as Error).message).toMatch(/^the store of the machines is locked by another command/)
+      expect(readFileSync(lockOf(), 'utf8')).toBe(`${process.pid}:somebody-else`)
+    })
+
+    onPosix('refuses a folder of the store that is a link, and creates nothing through it', async () => {
+      const elsewhere = join(sandbox.root, 'elsewhere')
+      mkdirSync(elsewhere, { mode: 0o700 })
+      mkdirSync(dirname(dirname(path)), { recursive: true, mode: 0o700 })
+      symlinkSync(elsewhere, dirname(path))
+      const error = await checkMachineStoreWritable(path).catch((caught: Error) => caught)
+      expect(error).toBeInstanceOf(MachineStoreError)
+      expect((error as Error).message).toMatch(/is a link or not a folder/)
+      expect(readdirSync(elsewhere)).toEqual([])
+    })
+
+    it('refuses a store that does not hold, and leaves it as it is', async () => {
+      mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
+      writeFileSync(path, 'not json', { mode: 0o600 })
+      const error = await checkMachineStoreWritable(path).catch((caught: Error) => caught)
+      expect(error).toBeInstanceOf(MachineStoreError)
+      expect((error as Error).message).toMatch(/not valid JSON/)
+      expect(readFileSync(path, 'utf8')).toBe('not json')
+      expect(readdirSync(dirname(path))).toEqual([MACHINE_STORE_FILE])
+    })
+  })
+
   describe('several commands at once', () => {
     it('keeps every update when many run together: the read and the write of one are not interleaved with another', async () => {
       const labels = Array.from({ length: 24 }, (_unused, index) => `box-${index}`)
@@ -341,6 +410,75 @@ describe('the clone-local store of the machines (#1420)', () => {
       expect((error as Error).message).toMatch(/locked by another command/)
       expect(readFileSync(lock, 'utf8')).toBe(`${process.pid}:somebody-else`)
       expect(() => statSync(path)).toThrow()
+    })
+
+    describe('a lock that is not a held lock', () => {
+      const lockOf = () => join(dirname(path), MACHINE_STORE_LOCK)
+      const caught = async (waitMs?: number) => {
+        const started = Date.now()
+        const error = await updateMachineLocal(path, 'mac-mini', () => ({ ssh: ALIAS }), waitMs === undefined ? {} : { waitMs }).then(
+          () => undefined,
+          (thrown: Error) => thrown
+        )
+        return { error, elapsedMs: Date.now() - started }
+      }
+
+      it('clears an empty lock that is older than a few seconds, and goes on: its holder was killed before it wrote its token', async () => {
+        mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
+        writeFileSync(lockOf(), '', { mode: 0o600 })
+        const old = new Date(Date.now() - 60_000)
+        utimesSync(lockOf(), old, old)
+        const { error, elapsedMs } = await caught(2000)
+        expect(error).toBeUndefined()
+        expect(elapsedMs).toBeLessThan(1500)
+        expect(JSON.parse(readFileSync(path, 'utf8')).machines['mac-mini'].ssh).toBe(ALIAS)
+        expect(readdirSync(dirname(path))).toEqual([MACHINE_STORE_FILE])
+      })
+
+      it('waits for an empty lock that is a moment old, then says the store is locked: its holder may be about to write its token', async () => {
+        mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
+        writeFileSync(lockOf(), '', { mode: 0o600 })
+        const { error, elapsedMs } = await caught(200)
+        expect(error).toBeInstanceOf(MachineStoreError)
+        expect((error as Error).message).toMatch(/locked by another command/)
+        expect(elapsedMs).toBeGreaterThanOrEqual(190)
+        expect(readFileSync(lockOf(), 'utf8')).toBe('')
+      })
+
+      it('says at once, without waiting, that a lock which is a directory is not a lock file, and what to do', async () => {
+        mkdirSync(lockOf(), { recursive: true, mode: 0o700 })
+        const { error, elapsedMs } = await caught()
+        expect(error).toBeInstanceOf(MachineStoreError)
+        const message = (error as Error).message
+        expect(message).toMatch(/^nothing was kept: /)
+        expect(message).toMatch(/machines\.lock is not a lock file/)
+        expect(message).toMatch(/directory/)
+        expect(message).toMatch(/remove it/i)
+        expect(message).not.toMatch(/locked by another command/)
+        expect(elapsedMs).toBeLessThan(2500)
+        expect(statSync(lockOf()).isDirectory()).toBe(true)
+        expect(() => statSync(path)).toThrow()
+      })
+
+      const onPosix = POSIX ? it : it.skip
+      onPosix('says the same of a link that points nowhere, and leaves the link as it is', async () => {
+        mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
+        symlinkSync(join(dirname(path), 'nowhere'), lockOf())
+        const { error, elapsedMs } = await caught()
+        expect(error).toBeInstanceOf(MachineStoreError)
+        expect((error as Error).message).toMatch(/machines\.lock is not a lock file/)
+        expect((error as Error).message).toMatch(/link/)
+        expect(elapsedMs).toBeLessThan(2500)
+        expect(lstatSync(lockOf()).isSymbolicLink()).toBe(true)
+        expect(() => statSync(path)).toThrow()
+      })
+
+      it('never echoes the place of the lock outside the clone: it names the file and the folder, not an absolute path', async () => {
+        mkdirSync(lockOf(), { recursive: true, mode: 0o700 })
+        const { error } = await caught()
+        expect((error as Error).message).not.toContain(sandbox.root)
+        expect((error as Error).message).not.toContain(sandbox.gitDir)
+      })
     })
   })
 

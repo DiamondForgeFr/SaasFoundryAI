@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 
@@ -170,6 +170,37 @@ describe('sf ci machine through the compiled CLI (#1420)', () => {
       for (const label of labels) expect(stored[label].ssh).toBe(ALIAS)
       expect(readdirSync(dirname(storePath()))).toEqual(['machines.json'])
       expect(manifest()).not.toContain(ALIAS)
+    })
+
+    // a store that cannot be written costs a login and a whole sampling window if it is found out after them: it is found out before
+    it('refuses before it logs in, exit 1, when the lock of the store is a directory: ssh is never started, and the message says what to do', () => {
+      mkdirSync(join(dirname(storePath()), 'machines.lock'), { recursive: true, mode: 0o700 })
+      const run = sf('analyze', 'mac-mini', '--ssh', ALIAS, '--yes', '--window', '1')
+
+      expect(run.status).toBe(1)
+      expect(run.stderr).toMatch(/the machine was not contacted/)
+      expect(run.stderr).toMatch(/machines\.lock is not a lock file: it is a directory/)
+      expect(run.stderr).toMatch(/Remove it/)
+      expect(fake.calls()).toEqual([])
+      expect(run.stdout).toBe('')
+      expect(statSync(join(dirname(storePath()), 'machines.lock')).isDirectory()).toBe(true)
+      expect(existsSync(storePath())).toBe(false)
+      expect(everythingSaid(run)).not.toContain(ALIAS)
+      expect(everythingSaid(run)).not.toContain(dir)
+    })
+
+    it('goes on when the lock of the store was left empty by a command that was killed: it is cleared, and the result is kept', () => {
+      const folder = dirname(storePath())
+      mkdirSync(folder, { recursive: true, mode: 0o700 })
+      const lock = join(folder, 'machines.lock')
+      writeFileSync(lock, '', { mode: 0o600 })
+      const old = new Date(Date.now() - 60_000)
+      utimesSync(lock, old, old)
+      const run = sf('analyze', 'mac-mini', '--ssh', ALIAS, '--yes', '--window', '1')
+
+      expect(run.status).toBe(0)
+      expect(JSON.parse(readFileSync(storePath(), 'utf8')).machines['mac-mini'].ssh).toBe(ALIAS)
+      expect(readdirSync(folder)).toEqual(['machines.json'])
     })
 
     it('refuses an argument that nobody asked for, exit 1, and starts nothing: a flag after "--" is not a flag that was not seen', () => {
@@ -361,6 +392,25 @@ describe('sf ci machine through the compiled CLI (#1420)', () => {
       expect(from.stdout).toMatch(/memory\s+1 GB\s+passed with a flag/)
       const none = sf('commit', 'other', '--platform', 'linux', '--max-cores', '2', '--dry-run')
       expect(none.stdout).toMatch(/were not checked against the machine: no analysis of this machine is kept in this clone/)
+    })
+
+    // a cap recorded before the machine was measured is not refused when a run does not touch it: it is warned of, in the text and in the JSON
+    it('warns of a cap that is already recorded and above what the machine has, though the run does not touch it, and exits 0', () => {
+      fake = machine({ scenario: 'linux-vps' })
+      expect(sf('commit', 'vps', '--platform', 'linux', '--max-cores', '64', '--yes').status).toBe(0)
+      expect(sf('analyze', 'vps', '--ssh', ALIAS, '--yes', '--window', '1').status).toBe(0)
+
+      const text = sf('commit', 'vps', '--trusted', '--dry-run')
+      expect(text.status).toBe(0)
+      expect(text.stdout).toMatch(/Warning: a cap already recorded for this machine is above what the analysis of \d{4}-\d{2}-\d{2} measured on it: --max-cores 64 \(measured 4\)\./)
+      const json = sf('commit', 'vps', '--trusted', '--dry-run', '--json')
+      expect(json.status).toBe(0)
+      expect(JSON.parse(json.stdout).provenance.capacity.recordedAbove).toEqual([{ field: 'maxCores', recorded: 64, measured: 4 }])
+
+      const written = sf('commit', 'vps', '--trusted', '--yes')
+      expect(written.status).toBe(0)
+      expect(written.stdout).toMatch(/Warning: a cap already recorded/)
+      expect(JSON.parse(manifest()).ci.resources.machines[0].commitment.maxCores).toBe(64)
     })
 
     it('clears a recorded value only when it is told to, shows it going, and writes it once validated', () => {

@@ -5,7 +5,7 @@ import { checkMachineLabel, checkSshAlias, openMachineStore } from './command-su
 import { IDENTIFY_PROBE, plannedCommands } from './probes'
 import type { RemoteRunner } from './remote'
 import { planSampling, type SamplingPlan } from './sampling'
-import { MachineStoreError, machineLocalOf, storedAnalysisOf, updateMachineLocal } from './store'
+import { MachineStoreError, checkMachineStoreWritable, machineLocalOf, storedAnalysisOf, updateMachineLocal } from './store'
 
 /**
  * `sf ci machine analyze <label>` (#1420, FR-CIP-006, AC-1): with the developer's consent, reads a lent machine over SSH, with the read-only commands of
@@ -42,6 +42,8 @@ export interface MachineAnalyzeDeps {
   runner(alias: string): RemoteRunner
   now?(): Date
   nonce?(): string
+  /** How long a change of the store waits for the lock of another command, in milliseconds. Absent: what the store says. */
+  storeWaitMs?: number
 }
 
 export type MachineAnalyzeOutcome = 'analyzed' | 'interrupted' | 'previewed' | 'declined'
@@ -198,6 +200,19 @@ export async function runMachineAnalysis(params: { root: string; label: string; 
     by = 'prompt'
   }
 
+  // The login and the sampling window are not given back: a store that cannot be written is found out now, with the machine untouched, and not once the
+  // report is in hand. The consent is given by now (nothing was created before it), and this takes the lock of the store and gives it back at once.
+  const storeWait = deps.storeWaitMs === undefined ? {} : { waitMs: deps.storeWaitMs }
+  try {
+    await checkMachineStoreWritable(path, storeWait)
+  } catch (error) {
+    throw new CiPlacementError(
+      `the store of the machines cannot be written, so the machine was not contacted: ${error instanceof MachineStoreError ? error.message : 'the store could not be reached.'}`,
+      1,
+      'Fix what the message says, then run the command again. Nothing was contacted and nothing was changed.'
+    )
+  }
+
   let outcome: AnalysisOutcome
   try {
     outcome = await analyzeMachine({ consent: { given: true, by }, runner: () => deps.runner(alias), windowMinutes: plan.windowMinutes, ...(deps.nonce === undefined ? {} : { nonce: deps.nonce }) })
@@ -215,9 +230,10 @@ export async function runMachineAnalysis(params: { root: string; label: string; 
   let keptError: string | undefined
   try {
     const at = (deps.now ?? (() => new Date()))()
-    await updateMachineLocal(path, label, (current) => ({ ...current, ssh: alias, analysis: storedAnalysisOf(reported, at) }))
+    await updateMachineLocal(path, label, (current) => ({ ...current, ssh: alias, analysis: storedAnalysisOf(reported, at) }), storeWait)
   } catch (error) {
-    keptError = error instanceof MachineStoreError ? error.message : 'the store could not be written.'
+    // the message of the store opens with "nothing was kept: ", which the sentence of the report already says
+    keptError = error instanceof MachineStoreError ? error.message.replace(/^nothing was kept: /, '') : 'the store could not be written.'
   }
 
   if (options.json) {

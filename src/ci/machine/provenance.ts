@@ -40,6 +40,15 @@ export interface AnalysisFacts {
 /** The caps that are compared to what the machine has. */
 export type CapField = 'maxCores' | 'maxMemoryGb' | 'maxDiskGb'
 
+/** A cap already recorded, that this run leaves as it is and that is above what the machine has. */
+export interface RecordedCapAbove {
+  field: CapField
+  /** The cap in the manifest. */
+  recorded: number
+  /** What the analysis measured of the same size. */
+  measured: number
+}
+
 export interface CapacityFacts {
   /** What the analysis measured, when it is the analysis of this platform; `null` when there is none to compare to. */
   measured: MachineCapacity | null
@@ -47,6 +56,11 @@ export interface CapacityFacts {
   analysisAt: string | null
   /** The caps that this run sets, that were compared to the machine and hold. */
   checked: CapField[]
+  /**
+   * The caps that are already recorded, that this run does not touch and that are above what the machine has. A warning and never a refusal: this run did not
+   * set them, and a developer who only changes a window must not be stopped by a value that was recorded before the machine was measured.
+   */
+  recordedAbove: RecordedCapAbove[]
   /** The caps that this run sets, that could not be compared, and why. */
   notChecked: Array<{ field: CapField; reason: string }>
 }
@@ -157,10 +171,19 @@ export interface CapCheck {
  * Compare the caps this run sets to what the analysis kept measured on this machine. A cap is a promise to stay under what the machine has, so one above it
  * is refused (the machine's own readings are never the thing that sets a cap: they only bound it). With no analysis, one of another platform, or one that did
  * not read the size, there is nothing to compare to: the cap is let through and said not to have been checked.
+ *
+ * The caps already recorded that this run leaves alone (`recorded`) are held against the same measure, but only to be warned of, never refused.
  */
-export function checkCaps(input: { settings: Partial<Record<CapField, CapSetting>>; analysis: StoredAnalysis | undefined; platform: CiPlatform; label: string }): CapCheck {
+export function checkCaps(input: {
+  settings: Partial<Record<CapField, CapSetting>>
+  recorded?: Partial<Record<CapField, number>>
+  analysis: StoredAnalysis | undefined
+  platform: CiPlatform
+  label: string
+}): CapCheck {
   const { settings, analysis, platform, label } = input
-  const facts: CapacityFacts = { measured: null, analysisAt: null, checked: [], notChecked: [] }
+  const recorded = input.recorded ?? {}
+  const facts: CapacityFacts = { measured: null, analysisAt: null, checked: [], recordedAbove: [], notChecked: [] }
   const set = CAP_FIELDS.filter((field) => settings[field] !== undefined)
   if (analysis === undefined) {
     facts.notChecked = set.map((field) => ({ field, reason: 'no analysis of this machine is kept in this clone' }))
@@ -192,7 +215,24 @@ export function checkCaps(input: { settings: Partial<Record<CapField, CapSetting
     }
     facts.checked.push(field)
   }
+  for (const field of CAP_FIELDS) {
+    const value = recorded[field]
+    const measured = analysis.capacity[CAP_NAMES[field].measure]
+    if (settings[field] === undefined && value !== undefined && measured !== null && value > measured) facts.recordedAbove.push({ field, recorded: value, measured })
+  }
   return { facts }
+}
+
+/** The warning for the caps already recorded that are above what the machine has. Empty when there is none. */
+export function recordedAboveLines(facts: CapacityFacts, label: string): string[] {
+  const { recordedAbove, analysisAt } = facts
+  if (recordedAbove.length === 0 || analysisAt === null) return []
+  const one = recordedAbove.length === 1
+  const items = recordedAbove.map(({ field, recorded, measured }) => `${CAP_NAMES[field].flag} ${recorded} (measured ${measured})`).join(', ')
+  return [
+    `Warning: ${one ? 'a cap already recorded for this machine is' : 'caps already recorded for this machine are'} above what the analysis of ${dateOf(analysisAt)} measured on it: ${items}. ` +
+      `This run leaves ${one ? 'it' : 'them'} as ${one ? 'it is' : 'they are'} and refuses nothing: a cap is a promise to stay under what the machine has, so lower ${one ? 'it' : 'them'} with the same flag, or run sf ci machine analyze ${label} again if the machine changed.`
+  ]
 }
 
 /** The note that says which caps were not compared to the machine, and why. Empty when every cap of this run was, or none was set. */

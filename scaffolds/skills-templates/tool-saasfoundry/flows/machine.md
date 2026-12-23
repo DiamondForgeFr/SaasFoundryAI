@@ -24,7 +24,7 @@ in `sf ci resources list` is recorded, so answer from that.
    them (`commit` says the terms before anything else). Then ask the report's questions (who else it serves, which sites the CI must not slow down and past what response time, whether secrets may go
    there). The proposal is a starting point; an interrupted analysis is run again, not committed.
 5. `sf ci machine commit <label> --from-analysis [flags] --dry-run`, the answers as flags (`--max-cores`, `--max-memory-gb`, `--max-disk-gb`, `--window "mon-fri 20:00-07:00"`, `--timezone`,
-   `--protect blog:800`, `--site-url blog=<address>` which stays in the clone). Show the change and where each value comes from. A cap above what the analysis measured is refused. A recorded value goes
+   `--protect blog:800`, `--site-url blog=<address>` which stays in the clone). Show the change and where each value comes from. A cap above what the analysis measured is refused; a recorded one that the run does not touch is warned of. A recorded value goes
    only through `--clear <key>`, shown like any change. `--trusted` is theirs to say, never yours.
 6. On their validation, the same command with `--yes`. It writes the label and the commitment, nothing else, and moves no work: `sf ci placement`, `sf ci policy set` and `sf ci generate` are separate
    decisions.
