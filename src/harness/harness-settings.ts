@@ -132,7 +132,10 @@ export const HARNESS_ASK_COMMANDS: readonly string[] = [
   ...LINE_ENTRY_POINTS.map((entry) => `Bash(${entry} ci policy set*)`),
   // The CI definitions are written from that placement (#1419): `sf ci generate` rewrites the GitHub workflow, so it asks on the same terms, whatever its flags.
   // The guard hook refuses a real run to a delegated agent and lets `--dry-run` through (`tool-call-guard.ts`).
-  ...LINE_ENTRY_POINTS.map((entry) => `Bash(${entry} ci generate*)`)
+  ...LINE_ENTRY_POINTS.map((entry) => `Bash(${entry} ci generate*)`),
+  // A machine the developer lends (#1420): `sf ci machine analyze` logs in to it over SSH and `sf ci machine commit` records what its owner commits of it, so
+  // each asks on the same terms, whatever its flags. The guard hook refuses a real run of either to a delegated agent and lets `--dry-run` through.
+  ...LINE_ENTRY_POINTS.flatMap((entry) => [`Bash(${entry} ci machine analyze*)`, `Bash(${entry} ci machine commit*)`])
 ]
 
 /**

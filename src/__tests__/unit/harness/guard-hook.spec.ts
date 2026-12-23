@@ -260,7 +260,7 @@ describe('the guard commands v1.4.0 shipped (#1387)', () => {
 
   it('differs from today command only by the pairs the filter learned, and by what it matches them against (#1478)', () => {
     const today = withTheFilterOfV150(CLAUDE_GUARD_COMMAND).replace(
-      "|*'security'*'scan'*|*'security'*'declare'*|*'workflow'*'line'*|*'ci'*'policy'*|*'ci'*'generate'*" + FULL_RUN_FILTER + LINE_REWRITE_FILTER,
+      "|*'security'*'scan'*|*'security'*'declare'*|*'workflow'*'line'*|*'ci'*'policy'*|*'ci'*'generate'*|*'ci'*'machine'*" + FULL_RUN_FILTER + LINE_REWRITE_FILTER,
       ''
     )
     expect(today).toBe(V1_4_0_GUARD_COMMANDS[0])
@@ -297,7 +297,10 @@ describe('the guard commands v1.5.0 shipped (#1438)', () => {
   })
 
   it('differs from today command only by the pairs the filter learned, and by what it matches the pairs against (#1478)', () => {
-    const today = withTheFilterOfV150(CLAUDE_GUARD_COMMAND).replace("|*'workflow'*'line'*|*'ci'*'policy'*|*'ci'*'generate'*" + FULL_RUN_FILTER + LINE_REWRITE_FILTER, '')
+    const today = withTheFilterOfV150(CLAUDE_GUARD_COMMAND).replace(
+      "|*'workflow'*'line'*|*'ci'*'policy'*|*'ci'*'generate'*|*'ci'*'machine'*" + FULL_RUN_FILTER + LINE_REWRITE_FILTER,
+      ''
+    )
     expect(today).toBe(V1_5_0_GUARD_COMMANDS[0])
   })
 })
@@ -324,6 +327,20 @@ describe('the filter of the hook line lets through every call the guard refuses 
       'node bin/sf.js ci policy set fixed github --yes'
     ],
     'ci-generate': ['sf ci generate', 'sf ci generate --json', 'sf ci -- generate', 'npx saasfoundryai ci generate', 'node bin/sf.js ci generate'],
+    'ci-machine-analyze': [
+      'sf ci machine analyze mac-mini --ssh builder --yes',
+      'sf ci -- machine analyze mac-mini --yes',
+      'sf ci machine -- analyze mac-mini --yes',
+      'npx saasfoundryai ci machine analyze mac-mini --yes',
+      'node bin/sf.js ci machine analyze mac-mini --yes'
+    ],
+    'ci-machine-commit': [
+      'sf ci machine commit mac-mini --from-analysis --yes',
+      'sf ci -- machine commit mac-mini --yes',
+      'sf ci machine -- commit mac-mini --yes',
+      'npx saasfoundryai ci machine commit mac-mini --yes',
+      'node bin/sf.js ci machine commit mac-mini --yes'
+    ],
     'queue-limit': ['sf ci queue limit 9', 'sf ci -- queue limit default', 'sf ci queue -- limit 4', 'npx saasfoundryai ci queue limit 4', 'node bin/sf.js ci queue limit 4'],
     'full-test-run': [
       'npm test',
@@ -502,6 +519,21 @@ describe('the filter of the hook line lets through every call the guard refuses 
     expect(reachesTheGuard('sf ci generate')).toBe(true)
     expect(reachesTheGuard('sf ci generate --dry-run')).toBe(true)
     for (const command of ['sf ci placement', 'sf ci resources list', 'sf ci queue status', 'sf generate types']) expect(reachesTheGuard(command)).toBe(false)
+  })
+
+  // #1420 — `sf ci machine analyze` logs in to a lent machine and `sf ci machine commit` records what its owner commits, on the same terms
+  it('names the pair of words of the lent machine rule, in that order, and leaves for the commands that only read', () => {
+    expect(CLAUDE_GUARD_COMMAND).toContain("*'ci'*'machine'*")
+    expect(CODEX_GUARD_COMMAND).toContain("*'ci'*'machine'*")
+    for (const command of ['sf ci machine analyze mac-mini --dry-run', 'sf ci machine commit mac-mini --dry-run', 'sf ci machine --help']) expect(reachesTheGuard(command)).toBe(true)
+    for (const command of ['sf ci placement', 'sf ci resources list', 'sf ci queue status', 'sf ci report']) expect(reachesTheGuard(command)).toBe(false)
+  })
+
+  it('lets a dry run of the lent machine commands through to the guard, which allows it to an agent', () => {
+    for (const command of ['sf ci machine analyze mac-mini --dry-run', 'sf ci machine commit mac-mini --from-analysis --dry-run']) {
+      expect(reachesTheGuard(command)).toBe(true)
+      expect(guard(command)).toBeUndefined()
+    }
   })
 
   it('lets a dry run of the CI policy through to the guard, which allows it to an agent', () => {
