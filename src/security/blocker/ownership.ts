@@ -8,7 +8,8 @@ import { globMatcher } from './text'
  * Whose is a blocking advisory: the pull request's own, or shared (#1522, AC-3 and AC-4).
  *
  * An advisory is the pull request's **own** when a dependency file the diff changes could bring its package or module: the lockfile or the manifest of
- * its directory, a workspace's manifest, the `go.mod` of its module, a file the project declares as a dependency file (`security.scan.dependencyfiles`).
+ * its directory, a workspace's manifest, any file under the directory of its Go module and any file Go compiles or builds with anywhere in the repository (a
+ * `replace` or a `use` can point a module at any directory), a file the project declares as a dependency file (`security.scan.dependencyfiles`).
  * It is **shared** only when the diff changes none of them. The test is on files, not on the package: a pull request that adds a dependency whose own
  * dependency is the vulnerable one changes a manifest and a lockfile and never names the vulnerable package, so a test on the package would call that
  * advisory shared. Files catch the transitive change, and a rename (both names of the file are looked at). The price is paid on the safe side: a pull
@@ -25,8 +26,10 @@ import { globMatcher } from './text'
 const NPM_FILES = new Set(['package.json', 'package-lock.json', 'npm-shrinkwrap.json'])
 /** The files that decide what npm, or another package manager, resolves for every directory below them. */
 const NPM_WIDE = new Set(['.npmrc', '.yarnrc', '.yarnrc.yml', 'yarn.lock', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', '.pnpmfile.cjs', '.pnpmfile.mjs', 'bun.lock', 'bun.lockb'])
-/** The files that decide what a Go module builds against, in its own directory and in every directory above it. */
-const GO_FILES = new Set(['go.mod', 'go.sum', 'go.work', 'go.work.sum'])
+/** The files that drive a Go build, wherever they are in the repository: a `replace` or a `use` can point a module at any directory. */
+export const GO_FILES = new Set(['go.mod', 'go.sum', 'go.work', 'go.work.sum'])
+/** The extensions of the files the Go toolchain compiles (Go, assembly, cgo and its C, C++, Objective-C and object files), compared in lower case. */
+export const GO_EXTENSIONS = new Set(['.go', '.s', '.c', '.cc', '.cpp', '.cxx', '.h', '.hh', '.hpp', '.m', '.syso'])
 /** The lockfiles an npm advisory can be compared in. */
 const NPM_LOCKFILES = new Set(['package-lock.json', 'npm-shrinkwrap.json'])
 
@@ -75,8 +78,10 @@ function brings(path: string, advisory: BlockingAdvisory, workspaces: readonly s
   // A Go finding is blocking when the code calls the vulnerable function, so a pull request that only adds code calling it (in the module, or in a
   // directory under it, a generated file included) is what makes it blocking, with no dependency file changed. Any file under the module is the module's.
   if (isInside(path, advisory.location)) return true
-  // a go.mod, go.sum or go.work in the module's directory or above it decides what the module builds against (the root go.mod says which Go the standard library is judged against)
-  return GO_FILES.has(name) && isAncestorOrSelf(directory, advisory.location)
+  // A module also builds code that is not under it: a `replace ... => ../lib`, or a `use` of a go.work, points it at any directory of the repository, and the
+  // diff does not say which. So a file Go compiles, or one that drives its build, changed anywhere is the module's too: broad when the repository holds several
+  // independent modules, and safe. A rename counts under both names (`paths` holds both).
+  return GO_EXTENSIONS.has(posix.extname(name).toLowerCase()) || GO_FILES.has(name.toLowerCase()) || (name.toLowerCase() === 'modules.txt' && posix.basename(directory).toLowerCase() === 'vendor')
 }
 
 /**

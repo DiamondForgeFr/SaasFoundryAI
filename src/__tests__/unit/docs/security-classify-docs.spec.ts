@@ -4,7 +4,7 @@ import { resolve } from 'node:path'
 import { classifyBlocker } from '../../../security/blocker/classify'
 import { ADVISORY_REASONS, CLASSIFY_VERSION, NOT_CLASSIFIED_REASONS, NOT_SCAN_REASONS, SHARED_ADVISORY_REASONS, VERDICT_SENTENCES, VERDICTS } from '../../../security/blocker/contract'
 import { ARTIFACT_MAX_BYTES, DIFF_MAX_FILES } from '../../../security/blocker/forge'
-import { OWN_FILES_LIMIT } from '../../../security/blocker/ownership'
+import { GO_EXTENSIONS, GO_FILES, OWN_FILES_LIMIT } from '../../../security/blocker/ownership'
 import { REPORT_MAX_BLOCKING, REPORT_MAX_BYTES } from '../../../security/blocker/report'
 import { LOCKFILE_MAX_BYTES, LOCKFILE_MAX_ENTRIES } from '../../../security/blocker/npm-lockfile'
 import { blockedReport, finding, HEAD, lockfile, lockPackage, MERGE_BASE, scenario } from '../../helpers/blocker-forge'
@@ -98,6 +98,17 @@ describe('sf security classify in the documentation (#1522)', () => {
       expect(section).toContain('`lockfileVersion`')
       expect(section).toContain('`security.scan.dependencyfiles`')
       expect(section).toContain('`.github/`')
+    })
+
+    it('says which Go files make a Go advisory own anywhere in the repository, as the code has them, and that it is too broad and safe', () => {
+      const go = section
+      for (const extension of GO_EXTENSIONS) expect([extension, go.includes(`\`${extension}\``)]).toEqual([extension, true])
+      for (const name of GO_FILES) expect([name, go.includes(`\`${name}\``)]).toEqual([name, true])
+      expect(go).toContain('`vendor/modules.txt`')
+      expect(go).toContain('`replace`')
+      expect(go).toContain('`use`')
+      // the old way out, listing the replaced directory, is no longer what the page asks
+      expect(section).not.toMatch(/list that directory|listez ce dossier/)
     })
 
     it('documents the answer of a command that cannot be used: its version key, and its error key', () => {

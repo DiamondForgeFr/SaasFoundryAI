@@ -39,18 +39,63 @@ describe('a Go advisory (review of #1541, 1)', () => {
     for (const file of ['go.mod', 'go.sum', 'go.work', 'go.work.sum']) expect([file, (await ask({ files: [file], report: goReport() })).answer.verdict]).toEqual([file, 'own'])
   })
 
-  it('stays shared when nothing under the module, and no go file above it, changes', async () => {
-    const { answer } = await ask({ files: ['web/src/app.ts', 'api2/handler.go', 'docs/api/readme.md', 'other/go.mod'], report: goReport() })
-    expect(answer).toMatchObject({ verdict: 'shared', counts: { blocking: 1, own: 0, shared: 1 } })
+  // Second review of #1541. A module builds code that is not under it: the go.mod of `api` says `replace example.com/lib => ../lib`, and the code that calls the
+  // vulnerable function is in `lib`. The diff names `lib/calls.go` and nothing of `api`.
+  it('is own when the module replaces a module outside its directory and the diff only changes a Go file of that directory (replace => ../lib)', async () => {
+    const { answer, forge } = await ask({ files: ['lib/calls.go'], report: goReport('api') })
+    expect(answer).toMatchObject({ verdict: 'own', classified: true, counts: { blocking: 1, own: 1, shared: 0 } })
+    expect(answer.own[0]).toMatchObject({ id: 'GO-2026-0001', reason: 'dependency-file-changed', files: ['lib/calls.go'] })
+    expect(reads(forge)).toEqual([])
   })
 
-  it('splits a Go advisory of the module that changes from one of another module', async () => {
-    const report = blockedReport([
-      finding({ id: 'GO-api', ecosystem: 'go', location: 'api', package: 'a', version: 'v1.0.0' }),
-      finding({ id: 'GO-svc', ecosystem: 'go', location: 'svc', package: 'b', version: 'v1.0.0' })
-    ])
-    const { answer } = await ask({ files: ['api/handler.go'], report })
-    expect([answer.verdict, ids(answer.own), ids(answer.shared)]).toEqual(['split', ['GO-api'], ['GO-svc']])
+  it('is own when a go.work uses a module outside the advisory’s directory and the diff only changes a file of that module (use ../lib), or a go.work.sum', async () => {
+    // `use ./api` and `use ./libs/util`: the advisory is in `api`, the diff is in `libs/util`, a directory the advisory does not name
+    expect((await ask({ files: ['libs/util/util.go'], report: goReport('api') })).answer.verdict).toBe('own')
+    // another module of the same workspace: its code is built into this one
+    const report = blockedReport([finding({ id: 'GO-svc-b', ecosystem: 'go', location: 'svc/b', package: 'golang.org/x/net', version: 'v0.20.0' })])
+    expect((await ask({ files: ['svc/a/lib.go'], report })).answer.verdict).toBe('own')
+    expect((await ask({ files: ['svc/a/go.mod', 'svc/a/go.sum'], report })).answer.verdict).toBe('own')
+    expect((await ask({ files: ['tools/go.work.sum'], report })).answer.verdict).toBe('own')
+    expect((await ask({ files: ['third_party/vendor/modules.txt'], report: goReport('api') })).answer.verdict).toBe('own')
+  })
+
+  it('is own when the diff only changes a file cgo compiles, anywhere: C, C++, Objective-C, assembly, a header or an object file', async () => {
+    for (const file of [
+      'lib/native.c',
+      'lib/native.h',
+      'lib/asm_amd64.s',
+      'lib/asm_amd64.S',
+      'lib/native.cc',
+      'lib/native.cpp',
+      'lib/native.cxx',
+      'lib/native.hh',
+      'lib/native.hpp',
+      'lib/native.m',
+      'lib/native.syso'
+    ]) {
+      const { answer } = await ask({ files: ['web/src/app.ts', file], report: goReport('api') })
+      expect([file, answer.verdict, answer.own[0]?.files]).toEqual([file, 'own', [file]])
+    }
+  })
+
+  it('compares the extensions without regard to case, and a rename under both names', async () => {
+    expect((await ask({ files: ['LIB/CALLS.GO'], report: goReport('api') })).answer.verdict).toBe('own')
+    expect((await ask({ files: ['lib/Native.C'], report: goReport('api') })).answer.verdict).toBe('own')
+    expect((await ask({ files: [{ path: 'docs/moved.txt', previous: 'lib/calls.go' }], report: goReport('api') })).answer.verdict).toBe('own')
+    expect((await ask({ files: [{ path: 'lib/calls.go', previous: 'docs/moved.txt' }], report: goReport('api') })).answer.verdict).toBe('own')
+  })
+
+  it('stays shared when the diff changes nothing Go compiles or builds with, wherever it is: a TypeScript file, a document, a sibling directory of the same prefix', async () => {
+    const { answer } = await ask({ files: ['web/src/app.ts', 'lib/readme.md', 'docs/api/readme.md', 'api2/Makefile', 'lib/notes.go.md', 'other/modules.txt'], report: goReport() })
+    expect(answer).toMatchObject({ verdict: 'shared', counts: { blocking: 1, own: 0, shared: 1 } })
+    // a lone .ts file, the case the reviewer reproduced
+    expect((await ask({ files: ['web/src/app.ts'], report: goReport('api') })).answer.verdict).toBe('shared')
+  })
+
+  it('splits a Go advisory from an npm one: the Go code that changes is the Go advisory’s, not the npm one’s', async () => {
+    const report = blockedReport([finding({ id: 'GO-api', ecosystem: 'go', location: 'api', package: 'a', version: 'v1.0.0' }), finding({ id: 'GHSA-web', location: 'web' })])
+    const { answer } = await ask({ files: ['lib/calls.go'], report })
+    expect([answer.verdict, ids(answer.own), ids(answer.shared)]).toEqual(['split', ['GO-api'], ['GHSA-web']])
   })
 })
 
