@@ -80,18 +80,28 @@ function templateWorkflowCliPath(): string {
   return path.join(skillsTemplatesPath, 'workflow', 'workflow-cli.sh')
 }
 
-/** What workflow-cli.sh reads of a declaration: the version it knows and the core commands it asks for before its guards. */
+/**
+ * What workflow-cli.sh reads of a declaration: the version it knows, the core commands it asks for before its guards, and the ones
+ * every move of a ticket reads (`update-status` asks for them whatever the target: with one of them missing, no ticket can move).
+ */
 export interface ContractReader {
   version: number
   core: string[]
+  everyMove: string[]
 }
 
-/** Read `WF_CONTRACT_VERSION` and `WF_CORE_COMMANDS` out of a workflow-cli.sh, as text. `undefined` when it holds neither. */
+const wordsOf = (list: string): string[] => list.trim().split(/\s+/).filter(Boolean)
+
+/**
+ * Read `WF_CONTRACT_VERSION`, `WF_CORE_COMMANDS` and `WF_EVERY_MOVE_COMMANDS` out of a workflow-cli.sh, as text. `undefined` when it
+ * holds no version or no core. A script with no such list claims no move to be impossible: `everyMove` is empty.
+ */
 export function readContractReader(source: string): ContractReader | undefined {
   const version = /^WF_CONTRACT_VERSION=(\d+)\s*$/m.exec(source)
   const core = /^WF_CORE_COMMANDS=\(([^)]*)\)/m.exec(source)
   if (!version || !core) return undefined
-  return { version: Number(version[1]), core: core[1].trim().split(/\s+/).filter(Boolean) }
+  const everyMove = /^WF_EVERY_MOVE_COMMANDS=\(([^)]*)\)/m.exec(source)
+  return { version: Number(version[1]), core: wordsOf(core[1]), everyMove: everyMove ? wordsOf(everyMove[1]) : [] }
 }
 
 /** The reader that applies to a project: its own workflow-cli.sh when that one reads a contract, else the one this CLI ships. */
@@ -122,8 +132,11 @@ export function staticDeclarationOf(source: string): unknown {
 
 const isNames = (value: unknown): value is string[] => Array.isArray(value) && value.every((name) => typeof name === 'string')
 
-/** What the reader makes of a declaration: the verdicts of `load_adapter_contract` (`invalid`) and what `require_adapter_commands` would refuse (`missing`). */
-export function judgeDeclaration(declaration: unknown, reader: ContractReader): { invalid: string } | { missing: string[] } {
+/**
+ * What the reader makes of a declaration: the verdicts of `load_adapter_contract` (`invalid`) and what `require_adapter_commands` would
+ * refuse (`missing`), with the ones of them that every move of a ticket reads (`blocking`).
+ */
+export function judgeDeclaration(declaration: unknown, reader: ContractReader): { invalid: string } | { missing: string[]; blocking: string[] } {
   if (typeof declaration !== 'object' || declaration === null || Array.isArray(declaration)) {
     return { invalid: 'what it declares is not a JSON object' }
   }
@@ -139,7 +152,8 @@ export function judgeDeclaration(declaration: unknown, reader: ContractReader): 
     return { invalid: '`optional` is not an object whose values are lists of command names' }
   }
   const declared = new Set([...commands, ...Object.values(groups).flat()])
-  return { missing: reader.core.filter((command) => !declared.has(command)) }
+  const missing = reader.core.filter((command) => !declared.has(command))
+  return { missing, blocking: missing.filter((command) => reader.everyMove.includes(command)) }
 }
 
 export type BoardAdapterStanding =
@@ -149,8 +163,11 @@ export type BoardAdapterStanding =
   | { state: 'unverified' }
   /** Declares a contract the workflow script refuses whole (another version, a shape it cannot read). */
   | { state: 'invalid'; why: string }
-  /** Declares a contract without some core command: the commands whose guards read it are refused, naming it. */
-  | { state: 'incomplete'; missing: string[] }
+  /**
+   * Declares a contract without some core command: the commands whose guards read it are refused, naming it. `blocking` holds the
+   * missing ones that every move of a ticket reads: when it is not empty, no ticket can move.
+   */
+  | { state: 'incomplete'; missing: string[]; blocking: string[] }
   /** The GitHub adapter of a project refreshed in part: no declaration, and the scripts take it to implement everything. */
   | { state: 'legacy' }
   /** An installed adapter with no declaration although this CLI ships one: the scripts refuse every ticket command. */
@@ -180,5 +197,5 @@ export function judgeInstalledAdapter(tool: string, installed: string | undefine
   if (declaration === undefined || reader === undefined) return { state: 'unverified' }
   const verdict = judgeDeclaration(declaration, reader)
   if ('invalid' in verdict) return { state: 'invalid', why: verdict.invalid }
-  return verdict.missing.length > 0 ? { state: 'incomplete', missing: verdict.missing } : { state: 'ok' }
+  return verdict.missing.length > 0 ? { state: 'incomplete', missing: verdict.missing, blocking: verdict.blocking } : { state: 'ok' }
 }

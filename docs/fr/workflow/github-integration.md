@@ -498,10 +498,13 @@ et les gardes laissaient passer une lecture échouée pour que l'absence de rés
 pas. Désormais :
 
 - un adaptateur qui ne déclare aucun contrat, ou un contrat d'une autre version ou d'une autre forme, est **refusé en bloc, avec le code `2`**, en nommant l'outil et ce qui ne va pas. Rien ne lui est
-  envoyé et aucune garde ne lit à travers lui ;
+  envoyé et aucune garde ne lit à travers lui. « Ne déclare aucun contrat » veut dire pas de commande `capabilities` (elle sort en erreur, ou n'imprime rien) ; un adaptateur qui y répond par quelque
+  chose qui n'est pas un contrat (du texte qui n'est pas du JSON, une autre version, une forme que le script ne sait pas lire) est refusé lui aussi, quel que soit l'outil ;
 - un adaptateur qui déclare son contrat mais n'a pas une commande du **socle** est refusé **commande par commande**, avec le code `2`, en nommant la commande manquante : le passage d'un ticket dont
   une garde aurait lu à travers cette commande est refusé (`The 'jira' adapter does not declare 'get-labels', which update-status reads through`), alors qu'une simple lecture comme `status`, qui ne la
-  lit pas, continue de répondre. Une garde n'est jamais sautée parce qu'une commande manque : le passage s'arrête à la place ;
+  lit pas, continue de répondre. Une garde n'est jamais sautée parce qu'une commande manque : le passage s'arrête à la place. Il en va de même pour la base d'un ticket, que l'on trouve par ses labels
+  : sans `get-labels`, `base-branch` et `create-pr` (sauf si vous donnez `--base`) sont refusés au lieu d'être dirigés vers la branche de travail, et `ticket-facts` sans `get-ticket` dit que l'outil
+  ne sait pas faire, et non qu'une lecture a échoué ;
 - une commande que l'adaptateur ne déclare pas (une commande de ticket, un jalon, un label, un marqueur ui, une commande de pull request) sort en `2`, pour elle seule, et dit que l'adaptateur ne
   l'implémente pas (`The 'jira' adapter does not implement milestones yet`) ;
 - une commande que l'adaptateur déclare et qui échoue, parce que vous êtes hors ligne ou que l'API a répondu une erreur, se comporte comme avant : les gardes interactives laissent passer, les chemins
@@ -521,6 +524,11 @@ Les codes de sortie sont dans `.claude/docs/exit-codes.md` (section « Board ada
 Un adaptateur `github-projects` antérieur au contrat (une copie que vous avez modifiée, gardée à côté de son fichier `.saasfoundry.new`) n'a pas de `capabilities`. Il continue de fonctionner :
 `workflow-cli.sh` considère qu'il implémente ce qu'on lui demandait avant le contrat, et le dit une fois par exécution sur stderr. `sf status` le signale. Lancez `sf update` et fusionnez le fichier
 `.saasfoundry.new` pour faire disparaître les deux. C'est le seul adaptateur toléré sans déclaration : tout autre qui n'en déclare aucune est refusé en bloc, et `sf status` le signale comme un échec.
+Un adaptateur qui a la commande et imprime quelque chose qui n'est pas un contrat n'est pas ce cas : il a prétendu avoir un contrat, donc le script comme `sf status` le refusent.
+
+`sf status` signale aussi comme un échec, et non comme un avertissement, un projet dont l'adaptateur n'a pas une commande que tout passage de ticket lit (`update-status`, `status` ou `get-labels`) :
+aucun ticket ne peut bouger. Une commande que seuls certains passages lisent (`get-issue-type`, `get-parent`, `list-incomplete-children`) reste un avertissement, puisque les autres passages
+fonctionnent.
 
 :::
 
