@@ -21,7 +21,9 @@
  * The report, the artifact, the diff and every field in them are data written by whoever opened the pull request or by a program they changed. The
  * command reads each with a bound and a strict shape, executes nothing, takes no path from them, and answers `not-classified` whenever anything is
  * missing, cut, too large, inconsistent or of a shape it does not know: **never `shared`**. An advisory is `shared` only when the diff changes no
- * dependency file that could bring it.
+ * dependency file that could bring it, or, for an npm lockfile the diff changes, when the lockfile of the merge base is compared with the one of the head and
+ * holds the package as it is now (same version, same place, same flags, same `resolved` and `integrity`, reached from the same workspaces). Whatever cannot
+ * be compared is `own`.
  */
 
 /** The version of the answer. */
@@ -61,6 +63,7 @@ export const NOT_CLASSIFIED_REASONS = [
   'run-not-for-head',
   // the report
   'no-report',
+  'report-not-for-attempt',
   'report-expired',
   'report-too-large',
   'report-unreadable',
@@ -69,13 +72,29 @@ export const NOT_CLASSIFIED_REASONS = [
   'no-blocking-advisory',
   // the diff
   'diff-truncated',
-  'scan-changed'
+  'scan-changed',
+  'declaration-changed',
+  'declaration-unverified'
 ] as const
 export type NotClassifiedReason = (typeof NOT_CLASSIFIED_REASONS)[number]
 
-/** Why an advisory is the pull request's own, or shared. */
-export const ADVISORY_REASONS = ['dependency-file-changed', 'no-dependency-file-changed'] as const
+/**
+ * Why an advisory is the pull request's own, or shared: the rule that decided. It is stable: a reader can tell a file that was only seen to change from a
+ * lockfile that was compared.
+ *
+ * - `dependency-file-changed` (own): a dependency file of the diff could bring it (the file rule), and no comparison applies: a Go module, a declared
+ *   dependency file, a file other than the lockfile and the manifests, a lockfile that is not in the diff;
+ * - `lockfile-entry-changed` (own): the lockfile was compared with the one of the merge base, and the package is not there as it is now;
+ * - `lockfile-not-compared` (own): the lockfile is in the diff but could not be compared (no version, file missing, lockfile version 1, unreadable, too
+ *   large, a failed read), which is the safe answer;
+ * - `lockfile-entry-unchanged` (shared): the lockfile is in the diff, and the package is in it, as it was at the merge base;
+ * - `no-dependency-file-changed` (shared): the diff changes none of the files that could bring it.
+ */
+export const ADVISORY_REASONS = ['dependency-file-changed', 'lockfile-entry-changed', 'lockfile-not-compared', 'lockfile-entry-unchanged', 'no-dependency-file-changed'] as const
 export type AdvisoryReason = (typeof ADVISORY_REASONS)[number]
+
+/** The reasons of an advisory that is shared: every other one is the pull request's own. */
+export const SHARED_ADVISORY_REASONS: readonly AdvisoryReason[] = ['lockfile-entry-unchanged', 'no-dependency-file-changed']
 
 /** One blocking advisory of the report, as much of it as a reader of the answer needs. */
 export interface BlockingAdvisory {
@@ -121,6 +140,12 @@ export interface ClassifyAnswer {
   counts: { blocking: number; own: number; shared: number }
 }
 
+/** What `--json` prints, with exit code 1, when the command cannot be used (no manifest, a `--pr` or a `--check` that is not valid): the version is there too, so that a reader of the stream needs no other way to know what it is reading. */
+export interface ClassifyFailure {
+  securityClassifyVersion: typeof CLASSIFY_VERSION
+  error: string
+}
+
 /** What each reason says, in a sentence this command wrote. */
 export const REASON_SENTENCES: Readonly<Record<NotScanReason | NotClassifiedReason, string>> = {
   'no-scan-declared': 'The project declares no dependency scan (security.scan in .saasfoundry.json).',
@@ -143,6 +168,7 @@ export const REASON_SENTENCES: Readonly<Record<NotScanReason | NotClassifiedReas
   'not-an-actions-job': 'The check is not a GitHub Actions job, so it has no run and no report.',
   'run-not-for-head': "The run of the check is not for the pull request's head commit.",
   'no-report': 'The run left no report artifact.',
+  'report-not-for-attempt': 'The report artifacts of the run are not from the attempt that produced the failing check.',
   'report-expired': 'The report artifact of the run has expired.',
   'report-too-large': 'The report artifact is larger than this command reads.',
   'report-unreadable': 'The report artifact does not hold the report file, or cannot be opened.',
@@ -150,7 +176,9 @@ export const REASON_SENTENCES: Readonly<Record<NotScanReason | NotClassifiedReas
   'scanner-input-failure': 'The scan could not give a verdict (scanner-input-failure): its report names no advisory to classify.',
   'no-blocking-advisory': 'The report holds no blocking advisory, so the check is red for another reason.',
   'diff-truncated': "The pull request's diff is longer than GitHub lists: a dependency file could be missing from it.",
-  'scan-changed': 'The pull request changes the workflow that ran the scan, so its report cannot be trusted.'
+  'scan-changed': 'The pull request changes the workflow, the npm configuration or another file the scan runs from, so its report cannot be trusted.',
+  'declaration-changed': 'The pull request changes the declaration of the scan (security.scan in .saasfoundry.json), so the declaration cannot be trusted.',
+  'declaration-unverified': 'The pull request changes .saasfoundry.json and the declaration of the scan could not be compared with the one before the change.'
 }
 
 /** What the agent does with each verdict, in a sentence. */

@@ -2,11 +2,12 @@ import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 
 import { classifyBlocker } from '../../../security/blocker/classify'
-import { ADVISORY_REASONS, CLASSIFY_VERSION, NOT_CLASSIFIED_REASONS, NOT_SCAN_REASONS, VERDICT_SENTENCES, VERDICTS } from '../../../security/blocker/contract'
+import { ADVISORY_REASONS, CLASSIFY_VERSION, NOT_CLASSIFIED_REASONS, NOT_SCAN_REASONS, SHARED_ADVISORY_REASONS, VERDICT_SENTENCES, VERDICTS } from '../../../security/blocker/contract'
 import { ARTIFACT_MAX_BYTES, DIFF_MAX_FILES } from '../../../security/blocker/forge'
 import { OWN_FILES_LIMIT } from '../../../security/blocker/ownership'
 import { REPORT_MAX_BLOCKING, REPORT_MAX_BYTES } from '../../../security/blocker/report'
-import { blockedReport, finding, scenario } from '../../helpers/blocker-forge'
+import { LOCKFILE_MAX_BYTES, LOCKFILE_MAX_ENTRIES } from '../../../security/blocker/npm-lockfile'
+import { blockedReport, finding, HEAD, lockfile, lockPackage, MERGE_BASE, scenario } from '../../helpers/blocker-forge'
 
 // #1522 (FR-WORKFLOW-09) — `sf security classify` is documented where a person looks for it, in English and in French. The tickets that read its JSON (#1523 to #1526)
 // rely on the page: a verdict, a reason or a key that the code gives and the page does not say is a contract nobody can read. The page and the code cannot disagree
@@ -78,8 +79,31 @@ describe('sf security classify in the documentation (#1522)', () => {
       expect(reasonRows.filter((row) => !known.has(row))).toEqual([])
     })
 
-    it('names both reasons an advisory is own or shared', () => {
-      for (const reason of ADVISORY_REASONS) expect([reason, section.includes(`\`${reason}\``)]).toEqual([reason, true])
+    it('names every reason an advisory is own or shared, in the table of the rules', () => {
+      for (const reason of ADVISORY_REASONS) expect([reason, section.includes(`| \`${reason}\``)]).toEqual([reason, true])
+    })
+
+    it('says which advisory reasons are shared: the ones the code answers shared for, and no other', () => {
+      const rows = [...section.matchAll(/^\| `((?:[a-z]+-)+[a-z]+)` +\| (own|shared|propre|partagé) +\|/gm)].map((match) => [match[1], match[2]])
+      expect(rows.map(([reason]) => reason)).toEqual([...ADVISORY_REASONS])
+      for (const [reason, whose] of rows) expect([reason, /shared|partagé/.test(whose)]).toEqual([reason, SHARED_ADVISORY_REASONS.includes(reason as (typeof ADVISORY_REASONS)[number])])
+    })
+
+    it('says the limits of the comparison of a lockfile, and what is compared', () => {
+      expect(LOCKFILE_MAX_BYTES / 1024 / 1024).toBe(8)
+      expect(LOCKFILE_MAX_ENTRIES).toBe(100000)
+      expect(section).toContain('100000')
+      expect(section).toContain('`package-lock.json`')
+      expect(section).toContain('`npm-shrinkwrap.json`')
+      expect(section).toContain('`lockfileVersion`')
+      expect(section).toContain('`security.scan.dependencyfiles`')
+      expect(section).toContain('`.github/`')
+    })
+
+    it('documents the answer of a command that cannot be used: its version key, and its error key', () => {
+      const codes = sectionOf(section, exitCodes)
+      expect(codes).toContain('{ "securityClassifyVersion": 1, "error":')
+      expect(codes).toContain('Error:')
     })
 
     it('says the version, and the exit codes', () => {
@@ -109,9 +133,19 @@ describe('sf security classify in the documentation (#1522)', () => {
 
     it('shows an example that has the shape of a real answer: the keys, their order, the sentence of the code, and counts that add up', async () => {
       const example = jsonBlock(sectionOf(section, answer)) as Record<string, unknown> & { own: Array<Record<string, unknown>>; shared: Array<Record<string, unknown>>; counts: Record<string, number> }
-      const forge = scenario({ files: ['web/package-lock.json'], report: blockedReport([finding({ id: 'A', location: 'web' }), finding({ id: 'B', location: 'api' })]) })
+      // the lockfile of `web` is compared with the one of the merge base, where the package was not: the advisory is own because it was compared; `api` is untouched
+      const forge = scenario({
+        files: ['web/package-lock.json'],
+        report: blockedReport([finding({ id: 'A', location: 'web' }), finding({ id: 'B', location: 'api' })]),
+        contents: {
+          [`${MERGE_BASE}:web/package-lock.json`]: lockfile(Object.fromEntries([lockPackage('left-pad', '1.0.0')])),
+          [`${HEAD}:web/package-lock.json`]: lockfile(Object.fromEntries([lockPackage('lodash', '4.17.20'), lockPackage('left-pad', '1.0.0')]))
+        }
+      })
       const real = await classifyBlocker(forge.input, { gh: forge.gh })
       expect(real.verdict).toBe('split')
+      expect(real.own[0].reason).toBe('lockfile-entry-changed')
+      expect(real.shared[0].reason).toBe('no-dependency-file-changed')
       expect(Object.keys(example)).toEqual(Object.keys(real))
       expect(example.securityClassifyVersion).toBe(CLASSIFY_VERSION)
       expect(example.verdict).toBe(real.verdict)

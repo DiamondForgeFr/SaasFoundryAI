@@ -3,8 +3,9 @@ import { execFile } from 'node:child_process'
 import type { GithubRepository } from '../../lines/protection'
 
 /**
- * What `sf security classify` reads from GitHub (#1522): the pull request, the checks of its head commit, the run of the failing one, the artifacts of the
- * run and the files of the diff. Nothing is written: every call is a `GET` of `gh api`, run with an argument list (no shell), on the repository the `origin`
+ * What `sf security classify` reads from GitHub (#1522): the pull request, the checks of its head commit, the run of the failing one and its job (for the
+ * attempt), the artifacts of the run, the files of the diff, and, when the diff changes the declaration or an npm lockfile, the merge base of the pull request
+ * and that file at a commit. Nothing is written: every call is a `GET` of `gh api`, run with an argument list (no shell), on the repository the `origin`
  * remote names and on its host, with no prompt. The repository, a URL and an account are never printed, and neither is a line of what `gh` said: a failure is
  * told by what it is (`ForgeFailure`), in words this file chose.
  */
@@ -92,6 +93,8 @@ const malformed = (): never => {
 export interface PullRequestFacts {
   open: boolean
   headSha: string
+  /** The tip of the branch the pull request goes into, when GitHub last computed the pull request: the merge base is found from it. */
+  baseSha: string
   /** The head is in a repository other than the one the pull request goes into (or in none: a deleted fork). */
   fork: boolean
   base: string
@@ -105,11 +108,13 @@ export async function readPullRequest(gh: GhApi, repository: GithubRepository, n
   if (!isRecord(head) || !isRecord(base) || (body.state !== 'open' && body.state !== 'closed')) return malformed()
   const headSha = asString(head.sha, 64)
   const baseRef = asString(base.ref, 255)
+  const baseSha = asString(base.sha, 64)
   const changedFiles = asCount(body.changed_files)
   const baseRepository = isRecord(base.repo) ? asString(base.repo.full_name, 200) : undefined
-  if (headSha === undefined || !SHA.test(headSha) || baseRef === undefined || changedFiles === undefined || baseRepository === undefined) return malformed()
+  if (headSha === undefined || !SHA.test(headSha) || baseSha === undefined || !SHA.test(baseSha) || baseRef === undefined || changedFiles === undefined || baseRepository === undefined)
+    return malformed()
   const headRepository = isRecord(head.repo) ? asString(head.repo.full_name, 200) : undefined
-  return { open: body.state === 'open', headSha, fork: headRepository === undefined || headRepository.toLowerCase() !== baseRepository.toLowerCase(), base: baseRef, changedFiles }
+  return { open: body.state === 'open', headSha, baseSha, fork: headRepository === undefined || headRepository.toLowerCase() !== baseRepository.toLowerCase(), base: baseRef, changedFiles }
 }
 
 export interface CheckRun {
@@ -118,10 +123,12 @@ export interface CheckRun {
   conclusion: string | null
   /** The run of GitHub Actions the check is a job of, when the check is one. */
   runId: number | null
+  /** The job of that run, when the address names it. */
+  jobId: number | null
 }
 
-/** The run a check run's `details_url` names, when it is a job of GitHub Actions of this very repository. Any other address is no run. */
-export function runOfUrl(url: unknown, repository: GithubRepository): number | null {
+/** The run, and the job, a check run's `details_url` names, when it is a job of GitHub Actions of this very repository. Any other address is no run. */
+export function jobOfUrl(url: unknown, repository: GithubRepository): { runId: number; jobId: number | null } | null {
   if (typeof url !== 'string' || url.length > 500) return null
   let parsed: URL
   try {
@@ -130,10 +137,13 @@ export function runOfUrl(url: unknown, repository: GithubRepository): number | n
     return null
   }
   if (parsed.protocol !== 'https:' || parsed.hostname.toLowerCase() !== repository.host.toLowerCase() || parsed.username !== '' || parsed.password !== '' || parsed.port !== '') return null
-  const match = /^\/([^/]+)\/([^/]+)\/actions\/runs\/(\d{1,15})(?:\/job\/\d{1,15})?\/?$/.exec(parsed.pathname)
+  const match = /^\/([^/]+)\/([^/]+)\/actions\/runs\/(\d{1,15})(?:\/job\/(\d{1,15}))?\/?$/.exec(parsed.pathname)
   if (match === null || match[1].toLowerCase() !== repository.owner.toLowerCase() || match[2].toLowerCase() !== repository.repo.toLowerCase()) return null
-  return Number(match[3])
+  return { runId: Number(match[3]), jobId: match[4] === undefined ? null : Number(match[4]) }
 }
+
+/** The run a check run's `details_url` names. */
+export const runOfUrl = (url: unknown, repository: GithubRepository): number | null => jobOfUrl(url, repository)?.runId ?? null
 
 /** The latest check run of each name on a commit. */
 export async function readCheckRuns(gh: GhApi, repository: GithubRepository, sha: string): Promise<CheckRun[]> {
@@ -148,7 +158,8 @@ export async function readCheckRuns(gh: GhApi, repository: GithubRepository, sha
       const name = asString(entry.name, 500)
       const status = asString(entry.status, 40)
       if (name === undefined || status === undefined) return malformed()
-      runs.push({ name, status, conclusion: asString(entry.conclusion, 40) ?? null, runId: runOfUrl(entry.details_url, repository) })
+      const job = jobOfUrl(entry.details_url, repository)
+      runs.push({ name, status, conclusion: asString(entry.conclusion, 40) ?? null, runId: job?.runId ?? null, jobId: job?.jobId ?? null })
     }
     if (entries.length < PAGE_SIZE || runs.length >= total) return runs
   }
@@ -164,17 +175,89 @@ export interface WorkflowRun {
   /** The workflow file, as `.github/workflows/<file>`. */
   path: string
   event: string
+  /** The number of the run in its workflow (`github.run_number`): the artifact of the harness's scan carries it in its name. */
+  runNumber: number
+  /** The latest attempt of the run (`github.run_attempt`). */
+  runAttempt: number
 }
 
 export async function readRun(gh: GhApi, repository: GithubRepository, id: number): Promise<WorkflowRun> {
   const body = await getJson(gh, repository, `actions/runs/${id}`)
   const headSha = asString(body.head_sha, 64)
   const workflow = asString(body.name, 500)
-  if (asCount(body.id) !== id || headSha === undefined || !SHA.test(headSha) || workflow === undefined) return malformed()
+  const runNumber = asCount(body.run_number)
+  const runAttempt = asCount(body.run_attempt)
+  if (asCount(body.id) !== id || headSha === undefined || !SHA.test(headSha) || workflow === undefined || runNumber === undefined || runAttempt === undefined || runAttempt < 1) return malformed()
   // the workflow file: a run that does not say which one ran it cannot be told from one that ran a file the pull request changed
   const path = asString(body.path, 500)
   if (path === undefined || path === '') return malformed()
-  return { id, workflow, headSha, path: path.replace(/@.*$/, ''), event: asString(body.event, 60) ?? '' }
+  return { id, workflow, headSha, path: path.replace(/@.*$/, ''), event: asString(body.event, 60) ?? '', runNumber, runAttempt }
+}
+
+/** The attempt of the run that a job (a check run of Actions) belongs to: a re-run gives a new attempt, and the check of an older one is not the one of the newest. */
+export async function readJobAttempt(gh: GhApi, repository: GithubRepository, jobId: number, runId: number): Promise<number> {
+  const body = await getJson(gh, repository, `actions/jobs/${jobId}`)
+  const attempt = asCount(body.run_attempt)
+  if (asCount(body.id) !== jobId || asCount(body.run_id) !== runId || attempt === undefined || attempt < 1) return malformed()
+  return attempt
+}
+
+/** The commit the branch of the pull request and the pull request itself have in common: the diff of the pull request is the change from there to its head. */
+export async function readMergeBase(gh: GhApi, repository: GithubRepository, baseSha: string, headSha: string): Promise<string> {
+  const body = await getJson(gh, repository, `compare/${baseSha}...${headSha}?per_page=1&page=1`)
+  const commit = body.merge_base_commit
+  const sha = isRecord(commit) ? asString(commit.sha, 64) : undefined
+  if (sha === undefined || !SHA.test(sha)) return malformed()
+  return sha
+}
+
+export type FileRead = { ok: true; data: Buffer } | { ok: false; reason: 'unreadable' | 'too-large' | 'missing' }
+
+const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/
+
+function decodeFile(content: unknown, size: number): Buffer | undefined {
+  if (typeof content !== 'string') return undefined
+  const text = content.replace(/\s+/g, '')
+  if (!BASE64.test(text)) return undefined
+  const data = Buffer.from(text, 'base64')
+  return data.length === size ? data : undefined
+}
+
+/**
+ * A file of the repository at a commit, whole or not at all: `missing` when the commit has no such file, `too-large` over `maxBytes`, `unreadable` for anything
+ * else that is not a file of the size GitHub says. The path is a path of the repository (no `.`, `..` or empty segment), each segment is encoded, and the
+ * commit is a full commit id.
+ */
+export async function readFileAt(gh: GhApi, repository: GithubRepository, path: string, commit: string, maxBytes: number): Promise<FileRead> {
+  const segments = path.split('/')
+  if (!SHA.test(commit) || segments.some((segment) => segment === '' || segment === '.' || segment === '..' || segment.length > 255)) return { ok: false, reason: 'unreadable' }
+  let meta: Record<string, unknown>
+  try {
+    meta = await getJson(gh, repository, `contents/${segments.map(encodeURIComponent).join('/')}?ref=${commit}`)
+  } catch (error) {
+    if (error instanceof ForgeFailure && error.kind === 'not-found') return { ok: false, reason: 'missing' }
+    throw error
+  }
+  const size = asCount(meta.size)
+  if (meta.type !== 'file' || size === undefined) return { ok: false, reason: 'unreadable' }
+  if (size > maxBytes) return { ok: false, reason: 'too-large' }
+  if (size === 0) return { ok: true, data: Buffer.alloc(0) }
+  // the contents of a file over 1 MB are not in this answer: the blob is
+  let data = meta.encoding === 'base64' ? decodeFile(meta.content, size) : undefined
+  if (data === undefined) {
+    const sha = asString(meta.sha, 64)
+    if (sha === undefined || !SHA.test(sha)) return { ok: false, reason: 'unreadable' }
+    let blob: Record<string, unknown>
+    try {
+      blob = await getJson(gh, repository, `git/blobs/${sha}`)
+    } catch (error) {
+      // a file whose blob GitHub does not have is a file that cannot be read
+      if (error instanceof ForgeFailure && error.kind === 'not-found') return { ok: false, reason: 'unreadable' }
+      throw error
+    }
+    data = blob.encoding === 'base64' && asCount(blob.size) === size ? decodeFile(blob.content, size) : undefined
+  }
+  return data === undefined ? { ok: false, reason: 'unreadable' } : { ok: true, data }
 }
 
 export interface RunArtifact {

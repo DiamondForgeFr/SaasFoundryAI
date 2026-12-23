@@ -119,6 +119,46 @@ describe('sf security classify, the command (#1522)', () => {
     expect(forge.calls).toEqual([])
   })
 
+  it('says which version of the answer it belongs to when --json fails, so a reader of the stream needs no other way to know what it reads (review of #1541, 6)', async () => {
+    await manifest({ security: { scan: harnessScanDeclaration() } })
+    await run({ pr: 'abc', check: 'Dependency security / Dependency security', json: true })
+    expect(JSON.parse(stdout)).toEqual({ securityClassifyVersion: 1, error: expect.stringContaining('--pr takes the number of a pull request') })
+    expect(Object.keys(JSON.parse(stdout))).toEqual(['securityClassifyVersion', 'error'])
+    expect(process.exitCode).toBe(1)
+    // an empty check, and no manifest: the same shape
+    for (const options of [
+      { pr: '12', check: '  ', json: true },
+      { pr: '12', check: 'x'.repeat(501), json: true }
+    ]) {
+      stdout = ''
+      await run(options)
+      expect(JSON.parse(stdout)).toEqual({ securityClassifyVersion: 1, error: expect.stringContaining('--check takes the name of a check') })
+    }
+    // without --json the failure is a line on the error stream, and the answer stream stays empty
+    stdout = ''
+    errorSpy.mockClear()
+    await run({ pr: 'abc', check: 'x' })
+    expect(stdout).toBe('')
+    expect(errorSpy.mock.calls.flat().join('\n')).toContain('--pr takes the number of a pull request')
+  })
+
+  it('cleans the text of a failure like every other text of the output', async () => {
+    await manifest({ security: { scan: harnessScanDeclaration() } })
+    await securityClassifyCommand(
+      { pr: '12', check: 'x', json: true },
+      {
+        gh: scenario().gh,
+        repository: async () => {
+          throw new Error('broken\u001b[2J\u202e remote')
+        }
+      }
+    )
+    const failure = JSON.parse(stdout)
+    expect(failure.securityClassifyVersion).toBe(1)
+    expect(failure.error).toBe('broken?[2J? remote')
+    expect(process.exitCode).toBe(1)
+  })
+
   it('refuses a missing or an empty --check, and a --pr that is missing', async () => {
     await manifest({ security: { scan: harnessScanDeclaration() } })
     await run({ pr: '12', check: '   ' })
@@ -132,6 +172,7 @@ describe('sf security classify, the command (#1522)', () => {
   it('exits 1 with a message, and prints no answer, when there is no manifest or it is not JSON', async () => {
     await run({ pr: '12', check: 'x', json: true })
     expect(JSON.parse(stdout).error).toContain('No .saasfoundry.json found')
+    expect(JSON.parse(stdout).securityClassifyVersion).toBe(1)
     expect(process.exitCode).toBe(1)
 
     stdout = ''
@@ -139,6 +180,7 @@ describe('sf security classify, the command (#1522)', () => {
     await writeFile(join(root, '.saasfoundry.json'), '{ not json')
     await run({ pr: '12', check: 'x', json: true })
     expect(JSON.parse(stdout)).toHaveProperty('error')
+    expect(JSON.parse(stdout).securityClassifyVersion).toBe(1)
     expect(process.exitCode).toBe(1)
   })
 

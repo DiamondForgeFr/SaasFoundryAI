@@ -2,7 +2,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync 
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { describeFailure, ForgeFailure, ghApiIn, readDiff, runOfUrl } from '../../../security/blocker/forge'
+import { describeFailure, ForgeFailure, ghApiIn, jobOfUrl, readDiff, readFileAt, readJobAttempt, readMergeBase, runOfUrl, type GhApi } from '../../../security/blocker/forge'
 import { REPOSITORY, scenario } from '../../helpers/blocker-forge'
 
 // #1522 — what is read from GitHub: how a failure is told, how `gh` is run, and which address is the run of a check.
@@ -119,6 +119,104 @@ describe('what sf security classify reads from GitHub (#1522)', () => {
       expect(await readDiff(forge.gh, REPOSITORY, 12, 251)).toBe('truncated')
       expect(await readDiff(forge.gh, REPOSITORY, 12, 3001)).toBe('truncated')
       expect(await readDiff(forge.gh, REPOSITORY, 12, 0)).toEqual([])
+    })
+  })
+
+  describe('a job, the merge base and a file at a commit (review of #1541)', () => {
+    const answering = (answers: Record<string, unknown>): { gh: GhApi; asked: string[] } => {
+      const asked: string[] = []
+      const gh: GhApi = async (args) => {
+        const path = args[3].replace('repos/acme/app/', '')
+        asked.push(path)
+        const answer = answers[path]
+        if (answer === undefined) throw new ForgeFailure('not-found')
+        return Buffer.from(JSON.stringify(answer))
+      }
+      return { gh, asked }
+    }
+    const file = (text: string, extra: Record<string, unknown> = {}) => ({
+      type: 'file',
+      encoding: 'base64',
+      size: Buffer.byteLength(text),
+      sha: 'f'.repeat(40),
+      content: Buffer.from(text).toString('base64'),
+      ...extra
+    })
+
+    it('reads the attempt of a job of the run, and nothing else of the job: no log', async () => {
+      const { gh, asked } = answering({ 'actions/jobs/777': { id: 777, run_id: 555, run_attempt: 3 } })
+      expect(await readJobAttempt(gh, REPOSITORY, 777, 555)).toBe(3)
+      expect(asked).toEqual(['actions/jobs/777'])
+      for (const body of [
+        { id: 778, run_id: 555, run_attempt: 1 },
+        { id: 777, run_id: 556, run_attempt: 1 },
+        { id: 777, run_id: 555, run_attempt: 0 },
+        { id: 777, run_id: 555 },
+        { id: 777, run_id: 555, run_attempt: '1' }
+      ]) {
+        await expect(readJobAttempt(answering({ 'actions/jobs/777': body }).gh, REPOSITORY, 777, 555)).rejects.toMatchObject({ kind: 'forge-error' })
+      }
+    })
+
+    it('reads the merge base of the pull request from its base and head, and nothing that is not a commit id', async () => {
+      const base = 'b'.repeat(40)
+      const head = 'a'.repeat(40)
+      const { gh, asked } = answering({ [`compare/${base}...${head}?per_page=1&page=1`]: { merge_base_commit: { sha: 'c'.repeat(40) } } })
+      expect(await readMergeBase(gh, REPOSITORY, base, head)).toBe('c'.repeat(40))
+      expect(asked).toEqual([`compare/${base}...${head}?per_page=1&page=1`])
+      for (const body of [
+        {},
+        { merge_base_commit: null },
+        { merge_base_commit: { sha: 'main' } },
+        { merge_base_commit: { sha: 'c'.repeat(39) } },
+        { merge_base_commit: { sha: `${'c'.repeat(39)}/` } }
+      ]) {
+        await expect(readMergeBase(answering({ [`compare/${base}...${head}?per_page=1&page=1`]: body }).gh, REPOSITORY, base, head)).rejects.toMatchObject({ kind: 'forge-error' })
+      }
+    })
+
+    it('reads a file at a commit, inline when GitHub gives it and by its blob when it does not, each segment of the path encoded', async () => {
+      const commit = 'c'.repeat(40)
+      const { gh, asked } = answering({
+        [`contents/web%20app/package-lock.json?ref=${commit}`]: file('{"a":1}'),
+        [`contents/big/lock.json?ref=${commit}`]: file('', { size: 5, encoding: 'none', content: '' }),
+        [`git/blobs/${'f'.repeat(40)}`]: { encoding: 'base64', size: 5, content: Buffer.from('hello').toString('base64') }
+      })
+      expect(await readFileAt(gh, REPOSITORY, 'web app/package-lock.json', commit, 1000)).toEqual({ ok: true, data: Buffer.from('{"a":1}') })
+      expect(await readFileAt(gh, REPOSITORY, 'big/lock.json', commit, 1000)).toEqual({ ok: true, data: Buffer.from('hello') })
+      expect(asked).toEqual([`contents/web%20app/package-lock.json?ref=${commit}`, `contents/big/lock.json?ref=${commit}`, `git/blobs/${'f'.repeat(40)}`])
+    })
+
+    it('says a file is missing when the commit has none, and too large before it reads a byte of it', async () => {
+      const commit = 'c'.repeat(40)
+      const { gh, asked } = answering({ [`contents/huge.json?ref=${commit}`]: file('', { size: 9_000_000, content: '' }) })
+      expect(await readFileAt(gh, REPOSITORY, 'none.json', commit, 1000)).toEqual({ ok: false, reason: 'missing' })
+      expect(await readFileAt(gh, REPOSITORY, 'huge.json', commit, 1000)).toEqual({ ok: false, reason: 'too-large' })
+      expect(asked).toEqual([`contents/none.json?ref=${commit}`, `contents/huge.json?ref=${commit}`])
+    })
+
+    it('does not read a path that leaves the repository, a commit that is not an id, or an answer that is not the file it says', async () => {
+      const commit = 'c'.repeat(40)
+      const { gh, asked } = answering({
+        [`contents/dir?ref=${commit}`]: { type: 'dir', size: 0 },
+        [`contents/lie.json?ref=${commit}`]: file('abc', { size: 4 }),
+        [`contents/bad64.json?ref=${commit}`]: file('abc', { content: '!!!!' }),
+        [`contents/blob.json?ref=${commit}`]: file('', { size: 3, encoding: 'none', content: '', sha: 'e'.repeat(40) }),
+        [`git/blobs/${'e'.repeat(40)}`]: { encoding: 'base64', size: 9, content: Buffer.from('abc').toString('base64') }
+      })
+      for (const path of ['../x', 'a/../x', './x', 'a//b', '/abs', 'a/', '']) expect([path, await readFileAt(gh, REPOSITORY, path, commit, 1000)]).toEqual([path, { ok: false, reason: 'unreadable' }])
+      for (const ref of ['main', 'c'.repeat(39), `${commit}?x=1`, '']) expect(await readFileAt(gh, REPOSITORY, 'lie.json', ref, 1000)).toEqual({ ok: false, reason: 'unreadable' })
+      expect(asked).toEqual([])
+      expect(await readFileAt(gh, REPOSITORY, 'dir', commit, 1000)).toEqual({ ok: false, reason: 'unreadable' })
+      expect(await readFileAt(gh, REPOSITORY, 'lie.json', commit, 1000)).toEqual({ ok: false, reason: 'unreadable' })
+      expect(await readFileAt(gh, REPOSITORY, 'bad64.json', commit, 1000)).toEqual({ ok: false, reason: 'unreadable' })
+      expect(await readFileAt(gh, REPOSITORY, 'blob.json', commit, 1000)).toEqual({ ok: false, reason: 'unreadable' })
+    })
+
+    it('names the job as well as the run in the address of a check, and no job for an address that names none', () => {
+      expect(jobOfUrl('https://github.com/acme/app/actions/runs/555/job/777', REPOSITORY)).toEqual({ runId: 555, jobId: 777 })
+      expect(jobOfUrl('https://github.com/acme/app/actions/runs/555', REPOSITORY)).toEqual({ runId: 555, jobId: null })
+      expect(jobOfUrl('https://github.com/other/app/actions/runs/555/job/777', REPOSITORY)).toBeNull()
     })
   })
 })

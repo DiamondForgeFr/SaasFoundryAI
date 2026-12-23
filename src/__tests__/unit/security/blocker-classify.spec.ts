@@ -2,7 +2,7 @@ import { classifyBlocker } from '../../../security/blocker/classify'
 import { ADVISORY_REASONS, CLASSIFY_VERSION, NOT_CLASSIFIED_REASONS, NOT_SCAN_REASONS, REASON_SENTENCES, VERDICTS } from '../../../security/blocker/contract'
 import { ForgeFailure } from '../../../security/blocker/forge'
 import { harnessScanDeclaration } from '../../../security/scan-declaration'
-import { blockedReport, finding, HEAD, makeZip, reportZip, scenario, type Scenario } from '../../helpers/blocker-forge'
+import { blockedReport, finding, HEAD, lockfile, lockPackage, makeZip, MERGE_BASE, reportZip, scenario, type Scenario } from '../../helpers/blocker-forge'
 
 // #1522 (FR-WORKFLOW-09, AC-1 to AC-6) — `sf security classify`, against a forge that answers what GitHub answers for one pull request, one check, one run and
 // one artifact. Each spec changes one thing in the scenario and reads the answer.
@@ -78,11 +78,13 @@ describe('sf security classify (#1522)', () => {
         }
       ])
       expect(answer.report).toEqual({ status: 'blocked-policy', generatedAt: '2026-12-23T05:17:00Z', run: 555, artifact: 'dependency-security-7-1' })
-      // the endpoints it asked: the pull request, the checks, the run, its artifacts, the artifact, the files; no log, no job, no annotation
+      // the endpoints it asked: the pull request, the checks, the run, the job of the check (its attempt), the artifacts of the run, the artifact, the files;
+      // no log, no annotation, nothing of a lockfile or a commit while the diff changes no file to compare
       expect(forge.endpoints()).toEqual([
         'pulls/12',
         `commits/${HEAD}/check-runs?per_page=100&page=1`,
         'actions/runs/555',
+        'actions/jobs/777',
         'actions/runs/555/artifacts?per_page=100&page=1',
         'actions/artifacts/900/zip',
         'pulls/12/files?per_page=100&page=1',
@@ -90,24 +92,35 @@ describe('sf security classify (#1522)', () => {
       ])
     })
 
-    it('never reads the log, the jobs or the annotations of the run, and never writes: every call is a GET of gh api on the repository of origin', async () => {
-      const { forge } = await ask()
+    it('never reads the log or the annotations of the run, and never writes: every call is a GET of gh api on the repository of origin', async () => {
+      // the heaviest path: a changed manifest, and two lockfiles, each compared with the one of the merge base
+      const report = blockedReport([finding({ location: 'web' }), finding({ id: 'GHSA-api', location: 'api' })])
+      const contents = {
+        [`${MERGE_BASE}:.saasfoundry.json`]: JSON.stringify({ security: { scan: harnessScanDeclaration() } }),
+        [`${MERGE_BASE}:web/package-lock.json`]: lockfile(Object.fromEntries([lockPackage('lodash', '4.17.20')])),
+        [`${HEAD}:web/package-lock.json`]: lockfile(Object.fromEntries([lockPackage('lodash', '4.17.20')])),
+        [`${MERGE_BASE}:api/package-lock.json`]: lockfile(Object.fromEntries([lockPackage('lodash', '4.17.20')])),
+        [`${HEAD}:api/package-lock.json`]: lockfile(Object.fromEntries([lockPackage('lodash', '4.17.20')]))
+      }
+      const { forge } = await ask({ files: ['.saasfoundry.json', 'web/package-lock.json', 'api/package-lock.json'], report, contents, viaBlob: [`${HEAD}:web/package-lock.json`] })
+      expect(forge.calls.length).toBeGreaterThan(10)
       for (const call of forge.calls) {
         expect(call.slice(0, 3)).toEqual(['api', '--hostname', 'github.com'])
         expect(call).toHaveLength(4)
-        expect(call[3]).toMatch(/^repos\/acme\/app\/(pulls|commits|actions\/runs|actions\/artifacts)\//)
-        expect(call[3]).not.toMatch(/logs|jobs|annotations|rerun|cancel|comments|merge/)
+        expect(call[3]).toMatch(/^repos\/acme\/app\/(pulls|commits|compare|contents|git\/blobs|actions\/runs|actions\/jobs|actions\/artifacts)\//)
+        expect(call[3]).not.toMatch(/logs|annotations|rerun|cancel|comments|merge\b|\/jobs\/\d+\//)
       }
-      expect(forge.calls.flat().some((word) => /^(-X|--method|-f|-F|--field|--raw-field|--input)$/.test(word))).toBe(false)
+      expect(forge.calls.flat().some((word) => /^(-X|--method|-f|-F|--field|--raw-field|--input|-H|--header)$/.test(word))).toBe(false)
     })
 
-    it('takes the newest report artifact of the run, and only one the declaration names', async () => {
+    it('takes the newest report artifact of the attempt of the run, and only one the declaration names', async () => {
       const artifacts = [
         { id: 1, name: 'dependency-security-7-1', size_in_bytes: 10, expired: false, created_at: '2026-12-23T05:00:00Z', workflow_run: { head_sha: HEAD } },
         { id: 900, name: 'dependency-security-7-2', size_in_bytes: 10, expired: false, created_at: '2026-12-23T06:00:00Z', workflow_run: { head_sha: HEAD } },
+        { id: 902, name: 'dependency-security-7-2', size_in_bytes: 10, expired: false, created_at: '2026-12-23T05:30:00Z', workflow_run: { head_sha: HEAD } },
         { id: 901, name: 'coverage-7', size_in_bytes: 10, expired: false, created_at: '2026-12-23T07:00:00Z', workflow_run: { head_sha: HEAD } }
       ]
-      const { answer, forge } = await ask({ artifacts })
+      const { answer, forge } = await ask({ artifacts, jobAttempt: 2 })
       expect(answer.report?.artifact).toBe('dependency-security-7-2')
       expect(forge.endpoints()).toContain('actions/artifacts/900/zip')
     })
@@ -131,19 +144,20 @@ describe('sf security classify (#1522)', () => {
       expect(answer.message).toContain('Do not fix it inside this pull request')
     })
 
+    // a lockfile that is in the diff is compared with the one of the merge base: with none to read (this scenario holds no file), the comparison cannot be made
     it.each([
-      ['package-lock.json', 'npm'],
-      ['package.json', 'npm'],
-      ['go.mod', 'go'],
-      ['go.sum', 'go'],
-      ['security/dependencies.json', 'npm'],
-      ['scripts/saasfoundry/dependency-scan.cjs', 'go']
-    ] as const)('is own when the diff changes %s', async (file, ecosystem) => {
+      ['package-lock.json', 'npm', 'lockfile-not-compared'],
+      ['package.json', 'npm', 'dependency-file-changed'],
+      ['go.mod', 'go', 'dependency-file-changed'],
+      ['go.sum', 'go', 'dependency-file-changed'],
+      ['security/dependencies.json', 'npm', 'dependency-file-changed'],
+      ['scripts/saasfoundry/dependency-scan.cjs', 'go', 'dependency-file-changed']
+    ] as const)('is own when the diff changes %s', async (file, ecosystem, reason) => {
       const report = blockedReport([ecosystem === 'npm' ? finding() : finding({ id: 'GO-1', ecosystem: 'go', package: 'stdlib', location: '.' })])
       const { answer } = await ask({ files: ['src/index.ts', file], report })
       expect(answer.verdict).toBe('own')
       expect(ids(answer.shared)).toEqual([])
-      expect(answer.own.every((advisory) => advisory.reason === 'dependency-file-changed' && advisory.files.length > 0)).toBe(true)
+      expect(answer.own.every((advisory) => advisory.reason === reason && advisory.files.length > 0)).toBe(true)
       expect(answer.message).toContain('fix it in this pull request')
     })
 
@@ -317,7 +331,10 @@ describe('sf security classify (#1522)', () => {
 
     it('does not guess between two failing checks of that name in different runs', async () => {
       const other = { name: 'Dependency security', status: 'completed', conclusion: 'failure', details_url: 'https://github.com/acme/app/actions/runs/556/job/1' }
-      const { answer } = await ask({ extraChecks: [other], body: { 'actions/runs/556': { id: 556, name: 'Dependency security', head_sha: HEAD, path: '.github/workflows/other.yml' } } })
+      const { answer } = await ask({
+        extraChecks: [other],
+        body: { 'actions/runs/556': { id: 556, name: 'Dependency security', head_sha: HEAD, path: '.github/workflows/other.yml', run_number: 8, run_attempt: 1 } }
+      })
       expect(answer).toMatchObject({ verdict: 'not-classified', reason: 'ambiguous-check' })
     })
   })
