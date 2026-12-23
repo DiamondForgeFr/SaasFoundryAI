@@ -141,12 +141,16 @@
       "Bash(node bin/sf.js ci generate*)",
       "Bash(sf ci machine analyze*)",
       "Bash(sf ci machine commit*)",
+      "Bash(sf ci machine join*)",
       "Bash(saasfoundryai ci machine analyze*)",
       "Bash(saasfoundryai ci machine commit*)",
+      "Bash(saasfoundryai ci machine join*)",
       "Bash(npx saasfoundryai ci machine analyze*)",
       "Bash(npx saasfoundryai ci machine commit*)",
+      "Bash(npx saasfoundryai ci machine join*)",
       "Bash(node bin/sf.js ci machine analyze*)",
-      "Bash(node bin/sf.js ci machine commit*)"
+      "Bash(node bin/sf.js ci machine commit*)",
+      "Bash(node bin/sf.js ci machine join*)"
     ]
   }
 }

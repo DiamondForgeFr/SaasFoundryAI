@@ -1074,6 +1074,12 @@ jamais ce que l'agent a passé, puisqu'un alias SSH ou une adresse ne doit pas a
 Les deux commandes demandent aussi une permission dans `.claude/settings.json` (`Bash(sf ci machine analyze*)` et `Bash(sf ci machine commit*)`, pour chaque façon dont un projet lance sa CLI), jamais
 autorisées, pour qu'un hôte qui n'exécute pas le hook demande quand même.
 
+[`sf ci machine join`](/fr/cli/sf-ci#rejoindre-la-ci) est la troisième du groupe (`ci-machine-join`) : elle enregistre comment une machine prêtée participe à la CI, comme runner auto-hébergé GitHub ou
+pilotée par un exécuteur, et pour un runner elle affiche le kit qui enregistre la machine. Elle ne lance rien sur la machine et ne voit jamais de jeton d'enregistrement, mais ce qu'elle enregistre
+décide de ce qui tourne sur la machine et de ce que lit la vérification « PR prête » : un agent délégué ne l'exécute donc jamais pour de vrai. Le refus dit que le kit est lancé sur la machine par le
+développeur, qu'un jeton n'est jamais un argument, et nomme la forme qui n'enregistre rien (`sf ci machine join <label> --as runner --dry-run` affiche le changement et le kit). `--dry-run` et `--help`
+restent permis, comme pour les autres. Elle demande aussi une permission dans `.claude/settings.json` (`Bash(sf ci machine join*)`, pour chaque façon dont un projet lance sa CLI), jamais autorisée.
+
 ### Le checkout principal
 
 Des agents de plusieurs hôtes et le développeur peuvent travailler dans un même dossier, comme plusieurs développeurs sur un même dépôt : chaque ticket se construit dans un worktree à lui, et le

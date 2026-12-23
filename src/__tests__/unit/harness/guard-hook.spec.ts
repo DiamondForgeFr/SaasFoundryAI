@@ -338,6 +338,13 @@ describe('the filter of the hook line lets through every call the guard refuses 
       'npx saasfoundryai ci machine commit mac-mini --yes',
       'node bin/sf.js ci machine commit mac-mini --yes'
     ],
+    'ci-machine-join': [
+      'sf ci machine join mac-mini --as runner --yes',
+      'sf ci -- machine join mac-mini --as runner --yes',
+      'sf ci machine -- join mac-mini --as runner --yes',
+      'npx saasfoundryai ci machine join mac-mini --as executor --yes',
+      'node bin/sf.js ci machine join mac-mini --as runner --yes'
+    ],
     'queue-limit': ['sf ci queue limit 9', 'sf ci -- queue limit default', 'sf ci queue -- limit 4', 'npx saasfoundryai ci queue limit 4', 'node bin/sf.js ci queue limit 4'],
     'full-test-run': [
       'npm test',

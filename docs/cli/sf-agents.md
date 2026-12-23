@@ -1011,6 +1011,12 @@ the developer in the primary checkout. The hook line names the words `ci` and `m
 Both commands also ask for permission in `.claude/settings.json` (`Bash(sf ci machine analyze*)` and `Bash(sf ci machine commit*)`, for each way a project runs its CLI), never allowed, so that a host
 that does not run the hook still prompts.
 
+[`sf ci machine join`](/cli/sf-ci#joining-a-machine) is the third of the group (`ci-machine-join`): it records how a lent machine takes part in the CI, as a GitHub self-hosted runner or driven by an
+executor, and for a runner it prints the kit that registers the machine. It runs nothing on the machine and never sees a registration token, but what it records decides what runs on the machine and
+what the pull-request-ready gate reads, so a delegated agent never runs it for real: the refusal says that the kit is run on the machine by the developer, that a token is never an argument, and names
+the form that records nothing (`sf ci machine join <label> --as runner --dry-run` prints the change and the kit). `--dry-run` and `--help` stay allowed, as for the others. It asks for permission in
+`.claude/settings.json` too (`Bash(sf ci machine join*)`, for each way a project runs its CLI), never allowed.
+
 ### The primary checkout
 
 Agents of several hosts and the developer may work in one folder, like several developers on one repository: each ticket is built in a worktree of its own, and the primary checkout stays on
