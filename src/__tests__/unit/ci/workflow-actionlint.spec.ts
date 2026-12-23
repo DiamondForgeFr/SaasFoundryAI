@@ -27,6 +27,24 @@ const MIXED: CiWorkflowPlan = {
   places: { prReady: { type: 'elsewhere', resource: 'mac-mini' }, nightly: { type: 'runner', label: 'build-box' }, release: { type: 'github' } },
   localStatuses: ['local-lint', 'local-unit']
 }
+// #1423: a runner that commits to a window, a load and a disk, and caps its cores and memory: the render with the commitment job, the check of the verdict and the limits of the service container
+const COMMITTED: CiWorkflowPlan = {
+  places: {
+    prReady: {
+      type: 'runner',
+      label: 'build-box',
+      commitment: { windows: [{ days: ['mon', 'tue', 'wed', 'thu', 'fri'], from: '20:00', to: '07:00' }], timezone: 'Europe/Paris', maxLoadPerCore: 0.7, maxDiskGb: 40, maxCores: 4, maxMemoryGb: 8 }
+    },
+    nightly: { type: 'runner', label: 'build-box', commitment: { maxDiskGb: 40 } },
+    release: { type: 'github' }
+  },
+  localStatuses: []
+}
+// the same, with a machine an executor drives next to it: the two never meet in one job
+const COMMITTED_MIXED: CiWorkflowPlan = {
+  places: { ...COMMITTED.places, prReady: { type: 'elsewhere', resource: 'mac-mini' } },
+  localStatuses: ['local-lint', 'local-unit']
+}
 
 whenInstalled('actionlint reads the workflow the placement gives', () => {
   let dir: string
@@ -52,13 +70,16 @@ whenInstalled('actionlint reads the workflow the placement gives', () => {
     ['the workflow of a project that chose nothing', undefined],
     ['the checks on this computer', LOCAL],
     ['a self-hosted runner', RUNNER],
-    ['a machine an executor drives and a runner', MIXED]
+    ['a machine an executor drives and a runner', MIXED],
+    ['a runner that commits to a window, a load and a disk', COMMITTED],
+    ['a runner that commits to something, next to a machine an executor drives', COMMITTED_MIXED]
   ])('finds nothing to say about %s', async (_name, plan) => {
     expect(await lint(plan)).toBe('')
   })
 
   it.each(['api', 'web'] as const)('finds nothing to say about the workflow of the %s repository of a multirepo, placed', async (profile) => {
     expect(await lint(LOCAL, profile)).toBe('')
+    expect(await lint(COMMITTED, profile)).toBe('')
   })
 
   it('does read the file: a job that runs on nothing is reported', async () => {

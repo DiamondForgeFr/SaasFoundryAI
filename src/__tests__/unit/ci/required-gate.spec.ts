@@ -2,6 +2,8 @@ import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { load } from 'js-yaml'
 
+import { renderWorkflowTemplate } from '../../../ci/workflow-render'
+
 const ROOT = path.resolve(__dirname, '../../../..')
 const FILES = ['.github/workflows/test.yml', 'scaffolds/shared/validation/test.workflow.yml']
 interface Job {
@@ -11,9 +13,10 @@ interface Job {
   'timeout-minutes'?: number
   steps: Array<{ uses?: string; with?: { script?: string; retries?: number } }>
 }
+// The template holds every render of the workflow (#1419, #1423): what is compared with the workflow of this repository is the render of a project that chose nothing
 function workflow(file: string): { jobs: Record<string, Job> } {
   return load(
-    readFileSync(path.join(ROOT, file), 'utf8')
+    renderWorkflowTemplate(readFileSync(path.join(ROOT, file), 'utf8'))
       .replaceAll('{{CI_PR_BRANCHES_JSON}}', '["develop","master"]')
       .replaceAll('{{CI_PUSH_BRANCHES_JSON}}', '["develop","master","rc-*"]')
       .replaceAll('{{VALIDATION_MAIN_BRANCH_JSON}}', '"master"')

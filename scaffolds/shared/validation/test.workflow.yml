@@ -42,6 +42,11 @@ jobs:
       where: ${{ steps.place.outputs.where }}
       runs_on: ${{ steps.place.outputs.runs_on }}
       # @ci:end
+      # @ci:runner
+      gated: ${{ steps.place.outputs.gated }}
+      commitment: ${{ steps.place.outputs.commitment }}
+      service_options: ${{ steps.place.outputs.service_options }}
+      # @ci:end
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -148,6 +153,14 @@ jobs:
           RUNS_ON_NIGHTLY: '{{CI_RUNS_ON_NIGHTLY}}'
           PLACE_RELEASE: '{{CI_PLACE_RELEASE}}'
           RUNS_ON_RELEASE: '{{CI_RUNS_ON_RELEASE}}'
+          # @ci:runner
+          COMMITMENT_PR_READY: '{{CI_COMMITMENT_PR_READY}}'
+          SERVICE_OPTIONS_PR_READY: '{{CI_SERVICE_OPTIONS_PR_READY}}'
+          COMMITMENT_NIGHTLY: '{{CI_COMMITMENT_NIGHTLY}}'
+          SERVICE_OPTIONS_NIGHTLY: '{{CI_SERVICE_OPTIONS_NIGHTLY}}'
+          COMMITMENT_RELEASE: '{{CI_COMMITMENT_RELEASE}}'
+          SERVICE_OPTIONS_RELEASE: '{{CI_SERVICE_OPTIONS_RELEASE}}'
+          # @ci:end
         run: |
           set -euo pipefail
           # The kind of work this run is: the checks of a pull request or a working branch, the release builds, or the nightly suites.
@@ -183,10 +196,31 @@ jobs:
           deferred="$DEFERRED"
           if [[ "$place" == "local" && "$EVENT_NAME" != "pull_request" ]]; then deferred="true"; fi
 
+          # @ci:runner
+          # What the owner of the machine lends is checked on the machine, before any heavy job: only work that runs on a runner has a commitment to check, and a
+          # pull request that fell back to GitHub-hosted runners above has none. The service container of the lifecycle job is held to what its machine caps.
+          commitment=""
+          service_options=""
+          if [[ "$place" == "runner" ]]; then
+            case "$kind" in
+              prReady) commitment="$COMMITMENT_PR_READY"; service_options="$SERVICE_OPTIONS_PR_READY" ;;
+              nightly) commitment="$COMMITMENT_NIGHTLY"; service_options="$SERVICE_OPTIONS_NIGHTLY" ;;
+              release) commitment="$COMMITMENT_RELEASE"; service_options="$SERVICE_OPTIONS_RELEASE" ;;
+            esac
+          fi
+          gated="false"
+          if [[ -n "$commitment" ]]; then gated="true"; fi
+
+          # @ci:end
           {
             echo "where=$place"
             echo "runs_on=$runs_on"
             echo "deferred=$deferred"
+            # @ci:runner
+            echo "gated=$gated"
+            echo "commitment=$commitment"
+            echo "service_options=$service_options"
+            # @ci:end
           } >> "$GITHUB_OUTPUT"
           echo "Validation of this run: $kind, placed on $place."
 
@@ -237,10 +271,182 @@ jobs:
           if [[ "$DEFERRED" == "true" ]]; then args+=(--deferred); fi
           node "$CLASSIFIER" "${args[@]}"
 
+  # @ci:runner
+  commitment:
+    name: CI / Commitment gate
+    # What the owner of a lent machine commits to (sf ci machine commit) is checked here, on the machine and before any heavy job starts: the window, the load
+    # per core and the disk. A refusal fails this job on purpose: GitHub gives a job no way to end as action required, and "Re-run failed jobs" runs again only
+    # the jobs that failed (the others keep their outputs), so a job that refused and succeeded would refuse again on the re-run. What shows the refusal as
+    # action required is the check CI / Commitment, which CI / Validation result publishes.
+    needs: classify
+    if: needs.classify.outputs.execute == 'true' && needs.classify.outputs.gated == 'true'
+    runs-on: ${{ fromJSON(needs.classify.outputs.runs_on) }}
+    timeout-minutes: 10
+    # nothing of the repository, and no scope of the token: this job runs on the lent machine
+    permissions: {}
+    outputs:
+      refused: ${{ steps.gate.outputs.refused }}
+      code: ${{ steps.gate.outputs.code }}
+      machine: ${{ steps.gate.outputs.machine }}
+      reason: ${{ steps.gate.outputs.reason }}
+      title: ${{ steps.gate.outputs.title }}
+      summary: ${{ steps.gate.outputs.summary }}
+    steps:
+      - id: gate
+        name: Check the commitment of the machine
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        env:
+          COMMITMENT: ${{ needs.classify.outputs.commitment }}
+        with:
+          script: |
+            const os = require('os');
+            const path = require('path');
+            const { execFileSync } = require('child_process');
+
+            const commitment = JSON.parse(process.env.COMMITMENT);
+            const machine = commitment.label;
+            const zone = typeof commitment.timezone === 'string' ? commitment.timezone : '';
+            const DAYS = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
+            const DAY_OF_GETDAY = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
+            const two = number => String(number).padStart(2, '0');
+            const minutesOf = time => Number(time.slice(0, 2)) * 60 + Number(time.slice(3, 5));
+
+            // The clock the windows are written in: the zone of the commitment when it names one, else the clock of this machine itself.
+            const zoned = zone ? new Intl.DateTimeFormat('en-US', { timeZone: zone, weekday: 'short', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }) : null;
+            const clockOf = ms => {
+              const at = new Date(ms);
+              if (!zoned) return { day: DAY_OF_GETDAY[at.getDay()], minutes: at.getHours() * 60 + at.getMinutes() };
+              const parts = Object.fromEntries(zoned.formatToParts(at).map(part => [part.type, part.value]));
+              return { day: parts.weekday.slice(0, 3).toLowerCase(), minutes: Number(parts.hour) * 60 + Number(parts.minute) };
+            };
+            const textOf = clock => `${clock.day} ${two(Math.floor(clock.minutes / 60))}:${two(clock.minutes % 60)}`;
+
+            // A window belongs to the day it opens: `fri 20:00-07:00` covers Friday from 20:00 and Saturday until 07:00. `from` is inside, `to` is not.
+            // This is `windowCovers` of src/ci/resources.ts, which a spec compares with this one.
+            const covers = (windows, { day, minutes }) => {
+              const before = DAYS[(DAYS.indexOf(day) + DAYS.length - 1) % DAYS.length];
+              return windows.some(window => {
+                const from = minutesOf(window.from);
+                const to = minutesOf(window.to);
+                if (from < to) return window.days.includes(day) && minutes >= from && minutes < to;
+                return (window.days.includes(day) && minutes >= from) || (window.days.includes(before) && minutes < to);
+              });
+            };
+            // `mon-fri 20:00-07:00`, or `sat,sun 08:00-12:00`: the way sf ci writes a window.
+            const windowText = window => {
+              const indexes = window.days.map(day => DAYS.indexOf(day)).sort((a, b) => a - b);
+              const run = indexes.length > 2 && indexes.every((index, position) => position === 0 || index === indexes[position - 1] + 1);
+              return `${run ? `${DAYS[indexes[0]]}-${DAYS[indexes[indexes.length - 1]]}` : indexes.map(index => DAYS[index]).join(',')} ${window.from}-${window.to}`;
+            };
+            const lasting = minutes => {
+              const days = Math.floor(minutes / 1440);
+              const hours = Math.floor((minutes % 1440) / 60);
+              const rest = minutes % 60;
+              return [days > 0 ? `${days} d` : '', hours > 0 ? `${hours} h` : '', rest > 0 || minutes === 0 ? `${rest} min` : ''].filter(Boolean).join(' ');
+            };
+
+            const now = Date.now();
+            const refusals = [];
+
+            if (Array.isArray(commitment.windows)) {
+              const here = clockOf(now);
+              if (!covers(commitment.windows, here)) {
+                let opens = null;
+                for (let minute = 1; minute <= 8 * 24 * 60 && opens === null; minute++) if (covers(commitment.windows, clockOf(now + minute * 60000))) opens = minute;
+                const spoken = commitment.windows.map(windowText).join(' and ');
+                const next = opens === null ? 'no opening in the next 8 days' : `the window opens next on ${textOf(clockOf(now + opens * 60000))} (in ${lasting(opens)})`;
+                refusals.push({
+                  code: 'COMMITMENT_WINDOW',
+                  title: `Action required: ${machine} is outside its window`,
+                  reason: `${machine} lends itself to the CI only ${spoken}${zone ? ` (${zone})` : ' (its own clock)'}. It is ${textOf(here)} there, and ${next}.`,
+                  todo: opens === null ? 'once a window of the machine is open' : `once the window opens (${textOf(clockOf(now + opens * 60000))})`
+                });
+              }
+            }
+
+            if (typeof commitment.maxLoadPerCore === 'number') {
+              const cores = os.cpus().length || 1;
+              const load = os.loadavg()[0] / cores;
+              if (load > commitment.maxLoadPerCore) {
+                refusals.push({
+                  code: 'COMMITMENT_LOAD',
+                  title: `Action required: ${machine} is too busy`,
+                  reason: `${machine} commits to no job above a load of ${commitment.maxLoadPerCore} per core, and its load is ${load.toFixed(2)} per core (${os.loadavg()[0].toFixed(2)} over ${cores} cores).`,
+                  todo: 'once the machine is quieter'
+                });
+              }
+            }
+
+            if (typeof commitment.maxDiskGb === 'number') {
+              // what the CI holds on the machine is the work folder of the runner, the one the folder of this repository is in
+              const work = path.dirname(process.env.RUNNER_WORKSPACE || process.cwd());
+              // an empty answer is no size: Number('') is 0, and a machine whose disk cannot be read must not read as an empty one
+              const sizeOf = text => {
+                const found = /^\s*(\d+)/.exec(String(text ?? ''));
+                return found === null ? NaN : Number(found[1]);
+              };
+              let kilobytes = NaN;
+              try {
+                kilobytes = sizeOf(execFileSync('du', ['-sk', work], { encoding: 'utf8', timeout: 5 * 60 * 1000 }));
+              } catch (error) {
+                // du exits with an error when it cannot read one entry, and still prints the total
+                kilobytes = sizeOf(error?.stdout);
+              }
+              if (!Number.isFinite(kilobytes)) {
+                core.setFailed(`The disk commitment of ${machine} (${commitment.maxDiskGb} GB) could not be checked: the size of the work folder of the runner could not be read. This is a failure and not a refusal: remove the disk commitment or fix the machine, then re-run.`);
+                return;
+              }
+              const used = kilobytes / 1024 / 1024;
+              if (used >= commitment.maxDiskGb) {
+                refusals.push({
+                  code: 'COMMITMENT_DISK',
+                  title: `Action required: ${machine} is over its disk commitment`,
+                  reason: `${machine} commits to ${commitment.maxDiskGb} GB of disk at most, and the work folder of its runner already holds ${used.toFixed(1)} GB.`,
+                  todo: 'after the work folder of the runner has been cleaned on the machine'
+                });
+              }
+            }
+
+            core.setOutput('machine', machine);
+            if (refusals.length === 0) {
+              core.setOutput('refused', 'false');
+              core.info(`${machine} is within what it commits to: the heavy jobs may start.`);
+              return;
+            }
+            const first = refusals[0];
+            const runId = process.env.GITHUB_RUN_ID || '';
+            core.setOutput('refused', 'true');
+            core.setOutput('code', first.code);
+            core.setOutput('title', first.title);
+            core.setOutput('reason', refusals.map(refusal => refusal.reason).join(' '));
+            core.setOutput(
+              'summary',
+              [
+                `**${refusals.map(refusal => refusal.code).join(', ')}**`,
+                ...refusals.map(refusal => refusal.reason),
+                `**What to do.** Nothing is wrong with the change: ${machine} did not let this run start. Re-run the failed jobs of this run ${first.todo}: Actions, this run, Re-run jobs, Re-run failed jobs${runId ? `, or gh run rerun ${runId} --failed` : ''}. This check turns green by itself when the re-run is within the commitment.`
+              ].join('\n\n')
+            );
+            core.warning(first.reason);
+      - name: Refuse the run
+        if: steps.gate.outputs.refused == 'true'
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        env:
+          CODE: ${{ steps.gate.outputs.code }}
+          REASON: ${{ steps.gate.outputs.reason }}
+        with:
+          script: |
+            core.setFailed(`${process.env.CODE}: ${process.env.REASON}`);
+
+  # @ci:end
   validate:
     name: CI / Impact validation
-    needs: classify
+    needs: classify # @ci:runner needs: [classify, commitment]
     if: >-
+      # @ci:runner
+      !cancelled() && needs.classify.result == 'success' &&
+      (needs.classify.outputs.gated != 'true' || needs.commitment.result == 'success') &&
+      # @ci:end
       needs.classify.outputs.execute == 'true' &&
       (needs.classify.outputs.guards == 'true' || needs.classify.outputs.docs == 'true' ||
        needs.classify.outputs.frontend == 'true' || needs.classify.outputs.backend == 'true' ||
@@ -279,8 +485,8 @@ jobs:
 
   lifecycle:
     name: CI / Lifecycle validation
-    needs: classify
-    if: needs.classify.outputs.execute == 'true' && needs.classify.outputs.lifecycle == 'true'
+    needs: classify # @ci:runner needs: [classify, commitment]
+    if: needs.classify.outputs.execute == 'true' && needs.classify.outputs.lifecycle == 'true' # @ci:runner if: ${{ !cancelled() && needs.classify.result == 'success' && (needs.classify.outputs.gated != 'true' || needs.commitment.result == 'success') && needs.classify.outputs.execute == 'true' && needs.classify.outputs.lifecycle == 'true' }}
     runs-on: ubuntu-latest # @ci:swap runs-on: ${{ fromJSON(needs.classify.outputs.runs_on) }}
     timeout-minutes: 30
     services:
@@ -293,6 +499,9 @@ jobs:
         ports:
           - 5433:5432
         options: >-
+          # @ci:runner
+          ${{ needs.classify.outputs.service_options }}
+          # @ci:end
           --health-cmd "pg_isready -U test_user -d test_db"
           --health-interval 5s
           --health-timeout 5s
@@ -449,6 +658,14 @@ jobs:
               }
               if (verdict?.status === 'completed') {
                 if (verdict.conclusion !== 'success') {
+                  # @ci:runner
+                  // A commitment that refused the run is the cause, and not a second failure: say so. The gate stays failed, which is what keeps the pull request blocked.
+                  const refusal = jobs.find(job => job.name === 'CI / Commitment gate' && job.conclusion === 'failure' && (job.steps ?? []).some(step => step.name === 'Refuse the run' && step.conclusion === 'failure'));
+                  if (refusal) {
+                    core.setFailed('The commitment of the lent machine held this run back, so the validation did not run. See the check CI / Commitment for the machine, the reason and when it opens next. Nothing is wrong with the change: re-run the failed jobs once the machine allows the run.');
+                    return;
+                  }
+                  # @ci:end
                   core.setFailed(`Current validation verdict is ${verdict.conclusion}, expected success.`);
                 } else {
                   core.info('Current validation plan completed successfully.');
@@ -462,10 +679,79 @@ jobs:
 
   validation_result:
     name: CI / Validation result
-    needs: [classify, validate, lifecycle] # @ci:swap needs: [classify, validate, lifecycle, local_statuses]
+    needs: [classify, validate, lifecycle] # @ci:swap needs: [classify, validate, lifecycle, local_statuses] # @ci:runner needs: [classify, validate, lifecycle, local_statuses, commitment]
     if: always()
     runs-on: ubuntu-latest
+    # @ci:runner
+    # The one job that may write a check: the check CI / Commitment is how a refusal reads as action required, which a job cannot conclude by itself.
+    permissions:
+      checks: write
+    # @ci:end
     steps:
+      # @ci:runner
+      - id: publish
+        name: Publish the check of the commitment
+        if: needs.classify.outputs.execute == 'true' && needs.classify.outputs.gated == 'true'
+        # Never the reason a run fails: a token that cannot write a check (a pull request from a fork) leaves the verdict below to say it.
+        continue-on-error: true
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        env:
+          RESULT: ${{ needs.commitment.result }}
+          REFUSED: ${{ needs.commitment.outputs.refused }}
+          MACHINE: ${{ needs.commitment.outputs.machine }}
+          TITLE: ${{ needs.commitment.outputs.title }}
+          SUMMARY: ${{ needs.commitment.outputs.summary }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        with:
+          script: |
+            // A job cannot end as action required, a check run made through the API can: GitHub counts success, skipped and neutral as passing for a required
+            // check, and nothing else, so this check blocks nothing by itself and never reads as a pass. CI / Required gate is what blocks.
+            const NAME = 'CI / Commitment';
+            const refused = process.env.REFUSED === 'true';
+            const machine = process.env.MACHINE || 'the machine';
+            const sha = process.env.HEAD_SHA;
+            if (!refused && process.env.RESULT !== 'success') {
+              core.info(`The commitment gate did not decide (result: ${process.env.RESULT}): the verdict says so, and no check is published.`);
+              return;
+            }
+            if (!/^[0-9a-f]{40}$/.test(sha)) {
+              core.warning('The check CI / Commitment is not published: the head commit of this run is not known.');
+              return;
+            }
+            // the page of this run, from which a tool can offer to re-run its failed jobs
+            const detailsUrl = `${process.env.GITHUB_SERVER_URL || 'https://github.com'}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
+            try {
+              const listed = await github.rest.checks.listForRef({ ...context.repo, ref: sha, check_name: NAME, filter: 'latest', per_page: 100 });
+              // only the check this workflow publishes: the same name from another app is not ours to change
+              const earlier = listed.data.check_runs.filter(run => run.name === NAME && run.app?.slug === 'github-actions').sort((a, b) => b.id - a.id)[0];
+              const completed_at = new Date().toISOString();
+              if (refused) {
+                const output = { title: process.env.TITLE, summary: process.env.SUMMARY };
+                const body = { status: 'completed', conclusion: 'action_required', completed_at, details_url: detailsUrl, external_id: String(context.runId), output };
+                if (earlier) await github.rest.checks.update({ ...context.repo, check_run_id: earlier.id, ...body });
+                else await github.rest.checks.create({ ...context.repo, name: NAME, head_sha: sha, ...body });
+                core.info(`${NAME} is published as action required: ${output.title}`);
+                return;
+              }
+              // a re-run that is within the commitment: the refusal on this commit no longer applies, and must not stay on the pull request
+              if (earlier?.conclusion === 'action_required') {
+                await github.rest.checks.update({
+                  ...context.repo,
+                  check_run_id: earlier.id,
+                  status: 'completed',
+                  conclusion: 'success',
+                  completed_at,
+                  details_url: detailsUrl,
+                  external_id: String(context.runId),
+                  output: { title: `${machine} is within its commitment`, summary: `${machine} allowed this run: it is within what it commits to. The refusal this check showed on this commit no longer applies, and there is nothing left to do.` }
+                });
+                core.info(`${NAME} replaced by a success: ${machine} allowed this run.`);
+              }
+            } catch (error) {
+              const status = typeof error?.status === 'number' ? `HTTP ${error.status}` : 'no HTTP status';
+              core.warning(`The check ${NAME} could not be published (${status}): ${String(error?.message).split('\n')[0].slice(0, 200)}. The verdict of this job carries the reason.`);
+            }
+      # @ci:end
       - name: Verify the requested validation plan completed
         shell: bash
         env:
@@ -487,6 +773,14 @@ jobs:
           # @ci:placed
           WHERE: ${{ needs.classify.outputs.where }}
           LOCAL_STATUSES_RESULT: ${{ needs.local_statuses.result }}
+          # @ci:end
+          # @ci:runner
+          GATED: ${{ needs.classify.outputs.gated }}
+          COMMITMENT_RESULT: ${{ needs.commitment.result }}
+          COMMITMENT_REFUSED: ${{ needs.commitment.outputs.refused }}
+          COMMITMENT_CODE: ${{ needs.commitment.outputs.code }}
+          COMMITMENT_MACHINE: ${{ needs.commitment.outputs.machine }}
+          COMMITMENT_REASON: ${{ needs.commitment.outputs.reason }}
           # @ci:end
         run: |
           set -euo pipefail
@@ -535,6 +829,32 @@ jobs:
           local_expected="false"
           if [[ "$EXECUTE" == "true" && "$WHERE" == "local" ]]; then local_expected="true"; fi
           expect_result "local statuses" "$local_expected" "$LOCAL_STATUSES_RESULT"
+          # @ci:end
+          # @ci:runner
+          # A machine that commits to something decides before the heavy jobs start. A refusal is a failure of this verdict, never a pass and never a skip: the heavy
+          # jobs it held back are skipped, which the lines above already count as red, and the reason is named here, with its code, for whoever reads the checks.
+          case "$GATED" in
+            true|false) ;;
+            *)
+              echo "Malformed commitment output: $GATED"
+              failed=1
+              ;;
+          esac
+          if [[ "$EXECUTE" == "true" && "$GATED" == "true" ]]; then
+            if [[ "$COMMITMENT_RESULT" == "success" ]]; then
+              printf '%-24s %s\n' "commitment" "$COMMITMENT_MACHINE is within what it commits to"
+            elif [[ "$COMMITMENT_REFUSED" == "true" ]]; then
+              reason="${COMMITMENT_REASON//$'\n'/ }"
+              echo "The heavy jobs were skipped by the commitment of $COMMITMENT_MACHINE ($COMMITMENT_CODE), which is still a failure: $reason"
+              echo "::error title=Outside the commitment of $COMMITMENT_MACHINE ($COMMITMENT_CODE)::$reason Re-run the failed jobs once the machine allows the run."
+              failed=1
+            else
+              echo "The commitment gate did not complete (result: $COMMITMENT_RESULT), so nothing says the machine allows this run."
+              failed=1
+            fi
+          else
+            expect_result "commitment" "false" "$COMMITMENT_RESULT"
+          fi
           # @ci:end
 
           echo "Mode: $MODE — reason: $REASON_CODE"

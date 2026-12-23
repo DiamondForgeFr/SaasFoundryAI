@@ -1,28 +1,35 @@
 import { isGithubRunnerLabel } from './resources'
 import type { CiPlace, CiWorkflowPlan, WorkflowKind } from './workflow-plan'
-import { isGithubOnly } from './workflow-plan'
+import { hasRunnerCommitment, isGateable, isGithubOnly, serviceContainerOptions } from './workflow-plan'
 
 /**
  * The template of the GitHub workflow (`scaffolds/shared/validation/test.workflow.yml`), rendered for a plan (#1419).
  *
- * The template is **one** file that holds both renders, so that what the validation does is written once. Two comment markers say what is
- * only there when the work is placed, and the legacy render (no plan, or a plan that leaves every kind on GitHub-hosted runners) removes them
- * and leaves exactly the bytes the template rendered before the placement existed:
+ * The template is **one** file that holds every render, so that what the validation does is written once. Comment markers say what is only there
+ * when the work is placed, and what is only there when a lent machine commits to something the workflow enforces. The legacy render (no plan, or a
+ * plan that leaves every kind on GitHub-hosted runners) removes them all and leaves exactly the bytes the template rendered before the placement
+ * existed; a placed render whose runners commit to nothing leaves the bytes it had before the commitments were enforced (#1423):
  *
  * - a block, kept only in the placed render, its markers always removed:
  *     `# @ci:placed`
  *     ...
  *     `# @ci:end`
+ * - a block, kept only when a runner commits to something the workflow enforces (`hasRunnerCommitment`), which implies the placed render:
+ *     `# @ci:runner`
+ *     ...
+ *     `# @ci:end`
  * - a line, `<legacy text> # @ci:swap <placed text>`: the legacy render keeps the legacy text, the placed render the placed text, at the same
- *   indentation.
+ *   indentation. A line may end with `# @ci:runner <runner text>` too, which is what a render with enforced commitments writes in its place; alone, as
+ *   `<text> # @ci:runner <runner text>`, it keeps `<text>` in every other render.
  *
- * Both markers are YAML comments, so the template stays a workflow GitHub (and a YAML reader) accepts as it is, which is how the specs of the
- * workflow read it.
+ * Every marker is a YAML comment where it stands between keys, and a line of text inside a block scalar (a script, a condition), so the template
+ * stays a workflow GitHub (and a YAML reader) accepts as it is, which is how the specs of the workflow read it.
  */
 
-const BLOCK_START = /^\s*# @ci:placed\s*$/
+const BLOCK_START = /^\s*# @ci:(placed|runner)\s*$/
 const BLOCK_END = /^\s*# @ci:end\s*$/
 const SWAP = /^(\s*)(.*?) # @ci:swap (.+)$/
+const RUNNER_SWAP = /^(\s*)(.*?) # @ci:runner (.+)$/
 
 /** What the baked values of the placed render stand for in the template. Each is written inside a single-quoted YAML string. */
 const KIND_KEYS: Record<WorkflowKind, string> = { prReady: 'PR_READY', nightly: 'NIGHTLY', release: 'RELEASE' }
@@ -41,12 +48,34 @@ function runsOn(place: CiPlace): string {
   return JSON.stringify(['self-hosted', place.label])
 }
 
+/**
+ * What the `commitment` job reads about the machine a kind runs on, as compact JSON of validated values only (a label, days and `HH:MM`, an IANA zone name, numbers),
+ * or empty when that kind does not run on a machine that commits to a window, a load or a disk. The job parses it with `JSON.parse`, never in a shell.
+ */
+function commitmentJson(place: CiPlace): string {
+  if (place.type !== 'runner' || !isGateable(place.commitment)) return ''
+  const commitment = place.commitment
+  if (commitment === undefined) return ''
+  return JSON.stringify({
+    label: place.label,
+    ...(commitment.windows !== undefined ? { windows: commitment.windows.map((window) => ({ days: window.days, from: window.from, to: window.to })) } : {}),
+    ...(commitment.windows !== undefined && commitment.timezone !== undefined ? { timezone: commitment.timezone } : {}),
+    ...(commitment.maxLoadPerCore !== undefined ? { maxLoadPerCore: commitment.maxLoadPerCore } : {}),
+    ...(commitment.maxDiskGb !== undefined ? { maxDiskGb: commitment.maxDiskGb } : {})
+  })
+}
+
 /** The values the placed render bakes into the workflow, by placeholder. */
 export function placedValues(plan: CiWorkflowPlan): Record<string, string> {
   const values: Record<string, string> = { CI_LOCAL_STATUSES_JSON: JSON.stringify(plan.localStatuses) }
+  const enforced = hasRunnerCommitment(plan)
   for (const [kind, key] of Object.entries(KIND_KEYS) as [WorkflowKind, string][]) {
     values[`CI_PLACE_${key}`] = placeName(plan.places[kind])
     values[`CI_RUNS_ON_${key}`] = runsOn(plan.places[kind])
+    if (!enforced) continue
+    const place = plan.places[kind]
+    values[`CI_COMMITMENT_${key}`] = commitmentJson(place)
+    values[`CI_SERVICE_OPTIONS_${key}`] = place.type === 'runner' ? serviceContainerOptions(place.commitment) : ''
   }
   return values
 }
@@ -57,31 +86,42 @@ export function placedValues(plan: CiWorkflowPlan): Record<string, string> {
  */
 export function renderWorkflowTemplate(template: string, plan?: CiWorkflowPlan): string {
   const placed = plan !== undefined && !isGithubOnly(plan)
+  const enforced = placed && hasRunnerCommitment(plan)
   const out: string[] = []
-  let inBlock = false
+  // the blocks that are open: a runner block may sit inside a placed one (what enforcing a commitment adds to a step that only a placed render has), nothing else nests
+  const open: Array<'placed' | 'runner'> = []
   for (const line of template.split('\n')) {
-    if (BLOCK_START.test(line)) {
-      if (inBlock) throw new Error('The workflow template nests a placed block in a placed block.')
-      inBlock = true
+    const start = BLOCK_START.exec(line)
+    if (start !== null) {
+      const kind = start[1] as 'placed' | 'runner'
+      if (open.length > 0 && !(kind === 'runner' && open.length === 1 && open[0] === 'placed')) throw new Error('The workflow template nests a placed block in a placed block.')
+      open.push(kind)
       continue
     }
     if (BLOCK_END.test(line)) {
-      if (!inBlock) throw new Error('The workflow template closes a placed block that is not open.')
-      inBlock = false
+      if (open.length === 0) throw new Error('The workflow template closes a placed block that is not open.')
+      open.pop()
       continue
     }
-    if (inBlock && !placed) continue
-    const swap = SWAP.exec(line)
-    if (swap === null) out.push(line)
+    if (open.includes('placed') && !placed) continue
+    if (open.includes('runner') && !enforced) continue
+    const runner = RUNNER_SWAP.exec(line)
+    if (runner !== null && enforced) {
+      out.push(`${runner[1]}${runner[3]}`)
+      continue
+    }
+    const text = runner === null ? line : `${runner[1]}${runner[2]}`
+    const swap = SWAP.exec(text)
+    if (swap === null) out.push(text)
     else out.push(placed ? `${swap[1]}${swap[3]}` : `${swap[1]}${swap[2]}`)
   }
-  if (inBlock) throw new Error('The workflow template leaves a placed block open.')
+  if (open.length > 0) throw new Error('The workflow template leaves a placed block open.')
   const text = out.join('\n')
   if (!placed) return text
 
   const values = placedValues(plan)
   for (const [key, value] of Object.entries(values)) if (/['\r\n]/.test(value)) throw new Error(`${key} cannot be written into the workflow: it holds a quote or a line break.`)
-  return text.replace(/\{\{(CI_(?:PLACE|RUNS_ON)_[A-Z_]+|CI_LOCAL_STATUSES_JSON)\}\}/g, (match, key: string) => {
+  return text.replace(/\{\{(CI_(?:PLACE|RUNS_ON|COMMITMENT|SERVICE_OPTIONS)_[A-Z_]+|CI_LOCAL_STATUSES_JSON)\}\}/g, (match, key: string) => {
     const value = values[key]
     if (value === undefined) throw new Error(`The workflow template names ${match}, which the plan does not give.`)
     return value
