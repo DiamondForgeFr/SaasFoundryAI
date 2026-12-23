@@ -1,7 +1,7 @@
 import { posix } from 'node:path'
 
 import type { BlockingAdvisory, ClassifiedAdvisory } from './contract'
-import type { ScanCoverage } from './report'
+import { normalizeDirectory, type ScanCoverage } from './report'
 import { globMatcher } from './text'
 
 /**
@@ -25,9 +25,10 @@ import { globMatcher } from './text'
 const NPM_FILES = new Set(['package.json', 'package-lock.json', 'npm-shrinkwrap.json'])
 /** The files that decide what npm, or another package manager, resolves for every directory below them. */
 const NPM_WIDE = new Set(['.npmrc', '.yarnrc', '.yarnrc.yml', 'yarn.lock', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', '.pnpmfile.cjs', '.pnpmfile.mjs', 'bun.lock', 'bun.lockb'])
-const GO_FILES = new Set(['go.mod', 'go.sum'])
-/** A Go workspace decides the modules below it. */
-const GO_WIDE = new Set(['go.work', 'go.work.sum'])
+/** The files that decide what a Go module builds against, in its own directory and in every directory above it. */
+const GO_FILES = new Set(['go.mod', 'go.sum', 'go.work', 'go.work.sum'])
+/** The lockfiles an npm advisory can be compared in. */
+const NPM_LOCKFILES = new Set(['package-lock.json', 'npm-shrinkwrap.json'])
 
 /** How many changed files an own advisory names. */
 export const OWN_FILES_LIMIT = 5
@@ -46,8 +47,16 @@ export interface OwnershipInput {
   dependencyFiles: string[]
 }
 
-const tidy = (path: string): string => path.replace(/^(\.\/)+/, '')
+/** An advisory the diff could bring, and, for an npm one whose lockfile can be compared, the lockfile to compare. */
+export interface OwnedAdvisory extends ClassifiedAdvisory {
+  /** The path of the npm lockfile to compare with the one of the merge base: set only when the file rule says own and every file that brings the advisory is that lockfile or a manifest. */
+  lockfile: string | null
+}
+
+export const tidy = (path: string): string => path.replace(/^(\.\/)+/, '')
 const isAncestorOrSelf = (directory: string, location: string): boolean => directory === '.' || directory === location || location.startsWith(`${directory}/`)
+/** Is the path inside the directory (every path is inside `.`)? */
+const isInside = (path: string, directory: string): boolean => directory === '.' || path === directory || path.startsWith(`${directory}/`)
 
 /** The path and every directory above it: a declared directory covers what it holds. */
 function selfAndAncestors(path: string): string[] {
@@ -63,25 +72,57 @@ function brings(path: string, advisory: BlockingAdvisory, workspaces: readonly s
     if (NPM_FILES.has(name)) return directory === advisory.location || workspaces.includes(directory)
     return NPM_WIDE.has(name) && isAncestorOrSelf(directory, advisory.location)
   }
-  // the root go.mod says which Go the standard library is judged against, so it reaches every module
-  if (GO_FILES.has(name)) return directory === advisory.location || (name === 'go.mod' && directory === '.')
-  if (GO_WIDE.has(name)) return isAncestorOrSelf(directory, advisory.location)
-  return name === 'modules.txt' && posix.basename(directory) === 'vendor' && posix.dirname(directory) === advisory.location
+  // A Go finding is blocking when the code calls the vulnerable function, so a pull request that only adds code calling it (in the module, or in a
+  // directory under it, a generated file included) is what makes it blocking, with no dependency file changed. Any file under the module is the module's.
+  if (isInside(path, advisory.location)) return true
+  // a go.mod, go.sum or go.work in the module's directory or above it decides what the module builds against (the root go.mod says which Go the standard library is judged against)
+  return GO_FILES.has(name) && isAncestorOrSelf(directory, advisory.location)
 }
 
-/** Each blocking advisory with whose it is and, when it is the pull request's own, the files of the diff that bring it. */
-export function classifyOwnership(input: OwnershipInput): ClassifiedAdvisory[] {
+/**
+ * The lockfile to compare for an npm advisory, when the file rule is the only thing the comparison has to answer to: no declared dependency file changed, the
+ * lockfile of the advisory's directory is in the diff under its own name, and nothing else brings the advisory but manifests of that lockfile. Otherwise
+ * `null`, and the file rule stands.
+ */
+function lockfileToCompare(
+  advisory: BlockingAdvisory,
+  entry: ScanCoverage | undefined,
+  workspaces: readonly string[],
+  paths: readonly string[],
+  bringing: readonly string[],
+  renamed: ReadonlySet<string>,
+  declaredPaths: readonly string[]
+): string | null {
+  if (advisory.ecosystem !== 'npm' || entry === undefined || declaredPaths.length > 0) return null
+  const lockfile = tidy(entry.file)
+  if (!NPM_LOCKFILES.has(posix.basename(lockfile)) || normalizeDirectory(posix.dirname(lockfile)) !== advisory.location || !paths.includes(lockfile)) return null
+  if (bringing.some((path) => renamed.has(path))) return null
+  const manifestOnly = bringing.every(
+    (path) => path === lockfile || (posix.basename(path) === 'package.json' && (posix.dirname(path) === advisory.location || workspaces.includes(posix.dirname(path))))
+  )
+  return manifestOnly ? lockfile : null
+}
+
+/** Each blocking advisory with whose it is by the file rule and, when it is the pull request's own, the files of the diff that bring it. */
+export function classifyOwnership(input: OwnershipInput): OwnedAdvisory[] {
   const declared = input.dependencyFiles.map((pattern) => globMatcher(pattern.trim()))
   // every path the diff names, under the name it has now and the one it had
   const paths = [...new Set(input.changed.flatMap((file) => [tidy(file.path), ...(file.previous === null ? [] : [tidy(file.previous)])]))]
+  const renamed = new Set(input.changed.flatMap((file) => (file.previous === null ? [] : [tidy(file.path), tidy(file.previous)])))
   const declaredPaths = paths.filter((path) => selfAndAncestors(path).some((candidate) => declared.some((matches) => matches(candidate))))
 
   return input.advisories.map((advisory) => {
     const entry = input.coverage.find((candidate) => candidate.ecosystem === advisory.ecosystem && candidate.location === advisory.location)
     const workspaces = entry?.workspaces ?? []
-    const files = [...new Set([...declaredPaths, ...paths.filter((path) => brings(path, advisory, workspaces))])]
+    const bringing = paths.filter((path) => brings(path, advisory, workspaces))
+    const files = [...new Set([...declaredPaths, ...bringing])]
     return files.length > 0
-      ? { ...advisory, reason: 'dependency-file-changed' as const, files: files.slice(0, OWN_FILES_LIMIT) }
-      : { ...advisory, reason: 'no-dependency-file-changed' as const, files: [] }
+      ? {
+          ...advisory,
+          reason: 'dependency-file-changed' as const,
+          files: files.slice(0, OWN_FILES_LIMIT),
+          lockfile: lockfileToCompare(advisory, entry, workspaces, paths, bringing, renamed, declaredPaths)
+        }
+      : { ...advisory, reason: 'no-dependency-file-changed' as const, files: [], lockfile: null }
   })
 }

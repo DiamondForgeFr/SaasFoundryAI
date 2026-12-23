@@ -116,9 +116,9 @@ avis qui le bloquent viennent du diff de cette pull request, et lesquels n'en vi
 | `--check <nom>` | Le check en échec, tel que la pull request l'affiche : `<workflow> / <job>` (avec ou sans l'événement derrière, comme `(pull_request)`), ou le nom du job | obligatoire       |
 | `--json`        | Affiche la réponse versionnée en un seul document JSON                                                                                                    | -                 |
 
-Elle lit la déclaration de `.saasfoundry.json` (`security.scan`), puis GitHub, sur le dépôt que nomme le remote `origin` : la pull request, les checks de son commit de tête, le run du check en échec,
-le rapport dans l'artefact de ce run, et les fichiers du diff de la pull request. Elle n'écrit rien, ni sur GitHub ni sur le disque, et ne lit jamais le journal d'un run : les avis viennent de
-`report.json`.
+Elle lit la déclaration de `.saasfoundry.json` (`security.scan`), puis GitHub, sur le dépôt que nomme le remote `origin` : la pull request, les checks de son commit de tête, le run du check en échec
+et son job (pour la tentative), le rapport dans l'artefact de ce run, et les fichiers du diff de la pull request. Quand le diff modifie `.saasfoundry.json` ou un lockfile npm, elle lit aussi ce
+fichier à la base de fusion de la pull request, et le lockfile à sa tête. Elle n'écrit rien, ni sur GitHub ni sur le disque, et ne lit jamais le journal d'un run : les avis viennent de `report.json`.
 
 ### Les verdicts
 
@@ -132,56 +132,100 @@ le rapport dans l'artefact de ce run, et les fichiers du diff de la pull request
 
 ### À qui est un avis
 
-Un avis est **propre** à la pull request quand un fichier de dépendances que le diff modifie pourrait apporter son paquet ou son module :
+Un avis est **propre** à la pull request quand quelque chose que le diff modifie pourrait apporter son paquet ou son module. C'est la règle des fichiers, et elle est toujours appliquée en premier :
 
 | Écosystème | Le diff modifie                                                                                                                                                                                                                                                               |
 | ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | npm        | Le `package-lock.json`, le `npm-shrinkwrap.json` ou le `package.json` du dossier de l'avis (`location`), ou le `package.json` d'un workspace que ce lockfile couvre. Un `.npmrc`, le lockfile d'un autre gestionnaire ou un fichier de workspace dans ce dossier ou au-dessus |
-| Go         | Le `go.mod` ou le `go.sum` du module de l'avis, le `go.mod` racine (il dit contre quel Go la bibliothèque standard est jugée), un `go.work` au-dessus, ou son `vendor/modules.txt`                                                                                            |
+| Go         | N'importe quel fichier sous le dossier du module de l'avis (tout le dépôt pour un module à la racine), ou un `go.mod`, `go.sum`, `go.work` ou `go.work.sum` dans ce dossier ou au-dessus                                                                                      |
 | Tous       | Un fichier que `security.scan.dependencyfiles` nomme, comme chemin, glob ou dossier                                                                                                                                                                                           |
 
 Un fichier renommé compte sous ses deux noms. L'avis est **partagé** seulement quand le diff ne modifie rien de tout cela. Le test porte sur les fichiers et non sur le paquet : une pull request qui
 ajoute une dépendance dont la propre dépendance est la vulnérable modifie un manifeste sans jamais nommer le paquet vulnérable, et cet avis reste le sien. Un monorepo à plusieurs lockfiles se lit
 lockfile par lockfile : une modification de `web/package-lock.json` rend propres à la pull request les avis de `web` et laisse partagés ceux de `api`.
 
-Le prix est payé du côté sûr. Une pull request qui touche le lockfile d'un dossier est propriétaire des avis de ce dossier, même d'un avis publié pendant la nuit dans un paquet qu'elle n'a pas modifié
-: ce blocage se corrige dans la pull request, comme tout check rouge aujourd'hui. Jamais l'inverse.
+Go n'a pas de règle plus légère. La politique bloque un avis Go quand le code appelle la fonction vulnérable : une pull request qui ajoute seulement `api/handler.go`, appelant une fonction d'un module
+déjà requis, transforme un avis qui ne bloquait pas en avis qui bloque, sans aucun fichier de dépendances dans son diff. N'importe quel fichier sous le module compte, quel qu'il soit. Une directive
+`replace` qui pointe hors du module n'est pas suivie : listez ce dossier dans `security.scan.dependencyfiles`.
+
+`security.scan.dependencyfiles` doit nommer la politique et chaque fichier d'où le contrôle s'exécute (par exemple `security/dependencies.json` et `scripts/saasfoundry/dependency-*.cjs`). La commande
+ne peut pas connaître un fichier que la déclaration ne liste pas, et une pull request qui en modifie un peut changer ce que le contrôle bloque.
+
+#### Le lockfile npm que le diff modifie
+
+Avec la seule règle des fichiers, une pull request qui touche le lockfile d'un dossier serait propriétaire de chaque avis de ce dossier, même d'un avis publié pendant la nuit dans un paquet qu'elle
+n'a pas modifié. Pour npm, la commande va un pas plus loin, afin qu'un tel avis ne soit pas corrigé dans la mauvaise pull request. Quand le diff modifie le lockfile du dossier de l'avis (et, en dehors
+de lui, seulement des fichiers `package.json` de ce dossier ou de ses workspaces), elle lit ce lockfile à la **base de fusion** de la pull request et à sa tête, depuis GitHub, et compare le paquet :
+
+- Il est **partagé** (`lockfile-entry-unchanged`) seulement quand le lockfile de la base de fusion contient le paquet exactement comme il est maintenant : la même version, aux mêmes places de l'arbre,
+  avec les mêmes `resolved`, `integrity` et drapeaux `dev`, `optional`, `devOptional` et `peer`, atteint par les mêmes dépendances de production depuis la racine et depuis chaque workspace, et la même
+  liste de workspaces. La même version trouvée ailleurs dans l'arbre alors que le diff y ajoute un nouveau chemin, ou change son `resolved` ou son `integrity`, n'est pas cela.
+- Il est **propre** (`lockfile-entry-changed`) quand l'un de ces points diffère.
+- Il est aussi **propre**, et jamais partagé, chaque fois que la comparaison ne peut pas être faite (`lockfile-not-compared`) : le rapport ne donne pas de version, le lockfile manque à la base de
+  fusion ou à la tête, il est en `lockfileVersion` 1, invalide, de plus de 8 Mio ou de plus de 100000 entrées, GitHub ne peut pas être lu, ou plus de dix lockfiles seraient à comparer.
+
+Les formats comparés sont `package-lock.json` et `npm-shrinkwrap.json`, en `lockfileVersion` 2 ou 3. Tout autre cas garde la seule règle des fichiers et dit `dependency-file-changed` : un manifeste
+modifié sans lockfile dans le diff, le lockfile d'un autre gestionnaire, un module Go, un fichier renommé parmi ceux qui apportent l'avis, un `.npmrc`, et tout fichier que
+`security.scan.dependencyfiles` nomme, la politique et les scripts du contrôle compris.
+
+Chaque avis dit quelle règle a tranché dans sa `reason`, pour qu'un lecteur distingue un fichier dont on a seulement vu qu'il changeait d'un lockfile qui a été comparé :
+
+| `reason` d'un avis           | À qui   | La règle                                                                                                                   |
+| ---------------------------- | ------- | -------------------------------------------------------------------------------------------------------------------------- |
+| `dependency-file-changed`    | propre  | Un fichier que le diff modifie pourrait l'apporter, et aucune comparaison ne s'applique                                    |
+| `lockfile-entry-changed`     | propre  | Le lockfile a été comparé à celui de la base de fusion, et le paquet n'y est pas comme il est maintenant                   |
+| `lockfile-not-compared`      | propre  | Le lockfile est dans le diff et n'a pas pu être comparé : la réponse sûre                                                  |
+| `lockfile-entry-unchanged`   | partagé | Le lockfile est dans le diff, et le paquet est dans celui de la base de fusion tel qu'il est maintenant : `files` est vide |
+| `no-dependency-file-changed` | partagé | Le diff ne modifie aucun des fichiers qui pourraient l'apporter                                                            |
+
+Le prix du côté sûr est payé par la pull request, jamais l'inverse : ce que la commande ne peut pas établir est un avis propre, corrigé dans la pull request comme tout check rouge aujourd'hui.
 
 ### Quand elle ne classe pas
 
 Le rapport, l'artefact, le diff et chacun de leurs champs sont écrits par qui a ouvert la pull request, ou par un programme qu'elle a modifié. La commande lit chacun avec une borne et une forme
 stricte, n'exécute rien, et ne prend aucun chemin dans ce qu'elle lit. Tout ce qui manque, est coupé, trop grand, incohérent ou d'une forme inconnue est `not-classified`, jamais `shared` :
 
-| `reason`                    | Pourquoi                                                                                                                                   |
-| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
-| `declaration-invalid`       | `security.scan` n'est pas utilisable                                                                                                       |
-| `no-report-declared`        | Le contrôle déclaré ne nomme aucun `report`                                                                                                |
-| `report-format-unsupported` | Le rapport déclaré n'est pas au format `moltenterm`                                                                                        |
-| `unsupported-forge`         | Le remote `origin` n'est pas un dépôt GitHub                                                                                               |
-| `gh-missing`                | Le CLI GitHub n'est pas installé                                                                                                           |
-| `no-access`                 | `gh` n'est pas connecté, ou n'a pas accès au dépôt (GitHub répond 404 à un dépôt qu'il cache)                                              |
-| `rate-limited`              | La limite de débit de GitHub est atteinte                                                                                                  |
-| `no-network`                | GitHub n'a pas répondu                                                                                                                     |
-| `forge-error`               | GitHub a répondu quelque chose que la commande ne sait pas utiliser                                                                        |
-| `pull-request-closed`       | La pull request est fermée ou fusionnée                                                                                                    |
-| `fork-pull-request`         | La pull request vient d'un fork : elle a écrit le workflow qui a écrit le rapport                                                          |
-| `check-not-found`           | Le commit de tête n'a aucun check de ce nom                                                                                                |
-| `check-not-failing`         | Le check a réussi (ou a été annulé ou ignoré)                                                                                              |
-| `check-pending`             | Le check n'est pas terminé                                                                                                                 |
-| `ambiguous-check`           | Plusieurs checks en échec de la pull request portent ce nom                                                                                |
-| `not-an-actions-job`        | Le check n'est pas un job GitHub Actions de ce dépôt : il n'a donc pas de run                                                              |
-| `run-not-for-head`          | Le run, l'artefact ou le diff n'est pas celui du commit où en est la pull request                                                          |
-| `no-report`                 | Le run n'a laissé aucun artefact que `report.artifact` nomme                                                                               |
-| `report-expired`            | L'artefact a expiré                                                                                                                        |
-| `report-too-large`          | L'artefact (plus de 64 Mio), le rapport (plus de 8 Mio) ou la liste des avis bloquants (plus de 500) dépasse ce qu'elle lit                |
-| `report-unreadable`         | L'archive est abîmée, ou ne contient pas le fichier que nomme `report.file`                                                                |
-| `report-invalid`            | Le rapport est coupé, n'est pas de schéma 1, ses totaux ne correspondent pas à sa liste, un avis nomme un dossier que nul lockfile couvre… |
-| `scanner-input-failure`     | Le rapport dit que le contrôle n'a pas pu rendre de verdict : il ne nomme aucun avis à classer                                             |
-| `no-blocking-advisory`      | Le rapport ne contient aucun avis bloquant : le check est rouge pour une autre raison                                                      |
-| `diff-truncated`            | GitHub liste moins de fichiers que la pull request n'en modifie (il en liste 3000 au plus) : un fichier de dépendances pourrait manquer    |
-| `scan-changed`              | La pull request modifie le fichier de workflow qui a lancé le contrôle : un rapport qu'elle peut réécrire ne prouve rien                   |
+| `reason`                    | Pourquoi                                                                                                                                                                    |
+| --------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `declaration-invalid`       | `security.scan` n'est pas utilisable                                                                                                                                        |
+| `no-report-declared`        | Le contrôle déclaré ne nomme aucun `report`                                                                                                                                 |
+| `report-format-unsupported` | Le rapport déclaré n'est pas au format `moltenterm`                                                                                                                         |
+| `unsupported-forge`         | Le remote `origin` n'est pas un dépôt GitHub                                                                                                                                |
+| `gh-missing`                | Le CLI GitHub n'est pas installé                                                                                                                                            |
+| `no-access`                 | `gh` n'est pas connecté, ou n'a pas accès au dépôt (GitHub répond 404 à un dépôt qu'il cache)                                                                               |
+| `rate-limited`              | La limite de débit de GitHub est atteinte                                                                                                                                   |
+| `no-network`                | GitHub n'a pas répondu                                                                                                                                                      |
+| `forge-error`               | GitHub a répondu quelque chose que la commande ne sait pas utiliser                                                                                                         |
+| `pull-request-closed`       | La pull request est fermée ou fusionnée                                                                                                                                     |
+| `fork-pull-request`         | La pull request vient d'un fork : elle a écrit le workflow qui a écrit le rapport                                                                                           |
+| `check-not-found`           | Le commit de tête n'a aucun check de ce nom                                                                                                                                 |
+| `check-not-failing`         | Le check a réussi (ou a été annulé ou ignoré)                                                                                                                               |
+| `check-pending`             | Le check n'est pas terminé                                                                                                                                                  |
+| `ambiguous-check`           | Plusieurs checks en échec de la pull request portent ce nom                                                                                                                 |
+| `not-an-actions-job`        | Le check n'est pas un job GitHub Actions de ce dépôt : il n'a donc ni run ni tentative                                                                                      |
+| `run-not-for-head`          | Le run, l'artefact ou le diff n'est pas celui du commit où en est la pull request                                                                                           |
+| `no-report`                 | Le run n'a laissé aucun artefact que `report.artifact` nomme                                                                                                                |
+| `report-not-for-attempt`    | Le run a de tels artefacts, mais aucun de la tentative qui a produit le check en échec                                                                                      |
+| `report-expired`            | L'artefact a expiré                                                                                                                                                         |
+| `report-too-large`          | L'artefact (plus de 64 Mio), le rapport (plus de 8 Mio) ou la liste des avis bloquants (plus de 500) dépasse ce qu'elle lit                                                 |
+| `report-unreadable`         | L'archive est abîmée, ou ne contient pas le fichier que nomme `report.file`                                                                                                 |
+| `report-invalid`            | Le rapport est coupé, n'est pas de schéma 1, ses totaux ne correspondent pas à sa liste, un avis nomme un dossier que nul lockfile couvre…                                  |
+| `scanner-input-failure`     | Le rapport dit que le contrôle n'a pas pu rendre de verdict : il ne nomme aucun avis à classer                                                                              |
+| `no-blocking-advisory`      | Le rapport ne contient aucun avis bloquant : le check est rouge pour une autre raison                                                                                       |
+| `diff-truncated`            | GitHub liste moins de fichiers que la pull request n'en modifie (il en liste 3000 au plus) : un fichier de dépendances pourrait manquer                                     |
+| `scan-changed`              | La pull request modifie ce d'où le contrôle s'exécute (son workflow, tout ce qui est sous `.github/`, le `.npmrc` racine) : un rapport qu'elle peut réécrire ne prouve rien |
+| `declaration-changed`       | La pull request modifie `security.scan` dans `.saasfoundry.json` : la déclaration qu'elle lit est alors celle de la pull request                                            |
+| `declaration-unverified`    | Le diff touche `.saasfoundry.json`, et la déclaration de la base de fusion ne peut être ni lue ni comparée                                                                  |
 
 `not-scan` a deux raisons : `no-scan-declared` (aucun `security.scan` dans le manifeste) et `check-not-declared` (le check n'est pas l'un des `security.scan.checks`).
+
+Le rapport est celui de la tentative qui a produit le check en échec. Un run relancé laisse un artefact par tentative (`dependency-security-<numéro du run>-<tentative>`) : la commande demande à GitHub
+à quelle tentative appartient le job en échec et lit seulement l'artefact le plus récent de cette tentative. Quand le nom ne dit aucune tentative, un artefact n'est pris que pour un run qui n'a jamais
+été relancé.
+
+La déclaration est lue dans le dépôt extrait, qui est la version de la pull request quand celle-ci modifie `.saasfoundry.json`. Quand le diff touche ce fichier, la commande le lit à la base de fusion
+de la pull request et compare `security.scan` à celui qu'elle utilise : s'ils diffèrent, c'est `declaration-changed` ; si la déclaration de la base de fusion ne peut pas être obtenue, c'est
+`declaration-unverified`. Dans les deux cas, le check est un check rouge ordinaire.
 
 ### La réponse
 
@@ -205,8 +249,8 @@ toujours là, dans cet ordre. La sortie pour une personne donne les mêmes faits
 | `counts`                  | `{ blocking, own, shared }`                                                                                                        |
 
 Chaque avis a `id`, `ecosystem` (`npm` ou `go`), `package`, `version`, `fixedVersion` (`null` quand le rapport n'en donne pas), `severity`, `surface`, `location` (le dossier du lockfile ou du module
-Go, `.` pour la racine), `reason` (`dependency-file-changed` pour un avis propre, `no-dependency-file-changed` pour un avis partagé) et `files` : les fichiers du diff qui apportent un avis propre,
-cinq au plus, vide pour un avis partagé.
+Go, `.` pour la racine), `reason` (la règle qui a tranché, une des cinq de « À qui est un avis ») et `files` : les fichiers du diff qui apportent un avis propre, cinq au plus, vide pour un avis
+partagé.
 
 ```json
 {
@@ -230,7 +274,7 @@ cinq au plus, vide pour un avis partagé.
       "severity": "high",
       "surface": "shipped-runtime",
       "location": "web",
-      "reason": "dependency-file-changed",
+      "reason": "lockfile-entry-changed",
       "files": ["web/package-lock.json"]
     }
   ],
@@ -265,6 +309,10 @@ ligne de journal.
 | `1`  | La commande est inutilisable : pas de `.saasfoundry.json` (ou pas du JSON), un `--pr` qui n'est pas le numéro d'une pull request, un `--check` vide ou de plus de 500 caractères        |
 
 Le verdict est dans la réponse, pas dans le code de sortie : un agent qui lit un code non nul d'une commande qu'il a lancée comprend que la commande a cassé.
+
+Avec `--json`, une commande inutilisable affiche une ligne sur la sortie, `{ "securityClassifyVersion": 1, "error": "<ce qui ne va pas>" }`, et sort avec 1 : la même clé de version qu'une réponse,
+puis la phrase que la commande a écrite, nettoyée comme tout autre texte de la sortie. Un lecteur du flux la distingue d'une réponse par la clé `error`, qu'une réponse n'a jamais. Sans `--json`, elle
+affiche `Error: <ce qui ne va pas>` sur la sortie d'erreur.
 
 ## La déclaration
 

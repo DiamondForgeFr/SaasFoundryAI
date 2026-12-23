@@ -10,8 +10,10 @@ import type { GithubRepository } from '../lines/protection'
 import { readManifestFileSafe, replaceManifestFileSafe } from '../manifest-file'
 import { acquireManifestMutationLock } from '../scaffold/technical-stack.transaction'
 import { classifyBlocker } from '../security/blocker/classify'
+import { CLASSIFY_VERSION, type ClassifyFailure } from '../security/blocker/contract'
 import { ghApiIn, type GhApi } from '../security/blocker/forge'
 import { describeAnswer } from '../security/blocker/render'
+import { clean } from '../security/blocker/text'
 import { declareNotices, declareProjectScan, MOLTEN_CHOICES, promptMoltenChoice, type MoltenChoice } from '../security/declare'
 import { applyScanChoice, askConfirm, clearChoice, confirmRemovals, describeChoiceResult, planScanChoice, scanLine } from '../security/scan-choice'
 import { describeDeclaration, harnessScanInstalled, type ScanChoiceKind } from '../security/scan-declaration'
@@ -361,8 +363,18 @@ export async function securityClassifyCommand(options: SecurityClassifyOptions =
     }
     for (const line of describeAnswer(answer)) console.log(line)
   } catch (error) {
-    fail(error instanceof Error ? error.message : String(error), options.json)
+    failClassify(error instanceof Error ? error.message : String(error), options.json)
   }
+}
+
+/** The command cannot be used: exit `1`. With `--json` the failure is a document too, and it says which version of the answer it belongs to; its text is cleaned like every other one. */
+function failClassify(message: string, json: boolean | undefined): void {
+  const text = clean(message, 400)
+  if (json) {
+    const failure: ClassifyFailure = { securityClassifyVersion: CLASSIFY_VERSION, error: text }
+    process.stdout.write(`${JSON.stringify(failure)}\n`)
+  } else console.error(chalk.red(`Error: ${text}`))
+  process.exitCode = 1
 }
 
 /** Register `sf security`. */

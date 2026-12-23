@@ -6,15 +6,33 @@ import {
   CLASSIFY_VERSION,
   FOLLOW_UPS,
   REASON_SENTENCES,
+  SHARED_ADVISORY_REASONS,
   VERDICT_SENTENCES,
   ORDINARY_RED_CHECK,
+  type AdvisoryReason,
   type ClassifiedAdvisory,
   type ClassifyAnswer,
   type NotClassifiedReason,
   type NotScanReason
 } from './contract'
-import { ARTIFACT_MAX_BYTES, downloadArtifact, ForgeFailure, readArtifacts, readCheckRuns, readDiff, readPullRequest, readRun, type ForgeFailureKind, type GhApi, type WorkflowRun } from './forge'
-import { classifyOwnership } from './ownership'
+import {
+  ARTIFACT_MAX_BYTES,
+  downloadArtifact,
+  ForgeFailure,
+  readArtifacts,
+  readCheckRuns,
+  readDiff,
+  readFileAt,
+  readJobAttempt,
+  readMergeBase,
+  readPullRequest,
+  readRun,
+  type ForgeFailureKind,
+  type GhApi,
+  type WorkflowRun
+} from './forge'
+import { compareNpmPackage, LOCKFILE_MAX_BYTES, readNpmLockfile, type NpmLockfile } from './npm-lockfile'
+import { classifyOwnership, tidy, type OwnedAdvisory } from './ownership'
 import { readScanReport, REPORT_MAX_BYTES } from './report'
 import { checkMatcher, clean, globMatcher, normalizeCheck } from './text'
 import { readZipEntry } from './zip'
@@ -29,10 +47,14 @@ import { readZipEntry } from './zip'
  * 1. the declaration (`security.scan`): no scan, or a check that is not one of its checks, is `not-scan` (AC-1); a declaration that is not usable is not read;
  * 2. the pull request: open, and not from a fork (a fork writes the workflow that writes the report);
  * 3. the check of its head commit and the run of that check, which must be for that commit;
- * 4. the report: the artifact of the run that the declaration names, its `report.json`, bounded and strict (AC-2). The log of the run is never read (AC-2);
+ * 4. the report: the artifact of the attempt of the run that produced the failing check, which the declaration names, its `report.json`, bounded and strict
+ *    (AC-2). The log of the run is never read (AC-2);
  * 5. its status: `scanner-input-failure`, or no blocking advisory, is not classified (AC-5);
- * 6. the diff of the pull request, whole or not at all, and a workflow file of the scan that it changes is a report that cannot be trusted;
- * 7. whose each blocking advisory is (AC-3), and the verdict: `own`, `shared`, or `split` (AC-4).
+ * 6. the diff of the pull request, whole or not at all. A pull request that changes what the scan runs from (anything under `.github/`, the root `.npmrc`) or
+ *    the declaration of the scan itself (read again, at the merge base, on GitHub) is not trusted: it is not classified;
+ * 7. whose each blocking advisory is (AC-3): the file rule (`ownership.ts`), then, for an npm lockfile the diff changes, the comparison of the package in the
+ *    lockfile of the merge base and in the one of the head (`npm-lockfile.ts`), which is the only way a changed lockfile leaves an advisory shared; and the
+ *    verdict: `own`, `shared`, or `split` (AC-4).
  *
  * Only reads: every call is a `GET`. Nothing is written on GitHub or on disk, and nothing of the report, the artifact or the diff is executed.
  */
@@ -74,7 +96,23 @@ const EVENT_SUFFIX = /\s+\((?:pull_request|pull_request_target|push|workflow_dis
 
 const SEPARATOR = ' / '
 
-const tidy = (path: string): string => path.replace(/^(\.\/)+/, '')
+/** The most bytes of `.saasfoundry.json` this command reads at the merge base. */
+const MANIFEST_MAX_BYTES = 1024 * 1024
+/** The most lockfiles compared in one answer: more is more reads than a block of one pull request is worth, and the rest is the pull request's own. */
+const MAX_LOCKFILES = 10
+
+const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value)
+
+/** The same value, with the keys of every object in the same order: two declarations are the same when this text is the same. */
+const canonical = (value: unknown): string =>
+  JSON.stringify(value, (_, inner: unknown) => (isRecord(inner) ? Object.fromEntries(Object.entries(inner).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) : inner))
+
+/** Is the artifact the one of this attempt? The harness's scan names it `<prefix>-<run number>-<run attempt>`; a name that says neither is the run's only when the run has only ever had one attempt. */
+function isOfAttempt(name: string, run: WorkflowRun, attempt: number): boolean {
+  const suffix = /-(\d{1,9})-(\d{1,9})$/.exec(name)
+  if (suffix !== null) return Number(suffix[1]) === run.runNumber && Number(suffix[2]) === attempt
+  return attempt === 1 && run.runAttempt === 1
+}
 
 /** The reason a failed call gives. A `404` is "no access" for a repository GitHub does not tell a person who may not read it from one that does not exist. */
 function failureReason(kind: ForgeFailureKind): NotClassifiedReason {
@@ -216,11 +254,23 @@ async function classify(input: ClassifyInput, deps: ClassifyDeps, context: Conte
   if (run === undefined) throw new Stop('not-an-actions-job')
   if (run.headSha !== pullRequest.headSha) throw new Stop('run-not-for-head')
 
-  // 4. the report of the run, from its artifact
+  // 4. the report of the run, from its artifact, of the attempt that produced the failing check: a re-run leaves an artifact for each attempt, and the one of
+  // an earlier attempt says nothing about the check that failed in this one
   const report = checkReport()
+  const jobId = failing[0].check.jobId
+  if (jobId === null) throw new Stop('not-an-actions-job')
+  let attempt: number
+  try {
+    attempt = await readJobAttempt(gh, repository, jobId, run.id)
+  } catch (error) {
+    if (error instanceof ForgeFailure && error.kind === 'not-found') throw new Stop('not-an-actions-job')
+    throw error
+  }
   const matchesArtifact = globMatcher(report.artifact.trim())
-  const artifacts = (await readArtifacts(gh, repository, run.id)).filter((artifact) => matchesArtifact(artifact.name)).sort((a, b) => b.createdAt - a.createdAt || b.id - a.id)
-  if (artifacts.length === 0) throw new Stop('no-report')
+  const declared = (await readArtifacts(gh, repository, run.id)).filter((candidate) => matchesArtifact(candidate.name))
+  if (declared.length === 0) throw new Stop('no-report')
+  const artifacts = declared.filter((candidate) => isOfAttempt(candidate.name, run, attempt)).sort((a, b) => b.createdAt - a.createdAt || b.id - a.id)
+  if (artifacts.length === 0) throw new Stop('report-not-for-attempt')
   const artifact = artifacts[0]
   if (artifact.headSha !== null && artifact.headSha !== pullRequest.headSha) throw new Stop('run-not-for-head')
   if (artifact.expired) throw new Stop('report-expired')
@@ -249,12 +299,71 @@ async function classify(input: ClassifyInput, deps: ClassifyDeps, context: Conte
   // 6. the diff, whole, for the head the report is about
   const diff = await readDiff(gh, repository, input.pullRequest, pullRequest.changedFiles)
   if (diff === 'truncated') throw new Stop('diff-truncated')
+  const touched = diff.flatMap((changed) => [tidy(changed.path), ...(changed.previous === null ? [] : [tidy(changed.previous)])])
+  // What the scan runs from is written by the pull request too: its workflow and anything else under `.github/` (a local action, a reusable workflow, the
+  // files they call), and the npm configuration the scan's own `npm audit` reads (the registry it asks, the token it sends). A report made from a scan the
+  // pull request could rewrite proves nothing about the advisories.
+  if (touched.some((path) => path === run.path || path === '.npmrc' || /^\.github\//i.test(path))) throw new Stop('scan-changed')
+
+  // The merge base: the commit the diff is the change from. Found once, and only when something has to be read at it.
+  let mergeBasePromise: Promise<string> | undefined
+  const mergeBase = (): Promise<string> => (mergeBasePromise ??= readMergeBase(gh, repository, pullRequest.baseSha, pullRequest.headSha))
+
+  // The declaration was read from the checkout, which is the pull request's own when the agent works on its branch: a pull request that changes the
+  // declaration (it empties `dependencyfiles`, it renames the check) cannot be the one that says which files bring an advisory. Compared with the one the
+  // pull request started from, which is on GitHub: the same declaration is the one that is trusted; another one, or one that cannot be compared, is not.
+  if (touched.includes('.saasfoundry.json')) {
+    let before: unknown
+    try {
+      const file = await readFileAt(gh, repository, '.saasfoundry.json', await mergeBase(), MANIFEST_MAX_BYTES)
+      if (!file.ok) throw new Stop('declaration-unverified')
+      const manifest: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(file.data))
+      before = isRecord(manifest) && isRecord(manifest.security) ? manifest.security.scan : undefined
+    } catch (error) {
+      if (error instanceof Stop) throw error
+      throw new Stop('declaration-unverified')
+    }
+    if (canonical(before) !== canonical(input.scan)) throw new Stop('declaration-changed')
+  }
+
+  // 7. whose each blocking advisory is: by the files of the diff, then, for an npm lockfile that it changes, by the package in that lockfile
+  const owned = classifyOwnership({ advisories: read.report.blocking, coverage: read.report.coverage, changed: diff, dependencyFiles: declaration.dependencyfiles ?? [] })
+  const pairs = new Map<string, Promise<{ base: NpmLockfile; head: NpmLockfile } | null>>()
+  const lockfilesOf = (path: string): Promise<{ base: NpmLockfile; head: NpmLockfile } | null> => {
+    const known = pairs.get(path)
+    if (known !== undefined) return known
+    if (pairs.size >= MAX_LOCKFILES) return Promise.resolve(null)
+    const pair = (async () => {
+      try {
+        const base = await readFileAt(gh, repository, path, await mergeBase(), LOCKFILE_MAX_BYTES)
+        const head = await readFileAt(gh, repository, path, pullRequest.headSha, LOCKFILE_MAX_BYTES)
+        if (!base.ok || !head.ok) return null
+        const before = readNpmLockfile(base.data)
+        const now = readNpmLockfile(head.data)
+        return before.ok && now.ok ? { base: before.lockfile, head: now.lockfile } : null
+      } catch (error) {
+        // a read that failed is a comparison that cannot be made: the advisory stays the pull request's own
+        if (error instanceof ForgeFailure) return null
+        throw error
+      }
+    })()
+    pairs.set(path, pair)
+    return pair
+  }
+  const decide = async (advisory: OwnedAdvisory): Promise<ClassifiedAdvisory> => {
+    if (advisory.lockfile === null) return advisory
+    const pair = await lockfilesOf(advisory.lockfile)
+    const result = pair === null || advisory.version === null ? 'cannot' : compareNpmPackage(pair.base, pair.head, advisory.package, advisory.version)
+    const reason: AdvisoryReason = result === 'same' ? 'lockfile-entry-unchanged' : result === 'changed' ? 'lockfile-entry-changed' : 'lockfile-not-compared'
+    return { ...advisory, reason, files: result === 'same' ? [] : advisory.files }
+  }
+  const classified: ClassifiedAdvisory[] = []
+  for (const advisory of owned) classified.push(await decide(advisory))
+
+  // the head the whole answer is about must still be the pull request's head
   const again = await readPullRequest(gh, repository, input.pullRequest)
   if (again.headSha !== pullRequest.headSha) throw new Stop('run-not-for-head')
-  if (diff.some((changed) => tidy(changed.path) === run.path || (changed.previous !== null && tidy(changed.previous) === run.path))) throw new Stop('scan-changed')
 
-  // 7. whose each blocking advisory is
-  const classified = classifyOwnership({ advisories: read.report.blocking, coverage: read.report.coverage, changed: diff, dependencyFiles: declaration.dependencyfiles ?? [] })
   const tidyAdvisory = (advisory: ClassifiedAdvisory): ClassifiedAdvisory => ({
     id: clean(advisory.id, 64),
     ecosystem: advisory.ecosystem,
@@ -267,8 +376,9 @@ async function classify(input: ClassifyInput, deps: ClassifyDeps, context: Conte
     reason: advisory.reason,
     files: advisory.files.map((path) => clean(path, 300))
   })
-  const own = classified.filter((advisory) => advisory.reason === 'dependency-file-changed').map(tidyAdvisory)
-  const shared = classified.filter((advisory) => advisory.reason === 'no-dependency-file-changed').map(tidyAdvisory)
+  const isShared = (advisory: ClassifiedAdvisory): boolean => SHARED_ADVISORY_REASONS.includes(advisory.reason)
+  const own = classified.filter((advisory) => !isShared(advisory)).map(tidyAdvisory)
+  const shared = classified.filter(isShared).map(tidyAdvisory)
   const verdict = own.length === 0 ? 'shared' : shared.length === 0 ? 'own' : 'split'
   return answerOf(input, context, { verdict, classified: true, reason: null, message: VERDICT_SENTENCES[verdict], own, shared })
 }

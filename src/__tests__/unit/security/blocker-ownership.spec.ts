@@ -26,7 +26,8 @@ const go = (location: string, id = `GO-${location}`): BlockingAdvisory => ({
   surface: 'shipped-runtime',
   location
 })
-const covers = (ecosystem: 'npm' | 'go', location: string, workspaces: string[] = []): ScanCoverage => ({ ecosystem, location, workspaces, status: 'scanned' })
+const fileOf = (ecosystem: 'npm' | 'go', location: string): string => `${location === '.' ? '' : `${location}/`}${ecosystem === 'go' ? 'go.mod' : 'package-lock.json'}`
+const covers = (ecosystem: 'npm' | 'go', location: string, workspaces: string[] = []): ScanCoverage => ({ ecosystem, location, file: fileOf(ecosystem, location), workspaces, status: 'scanned' })
 const changes = (...paths: Array<string | [string, string]>): ChangedFile[] => paths.map((path) => (typeof path === 'string' ? { path, previous: null } : { path: path[0], previous: path[1] }))
 
 function whose(advisories: BlockingAdvisory[], changed: ChangedFile[], options: { coverage?: ScanCoverage[]; dependencyFiles?: string[] } = {}): Record<string, string> {
@@ -95,20 +96,37 @@ describe('whose a blocking advisory is (#1522)', () => {
     expect(whose([npm('web')], changes('web/yarn.lock'))).toEqual({ 'GHSA-web': 'own' })
   })
 
-  it('reads go.mod and go.sum by module, the root go.mod for every module, and a Go workspace for the modules below it', () => {
-    const advisories = [go('.'), go('svc/a'), go('svc/b')]
-    expect(whose(advisories, changes('svc/a/go.sum'))).toEqual({ 'GO-.': 'shared', 'GO-svc/a': 'own', 'GO-svc/b': 'shared' })
-    expect(whose(advisories, changes('svc/b/go.mod'))).toEqual({ 'GO-.': 'shared', 'GO-svc/a': 'shared', 'GO-svc/b': 'own' })
-    // the Go the standard library is judged against comes from the root go.mod
-    expect(whose(advisories, changes('go.mod'))).toEqual({ 'GO-.': 'own', 'GO-svc/a': 'own', 'GO-svc/b': 'own' })
-    expect(whose(advisories, changes('go.sum'))).toEqual({ 'GO-.': 'own', 'GO-svc/a': 'shared', 'GO-svc/b': 'shared' })
-    expect(whose(advisories, changes('svc/go.work'))).toEqual({ 'GO-.': 'shared', 'GO-svc/a': 'own', 'GO-svc/b': 'own' })
+  it('reads go.mod and go.sum by module, a go.mod, go.sum or go.work above it, and every file under the module', () => {
+    const advisories = [go('svc/a'), go('svc/b')]
+    expect(whose(advisories, changes('svc/a/go.sum'))).toEqual({ 'GO-svc/a': 'own', 'GO-svc/b': 'shared' })
+    expect(whose(advisories, changes('svc/b/go.mod'))).toEqual({ 'GO-svc/a': 'shared', 'GO-svc/b': 'own' })
+    // the Go the standard library is judged against comes from the go.mod above the module: the root one reaches every module
+    expect(whose(advisories, changes('go.mod'))).toEqual({ 'GO-svc/a': 'own', 'GO-svc/b': 'own' })
+    expect(whose(advisories, changes('go.sum'))).toEqual({ 'GO-svc/a': 'own', 'GO-svc/b': 'own' })
+    expect(whose(advisories, changes('svc/go.work'))).toEqual({ 'GO-svc/a': 'own', 'GO-svc/b': 'own' })
+    expect(whose(advisories, changes('svc/go.work.sum', 'svc/go.mod'))).toEqual({ 'GO-svc/a': 'own', 'GO-svc/b': 'own' })
+    expect(whose(advisories, changes('other/go.work'))).toEqual({ 'GO-svc/a': 'shared', 'GO-svc/b': 'shared' })
     expect(whose([go('svc/a')], changes('svc/a/vendor/modules.txt'))).toEqual({ 'GO-svc/a': 'own' })
   })
 
-  it('does not take an npm file for a Go advisory, nor a Go file for an npm one', () => {
-    expect(whose([go('.')], changes('package-lock.json', 'package.json'))).toEqual({ 'GO-.': 'shared' })
-    expect(whose([npm('.')], changes('go.mod', 'go.sum'))).toEqual({ 'GHSA-.': 'shared' })
+  // A Go finding blocks when the code CALLS the vulnerable function: a pull request that adds code calling a function of a module already required
+  // makes the finding blocking, with no dependency file in its diff. Any file under the module is the module's, so that diff is the pull request's own.
+  it('is own for a Go advisory when the diff changes any file under the module, a source file the pull request adds included', () => {
+    expect(whose([go('api')], changes('api/handler.go'))).toEqual({ 'GO-api': 'own' })
+    expect(whose([go('api')], changes('api/internal/deep/new_file.go'))).toEqual({ 'GO-api': 'own' })
+    expect(whose([go('api')], changes('api/gen/service.pb.go', 'api/README.md', 'api/Makefile'))).toEqual({ 'GO-api': 'own' })
+    // a module at the root holds every file of the repository
+    expect(whose([go('.')], changes('cmd/server/main.go'))).toEqual({ 'GO-.': 'own' })
+    expect(whose([go('.')], changes('docs/readme.md'))).toEqual({ 'GO-.': 'own' })
+    // a rename out of the module counts: the old name is under it
+    expect(whose([go('api')], changes(['elsewhere/handler.go', 'api/handler.go']))).toEqual({ 'GO-api': 'own' })
+    // another module, a sibling directory of the same prefix, and the web side are not under it
+    expect(whose([go('api')], changes('web/src/app.ts', 'api2/handler.go', 'apis/x.go', 'docs/api/readme.md'))).toEqual({ 'GO-api': 'shared' })
+  })
+
+  it('does not take an npm file for a Go advisory outside its module, nor a Go file of another directory for an npm one', () => {
+    expect(whose([go('svc')], changes('package-lock.json', 'package.json', 'web/package.json'))).toEqual({ 'GO-svc': 'shared' })
+    expect(whose([npm('.')], changes('go.mod', 'go.sum', 'svc/handler.go'))).toEqual({ 'GHSA-.': 'shared' })
   })
 
   it('is own for every advisory when the diff changes a file the project declares as a dependency file, by path, glob or directory', () => {
@@ -148,6 +166,51 @@ describe('whose a blocking advisory is (#1522)', () => {
   it('compares paths as text: a `./` prefix and a trailing slash change nothing, and no path is opened', () => {
     expect(whose([npm('.')], changes('./package-lock.json'))).toEqual({ 'GHSA-.': 'own' })
     expect(whose([npm('.')], changes('../package-lock.json', '/package-lock.json', 'a/../package-lock.json'))).toEqual({ 'GHSA-.': 'shared' })
+  })
+})
+
+describe('which lockfile is compared for an npm advisory (#1522, AC-3)', () => {
+  const lockfileOf = (advisory: BlockingAdvisory, changed: ChangedFile[], options: { coverage?: ScanCoverage[]; dependencyFiles?: string[] } = {}): string | null =>
+    classifyOwnership({ advisories: [advisory], coverage: options.coverage ?? [covers('npm', advisory.location)], changed, dependencyFiles: options.dependencyFiles ?? [] })[0].lockfile
+
+  it('is the lockfile of the advisory\u2019s directory, when it is in the diff with nothing but manifests of that lockfile', () => {
+    expect(lockfileOf(npm('.'), changes('package-lock.json'))).toBe('package-lock.json')
+    expect(lockfileOf(npm('.'), changes('package.json', 'package-lock.json', 'src/index.ts'))).toBe('package-lock.json')
+    expect(lockfileOf(npm('web'), changes('web/package-lock.json', 'web/package.json'))).toBe('web/package-lock.json')
+    expect(lockfileOf(npm('.'), changes('packages/ui/package.json', 'package-lock.json'), { coverage: [covers('npm', '.', ['packages/ui'])] })).toBe('package-lock.json')
+  })
+
+  it('is none when the lockfile is not in the diff: a manifest alone is not compared, the file rule stands', () => {
+    expect(lockfileOf(npm('.'), changes('package.json'))).toBeNull()
+    expect(lockfileOf(npm('.'), changes('src/index.ts'))).toBeNull()
+  })
+
+  it('is none when something else than the lockfile and its manifests brings the advisory: the .npmrc, another manager\u2019s lockfile, a shrinkwrap', () => {
+    expect(lockfileOf(npm('.'), changes('package-lock.json', '.npmrc'))).toBeNull()
+    expect(lockfileOf(npm('web'), changes('web/package-lock.json', 'web/yarn.lock'))).toBeNull()
+    expect(lockfileOf(npm('.'), changes('package-lock.json', 'npm-shrinkwrap.json'))).toBeNull()
+    expect(lockfileOf(npm('.'), changes('package-lock.json', 'packages/other/package.json'), { coverage: [covers('npm', '.', ['packages/ui'])] })).toBe('package-lock.json')
+  })
+
+  it('is none when a declared dependency file changes: the policy and the files the scan runs are the file rule\u2019s', () => {
+    expect(lockfileOf(npm('.'), changes('package-lock.json', 'security/dependencies.json'), { dependencyFiles: ['security/dependencies.json'] })).toBeNull()
+  })
+
+  it('is none when the lockfile or a manifest is renamed: there is no file of that name at the merge base to compare', () => {
+    expect(lockfileOf(npm('web'), changes(['web/package-lock.json', 'old/package-lock.json']))).toBeNull()
+    expect(lockfileOf(npm('web'), changes('web/package-lock.json', ['web/package.json', 'old/package.json']))).toBeNull()
+  })
+
+  it('is none when the report names another file than the lockfile of the directory, and for a Go advisory', () => {
+    const odd = [{ ...covers('npm', 'web'), file: 'other/package-lock.json' }]
+    expect(lockfileOf(npm('web'), changes('web/package-lock.json'), { coverage: odd })).toBeNull()
+    expect(lockfileOf(npm('web'), changes('web/package-lock.json'), { coverage: [] })).toBeNull()
+    expect(lockfileOf(go('api'), changes('api/go.sum'))).toBeNull()
+  })
+
+  it('is the npm-shrinkwrap.json the scan read, when the report says so', () => {
+    const coverage = [{ ...covers('npm', '.'), file: 'npm-shrinkwrap.json' }]
+    expect(lockfileOf(npm('.'), changes('npm-shrinkwrap.json'), { coverage })).toBe('npm-shrinkwrap.json')
   })
 })
 

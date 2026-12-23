@@ -44,6 +44,8 @@ export interface ScanCoverage {
   ecosystem: 'npm' | 'go'
   /** The directory of the lockfile or the module, normalised (`.` for the root). */
   location: string
+  /** The file the scanner read (the lockfile of an npm directory, the `go.mod` of a module), relative to the project root, normalised. */
+  file: string
   /** The directories of the npm workspaces the lockfile covers, relative to the project root, normalised. */
   workspaces: string[]
   status: 'scanned' | 'failed'
@@ -112,11 +114,11 @@ function readCoverage(value: unknown, index: number): ScanCoverage {
   const ecosystem = oneOf(value.ecosystem, `${field}.ecosystem`, ECOSYSTEMS)
   oneOf(value.scanner, `${field}.scanner`, ['npm-audit', 'govulncheck'] as const)
   const location = normalizeDirectory(relativePath(value.location, `${field}.location`))
-  relativePath(value.file, `${field}.file`)
+  const file = posix.normalize(relativePath(value.file, `${field}.file`))
   const status = oneOf(value.status, `${field}.status`, ['scanned', 'failed'] as const)
   const workspaces =
     value.workspaces === undefined ? [] : list(value.workspaces, `${field}.workspaces`, REPORT_MAX_WORKSPACES).map((entry, at) => normalizeDirectory(relativePath(entry, `${field}.workspaces[${at}]`)))
-  return { ecosystem, location, workspaces, status }
+  return { ecosystem, location, file, workspaces, status }
 }
 
 /** A finding, with what the policy did with it. The fields a reader of the answer needs are kept; the others are checked where the schema bounds them and dropped. */

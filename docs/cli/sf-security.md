@@ -115,9 +115,9 @@ pull request's diff, and which do not?
 | `--check <name>` | The failing check, as the pull request shows it: `<workflow> / <job>` (with or without the event after it, as in `(pull_request)`), or the name of the job | required |
 | `--json`         | Print the versioned answer as one JSON document                                                                                                            | -        |
 
-It reads the declaration in `.saasfoundry.json` (`security.scan`), then GitHub, on the repository the `origin` remote names: the pull request, the checks of its head commit, the run of the failing
-one, the report in the artifact of that run, and the files of the pull request's diff. It writes nothing, on GitHub or on disk, and it never reads the log of a run: the advisories come from
-`report.json`.
+It reads the declaration in `.saasfoundry.json` (`security.scan`), then GitHub, on the repository the `origin` remote names: the pull request, the checks of its head commit, the run of the failing one
+and its job (for the attempt), the report in the artifact of that run, and the files of the pull request's diff. When the diff changes `.saasfoundry.json` or an npm lockfile it also reads that file at
+the merge base of the pull request, and the lockfile at its head. It writes nothing, on GitHub or on disk, and it never reads the log of a run: the advisories come from `report.json`.
 
 ### The verdicts
 
@@ -131,56 +131,99 @@ one, the report in the artifact of that run, and the files of the pull request's
 
 ### Whose an advisory is
 
-An advisory is the pull request's **own** when a dependency file the diff changes could bring its package or module:
+An advisory is the pull request's **own** when something the diff changes could bring its package or module. That is the file rule, and it is always applied first:
 
 | Ecosystem | The diff changes                                                                                                                                                                                                                                             |
 | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | npm       | The `package-lock.json`, `npm-shrinkwrap.json` or `package.json` of the advisory's directory (`location`), or the `package.json` of a workspace that lockfile covers. A `.npmrc`, another manager's lockfile or workspace file in that directory or above it |
-| Go        | The `go.mod` or `go.sum` of the advisory's module, the root `go.mod` (it says which Go the standard library is judged against), a `go.work` above it, or its `vendor/modules.txt`                                                                            |
+| Go        | Any file under the directory of the advisory's module (the whole repository for a module at the root), or a `go.mod`, `go.sum`, `go.work` or `go.work.sum` in that directory or above it                                                                     |
 | Any       | A file that `security.scan.dependencyfiles` names, as a path, a glob or a directory                                                                                                                                                                          |
 
 A renamed file counts under both its names. It is **shared** only when the diff changes none of these. The test is on files and not on the package: a pull request that adds a dependency whose own
 dependency is the vulnerable one changes a manifest and never names the vulnerable package, and that advisory is still its own. A monorepo with several lockfiles is read lockfile by lockfile: a change
 to `web/package-lock.json` makes the advisories of `web` the pull request's own and leaves those of `api` shared.
 
-The price is paid on the safe side. A pull request that touches the lockfile of a directory owns the advisories of that directory, also one published overnight in a package it did not change: that
-block is fixed in the pull request, as every red check is today. It is never the other way round.
+Go has no lighter rule. The policy blocks a Go finding when the code calls the vulnerable function, so a pull request that only adds `api/handler.go`, calling a function of a module that was already
+required, turns a finding that did not block into one that does, with no dependency file in its diff. Any file under the module counts, whatever it is. A `replace` directive that points outside the
+module is not followed: list that directory in `security.scan.dependencyfiles`.
+
+`security.scan.dependencyfiles` must name the policy and every file the scan runs from (for example `security/dependencies.json` and `scripts/saasfoundry/dependency-*.cjs`). The command cannot know a
+file the declaration does not list, and a pull request that edits one can change what the scan blocks.
+
+#### The npm lockfile that the diff changes
+
+Under the file rule alone, a pull request that touches the lockfile of a directory would own every advisory of that directory, also one published overnight in a package it did not change. For npm the
+command goes one step further, so that such an advisory is not fixed in the wrong pull request. When the diff changes the lockfile of the advisory's directory (and, besides it, only `package.json`
+files of that directory or of its workspaces), it reads that lockfile at the **merge base** of the pull request and at its head, from GitHub, and compares the package:
+
+- It is **shared** (`lockfile-entry-unchanged`) only when the lockfile of the merge base holds the package exactly as it is now: the same version, at the same places of the tree, with the same
+  `resolved`, `integrity` and `dev`, `optional`, `devOptional` and `peer` flags, reached by the same production dependencies from the root and from each workspace, and the same list of workspaces. The
+  same version found elsewhere in the tree while the diff adds a new path to it, or changes its `resolved` or `integrity`, is not that.
+- It is **own** (`lockfile-entry-changed`) when any of these differs.
+- It is **own** too, and never shared, whenever the comparison cannot be made (`lockfile-not-compared`): the report gives no version, the lockfile is missing at the merge base or at the head, it is
+  `lockfileVersion` 1, not valid, larger than 8 MiB or over 100000 entries, GitHub cannot be read, or more than ten lockfiles are to be compared.
+
+The formats compared are `package-lock.json` and `npm-shrinkwrap.json`, `lockfileVersion` 2 or 3. Every other case keeps the file rule alone and says `dependency-file-changed`: a manifest changed with
+no lockfile in the diff, another manager's lockfile, a Go module, a renamed file among the ones that bring the advisory, a `.npmrc`, and any file that `security.scan.dependencyfiles` names, the policy
+and the scripts of the scan included.
+
+Each advisory says which rule decided in its `reason`, so that a reader can tell a file that was only seen to change from a lockfile that was compared:
+
+| `reason` of an advisory      | Whose  | The rule                                                                                                    |
+| ---------------------------- | ------ | ----------------------------------------------------------------------------------------------------------- |
+| `dependency-file-changed`    | own    | A file the diff changes could bring it, and no comparison applies                                           |
+| `lockfile-entry-changed`     | own    | The lockfile was compared with the one of the merge base, and the package is not there as it is now         |
+| `lockfile-not-compared`      | own    | The lockfile is in the diff and could not be compared: the safe answer                                      |
+| `lockfile-entry-unchanged`   | shared | The lockfile is in the diff, and the package is in the one of the merge base as it is now: `files` is empty |
+| `no-dependency-file-changed` | shared | The diff changes none of the files that could bring it                                                      |
+
+The price of the safe side is paid by the pull request, never the other way round: whatever the command cannot establish is an own advisory, fixed in the pull request as every red check is today.
 
 ### When it does not classify
 
 The report, the artifact, the diff and every field in them are written by whoever opened the pull request, or by a program they changed. The command reads each with a bound and a strict shape,
 executes nothing, and takes no path from them. Anything missing, cut, too large, inconsistent or of a shape it does not know is `not-classified`, never `shared`:
 
-| `reason`                    | Why                                                                                                                          |
-| --------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
-| `declaration-invalid`       | `security.scan` is not usable                                                                                                |
-| `no-report-declared`        | The declared scan names no `report`                                                                                          |
-| `report-format-unsupported` | The declared report is not in the `moltenterm` format                                                                        |
-| `unsupported-forge`         | The `origin` remote is not a GitHub repository                                                                               |
-| `gh-missing`                | The GitHub CLI is not installed                                                                                              |
-| `no-access`                 | `gh` is not signed in, or has no access to the repository (GitHub answers 404 to a repository it hides)                      |
-| `rate-limited`              | GitHub's rate limit was reached                                                                                              |
-| `no-network`                | GitHub did not answer                                                                                                        |
-| `forge-error`               | GitHub answered something the command cannot use                                                                             |
-| `pull-request-closed`       | The pull request is closed or merged                                                                                         |
-| `fork-pull-request`         | The pull request comes from a fork: it wrote the workflow that wrote the report                                              |
-| `check-not-found`           | The head commit has no check of that name                                                                                    |
-| `check-not-failing`         | The check passed (or was cancelled or skipped)                                                                               |
-| `check-pending`             | The check has not finished                                                                                                   |
-| `ambiguous-check`           | Several failing checks of the pull request have that name                                                                    |
-| `not-an-actions-job`        | The check is not a GitHub Actions job of this repository, so it has no run                                                   |
-| `run-not-for-head`          | The run, the artifact or the diff is not for the commit the pull request is at                                               |
-| `no-report`                 | The run left no artifact that `report.artifact` names                                                                        |
-| `report-expired`            | The artifact has expired                                                                                                     |
-| `report-too-large`          | The artifact (over 64 MiB), the report (over 8 MiB) or the list of blocking advisories (over 500) is larger than it reads    |
-| `report-unreadable`         | The archive is damaged, or does not hold the file `report.file` names                                                        |
-| `report-invalid`            | The report is cut, not of schema 1, whose counts do not match its list, whose advisory names a directory no lockfile covers… |
-| `scanner-input-failure`     | The report says the scan could not give a verdict: it names no advisory to classify                                          |
-| `no-blocking-advisory`      | The report holds no blocking advisory, so the check is red for another reason                                                |
-| `diff-truncated`            | GitHub lists fewer files than the pull request changes (it lists 3000 at most): a dependency file could be missing           |
-| `scan-changed`              | The pull request changes the workflow file that ran the scan: a report it can rewrite proves nothing                         |
+| `reason`                    | Why                                                                                                                                                   |
+| --------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `declaration-invalid`       | `security.scan` is not usable                                                                                                                         |
+| `no-report-declared`        | The declared scan names no `report`                                                                                                                   |
+| `report-format-unsupported` | The declared report is not in the `moltenterm` format                                                                                                 |
+| `unsupported-forge`         | The `origin` remote is not a GitHub repository                                                                                                        |
+| `gh-missing`                | The GitHub CLI is not installed                                                                                                                       |
+| `no-access`                 | `gh` is not signed in, or has no access to the repository (GitHub answers 404 to a repository it hides)                                               |
+| `rate-limited`              | GitHub's rate limit was reached                                                                                                                       |
+| `no-network`                | GitHub did not answer                                                                                                                                 |
+| `forge-error`               | GitHub answered something the command cannot use                                                                                                      |
+| `pull-request-closed`       | The pull request is closed or merged                                                                                                                  |
+| `fork-pull-request`         | The pull request comes from a fork: it wrote the workflow that wrote the report                                                                       |
+| `check-not-found`           | The head commit has no check of that name                                                                                                             |
+| `check-not-failing`         | The check passed (or was cancelled or skipped)                                                                                                        |
+| `check-pending`             | The check has not finished                                                                                                                            |
+| `ambiguous-check`           | Several failing checks of the pull request have that name                                                                                             |
+| `not-an-actions-job`        | The check is not a GitHub Actions job of this repository, so it has no run and no attempt                                                             |
+| `run-not-for-head`          | The run, the artifact or the diff is not for the commit the pull request is at                                                                        |
+| `no-report`                 | The run left no artifact that `report.artifact` names                                                                                                 |
+| `report-not-for-attempt`    | The run has such artifacts, but none of the attempt that produced the failing check                                                                   |
+| `report-expired`            | The artifact has expired                                                                                                                              |
+| `report-too-large`          | The artifact (over 64 MiB), the report (over 8 MiB) or the list of blocking advisories (over 500) is larger than it reads                             |
+| `report-unreadable`         | The archive is damaged, or does not hold the file `report.file` names                                                                                 |
+| `report-invalid`            | The report is cut, not of schema 1, whose counts do not match its list, whose advisory names a directory no lockfile covers…                          |
+| `scanner-input-failure`     | The report says the scan could not give a verdict: it names no advisory to classify                                                                   |
+| `no-blocking-advisory`      | The report holds no blocking advisory, so the check is red for another reason                                                                         |
+| `diff-truncated`            | GitHub lists fewer files than the pull request changes (it lists 3000 at most): a dependency file could be missing                                    |
+| `scan-changed`              | The pull request changes what the scan runs from (its workflow, anything under `.github/`, the root `.npmrc`): a report it can rewrite proves nothing |
+| `declaration-changed`       | The pull request changes `security.scan` in `.saasfoundry.json`: the declaration it reads is then the pull request's own                              |
+| `declaration-unverified`    | The diff touches `.saasfoundry.json`, and the declaration of the merge base cannot be read or compared                                                |
 
 `not-scan` has two reasons: `no-scan-declared` (no `security.scan` in the manifest) and `check-not-declared` (the check is not one of `security.scan.checks`).
+
+The report is the one of the attempt that produced the failing check. A run that was re-run leaves one artifact per attempt (`dependency-security-<run number>-<attempt>`): the command asks GitHub
+which attempt the failing job belongs to and reads the newest artifact of that attempt only. When it names no attempt, an artifact is taken only for a run that was never re-run.
+
+The declaration is read from the checkout, which is the pull request's own version when the pull request edits `.saasfoundry.json`. When the diff touches that file, the command reads it at the merge
+base of the pull request and compares `security.scan` with the one it uses: when they differ it is `declaration-changed`, when the declaration of the merge base cannot be had it is
+`declaration-unverified`. Either way the check is an ordinary red check.
 
 ### The answer
 
@@ -204,8 +247,8 @@ there, in this order. The human output is the same facts on a few lines.
 | `counts`                  | `{ blocking, own, shared }`                                                                                                         |
 
 Each advisory has `id`, `ecosystem` (`npm` or `go`), `package`, `version`, `fixedVersion` (`null` when the report gives none), `severity`, `surface`, `location` (the directory of the lockfile or of
-the Go module, `.` for the root), `reason` (`dependency-file-changed` for an own advisory, `no-dependency-file-changed` for a shared one) and `files`: the files of the diff that bring an own advisory,
-five at most, empty for a shared one.
+the Go module, `.` for the root), `reason` (the rule that decided, one of the five of "Whose an advisory is") and `files`: the files of the diff that bring an own advisory, five at most, empty for a
+shared one.
 
 ```json
 {
@@ -229,7 +272,7 @@ five at most, empty for a shared one.
       "severity": "high",
       "surface": "shipped-runtime",
       "location": "web",
-      "reason": "dependency-file-changed",
+      "reason": "lockfile-entry-changed",
       "files": ["web/package-lock.json"]
     }
   ],
@@ -262,6 +305,10 @@ line of a log.
 | `1`  | The command cannot be used: no `.saasfoundry.json` (or not JSON), a `--pr` that is not the number of a pull request, a `--check` that is empty or longer than 500 characters          |
 
 The verdict is in the answer, not in the exit code: an agent that reads a non-zero code of a command it ran reads it as the command breaking.
+
+With `--json`, a command that cannot be used prints one line on the output, `{ "securityClassifyVersion": 1, "error": "<what is wrong>" }`, and exits 1: the same version key as an answer, then the
+sentence the command wrote, cleaned like every other text of the output. A reader of the stream tells it from an answer by the `error` key, which an answer never has. Without `--json` it prints
+`Error: <what is wrong>` on the error output.
 
 ## The declaration
 
