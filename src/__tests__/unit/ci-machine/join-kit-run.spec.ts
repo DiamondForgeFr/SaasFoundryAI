@@ -14,10 +14,14 @@ import { spawnSync } from '../../helpers/bounded-child'
 
 const POSIX = process.platform !== 'win32'
 const TOKEN = 'AAAATOKENCANARY0123456789'
-/** `/bin/sh`, and dash when the system has it as a shell of its own (it is `/bin/sh` on Debian and Ubuntu): each shell once, whatever the path that names it. */
+/**
+ * `/bin/sh`, dash when the system has it as a shell of its own (it is `/bin/sh` on Debian and Ubuntu), and ksh when the host has it (macOS ships ksh93): each shell
+ * once, whatever the path that names it. ksh93 predefines aliases such as `stop` (`kill -STOP`), which hide a function of that name: a kit that defined one would
+ * be garbled there, and nothing else shows it.
+ */
 const SHELLS = ((): string[] => {
   const seen = new Set<string>()
-  return ['/bin/sh', '/bin/dash', '/usr/bin/dash'].filter((shell) => {
+  return ['/bin/sh', '/bin/dash', '/usr/bin/dash', '/bin/ksh', '/usr/bin/ksh', '/bin/ksh93', '/usr/bin/ksh93'].filter((shell) => {
     if (!existsSync(shell)) return false
     const real = realpathSync(shell)
     if (seen.has(real)) return false
@@ -277,6 +281,10 @@ describe.each(SHELLS)('the runner kit, run under %s (#1420)', (shell) => {
   describe('it stops before it changes anything', () => {
     const stopped = (result: { status: number | null; stdout: string; stderr: string }) => {
       expect(result.status).toBe(1)
+      // the kit's own message, from its own function: a shell that has an alias of the name (ksh93 has `stop`, which is `kill -STOP`) would send the words to
+      // another program, and the run would still end in an exit 1 that nothing but this line tells from a stop of the kit
+      expect(result.stderr).toMatch(/^sf runner kit: /m)
+      expect(result.stderr).not.toMatch(/\bkill\b/)
       expect(said(result)).not.toContain(TOKEN)
       expect(logged('curl.log')).toBe('')
       expect(existsSync(runnerDir())).toBe(false)
@@ -292,7 +300,7 @@ describe.each(SHELLS)('the runner kit, run under %s (#1420)', (shell) => {
     it('on a machine of another system than the one the label names, and says both', () => {
       const result = run({ label: 'builder', platform: 'linux', arch: 'x64' }, { uname: ['Darwin', 'arm64'] })
       expect(result.status).toBe(1)
-      expect(result.stderr).toContain('not the machine recorded under the label builder (that one is linux, this one is osx)')
+      expect(result.stderr).toContain('sf runner kit: this is not the machine recorded under the label builder (that one is linux, this one is osx)')
       expect(logged('curl.log')).toBe('')
     })
 

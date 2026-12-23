@@ -1111,51 +1111,57 @@ describe('runMachineCommit (#1420)', () => {
     })
   })
 
-  // #1420: `runs-on: [self-hosted, linux]` goes to any self-hosted runner of that system, so a machine recorded under a label GitHub gives to runners could be
-  // sent work that is not its own, and could not be told from the others. A NEW machine is refused such a label; one that is already recorded under it is
-  // warned about, never refused: the manifest stays readable, and the machine can still be driven by an executor.
+  // #1420: `runs-on: [self-hosted, linux]` goes to any self-hosted runner of that system, so a machine registered as a runner under a label GitHub gives to
+  // runners could be sent work that is not its own, and could not be told from the others. `commit` records a commitment and never how the machine is driven (that
+  // is `sf ci machine join`, which refuses such a label for a runner, and `sf ci generate` refuses it too), so it cannot know whether the machine is meant for an
+  // executor only: it WARNS, for a new machine as for one that is already recorded, and refuses nothing. The manifest stays readable and the commitment editable.
   describe('a label that GitHub already gives to runners', () => {
     const FLAGS: MachineCommitOptions = { platform: 'linux', maxCores: '2', yes: true }
 
-    it.each(['linux', 'Linux', 'LINUX', 'self-hosted', 'macOS', 'windows', 'x64', 'x86', 'arm', 'arm64', 'ubuntu-latest', 'macos-15', 'Windows-2025', 'ubuntu-24-04-arm'])(
-      'refuses a new machine named %s (exit 1), says why, and writes nothing',
+    it.each(['linux', 'Linux', 'LINUX', 'self-hosted', 'macOS', 'windows', 'x64', 'x86', 'arm', 'arm64', 'ubuntu-latest', 'macos-15', 'Windows-2025', 'macos-latest', 'xcode-27'])(
+      'records a new machine named %s, and warns that it can only be driven by an executor',
       async (label) => {
         const root = project()
-        const before = manifestText(root)
         const result = await run(root, { label, options: FLAGS })
-        expect(result.outcome).toBeUndefined()
-        expect(result.error?.exitCode).toBe(1)
-        expect(result.error?.message).toContain('this label is ')
-        expect(result.error?.message).toMatch(/GitHub (gives|hosts)/)
-        expect(result.error?.remediation).toContain('a label of your own')
-        expect(result.out).toBe('')
-        expect(manifestText(root)).toBe(before)
-        expect((await storeOf(root))?.machines ?? {}).toEqual({})
+        expect(result.error).toBeUndefined()
+        expect(result.outcome).toBe('written')
+        expect(machinesOf(root).map((entry) => entry.label)).toEqual([label])
+        // how the machine is driven is not said by `commit`: the default is an executor, and a runner is `sf ci machine join`'s to record
+        expect(machinesOf(root)[0].via).toBeUndefined()
+        expect(result.out).toContain(`Warning: the label ${label} is `)
+        expect(result.out).toMatch(/GitHub (gives|hosts)/)
+        expect(result.out).toContain('sf ci machine join and sf ci generate refuse it as a self-hosted runner')
+        expect(result.out).toContain(`sf ci machine join ${label} --as executor`)
+        expect(result.out).toContain('a label of your own')
       }
     )
 
-    it('refuses it with --dry-run too, since the label is what is wrong and not the write', async () => {
+    it('says it under --dry-run, which writes nothing, and in --json as a note', async () => {
       const root = project()
-      const result = await run(root, { label: 'linux', options: { ...FLAGS, yes: undefined, dryRun: true } })
-      expect(result.error?.exitCode).toBe(1)
-      expect(result.out).toBe('')
+      const before = manifestText(root)
+      const dry = await run(root, { label: 'linux', options: { ...FLAGS, yes: undefined, dryRun: true } })
+      expect(dry.error).toBeUndefined()
+      expect(dry.out).toContain('Warning: the label linux is one that GitHub gives to every self-hosted runner')
+      expect(manifestText(root)).toBe(before)
+      const json = await run(root, { label: 'ubuntu-latest', options: { ...FLAGS, yes: undefined, dryRun: true, json: true } })
+      expect((JSON.parse(json.out).notes as string[]).join('\n')).toContain('Warning: the label ubuntu-latest is the name of a runner that GitHub hosts')
+      expect(manifestText(root)).toBe(before)
     })
 
-    it('does not say the tail of a hosted name that was typed: it may be a secret pasted by mistake', async () => {
-      const root = project()
-      const result = await run(root, { label: 'macos-ghp0123456789abcdef', options: FLAGS })
-      expect(result.error?.exitCode).toBe(1)
-      expect(`${result.error?.message}${result.error?.remediation}`).not.toContain('ghp0123456789abcdef')
-    })
-
-    it.each(['linux-box', 'build-linux', 'mini-arm', 'ubuntu', 'macos_15', 'x64box'])('records a new machine named %s, which merely holds such a word', async (label) => {
-      const root = project()
-      const result = await run(root, { label, options: FLAGS })
-      expect(result.error).toBeUndefined()
-      expect(result.outcome).toBe('written')
-      expect(machinesOf(root).map((entry) => entry.label)).toEqual([label])
-      expect(result.out).not.toContain('GitHub gives')
-    })
+    // an ordinary name that starts like a name of GitHub is not one: `macos-mini` is a label of the project's own, and warning of it would teach to ignore the warning
+    it.each(['linux-box', 'build-linux', 'mini-arm', 'ubuntu', 'macos_15', 'x64box', 'macos-mini', 'ubuntu-box', 'windows-laptop', 'ubuntu-24-04-arm', 'macos-ghp0123456789abcdef'])(
+      'records a new machine named %s without a word of warning: it only starts like a name of GitHub',
+      async (label) => {
+        const root = project()
+        const result = await run(root, { label, options: FLAGS })
+        expect(result.error).toBeUndefined()
+        expect(result.outcome).toBe('written')
+        expect(machinesOf(root).map((entry) => entry.label)).toEqual([label])
+        expect(result.out).not.toContain('GitHub gives')
+        expect(result.out).not.toContain('GitHub hosts')
+        expect(result.out).not.toContain('Warning:')
+      }
+    )
 
     it('warns, and does not refuse, for a machine that is already recorded under such a label: the manifest stays readable and its commitment can be edited', async () => {
       const root = project(resources([machine({ label: 'linux', platform: 'linux', commitment: { maxCores: 2 } })]))

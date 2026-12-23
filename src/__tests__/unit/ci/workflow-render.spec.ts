@@ -167,10 +167,18 @@ describe('the placed render', () => {
   })
 
   // #1420: `runs-on: [self-hosted, linux]` goes to any self-hosted runner of that system, so a label GitHub gives to runners is never written as the machine
-  it.each(['linux', 'Linux', 'self-hosted', 'macOS', 'x64', 'arm64', 'ubuntu-latest', 'macos-15', 'windows-2025'])('never writes the label %s as the machine of a self-hosted runner', (label) => {
+  it.each(['linux', 'Linux', 'self-hosted', 'macOS', 'x64', 'arm64', 'ubuntu-latest', 'macos-15', 'windows-2025', 'macos-latest', 'xcode-27'])(
+    'never writes the label %s as the machine of a self-hosted runner',
+    (label) => {
+      const plan: CiWorkflowPlan = { ...RUNNER, places: { ...RUNNER.places, prReady: { type: 'runner', label } } }
+      expect(() => placedValues(plan)).toThrow('GitHub gives to runners')
+      expect(() => renderWorkflowTemplate(template, plan)).toThrow('GitHub gives to runners')
+    }
+  )
+
+  it.each(['macos-mini', 'ubuntu-box', 'windows-laptop'])('writes the label %s, an ordinary name of a machine that starts like a name of GitHub', (label) => {
     const plan: CiWorkflowPlan = { ...RUNNER, places: { ...RUNNER.places, prReady: { type: 'runner', label } } }
-    expect(() => placedValues(plan)).toThrow('GitHub gives to runners')
-    expect(() => renderWorkflowTemplate(template, plan)).toThrow('GitHub gives to runners')
+    expect(placedValues(plan).CI_RUNS_ON_PR_READY).toBe(JSON.stringify(['self-hosted', label]))
   })
 })
 

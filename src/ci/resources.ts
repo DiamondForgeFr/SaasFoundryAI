@@ -117,8 +117,22 @@ export function isMachineLabel(value: unknown): value is string {
  */
 export const CI_GITHUB_DEFAULT_RUNNER_LABELS: readonly string[] = ['self-hosted', 'linux', 'macos', 'windows', 'x64', 'x86', 'arm', 'arm64']
 
-/** The names of the runners GitHub hosts (`ubuntu-latest`, `ubuntu-24.04-arm`, `macos-15`, `windows-2025`, ...): a family of names, matched by their first word. */
-const GITHUB_HOSTED_RUNNER_LABEL = /^(ubuntu|macos|windows)-/i
+/**
+ * The names of the runners GitHub hosts, as GitHub documents them, matched by their whole shape and never by their first word: `macos-mini`, `ubuntu-box` and
+ * `windows-laptop` are ordinary names of a machine, which GitHub does not host and no job asks GitHub for. What the pattern covers (read on 2026-12-23):
+ *  - the standard runners, "Supported runners and hardware resources" of https://docs.github.com/en/actions/reference/runners/github-hosted-runners:
+ *    `ubuntu-slim`, `ubuntu-latest`, `ubuntu-24.04`, `ubuntu-22.04`, `ubuntu-26.04` and their `-arm` forms, `windows-latest`, `windows-2025`, `windows-2022`,
+ *    `windows-2025-vs2026`, `windows-11-arm`, `windows-11-vs2026-arm`, `macos-latest`, `macos-15`, `macos-26`, `macos-15-intel`, `macos-26-intel`, and `xcode-27`
+ *    (the label of the macOS arm64 runner that carries that Xcode);
+ *  - the larger macOS runners, https://docs.github.com/en/actions/reference/runners/larger-runners: `macos-latest-large`, `macos-15-large`, `macos-26-large`
+ *    and the same with `-xlarge`.
+ * A version number is read by its shape (two digits, a dot and two digits for Ubuntu, four digits for Windows, two for macOS), so that the next release of GitHub is
+ * covered without a change here. A machine label never holds a dot (`CI_MACHINE_LABEL_PATTERN`), so `ubuntu-24.04` can never be one: the dotted names are matched for
+ * the rule's own sake, which is about the names. NOT covered, because GitHub does not list them: the names that the owner of an organisation gives to its larger
+ * Linux and Windows runners, which are the owner's own.
+ */
+const GITHUB_HOSTED_RUNNER_LABEL =
+  /^(?:ubuntu-(?:slim|latest|\d{2}\.\d{2}(?:-arm)?)|windows-(?:latest|\d{4}(?:-vs\d{4})?|\d{2}(?:-vs\d{4})?-arm)|macos-(?:(?:latest|\d{2})(?:-(?:large|xlarge))?|\d{2}-intel)|xcode-\d+)$/i
 
 /**
  * Whether a label is one that GitHub already gives to runners: a default label of a self-hosted runner (`default`) or the name of a GitHub-hosted runner
@@ -135,8 +149,8 @@ export function isGithubRunnerLabel(value: string): boolean {
 }
 
 /**
- * Why a label cannot name a self-hosted runner, in a sentence, or `undefined` when it can. It says the label only when `echo` is given: a label that was typed
- * and is not recorded anywhere is never said back.
+ * Why a label cannot name a self-hosted runner, in a sentence, or `undefined` when it can. It says the label only when `echo` is given: a caller that holds a label
+ * which is recorded (or is being recorded, as `commit` does) says it, and one that holds a value that was typed and is recorded nowhere does not say it back.
  */
 export function githubRunnerLabelProblem(value: string, echo?: string): string | undefined {
   const kind = githubRunnerLabelKind(value)

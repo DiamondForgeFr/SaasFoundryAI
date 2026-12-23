@@ -529,7 +529,7 @@ describe('runMachineJoin (#1420)', () => {
 
   // M2 of the review: a machine registered under `linux` is selected by `runs-on: [self-hosted, linux]`, which every other Linux runner satisfies too.
   describe('a label that GitHub already gives to runners', () => {
-    const LABELS = ['linux', 'Linux', 'self-hosted', 'macOS', 'windows', 'x64', 'x86', 'arm', 'arm64', 'ubuntu-latest', 'macos-15', 'Windows-2025']
+    const LABELS = ['linux', 'Linux', 'self-hosted', 'macOS', 'windows', 'x64', 'x86', 'arm', 'arm64', 'ubuntu-latest', 'macos-15', 'Windows-2025', 'macos-latest', 'xcode-27']
 
     it.each(LABELS)('refuses a machine named %s as a runner (exit 2), with every way of asking, before anything is read, rendered or written', async (label) => {
       const root = project(resources([machine({ label })]))
@@ -569,12 +569,15 @@ describe('runMachineJoin (#1420)', () => {
       expect(machinesOf(root)[0].via).toBe('executor')
     })
 
-    it.each(['linux-box', 'build-linux', 'mini-arm', 'ubuntu', 'macos_15', 'x64box'])('joins %s as a runner: it merely holds such a word', async (label) => {
-      const root = project(resources([machine({ label })]))
-      const result = await run(root, { label, options: { yes: true } })
-      expect(result.outcome).toBe('written')
-      expect(result.out).toContain(`KIT_LABEL='${label}'`)
-    })
+    it.each(['linux-box', 'build-linux', 'mini-arm', 'ubuntu', 'macos_15', 'x64box', 'macos-mini', 'ubuntu-box', 'windows-laptop', 'ubuntu-24-04-arm'])(
+      'joins %s as a runner: it merely starts like a name of GitHub',
+      async (label) => {
+        const root = project(resources([machine({ label })]))
+        const result = await run(root, { label, options: { yes: true } })
+        expect(result.outcome).toBe('written')
+        expect(result.out).toContain(`KIT_LABEL='${label}'`)
+      }
+    )
   })
 
   describe('the arguments', () => {

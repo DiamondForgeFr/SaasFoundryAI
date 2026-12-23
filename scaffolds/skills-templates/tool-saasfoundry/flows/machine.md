@@ -15,8 +15,8 @@ take; a machine already in `sf ci resources list` is recorded: answer from that.
 
 ## Steps
 
-1. Label: a name (`mac-mini`), never an address, never one GitHub gives to runners (`linux`, `x64`, `ubuntu-*`: refused). Ask for the SSH alias only when the clone does not know it; best run the
-   first analysis in the developer's own terminal, so it stays out of this conversation.
+1. Label: a name (`mac-mini`), never an address, never one GitHub gives to runners (`linux`, `x64`, `ubuntu-latest`: `join` refuses it). Ask for the SSH alias only when the clone does not know it; best run the first
+   analysis in the developer's own terminal, out of this conversation.
 2. `sf ci machine analyze <label> --dry-run` prints the exact commands, connects to nothing. Show them, and ask whether the developer consents to a login that runs exactly these.
 3. On their yes: `sf ci machine analyze <label> --ssh <alias> --yes`. Exit `2` means the consent is absent, not an error to work around; exit `1` (unreachable, unknown host key, login refused) says why:
    report it, SSH is the developer's (one manual connection records the host key).

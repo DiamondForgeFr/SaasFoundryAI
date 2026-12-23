@@ -259,7 +259,7 @@ describe('a self-hosted runner under a label GitHub already gives to runners', (
     placement: { ...DEFAULT_CI.placement, prReady: label }
   })
 
-  it.each(['linux', 'Linux', 'self-hosted', 'macos', 'windows', 'x64', 'x86', 'arm', 'arm64', 'ubuntu-latest', 'macos-15', 'Windows-2025', 'ubuntu-24-04-arm'])(
+  it.each(['linux', 'Linux', 'self-hosted', 'macos', 'windows', 'x64', 'x86', 'arm', 'arm64', 'ubuntu-latest', 'macos-15', 'Windows-2025', 'macos-latest', 'xcode-27', 'windows-11-arm'])(
     'refuses %s, so that nothing is written with it, and says how to go on',
     (label) => {
       const ci = under(label)
@@ -279,7 +279,9 @@ describe('a self-hosted runner under a label GitHub already gives to runners', (
   })
 
   it("writes the workflow for a label of the project's own, even one that contains such a word", () => {
-    for (const label of ['linux-box', 'mini-arm', 'ubuntu', 'macos_15', 'build-linux', 'x64box', 'selfhosted']) expect(plan(under(label), { context: { visibility: 'private' } }).ok).toBe(true)
+    for (const label of ['linux-box', 'mini-arm', 'ubuntu', 'macos_15', 'build-linux', 'x64box', 'selfhosted', 'macos-mini', 'ubuntu-box', 'windows-laptop', 'ubuntu-24-04-arm']) {
+      expect(plan(under(label), { context: { visibility: 'private' } }).ok).toBe(true)
+    }
   })
 
   it('does not refuse a machine under such a label that an executor drives: its label is a name, never a runs-on', () => {
