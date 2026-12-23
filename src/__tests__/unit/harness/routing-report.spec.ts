@@ -47,7 +47,7 @@ describe('sf agents routing report (#1035, AC-3)', () => {
 
   it('has a stable, versioned envelope', async () => {
     const report = await buildRoutingReport(state([]), NOW, { probe: probe(true) })
-    expect(REPORT_VERSION).toBe(2)
+    expect(REPORT_VERSION).toBe(3)
     expect(Object.keys(report)).toEqual([
       'reportVersion',
       'generatedAt',
@@ -63,9 +63,9 @@ describe('sf agents routing report (#1035, AC-3)', () => {
       'staleTierAgents'
     ])
     expect(report).toMatchObject({
-      reportVersion: 2,
+      reportVersion: 3,
       generatedAt: NOW.toISOString(),
-      ledger: { runs: 0, stops: 0, rated: 0, censored: 0, interim: 0, leftover: 0, manual: 0, unattributed: 0, skippedLines: 0, unmatchedSignals: 0 },
+      ledger: { runs: 0, stops: 0, rated: 0, censored: 0, interim: 0, leftover: 0, manual: 0, unattributed: 0, versionUnknown: 0, skippedLines: 0, unmatchedSignals: 0 },
       kinds: [],
       tickets: { byComplexity: [], perTicket: [] },
       localAdjustments: [],

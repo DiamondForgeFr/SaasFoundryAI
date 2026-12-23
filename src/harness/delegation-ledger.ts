@@ -6,6 +6,7 @@ import { createInterface } from 'readline'
 
 import { agentsWith, type HookProvider } from './agent-registry'
 import { costOfUsage, type ModelPrice, type PricedCost, type TokenUsage } from './model-prices'
+import { isFamilyAlias, mapReportedModel } from './model-versions'
 import { resolveGitCommonDir } from './git-agent-scope'
 import { ROUTING_PROVIDERS, TASK_KINDS, tierRank, type RoutingProvider, type TaskKind } from './routing-grid'
 import { CHECKS, OUTCOMES, SECRET_LIKE, type ExecutionActualOutcomeCode } from '../execution/calibration'
@@ -57,6 +58,20 @@ export const interimVerdictRef = (verdict: 'pass' | 'fail'): string => `interim-
  */
 export const isLeftoverHandBack = (run: Pick<DelegationRunRecord, 'evidenceRefs'>): boolean =>
   run.evidenceRefs.includes(BACKGROUND_WORK_REF) && (run.evidenceRefs.includes(interimVerdictRef('pass')) || run.evidenceRefs.includes(interimVerdictRef('fail')))
+/**
+ * The evidence ref of a run whose host reported no usable version (#1517): it said none, or an id that cannot be mapped to an Anthropic one (an
+ * ARN names an inference profile, not a model). The run keeps the model of its tier next to it and counts in no version's window. The ref is an
+ * ordinary evidence reference, not a new field: the format of a line is the same, and a line written before it reads as it always did.
+ */
+export const VERSION_UNKNOWN_REF = 'version-unknown'
+
+/**
+ * Whether a run says which version ran. A model that is a family alias names no version (it is what a tier asked for, not what ran), and neither
+ * does a run that carries the ref. A run with no model at all is not asserted to be unknown here: a reader may still fall back to the model of the
+ * tier it ran on, as it always did for a tier that pins one.
+ */
+export const reportsNoVersion = (run: Pick<DelegationRunRecord, 'candidate' | 'evidenceRefs'>): boolean =>
+  run.evidenceRefs.includes(VERSION_UNKNOWN_REF) || (run.candidate.model !== null && isFamilyAlias(run.candidate.model))
 const LOCK_WAIT_MS = 5_000
 /** A lock older than this is broken even when its pid looks alive (the pid may have been reused). */
 const LOCK_HARD_STALE_MS = 10 * 60_000
@@ -694,13 +709,23 @@ export function foldLedger(entries: readonly LedgerEntry[], skipped = 0): Ledger
 
   // What the host's tool result adds goes to the first segment, whichever line arrived first.
   for (const detail of [...details.values()].sort(byTime)) {
-    const first = chains.get(`${detail.host}:${detail.agentId}`)?.[0]
-    if (!first) continue
+    const chain = chains.get(`${detail.host}:${detail.agentId}`)
+    const first = chain?.[0]
+    if (!chain || !first) continue
     if (detail.durationMs !== null) {
       first.durationMs = detail.durationMs
       first.countedDurationMs = detail.durationMs
     }
-    if (detail.model && !first.candidate.model) first.candidate = { ...first.candidate, model: detail.model }
+    // The version the tool result reports fills a stop that has none (#1517): no model, the alias of its tier, or a model the host reported
+    // unreadably. A stop that already names a version keeps it, as before: what the transcript says it ran is not overridden.
+    const reported = detail.model ? mapReportedModel(detail.model) : null
+    if (reported && !isFamilyAlias(reported)) {
+      for (const segment of chain) {
+        if (segment.candidate.model && !reportsNoVersion(segment)) continue
+        segment.candidate = { ...segment.candidate, model: reported }
+        segment.evidenceRefs = segment.evidenceRefs.filter((ref) => ref !== VERSION_UNKNOWN_REF)
+      }
+    }
     if (detail.status && first.outcome === 'outcome-unknown') {
       if (FAILED_TOOL_STATUS.has(detail.status)) first.outcome = 'execution-failed'
       else if (CANCELLED_TOOL_STATUS.has(detail.status)) first.outcome = 'cancelled'

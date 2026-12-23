@@ -1,5 +1,6 @@
 import { agentsWith, agentSuggestion, capabilityLimitation, findAgentProfile, getAgentProfile, hasCapability, type RoutingProvider } from './agent-registry'
 import { adjustConfigIssues, type RoutingAdjustConfig } from './routing-adjust-config'
+import { sameFamily } from './model-versions'
 import gridData from './routing-grid.json'
 import { createExecutionCandidateId } from '../execution/catalogue'
 import type { NormalizedEffort } from '../execution/types'
@@ -147,8 +148,14 @@ function evidenceIssue(value: unknown, label: string): string | undefined {
   return undefined
 }
 
-function excludedBy(exclusions: readonly RoutingExclusion[], provider: RoutingProvider, candidate: RoutingCandidate): boolean {
-  return exclusions.some((rule) => rule.provider === provider && rule.model === candidate.model && (!rule.efforts || rule.efforts.includes(candidate.effort)))
+/**
+ * Whether an exclusion keeps a candidate off a kind. A rule names a model, and it applies to the whole family of it (#1517): `claude-haiku-5-5`
+ * keeps `haiku` off terminal-ci as well, and any version of it a host resolves the alias to, because a floor that held only for the
+ * version it was written for would lapse the day a tier names the family. Families come from the alias a name is or from the price
+ * catalogue, never from the shape of an id; a model nobody listed is excluded only by its own name, as before.
+ */
+export function excludedBy(exclusions: readonly RoutingExclusion[], provider: RoutingProvider, candidate: RoutingCandidate): boolean {
+  return exclusions.some((rule) => rule.provider === provider && sameFamily(rule.model, candidate.model) && (!rule.efforts || rule.efforts.includes(candidate.effort)))
 }
 
 /** Validate the bundled grid: closed keys, every kind and provider covered, evidence for every entry. */

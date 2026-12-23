@@ -1,11 +1,12 @@
 import { CAPTURE_ERROR_WINDOW_DAYS, captureErrorWindowStart, readCaptureErrors, type CaptureErrorSummary } from './capture-errors'
 import { captureState, type CaptureProbe, type CaptureState } from './delegation-hooks'
-import { isLeftoverHandBack, type Complexity, type LedgerRun, type Nature, type TicketStatusRecord } from './delegation-ledger'
+import { isLeftoverHandBack, reportsNoVersion, type Complexity, type LedgerRun, type Nature, type TicketStatusRecord } from './delegation-ledger'
 import type { AdjustPolicy } from './routing-adjust-config'
-import { candidateId, featureCosts, formatCost, HOLD_TEXT, ladderRungs, nearestRank, runCandidateId, windowStats, type HoldReason } from './routing-adjust'
+import { featureCosts, formatCost, HOLD_TEXT, ladderRungs, nearestRank, windowStats, type HoldReason } from './routing-adjust'
 import { resolveRoute, resolveTierCandidate, ROUTING_PROVIDERS, TASK_KINDS, tierRank, type RoutingProvider, type TaskKind } from './routing-grid'
 import { autoKindsFor, listLocalAdjustments, listLocalHolds, staleTierAgentPaths, type LocalAdjustment } from './routing-local'
 import type { RoutingState } from './routing-runtime'
+import { runCandidateId, runVersion, versionResolverOf, type VersionResolver } from './routing-versions'
 import { ExactRational } from '../execution/exact-cost'
 
 /**
@@ -18,15 +19,11 @@ import { ExactRational } from '../execution/exact-cost'
  * delegations; a model without a price has runs but no cost; and a ticket's duration comes from the status
  * transitions the workflow CLI recorded, which a clone that never ran it has not.
  */
-export const REPORT_VERSION = 2
+export const REPORT_VERSION = 3
 const PER_TICKET_LIMIT = 50
 
-export interface TierRow {
-  kind: TaskKind
-  provider: RoutingProvider
-  tier: string
-  /** The candidate most of the runs recorded. */
-  candidate: { model: string | null; effort: string | null }
+/** What a group of runs counted and cost: the figures of a tier row and of a version row alike. */
+interface RunFigures {
   /** Delegations: an agent resumed after a hand-back is one delegation with several stops. */
   runs: number
   /** Runs a rate may count: an outcome that judges the tier. */
@@ -39,6 +36,30 @@ export interface TierRow {
   trialRuns: number
   cost: { priced: number; mean: string | null; median: string | null; p95: string | null }
   durationMs: { median: number | null; p95: number | null }
+}
+
+/**
+ * The runs of a tier that ran one version (#1517). `version` is the exact one the host reported, or null for the runs whose host reported none (or
+ * an id that cannot be mapped): they are listed apart because no window counts them.
+ */
+export interface VersionRow extends RunFigures {
+  version: string | null
+  /** The version the tier's candidate runs now: the one its latest attributed run resolved to, at the tier's effort. */
+  current: boolean
+  /** When the latest of these runs stopped. */
+  lastAt: string
+}
+
+export interface TierRow extends RunFigures {
+  kind: TaskKind
+  provider: RoutingProvider
+  tier: string
+  /** The candidate most of the runs recorded. */
+  candidate: { model: string | null; effort: string | null }
+  /** The version the tier's candidate runs now (a pinned model, or what the latest run of a family alias resolved to); null while nothing resolved it. */
+  currentVersion: string | null
+  /** The runs by version, the oldest version first and the runs with no version last. Escalation, de-escalation and trials read the window of the current one only. */
+  versions: VersionRow[]
   /** What delivering the work costs on this tier, failures included: c + (1 - s) x the cost of the next tier up. */
   expectedFeatureCost: string | null
 }
@@ -114,6 +135,8 @@ export interface RoutingReport {
     leftover: number
     manual: number
     unattributed: number
+    /** Delegations whose host reported no usable version (#1517): kept, and counted in no version's window. */
+    versionUnknown: number
     skippedLines: number
     unmatchedSignals: number
   }
@@ -160,14 +183,10 @@ function group<T>(items: readonly T[], key: (item: T) => string | null): Map<str
   return groups
 }
 
-function tierRow(kind: TaskKind, provider: RoutingProvider, tier: string, runs: LedgerRun[], expected: ExactRational | null): TierRow {
+function figures(runs: readonly LedgerRun[]): RunFigures {
   const rated = runs.filter((run) => !run.censored)
   const stats = windowStats('group', rated)
   return {
-    kind,
-    provider,
-    tier,
-    candidate: { model: mostCommon(runs.map((run) => run.candidate.model)), effort: mostCommon(runs.map((run) => run.candidate.effort)) },
     runs: runs.length,
     rated: rated.length,
     censored: runs.length - rated.length,
@@ -176,13 +195,50 @@ function tierRow(kind: TaskKind, provider: RoutingProvider, tier: string, runs: 
     successRate: rate(stats.successes, rated.length),
     trialRuns: runs.filter((run) => run.trial).length,
     cost: { priced: stats.priced, mean: formatCost(stats.meanCost), median: formatCost(stats.costMedian), p95: formatCost(stats.costP95) },
-    durationMs: { median: stats.durationMedianMs, p95: stats.durationP95Ms },
+    durationMs: { median: stats.durationMedianMs, p95: stats.durationP95Ms }
+  }
+}
+
+const latestAt = (runs: readonly LedgerRun[]): string => runs.reduce((latest, run) => (run.at > latest ? run.at : latest), '')
+
+/** The runs of a tier by the exact version they ran, the oldest version first; the runs with no version come last, apart. */
+function versionRows(runs: readonly LedgerRun[], shared: RoutingState['project']['routing'], current: string | undefined): VersionRow[] {
+  const byVersion = group(runs, (run) => runVersion(run, shared) ?? '')
+  const rows = [...byVersion.entries()].map(([version, members]) => ({ version: version || null, current: version !== '' && version === current, ...figures(members), lastAt: latestAt(members) }))
+  return rows.sort(
+    (left, right) =>
+      (left.version === null ? 1 : 0) - (right.version === null ? 1 : 0) ||
+      (left.lastAt < right.lastAt ? -1 : left.lastAt > right.lastAt ? 1 : 0) ||
+      (left.version ?? '').localeCompare(right.version ?? '')
+  )
+}
+
+function tierRow(
+  kind: TaskKind,
+  provider: RoutingProvider,
+  tier: string,
+  runs: LedgerRun[],
+  expected: ExactRational | null,
+  shared: RoutingState['project']['routing'],
+  versions: VersionResolver
+): TierRow {
+  const candidate = resolveTierCandidate(tier, provider, shared)
+  const current = candidate ? versions.currentVersion(provider, candidate) : undefined
+  return {
+    kind,
+    provider,
+    tier,
+    candidate: { model: mostCommon(runs.map((run) => run.candidate.model)), effort: mostCommon(runs.map((run) => run.candidate.effort)) },
+    ...figures(runs),
+    currentVersion: current ?? null,
+    versions: versionRows(runs, shared, current),
     expectedFeatureCost: formatCost(expected)
   }
 }
 
 function kindRows(state: RoutingState): KindRow[] {
   const shared = state.project.routing
+  const versions = versionResolverOf(state.ledger.runs, shared)
   // A stop that a later stop of the same agent supersedes is part of that delegation: the final stop stands for it.
   const delegations = state.ledger.runs.filter((run) => !run.superseded && run.taskKind !== null)
   const byKind = group(delegations, (run) => `${run.taskKind}/${run.provider}`)
@@ -193,12 +249,13 @@ function kindRows(state: RoutingState): KindRow[] {
       if (!runs?.length) continue
       const route = resolveRoute(kind, provider, shared, autoKindsFor(state.local, provider))
       const byTier = group(runs, (run) => run.tier)
+      // The statistics follow the exact version: a run with no version belongs to no candidate.
       const byCandidate = group(
         runs.filter((run) => !run.censored),
         (run) => runCandidateId(run, shared) ?? null
       )
       // What delivering the work costs on each rung: a failure is paid at the rung above, once.
-      const costs = featureCosts(ladderRungs(kind, provider, shared), (rung) => windowStats(rung.id, byCandidate.get(rung.id) ?? []))
+      const costs = featureCosts(ladderRungs(kind, provider, shared, versions), (rung) => windowStats(rung.id, byCandidate.get(rung.id) ?? []))
       const tiers = [...byTier.keys()].sort((left, right) => tierRank(left) - tierRank(right) || left.localeCompare(right))
       rows.push({
         kind,
@@ -207,7 +264,7 @@ function kindRows(state: RoutingState): KindRow[] {
         source: route.source,
         tiers: tiers.map((tier) => {
           const candidate = resolveTierCandidate(tier, provider, shared)
-          return tierRow(kind, provider, tier, byTier.get(tier)!, (candidate ? costs.get(candidateId(candidate)) : null) ?? null)
+          return tierRow(kind, provider, tier, byTier.get(tier)!, (candidate ? costs.get(versions.candidateId(provider, candidate)) : null) ?? null, shared, versions)
         })
       })
     }
@@ -314,11 +371,15 @@ export async function buildRoutingReport(state: RoutingState, now: Date = new Da
       leftover: runs.filter((run) => run.interim && isLeftoverHandBack(run)).length,
       manual: runs.filter((run) => run.host === 'manual').length,
       unattributed: runs.filter((run) => run.taskKind === null).length,
+      versionUnknown: runs.filter((run) => run.taskKind !== null && runVersion(run, state.project.routing) === undefined).length,
       skippedLines: state.ledger.skipped,
       unmatchedSignals: state.ledger.unmatchedSignals
     },
     policy: { ...policy, declaredPrices: Object.keys(prices).sort() },
-    unpricedModels: [...new Set(all.flatMap((run) => (run.tokens !== null && run.cost === null && run.metering !== 'partial' && run.candidate.model ? [run.candidate.model] : [])))].sort(),
+    // A family alias is not a model to put a price on: a run that ran a version nobody reported is `version unknown`, not unpriced.
+    unpricedModels: [
+      ...new Set(all.flatMap((run) => (run.tokens !== null && run.cost === null && run.metering !== 'partial' && run.candidate.model && !reportsNoVersion(run) ? [run.candidate.model] : [])))
+    ].sort(),
     capture: await Promise.all(state.project.agents.map(async (agent) => ({ agent, state: await captureState(state.root, agent, options.probe) }))),
     captureErrors: state.dir ? await readCaptureErrors(state.dir, { since: captureErrorWindowStart(now) }) : { count: 0, since: captureErrorWindowStart(now).toISOString() },
     kinds: kindRows(state),
@@ -364,6 +425,10 @@ export function renderRoutingReport(report: RoutingReport): string {
     lines.push(
       `${ledger.leftover} of them handed back pass or fail while background work of its own still ran: a delegate stops its own jobs and monitors before its verdict, and the session stops the task of an agent that did not (Claude Code: TaskStop).`
     )
+  if (ledger.versionUnknown)
+    lines.push(
+      `${ledger.versionUnknown} delegation${ledger.versionUnknown === 1 ? '' : 's'} ran a version the host did not report (or reported as an id that cannot be mapped, an ARN for one): kept, and counted in no version's window.`
+    )
   if (ledger.stops > ledger.runs) lines.push(`${ledger.stops - ledger.runs} further stop${ledger.stops - ledger.runs === 1 ? '' : 's'} of resumed agents are counted in their delegation.`)
   if (ledger.skippedLines) lines.push(`${ledger.skippedLines} ledger line${ledger.skippedLines === 1 ? ' was' : 's were'} not a valid record and skipped.`)
   lines.push(`Capture: ${report.capture.map((entry) => `${entry.agent} ${entry.state}`).join(', ') || 'no declared coding agent'}.`)
@@ -397,6 +462,23 @@ export function renderRoutingReport(report: RoutingReport): string {
     lines.push(
       'Feature cost: the cost of delivering the work on that tier, failures included (cost per run + failure rate x the feature cost of the next tier up; at the top, cost per run / success rate).'
     )
+    lines.push('', 'Per version (the version a tier runs now is the one its latest run resolved to: only its window moves the routing, an older version stays here as it was)')
+    const versionRows = report.kinds.flatMap((kind) =>
+      kind.tiers.flatMap((row) =>
+        row.versions.map((entry) => [
+          row.kind,
+          row.provider,
+          row.tier,
+          entry.version === null ? 'version unknown' : `${entry.version}${entry.current ? ' (current)' : ''}`,
+          String(entry.runs),
+          `${percent(entry.successRate)} of ${entry.rated}`,
+          String(entry.censored),
+          usd(entry.cost.p95),
+          seconds(entry.durationMs.p95)
+        ])
+      )
+    )
+    lines.push(...table(['kind', 'agent', 'tier', 'version', 'runs', 'success', 'censored', 'p95 cost', 'p95 time'], versionRows))
   } else lines.push('No delegation with a route is recorded yet.')
   lines.push('')
   if (report.tickets.byComplexity.length) {

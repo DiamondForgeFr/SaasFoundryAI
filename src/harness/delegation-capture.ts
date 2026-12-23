@@ -20,9 +20,11 @@ import {
   type DelegationRunRecord,
   type FoundRoute,
   type LedgerState,
-  type RunInput
+  type RunInput,
+  VERSION_UNKNOWN_REF
 } from './delegation-ledger'
 import { resolveGitLayout } from './git-agent-scope'
+import { isFamilyAlias, mapReportedModel } from './model-versions'
 import type { TokenUsage } from './model-prices'
 import { readProjectRouting, type ProjectRouting } from './project-routing'
 import { resolveAdjustPolicy } from './routing-adjust-config'
@@ -515,12 +517,13 @@ export async function captureHostEvent(host: CaptureHost, payload: unknown, opti
     const status = String(toolResponse.status ?? '').toLowerCase()
     if (!agentId) return { status: 'ignored', reason: 'the tool result names no agent id, so it cannot be joined to the agent stop', abnormal: true }
     if (BACKGROUND_TOOL_STATUS.has(status)) return { status: 'ignored', reason: 'a background launch: the agent stop carries the result' }
-    const resolved = toolResponse.resolvedModel ?? toolResponse.model
+    // The model a tool result reports is stored as the Anthropic id it names (#1517); an id that cannot be mapped (an ARN), or a family alias, is no version.
+    const resolved = mapReportedModel(toolResponse.resolvedModel ?? toolResponse.model)
     const detail = buildDetailRecord({
       host,
       agentId,
       durationMs: whole(toolResponse.totalDurationMs) ?? null,
-      model: typeof resolved === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(resolved) ? resolved : null,
+      model: resolved !== null && !isFamilyAlias(resolved) ? resolved : null,
       status: FAILED_TOOL_STATUS.has(status) ? 'failed' : CANCELLED_TOOL_STATUS.has(status) ? 'cancelled' : null,
       at: now
     })
@@ -568,6 +571,13 @@ export async function captureHostEvent(host: CaptureHost, payload: unknown, opti
   }
   const attributed = route !== undefined && reasons.length === 0
 
+  // The version that ran is the one the host reports, as the Anthropic id it names (#1517). When the host reports none, or one that cannot be
+  // mapped (an ARN), the run keeps the model of its tier next to a `version-unknown` mark: for a tier that names a family that model is the
+  // alias, which is no version; for a tier that pins a version it is that version, as it has always been when a host said nothing.
+  const reported = summary?.model === undefined ? undefined : mapReportedModel(summary.model)
+  const ran = reported !== undefined && reported !== null && !isFamilyAlias(reported) ? reported : undefined
+  const versionUnknown = ran === undefined && (summary?.model !== undefined || isFamilyAlias(candidate.model))
+
   const segment = slice ? { from: slice.from, to: slice.to } : null
   const messageKey = `${agentId ?? slice?.to ?? 'none'}:${String(payload.last_assistant_message ?? '').length}`
   const input: RunInput = {
@@ -585,7 +595,7 @@ export async function captureHostEvent(host: CaptureHost, payload: unknown, opti
     taskKind: attributed ? route!.taskKind : null,
     complexity: attributed ? route!.complexity : null,
     nature: attributed ? route!.nature : null,
-    model: summary?.model ?? candidate.model,
+    model: ran ?? candidate.model,
     effort: candidate.effort,
     trial: attributed && route!.trial,
     durationMs: summary?.activeMs ?? null,
@@ -604,6 +614,7 @@ export async function captureHostEvent(host: CaptureHost, payload: unknown, opti
       ask ? ASKED_FOR_LINE_REF : undefined,
       verdict?.verdict === 'pass' && !passed ? 'pass-without-check' : undefined,
       slice?.truncated ? 'transcript-truncated' : undefined,
+      versionUnknown ? VERSION_UNKNOWN_REF : undefined,
       ...reasons,
       ...unreadable
     ].filter((entry): entry is string => entry !== undefined)

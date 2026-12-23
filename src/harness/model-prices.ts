@@ -30,6 +30,11 @@ export interface ModelPrice extends PriceRates {
 }
 
 export interface CataloguedModelPrice extends ModelPrice {
+  /**
+   * The family the version belongs to (`opus`, `sonnet`, `haiku`), which is also the alias a tier can name instead of a version (#1517).
+   * It is declared here, never read from the shape of the id: a vendor can rename its models, and an entry without it simply has no family.
+   */
+  family?: string
   source: string
   url: string
   date: string
@@ -66,6 +71,7 @@ export interface CostResult {
 const POSITIVE_DECIMAL = /^(?:[1-9]\d*(?:\.\d+)?|0\.\d*[1-9]\d*)$/
 const MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/
 const DATE = /^\d{4}-\d{2}-\d{2}$/
+const FAMILY = /^[a-z][a-z0-9-]{0,31}$/
 const READ_MULTIPLIER = new ExactRational(1n, 10n)
 const WRITE_MULTIPLIER = new ExactRational(5n, 4n)
 const COST_SCALE = 8
@@ -89,7 +95,7 @@ function rateIssues(value: Record<string, unknown>, label: string, extra: string
 export function modelPriceIssues(value: unknown, label: string, catalogued = false): string[] {
   if (!isObject(value)) return [`${label} must be an object`]
   const { longPrompt, ...rates } = value
-  const issues = rateIssues(rates, label, ['longPrompt', ...(catalogued ? ['source', 'url', 'date', 'note'] : [])])
+  const issues = rateIssues(rates, label, ['longPrompt', ...(catalogued ? ['family', 'source', 'url', 'date', 'note'] : [])])
   if (longPrompt !== undefined) {
     if (!isObject(longPrompt)) issues.push(`${label}.longPrompt must be an object`)
     else {
@@ -99,6 +105,7 @@ export function modelPriceIssues(value: unknown, label: string, catalogued = fal
     }
   }
   if (catalogued) {
+    if (value.family !== undefined && (typeof value.family !== 'string' || !FAMILY.test(value.family))) issues.push(`${label}.family must be a lowercase family name (opus, sonnet, haiku)`)
     for (const key of ['source', 'note'] as const) if (typeof value[key] !== 'string' || !value[key].trim()) issues.push(`${label}.${key} must say where the price comes from`)
     if (typeof value.url !== 'string' || !value.url.startsWith('https://')) issues.push(`${label}.url must be an https URL`)
     if (typeof value.date !== 'string' || !DATE.test(value.date)) issues.push(`${label}.date must be YYYY-MM-DD`)
@@ -159,6 +166,21 @@ export function resolveModelPrice(model: string | null | undefined, overrides?: 
     if (has(catalogue.models, key)) return catalogue.models[key]
   }
   return undefined
+}
+
+/**
+ * The family the catalogue gives a version (#1517): `opus` for `claude-opus-5-5`, whatever dated snapshot a host reports. Undefined for a model the
+ * catalogue does not list, or lists without a family: a family is never worked out from the shape of an id.
+ */
+export function modelFamily(model: string | null | undefined): string | undefined {
+  if (!model) return undefined
+  for (const key of [model, model.replace(/[-@]\d{8}$/, '')]) if (has(catalogue.models, key)) return catalogue.models[key].family
+  return undefined
+}
+
+/** The families the catalogue names: the aliases a tier can use in place of a version. */
+export function catalogueFamilies(): string[] {
+  return [...new Set(Object.values(catalogue.models).flatMap((price) => (price.family ? [price.family] : [])))].sort()
 }
 
 function usageCost(tokens: TokenUsage, rates: PriceRates): ExactRational {

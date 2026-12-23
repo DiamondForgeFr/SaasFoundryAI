@@ -104,7 +104,7 @@ describe('compiled sf agents routing and the adjusted route (#1035)', () => {
     expect(json.status).toBe(0)
     const report = JSON.parse(json.stdout)
     expect(report).toMatchObject({
-      reportVersion: 2,
+      reportVersion: 3,
       ledger: { runs: 10, rated: 10, censored: 0 },
       kinds: [
         {
