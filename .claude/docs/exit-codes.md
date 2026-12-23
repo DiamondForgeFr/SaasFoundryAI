@@ -86,10 +86,13 @@ left alone and reported. It exits `1` when the command cannot be used: no checko
 
 `sf ci machine analyze` and `sf ci machine commit` (#1420) exit `2` when they say no on purpose, and nothing connected or was written: `analyze` has no consent to the commands it prints (no `--yes`,
 and no terminal or `--json`, which never asks); `commit` has a machine nobody validated (the preview is printed first), a `ci` block that does not hold (the reading reports an issue, or a part of `ci`
-that is not the shape a machine can be recorded in), or a machine that the last analysis found to look like shared hosting while `--terms-allow-ci` is absent (the statement is printed, `--dry-run`
-included). They exit `1` when the command cannot be used: a label, an SSH alias, an option or a value that does not hold (the message names the option, never the value), the store the clone keeps
-beside its Git directory being a link, readable by others or not valid (it is read before anything connects), a machine that cannot be reached or is not supported (the report is printed first, and
-says why), a `ci` block changed since the preview, or a write that failed. A report, a `--dry-run`, a "no" at the prompt and a machine already recorded as shown exit `0`.
+that is not the shape a machine can be recorded in), or a machine that the last analysis found to look like shared hosting while `--terms-allow-ci` is absent (the statement is the first thing printed,
+before any preview or proposal, and `--dry-run` and `--from-analysis` are refused the same way). They exit `1` when the command cannot be used: a label, an SSH alias, an option or a value that does
+not hold (the message names the option, never the value), a word after the label or after `--` that nobody asked for, a `--clear` key that does not hold or that is given with the flag that sets it, a
+cap above what the last analysis measured on the machine (the message names the capacity), an analysis that was interrupted or that is of another platform than the one given or recorded, the store the
+clone keeps beside its Git directory being a link, readable by others, not valid or locked by another command for too long (it is read before anything connects), a machine that cannot be reached or is
+not supported (the report is printed first, and says why), a `ci` block changed since the preview, or a write that failed. A report, a `--dry-run` (an `analyze --dry-run` needs no alias), a "no" at
+the prompt and a machine already recorded as shown exit `0`.
 
 ## Rules for new CLIs
 

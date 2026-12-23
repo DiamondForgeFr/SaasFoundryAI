@@ -59,6 +59,9 @@ const FIELDS: ReadonlyArray<{ field: string; label: string; read: FieldReader }>
 
 const FIELD_LABELS: Readonly<Record<string, string>> = Object.fromEntries(FIELDS.map(({ field, label }) => [field, label]))
 
+/** The fields of a machine, in the order they are shown: the key, the words that name it, and how it reads. For the lines that say where a value comes from. */
+export const MACHINE_FIELDS: ReadonlyArray<{ field: string; label: string; read: FieldReader }> = FIELDS
+
 function machineOf(reading: CiPlacementReading, label: string): CiMachine | undefined {
   return reading.resources.machines.find((machine) => machine.label.toLowerCase() === label.toLowerCase())
 }

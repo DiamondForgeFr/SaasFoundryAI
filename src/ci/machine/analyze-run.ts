@@ -59,12 +59,24 @@ const PLATFORMS = [
   { platform: 'macos', name: 'macOS' }
 ] as const
 
+/**
+ * Where the SSH alias of a run comes from, as the consent says it: the developer passed it (`--ssh`), this clone remembers it from an earlier run, or (a
+ * dry run, which looks at neither) it will be one or the other. The alias itself is never part of a text or of a JSON.
+ */
+export type AliasFrom = 'passed' | 'remembered' | 'passed-or-remembered'
+
+const ALIAS_SENTENCE: Readonly<Record<AliasFrom, string>> = {
+  passed: 'the SSH alias you passed',
+  remembered: 'the SSH alias this clone remembers for it',
+  'passed-or-remembered': 'the SSH alias you pass with --ssh, or the one this clone remembers for it'
+}
+
 /** What is shown before the consent: every command that would run, the sampling, what stays unchanged and where the result goes. */
-export function consentLines(label: string, plan: SamplingPlan): string[] {
+export function consentLines(label: string, plan: SamplingPlan, aliasFrom: AliasFrom = 'passed', dryRun = false): string[] {
   const lines = [
     `Analysis of the machine ${label} over SSH (read-only)`,
     '',
-    'With your consent, this logs in to the machine through the SSH alias you passed (it is never printed and never recorded in the repository) and runs only these read-only commands:',
+    `With your consent, this logs in to the machine through ${ALIAS_SENTENCE[aliasFrom]} (it is never printed and never recorded in the repository) and runs only these read-only commands:`,
     '',
     `  first, to know the system: ${IDENTIFY_PROBE.command}  (${IDENTIFY_PROBE.what})`
   ]
@@ -81,13 +93,14 @@ export function consentLines(label: string, plan: SamplingPlan): string[] {
     `The load is read in one session, about ${plan.windowMinutes} minutes long (${plan.count} samples, ${plan.intervalSeconds} seconds apart): one login, not one per sample.`,
     'It installs, writes and starts nothing on the machine, asks for no password (it uses the login your SSH agent and configuration already give) and never accepts a host key on its own. The machine records the SSH login in its own logs.',
     'What the machine answers is read as data, never run and never followed.',
-    'Nothing is recorded in .saasfoundry.json. The SSH alias and a summary of the result are kept in the Git directory of this clone, outside version control, readable only by you.'
+    'Nothing is recorded in .saasfoundry.json. A run keeps the SSH alias and a summary of the result in the Git directory of this clone, outside version control, readable only by you.'
   )
+  if (dryRun) lines.push('', 'This is a dry run: it contacted nothing and kept nothing.')
   return lines
 }
 
-/** The same facts as the text of the consent, for `--json`: the plan and the commands, with no alias. */
-export function consentJson(label: string, plan: SamplingPlan, status: 'dry-run' | 'no-consent'): Record<string, unknown> {
+/** The same facts as the text of the consent, for `--json`: the plan and the commands, with no alias. Nothing ran, so nothing was contacted or kept. */
+export function consentJson(label: string, plan: SamplingPlan, status: 'dry-run' | 'no-consent', aliasFrom: AliasFrom = 'passed'): Record<string, unknown> {
   return {
     analysisVersion: ANALYSIS_VERSION,
     status,
@@ -98,9 +111,12 @@ export function consentJson(label: string, plan: SamplingPlan, status: 'dry-run'
       linux: plannedCommands('linux', plan).slice(1),
       macos: plannedCommands('macos', plan).slice(1)
     },
+    aliasFrom,
     readOnly: true,
     manifestWritten: false,
-    keptLocally: ['ssh', 'analysis']
+    contacted: false,
+    kept: [],
+    wouldKeep: ['ssh', 'analysis']
   }
 }
 
@@ -108,6 +124,27 @@ export function consentJson(label: string, plan: SamplingPlan, status: 'dry-run'
 const without = (text: string, alias: string): string => text.split(alias).join('<alias>')
 
 type Reported = Extract<AnalysisOutcome, { report: AnalysisReport }>
+
+/**
+ * What to do next, as a step that works: `commit --from-analysis` records the proposal of this analysis, so it is offered only when there is one that
+ * the commit accepts. A machine that looks like shared hosting has none (the terms of its host decide first), and an interrupted run has one that the
+ * commit refuses (it rests on part of the readings).
+ */
+function nextStepLines(label: string, { report, status }: Reported): string[] {
+  const kept = 'The SSH alias and a summary of this analysis are kept in the Git directory of this clone, outside version control.'
+  const own = `sf ci machine commit ${label} --platform ${report.platform} --max-cores <n> --max-memory-gb <n> --max-disk-gb <n>`
+  if (report.proposal === null) {
+    return [
+      '',
+      kept,
+      `No commitment is proposed for ${label}: the terms of its host decide first, and only you can read them. Once they allow CI jobs, record it with your own values: ${own} --terms-allow-ci (it shows the change first, and writes only what you validate).`
+    ]
+  }
+  if (status === 'interrupted') {
+    return ['', kept, `This run ended early, so sf ci machine commit does not take its proposal. Run the analysis again (sf ci machine analyze ${label}), or give the values yourself: ${own}.`]
+  }
+  return ['', kept, `To record a commitment for ${label}: sf ci machine commit ${label} --from-analysis (it shows the change first, and writes only what you validate).`]
+}
 
 /**
  * Analyse a machine once the developer consented, and keep what the clone keeps. Returns what happened; a refusal or a failure is a `CiPlacementError`
@@ -119,32 +156,35 @@ export async function runMachineAnalysis(params: { root: string; label: string; 
   const sampling = planSampling(windowOf(options.window))
   if (!sampling.ok) throw new CiPlacementError(sampling.reason, 1, 'Pass --window with a whole number of minutes, or leave it out for the default.')
   const { plan } = sampling
+  const passed = options.ssh === undefined ? undefined : checkSshAlias(options.ssh)
+  const show = (text: string) => deps.out(text)
+
+  // a dry run connects to nothing and writes nothing, so it needs no alias and reads no store: it is how the commands of a machine that is not known yet are read
+  if (options.dryRun) {
+    const aliasFrom: AliasFrom = passed === undefined ? 'passed-or-remembered' : 'passed'
+    if (options.json) show(JSON.stringify(consentJson(label, plan, 'dry-run', aliasFrom), null, 2))
+    else show(consentLines(label, plan, aliasFrom, true).join('\n'))
+    return 'previewed'
+  }
+
   // the store is read before anything is contacted: a store that does not hold stops the command with the machine untouched
   const { path, store } = await openMachineStore(root)
-  const alias = options.ssh === undefined ? machineLocalOf(store, label)?.ssh : checkSshAlias(options.ssh)
+  const alias = passed ?? machineLocalOf(store, label)?.ssh
   if (alias === undefined) {
     throw new CiPlacementError(
       'no SSH alias is known for this machine.',
       1,
-      'Pass the name your SSH configuration gives it: sf ci machine analyze <label> --ssh <alias>. It is kept in this clone only, never in the repository.'
+      'Pass the name your SSH configuration gives it: sf ci machine analyze <label> --ssh <alias>. It is kept in this clone only, never in the repository. --dry-run shows the commands without one.'
     )
   }
-
-  const show = (text: string) => deps.out(text)
-  const showConsent = () => (options.json ? undefined : show(consentLines(label, plan).join('\n')))
-
-  if (options.dryRun) {
-    if (options.json) show(JSON.stringify(consentJson(label, plan, 'dry-run'), null, 2))
-    else show(consentLines(label, plan).join('\n'))
-    return 'previewed'
-  }
+  const aliasFrom: AliasFrom = passed === undefined ? 'remembered' : 'passed'
 
   let by: 'flag' | 'prompt' = 'flag'
   if (options.yes !== true) {
-    showConsent()
+    if (!options.json) show(consentLines(label, plan, aliasFrom).join('\n'))
     if (!deps.interactive || options.json) {
       // an agent reads the commands from the JSON to show them to the developer: the same facts as the text, plus the reason the run did not start
-      if (options.json) show(JSON.stringify({ ...consentJson(label, plan, 'no-consent'), reason: analysisJson({ status: 'no-consent' }).reason }, null, 2))
+      if (options.json) show(JSON.stringify({ ...consentJson(label, plan, 'no-consent', aliasFrom), reason: analysisJson({ status: 'no-consent' }).reason }, null, 2))
       throw new CiPlacementError(
         options.json && deps.interactive ? 'no analysis ran: --json does not ask for a consent, so nobody gave it.' : 'no analysis ran: the developer consents to the commands above.',
         2,
@@ -184,15 +224,7 @@ export async function runMachineAnalysis(params: { root: string; label: string; 
     show(JSON.stringify({ ...analysisJson(reported), label, kept: keptError === undefined ? ['ssh', 'analysis'] : [] }, null, 2))
   } else {
     show(analysisLines(reported).join('\n'))
-    if (keptError === undefined) {
-      show(
-        [
-          '',
-          'The SSH alias and a summary of this analysis are kept in the Git directory of this clone, outside version control.',
-          `To record a commitment for ${label}: sf ci machine commit ${label} --from-analysis (it shows the change first, and writes only what you validate).`
-        ].join('\n')
-      )
-    }
+    if (keptError === undefined) show(nextStepLines(label, reported).join('\n'))
   }
   if (keptError !== undefined) {
     throw new CiPlacementError(`the report is above, but it could not be kept: ${keptError}`, 1, 'Fix what the message says, then run the analysis again (it reads the machine again).')

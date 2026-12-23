@@ -17,13 +17,15 @@ in `sf ci resources list` is recorded, so answer from that.
 
 1. Label: a name (`mac-mini`), never an address. Ask for the SSH alias only when the clone does not know it yet; best run the first analysis in the developer's own terminal, so the alias stays out of this
    conversation.
-2. `sf ci machine analyze <label> --dry-run` prints the exact commands and connects to nothing. Show them, and ask whether the developer consents to a login that runs exactly these (the machine logs it).
+2. `sf ci machine analyze <label> --dry-run` prints the exact commands, connects to nothing and needs no alias. Show them, and ask whether the developer consents to a login that runs exactly these (the machine logs it).
 3. On their yes: `sf ci machine analyze <label> --ssh <alias> --yes`. Exit `2` means the consent is absent, not an error to work around; exit `1` (unreachable, unknown host key, login refused) says why:
    report it and leave the SSH side to the developer (one manual connection records the host key).
 4. Read the report with them. A machine that looks like shared web hosting is said first and its terms very likely forbid CI: stop and ask whether they checked, and never pass `--terms-allow-ci` for
-   them. Then ask the report's questions (who else it serves, which sites the CI must not slow down and past what response time, whether secrets may go there). The proposal is a starting point.
+   them (`commit` says the terms before anything else). Then ask the report's questions (who else it serves, which sites the CI must not slow down and past what response time, whether secrets may go
+   there). The proposal is a starting point; an interrupted analysis is run again, not committed.
 5. `sf ci machine commit <label> --from-analysis [flags] --dry-run`, the answers as flags (`--max-cores`, `--max-memory-gb`, `--max-disk-gb`, `--window "mon-fri 20:00-07:00"`, `--timezone`,
-   `--protect blog:800`, `--site-url blog=<address>` which stays in the clone). Show the change. `--trusted` is theirs to say, never yours.
+   `--protect blog:800`, `--site-url blog=<address>` which stays in the clone). Show the change and where each value comes from. A cap above what the analysis measured is refused. A recorded value goes
+   only through `--clear <key>`, shown like any change. `--trusted` is theirs to say, never yours.
 6. On their validation, the same command with `--yes`. It writes the label and the commitment, nothing else, and moves no work: `sf ci placement`, `sf ci policy set` and `sf ci generate` are separate
    decisions.
 

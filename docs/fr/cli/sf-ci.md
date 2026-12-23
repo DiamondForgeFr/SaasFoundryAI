@@ -21,7 +21,7 @@ sf ci policy set fixed <resource> [--yes] [--dry-run] [--json]
 sf ci generate [--dry-run] [--json]
 sf ci resources list [--json]
 sf ci machine analyze <label> [--ssh <alias>] [--window <minutes>] [--yes] [--dry-run] [--json]
-sf ci machine commit <label> [--from-analysis] [--platform <platform>] [--arch <arch>] [--trusted|--not-trusted] [--max-cores <n>] [--max-memory-gb <n>] [--max-disk-gb <n>] [--window <window>]... [--timezone <zone>] [--low-priority|--no-low-priority] [--max-load-per-core <n>] [--protect <site>]... [--site-url <site=address>]... [--terms-allow-ci] [--yes] [--dry-run] [--json]
+sf ci machine commit <label> [--from-analysis] [--platform <platform>] [--arch <arch>] [--trusted|--not-trusted] [--max-cores <n>] [--max-memory-gb <n>] [--max-disk-gb <n>] [--window <window>]... [--timezone <zone>] [--low-priority|--no-low-priority] [--max-load-per-core <n>] [--protect <site>]... [--site-url <site=address>]... [--terms-allow-ci] [--clear <key>]... [--yes] [--dry-run] [--json]
 sf ci report [--month [YYYY-MM]] [--json]
 sf ci queue run [--ticket <n>] [--stage local-ci|suites] [--wait <minutes>] [--no-wait] [--no-reuse] -- <command...>
 sf ci queue status [--json]
@@ -391,7 +391,9 @@ donne à la machine ; la première fois, il se passe une fois, et le clone s'en 
 
 - **Votre consentement vient d'abord, et il est donné à la commande.** Sans `--yes`, la commande affiche les commandes exactes qu'elle lancerait, ne se connecte à rien et sort avec `2` ; à un
   terminal, elle demande à la place, et la réponse par défaut est non. `--json` ne demande jamais : il affiche le même refus en JSON et sort avec `2`. Un agent de code vous montre ces commandes et ne
-  passe `--yes` que sur votre réponse ; le hook de garde refuse l'exécution réelle à un agent délégué. `--dry-run` affiche les commandes et ne se connecte à rien, quoi qu'on passe d'autre.
+  passe `--yes` que sur votre réponse ; le hook de garde refuse l'exécution réelle à un agent délégué. `--dry-run` affiche les commandes et ne se connecte à rien, quoi qu'on passe d'autre, et n'a pas
+  besoin d'alias : c'est ainsi que vous lisez les commandes d'une machine que le clone ne connaît pas encore. Le consentement dit de qui est l'alias que la commande utilise, celui que vous avez passé
+  ou celui dont le clone se souvient pour ce label, et ne l'affiche jamais.
 - **Elle ne fait que lire.** Une première connexion lance `uname -srm` pour connaître le système. Une seconde session lance le catalogue fixe de commandes en lecture seule de ce système (les cœurs, la
   mémoire, les disques, ce qui tourne et écoute, les signes d'un hébergement mutualisé, les images Docker) et lit la charge sur une fenêtre de 1 à 60 minutes (10 par défaut), une fois toutes les 30
   secondes, dans cette même session : une connexion, pas une par échantillon. Rien n'est installé, écrit ni démarré sur la machine ; la machine enregistre la connexion SSH dans ses propres journaux.
@@ -456,7 +458,9 @@ To record a commitment for mac-mini: sf ci machine commit mac-mini --from-analys
 ```
 
 La proposition est un point de départ, pas une décision : les trois questions sont celles auxquelles vous seul pouvez répondre, et `commit` prend vos réponses sous forme d'options. `--json` affiche le
-même rapport sous forme d'objet versionné (`analysisVersion`). La sortie de la CLI reste en anglais, dans les deux langues de cette page.
+même rapport sous forme d'objet versionné (`analysisVersion`). La prochaine étape qu'elle affiche est une étape qui marche : une machine qui ressemble à un hébergement mutualisé n'a pas d'étape
+`--from-analysis` (rien ne lui est proposé), mais celle qui donne vos propres valeurs et `--terms-allow-ci` ; une analyse qui s'est arrêtée tôt reçoit le conseil de la relancer. Un mot après le label,
+ou après `--`, est refusé (sortie `1`), jamais lu comme une option. La sortie de la CLI reste en anglais, dans les deux langues de cette page.
 
 ### Enregistrer ce que vous prêtez
 
@@ -480,16 +484,30 @@ options, qui l'emportent.
 | `--protect blog:800` (à répéter)                  | Un site que la machine sert et que la CI ne doit pas ralentir : son label et un temps de réponse en millisecondes                                                           |
 | `--site-url blog=<address>` (à répéter)           | L'adresse d'un site protégé. Elle reste dans ce clone, jamais dans le manifeste, et c'est la seule chose ici qui porte une adresse                                          |
 | `--terms-allow-ci`                                | Seulement pour une machine qui ressemble à un hébergement mutualisé : vous avez vérifié que les conditions de son hébergeur autorisent des jobs de CI. N'est pas enregistré |
+| `--clear <key>` (à répéter)                       | Retire une valeur enregistrée : `max-cores`, `max-memory-gb`, `max-disk-gb`, `max-load-per-core`, `timezone`, `windows`, `protect` ou `low-priority`                        |
 
+- **Une valeur ne disparaît que si vous le dites.** Une option que vous omettez garde sa valeur enregistrée ; `--clear <key>` est le seul moyen d'en retirer une, et l'aperçu la montre comme tout autre
+  changement (`cores 2 -> none`). Elle l'emporte sur une proposition de l'analyse, et elle est refusée (sortie `1`) avec l'option qui fixe la même clé. Retirer `protect` laisse les adresses gardées
+  dans ce clone où elles sont, et le dit.
 - **Il montre avant d'écrire.** `commit` affiche la machine telle qu'elle sera enregistrée et ce qui change (les sortes de travail qui tourneraient ailleurs sous les contraintes, avec la raison), puis
   demande votre validation : `--yes`, ou une réponse à un terminal. Sans elle, la commande sort avec `2` et n'écrit rien ; `--dry-run` montre la même chose et n'écrit jamais ; `--json` ne demande
   jamais.
 - **Il écrit le label et l'engagement, rien d'autre.** Le manifeste ne porte jamais une adresse, un nom d'hôte, un utilisateur, un alias SSH ni une clé ; `commit` refuse une entrée qui en porterait
   une, et vérifie que l'entrée se relit exactement comme montrée. Il ne touche ni `ci.policy` ni `ci.placement` : quand une sorte de travail se déplacerait, l'aperçu le dit, et `sf ci policy set` et
   `sf ci generate` sont les commandes qui enregistrent et appliquent un placement.
-- **L'hébergement mutualisé demande votre parole.** Quand la dernière analyse de la machine a trouvé des signes d'un hébergement web mutualisé, `commit` affiche cette déclaration et refuse (sortie
-  `2`) tant que vous ne passez pas `--terms-allow-ci`, après avoir vérifié les conditions de l'hébergeur.
-- **Un bloc `ci` qui n'est pas valide n'est jamais écrit.** Un bloc qui signale un problème, ou qui a changé depuis l'aperçu, arrête la commande : corrigez-le, puis relancez-la.
+- **Il dit d'où vient chaque valeur.** Avec `--from-analysis`, l'aperçu donne la date de l'analyse et si elle est allée au bout, puis marque chaque valeur comme proposée par l'analyse, passée avec une
+  option, enregistrée (déjà dans le manifeste) ou le défaut d'une nouvelle machine, et nomme la valeur enregistrée qu'une proposition remplace. Une fenêtre qui est un défaut, parce que la machine
+  gardait trop peu d'historique de charge pour en mesurer une, est dite non mesurée. `--json` porte les mêmes faits sous `provenance`. Une analyse interrompue est refusée (elle repose sur une partie
+  des lectures), de même qu'une analyse d'une autre plateforme que celle que vous passez avec `--platform` ou que celle qui est enregistrée, et une analyse de plus de 7 jours est utilisée avec une
+  note qui donne sa date.
+- **Les plafonds sont tenus face à la machine.** Ce qu'une machine dit de sa taille est une donnée, donc un plafond n'en est jamais tiré sans contrôle : un plafond que vous donnez, ou qu'une
+  proposition fait, au-dessus des cœurs, de la mémoire ou du disque que la dernière analyse a mesurés est refusé (sortie `1`), en nommant cette capacité. Sans analyse à laquelle comparer (aucune
+  gardée, celle d'une autre plateforme, ou une qui n'a pas lu cette taille), le plafond passe et l'aperçu dit qu'il n'a pas été comparé à la machine.
+- **L'hébergement mutualisé demande votre parole, et elle est dite en premier.** Quand la dernière analyse de la machine a trouvé des signes d'un hébergement web mutualisé, `commit` affiche cette
+  déclaration et refuse (sortie `2`) tant que vous ne passez pas `--terms-allow-ci`, après avoir vérifié les conditions de l'hébergeur. C'est la première chose contrôlée : aucun aperçu et aucune
+  proposition ne la précède, `--dry-run` et `--from-analysis` compris.
+- **Un bloc `ci` qui n'est pas valide n'est jamais écrit.** Un bloc qui signale un problème, ou qui a changé depuis l'aperçu, arrête la commande : corrigez-le, puis relancez-la. Un mot après le label,
+  ou après `--`, est refusé (sortie `1`) et n'écrit rien.
 
 ```bash
 sf ci machine commit mac-mini --from-analysis --window "mon-fri 20:00-07:00" --timezone Europe/Paris --protect blog:800 --site-url blog=https://example.com/health --not-trusted --yes
@@ -501,7 +519,19 @@ Machine mac-mini: new
 
 No kind of work runs somewhere else because of it.
 
-Kept in this clone only, never in the manifest: the address of blog.
+Where the values come from: the analysis of 2026-12-01 (complete), then your flags.
+  platform         linux x64            proposed by the analysis
+  trusted          no                   passed with a flag
+  cores            2                    proposed by the analysis
+  memory           2.5 GB               proposed by the analysis
+  disk             24 GB                proposed by the analysis
+  windows          mon-fri 20:00-07:00  passed with a flag
+  time zone        Europe/Paris         passed with a flag
+  low priority     yes                  proposed by the analysis
+  load per core    0.43                 proposed by the analysis
+  protected sites  blog (under 800 ms)  passed with a flag
+
+Will keep in this clone only, never in the manifest: the address of blog.
 
 Writes this machine in ci.resources.machines of .saasfoundry.json, and nothing else of it.
 Recorded in .saasfoundry.json.
@@ -699,12 +729,12 @@ la signalent. C'est documenté dans [le système de workflow](../guide/workflow-
 
 ## Codes de sortie
 
-| Code | Signification                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `N`  | Le code de sortie propre de la commande, transmis par `queue run`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| `75` | Aucun créneau à temps (`--wait`), ou aucun libre avec `--no-wait` : les occupants sont nommés, et une nouvelle tentative garde la place                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| `2`  | `policy set` a dit non volontairement : une ressource non déclarée, un mode qui n'est pas `fixed`, un bloc `ci` qui n'est pas valide, une sorte qu'aucune ressource ne peut prendre, ou un placement que personne n'a validé (pas de `--yes`, et pas de terminal ou `--json`) ; `generate` a refusé : le placement n'est pas valide, rien n'a été écrit ; `machine analyze` a refusé : personne n'a consenti aux commandes (pas de `--yes`, et pas de terminal ou `--json`), rien ne s'est donc connecté ; `machine commit` a refusé : une machine que personne n'a validée, un bloc `ci` qui n'est pas valide, ou une machine qui ressemble à un hébergement mutualisé sans `--terms-allow-ci`, rien n'a donc été écrit |
-| `1`  | La commande ne peut pas servir : pas un checkout Git, pas de `.saasfoundry.json` ou pas du JSON, un répertoire de file non inscriptible, un argument invalide, pas de commande après `--`, ou un bloc `ci` modifié depuis l'aperçu ; pour `machine` : un label, un alias, une option ou une valeur qui ne tient pas, un magasin du clone qui est un lien, lisible par d'autres ou invalide, une machine qui ne peut pas être jointe (le rapport dit pourquoi), ou une écriture qui a échoué                                                                                                                                                                                                                              |
+| Code | Signification                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `N`  | Le code de sortie propre de la commande, transmis par `queue run`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `75` | Aucun créneau à temps (`--wait`), ou aucun libre avec `--no-wait` : les occupants sont nommés, et une nouvelle tentative garde la place                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `2`  | `policy set` a dit non volontairement : une ressource non déclarée, un mode qui n'est pas `fixed`, un bloc `ci` qui n'est pas valide, une sorte qu'aucune ressource ne peut prendre, ou un placement que personne n'a validé (pas de `--yes`, et pas de terminal ou `--json`) ; `generate` a refusé : le placement n'est pas valide, rien n'a été écrit ; `machine analyze` a refusé : personne n'a consenti aux commandes (pas de `--yes`, et pas de terminal ou `--json`), rien ne s'est donc connecté ; `machine commit` a refusé : une machine que personne n'a validée, un bloc `ci` qui n'est pas valide, ou une machine qui ressemble à un hébergement mutualisé sans `--terms-allow-ci` (dit en premier, avant tout aperçu), rien n'a donc été écrit |
+| `1`  | La commande ne peut pas servir : pas un checkout Git, pas de `.saasfoundry.json` ou pas du JSON, un répertoire de file non inscriptible, un argument invalide, pas de commande après `--`, ou un bloc `ci` modifié depuis l'aperçu ; pour `machine` : un label, un alias, une option ou une valeur qui ne tient pas, un mot que personne n'a demandé après le label, un plafond au-dessus de ce que la machine a, une analyse interrompue ou d'une autre plateforme, un magasin du clone qui est un lien, lisible par d'autres, invalide ou verrouillé trop longtemps, une machine qui ne peut pas être jointe (le rapport dit pourquoi), ou une écriture qui a échoué                                                                                       |
 
 `sf ci placement` et `sf ci resources list` sortent avec `0` même quand le bloc a des problèmes : le défaut est lu et les problèmes sont affichés. `machine analyze` et `machine commit` sortent avec
 `0` pour un rapport, un `--dry-run`, une machine déjà enregistrée comme montrée, et un « non » tapé à l'invite.

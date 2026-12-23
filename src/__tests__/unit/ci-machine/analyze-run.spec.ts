@@ -142,6 +142,78 @@ describe('runMachineAnalysis (#1420)', () => {
       expect(json.commands.macos.length).toBeGreaterThan(3)
       expect(result.out).not.toContain(ALIAS)
     })
+
+    // a dry run connects to nothing, so it needs no alias: it is how the developer reads the commands of a machine that is not known yet (M1 of the review)
+    describe('a dry run of a machine whose alias is not known yet', () => {
+      it('shows the commands and exits 0, as the dry run of a machine whose alias is known', async () => {
+        const root = project()
+        const result = await run(root, { label: 'new-box', options: { dryRun: true } })
+        expect(result.error).toBeUndefined()
+        expect(result.outcome).toBe('previewed')
+        expect(result.out).toContain('uname -srm')
+        expect(result.built).toEqual([])
+        expect(result.machine.scripts).toEqual([])
+        expect(await storeOf(root)).toBeUndefined()
+      })
+
+      it('prints the same JSON, and no alias is asked for there either', async () => {
+        const root = project()
+        const result = await run(root, { label: 'new-box', options: { dryRun: true, json: true } })
+        expect(result.error).toBeUndefined()
+        expect(JSON.parse(result.out)).toMatchObject({ analysisVersion: 1, status: 'dry-run', label: 'new-box', readOnly: true })
+        expect(result.built).toEqual([])
+      })
+
+      it('still refuses an alias that does not hold, without echoing it', async () => {
+        const root = project()
+        const result = await run(root, { label: 'new-box', options: { dryRun: true, ssh: '-oProxyCommand=x' } })
+        expect(result.error?.exitCode).toBe(1)
+        expect(`${result.error?.message} ${result.error?.remediation}`).not.toContain('ProxyCommand')
+      })
+
+      it('still refuses a label that does not hold and a window that does not', async () => {
+        const root = project()
+        expect((await run(root, { label: 'a.b', options: { dryRun: true } })).error?.exitCode).toBe(1)
+        expect((await run(root, { label: 'new-box', options: { dryRun: true, window: '0' } })).error?.exitCode).toBe(1)
+      })
+
+      it('writes nothing: no store, no folder of the store, no manifest change', async () => {
+        const root = project()
+        const before = manifestOf(root)
+        const path = (await machineStorePath(root)) as string
+        await run(root, { label: 'new-box', options: { dryRun: true } })
+        expect(existsSync(join(path, '..'))).toBe(false)
+        expect(manifestOf(root)).toBe(before)
+      })
+
+      it('says that the alias is the one passed with --ssh or the one this clone remembers, and never prints one', async () => {
+        const root = project()
+        await run(root, { label: 'mac-mini', options: { ssh: ALIAS, yes: true } })
+        const result = await run(root, { label: 'mac-mini', options: { dryRun: true } })
+        expect(result.out).toMatch(/--ssh/)
+        expect(result.out).toMatch(/remembers/)
+        expect(result.out).not.toContain(ALIAS)
+        expect(result.out).not.toMatch(/the SSH alias you passed/)
+      })
+    })
+
+    it('says in the text of a dry run that nothing was contacted and nothing was kept, and does not say that anything is kept', async () => {
+      const root = project()
+      const result = await run(root, { label: 'mac-mini', options: { ssh: ALIAS, dryRun: true } })
+      expect(result.out).toMatch(/dry run/i)
+      expect(result.out).toMatch(/contacted nothing/)
+      expect(result.out).toMatch(/kept nothing/)
+      expect(result.out).not.toMatch(/\bare kept\b/)
+      expect(result.out).not.toMatch(/Kept in/)
+    })
+
+    it('says in the JSON of a dry run what a run would keep, and that this one kept nothing', async () => {
+      const root = project()
+      const json = JSON.parse((await run(root, { label: 'mac-mini', options: { ssh: ALIAS, dryRun: true, json: true } })).out)
+      expect(json.wouldKeep).toEqual(['ssh', 'analysis'])
+      expect(json.kept).toEqual([])
+      expect(json.contacted).toBe(false)
+    })
   })
 
   describe('the text of the consent', () => {
@@ -169,6 +241,36 @@ describe('runMachineAnalysis (#1420)', () => {
       const result = await run(root, { label: 'mac-mini', options: { ssh: ALIAS } })
       expect(result.out + String(result.error?.message) + String(result.error?.remediation)).not.toContain(ALIAS)
       expect(result.out).toMatch(/the SSH alias you passed/)
+    })
+
+    // an alias that was remembered was not passed: the developer who reads the consent must know whose login the commands will use (L7 of the review)
+    it('says that the alias is the one this clone remembers, and never prints it, when none is passed', async () => {
+      const root = project()
+      await run(root, { label: 'mac-mini', options: { ssh: ALIAS, yes: true } })
+      const result = await run(root, { label: 'mac-mini', options: {}, interactive: true, answer: false })
+      expect(result.out).toMatch(/the SSH alias this clone remembers for it/)
+      expect(result.out).not.toMatch(/you passed/)
+      expect(result.out + String(result.error?.message) + String(result.error?.remediation)).not.toContain(ALIAS)
+    })
+
+    it('says the same in the JSON of a refusal: where the alias comes from, with no alias', async () => {
+      const root = project()
+      await run(root, { label: 'mac-mini', options: { ssh: ALIAS, yes: true } })
+      const remembered = await run(root, { label: 'mac-mini', options: { json: true } })
+      expect(JSON.parse(remembered.out)).toMatchObject({ status: 'no-consent', aliasFrom: 'remembered' })
+      const passed = await run(root, { label: 'mac-mini', options: { json: true, ssh: ALIAS } })
+      expect(JSON.parse(passed.out)).toMatchObject({ status: 'no-consent', aliasFrom: 'passed' })
+      const dry = await run(root, { label: 'mac-mini', options: { json: true, dryRun: true } })
+      expect(JSON.parse(dry.out)).toMatchObject({ status: 'dry-run', aliasFrom: 'passed-or-remembered' })
+      expect(remembered.out + passed.out + dry.out).not.toContain(ALIAS)
+    })
+
+    it('does not call an alias remembered when one was passed too: the one passed is the one used', async () => {
+      const root = project()
+      await run(root, { label: 'mac-mini', options: { ssh: ALIAS, yes: true } })
+      const result = await run(root, { label: 'mac-mini', options: { ssh: 'other-alias' } })
+      expect(result.out).toMatch(/the SSH alias you passed/)
+      expect(result.out).not.toMatch(/remembers/)
     })
   })
 
@@ -212,6 +314,32 @@ describe('runMachineAnalysis (#1420)', () => {
       const result = await run(root, { label: 'mac-mini', options: { ssh: ALIAS, yes: true } })
       expect(result.out).toContain('sf ci machine commit mac-mini --from-analysis')
       expect(result.out).toMatch(/kept in the Git directory of this clone/i)
+    })
+
+    // the next step it prints must be one that works: the shared-hosting analysis proposes nothing, so `--from-analysis` would only refuse (L4 of the review)
+    it('prints no --from-analysis next step for a machine that looks like shared hosting, and says what the next step is instead', async () => {
+      const root = project()
+      const result = await run(root, { label: 'shared', options: { ssh: ALIAS, yes: true }, scenario: 'shared-cpanel' })
+      expect(result.out).not.toContain('--from-analysis')
+      expect(result.out).toContain('sf ci machine commit shared --platform linux')
+      expect(result.out).toContain('--terms-allow-ci')
+      expect(result.out).toMatch(/terms of (its|your) host/)
+      expect(result.out).not.toContain(ALIAS)
+    })
+
+    it('prints the --from-analysis next step for a machine that proposes a commitment, and not the shared-hosting one', async () => {
+      const root = project()
+      const result = await run(root, { label: 'mac-mini', options: { ssh: ALIAS, yes: true } })
+      expect(result.out).toContain('sf ci machine commit mac-mini --from-analysis')
+      expect(result.out).not.toContain('--terms-allow-ci')
+    })
+
+    it('prints no --from-analysis next step for an interrupted run either: its proposal is refused by the commit', async () => {
+      const root = project()
+      const result = await run(root, { label: 'mac-mini', options: { ssh: ALIAS, yes: true }, machineOptions: { cutAfterFrames: 3 } })
+      expect(result.outcome).toBe('interrupted')
+      expect(result.out).not.toContain('--from-analysis')
+      expect(result.out).toMatch(/Run the analysis again/)
     })
 
     it('uses the alias the clone kept when none is passed, and replaces the summary, keeping the sites', async () => {

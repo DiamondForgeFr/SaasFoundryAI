@@ -282,6 +282,8 @@ export function registerCiCommands(ci: Command): Command {
       'Read a machine over SSH, read-only and only with your consent: what runs, its usual load and what is free; prints a report and proposes a commitment. Records nothing in the manifest'
     )
     .argument('<label>', 'the label of the machine (a name, never an address)')
+    // nothing after the label is read as anything else: a word that nobody asked for is a mistake to refuse, not a flag that was not seen (`-- --dry-run`)
+    .allowExcessArguments(false)
     .option('--ssh <alias>', 'the SSH alias of the machine, as your SSH configuration names it (kept in this clone only; asked once, then remembered)')
     .option('--window <minutes>', 'how long to read the load, in whole minutes from 1 to 60 (default 10)')
     .option('--yes', "Give your consent to the commands shown (an agent passes it only on the developer's answer)")
@@ -292,6 +294,8 @@ export function registerCiCommands(ci: Command): Command {
     .command('commit')
     .description('Record what you commit of a machine under its label in ci.resources.machines: shows the change first, and writes only after you validate it')
     .argument('<label>', 'the label of the machine (a name, never an address)')
+    // nothing after the label is read as anything else: a word that nobody asked for is a mistake to refuse, not a flag that was not seen (`-- --dry-run`)
+    .allowExcessArguments(false)
     .option('--from-analysis', 'start from the platform and the commitment the last analysis of this machine proposed (your flags win, key by key)')
     .option('--platform <platform>', 'linux, macos or windows (needed for a machine that was not analysed)')
     .option('--arch <arch>', 'x64 or arm64')
@@ -308,6 +312,11 @@ export function registerCiCommands(ci: Command): Command {
     .option('--protect <site>', 'a site the machine serves that the CI must not slow down, as blog:800 (label and response time in ms; repeat it)', collect)
     .option('--site-url <site=address>', 'the address of a protected site, as blog=<address>: kept in this clone only, never in the manifest (repeat it)', collect)
     .option('--terms-allow-ci', 'for a machine that looks like shared hosting: you checked that the terms of its host allow CI jobs (not recorded)')
+    .option(
+      '--clear <key>',
+      'remove a recorded value, shown in the change (max-cores, max-memory-gb, max-disk-gb, max-load-per-core, timezone, windows, protect or low-priority; repeat it); a value not given is kept, never dropped',
+      collect
+    )
     .option('--yes', "Validate the machine shown, and write it (an agent passes it only on the developer's answer)")
     .option('--dry-run', 'Show the machine and what changes, and write nothing')
     .option('--json', 'Output the versioned preview and result')
