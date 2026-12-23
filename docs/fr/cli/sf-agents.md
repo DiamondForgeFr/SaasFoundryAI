@@ -580,15 +580,23 @@ Le registre est un fichier en ajout seul situé dans le **répertoire Git commun
 - un **statut** : un ticket a changé de statut, ce qui permet au rapport de chronométrer un ticket.
 
 Le coût est les jetons multipliés par un prix, conservé en décimal exact et arrondi une seule fois vers le haut à 1e-8 USD. Le CLI livre une liste de prix datée pour les modèles Claude de la grille
-(`src/harness/model-prices.json`, avec sa source et sa date). Un prix est une chaîne décimale strictement positive. Haiku 5.5 facture plus cher un prompt de plus de 100K jetons : un modèle qui a un
-tel tarif est donc chiffré **appel par appel**, chaque appel selon la taille de son propre prompt (jetons d'entrée, de lecture et d'écriture du cache), d'après la transcription ; une exécution dont
-les appels sont inconnus est `partial` : elle garde ses jetons, n'a pas de coût et reste hors des comparaisons de coût. Un modèle sans prix publié, comme les modèles Codex, est **sans prix** : ses
-exécutions comptent pour la fiabilité mais n'ont pas de coût tant que le projet n'en déclare pas un dans `modules.harness.routing.adjust.prices` (USD par million de jetons, avec éventuellement un
-tarif `longPrompt`). Un coût n'est jamais deviné.
+(`src/harness/model-prices.json`, avec sa source et sa date ; chaque entrée nomme aussi sa `family`, `opus`, `sonnet` ou `haiku`, d'où vient la famille d'une version). Un prix est une chaîne décimale
+strictement positive. Haiku 5.5 facture plus cher un prompt de plus de 100K jetons : un modèle qui a un tel tarif est donc chiffré **appel par appel**, chaque appel selon la taille de son propre
+prompt (jetons d'entrée, de lecture et d'écriture du cache), d'après la transcription ; une exécution dont les appels sont inconnus est `partial` : elle garde ses jetons, n'a pas de coût et reste hors
+des comparaisons de coût. Un modèle sans prix publié, comme les modèles Codex, est **sans prix** : ses exécutions comptent pour la fiabilité mais n'ont pas de coût tant que le projet n'en déclare pas
+un dans `modules.harness.routing.adjust.prices` (USD par million de jetons, avec éventuellement un tarif `longPrompt`). Un coût n'est jamais deviné.
 
 Une mesure absente est enregistrée comme **inconnue**. Une délégation sans verdict est `outcome-unknown`, une exécution sans route n'a pas de type de tâche, et une exécution annulée ou interrompue ou
 un candidat indisponible ne disent rien du palier. Toutes sont conservées et affichées mais **censurées** : elles ne comptent jamais comme un succès ni comme un échec. Une exécution en échec ou
 expirée est un échec d'exécution.
+
+**La version qu'une exécution a fait tourner.** Une exécution stocke le modèle que l'hôte dit avoir résolu, sous l'identifiant Anthropic qu'il désigne : un identifiant de cloud comme
+`global.anthropic.claude-sonnet-5-6-v1:0` est stocké `claude-sonnet-5-6`, et un instantané Vertex (`claude-sonnet-5-6@20261201`) `claude-sonnet-5-6-20261201`. Le modèle de la transcription de l'arrêt
+passe en premier ; celui du résultat d'outil de l'hôte complète un arrêt dont la transcription n'en avait pas, quelle que soit la ligne arrivée la première, et ne contredit jamais un arrêt qui a nommé
+une version. Quand l'hôte n'en rapporte aucune, ou un identifiant qui ne se laisse pas convertir (un ARN, un texte de remplacement), l'exécution est **de version inconnue** : elle garde le modèle que
+son palier nomme (l'alias de famille, pour un palier qui en nomme un) à côté de la référence de preuve `version-unknown`, elle est conservée et affichée, et elle ne compte dans **aucune** fenêtre. Un
+palier qui fixe une version et dont l'hôte n'a rien dit est toujours pris pour cette version, comme il l'a toujours été. Le format ne change pas : la référence est un mot de plus dans la liste qu'une
+exécution porte déjà, et aucune ligne déjà présente dans le fichier n'est réécrite.
 
 Les écrivains prennent un verrou qui nomme son détenteur (`pid:jeton`). Il n'est brisé que lorsque ce pid n'existe plus, et n'est libéré que par l'écrivain qui l'a pris. Un écrivain qui ne l'obtient
 pas à temps dépose sa ligne dans un tampon à côté du registre (`delegations.spool/`) : tous les lecteurs la voient aussitôt et le prochain écrivain l'ajoute, si bien qu'un enregistrement n'est pas
@@ -768,14 +776,19 @@ pas de CLI.
 `--dry-run` décide sans écrire, `--json` affiche les décisions. Seules comptent les exécutions **décisives** : notées, et enregistrées par un hook d'hôte, jamais à la main. Les valeurs par défaut
 livrées :
 
-- **Fenêtre.** Les 20 dernières exécutions notées d'un candidat. Les statistiques suivent le candidat (modèle et effort), pas le nom du palier.
+- **Fenêtre.** Les 20 dernières exécutions notées d'un candidat. Les statistiques suivent le candidat (modèle et effort), pas le nom du palier, et le candidat est une **version** : la fenêtre d'un
+  palier est celle des exécutions de la version à laquelle sa dernière exécution attribuée s'est résolue, à l'effort du palier. Un palier qui fixe un modèle est ce modèle, comme avant. Un palier qui
+  nomme une famille (`opus`, `sonnet`, `haiku`) fait tourner la version à laquelle l'hôte la résout, donc une nouvelle version **commence avec une fenêtre vide** : les échecs de la version précédente
+  ne comptent pas contre elle, et la montée, la descente et les essais ne lisent que la fenêtre de la version courante, le délai de repos d'un essai en échec compris. Une exécution sans version n'est
+  dans aucune fenêtre. La famille d'une version vient de l'alias qu'un palier nomme ou du catalogue de prix, jamais de la forme d'un identifiant.
 - **Monter.** D'un palier après 3 échecs parmi les 10 dernières exécutions notées du candidat sur lequel le type est routé. Cela **ne dépend pas du coût** : la reprise d'un palier défaillant n'est pas
   mesurée, donc le coût attendu de rester est sous-estimé et un test de coût maintiendrait un type sur un palier qui échoue. Les coûts attendus des deux paliers figurent dans les preuves, et un palier
   supérieur dont la durée p95 dépasse `maxDurationMs` est noté dans la règle, sans être obéi.
 - **Descendre.** D'un palier une fois que le palier moins cher a 8 succès et aucun échec parmi les exécutions que le routage a **proposées comme essai**, et coûte moins cher pour livrer le travail.
 - **Essai.** Le palier moins cher est essayé sur au plus 10 % des exécutions notées du type depuis le début des preuves, routes déjà émises et pas encore enregistrées comprises :
   `(essais + 1) / (exécutions + 1)` reste dans cette part. Un essai en échec laisse ce palier tranquille pendant 14 jours.
-- **Planchers.** Un candidat que la grille exclut pour le type (Haiku pour le terminal et la CI) n'est jamais choisi ; la descente s'arrête là.
+- **Planchers.** Un candidat que la grille exclut pour le type (Haiku pour le terminal et la CI) n'est jamais choisi ; la descente s'arrête là. Une règle nomme un modèle et vaut pour toute sa famille
+  : celle écrite pour `claude-haiku-5-5` tient `haiku` et chacune de ses versions ultérieures à l'écart des mêmes types.
 - **Échelle.** Les paliers dans l'ordre de la grille : `light`, `edit`, `build`, `fix`, `plan`, `terminal`. Les paliers qui partagent un candidat (c'est le cas de la plupart des paliers Codex) ne
   forment qu'un barreau. Un palier propre au projet n'y figure pas. Un type qui revient au candidat livré perd son entrée locale et est de nouveau routé sur le nom de palier livré, même quand ce
   palier partage son candidat avec un autre.
@@ -800,6 +813,11 @@ l'échelle. Celui qui apparaît sur un barreau voisin du palier routé est essay
 plus fort, et il est adopté par la même règle de coût attendu, qui l'accepte alors. Un candidat qui en remplace un autre **sous le même nom de palier** prend ce palier aussitôt : un agent de palier ne
 fait tourner qu'un candidat, donc le précédent ne peut pas rester routé. Une mise à jour de la grille conserve l'historique mesuré de tout candidat inchangé et ne rouvre une fenêtre que pour un
 candidat modifié.
+
+**Passer un palier d'un modèle fixé à sa famille ne change rien.** Une exécution enregistrée sous `claude-sonnet-5-5` est une exécution de cette version de la famille Sonnet : un palier qui dit
+désormais `sonnet` lit donc la fenêtre que ces exécutions remplissent déjà. Aucune fenêtre ne s'ouvre, aucun essai n'est réservé, aucun « nouveau candidat » n'est adopté et aucun déplacement n'a lieu.
+La mémoire de l'échelle se compare par famille, au même effort, et reste telle quelle, sans être réécrite ; un déplacement déjà consigné dans la couche locale, sa borne de preuves et ses maintiens
+continuent de fonctionner, car ils nomment des paliers et des instants, pas des modèles. Un candidat qui change vraiment (une autre famille sous un palier, ou un autre effort) reste nouveau.
 
 **Sur quoi reposent les décisions.** Un déplacement s'applique à tous les worktrees du clone, et un agent délégué peut modifier le manifeste de son propre worktree. Les seuils, les prix et les
 surcharges qu'une décision utilise sont donc lus dans la **branche de travail commitée**, jamais dans le manifeste présent sur le disque. La branche est nommée par le `.saasfoundry.json` commité sur
@@ -838,11 +856,14 @@ pour que les mêmes exécutions ne le déplacent pas de nouveau à la prochaine 
 ### Le rapport
 
 `sf agents routing report [--json]` est en lecture seule. Il montre, par type de tâche et palier, les délégations, le nombre censuré, le taux de succès, le coût et la durée p95 et le coût attendu de
-livraison, et, par ticket selon la complexité (et la nature), la médiane et le p95 du coût, du **temps actif** des délégations, et du temps **entre le premier In progress et le premier Human testing**
-(In review pour un ticket qui le saute), tiré des transitions de statut que `workflow-cli.sh` a enregistrées. Un ticket qui a une délégation sans coût est une borne basse : il est compté à part des
-médianes et du p95. Un agent repris est une seule délégation, et le rapport dit combien d'arrêts supplémentaires il a comptés. Il nomme aussi les modèles sans prix, l'état de la capture de chaque
-agent, les erreurs de capture des 7 derniers jours (`Capture errors: 2 in 7 days (last 2026-11-06, ledger: …)`, ou `none`), les maintiens et les déplacements locaux que personne n'a promus. `--json`
-est versionné (`reportVersion: 2`). `sf status` porte une ligne `routing:` avec la version de la grille et les surcharges du projet, les déplacements non promus, les maintiens notables et l'état de la
+livraison, puis les mêmes exécutions **par version** (la plus ancienne d'abord, celle que le palier fait tourner marquée `(current)`, les exécutions de `version unknown` en dernier, et leur nombre
+dans les totaux du registre), et, par ticket selon la complexité (et la nature), la médiane et le p95 du coût, du **temps actif** des délégations, et du temps **entre le premier In progress et le
+premier Human testing** (In review pour un ticket qui le saute), tiré des transitions de statut que `workflow-cli.sh` a enregistrées. Un ticket qui a une délégation sans coût est une borne basse : il
+est compté à part des médianes et du p95. Un agent repris est une seule délégation, et le rapport dit combien d'arrêts supplémentaires il a comptés. Il nomme aussi les modèles sans prix, l'état de la
+capture de chaque agent, les erreurs de capture des 7 derniers jours (`Capture errors: 2 in 7 days (last 2026-11-06, ledger: …)`, ou `none`), les maintiens et les déplacements locaux que personne n'a
+promus. `--json` est versionné (`reportVersion: 3` : chaque ligne de palier a gagné `currentVersion` et `versions`, et les totaux du registre `versionUnknown`). Le coût attendu de livraison d'un
+palier est celui de sa version courante. Les preuves d'un déplacement, que `promote` copie dans son entrée de journal, nomment la version exacte, jamais la famille ; ce que `promote` écrit dans le
+manifeste est un nom de palier. `sf status` porte une ligne `routing:` avec la version de la grille et les surcharges du projet, les déplacements non promus, les maintiens notables et l'état de la
 capture, et une précondition `tierAgents` pour les agents de palier présents sur le disque (voir [`sf status`](./sf-status.md#agents-de-palier)).
 
 Le rapport dit ce qu'il ne voit pas : les jetons que la session dépense à planifier, discuter et relire ne sont mesurés par aucun hook d'hôte, donc le coût d'un ticket est le coût de ses délégations.

@@ -19,7 +19,7 @@ import {
   summarizeCodexTranscript,
   type HookDecision
 } from '../../../harness/delegation-capture'
-import { agentToken, buildRouteRecord, isLeftoverHandBack, readLedger, transact } from '../../../harness/delegation-ledger'
+import { agentToken, buildRouteRecord, isLeftoverHandBack, readLedger, reportsNoVersion, transact, VERSION_UNKNOWN_REF } from '../../../harness/delegation-ledger'
 import { issueRoutes, loadRoutingState, runAdjustment } from '../../../harness/routing-runtime'
 
 const exec = promisify(execFile)
@@ -545,6 +545,149 @@ describe('capturing a host event (#1035)', () => {
       await writeFile(path, `${call('m1', 1_000, 500)}\n${call('m2', 150_000, 500)}\n`)
       await captureHostEvent('claude-code', await payload('claude-subagent-stop.json', path, { agent_type: 'sf-edit' }, route.id), { now: NOW })
       expect((await ledger()).runs[0]).toMatchObject({ cost: { amount: '0.07660000', currency: 'USD' }, metering: 'partial' })
+    })
+  })
+
+  // FR-AEX-017: a run is about the version the host says answered, as an Anthropic id; without one it is counted in no window
+  describe('the version a run ran (#1517)', () => {
+    const ALIAS_TIERS = { version: 4, agents: ['claude-code'], routing: { tiers: { build: { 'claude-code': { model: 'sonnet', effort: 'xhigh' } } } } }
+    /** The transcript of the fixture, as another model answered it; `null`: a host that wrote no model at all. */
+    const transcriptOf = async (model: string | null) => {
+      const path = join(transcripts, 'versioned.jsonl')
+      const text = await fixture('claude-subagent.jsonl')
+      await writeFile(path, model === null ? text.replaceAll('"model":"claude-sonnet-5-5",', '') : text.replaceAll('claude-sonnet-5-5', model))
+      return path
+    }
+    const capture = async (model: string | null, extra: Record<string, unknown> = {}) => {
+      const route = await issue()
+      await captureHostEvent('claude-code', await payload('claude-subagent-stop.json', await transcriptOf(model), extra, route.id), { now: NOW })
+      return (await ledger()).runs[0]
+    }
+    const toolResult = async (resolvedModel: string) =>
+      payload('claude-post-tool-use.json', undefined, { tool_response: { status: 'completed', agentId: 'a1b2c3', totalDurationMs: 201500, resolvedModel } })
+
+    it('stores the version the host reports, a tier that names its family or a version alike', async () => {
+      const pinned = await capture('claude-sonnet-5-6')
+      expect(pinned.candidate).toEqual({ model: 'claude-sonnet-5-6', effort: 'xhigh' })
+      expect(pinned.evidenceRefs).not.toContain(VERSION_UNKNOWN_REF)
+      expect(reportsNoVersion(pinned)).toBe(false)
+
+      await rm(ledgerDir(), { recursive: true, force: true })
+      await mkdir(ledgerDir(), { recursive: true })
+      await manifest(ALIAS_TIERS)
+      const alias = await capture('claude-sonnet-5-6')
+      expect(alias.candidate).toEqual({ model: 'claude-sonnet-5-6', effort: 'xhigh' })
+      expect(reportsNoVersion(alias)).toBe(false)
+    })
+
+    it.each([
+      ['a global cross-region profile', 'global.anthropic.claude-sonnet-5-6-v1:0', 'claude-sonnet-5-6'],
+      ['a regional profile with a dated snapshot', 'us.anthropic.claude-sonnet-5-6-20261201-v1:0', 'claude-sonnet-5-6-20261201'],
+      ['a Vertex id', 'claude-sonnet-5-6@20261201', 'claude-sonnet-5-6-20261201']
+    ])('stores %s as the Anthropic id it names', async (_, reported, stored) => {
+      const run = await capture(reported)
+      expect(run.candidate.model).toBe(stored)
+      expect(run.evidenceRefs).not.toContain(VERSION_UNKNOWN_REF)
+    })
+
+    it('marks a run whose host named no version of a tier that names its family: it keeps the alias and counts in no window', async () => {
+      await manifest(ALIAS_TIERS)
+      const run = await capture(null)
+      expect(run.candidate).toEqual({ model: 'sonnet', effort: 'xhigh' })
+      expect(run.evidenceRefs).toContain(VERSION_UNKNOWN_REF)
+      expect(reportsNoVersion(run)).toBe(true)
+      // The mark is an evidence ref like any other: the run is the line it always was, only its list carries one more word
+      expect(run).toMatchObject({ taskKind: 'multi-file-feature', outcome: 'success', censored: false, decisive: true })
+    })
+
+    it('marks a run whose host reported an ARN: no version can be read from it', async () => {
+      await manifest(ALIAS_TIERS)
+      const arn = await capture('arn:aws:bedrock:us-east-1:123456789012:inference-profile/abcdef123')
+      expect(arn.candidate.model).toBe('sonnet')
+      expect(arn.evidenceRefs).toContain(VERSION_UNKNOWN_REF)
+    })
+
+    it('keeps the pinned id of a tier that pins one and whose host reported an ARN, next to the mark: it is that version no longer', async () => {
+      const run = await capture('arn:aws:bedrock:us-east-1:123456789012:inference-profile/abcdef123')
+      expect(run.candidate.model).toBe('claude-sonnet-5-5')
+      expect(run.evidenceRefs).toContain(VERSION_UNKNOWN_REF)
+      expect(reportsNoVersion(run)).toBe(true)
+    })
+
+    it('records a placeholder a host puts where no model answered as no version', async () => {
+      await manifest(ALIAS_TIERS)
+      const run = await capture('<synthetic>')
+      expect(run.candidate.model).toBe('sonnet')
+      expect(run.evidenceRefs).toContain(VERSION_UNKNOWN_REF)
+    })
+
+    it('does not mark a run of a tier that pins a version when the host said nothing: it was that version, as it has always been taken', async () => {
+      const run = await capture(null)
+      expect(run.candidate).toEqual({ model: 'claude-sonnet-5-5', effort: 'xhigh' })
+      expect(run.evidenceRefs).not.toContain(VERSION_UNKNOWN_REF)
+      expect(reportsNoVersion(run)).toBe(false)
+    })
+
+    it('marks a run whose transcript cannot be read and whose tier names its family, and never one of a tier that pins a version', async () => {
+      await manifest(ALIAS_TIERS)
+      const route = await issue()
+      await captureHostEvent('claude-code', await payload('claude-subagent-stop.json', join(transcripts, 'missing.jsonl'), {}, route.id), { now: NOW })
+      expect((await ledger()).runs[0]).toMatchObject({ candidate: { model: 'sonnet' }, tokens: null })
+      expect((await ledger()).runs[0].evidenceRefs).toContain(VERSION_UNKNOWN_REF)
+    })
+
+    describe.each([
+      ['the tool result first', (stop: unknown, tool: unknown) => [tool, stop]],
+      ['the stop first', (stop: unknown, tool: unknown) => [stop, tool]]
+    ])('the model the tool result resolved, with %s', (_, order) => {
+      it('gives a run its version when its stop reported none, whichever event arrives first', async () => {
+        await manifest(ALIAS_TIERS)
+        const route = await issue()
+        const stop = await payload('claude-subagent-stop.json', await transcriptOf(null), {}, route.id)
+        for (const event of order(stop, await toolResult('global.anthropic.claude-sonnet-5-6-v1:0'))) await captureHostEvent('claude-code', event as Record<string, unknown>, { now: NOW })
+        const { runs } = await ledger()
+        expect(runs).toHaveLength(1)
+        expect(runs[0].candidate.model).toBe('claude-sonnet-5-6')
+        expect(runs[0].evidenceRefs).not.toContain(VERSION_UNKNOWN_REF)
+        expect(reportsNoVersion(runs[0])).toBe(false)
+      })
+
+      it('leaves the run without a version when the tool result names none either', async () => {
+        await manifest(ALIAS_TIERS)
+        const route = await issue()
+        const stop = await payload('claude-subagent-stop.json', await transcriptOf(null), {}, route.id)
+        for (const event of order(stop, await toolResult('arn:aws:bedrock:us-east-1:123456789012:inference-profile/abcdef123')))
+          await captureHostEvent('claude-code', event as Record<string, unknown>, { now: NOW })
+        const { runs } = await ledger()
+        expect(runs[0].candidate.model).toBe('sonnet')
+        expect(reportsNoVersion(runs[0])).toBe(true)
+      })
+
+      it('does not overrule the version the stop itself reported', async () => {
+        const route = await issue()
+        const stop = await payload('claude-subagent-stop.json', await transcriptOf('claude-sonnet-5-5'), {}, route.id)
+        for (const event of order(stop, await toolResult('claude-sonnet-5-6'))) await captureHostEvent('claude-code', event as Record<string, unknown>, { now: NOW })
+        expect((await ledger()).runs[0].candidate.model).toBe('claude-sonnet-5-5')
+      })
+    })
+
+    it('appends, and rewrites nothing: the lines already in the ledger are the lines they were, and a run with no version has the keys of any other', async () => {
+      const file = join(ledgerDir(), 'delegations.jsonl')
+      const first = await capture('claude-sonnet-5-5')
+      const before = await readFile(file, 'utf8')
+      await manifest(ALIAS_TIERS)
+      const route = await issue()
+      await captureHostEvent('claude-code', await payload('claude-subagent-stop.json', await transcriptOf(null), { agent_id: 'second' }, route.id), { now: NOW })
+      const after = await readFile(file, 'utf8')
+      expect(after.startsWith(before)).toBe(true)
+      const lines = after
+        .trim()
+        .split('\n')
+        .map((line) => JSON.parse(line) as Record<string, unknown>)
+      const runs = lines.filter((line) => line.type === 'run')
+      expect(runs).toHaveLength(2)
+      expect(Object.keys(runs[1]).sort()).toEqual(Object.keys(runs[0]).sort())
+      expect(first.id).toBe(runs[0].id)
     })
   })
 

@@ -21,7 +21,9 @@ import {
   LedgerLockTimeout,
   LedgerValidationError,
   readLedger,
+  reportsNoVersion,
   resolveLedgerDir,
+  VERSION_UNKNOWN_REF,
   withLock,
   type LedgerEntry,
   type RunInput
@@ -313,6 +315,103 @@ describe('the delegation ledger (#1035)', () => {
       const silent = buildRunRecord(run({ eventKey: 'silent', agentId: AGENT, segment: { from: 0, to: 5 }, outcome: undefined }))
       const killed = buildDetailRecord({ host: 'claude-code', agentId: AGENT, status: 'cancelled', at: at(1) })
       expect(foldLedger([silent, killed]).runs[0]).toMatchObject({ outcome: 'cancelled', censored: true })
+    })
+  })
+
+  // FR-AEX-017: the ledger format does not change, a version a host did not report is one more word in the list of evidence refs
+  describe('the version a run ran (#1517)', () => {
+    const stop = (overrides: Partial<RunInput> = {}) => buildRunRecord(run({ eventKey: `claude-code:${AGENT}:100`, agentId: AGENT, segment: { from: 0, to: 100 }, ...overrides }))
+    const detailOf = (model: string | null) => buildDetailRecord({ host: 'claude-code', agentId: AGENT, durationMs: 7_806, model, status: null, at: at(1) })
+
+    it('knows a run that reports no version: it carries the mark, or it names a family where a version belongs', () => {
+      expect(reportsNoVersion(stop({ evidenceRefs: [VERSION_UNKNOWN_REF] }))).toBe(true)
+      expect(reportsNoVersion(stop({ model: 'sonnet' }))).toBe(true)
+      expect(reportsNoVersion(stop({ model: 'haiku', evidenceRefs: [VERSION_UNKNOWN_REF] }))).toBe(true)
+      expect(reportsNoVersion(stop({ model: 'claude-sonnet-5-5' }))).toBe(false)
+      // A run with no model at all asserts nothing: it is the model of its tier, as it always was
+      expect(reportsNoVersion(stop({ model: null }))).toBe(false)
+      expect(VERSION_UNKNOWN_REF).toBe('version-unknown')
+    })
+
+    it('writes the mark as an ordinary evidence ref: the line has the keys of every other run, and is read back whole', async () => {
+      const plain = stop({ eventKey: 'plain' })
+      const marked = stop({ eventKey: 'marked', at: at(5), model: 'sonnet', evidenceRefs: ['agent:a71a1dfc', VERSION_UNKNOWN_REF] })
+      expect(() => assertRunRecord(marked)).not.toThrow()
+      await appendRun(dir, plain)
+      const before = await readFile(join(dir, 'delegations.jsonl'), 'utf8')
+      await appendRun(dir, marked)
+      const text = await readFile(join(dir, 'delegations.jsonl'), 'utf8')
+      // Appended: the line that was there is not touched
+      expect(text.startsWith(before)).toBe(true)
+      const [first, second] = text
+        .trim()
+        .split('\n')
+        .map((line) => JSON.parse(line) as Record<string, unknown>)
+      expect(Object.keys(second)).toEqual(Object.keys(first))
+      expect(second.evidenceRefs).toEqual(['agent:a71a1dfc', VERSION_UNKNOWN_REF])
+      const { runs, skipped } = await readLedger(dir)
+      expect(skipped).toBe(0)
+      expect(runs.map((entry) => entry.candidate.model)).toEqual(['claude-sonnet-5-5', 'sonnet'])
+    })
+
+    it.each([
+      ['an alias with the mark', { model: 'sonnet', evidenceRefs: [VERSION_UNKNOWN_REF] }],
+      ['an alias alone', { model: 'sonnet' }],
+      ['a pinned model with the mark', { model: 'claude-sonnet-5-5', evidenceRefs: [VERSION_UNKNOWN_REF] }]
+    ])('gives the version the tool result reports to a stop that has none, whichever line arrives first: %s', (_, overrides) => {
+      const one = stop(overrides)
+      const detail = detailOf('global.anthropic.claude-sonnet-5-6-v1:0')
+      for (const lines of [
+        [one, detail],
+        [detail, one]
+      ]) {
+        const [filled] = foldLedger(lines).runs
+        expect(filled.candidate.model).toBe('claude-sonnet-5-6')
+        expect(filled.evidenceRefs).not.toContain(VERSION_UNKNOWN_REF)
+        expect(reportsNoVersion(filled)).toBe(false)
+      }
+    })
+
+    it('does not override a version the stop itself reported', () => {
+      const [kept] = foldLedger([stop({ model: 'claude-sonnet-5-5' }), detailOf('claude-sonnet-5-6')]).runs
+      expect(kept.candidate.model).toBe('claude-sonnet-5-5')
+    })
+
+    // What cannot be mapped (an ARN, a placeholder) never reaches a detail record: the capture writes none, and the ledger refuses an id that is not one
+    it.each([
+      ['a family alias', 'sonnet'],
+      ['nothing', null]
+    ])('leaves the stop without a version when the tool result reports %s', (_, reported) => {
+      const [unfilled] = foldLedger([stop({ model: 'sonnet', evidenceRefs: [VERSION_UNKNOWN_REF] }), detailOf(reported)]).runs
+      expect(unfilled.candidate.model).toBe('sonnet')
+      expect(unfilled.evidenceRefs).toContain(VERSION_UNKNOWN_REF)
+      expect(reportsNoVersion(unfilled)).toBe(true)
+    })
+
+    it('fills every stop of a resumed agent that has no version, and keeps the one that has', () => {
+      const one = stop({ model: 'sonnet', evidenceRefs: [VERSION_UNKNOWN_REF] })
+      const second = buildRunRecord(
+        run({ eventKey: `claude-code:${AGENT}:250`, agentId: AGENT, segment: { from: 100, to: 250 }, continues: one.id, at: at(30), model: 'claude-sonnet-5-5', outcome: 'fail' })
+      )
+      const third = buildRunRecord(
+        run({ eventKey: `claude-code:${AGENT}:400`, agentId: AGENT, segment: { from: 250, to: 400 }, continues: second.id, at: at(40), model: 'sonnet', evidenceRefs: [VERSION_UNKNOWN_REF] })
+      )
+      const { runs } = foldLedger([one, second, third, detailOf('claude-sonnet-5-6')])
+      expect(runs.map((entry) => entry.candidate.model)).toEqual(['claude-sonnet-5-6', 'claude-sonnet-5-5', 'claude-sonnet-5-6'])
+      expect(runs.map((entry) => reportsNoVersion(entry))).toEqual([false, false, false])
+    })
+
+    it('does not touch the record it folds from: the fill is in memory, and the file keeps what the hook wrote', async () => {
+      const one = stop({ model: 'sonnet', evidenceRefs: [VERSION_UNKNOWN_REF] })
+      await appendRun(dir, one)
+      await appendEntry(dir, detailOf('claude-sonnet-5-6'))
+      const lines = (await readFile(join(dir, 'delegations.jsonl'), 'utf8'))
+        .trim()
+        .split('\n')
+        .map((line) => JSON.parse(line) as { type: string; candidate?: { model: string }; evidenceRefs?: string[] })
+      expect(lines[0]).toMatchObject({ type: 'run', candidate: { model: 'sonnet' }, evidenceRefs: [VERSION_UNKNOWN_REF] })
+      const { runs } = await readLedger(dir)
+      expect(runs[0].candidate.model).toBe('claude-sonnet-5-6')
     })
   })
 

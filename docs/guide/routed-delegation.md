@@ -179,8 +179,8 @@ A later verdict is added as a signal, and the original line is never edited. The
 back from Human Testing or review with `human-defect`. Both writes ask for permission in the coding agent, because they change what the routing does next.
 
 `sf agents routing report` is read-only. It shows, per task kind and tier, the runs, the success rate, the p95 cost and duration, and per ticket the cost, the active time and the time from In progress
-to Human testing. It also names the holds and the moves nobody has promoted. The report says what it cannot see: the tokens the session spends planning and reviewing are not metered, so a ticket's
-cost is the cost of its delegations.
+to Human testing. It also lists the runs of each tier by version, naming the current one, and names the holds and the moves nobody has promoted. The report says what it cannot see: the tokens the
+session spends planning and reviewing are not metered, so a ticket's cost is the cost of its delegations.
 
 ## Bounded adjustment
 
@@ -191,7 +191,10 @@ The grid is a prior. The project's own runs correct it, within bounds, and every
 - **De-escalate.** A kind moves one tier down only after the cheaper tier has 8 successes, no failure among the runs offered to it as a trial, and a lower expected cost of delivering the work,
   failures included. The cost band is 10 %, and a tie goes to the lower p95 duration.
 - **Trial.** The cheaper tier is tried on at most 10 % of the kind's rated runs. A failed trial leaves that tier alone for 14 days.
-- **Floors.** A candidate the grid excludes for a kind (Haiku for terminal and CI work) is never chosen.
+- **Floors.** A candidate the grid excludes for a kind (Haiku for terminal and CI work) is never chosen, and the rule holds for the whole family of the model it names.
+- **Versions.** The statistics are about the exact version the host says ran. A tier that names a family (`opus`, `sonnet`, `haiku`) starts an empty window with each new version, and a run whose host
+  gave no version is kept and counted in no window. Moving a tier from a pinned model to its family changes nothing: the runs already recorded stay those of that version, and no trial or adoption
+  follows.
 
 A move is local to the clone and never committed. Two commands act on it:
 
