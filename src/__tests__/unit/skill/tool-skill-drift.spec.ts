@@ -1,6 +1,8 @@
 import { readFileSync } from 'fs'
 import path from 'path'
 
+import { ciRulesBlockOf, withCiRulesBlock } from '../../../ci/agent-rules'
+
 // Drift guard for tool skills whose in-repo dogfooding copy must stay
 // byte-identical with the scaffolded template shipped to new projects.
 // If a developer fixes a bug in one copy and forgets the other, new SaaSFoundryAI
@@ -158,7 +160,10 @@ describe('tool-skill drift guard', () => {
   for (const pair of PAIRS) {
     it(`${pair.name} — in-repo dogfood copy matches scaffolded template byte-for-byte`, () => {
       const a = readFileSync(pair.inRepo, 'utf8')
-      const b = readFileSync(pair.scaffolded, 'utf8')
+      const shipped = readFileSync(pair.scaffolded, 'utf8')
+      // The block between the ci-rules markers follows the placement this repository records (#1507); agent-rules-docs.spec.ts pins it.
+      const placed = ciRulesBlockOf(a)
+      const b = placed === undefined ? shipped : withCiRulesBlock(shipped, placed)
       if (a !== b) {
         throw new Error(
           [
@@ -167,7 +172,8 @@ describe('tool-skill drift guard', () => {
             `  Scaffolded: ${pair.scaffolded}`,
             '',
             'Run the sync step so new projects inherit the same behaviour:',
-            `  cp "${pair.inRepo}" "${pair.scaffolded}"`
+            `  cp "${pair.inRepo}" "${pair.scaffolded}"`,
+            ...(placed === undefined ? [] : ['Keep the block between the saasfoundry:ci-rules markers of the scaffolded file: it is the default one.'])
           ].join('\n')
         )
       }
