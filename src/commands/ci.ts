@@ -9,6 +9,9 @@ import { recordQueueLimit } from '../harness/agent-support'
 import { renderCiRulesDocuments } from '../harness/ci-rules'
 import { resolveGitRoot } from '../harness/git-agent-scope'
 import { definitionsStatus, generateCiDefinitions, type GenerateOptions } from '../ci/generate'
+import { runMachineAnalysis, type MachineAnalyzeOptions } from '../ci/machine/analyze-run'
+import { runMachineCommit, type MachineCommitOptions } from '../ci/machine/commit'
+import { createSshRunner } from '../ci/machine/remote'
 import { readCiPlacement } from '../ci/placement'
 import { prReadyGateSummary, resolvePrReadyGate } from '../ci/pr-ready-gate'
 import { CiPlacementError, readProjectManifest } from '../ci/placement-record'
@@ -30,7 +33,11 @@ import { usageReportCommand, type UsageReportOptions } from '../ci/usage-run'
  * under `--no-wait`; `1` for a queue or a placement that cannot be used (no Git checkout, no manifest, an unwritable directory, a bad
  * argument, a change that came in between a preview and its write); `2` when `sf ci policy set` says no on purpose (a resource that is not
  * declared, a mode that is not `fixed`, no validation, a kind that the hard constraints leave no resource, #1416) or when `sf ci generate`
- * refuses because the placement does not hold (#1419).
+ * refuses because the placement does not hold (#1419). `sf ci machine analyze` and `sf ci machine commit` (#1420) follow the same convention: `2` when
+ * the command says no on purpose (no consent to the analysis, a machine nobody validated, a `ci` block that does not hold, a machine that looks like
+ * shared hosting before the developer says its terms allow CI), `1` when it cannot be used as given (a label, an alias, a flag or a store that does not
+ * hold, a machine that could not be analysed, a write that failed or a block that changed since the preview), `0` for a report, a preview, a "no" at the
+ * prompt and a machine already recorded as shown. The logic is in `src/ci/machine/` (`analyze-run.ts`, `commit.ts`, `store.ts`).
  */
 
 export interface QueueRunCliOptions {
@@ -220,6 +227,27 @@ export async function reportCommand(options: UsageReportOptions = {}): Promise<v
   await usageReportCommand(await checkoutRoot(), options)
 }
 
+const isInteractive = (): boolean => Boolean(process.stdin.isTTY && process.stdout.isTTY)
+const confirmWith = async (message: string): Promise<boolean> => (await inquirer.prompt([{ type: 'confirm', name: 'accepted', message, default: false }])).accepted === true
+
+/**
+ * `sf ci machine analyze <label>`: with your consent, read a machine you lend over SSH (read-only), print what it found and keep the alias and a summary
+ * in this clone. The transport is built after the consent and not before; the alias is never printed (#1420).
+ */
+export async function machineAnalyzeCommand(label: string, options: MachineAnalyzeOptions = {}): Promise<void> {
+  const root = await checkoutRoot()
+  await runMachineAnalysis({ root, label, options }, { interactive: isInteractive(), confirm: confirmWith, out: (text) => console.log(text), runner: (alias) => createSshRunner(alias) })
+}
+
+/** `sf ci machine commit <label>`: show what you commit of a machine, and record it in `ci.resources.machines` only after you validate it (#1420). */
+export async function machineCommitCommand(label: string, options: MachineCommitOptions = {}): Promise<void> {
+  const root = await checkoutRoot()
+  await runMachineCommit({ root, label, options }, { interactive: isInteractive(), confirm: confirmWith, out: (text) => console.log(text) })
+}
+
+/** What a repeatable option collects: the values given, in order. */
+const collect = (value: string, previous: string[] = []): string[] => [...previous, value]
+
 /** Register `sf ci` and its verbs. */
 export function registerCiCommands(ci: Command): Command {
   ci.command('placement')
@@ -247,6 +275,43 @@ export function registerCiCommands(ci: Command): Command {
     .description('List the declared resources: GitHub, this computer and the machines, with what each commits')
     .option('--json', 'Output the versioned list')
     .action((options: { json?: boolean }) => runCiCli('sf ci resources list', () => resourcesListCommand(options)))
+  const machine = ci.command('machine').description('Onboard a machine you lend to the CI: analyse it (read-only, with your consent), then record what you commit')
+  machine
+    .command('analyze')
+    .description(
+      'Read a machine over SSH, read-only and only with your consent: what runs, its usual load and what is free; prints a report and proposes a commitment. Records nothing in the manifest'
+    )
+    .argument('<label>', 'the label of the machine (a name, never an address)')
+    .option('--ssh <alias>', 'the SSH alias of the machine, as your SSH configuration names it (kept in this clone only; asked once, then remembered)')
+    .option('--window <minutes>', 'how long to read the load, in whole minutes from 1 to 60 (default 10)')
+    .option('--yes', "Give your consent to the commands shown (an agent passes it only on the developer's answer)")
+    .option('--dry-run', 'Show the commands that would run and connect to nothing')
+    .option('--json', 'Output the versioned report (never prompts: without --yes it shows the commands and refuses)')
+    .action((label: string, options: MachineAnalyzeOptions) => runCiCli('sf ci machine analyze', () => machineAnalyzeCommand(label, options)))
+  machine
+    .command('commit')
+    .description('Record what you commit of a machine under its label in ci.resources.machines: shows the change first, and writes only after you validate it')
+    .argument('<label>', 'the label of the machine (a name, never an address)')
+    .option('--from-analysis', 'start from the platform and the commitment the last analysis of this machine proposed (your flags win, key by key)')
+    .option('--platform <platform>', 'linux, macos or windows (needed for a machine that was not analysed)')
+    .option('--arch <arch>', 'x64 or arm64')
+    .option('--trusted', 'secrets (signing certificates, keys) may go to this machine')
+    .option('--not-trusted', 'secrets may not go to this machine (the default for a new one)')
+    .option('--max-cores <n>', 'the most cores the CI may use, a whole number')
+    .option('--max-memory-gb <n>', 'the most memory the CI may use, in GB')
+    .option('--max-disk-gb <n>', 'the most disk the CI may use, in GB')
+    .option('--window <window>', 'a window the machine is lent in, as "mon-fri 20:00-07:00" (repeat it; replaces the ones recorded)', collect)
+    .option('--timezone <zone>', 'the IANA time zone the windows are read in, such as Europe/Paris')
+    .option('--low-priority', 'run the jobs at low priority')
+    .option('--no-low-priority', 'run the jobs at normal priority')
+    .option('--max-load-per-core <n>', 'no job starts above this one-minute load average per core')
+    .option('--protect <site>', 'a site the machine serves that the CI must not slow down, as blog:800 (label and response time in ms; repeat it)', collect)
+    .option('--site-url <site=address>', 'the address of a protected site, as blog=<address>: kept in this clone only, never in the manifest (repeat it)', collect)
+    .option('--terms-allow-ci', 'for a machine that looks like shared hosting: you checked that the terms of its host allow CI jobs (not recorded)')
+    .option('--yes', "Validate the machine shown, and write it (an agent passes it only on the developer's answer)")
+    .option('--dry-run', 'Show the machine and what changes, and write nothing')
+    .option('--json', 'Output the versioned preview and result')
+    .action((label: string, options: MachineCommitOptions) => runCiCli('sf ci machine commit', () => machineCommitCommand(label, options)))
   ci.command('report')
     .description('Report the hours of CI each machine you lend ran in a month, from the forge, and what an executor measured')
     .option('--month [month]', 'the month as YYYY-MM, UTC (the current month, to date, without a value)')

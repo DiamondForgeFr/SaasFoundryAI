@@ -56,7 +56,7 @@ export type PolicySetOutcome = 'written' | 'unchanged' | 'previewed' | 'declined
  * the policy gives): that is what this command exists to fix. A key the manifest never holds blocks wherever it is, `ci.overflow` included (#1479):
  * the command writes the rest of the block back as recorded, so it would write the key, which may be a secret, back with it.
  */
-function blockingIssues(reading: ReturnType<typeof readCiPlacement>) {
+export function blockingIssues(reading: ReturnType<typeof readCiPlacement>) {
   return reading.issues.filter((issue) => issue.kind === 'key' || (!issue.path.startsWith('ci.overflow') && issue.kind !== 'state'))
 }
 
