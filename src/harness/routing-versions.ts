@@ -1,6 +1,5 @@
 import { reportsNoVersion, type LedgerRun } from './delegation-ledger'
 import { declaredVersionKey, familyOf, isFamilyAlias, mapReportedModel, versionKey } from './model-versions'
-import { DEFAULT_ADJUST_POLICY } from './routing-adjust-config'
 import { resolveTierCandidate, type RoutingOverrides, type RoutingProvider } from './routing-grid'
 
 /**
@@ -11,9 +10,9 @@ import { resolveTierCandidate, type RoutingOverrides, type RoutingProvider } fro
  * the version that ran is only known from the ledger. So:
  *
  * - a run is keyed by the exact version the host reported, at its effort: `claude-sonnet-5-6/xhigh`;
- * - a tier's candidate is keyed by the current version of its family at its effort (see `currentOf`: the newest version the ledger has seen,
- *   which one odd run of another version does not change). The first run of a newer version starts an empty window, and the older version's runs
- *   stay in the ledger and the reports;
+ * - a tier's candidate is keyed by the version in use of its family at its effort (see `currentOf`: it changes when the last three runs are all of
+ *   one other version, which one or two odd runs do not do). A version that was never in use starts an empty window, and the runs of the other
+ *   versions stay in the ledger and the reports;
  * - a run with no version (the host reported none, or an id that cannot be mapped) is counted in no window.
  *
  * **Continuity** (NFR-AEX-008) is the rule that matters most. A run recorded under a pinned id is a run of that version of its family, so the day
@@ -60,82 +59,115 @@ export function runCandidateId(run: Pick<LedgerRun, 'candidate' | 'evidenceRefs'
   return version && effort ? `${version}/${effort}` : undefined
 }
 
+/**
+ * Where the window of a version in use starts: the first of the runs that put it in use. A run before it, whatever version it ran, is not read by
+ * any statistic of that version: not the window of an escalation, not a trial, not the cooldown of a failed trial, not the share of trials.
+ */
+export interface Takeover {
+  at: string
+  id: string
+}
+
 /** What a candidate is keyed by: the version it runs now, which a pinned candidate states and a family alias reads from the ledger. */
 export interface VersionResolver {
   /** The version a tier's candidate runs now; undefined for a family alias no attributed run has resolved yet. */
   currentVersion(provider: RoutingProvider, candidate: { model: string; effort: string }): string | undefined
   /** `<version>/<effort>`, or `<alias>/<effort>` for an alias nothing has resolved: no run matches that key, so its window is empty. */
   candidateId(provider: RoutingProvider, candidate: { model: string; effort: string }): string
+  /**
+   * Where the window of the candidate starts, when another version was in use before it: the runs of the first version a ledger saw are all its
+   * own, so it has no start, and neither has a model a tier pins.
+   */
+  since(provider: RoutingProvider, candidate: { model: string; effort: string }): Takeover | undefined
 }
 
 /** Resolves nothing: a candidate keeps the key the grid gives it. What every reader did before a tier could name a family. */
 export const DECLARED_VERSIONS: VersionResolver = {
   currentVersion: (_provider, candidate) => (isFamilyAlias(candidate.model) ? undefined : declaredVersionKey(candidate.model)),
-  candidateId: (_provider, candidate) => candidateId(candidate)
+  candidateId: (_provider, candidate) => candidateId(candidate),
+  since: () => undefined
 }
+
+/** Whether a run is inside the window that starts at `since`: not before it, by time and then by id, the order the ledger itself sorts in. */
+export const notBefore = (run: Pick<LedgerRun, 'at' | 'id'>, since: Takeover | undefined): boolean =>
+  since === undefined || run.at > since.at || (run.at === since.at && run.id.localeCompare(since.id) >= 0)
 
 /** `ran` after `than`, by time and then by id: the order the ledger itself sorts in. */
 const later = (ran: Pick<LedgerRun, 'at' | 'id'>, than: Pick<LedgerRun, 'at' | 'id'>): boolean => ran.at > than.at || (ran.at === than.at && ran.id.localeCompare(than.id) > 0)
 
 /**
- * The current version of a family at an effort, from the versions its attributed runs ran, oldest run first.
- *
- * The version in use is the **newest one the ledger has seen**, by first appearance, and one run of another version does not change it:
- *
- * - a version never seen before is the new current version at its first run. That run starts its window (AC-3): the failures of the version
- *   before are not counted against it, and until its own window holds enough runs nothing escalates or de-escalates on it (three failures of
- *   its own are needed to escalate, eight trial successes to descend). The ledger cannot tell a newer version from an older one that appears
- *   late, because a family is never read from the shape of an id: a version first seen is taken for the newer;
- * - a version already seen, which is not the current one, becomes current again only on **sustained evidence**: its runs are the last `window`
- *   runs of the family at that effort, a full window and nothing else between them. One run of it, or several mixed with the current version's,
- *   do not hide the failures of the version in use, do not offer a trial while it fails and do not make the version oscillate. The same holds
- *   after a return: one run of the version left behind changes nothing.
- *
- * The alias being rolled back, or a host that still serves an older version on some runs, is therefore noticed after a window, not on a run.
+ * How many attributed runs in a row of one other version change the version in use. Not a setting of the manifest, and not tied to the window of
+ * the adjustment: it says how fast the routing notices that the host runs another version, which is a fact about hosts and not a tuning of the
+ * routing. One or two runs of another version are noise (a session on an older default, a fast mode); three in a row are what the host runs now.
  */
-export function currentOf(versions: readonly string[], window: number): string | undefined {
-  const seen = new Set<string>()
-  let current: string | undefined
+export const VERSION_SWITCH_RUNS = 3
+
+/**
+ * The version in use of a family at an effort, from the versions its attributed runs ran, oldest run first.
+ *
+ * The first version seen is in use from its first run. After that the version in use changes when the **last `VERSION_SWITCH_RUNS` runs** are all
+ * of one other version: the same rule in both directions, with no order between versions (a family is never read from the shape of an id, so
+ * nothing says which of two versions is the newer) and no date. A run with no version never reaches this function: it neither counts nor breaks
+ * a series.
+ *
+ * - One or two runs of another version change nothing, whether that version is new or already seen, older or newer, so they hide no failure of
+ *   the version in use and offer no trial while it fails. Strictly alternating versions leave the version in use where it was.
+ * - A version takes over at its third run in a row, and its window holds **its own runs since it took over**, counted from the first of those
+ *   three: a version with no run before has an empty window of its own (AC-3), and a version coming back finds the failures that made it come
+ *   back, the ones of the series itself, and not the ones of a spell that ended long ago. The runs of the first version are all its own: before
+ *   any change, nothing starts anywhere, so the history a ledger has always had keeps its window.
+ * - Two versions used in turn change the version in use from time to time, and each change starts a new window: such a kind mostly holds, and the
+ *   version that is not in use is shown in the report and decides nothing.
+ *
+ * Returns the version in use and the position (in `versions`) of the first run of its window; 0 means the version has been in use from the start.
+ */
+export function currentOf(versions: readonly string[]): { version: string; from: number } | undefined {
+  let current: { version: string; from: number } | undefined
   let streakOf: string | undefined
-  let streak = 0
-  for (const version of versions) {
-    streak = version === streakOf ? streak + 1 : 1
-    streakOf = version
-    if (!seen.has(version)) {
-      seen.add(version)
-      current = version
-    } else if (version !== current && streak >= window) current = version
-  }
+  let streakFrom = 0
+  versions.forEach((version, index) => {
+    if (version !== streakOf) {
+      streakOf = version
+      streakFrom = index
+    }
+    if (current === undefined) current = { version, from: 0 }
+    else if (version !== current.version && index - streakFrom + 1 >= VERSION_SWITCH_RUNS) current = { version, from: streakFrom }
+  })
   return current
 }
 
 class LedgerVersions implements VersionResolver {
-  private latest: Map<string, string> | undefined
+  private latest: Map<string, { version: string; since: Takeover | undefined }> | undefined
 
   constructor(
     private readonly runs: readonly LedgerRun[],
-    private readonly shared: RoutingOverrides | undefined,
-    private readonly window: number
+    private readonly shared: RoutingOverrides | undefined
   ) {}
 
   currentVersion(provider: RoutingProvider, candidate: { model: string; effort: string }): string | undefined {
     if (!isFamilyAlias(candidate.model)) return declaredVersionKey(candidate.model)
-    return this.index().get(this.key(provider, candidate.model, candidate.effort))
+    return this.inUse(provider, candidate)?.version
   }
 
   candidateId(provider: RoutingProvider, candidate: { model: string; effort: string }): string {
     return `${this.currentVersion(provider, candidate) ?? candidate.model}/${candidate.effort}`
   }
 
+  since(provider: RoutingProvider, candidate: { model: string; effort: string }): Takeover | undefined {
+    return isFamilyAlias(candidate.model) ? this.inUse(provider, candidate)?.since : undefined
+  }
+
+  private inUse = (provider: RoutingProvider, candidate: { model: string; effort: string }) => this.index().get(this.key(provider, candidate.model, candidate.effort))
+
   private key = (provider: string, family: string, effort: string): string => `${provider}\u0000${family}\u0000${effort}`
 
   /**
-   * The current version of each family at each effort, per coding agent (`currentOf` says how). Attributed: a route says which kind of work it
-   * was, and a host hook recorded it (a run recorded by hand is a person's claim, not what ran). Not required to be rated: a cancelled run ran a
-   * version all the same. A run belongs to a family by the catalogue's word for its version or, for a version nobody listed, by the family its
-   * tier names (the alias of the route): never by reading the id.
+   * The version in use of each family at each effort, per coding agent, and where its window starts (`currentOf` says how). Attributed: a route
+   * says which kind of work it was, and a host hook recorded it (a run recorded by hand is a person's claim, not what ran). Not required to be
+   * rated: a cancelled run ran a version all the same. A run belongs to a family by the catalogue's word for its version or, for a version
+   * nobody listed, by the family its tier names (the alias of the route): never by reading the id.
    */
-  private index(): Map<string, string> {
+  private index(): Map<string, { version: string; since: Takeover | undefined }> {
     if (this.latest) return this.latest
     const sequences = new Map<string, Array<{ run: LedgerRun; version: string }>>()
     const tierFamilies = new Map<string, string | undefined>()
@@ -156,40 +188,33 @@ class LedgerVersions implements VersionResolver {
     this.latest = new Map()
     for (const [key, sequence] of sequences) {
       sequence.sort((left, right) => (later(left.run, right.run) ? 1 : -1))
-      const current = currentOf(
-        sequence.map((entry) => entry.version),
-        this.window
-      )
-      if (current) this.latest.set(key, current)
+      const current = currentOf(sequence.map((entry) => entry.version))
+      if (!current) continue
+      const first = sequence[current.from].run
+      this.latest.set(key, { version: current.version, since: current.from === 0 ? undefined : { at: first.at, id: first.id } })
     }
     return this.latest
   }
 }
 
-const resolvers = new WeakMap<readonly LedgerRun[], WeakMap<object, Map<number, VersionResolver>>>()
+const resolvers = new WeakMap<readonly LedgerRun[], WeakMap<object, VersionResolver>>()
 const NO_OVERRIDES = {}
 
 /**
- * The resolver of a ledger state under a routing and a window: built once per state, like the other indexes of the adjustment. A caller that
- * changes the array in place gets a stale answer; the ledger hands out a new array whenever it changes. `window` is the size of the window of the
- * adjustment (`modules.harness.routing.adjust.window`, 20 by default): the number of runs an older version needs to become current again.
+ * The resolver of a ledger state under a routing: built once per state, like the other indexes of the adjustment. A caller that changes the array
+ * in place gets a stale answer; the ledger hands out a new array whenever it changes.
  */
-export function versionResolverOf(runs: readonly LedgerRun[], shared: RoutingOverrides | undefined, window: number = DEFAULT_ADJUST_POLICY.window): VersionResolver {
+export function versionResolverOf(runs: readonly LedgerRun[], shared: RoutingOverrides | undefined): VersionResolver {
   let bySharing = resolvers.get(runs)
   if (!bySharing) {
     bySharing = new WeakMap()
     resolvers.set(runs, bySharing)
   }
   const key = shared ?? NO_OVERRIDES
-  let byWindow = bySharing.get(key)
-  if (!byWindow) {
-    byWindow = new Map()
-    bySharing.set(key, byWindow)
-  }
-  let resolver = byWindow.get(window)
+  let resolver = bySharing.get(key)
   if (!resolver) {
-    resolver = new LedgerVersions(runs, shared, window)
-    byWindow.set(window, resolver)
+    resolver = new LedgerVersions(runs, shared)
+    bySharing.set(key, resolver)
   }
   return resolver
 }

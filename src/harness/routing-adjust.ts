@@ -14,7 +14,7 @@ import {
   type RoutingProvider,
   type TaskKind
 } from './routing-grid'
-import { candidateId, DECLARED_VERSIONS, runCandidateId, sameLadderCandidate, versionResolverOf, type VersionResolver } from './routing-versions'
+import { candidateId, DECLARED_VERSIONS, notBefore, runCandidateId, sameLadderCandidate, versionResolverOf, type Takeover, type VersionResolver } from './routing-versions'
 import { ExactRational, exactCostEvidence } from '../execution/exact-cost'
 
 /**
@@ -46,9 +46,9 @@ import { ExactRational, exactCostEvidence } from '../execution/exact-cost'
  * routing), and, for a descent, only the runs the routing itself offered as a trial.
  *
  * A tier can name a **family alias** (`sonnet`) instead of a version (#1517, FR-AEX-017): the host runs the latest release of it. A candidate is
- * then keyed by the **version in use**, the newest the ledger has seen for it at its effort (one run of an older version does not change it, a
- * full window of runs of it does), so a newer version starts an empty window and escalation, de-escalation and trials read only that window;
- * the older version's runs stay in the ledger and the reports. A run whose host reported no
+ * then keyed by the **version in use** at its effort, which changes when the last three attributed runs are all of one other version (one or two
+ * odd runs change nothing), so a version that takes over starts an empty window and escalation, de-escalation and trials read only the runs of
+ * the version in use since it took over; the other versions' runs stay in the ledger and the reports. A run whose host reported no
  * version counts in no window. A run recorded under a pinned id is a run of that version of its family, so changing a tier from the pinned
  * id to its alias starts no window, no trial, no adoption and no move (`routing-versions.ts`).
  */
@@ -72,7 +72,7 @@ export interface WindowStats {
 }
 
 // The key a candidate's statistics follow, and the candidate a run belongs to, are in `routing-versions` (#1517): a tier that names a family
-// alias is keyed by the version in use (the newest the ledger has seen), a run by the exact version it ran. For a tier that pins a model nothing differs.
+// alias is keyed by the version in use (the one the last three runs agree on), a run by the exact version it ran. For a tier that pins a model nothing differs.
 export { candidateId, runCandidateId }
 
 /** Nearest-rank percentile of an already sorted list. */
@@ -121,11 +121,16 @@ export interface Rung {
   tier: string
   /** The candidate the tier names: a pinned model, or a family alias. The grid's exclusions are judged on it. */
   candidate: RoutingCandidate
-  /** The key its statistics follow: `<exact version>/<effort>`, the version a family alias resolved to being the newest one the ledger has seen. */
+  /** The key its statistics follow: `<exact version>/<effort>`, the version a family alias resolved to being the version in use. */
   id: string
+  /** Where its window starts when another version was in use before it: no statistic of the rung reads a run before it. Absent: all its own runs. */
+  since?: Takeover
 }
 
-const rungOf = (tier: string, candidate: RoutingCandidate, provider: RoutingProvider, versions: VersionResolver): Rung => ({ tier, candidate, id: versions.candidateId(provider, candidate) })
+const rungOf = (tier: string, candidate: RoutingCandidate, provider: RoutingProvider, versions: VersionResolver): Rung => {
+  const since = versions.since(provider, candidate)
+  return { tier, candidate, id: versions.candidateId(provider, candidate), ...(since ? { since } : {}) }
+}
 
 /**
  * The next different candidate above or below a tier on the ladder. Tiers that share a candidate (the
@@ -272,17 +277,20 @@ interface WindowOptions {
   trialOnly?: boolean
 }
 
-/** The decisive runs of one candidate for a kind: the last `limit`. */
-function ratedWindow(ctx: AdjustContext, kind: TaskKind, provider: RoutingProvider, candidate: string, options: WindowOptions): LedgerRun[] {
+/**
+ * The decisive runs of one candidate for a kind: the last `limit`, after the evidence boundary of the kind when `fresh`, and never from before
+ * the takeover of the version in use (`rung.since`), whichever of the two is later.
+ */
+function ratedWindow(ctx: AdjustContext, kind: TaskKind, provider: RoutingProvider, rung: Pick<Rung, 'id' | 'since'>, options: WindowOptions): LedgerRun[] {
   const boundary = options.fresh ? ctx.local.boundaries[kind]?.[provider] : undefined
   const window = kindRuns(ctx, kind, provider).filter(
-    (run) => run.decisive && (boundary === undefined || run.at > boundary) && (!options.trialOnly || run.trial) && runCandidateId(run, ctx.shared) === candidate
+    (run) => run.decisive && (boundary === undefined || run.at > boundary) && notBefore(run, rung.since) && (!options.trialOnly || run.trial) && runCandidateId(run, ctx.shared) === rung.id
   )
   return window.slice(-(options.limit ?? ctx.policy.window))
 }
 
-const stats = (ctx: AdjustContext, kind: TaskKind, provider: RoutingProvider, candidate: string, options: WindowOptions): WindowStats =>
-  windowStats(candidate, ratedWindow(ctx, kind, provider, candidate, options))
+const stats = (ctx: AdjustContext, kind: TaskKind, provider: RoutingProvider, rung: Pick<Rung, 'id' | 'since'>, options: WindowOptions): WindowStats =>
+  windowStats(rung.id, ratedWindow(ctx, kind, provider, rung, options))
 
 function hold(kind: TaskKind, provider: RoutingProvider, from: string, reason: HoldReason, evidence: AdjustmentEvidence | null = null): Decision {
   return { kind, provider, action: 'hold', from, to: null, reason: HOLD_TEXT[reason], hold: reason, evidence, adopts: false }
@@ -333,21 +341,21 @@ export function evaluateKind(kind: TaskKind, provider: RoutingProvider, ctx: Adj
   if (ctx.shared?.kinds?.[kind]) return hold(kind, provider, tier, 'developer-override')
   if (!ctx.policy.enabled) return hold(kind, provider, tier, 'disabled')
   if (tierRank(tier) < 0) return hold(kind, provider, tier, 'tier-not-on-ladder')
-  // The tier's current version is the newest one the ledger has seen at its effort (`currentOf`): its window holds that version's runs only.
-  const versions = versionResolverOf(ctx.runs, ctx.shared, ctx.policy.window)
+  // The tier's current version is the version in use at its effort (`currentOf`): its window holds that version's own runs only.
+  const versions = versionResolverOf(ctx.runs, ctx.shared)
   const here = rungOf(tier, route.candidate, provider, versions)
   const policy = ctx.policy
   const rungs = ladderRungs(kind, provider, ctx.shared, versions)
-  const hereWindow = stats(ctx, kind, provider, here.id, { fresh: true })
+  const hereWindow = stats(ctx, kind, provider, here, { fresh: true })
   // The expected costs of every rung, the routed one over its own window since the evidence started.
-  const costs = featureCosts(rungs, (rung) => (rung.id === here.id ? hereWindow : stats(ctx, kind, provider, rung.id, { fresh: false })))
+  const costs = featureCosts(rungs, (rung) => (rung.id === here.id ? hereWindow : stats(ctx, kind, provider, rung, { fresh: false })))
 
   // Escalate: the failures of the candidate the kind runs on since the evidence started. One rung, whatever the cost.
-  const recent = stats(ctx, kind, provider, here.id, { fresh: true, limit: policy.escalateOf })
+  const recent = stats(ctx, kind, provider, here, { fresh: true, limit: policy.escalateOf })
   if (recent.failures >= policy.escalateFailures) {
     const up = nextRung('up', tier, kind, provider, ctx.shared, versions)
     if (!up) return hold(kind, provider, tier, 'top-of-ladder')
-    const upHistory = stats(ctx, kind, provider, up.id, { fresh: false })
+    const upHistory = stats(ctx, kind, provider, up, { fresh: false })
     const slow = policy.maxDurationMs !== null && upHistory.durationP95Ms !== null && upHistory.durationP95Ms > policy.maxDurationMs
     const rule = `${recent.failures} failures in the last ${recent.rated} rated runs (threshold ${policy.escalateFailures} of ${policy.escalateOf})${slow ? `; the stronger tier's p95 duration is over the ${policy.maxDurationMs} ms ceiling, and a failing tier is left anyway` : ''}`
     return {
@@ -366,7 +374,7 @@ export function evaluateKind(kind: TaskKind, provider: RoutingProvider, ctx: Adj
   // De-escalate: the cheaper tier, tried on a bounded sample the routing offered, has kept succeeding.
   const down = nextRung('down', tier, kind, provider, ctx.shared, versions)
   if (down) {
-    const trial = stats(ctx, kind, provider, down.id, { fresh: true, trialOnly: true })
+    const trial = stats(ctx, kind, provider, down, { fresh: true, trialOnly: true })
     if (trial.rated > 0 && proven(policy, trial)) {
       if (policy.maxDurationMs !== null && trial.durationP95Ms !== null && trial.durationP95Ms > policy.maxDurationMs) return hold(kind, provider, tier, 'over-duration-ceiling')
       if (!hereWindow.rated) return hold(kind, provider, tier, 'no-evidence')
@@ -396,7 +404,7 @@ export function evaluateKind(kind: TaskKind, provider: RoutingProvider, ctx: Adj
   // Adopt a new stronger candidate: it was tried within the share and delivers the work for less, failures included.
   const up = nextRung('up', tier, kind, provider, ctx.shared, versions)
   if (up && isNewCandidate(ctx.local, provider, up.tier, ctx.shared, ctx.now)) {
-    const trial = stats(ctx, kind, provider, up.id, { fresh: true, trialOnly: true })
+    const trial = stats(ctx, kind, provider, up, { fresh: true, trialOnly: true })
     if (trial.rated > 0 && proven(policy, trial) && hereWindow.rated) {
       const above = nextRung('up', up.tier, kind, provider, ctx.shared, versions)
       const aboveCost = above ? (costs.get(above.id) ?? null) : null
@@ -411,7 +419,7 @@ export function evaluateKind(kind: TaskKind, provider: RoutingProvider, ctx: Adj
   }
 
   if (!down) return hold(kind, provider, tier, 'floor')
-  const trial = stats(ctx, kind, provider, down.id, { fresh: true, trialOnly: true })
+  const trial = stats(ctx, kind, provider, down, { fresh: true, trialOnly: true })
   if (trial.rated === 0) return hold(kind, provider, tier, hereWindow.rated ? 'trial-not-proven' : 'no-evidence')
   return hold(kind, provider, tier, 'trial-not-proven')
 }
@@ -427,11 +435,17 @@ export interface TrialOffer {
 }
 
 /** Routes issued for a kind and not echoed by a run yet: each will become a run, and a trial among them holds its share. */
-function pendingRoutes(ctx: AdjustContext, kind: TaskKind, provider: RoutingProvider): LedgerRoute[] {
+function pendingRoutes(ctx: AdjustContext, kind: TaskKind, provider: RoutingProvider, takeovers: readonly (Takeover | undefined)[]): LedgerRoute[] {
   const boundary = ctx.local.boundaries[kind]?.[provider]
   const now = ctx.now.toISOString()
   return (ctx.routes ?? []).filter(
-    (route) => route.taskKind === kind && route.provider === provider && route.consumedBy === null && route.expiresAt > now && (boundary === undefined || route.at > boundary)
+    (route) =>
+      route.taskKind === kind &&
+      route.provider === provider &&
+      route.consumedBy === null &&
+      route.expiresAt > now &&
+      (boundary === undefined || route.at > boundary) &&
+      takeovers.every((start) => start === undefined || route.at >= start.at)
   )
 }
 
@@ -446,25 +460,29 @@ function pendingRoutes(ctx: AdjustContext, kind: TaskKind, provider: RoutingProv
  * - never below a floor of the grid, never over the duration ceiling, never while the routed tier is itself failing;
  * - not again for the cooldown after a trial of that tier failed, and not once it has proven itself (the
  *   adjustment moves the kind then).
+ *
+ * The evidence of a version in use starts where it took over (#1517): the routed tier's window, the trials of the rung and the cooldown of its
+ * failures, and the share of trials all ignore the runs before the takeover of the version they are about, as they ignore the runs before the
+ * evidence boundary of a move.
  */
 export function selectTrial(kind: TaskKind, provider: RoutingProvider, ctx: AdjustContext): TrialOffer | undefined {
   const route = resolveRoute(kind, provider, ctx.shared, autoKindsFor(ctx.local, provider))
   const policy = ctx.policy
   if (!policy.enabled || ctx.shared?.kinds?.[kind] || tierRank(route.tier) < 0) return undefined
-  const versions = versionResolverOf(ctx.runs, ctx.shared, ctx.policy.window)
-  const here = versions.candidateId(provider, route.candidate)
+  const versions = versionResolverOf(ctx.runs, ctx.shared)
+  const here = rungOf(route.tier, route.candidate, provider, versions)
   if (stats(ctx, kind, provider, here, { fresh: true, limit: policy.escalateOf }).failures >= policy.escalateFailures) return undefined
   const cutoff = ctx.now.getTime() - policy.trialCooldownDays * DAY_MS
   const eligible = (rung: Rung, direction: 'down' | 'up'): boolean => {
     if (direction === 'down' && policy.maxDurationMs !== null) {
-      const history = stats(ctx, kind, provider, rung.id, { fresh: false })
+      const history = stats(ctx, kind, provider, rung, { fresh: false })
       if (history.durationP95Ms !== null && history.durationP95Ms > policy.maxDurationMs) return false
     }
     const failedRecently = kindRuns(ctx, kind, provider).some(
-      (run) => run.decisive && run.trial && run.effectiveOutcome !== 'success' && Date.parse(run.at) >= cutoff && runCandidateId(run, ctx.shared) === rung.id
+      (run) => run.decisive && run.trial && run.effectiveOutcome !== 'success' && Date.parse(run.at) >= cutoff && notBefore(run, rung.since) && runCandidateId(run, ctx.shared) === rung.id
     )
     if (failedRecently) return false
-    return !proven(policy, stats(ctx, kind, provider, rung.id, { fresh: true, trialOnly: true }))
+    return !proven(policy, stats(ctx, kind, provider, rung, { fresh: true, trialOnly: true }))
   }
   const up = nextRung('up', route.tier, kind, provider, ctx.shared, versions)
   const down = nextRung('down', route.tier, kind, provider, ctx.shared, versions)
@@ -477,8 +495,9 @@ export function selectTrial(kind: TaskKind, provider: RoutingProvider, ctx: Adju
         : undefined
   if (!pick) return undefined
   const boundary = ctx.local.boundaries[kind]?.[provider]
-  const since = kindRuns(ctx, kind, provider).filter((run) => run.decisive && (boundary === undefined || run.at > boundary))
-  const pending = pendingRoutes(ctx, kind, provider)
+  const takeovers = [here.since, pick.rung.since]
+  const since = kindRuns(ctx, kind, provider).filter((run) => run.decisive && (boundary === undefined || run.at > boundary) && takeovers.every((start) => notBefore(run, start)))
+  const pending = pendingRoutes(ctx, kind, provider, takeovers)
   const trials = since.filter((run) => run.trial).length + pending.filter((entry) => entry.trial).length
   const total = since.length + pending.length
   // Whole numbers on both sides: a share that is exactly reached must not be refused by a rounding error.
