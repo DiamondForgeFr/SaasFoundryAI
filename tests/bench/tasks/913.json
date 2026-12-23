@@ -1,0 +1,35 @@
+{
+  "ticket": 913,
+  "title": "Auto-created boards on a personal account never get their Board view",
+  "kind": "scoped-edit",
+  "preFix": "2790fa98019ad4703e92dbb5fb6c2a3cadd42f93",
+  "fix": "9f17eb2fd483ae262dd503654673054d7e1e8acd",
+  "issue": "Board auto-creation on a personal account never adds its Board view. It prints \"Could not add the Board view — configure the layout + fields manually\".\n\n`configureBoardView` (`src/prompts/workflow.board-view.ts`) scopes the Projects REST calls as `users/<numeric id>` (`ownerScope`). GitHub now answers 404 on that path and 200 on `users/<login>`:\n\n```\n$ gh api -H 'X-GitHub-Api-Version: 2026-03-10' /users/4703885/projectsV2/6/fields   → 404 Not Found\n$ gh api -H 'X-GitHub-Api-Version: 2026-03-10' /users/AGachet/projectsV2/6/fields    → 10 fields\n```\n\nExpected: a board created under a user gets its Board view with the default visible fields, as under an organization.\n\nThe `userId` lookup in `setupGitHubProjectWithAutoCreation` (`src/prompts/workflow.prompts.ts`) exists only for that scope.",
+  "pinned": ["users/<login>", "/users/agachet/projectsV2/3/fields"],
+  "notes": [
+    "`ownerScope({ owner: 'agachet', isOrg: false })` returns `users/agachet`, and an organization still gives `orgs/<login>`. The numeric user id is no longer an option of `ownerScope` or `configureBoardView`, and its lookup is removed.",
+    "`configureBoardView({ owner: 'agachet', isOrg: false, projectNumber: 3 }, run)` calls `/users/agachet/projectsV2/3/fields` first and then `--method POST /users/agachet/projectsV2/3/views`."
+  ],
+  "tests": [
+    {
+      "project": "unit",
+      "file": "src/__tests__/unit/prompts/workflow.board-view.spec.ts",
+      "minExecuted": 8
+    }
+  ],
+  "fixFiles": ["src/__tests__/unit/prompts/workflow.board-view.spec.ts"],
+  "inScope": ["src/prompts/workflow.board-view.ts", "src/prompts/workflow.prompts.ts"],
+  "mirrors": [],
+  "verification": {
+    "date": "2026-12-23",
+    "node": "v22.15.0",
+    "before": {
+      "executed": 8,
+      "failed": 3
+    },
+    "after": {
+      "executed": 8,
+      "failed": 0
+    }
+  }
+}

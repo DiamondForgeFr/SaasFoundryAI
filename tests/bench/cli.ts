@@ -1,0 +1,246 @@
+import { randomBytes } from 'node:crypto'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { join, resolve } from 'node:path'
+
+import { createClaudeAdapter } from './adapters/claude'
+import type { ProviderAdapter } from './adapters/types'
+import { DEFAULT_RESERVE } from './budget'
+import { loadCorpus, selectTasks, TASKS_DIRECTORY } from './corpus'
+import { readLedger } from './ledger'
+import { add, compare, display, scale, text, usd, zero } from './money'
+import { buildReport, type GridSnapshot } from './report'
+import { planRuns, runBench, type BenchPlan } from './runner'
+import type { Candidate } from './types'
+import { verifyTask } from './verify'
+
+/**
+ * `npm run bench -- <command>`: the replay bench of #934, a maintainer tool that is never shipped.
+ *
+ *   list                      the corpus
+ *   verify [--tasks 890,903]  free: the graded tests fail before each fix and pass after it
+ *   plan   <run flags>        free: preflight, the runs in order and the most they can cost; no model is called
+ *   run    <run flags>        spends the subscription: runs the plan, writes the ledger, the report and the proposals
+ *   report <directory>        rebuilds the report and the proposals from a ledger
+ *
+ * There is no `apply`: the bench writes proposals to a file and nothing applies them.
+ */
+
+export const REPOSITORY_ROOT = resolve(__dirname, '..', '..')
+
+const DEFAULTS = { runCap: '2.00', maxTurns: 40, timeoutMinutes: 20 }
+
+export interface CliIo {
+  out: (line: string) => void
+  err: (line: string) => void
+  cwd: string
+  env: NodeJS.ProcessEnv
+}
+
+const FLAGS_WITH_VALUE = ['--candidates', '--tasks', '--budget', '--run-cap', '--reserve', '--max-turns', '--timeout-min', '--auth', '--claude', '--out', '--provider']
+const BOOLEAN_FLAGS = ['--no-deps', '--write']
+
+interface Parsed {
+  command: string
+  positional: string[]
+  flags: Map<string, string>
+  switches: Set<string>
+}
+
+function parse(argv: string[]): Parsed {
+  const [command = 'help', ...rest] = argv
+  const flags = new Map<string, string>()
+  const switches = new Set<string>()
+  const positional: string[] = []
+  for (let index = 0; index < rest.length; index += 1) {
+    const arg = rest[index]
+    if (FLAGS_WITH_VALUE.includes(arg)) {
+      const value = rest[index + 1]
+      if (value === undefined) throw new Error(`${arg} needs a value`)
+      flags.set(arg, value)
+      index += 1
+    } else if (BOOLEAN_FLAGS.includes(arg)) switches.add(arg)
+    else if (arg.startsWith('--')) throw new Error(`Unknown option ${arg}`)
+    else positional.push(arg)
+  }
+  return { command, positional, flags, switches }
+}
+
+/** `model@effort` or `model@effort:cap`, comma separated. */
+export function parseCandidates(spec: string, defaultCap: string): Candidate[] {
+  const candidates = spec
+    .split(',')
+    .map((part) => part.trim())
+    .filter(Boolean)
+    .map((part): Candidate => {
+      const match = /^([A-Za-z0-9][A-Za-z0-9._-]*)@(low|medium|high|xhigh|max)(?::(\d+(?:\.\d+)?))?$/.exec(part)
+      if (!match) throw new Error(`Not a candidate: ${JSON.stringify(part)}. Write model@effort or model@effort:cap, for example claude-sonnet-5-6@high:1.50`)
+      return { provider: 'claude-code', model: match[1], effort: match[2], capUsd: match[3] ?? defaultCap }
+    })
+  if (candidates.length === 0) throw new Error('--candidates names no candidate')
+  const ids = candidates.map((candidate) => `${candidate.model}@${candidate.effort}`)
+  if (new Set(ids).size !== ids.length) throw new Error('--candidates names the same candidate twice')
+  return candidates
+}
+
+const tickets = (value: string | undefined): number[] | undefined =>
+  value
+    ? value
+        .split(',')
+        .map((part) => Number.parseInt(part.replace(/^#/, ''), 10))
+        .filter((ticket) => Number.isInteger(ticket))
+    : undefined
+
+async function readGrid(): Promise<GridSnapshot | null> {
+  try {
+    return JSON.parse(await readFile(join(REPOSITORY_ROOT, 'src', 'harness', 'routing-grid.json'), 'utf8')) as GridSnapshot
+  } catch {
+    return null
+  }
+}
+
+function planFromFlags(parsed: Parsed): BenchPlan {
+  const budget = parsed.flags.get('--budget')
+  if (!budget) throw new Error('--budget <usd> is required: it is the hard ceiling of the run')
+  usd(budget)
+  const runCap = parsed.flags.get('--run-cap') ?? DEFAULTS.runCap
+  const candidates = parseCandidates(parsed.flags.get('--candidates') ?? '', runCap)
+  const corpus = loadCorpus()
+  return {
+    tasks: selectTasks(corpus, tickets(parsed.flags.get('--tasks'))),
+    candidates,
+    budget,
+    reserve: parsed.flags.get('--reserve') ?? DEFAULT_RESERVE,
+    maxTurns: Number.parseInt(parsed.flags.get('--max-turns') ?? String(DEFAULTS.maxTurns), 10),
+    timeoutMs: Number(parsed.flags.get('--timeout-min') ?? DEFAULTS.timeoutMinutes) * 60_000
+  }
+}
+
+function makeAdapter(parsed: Parsed, env: NodeJS.ProcessEnv): ProviderAdapter {
+  const provider = parsed.flags.get('--provider') ?? 'claude-code'
+  if (provider !== 'claude-code') throw new Error(`No adapter for ${provider}: the bench has the claude-code adapter only`)
+  const auth = parsed.flags.get('--auth') ?? 'login'
+  if (auth !== 'login' && auth !== 'token') throw new Error('--auth is login or token')
+  return createClaudeAdapter({ claudeBin: parsed.flags.get('--claude'), auth, ambient: env })
+}
+
+function printPlan(plan: BenchPlan, io: CliIo, command: string): void {
+  const runs = planRuns(plan)
+  io.out(`Plan: ${plan.tasks.length} task(s) x ${plan.candidates.length} candidate(s) = ${runs.length} run(s), one task on every candidate before the next.`)
+  for (const run of runs) io.out(`  ${String(run.sequence).padStart(3)}  #${run.task.ticket} (${run.task.kind})  ${run.candidate.model} at ${run.candidate.effort}  cap $${run.candidate.capUsd}`)
+  const reserve = plan.reserve ?? DEFAULT_RESERVE
+  const caps = runs.reduce((sum, run) => add(sum, usd(run.candidate.capUsd)), zero())
+  const worst = add(caps, scale(caps, reserve))
+  io.out(`Budget ceiling: ${display(usd(plan.budget))}. Every cap added: ${display(caps)}; with the ${reserve} overshoot reserve each run holds back: ${display(worst)}.`)
+  io.out(
+    compare(worst, usd(plan.budget)) > 0
+      ? 'The caps added exceed the budget: the bench stops at the first run the budget cannot hold, and records what it did not run.'
+      : 'Every run fits in the budget.'
+  )
+  io.out(`Amounts are Claude Code's estimate at list price (total_cost_usd), not a bill: the runs use your subscription login.`)
+  if (command === 'plan') io.out('Nothing was run: `plan` calls no model. Use `run` with the same flags to start.')
+}
+
+export async function main(argv: string[], io: CliIo = { out: console.log, err: console.error, cwd: process.cwd(), env: process.env }): Promise<number> {
+  let parsed: Parsed
+  try {
+    parsed = parse(argv)
+  } catch (error) {
+    io.err((error as Error).message)
+    return 2
+  }
+  try {
+    switch (parsed.command) {
+      case 'list': {
+        for (const task of loadCorpus()) io.out(`#${task.ticket}  ${task.kind}  ${task.title}${task.verification ? `  (verified ${task.verification.date})` : '  (not verified)'}`)
+        return 0
+      }
+      case 'verify': {
+        const tasks = selectTasks(loadCorpus(), tickets(parsed.flags.get('--tasks')))
+        let failed = 0
+        for (const task of tasks) {
+          const result = await verifyTask(REPOSITORY_ROOT, task, io.out)
+          if (result.ok) {
+            io.out(
+              `#${task.ticket}: ok (before: ${result.verification?.before.failed} failed of ${result.verification?.before.executed}; after: ${result.verification?.after.failed} failed of ${result.verification?.after.executed})`
+            )
+            if (parsed.switches.has('--write') && result.verification) {
+              const path = join(TASKS_DIRECTORY, `${task.ticket}.json`)
+              await writeFile(path, `${JSON.stringify({ ...task, verification: result.verification }, null, 2)}\n`, 'utf8')
+            }
+          } else {
+            failed += 1
+            io.err(`#${task.ticket}: NOT verified\n  - ${result.problems.join('\n  - ')}`)
+          }
+        }
+        return failed === 0 ? 0 : 1
+      }
+      case 'plan':
+      case 'run': {
+        const plan = planFromFlags(parsed)
+        const adapter = makeAdapter(parsed, io.env)
+        printPlan(plan, io, parsed.command)
+        if (parsed.command === 'plan') {
+          const preflight = await adapter.preflight()
+          for (const proof of preflight.proofs) io.out(`preflight ok: ${proof}`)
+          for (const problem of preflight.problems) io.err(`preflight FAILED: ${problem}`)
+          return preflight.ok ? 0 : 1
+        }
+        const benchId = `${new Date().toISOString().replace(/[-:]/g, '').slice(0, 15)}-${randomBytes(2).toString('hex')}`
+        const outputDirectory = resolve(io.cwd, parsed.flags.get('--out') ?? join(REPOSITORY_ROOT, '.bench', benchId))
+        await mkdir(outputDirectory, { recursive: true })
+        io.out(`Bench ${benchId}: ledger and report in ${outputDirectory}`)
+        const result = await runBench({ repoRoot: REPOSITORY_ROOT, outputDirectory, benchId, adapter, plan, dependencies: parsed.switches.has('--no-deps') ? 'none' : 'clone', log: io.out })
+        const report = buildReport({ benchId, records: result.records, budgetUsd: result.budgetUsd, spentUsd: result.spentUsd, stoppedReason: result.stoppedReason, grid: await readGrid() })
+        await writeFile(
+          join(outputDirectory, 'summary.json'),
+          `${JSON.stringify({ benchId, budgetUsd: result.budgetUsd, spentUsd: result.spentUsd, stoppedReason: result.stoppedReason }, null, 2)}\n`,
+          'utf8'
+        )
+        await writeFile(join(outputDirectory, 'report.md'), report.markdown, 'utf8')
+        await writeFile(join(outputDirectory, 'proposals.json'), `${JSON.stringify(report.proposals, null, 2)}\n`, 'utf8')
+        io.out(`Spent $${result.spentUsd} of $${result.budgetUsd} (estimate at list price).${result.stoppedReason ? ` Stopped: ${result.stoppedReason}` : ''}`)
+        io.out(`Report: ${join(outputDirectory, 'report.md')}\nProposals (applied by nothing): ${join(outputDirectory, 'proposals.json')}`)
+        return result.stoppedReason && !result.stoppedReason.startsWith('budget') ? 1 : 0
+      }
+      case 'report': {
+        const directory = parsed.positional[0]
+        if (!directory) throw new Error('report needs the bench directory')
+        const dir = resolve(io.cwd, directory)
+        const records = await readLedger(dir)
+        const spent = text(records.reduce((sum, record) => (record.cost ? add(sum, usd(record.cost.estimateUsd)) : sum), zero()))
+        const summary = await readFile(join(dir, 'summary.json'), 'utf8').then(
+          (content) => JSON.parse(content) as { budgetUsd: string; spentUsd: string; stoppedReason: string | null },
+          () => null
+        )
+        const report = buildReport({
+          benchId: records[0]?.benchId ?? 'unknown',
+          records,
+          budgetUsd: summary?.budgetUsd ?? spent,
+          spentUsd: summary?.spentUsd ?? spent,
+          stoppedReason: summary?.stoppedReason ?? null,
+          grid: await readGrid()
+        })
+        await writeFile(join(dir, 'report.md'), report.markdown, 'utf8')
+        await writeFile(join(dir, 'proposals.json'), `${JSON.stringify(report.proposals, null, 2)}\n`, 'utf8')
+        io.out(`Rebuilt ${join(dir, 'report.md')} and proposals.json`)
+        return 0
+      }
+      default:
+        io.out('Usage: npm run bench -- <list | verify | plan | run | report>. See docs/contributing/model-bench.md.')
+        return parsed.command === 'help' ? 0 : 2
+    }
+  } catch (error) {
+    io.err((error as Error).message)
+    return 1
+  }
+}
+
+if (require.main === module) {
+  main(process.argv.slice(2)).then(
+    (code) => process.exit(code),
+    (error) => {
+      console.error(error)
+      process.exit(1)
+    }
+  )
+}

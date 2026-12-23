@@ -78,6 +78,7 @@
     "test:impact:shared": "npm run build && npm run lint && npm test",
     "test:impact:harness": "jest --runInBand src/__tests__/unit/scaffold src/__tests__/integration/scaffold src/__tests__/smoke/generated-project.spec.ts src/__tests__/unit/skill/skill-check-ledger.spec.ts src/__tests__/integration/skill/skill-check-fixtures.spec.ts",
     "skill:check": "node tests/skill-check/run.mjs check",
+    "bench": "tsx tests/bench/cli.ts",
     "test:pre-commit": "npm run test:staged",
     "test:commit:full": "npm run format:check && npm run lint && npm run build && npm run package:check && npm test",
     "test:commit:scoped": "node scripts/commit-scoped-validation.mjs",

@@ -1,0 +1,68 @@
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
+
+import { runGradedTests } from './grade'
+import type { BenchTask, TaskVerification } from './types'
+import { copyFromRevision, createWorkspace, hasCommit } from './workspace'
+
+const execFileAsync = promisify(execFile)
+
+/**
+ * Verification of a corpus task, free of any model (#934): at the pre-fix commit, with the fix's test files copied in, the
+ * graded tests must fail; at the fix commit they must pass; and every message the tests pin must be in the task's text.
+ * A task whose tests cannot run today, because of the installed dependencies for instance, is left out of the corpus.
+ */
+
+export interface VerifyResult {
+  ticket: number
+  ok: boolean
+  problems: string[]
+  verification: TaskVerification | null
+}
+
+async function fixText(repoRoot: string, task: BenchTask): Promise<string> {
+  const parts: string[] = []
+  for (const file of task.fixFiles) {
+    const { stdout } = await execFileAsync('git', ['show', `${task.fix}:${file}`], { cwd: repoRoot, maxBuffer: 16 * 1024 * 1024 })
+    parts.push(stdout)
+  }
+  return parts.join('\n')
+}
+
+export async function verifyTask(repoRoot: string, task: BenchTask, log: (line: string) => void = () => undefined): Promise<VerifyResult> {
+  const problems: string[] = []
+  for (const rev of [task.preFix, task.fix]) {
+    if (!(await hasCommit(repoRoot, rev))) problems.push(`commit ${rev.slice(0, 8)} is not in this checkout (a shallow clone?)`)
+  }
+  if (problems.length > 0) return { ticket: task.ticket, ok: false, problems, verification: null }
+
+  const text = await fixText(repoRoot, task)
+  for (const pinned of task.pinned) if (!text.includes(pinned)) problems.push(`${JSON.stringify(pinned)} is listed as pinned but no fix test file contains it`)
+
+  const measure = async (rev: string): Promise<{ executed: number; failed: number; verdict: string; notes: string[] }> => {
+    const workspace = await createWorkspace({ repoRoot, rev, dependencies: 'clone' })
+    try {
+      for (const file of task.fixFiles) await copyFromRevision(repoRoot, task.fix, file, workspace.dir)
+      return await runGradedTests(workspace, task)
+    } finally {
+      await workspace.dispose()
+    }
+  }
+
+  log(`#${task.ticket}: pre-fix ${task.preFix.slice(0, 8)}`)
+  const before = await measure(task.preFix)
+  if (before.failed < 1) problems.push('the graded tests do not fail at the pre-fix commit')
+  if (before.executed < task.tests.reduce((sum, test) => sum + test.minExecuted, 0))
+    problems.push(`only ${before.executed} graded test(s) executed at the pre-fix commit: the file does not compile or run before the fix`)
+  log(`#${task.ticket}: fix ${task.fix.slice(0, 8)}`)
+  const after = await measure(task.fix)
+  if (after.failed > 0 || after.verdict !== 'pass') problems.push(`the graded tests do not pass at the fix commit: ${after.notes.join(' | ') || `${after.failed} failed`}`)
+
+  const verification: TaskVerification = {
+    date: new Date().toISOString().slice(0, 10),
+    node: process.version,
+    before: { executed: before.executed, failed: before.failed },
+    after: { executed: after.executed, failed: after.failed }
+  }
+  return { ticket: task.ticket, ok: problems.length === 0, problems, verification }
+}

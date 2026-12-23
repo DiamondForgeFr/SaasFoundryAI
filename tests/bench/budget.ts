@@ -1,0 +1,65 @@
+import { add, compare, display, positiveDifference, scale, text, usd, zero, type Usd } from './money'
+
+/**
+ * The hard ceiling of a bench run (#934). `--budget` is checked before every run against that run's own cap, and the money
+ * already spent counts what the host really reported, an overshoot included: the host compares spend with
+ * `--max-budget-usd` after a response arrives, so one run can pass its cap by the cost of the response that reached it
+ * ("Budget headroom" in the Claude Code documentation). The gate therefore keeps a reserve above the cap, a fraction of it,
+ * so that a run which overshoots still lands inside the budget.
+ */
+
+export const DEFAULT_RESERVE = '0.25'
+
+export interface BudgetDecision {
+  ok: boolean
+  /** What the run needs free: its cap plus the reserve. */
+  required: string
+  remaining: string
+  reason?: string
+}
+
+export class BudgetGate {
+  private spentUsd: Usd = zero()
+  private readonly ceiling: Usd
+
+  constructor(
+    budget: string,
+    private readonly reserve: string = DEFAULT_RESERVE
+  ) {
+    this.ceiling = usd(budget)
+    if (compare(this.ceiling, zero()) <= 0) throw new Error('The budget must be above zero.')
+  }
+
+  get budgetUsd(): string {
+    return text(this.ceiling)
+  }
+
+  get spent(): string {
+    return text(this.spentUsd)
+  }
+
+  get remaining(): string {
+    return text(positiveDifference(this.ceiling, this.spentUsd))
+  }
+
+  /** Whether a run with this cap may start: the spend so far, the cap and the overshoot reserve must fit in the budget. */
+  check(cap: string): BudgetDecision {
+    const capUsd = usd(cap)
+    const required = add(capUsd, scale(capUsd, this.reserve))
+    const remaining = positiveDifference(this.ceiling, this.spentUsd)
+    const ok = compare(add(this.spentUsd, required), this.ceiling) <= 0
+    return {
+      ok,
+      required: text(required),
+      remaining: text(remaining),
+      reason: ok ? undefined : `its cap ${display(capUsd)} plus the ${this.reserve} overshoot reserve needs ${display(required)}, and ${display(remaining)} of ${display(this.ceiling)} is left`
+    }
+  }
+
+  /** Counts what a run really cost. Returns how far it went past its own cap. */
+  record(cost: string, cap: string): { overshoot: string } {
+    const costUsd = usd(cost)
+    this.spentUsd = add(this.spentUsd, costUsd)
+    return { overshoot: text(positiveDifference(costUsd, usd(cap))) }
+  }
+}

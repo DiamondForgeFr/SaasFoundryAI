@@ -1,0 +1,130 @@
+/**
+ * Shapes shared by the replay bench (#934). The bench is a maintainer tool: it lives under tests/, is run with
+ * `npm run bench` and is never shipped in the npm package.
+ */
+
+export type TaskKind = 'scoped-edit' | 'bug-fix'
+
+export type JestProject = 'unit' | 'integration' | 'e2e'
+
+export interface TaskTest {
+  project: JestProject
+  /** Path of the spec file, relative to the repository root. */
+  file: string
+  /** A jest `--testNamePattern` regular expression: the tests of the file that grade the task. */
+  namePattern?: string
+  /** Fewer executed tests than this is a fail: a spec that runs no test proves nothing. */
+  minExecuted: number
+}
+
+export interface TaskVerification {
+  date: string
+  node: string
+  /** The graded tests at the pre-fix commit, with the fix's test files copied in: they must fail. */
+  before: { executed: number; failed: number }
+  /** The graded tests at the fix commit: they must pass. */
+  after: { executed: number; failed: number }
+}
+
+export interface BenchTask {
+  ticket: number
+  title: string
+  kind: TaskKind
+  /** Full commit ids. The model works at `preFix`; `fix` is read only to copy the tests at grading. */
+  preFix: string
+  fix: string
+  /** The ticket text the model is given (cleaned of tool footers and bulky dumps). */
+  issue: string
+  /** Strings the graded tests assert verbatim. Each one must appear in `issue` or in `notes`. */
+  pinned: string[]
+  /** What the maintainer adds to the ticket text so that a test which pins a message is fair. */
+  notes: string[]
+  tests: TaskTest[]
+  /** Files copied from `fix` into the workspace at grading, whole: the spec files and the helpers they need. */
+  fixFiles: string[]
+  /** Globs of the files the model may change. Spec files under `src/__tests__/` are always allowed. */
+  inScope: string[]
+  /** Groups of files that are byte-identical copies at `preFix`: a change to one is carried to the others at grading. */
+  mirrors: string[][]
+  verification?: TaskVerification
+}
+
+export interface Candidate {
+  provider: string
+  model: string
+  effort: string
+  /** The run's own cost cap, in USD, as a decimal string. */
+  capUsd: string
+}
+
+export const candidateId = (candidate: Pick<Candidate, 'provider' | 'model' | 'effort'>): string => `${candidate.provider}/${candidate.model}/${candidate.effort}`
+
+export type CheckVerdict = 'pass' | 'fail' | 'skipped'
+
+export interface GradeResult {
+  /** The task is passed when every required check passes. */
+  passed: boolean
+  checks: {
+    tests: CheckVerdict
+    scope: CheckVerdict
+    mirrors: CheckVerdict
+    typecheck: CheckVerdict
+    /** Advisory: recorded, never required. */
+    lint: CheckVerdict
+  }
+  executed: number
+  failedTests: number
+  changedFiles: string[]
+  outOfScope: string[]
+  notes: string[]
+}
+
+export type RunStatus =
+  /** The model ran and its result was graded. */
+  | 'graded'
+  /** The answering model is not the one asked for (fallback, alias): the row is kept, never counted. */
+  | 'invalid-model'
+  /** Isolation could not be proven: nothing was graded and the bench stopped. */
+  | 'isolation-failed'
+  /** The host failed before or during the run (no result, a deadline, a crash): spend counted, not graded. */
+  | 'error'
+  /** The budget did not leave room for the run's cap: not run. */
+  | 'skipped-budget'
+  /** The bench stopped before this run. */
+  | 'skipped-stopped'
+
+export interface RunCost {
+  /** `total_cost_usd` of the host: an estimate at list price, not a bill. Decimal string, rounded up at 1e-8. */
+  estimateUsd: string
+  /** The host's own label for the price table that priced the model: only `list` is an estimate at list price. */
+  priceBasis: string[]
+  capUsd: string
+  overshootUsd: string
+}
+
+export interface LedgerRecord {
+  schema: 1
+  benchId: string
+  runId: string
+  sequence: number
+  startedAt: string
+  ticket: number
+  kind: TaskKind
+  candidate: Candidate & { id: string }
+  status: RunStatus
+  reason?: string
+  /** The exact model ids that answered, from the host's own report. */
+  answeredModels: string[]
+  cost: RunCost | null
+  /** Wall-clock time of the whole run in milliseconds, workspace set-up and grading excluded. */
+  wallClockMs: number | null
+  apiDurationMs: number | null
+  numTurns: number | null
+  subtype: string | null
+  cliVersion: string | null
+  apiKeySource: string | null
+  usage: Record<string, { input: number; output: number; cacheRead: number; cacheWrite: number }>
+  grade: GradeResult | null
+  transcript: string | null
+  notes: string[]
+}

@@ -1,0 +1,35 @@
+{
+  "ticket": 895,
+  "title": "sf new --workflow accepts any value and silently drops it",
+  "kind": "bug-fix",
+  "preFix": "e339abb97ff67577b6fd8e7afdabf21cf391a8e6",
+  "fix": "1c2e2d27493cc952d84bf6da0d49d70835733de2",
+  "issue": "`sf new --workflow <value>` accepts any value and drops it in silence. `buildPrefillFromOptions` (`src/commands/new.options.ts`) keeps only `solo` and `saasfoundry`, so `--workflow team` or a typo such as `--workflow sollo` produces a project with no workflow and no error. `sf update --workflow` rejects the same value (`parseUpdateWorkflow` in `src/commands/update.options.ts`).\n\nExpected: `sf new` refuses an unknown preset before collecting anything and lists the valid values (`solo`, `saasfoundry`, `none`), as `sf update` does.",
+  "pinned": ["Invalid --workflow", "Expected one of: solo, saasfoundry, none."],
+  "notes": [
+    "`buildPrefillFromOptions({ workflow: 'sollo' })` and `buildPrefillFromOptions({ nonInteractive: true, workflow: 'team' })` throw an error whose message is the one `sf update` already throws: `Invalid --workflow \"<value>\". Expected one of: solo, saasfoundry, none.`",
+    "`solo` and `saasfoundry` still preselect the preset (`workflowPreset`). `none` and `--no-workflow` keep their current meaning of skipping the workflow."
+  ],
+  "tests": [
+    {
+      "project": "unit",
+      "file": "src/__tests__/unit/commands/new.options.spec.ts",
+      "minExecuted": 44
+    }
+  ],
+  "fixFiles": ["src/__tests__/unit/commands/new.options.spec.ts"],
+  "inScope": ["src/commands/**", "src/index.ts", "docs/cli/sf-new.md"],
+  "mirrors": [],
+  "verification": {
+    "date": "2026-12-23",
+    "node": "v22.15.0",
+    "before": {
+      "executed": 44,
+      "failed": 3
+    },
+    "after": {
+      "executed": 44,
+      "failed": 0
+    }
+  }
+}

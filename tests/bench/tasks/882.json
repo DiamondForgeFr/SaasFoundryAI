@@ -1,0 +1,36 @@
+{
+  "ticket": 882,
+  "title": "A kept obsolete template file blocks the module that generates it again",
+  "kind": "bug-fix",
+  "preFix": "8f6df69a0a5f76bc27cfa3204ec3e74de5fd3a12",
+  "fix": "539985f3379d93e049d4a98d80fa66c92b206073",
+  "issue": "Caught by `npm run test:pre-push` (`update-previous-release-smoke`) during AI Testing of #868.\n\nThe 1.0.0-beta fixture carries the email module's template files although its email provider is `none`. The first refresh no longer generates them, so they are obsolete. Since #865 they are kept **and dropped from `fileHashes`**. When the scenario then adds the email module, the module installer wants to write `apps/previous-release-api/src/modules/email/tests/unit/email.service.spec.ts`, finds an untracked file occupying the path, treats it as a user file, and stops:\n\n    Error: Module installation is incomplete because these conflicts still require resolution:\n    apps/previous-release-api/src/modules/email/tests/unit/email.service.spec.ts\n\nBefore #865 the file was deleted at the refresh, so the later install added it cleanly.\n\nExpected: an obsolete template file is kept **and keeps its baseline**. If a module or a later template generates the path again, the three-way merge sees an untouched template file and updates it in place. A file the user deleted or edited is not flagged and loses nothing. The summary keeps listing kept obsolete files at each refresh while they exist.",
+  "pinned": [],
+  "notes": [
+    "In `sf update`'s template refresh (`src/commands/update.ts`), a kept obsolete file stays in the manifest's `fileHashes` with the hash it had (`hashFileContent` of its untouched content), instead of being dropped. The refresh still deletes nothing.",
+    "So that, when the path is generated again with new content, `computeFileUpdates(saved.fileHashes, current, regenerated)` answers `[{ path, action: 'update' }]` for it, where `current` holds the file's present hash and `regenerated` the new template's.",
+    "The messages that say kept obsolete files are \"no longer managed\" or \"now yours\" are no longer true; the documentation of the update guide (`docs/guide/updating-projects.md` and its French twin) says the same."
+  ],
+  "tests": [
+    {
+      "project": "integration",
+      "file": "src/__tests__/integration/commands/update.template-refresh.spec.ts",
+      "minExecuted": 6
+    }
+  ],
+  "fixFiles": ["src/__tests__/integration/commands/update.template-refresh.spec.ts"],
+  "inScope": ["src/commands/update.ts", "docs/guide/updating-projects.md", "docs/fr/guide/updating-projects.md"],
+  "mirrors": [],
+  "verification": {
+    "date": "2026-12-23",
+    "node": "v22.15.0",
+    "before": {
+      "executed": 6,
+      "failed": 2
+    },
+    "after": {
+      "executed": 6,
+      "failed": 0
+    }
+  }
+}
