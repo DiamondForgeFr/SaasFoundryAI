@@ -349,6 +349,10 @@ pas lus du tout (`workflow.localCi.requiredStatuses` est ignoré, pas effacé) :
   ait rapporté (le workflow écoute `ready_for_review`). Une fois la pull request prête, la porte compte les exécutions de ces événements créées après la dernière sortie du brouillon, et le refus dit
   `only a run from before the pull request was ready, which defers the validation` : attendez l'exécution que la sortie du brouillon a démarrée, qui compte dès qu'elle est verte. Une pull request qui
   n'a jamais été un brouillon n'a pas cette date, et toutes ses exécutions comptent.
+- **Une machine prêtée qui refuse.** Une machine enregistrée comme runner qui s'engage sur une fenêtre, une charge ou un disque fait refuser au workflow un run qu'elle n'autorise pas
+  ([`sf ci`](/fr/cli/sf-ci#l-engagement-d-une-machine-pretee)). La porte trouve alors `CI / Required gate` rouge, ce qui garde la pull request bloquée : seul `success` est vert, et la vérification
+  `CI / Commitment`, publiée avec la conclusion `action_required`, n'est pas une vérification obligatoire et n'est pas lue. Le refus n'est ni un succès ni un saut : relancez les jobs en échec du run
+  quand la machine l'autorise, puis réessayez.
 
 ```text
 ✓ Pull-request-ready check green on 3f2a9c1e (placed on github): 1 check(s) required by develop

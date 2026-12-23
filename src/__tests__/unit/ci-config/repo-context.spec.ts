@@ -1,4 +1,4 @@
-import { contextOf, localPlatformOf, readPushRepository, readRepositoryFacts, readVisibility, VISIBILITY_TIMEOUT_MS, type GhRunner, type GitRunner } from '../../../ci/repo-context'
+import { contextOf, localPlatformOf, readPushRepository, readRepositoryFacts, readRequiredChecks, readVisibility, VISIBILITY_TIMEOUT_MS, type GhRunner, type GitRunner } from '../../../ci/repo-context'
 
 // #1416 (FR-CIP-002) — what the constraints read about where the placement is read: the visibility of the repository, from GitHub, and the platform of
 // this computer. GitHub and git are injected here, so no spec asks either anything: a repository that cannot be read is "not read", never an error, and
@@ -216,6 +216,57 @@ describe('readRepositoryFacts', () => {
       expect((await readRepositoryFacts({ cwd: CWD, gh: answering('public'), git, platform: 'linux', arch: 'x64' })).visibility).toBe('public')
       expect(git).toHaveBeenCalled()
     })
+  })
+})
+
+// #1423 — the checks the branches the pull requests go to require, from the rulesets and the branch protection of the repository the project pushes to
+describe('readRequiredChecks', () => {
+  /** A GitHub that answers each read by what its path says: the rules of a branch, or its classic protection. */
+  const github = (answers: { rules?: string | Error; classic?: string | Error }): jest.Mock<Promise<string>, [string[]]> =>
+    jest.fn(async (args: string[]) => {
+      const answer = args.some((arg) => arg.includes('/rules/branches/')) ? (answers.rules ?? '') : (answers.classic ?? '')
+      if (answer instanceof Error) throw answer
+      return answer
+    })
+
+  it('asks the repository the project pushes to, by its owner and its name, for the rules and the protection of each branch', async () => {
+    const gh = github({ rules: 'CI / Required gate\n', classic: '' })
+    expect(await readRequiredChecks({ cwd: CWD, branches: ['develop', 'master'], gh, git: PUSH_REMOTE })).toEqual(['CI / Required gate'])
+    const asked = gh.mock.calls.map(([args]) => args.join(' '))
+    expect(asked).toHaveLength(4)
+    expect(asked[0]).toContain('api --hostname github.com --paginate repos/acme/widgets/rules/branches/develop?per_page=100')
+    expect(asked[1]).toContain('api --hostname github.com repos/acme/widgets/branches/develop')
+    expect(asked[2]).toContain('repos/acme/widgets/rules/branches/master?per_page=100')
+    expect(asked[3]).toContain('repos/acme/widgets/branches/master')
+    for (const line of asked) expect(line).not.toContain('{owner}')
+  })
+
+  it('encodes a branch name that holds a slash', async () => {
+    const gh = github({})
+    await readRequiredChecks({ cwd: CWD, branches: ['release/1.6'], gh, git: PUSH_REMOTE })
+    expect(gh.mock.calls[0][0].join(' ')).toContain('rules/branches/release%2F1.6?per_page=100')
+  })
+
+  it('gives each name once, from the rules and from the classic protection of every branch', async () => {
+    const gh = github({ rules: 'CI / Required gate\nCI / Impact validation\n', classic: 'CI / Required gate\n  build  \n\n' })
+    expect((await readRequiredChecks({ cwd: CWD, branches: ['develop', 'master'], gh, git: PUSH_REMOTE }))?.sort()).toEqual(['CI / Impact validation', 'CI / Required gate', 'build'])
+  })
+
+  it('gives an empty list for branches that require nothing: that is an answer', async () => {
+    expect(await readRequiredChecks({ cwd: CWD, branches: ['develop'], gh: github({}), git: PUSH_REMOTE })).toEqual([])
+  })
+
+  it.each([
+    ['a rules read that fails', { rules: new Error('HTTP 403') }],
+    ['a protection read that fails', { classic: new Error('HTTP 404: Branch not found') }]
+  ])('is undefined, and never throws, for %s: a list that misses a branch says nothing', async (_name, answers) => {
+    expect(await readRequiredChecks({ cwd: CWD, branches: ['develop', 'master'], gh: github(answers), git: PUSH_REMOTE })).toBeUndefined()
+  })
+
+  it('asks nothing, and gives undefined, when the push remote is not a GitHub repository', async () => {
+    const gh = github({})
+    expect(await readRequiredChecks({ cwd: CWD, branches: ['develop'], gh, git: remote('https://git.example.com/acme/widgets.git') })).toBeUndefined()
+    expect(gh).not.toHaveBeenCalled()
   })
 })
 

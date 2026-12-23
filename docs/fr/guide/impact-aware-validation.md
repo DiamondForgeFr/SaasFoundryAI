@@ -134,6 +134,14 @@ sont rapportés dessus.
 pilote est remplacée par un job qui attend les statuts de commit de la CI locale, et la validation placée sur un runner auto-hébergé y tourne. La classification, la merge queue, un run manuel et toute
 PR qui n'est pas une branche du dépôt restent sur des runners hébergés par GitHub.
 
+**Une machine prêtée dit oui avant le démarrage d'un job lourd.** Quand la machine enregistre une fenêtre, une charge par cœur ou une limite de disque, le workflow reçoit un job,
+`CI / Commitment gate`, qui tourne sur la machine et lit son horloge (ou le fuseau horaire enregistré), sa charge et le dossier de travail de son runner. Les jobs lourds l'attendent. Quand il refuse,
+la PR est **bloquée et se lit comme une action requise, jamais comme un succès** : les jobs lourds sont sautés, `CI / Validation result` et `CI / Required gate` échouent, et une vérification nommée
+`CI / Commitment` est publiée avec la conclusion `action_required`, la machine, la raison, la prochaine ouverture de la fenêtre et quoi faire (relancer les jobs en échec une fois qu'elle s'ouvre). Un
+vrai échec des tests reste un échec. Seule `CI / Required gate` est exigée : un job lourd qu'un engagement retient est sauté, et GitHub compte une vérification exigée sautée comme un succès. Le
+détail, les champs de la vérification, la permission qu'elle demande (`checks: write`, sur un seul job) et les limites (le fichier de workflow est du code de PR, et un conteneur échappe au cgroup du
+runner) sont dans [`sf ci`](/fr/cli/sf-ci#l-engagement-d-une-machine-pretee) ; `sf ci generate` avertit d'un job lourd qui est une vérification exigée.
+
 Pour les pull requests et les merge groups, GitHub Actions charge le classifieur depuis le commit de base de confiance. Une PR ne peut donc pas affaiblir ses propres règles afin d'éviter des tests. Le
 premier déploiement dans un dépôt qui ne possède pas encore le classifieur exécute volontairement le plan complet.
 

@@ -6,13 +6,14 @@ import {
   planDefinitions,
   planDefinitionsAsked,
   planLines,
+  pullRequestBranches,
   reachLines,
   workflowTargets,
   type TargetOutcome
 } from './definitions'
 import { contextOf, type RepositoryFacts } from './repo-context'
 import { CiPlacementError, readProjectManifest } from './placement-record'
-import { WORKFLOW_KINDS, isGithubOnly, placeText, type WorkflowRefusal } from './workflow-plan'
+import { WORKFLOW_KINDS, hasRunnerCommitment, isGithubOnly, placeText, requiredCheckWarnings, type WorkflowRefusal } from './workflow-plan'
 
 /**
  * `sf ci generate` (#1419, FR-CIP-005): writes the CI definitions of the project from its placement, and says what it did. The logic is here,
@@ -32,6 +33,12 @@ export interface GenerateDeps {
   out(text: string): void
   /** What is read about the repository and this computer (the visibility comes from GitHub). Absent: nothing is read. */
   readFacts?(): Promise<RepositoryFacts>
+  /**
+   * The names of the checks the given branches require on GitHub (their rulesets and their branch protection), or `undefined` when GitHub could not be asked.
+   * Asked only when a runner commits to something (#1423): the workflow then holds back a heavy job, which GitHub counts as a success when the check is required.
+   * Absent: nothing is read, and the warning of the required checks is not made.
+   */
+  readRequiredChecks?(branches: readonly string[]): Promise<string[] | undefined>
 }
 
 const DEFINITIONS_VERSION = 1
@@ -61,6 +68,13 @@ export async function generateCiDefinitions(params: { root: string; options: Gen
 
   const targets = workflowTargets(manifest)
   const outcomes = await applyDefinitions({ root, manifest, plan: planning.plan, dryRun: options.dryRun })
+  // a heavy job that a commitment holds back is skipped, and GitHub counts a skipped required check as a success: the branches are asked what they require (a warning, never a refusal)
+  const warnings = [
+    ...planning.warnings,
+    ...(hasRunnerCommitment(planning.plan) && targets.length > 0 && deps.readRequiredChecks !== undefined
+      ? requiredCheckWarnings(planning.plan, await deps.readRequiredChecks(pullRequestBranches(manifest)))
+      : [])
+  ]
 
   if (options.json) {
     deps.out(
@@ -72,7 +86,7 @@ export async function generateCiDefinitions(params: { root: string; options: Gen
           places: Object.fromEntries(WORKFLOW_KINDS.map((kind) => [kind, placeText(planning.plan.places[kind])])),
           localStatuses: planning.plan.localStatuses,
           files: outcomes,
-          warnings: planning.warnings
+          warnings
         },
         null,
         2
@@ -86,7 +100,7 @@ export async function generateCiDefinitions(params: { root: string; options: Gen
   lines.push('')
   if (targets.length === 0) lines.push('This project has no generated GitHub workflow (no technical stack), so there is nothing to generate.')
   else lines.push(...outcomeLines(outcomes))
-  for (const warning of planning.warnings) lines.push('', `Warning: ${warning}`)
+  for (const warning of warnings) lines.push('', `Warning: ${warning}`)
   deps.out(lines.join('\n'))
   return outcomes
 }

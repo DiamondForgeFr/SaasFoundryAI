@@ -200,6 +200,70 @@ describe('the markers of the template', () => {
   it('refuses a placeholder the plan does not give', () => {
     expect(() => renderWorkflowTemplate("# @ci:placed\nx: '{{CI_PLACE_NOTHING}}'\n# @ci:end", LOCAL)).toThrow('which the plan does not give')
   })
+
+  // #1423: a block that only a runner that commits to something renders, and a line that says one thing for it and another for the other renders
+  describe('the runner markers (#1423)', () => {
+    const COMMITTED: CiWorkflowPlan = {
+      ...RUNNER,
+      places: { ...RUNNER.places, prReady: { type: 'runner', label: 'build-box', commitment: { maxDiskGb: 40 } } }
+    }
+    const block = ['a:', '  # @ci:placed', '  p: 1', '  # @ci:runner', '  r: 2', '  # @ci:end', '  q: 3', '  # @ci:end', '  z: 4'].join('\n')
+
+    it('renders a runner block only when a runner commits to something, inside the placed render', () => {
+      expect(renderWorkflowTemplate(block)).toBe('a:\n  z: 4')
+      expect(renderWorkflowTemplate(block, LOCAL)).toBe('a:\n  p: 1\n  q: 3\n  z: 4')
+      expect(renderWorkflowTemplate(block, RUNNER)).toBe('a:\n  p: 1\n  q: 3\n  z: 4')
+      expect(renderWorkflowTemplate(block, COMMITTED)).toBe('a:\n  p: 1\n  r: 2\n  q: 3\n  z: 4')
+    })
+
+    it('swaps a line for a runner that commits to something, and keeps the placed line for every other render', () => {
+      const text = ['a:', '  b: 1 # @ci:swap b: 2 # @ci:runner b: 3', '  c: 4 # @ci:runner c: 5', '  d: 6'].join('\n')
+      expect(renderWorkflowTemplate(text)).toBe('a:\n  b: 1\n  c: 4\n  d: 6')
+      expect(renderWorkflowTemplate(text, RUNNER)).toBe('a:\n  b: 2\n  c: 4\n  d: 6')
+      expect(renderWorkflowTemplate(text, COMMITTED)).toBe('a:\n  b: 3\n  c: 5\n  d: 6')
+    })
+
+    it('allows a runner block inside a placed block and on its own, and refuses one inside a runner block, a placed block inside a runner block, and a third level', () => {
+      expect(() => renderWorkflowTemplate('# @ci:runner\nx\n# @ci:end', COMMITTED)).not.toThrow()
+      expect(() => renderWorkflowTemplate('# @ci:runner\n# @ci:runner\n# @ci:end\n# @ci:end', COMMITTED)).toThrow(/placed block/)
+      expect(() => renderWorkflowTemplate('# @ci:runner\n# @ci:placed\n# @ci:end\n# @ci:end', COMMITTED)).toThrow(/placed block/)
+      expect(() => renderWorkflowTemplate('# @ci:placed\n# @ci:runner\n# @ci:runner\n# @ci:end\n# @ci:end\n# @ci:end', COMMITTED)).toThrow(/placed block/)
+    })
+
+    it('bakes the commitment and the options of the service container of each kind, only for a plan a runner commits to something in', () => {
+      const bare = placedValues(RUNNER)
+      expect(Object.keys(bare).filter((key) => /COMMITMENT|SERVICE_OPTIONS/.test(key))).toEqual([])
+      const committed = placedValues({
+        ...COMMITTED,
+        places: {
+          ...COMMITTED.places,
+          nightly: {
+            type: 'runner',
+            label: 'night-box',
+            commitment: { windows: [{ days: ['sat'], from: '01:00', to: '05:00' }], timezone: 'UTC', maxLoadPerCore: 0.5, maxCores: 4, maxMemoryGb: 8 }
+          }
+        }
+      })
+      expect(JSON.parse(committed.CI_COMMITMENT_PR_READY)).toEqual({ label: 'build-box', maxDiskGb: 40 })
+      expect(JSON.parse(committed.CI_COMMITMENT_NIGHTLY)).toEqual({ label: 'night-box', windows: [{ days: ['sat'], from: '01:00', to: '05:00' }], timezone: 'UTC', maxLoadPerCore: 0.5 })
+      expect(committed.CI_COMMITMENT_RELEASE).toBe('')
+      expect(committed.CI_SERVICE_OPTIONS_PR_READY).toBe('')
+      expect(committed.CI_SERVICE_OPTIONS_NIGHTLY).toBe('--cpus 2 --memory 4096m')
+      expect(committed.CI_SERVICE_OPTIONS_RELEASE).toBe('')
+    })
+
+    it('gives no commitment to a machine that only caps its cores: nothing can be checked before a job', () => {
+      const caps: CiWorkflowPlan = { ...RUNNER, places: { ...RUNNER.places, prReady: { type: 'runner', label: 'build-box', commitment: { maxCores: 2 } } } }
+      expect(placedValues(caps).CI_COMMITMENT_PR_READY).toBe('')
+      expect(placedValues(caps).CI_SERVICE_OPTIONS_PR_READY).toBe('--cpus 1')
+    })
+
+    it('leaves the render of a plan that has no commitment byte for byte what it was before the runner markers', () => {
+      expect(renderWorkflowTemplate(template, RUNNER)).not.toMatch(/commitment|Commitment|gated|service_options/)
+      expect(renderWorkflowTemplate(template, LOCAL)).not.toMatch(/commitment|Commitment|gated|service_options/)
+      expect(renderWorkflowTemplate(template, MIXED)).not.toMatch(/commitment|Commitment|gated|service_options/)
+    })
+  })
 })
 
 // The place step is the one piece of bash that decides where a run goes: it is run as it is rendered, with what GitHub puts in its environment.

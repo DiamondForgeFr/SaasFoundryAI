@@ -92,6 +92,46 @@ export async function readVisibilityOf(repository: GithubRepository | null, gh: 
   }
 }
 
+/**
+ * The names of the checks that the rulesets and the branch protection of the given branches require (#1423), from GitHub, or `undefined` when GitHub could not be
+ * asked about one of them: no GitHub push remote, no `gh`, no access, no answer in time, a branch it does not know. It asks the repository the project pushes to, by
+ * its owner and its name (never `{owner}/{repo}`), with the two reads the pull-request-ready gate makes: the rules that apply to the branch, then its classic protection.
+ * A branch that requires nothing gives no name; a read that fails gives `undefined` for all of them, because a list that misses a branch says nothing.
+ */
+export async function readRequiredChecks(params: { cwd: string; branches: readonly string[]; gh?: GhRunner; git?: GitRunner; env?: NodeJS.ProcessEnv }): Promise<string[] | undefined> {
+  const repository = await readPushRepository(params.cwd, params.git, params.env)
+  if (repository === null) return undefined
+  const gh = params.gh ?? ghIn(params.cwd)
+  const target = `repos/${repository.owner}/${repository.repo}`
+  const names = new Set<string>()
+  try {
+    for (const branch of params.branches) {
+      const encoded = encodeURIComponent(branch)
+      const rules = await gh([
+        'api',
+        '--hostname',
+        repository.host,
+        '--paginate',
+        `${target}/rules/branches/${encoded}?per_page=100`,
+        '--jq',
+        '.[] | select(.type == "required_status_checks") | (.parameters.required_status_checks // [])[] | .context'
+      ])
+      const classic = await gh([
+        'api',
+        '--hostname',
+        repository.host,
+        `${target}/branches/${encoded}`,
+        '--jq',
+        '(.protection.required_status_checks // {}) as $required | if (($required.checks // []) | length) > 0 then ($required.checks[] | .context) else (($required.contexts // [])[]) end'
+      ])
+      for (const line of `${rules}\n${classic}`.split('\n')) if (line.trim() !== '') names.add(line.trim())
+    }
+  } catch {
+    return undefined
+  }
+  return [...names]
+}
+
 const PLATFORMS: Readonly<Record<string, CiPlatform>> = { darwin: 'macos', linux: 'linux', win32: 'windows' }
 const ARCHES: Readonly<Record<string, CiArch>> = { x64: 'x64', arm64: 'arm64' }
 

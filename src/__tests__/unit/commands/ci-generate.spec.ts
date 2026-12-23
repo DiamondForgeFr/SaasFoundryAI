@@ -64,7 +64,8 @@ async function project(ci: unknown, workflow: string | undefined = render(), ext
   }
 }
 
-const generate = (options: GenerateOptions = {}, readFacts?: () => Promise<RepositoryFacts>) => generateCiDefinitions({ root, options }, { out: (text) => output.push(text), readFacts })
+const generate = (options: GenerateOptions = {}, readFacts?: () => Promise<RepositoryFacts>, readRequiredChecks?: (branches: readonly string[]) => Promise<string[] | undefined>) =>
+  generateCiDefinitions({ root, options }, { out: (text) => output.push(text), readFacts, readRequiredChecks })
 const refused = async (promise: Promise<unknown>): Promise<CiPlacementError> => {
   const error = await promise.then(
     () => undefined,
@@ -180,6 +181,98 @@ describe('sf ci generate', () => {
 
       expect(output.join('\n')).toContain('Warning: .molten/project.json also runs local-unit, which workflow.localCi.requiredStatuses does not require')
       expect(output.join('\n')).toContain('sf workflow set-local-ci --from-molten')
+    })
+  })
+
+  // #1423: a runner that commits to a window, a load or a disk gets the commitment job, and the branches are asked what they require
+  describe('a runner that commits to something', () => {
+    const COMMITTED_CI = {
+      resources: {
+        github: {},
+        local: {},
+        machines: [
+          {
+            label: 'build-box',
+            platform: 'linux',
+            arch: 'x64',
+            trusted: true,
+            via: 'runner',
+            commitment: { windows: [{ days: ['mon', 'tue', 'wed', 'thu', 'fri'], from: '20:00', to: '07:00' }], timezone: 'Europe/Paris', maxLoadPerCore: 0.7 }
+          }
+        ]
+      },
+      policy: RUNNER_CI.policy,
+      placement: RUNNER_CI.placement
+    }
+    const PRIVATE = async (): Promise<RepositoryFacts> => ({ source: 'github', visibility: 'private' })
+
+    it('writes the workflow with the commitment job, and asks for the checks of the working branch and of the main branch, once', async () => {
+      await project(COMMITTED_CI)
+      const required = jest.fn(async () => ['CI / Required gate'])
+
+      await generate({}, PRIVATE, required)
+
+      expect(await read(WORKFLOW)).toContain('name: CI / Commitment gate')
+      expect(required).toHaveBeenCalledTimes(1)
+      expect(required).toHaveBeenCalledWith(['develop', 'master'])
+      expect(output.join('\n')).not.toContain('required check of a branch')
+    })
+
+    it.each(['CI / Impact validation', 'CI / Lifecycle validation', 'CI / Commitment'])(
+      'warns, in the report and in the JSON, that %s is a required check, and says which one to require',
+      async (name) => {
+        await project(COMMITTED_CI)
+        const required = async () => ['CI / Required gate', name]
+
+        await generate({}, PRIVATE, required)
+        expect(output.join('\n')).toContain(`Warning: ${name} is a required check of a branch the pull requests go to`)
+        expect(output.join('\n')).toContain('Require CI / Required gate only')
+
+        output.length = 0
+        await generate({ json: true }, PRIVATE, required)
+        const report = JSON.parse(output.join('\n')) as { warnings: string[] }
+        expect(report.warnings.join('\n')).toContain(`${name} is a required check of a branch the pull requests go to`)
+      }
+    )
+
+    it('warns when the required checks could not be read, and writes the workflow all the same', async () => {
+      await project(COMMITTED_CI)
+      await generate({}, PRIVATE, async () => undefined)
+      expect(output.join('\n')).toContain('Warning: The required checks of the branches the pull requests go to could not be read from GitHub')
+      expect(await read(WORKFLOW)).toContain('name: CI / Commitment gate')
+    })
+
+    it('warns on --dry-run too, and writes nothing', async () => {
+      await project(COMMITTED_CI)
+      await generate({ dryRun: true }, PRIVATE, async () => ['CI / Impact validation'])
+      expect(output.join('\n')).toContain('Warning: CI / Impact validation is a required check of a branch the pull requests go to')
+      expect(await read(WORKFLOW)).toBe(render())
+    })
+
+    it('moves nothing it warns about: the schedule of the nightly suites stays what the template says, and the heavy jobs keep their names', async () => {
+      await project(COMMITTED_CI)
+      await generate({}, PRIVATE, async () => ['CI / Impact validation'])
+      const written = await read(WORKFLOW)
+      expect(written).toContain("cron: '0 3 * * 1'")
+      expect(written).toContain('name: CI / Impact validation')
+      expect(written).toContain('name: CI / Lifecycle validation')
+    })
+
+    it('does not ask GitHub for the required checks when no runner commits to something, or when nothing is placed on a runner', async () => {
+      const required = jest.fn(async () => ['CI / Impact validation'])
+      await project(RUNNER_CI)
+      await generate({}, PRIVATE, required)
+      await project(DEFAULT_CI)
+      await generate({}, PRIVATE, required)
+      await project(LOCAL_CI)
+      await generate({}, PRIVATE, required)
+      expect(required).not.toHaveBeenCalled()
+    })
+
+    it('asks for nothing, and warns of nothing, when no reader is given', async () => {
+      await project(COMMITTED_CI)
+      await generate({}, PRIVATE)
+      expect(output.join('\n')).not.toContain('required check')
     })
   })
 

@@ -18,7 +18,7 @@ import { prReadyGateSummary, resolvePrReadyGate } from '../ci/pr-ready-gate'
 import { CiPlacementError, readProjectManifest } from '../ci/placement-record'
 import { issueLines, placementJson, placementLines, resourcesJsonView, resourcesLines } from '../ci/placement-view'
 import { setCiPolicy, type PolicySetOptions } from '../ci/policy-set'
-import { contextOf, readPushRepository, readRepositoryFacts, type RepositoryFacts } from '../ci/repo-context'
+import { contextOf, readPushRepository, readRepositoryFacts, readRequiredChecks, type RepositoryFacts } from '../ci/repo-context'
 import { QUEUE_LIMIT_DEFAULT, QUEUE_LIMIT_MAX, QUEUE_LIMIT_MIN, readQueueLimit, type QueueLimitReading } from '../ci/queue-limit'
 import { gitOutput, isQueueStage, QUEUE_STAGES, QueueError, queueDirFor, queueStatus, runQueued, systemQueueHost, type QueueDeps, type QueueStage } from '../ci/queue'
 import { usageReportCommand, type UsageReportOptions } from '../ci/usage-run'
@@ -221,7 +221,10 @@ export async function policySetCommand(mode: string, resource: string | undefine
 /** `sf ci generate [--dry-run] [--json]`: write the CI definitions the placement gives (the GitHub workflow), or show what would change. */
 export async function generateCommand(options: GenerateOptions = {}): Promise<void> {
   const root = await checkoutRoot()
-  await generateCiDefinitions({ root, options }, { out: (text) => console.log(text), readFacts: () => readRepositoryFacts({ cwd: root }) })
+  await generateCiDefinitions(
+    { root, options },
+    { out: (text) => console.log(text), readFacts: () => readRepositoryFacts({ cwd: root }), readRequiredChecks: (branches) => readRequiredChecks({ cwd: root, branches }) }
+  )
 }
 
 /** `sf ci report [--month [YYYY-MM]] [--json]`: the hours each machine ran in a month, and what an executor measured (#1424). Reads only. */

@@ -1,7 +1,25 @@
 import { readCiPlacement, type CiPlacementReading } from '../../../ci/placement'
-import { GITHUB_ONLY_PLAN, WORKFLOW_KINDS, isGithubOnly, planCiWorkflow, placeText, type CiWorkflowPlan, type WorkflowPlanResult } from '../../../ci/workflow-plan'
+import {
+  GITHUB_ONLY_PLAN,
+  NIGHTLY_SCHEDULE,
+  NOT_REQUIRED_CHECKS,
+  REQUIRED_CHECK,
+  WORKFLOW_KINDS,
+  hasRunnerCommitment,
+  isGateable,
+  isGithubOnly,
+  planCiWorkflow,
+  placeText,
+  requiredCheckWarnings,
+  runnerCommitmentOf,
+  scheduleOutsideWindows,
+  serviceContainerOptions,
+  type CiWorkflowPlan,
+  type WorkflowPlanResult
+} from '../../../ci/workflow-plan'
 import type { PlacementContext } from '../../../ci/constraints'
 import type { LocalCiGateResult } from '../../../local-ci-gate'
+import type { CiWindow } from '../../../types'
 
 // #1419 (FR-CIP-005) — where the GitHub workflow runs each kind of work, from the reading of the placement. The plan reads the placement the way
 // `sf ci placement --json` does, refuses while it does not hold, and never puts a kind that needs secrets on a resource the constraints refuse.
@@ -302,5 +320,181 @@ describe('a project that chose nothing is never refused for a need it declared',
   it('still checks a kind somebody placed, whatever the need', () => {
     const ci = { ...DEFAULT_CI, needs: { prReady: { secrets: true } }, policy: { mode: 'fixed', resource: 'github' }, placement: everywhere('github') }
     expect(plan(ci).ok).toBe(false)
+  })
+})
+
+// #1423 (FR-CIP-008) — what a runner commits to goes into the plan, and the plan says what the workflow cannot hold.
+describe('the commitment of a lent machine in the plan', () => {
+  const NIGHT: CiWindow = { days: ['mon', 'tue', 'wed', 'thu', 'fri'], from: '20:00', to: '07:00' }
+  const runnerCi = (commitment: Record<string, unknown> | undefined, extra: Record<string, unknown> = {}) => ({
+    resources: { github: {}, local: {}, machines: [machine({ via: 'runner', ...(commitment === undefined ? {} : { commitment }), ...extra })] },
+    policy: { mode: 'fixed', resource: 'mac-mini' },
+    placement: everywhere('mac-mini')
+  })
+  const NOW = new Date('2026-12-23T10:00:00Z')
+  const planAt = (ci: unknown, now: Date = NOW): WorkflowPlanResult => {
+    const context: PlacementContext = { visibility: 'private' }
+    return planCiWorkflow({ reading: readCiPlacement({ ...base, ci }, { context }), context, localGate: GATE, now })
+  }
+  const placeOfPrReady = (result: WorkflowPlanResult) => planned(result).places.prReady
+  const warningsOf = (result: WorkflowPlanResult): string[] => {
+    if (!result.ok) throw new Error('refused')
+    return result.warnings
+  }
+
+  it('carries what the workflow acts on into the place of the runner, and leaves out what it cannot act on', () => {
+    const place = placeOfPrReady(
+      planAt(
+        runnerCi({ windows: [NIGHT], timezone: 'Europe/Paris', maxLoadPerCore: 0.5, maxDiskGb: 40, maxCores: 4, maxMemoryGb: 8, lowPriority: true, protect: [{ label: 'blog', maxResponseMs: 800 }] })
+      )
+    )
+    expect(place).toEqual({
+      type: 'runner',
+      label: 'mac-mini',
+      commitment: { windows: [NIGHT], timezone: 'Europe/Paris', maxLoadPerCore: 0.5, maxDiskGb: 40, maxCores: 4, maxMemoryGb: 8 }
+    })
+  })
+
+  it('puts no commitment on the place of a runner that commits to nothing the workflow acts on', () => {
+    expect(placeOfPrReady(planAt(runnerCi(undefined)))).toEqual({ type: 'runner', label: 'mac-mini' })
+    expect(placeOfPrReady(planAt(runnerCi({ lowPriority: true })))).toEqual({ type: 'runner', label: 'mac-mini' })
+    expect(hasRunnerCommitment(planned(planAt(runnerCi(undefined))))).toBe(false)
+  })
+
+  it('keeps a time zone only with the windows it reads', () => {
+    expect(runnerCommitmentOf({ timezone: 'Europe/Paris' })).toBeUndefined()
+    expect(runnerCommitmentOf({ timezone: 'Europe/Paris', maxDiskGb: 10 })).toEqual({ maxDiskGb: 10 })
+    expect(runnerCommitmentOf({ windows: [], maxDiskGb: 10 })).toEqual({ maxDiskGb: 10 })
+  })
+
+  it('checks before a job only what can be checked there: a window, a load or a disk, and not the caps', () => {
+    expect(isGateable({ windows: [NIGHT] } as never)).toBe(true)
+    expect(isGateable({ maxLoadPerCore: 1 })).toBe(true)
+    expect(isGateable({ maxDiskGb: 1 })).toBe(true)
+    expect(isGateable({ maxCores: 2, maxMemoryGb: 4 })).toBe(false)
+    expect(isGateable(undefined)).toBe(false)
+  })
+
+  describe('the service container of the lifecycle job', () => {
+    it.each([
+      [{ maxCores: 4, maxMemoryGb: 8 }, '--cpus 2 --memory 4096m'],
+      [{ maxCores: 1 }, '--cpus 0.5'],
+      [{ maxCores: 3 }, '--cpus 1.5'],
+      [{ maxMemoryGb: 0.25 }, '--memory 256m'],
+      [{ maxMemoryGb: 3 }, '--memory 1536m'],
+      [{ maxDiskGb: 10 }, ''],
+      [undefined, '']
+    ])('is held to half of the caps of %j: %j', (commitment, options) => {
+      expect(serviceContainerOptions(commitment)).toBe(options)
+    })
+  })
+
+  describe('what it warns about', () => {
+    it('warns, on Linux, that only the PostgreSQL container is held to the caps and any other container is not', () => {
+      const text = warningsOf(planAt(runnerCi({ maxCores: 4 }))).join('\n')
+      expect(text).toContain('mac-mini caps its cores or its memory: the PostgreSQL service container')
+      expect(text).toContain('half of each cap (--cpus, --memory)')
+      expect(text).toContain('Any other container a job starts (docker run, docker compose, a container action) runs under the Docker daemon')
+    })
+
+    it('warns, on macOS and Windows, that the caps are not enforced, and says what is checked instead', () => {
+      for (const platform of ['macos', 'windows']) {
+        const text = warningsOf(planAt(runnerCi({ maxMemoryGb: 4 }, { platform, arch: 'arm64' }))).join('\n')
+        expect(text).toContain(`mac-mini is ${platform}`)
+        expect(text).toContain('its caps on them are not enforced')
+      }
+    })
+
+    it('warns that the load is not measured on Windows, and not on another system', () => {
+      expect(warningsOf(planAt(runnerCi({ maxLoadPerCore: 0.5 }, { platform: 'windows' }))).join('\n')).toContain('mac-mini is windows, where the load average is not measured')
+      expect(warningsOf(planAt(runnerCi({ maxLoadPerCore: 0.5 }))).join('\n')).not.toContain('load average is not measured')
+    })
+
+    it('says nothing of caps for a machine that has none, and nothing at all for a project that chose nothing', () => {
+      expect(warningsOf(planAt(runnerCi({ windows: [{ days: ['sun'], from: '00:00', to: '23:59' }], timezone: 'UTC' }))).join('\n')).not.toContain('caps')
+      expect(warningsOf(planAt(DEFAULT_CI))).toEqual([])
+    })
+
+    describe('the nightly schedule against the windows (a warning, and nothing is moved)', () => {
+      const text = (commitment: Record<string, unknown>, now?: Date) => warningsOf(planAt(runnerCi(commitment), now)).join('\n')
+
+      it('is Monday 03:00 UTC, which is what the template schedules', () => {
+        expect(NIGHTLY_SCHEDULE).toEqual({ cron: '0 3 * * 1', utcDay: 1, hour: 3, minute: 0 })
+      })
+
+      it('warns when the schedule is outside every window every week, with its time on the clock of the machine and the way to change a window', () => {
+        // Monday 03:00 UTC is Monday 04:00 in Paris in winter and 05:00 in summer: the window of Sunday, which opens nothing, is the only one that could cover it
+        const warning = text({ windows: [NIGHT], timezone: 'Europe/Paris' })
+        expect(warning).toContain('The nightly full suites run on mac-mini, and the schedule of the workflow (0 3 * * 1, in UTC) is mon 04:00 on its clock')
+        expect(warning).toContain('outside its windows (mon-fri 20:00-07:00, Europe/Paris) every week')
+        expect(warning).toContain('Nothing was moved. Change a window with sf ci machine commit mac-mini --window, or change the schedule of the workflow by hand.')
+      })
+
+      it('says nothing when a window opened the evening before covers the schedule in winter and in summer', () => {
+        expect(text({ windows: [{ days: ['sun'], from: '20:00', to: '07:00' }], timezone: 'Europe/Paris' })).not.toContain('nightly full suites')
+      })
+
+      it('says on how many weeks it is outside when the change of the clocks moves it out of a window', () => {
+        // Sunday 20:00 to Monday 04:30: Monday 03:00 UTC is 04:00 in Paris in winter (inside) and 05:00 in summer (outside)
+        const warning = text({ windows: [{ days: ['sun'], from: '20:00', to: '04:30' }], timezone: 'Europe/Paris' })
+        expect(warning).toMatch(/outside its windows \(sun 20:00-04:30, Europe\/Paris\) on \d+ of the next 52 weeks \(the clocks change\)/)
+      })
+
+      it('checks nothing without a recorded time zone: nobody can tell what the schedule is on the clock of the machine', () => {
+        expect(text({ windows: [NIGHT] })).not.toContain('nightly full suites')
+      })
+
+      it('checks nothing when the nightly suites are not on that machine', () => {
+        const result = planAt({ ...runnerCi({ windows: [NIGHT], timezone: 'Europe/Paris' }), policy: { mode: 'fixed' }, placement: { ...DEFAULT_CI.placement, prReady: 'mac-mini' } })
+        expect(planned(result).places.nightly).toEqual({ type: 'github' })
+        expect(warningsOf(result).join('\n')).not.toContain('nightly full suites')
+      })
+
+      it('reads the schedule from the date it is asked on: the next Monday after now', () => {
+        const monday = new Date('2026-12-28T03:00:00Z')
+        const same = scheduleOutsideWindows({ windows: [NIGHT], timezone: 'Europe/Paris' }, monday)
+        expect(same).toMatchObject({ weeks: 52, outside: 52 })
+        expect(scheduleOutsideWindows({ windows: [NIGHT], timezone: 'Europe/Paris' }, new Date('2026-12-28T02:59:00Z'))?.first).toBe('mon 04:00')
+        expect(scheduleOutsideWindows({ windows: [{ days: ['sun'], from: '20:00', to: '07:00' }], timezone: 'Europe/Paris' }, NOW)).toBeUndefined()
+        expect(scheduleOutsideWindows({ maxDiskGb: 10 }, NOW)).toBeUndefined()
+      })
+    })
+  })
+
+  describe('the required checks of the branches the pull requests go to', () => {
+    const committed = planned(planAt(runnerCi({ windows: [NIGHT], timezone: 'Europe/Paris' })))
+    const plain = planned(planAt(runnerCi(undefined)))
+
+    it('warns only for a plan whose heavy jobs a commitment can hold back', () => {
+      expect(requiredCheckWarnings(plain, [...NOT_REQUIRED_CHECKS])).toEqual([])
+      expect(requiredCheckWarnings(GITHUB_ONLY_PLAN, undefined)).toEqual([])
+    })
+
+    it('says nothing when the branches require the gate and nothing else', () => {
+      expect(requiredCheckWarnings(committed, [REQUIRED_CHECK])).toEqual([])
+      expect(requiredCheckWarnings(committed, [])).toEqual([])
+      expect(requiredCheckWarnings(committed, ['some other app / check'])).toEqual([])
+    })
+
+    it.each(NOT_REQUIRED_CHECKS)('warns that %s is a required check, and which one to require', (name) => {
+      const [warning, ...rest] = requiredCheckWarnings(committed, [REQUIRED_CHECK, name])
+      expect(rest).toEqual([])
+      expect(warning).toContain(`${name} is a required check of a branch the pull requests go to`)
+      expect(warning).toContain('GitHub counts a skipped required check as a success')
+      expect(warning).toContain(`Require ${REQUIRED_CHECK} only`)
+    })
+
+    it('names every one of them in one warning', () => {
+      const [warning, ...rest] = requiredCheckWarnings(committed, [...NOT_REQUIRED_CHECKS])
+      expect(rest).toEqual([])
+      for (const name of NOT_REQUIRED_CHECKS) expect(warning).toContain(name)
+      expect(warning).toContain(' are a required check')
+    })
+
+    it('says so when GitHub could not be asked, instead of saying nothing', () => {
+      const [warning] = requiredCheckWarnings(committed, undefined)
+      expect(warning).toContain('could not be read from GitHub')
+      expect(warning).toContain(`only ${REQUIRED_CHECK} is required`)
+    })
   })
 })
