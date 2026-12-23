@@ -6,7 +6,7 @@ import { excludedBy, resolveRoute, ROUTING_PROVIDERS, TASK_KINDS, type RoutingOv
 import { autoKindsFor, emptyLocalRouting, type LocalLadderEntry, type LocalRouting } from '../../../harness/routing-local'
 import { routeRetry, type RoutingState } from '../../../harness/routing-runtime'
 
-import { history, one, runs, sequence, type RunSpec } from '../../helpers/ledger-runs'
+import { history, one, pending, runs, sequence, type RunSpec } from '../../helpers/ledger-runs'
 
 /**
  * The shipped grid still pins exact versions (#1516 changes that). These specs inject what it will say once it names the family of each
@@ -64,84 +64,197 @@ const moves = (local: LocalRouting): Record<string, Record<string, string>> =>
   )
 
 describe('statistics by version (#1517, FR-AEX-017)', () => {
-  describe('a new version starts a fresh window (TC-AEX-016)', () => {
+  const when = (offsetDays: number, minute = 0): string => new Date(NOW.getTime() + offsetDays * 86_400_000 + minute * 60_000).toISOString()
+  /** Runs at known times (a success or a failure each, as the pattern says), one minute apart from `offsetDays` before now. */
+  const timed = (pattern: string, spec: RunSpec, offsetDays: number): LedgerRun[] =>
+    [...pattern].map((symbol, index) => one({ ...spec, outcome: symbol === 'f' ? 'fail' : 'success', at: when(offsetDays, index) }))
+  const A = { model: 'claude-sonnet-5-5' }
+  const B = { model: 'claude-sonnet-5-6' }
+  const decide = (all: LedgerRun[], overrides: Parameters<typeof context>[1] = { shared: ALIASES }) => evaluateKind('multi-file-feature', 'claude-code', context(all, overrides))
+
+  describe('a new version starts a window of its own (TC-AEX-016)', () => {
     const failing = (): LedgerRun[] => sequence('sssssssfff')
 
-    it('holds a tier that failed on the version before: its failures were another version', () => {
+    it('holds a tier that failed on the version before once the new version is in use, at its third run: its failures were another version', () => {
       const old = failing()
-      expect(evaluateKind('multi-file-feature', 'claude-code', context(old, { shared: ALIASES }))).toMatchObject({ action: 'escalate', from: 'build', to: 'fix' })
-      const next = history(old, [one({ model: 'claude-sonnet-5-6' })])
-      const decision = evaluateKind('multi-file-feature', 'claude-code', context(next, { shared: ALIASES }))
-      expect(decision).toMatchObject({ action: 'hold', hold: 'trial-not-proven', from: 'build' })
+      expect(decide(old)).toMatchObject({ action: 'escalate', from: 'build', to: 'fix' })
+      // One or two runs of the new version do not put it in use: the version before still decides
+      expect(decide(history(old, runs(2, B)))).toMatchObject({ action: 'escalate', from: 'build', to: 'fix', evidence: { from: { candidate: 'claude-sonnet-5-5/xhigh' } } })
+      const next = history(old, runs(3, B))
+      expect(decide(next)).toMatchObject({ action: 'hold', hold: 'trial-not-proven', from: 'build' })
       expect(adjustRouting(context(next, { shared: ALIASES })).moved).toBe(false)
     })
 
     it('counts the runs of the new version alone, and names the version in the evidence', () => {
-      const next = history(runs(10, { model: 'claude-sonnet-5-5' }), sequence('sfff', { model: 'claude-sonnet-5-6' }))
-      const decision = evaluateKind('multi-file-feature', 'claude-code', context(next, { shared: ALIASES }))
+      const next = history(runs(10, A), sequence('sfff', B))
+      const decision = decide(next)
       expect(decision).toMatchObject({ action: 'escalate', from: 'build', to: 'fix' })
       // The 4 runs of 5.6, not the 14 of the two versions: the figures other clones will compare use the exact version
       expect(decision.evidence).toMatchObject({ from: { tier: 'build', candidate: 'claude-sonnet-5-6/xhigh' }, window: { rated: 4, successes: 1, failures: 3 } })
     })
 
     it('keeps measuring the version it was on while a tier pins it: a pinned id is its own candidate, as it was', () => {
-      const next = history(failing(), [one({ model: 'claude-sonnet-5-6' })])
+      const next = history(failing(), runs(3, B))
       expect(evaluateKind('multi-file-feature', 'claude-code', context(next))).toMatchObject({ action: 'escalate' })
     })
 
-    // The ticket said "the version its latest attributed run ran": that flipped every decision of a family on one odd run (#1538 review)
-    it('does not come back to the old window on one run of the old version: the failures of the version in use stay seen', () => {
-      const next = history(failing(), [one({ model: 'claude-sonnet-5-6' })], [one({ model: 'claude-sonnet-5-5' })])
-      expect(evaluateKind('multi-file-feature', 'claude-code', context(next, { shared: ALIASES }))).toMatchObject({ action: 'hold', hold: 'trial-not-proven' })
+    it('does not come back to the old window on one or two runs of the old version: the failures of the version in use stay seen', () => {
+      for (const odd of [1, 2]) {
+        const next = history(failing(), runs(3, B), runs(odd, A))
+        expect(decide(next)).toMatchObject({ action: 'hold', hold: 'trial-not-proven' })
+      }
     })
 
-    it('goes back to the old window when a full window of runs ran the old version again', () => {
-      const back = history(failing(), [one({ model: 'claude-sonnet-5-6' })], runs(20, { model: 'claude-sonnet-5-5', outcome: 'fail' }))
-      expect(evaluateKind('multi-file-feature', 'claude-code', context(back, { shared: ALIASES }))).toMatchObject({ action: 'escalate', evidence: { from: { candidate: 'claude-sonnet-5-5/xhigh' } } })
-      const short = history(failing(), [one({ model: 'claude-sonnet-5-6' })], runs(19, { model: 'claude-sonnet-5-5', outcome: 'fail' }))
-      expect(evaluateKind('multi-file-feature', 'claude-code', context(short, { shared: ALIASES }))).toMatchObject({ action: 'hold', hold: 'trial-not-proven' })
+    it('comes back to the old version on three runs in a row, and its window holds the runs since it took over, not the spell before', () => {
+      // The old version failed three times of ten, a new one ran well, and the old one runs again: three healthy runs of it
+      const back = history(failing(), runs(10, B), runs(3, A))
+      expect(decide(back)).toMatchObject({ action: 'hold', hold: 'trial-not-proven' })
+      expect(decide(back).evidence).toBeNull()
     })
 
-    it('reads a trial of the cheaper tier on its current version only: eight successes of the version before prove nothing about the next', () => {
+    // S1 of the review: a month-old bad spell of the old version must not move a kind when it runs three times, healthy, one session
+    it('does not escalate on the failures of an old bad spell when three healthy runs of that version come back long after', () => {
+      const oldBad = sequence('ssfffffffs', A)
+      const healthy = runs(40, B)
+      expect(decide(history(oldBad, healthy))).toMatchObject({ action: 'hold' })
+      expect(decide(history(oldBad, healthy, runs(2, A)))).toMatchObject({ action: 'hold' })
+      const three = history(oldBad, healthy, runs(3, A))
+      expect(decide(three)).toMatchObject({ action: 'hold', hold: 'trial-not-proven' })
+      expect(adjustRouting(context(three, { shared: ALIASES })).moved).toBe(false)
+    })
+
+    it('finds the failures of a rollback that start after the return, once enough of them are in', () => {
+      const returned = (pattern: string) => history(runs(5, A), runs(10, B), sequence(pattern, A))
+      // Three runs bring the old version back: s, f, f is two failures, not three
+      expect(decide(returned('sff'))).toMatchObject({ action: 'hold' })
+      const decision = decide(returned('sfff'))
+      expect(decision).toMatchObject({ action: 'escalate', from: 'build', to: 'fix' })
+      expect(decision.evidence).toMatchObject({ from: { candidate: 'claude-sonnet-5-5/xhigh' }, window: { rated: 4, successes: 1, failures: 3 } })
+    })
+
+    it('escalates a rollback at its third run, with no trial and no descent while the version that runs fails', () => {
+      // 5 runs of 5.5, 10 of 5.6, then 5.5 again and failing: at the third run of it, its failures are the ones of its own series
+      const rolled = (failures: number) => history(runs(5, A), runs(10, B), runs(failures, { ...A, outcome: 'fail' }))
+      expect(decide(rolled(2))).toMatchObject({ action: 'hold' })
+      expect(decide(rolled(3))).toMatchObject({ action: 'escalate', from: 'build', evidence: { from: { candidate: 'claude-sonnet-5-5/xhigh' }, window: { rated: 3, successes: 0, failures: 3 } } })
+      expect(decide(rolled(10))).toMatchObject({ action: 'escalate', evidence: { window: { rated: 10, failures: 10 } } })
+      expect(selectTrial('multi-file-feature', 'claude-code', context(rolled(10), { shared: ALIASES }))).toBeUndefined()
+      // Eight proven trials of the cheaper tier do not make it descend while the routed one fails
+      const proven = history(rolled(10), runs(8, { tier: 'edit', trial: true, cost: '0.10000000' }))
+      expect(decide(proven)).toMatchObject({ action: 'escalate' })
+    })
+
+    it('reads a trial of the cheaper tier on its own runs since it took over: eight successes of the version before prove nothing about the next', () => {
       const routed = runs(10, { tier: 'build', cost: '2.00000000', durationMs: 100_000 })
       const trials = runs(8, { tier: 'edit', trial: true, cost: '0.30000000', durationMs: 80_000 })
-      expect(evaluateKind('multi-file-feature', 'claude-code', context(history(routed, trials), { shared: ALIASES }))).toMatchObject({ action: 'deescalate', to: 'edit' })
-      const later = history(routed, trials, [one({ tier: 'edit', model: 'claude-haiku-5-6', cost: '0.30000000' })])
-      expect(evaluateKind('multi-file-feature', 'claude-code', context(later, { shared: ALIASES }))).toMatchObject({ action: 'hold', hold: 'trial-not-proven' })
+      expect(decide(history(routed, trials))).toMatchObject({ action: 'deescalate', to: 'edit' })
+      const haiku = (count: number) => runs(count, { tier: 'edit', model: 'claude-haiku-5-6', cost: '0.30000000' })
+      // Two runs of the new Haiku are odd runs: the proven one is still in use
+      expect(decide(history(routed, trials, haiku(2)))).toMatchObject({ action: 'deescalate', to: 'edit' })
+      expect(decide(history(routed, trials, haiku(3)))).toMatchObject({ action: 'hold', hold: 'trial-not-proven' })
+    })
+
+    it('does not give a version that comes back the trials it proved before it left', () => {
+      const routed = runs(10, { tier: 'build', cost: '2.00000000', durationMs: 100_000 })
+      const trials = runs(8, { tier: 'edit', trial: true, cost: '0.30000000', durationMs: 80_000 })
+      const haiku = (count: number, model: string) => runs(count, { tier: 'edit', model, cost: '0.30000000' })
+      const away = history(routed, trials, haiku(3, 'claude-haiku-5-6'))
+      expect(decide(history(away, haiku(3, 'claude-haiku-5-5')))).toMatchObject({ action: 'hold', hold: 'trial-not-proven' })
     })
 
     it('leaves the cooldown of a failed trial with the version it failed on', () => {
       const failed = one({ tier: 'edit', trial: true, outcome: 'fail', at: day(-3) })
       const base = history(runs(30), [failed])
       expect(selectTrial('multi-file-feature', 'claude-code', context(base, { shared: ALIASES }))).toBeUndefined()
-      // A newer version of the family has run since: the failure was another model's, and it deserves its own try
-      const newer = history(base, [one({ tier: 'edit', model: 'claude-haiku-5-6', at: day(-1) })])
+      // A newer version of the family took over since: the failure was another model's, and it deserves its own try. The share of trials is
+      // read from the takeover too, so the routed tier has run enough since for one more trial to stay under it
+      const newer = history(base, timed('sss', { tier: 'edit', model: 'claude-haiku-5-6' }, -1), timed('ssssssssss', {}, -0.5))
       expect(selectTrial('multi-file-feature', 'claude-code', context(newer, { shared: ALIASES }))).toMatchObject({ tier: 'edit', direction: 'down' })
+    })
+
+    it('does not read the cooldown of a trial a version failed before it left, once it is back', () => {
+      const failed = timed('f', { tier: 'edit', trial: true, model: 'claude-haiku-5-5' }, -9)
+      const gone = timed('sss', { tier: 'edit', model: 'claude-haiku-5-6' }, -6)
+      const traffic = (offsetDays: number): LedgerRun[] => timed('ssssssssss', {}, offsetDays)
+      const base = history(runs(60), failed, gone, traffic(-5))
+      // While the other version is in use its own cooldown is the only one to read, and the old version is not the rung
+      expect(selectTrial('multi-file-feature', 'claude-code', context(base, { shared: ALIASES }))).toMatchObject({ tier: 'edit', direction: 'down' })
+      // The version of the failure is back: the failure is nine days old, inside the 14 days, and it is from before its takeover
+      const back = history(base, timed('sss', { tier: 'edit', model: 'claude-haiku-5-5' }, -1), traffic(-0.5))
+      expect(selectTrial('multi-file-feature', 'claude-code', context(back, { shared: ALIASES }))).toMatchObject({ tier: 'edit', direction: 'down' })
+      // Without the takeover, the same failure still holds back the version that was never left: it was in use throughout
+      const kept = history(runs(60), failed, timed('sss', { tier: 'edit', model: 'claude-haiku-5-5' }, -6), traffic(-5))
+      expect(selectTrial('multi-file-feature', 'claude-code', context(kept, { shared: ALIASES }))).toBeUndefined()
+    })
+
+    it('counts the share of trials from the takeover: a version that just took over has no traffic behind it yet', () => {
+      const trial = (all: LedgerRun[]) => selectTrial('multi-file-feature', 'claude-code', context(all, { shared: ALIASES }))
+      expect(trial(runs(30, A))).toMatchObject({ tier: 'edit', direction: 'down' })
+      // After the takeover the share is read over the 3 runs of it, and one trial in four is above 10 %
+      expect(trial(history(runs(30, A), runs(3, B)))).toBeUndefined()
+      expect(trial(history(runs(30, A), runs(8, B)))).toBeUndefined()
+      expect(trial(history(runs(30, A), runs(9, B)))).toMatchObject({ tier: 'edit', direction: 'down' })
+    })
+
+    it('counts a trial route that is not echoed yet in the share only from the takeover too', () => {
+      const ledger = history(runs(30, A), timed('sssssssss', B, -1))
+      const trial = (routes: AdjustContext['routes']) => selectTrial('multi-file-feature', 'claude-code', context(ledger, { shared: ALIASES, routes }))
+      expect(trial([])).toMatchObject({ tier: 'edit', direction: 'down' })
+      // Reserved before the version took over: it belongs to the window of the version before
+      expect(trial([pending({ trial: true, now: new Date(day(-3)) })])).toMatchObject({ tier: 'edit', direction: 'down' })
+      // Reserved since: it will become a run of this window, and a trial of it
+      expect(trial([pending({ trial: true, now: new Date(day(-0.5)) })])).toBeUndefined()
+    })
+
+    it('reads the later of the evidence boundary of a move and the takeover, never a run before either', () => {
+      const boundary = (offsetDays: number): LocalRouting => ({ ...emptyLocalRouting(), boundaries: { 'multi-file-feature': { 'claude-code': day(offsetDays) } } })
+      // Three failures of the version in use, then three runs of it that pass
+      const failedThenOk = (): LedgerRun[] => history(timed('ss', A, -9), timed('fff', B, -4), timed('sss', B, -1))
+      expect(decide(failedThenOk(), { shared: ALIASES })).toMatchObject({ action: 'escalate' })
+      // A move recorded at day -2 hides the failures of day -4
+      expect(decide(failedThenOk(), { shared: ALIASES, local: boundary(-2) })).toMatchObject({ action: 'hold' })
+      // The old version fails before it leaves, and comes back healthy: the boundary is long before both, the takeover is what bounds the window
+      const returned = history(timed('fff', A, -8), timed('sssssssssss', B, -6), timed('sss', A, -1))
+      expect(decide(returned, { shared: ALIASES, local: boundary(-9) })).toMatchObject({ action: 'hold', hold: 'trial-not-proven' })
+      expect(decide(returned, { shared: ALIASES, local: boundary(-9) }).evidence).toBeNull()
+    })
+
+    it('waits for the window of a version it has never seen: nothing escalates or descends on it before its third run, and then on its own failures only', () => {
+      const failingOnB = (): LedgerRun[] => history(runs(10, A), sequence('sssssssfff', B))
+      expect(decide(failingOnB())).toMatchObject({ action: 'escalate' })
+      expect(decide(history(failingOnB(), runs(2, { model: 'claude-sonnet-5-7' })))).toMatchObject({ action: 'escalate', evidence: { from: { candidate: 'claude-sonnet-5-6/xhigh' } } })
+      const first = history(failingOnB(), runs(3, { model: 'claude-sonnet-5-7' }))
+      expect(decide(first)).toMatchObject({ action: 'hold', hold: 'trial-not-proven' })
+      expect(adjustRouting(context(first, { shared: ALIASES })).moved).toBe(false)
     })
   })
 
-  // One run of another version, in either direction, must not hide a failure of the version in use, offer a trial while it fails, or move a kind twice
-  describe('one odd run of another version changes nothing (the current version is the newest seen, not the latest run)', () => {
-    const A = { model: 'claude-sonnet-5-5' }
-    const B = { model: 'claude-sonnet-5-6' }
+  // One or two runs of another version, in either direction, must not hide a failure of the version in use, offer a trial while it fails, or move a kind twice
+  describe('one or two odd runs of another version change nothing (the version in use changes at three runs in a row)', () => {
     const failingOnB = (): LedgerRun[] => history(runs(10, A), sequence('sssssssfff', B))
-    const decide = (all: LedgerRun[], overrides: Parameters<typeof context>[1] = { shared: ALIASES }) => evaluateKind('multi-file-feature', 'claude-code', context(all, overrides))
 
-    it('escalates on the failures of the version in use, with the same figures, after one run of the older version', () => {
+    it('escalates on the failures of the version in use, with the same figures, after one or two runs of another version, seen before or not', () => {
       const ledger = failingOnB()
       const alone = decide(ledger)
       expect(alone).toMatchObject({ action: 'escalate', from: 'build', to: 'fix', evidence: { from: { candidate: 'claude-sonnet-5-6/xhigh' }, window: { rated: 10, successes: 7, failures: 3 } } })
-      const odd = decide(history(ledger, [one(A)]))
-      expect(odd).toMatchObject({ action: 'escalate', from: 'build', to: 'fix' })
-      expect(odd.evidence).toEqual(alone.evidence)
+      for (const odd of [[A], [A, A], [A, { model: 'claude-sonnet-5-7' }], [{ model: 'claude-sonnet-5-4' }]]) {
+        const decision = decide(
+          history(
+            ledger,
+            odd.map((spec) => one(spec))
+          )
+        )
+        expect(decision).toMatchObject({ action: 'escalate', from: 'build', to: 'fix' })
+        expect(decision.evidence).toEqual(alone.evidence)
+      }
     })
 
     it('offers no trial of the cheaper tier while the version in use fails, whatever ran last', () => {
       const trial = (all: LedgerRun[]) => selectTrial('multi-file-feature', 'claude-code', context(all, { shared: ALIASES }))
-      // Twenty runs of the older version, then ten of the newer one that fails three times, then one run of the older one
-      expect(trial(history(runs(20, A), sequence('sssssssfff', B), [one(A)]))).toBeUndefined()
+      // Twenty runs of the older version, then ten of the newer one that fails three times, then one or two runs of the older one
+      for (const odd of [1, 2]) expect(trial(history(runs(20, A), sequence('sssssssfff', B), runs(odd, A)))).toBeUndefined()
       // The same ledger with a healthy newer version is offered one: it is the failures that stop it, not the odd run
-      expect(trial(history(runs(20, A), sequence('ssssssssss', B), [one(A)]))).toMatchObject({ tier: 'edit', direction: 'down' })
+      expect(trial(history(runs(20, A), sequence('ssssssssss', B), runs(2, A)))).toMatchObject({ tier: 'edit', direction: 'down' })
     })
 
     it('is not moved by a run of another kind, a cancelled run or a run of another family after it either', () => {
@@ -149,34 +262,44 @@ describe('statistics by version (#1517, FR-AEX-017)', () => {
       expect(decide(history(failingOnB(), others))).toMatchObject({ action: 'escalate', from: 'build', evidence: { from: { candidate: 'claude-sonnet-5-6/xhigh' } } })
     })
 
-    it('does not move a kind back and forth when two versions alternate: the decision is the same run after run', () => {
-      // The newer version succeeds and the older one fails, run by run: read by the latest run, the decision escalated, held, escalated, held...
-      const alternating = Array.from({ length: 16 }, (_, index) => one({ ...(index % 2 ? A : B), outcome: index % 2 ? 'fail' : 'success' }))
-      const seen = alternating.map((_, index) => {
-        const decision = decide(alternating.slice(0, index + 1))
-        return `${decision.action}:${decision.evidence?.from?.candidate ?? '-'}`
-      })
-      expect(new Set(seen.slice(7))).toEqual(new Set(['escalate:claude-sonnet-5-5/xhigh']))
+    it('does not move a kind back and forth when two versions alternate: the version in use stays what it was, and so does the decision', () => {
+      // The first version to run stays in use: it runs every other run, and the other one in between, 16 runs in all
+      const alternating = (firstFails: boolean) => Array.from({ length: 16 }, (_, index) => one({ ...(index % 2 ? B : A), outcome: (index % 2 === 0) === firstFails ? 'fail' : 'success' }))
+      const seen = (all: LedgerRun[]) =>
+        all.map((_, index) => {
+          const decision = decide(all.slice(0, index + 1))
+          return `${decision.action}:${decision.evidence?.from?.candidate ?? '-'}`
+        })
+      // The version in use fails: it escalates on its own failures, run after run, the other version's successes hiding nothing
+      expect(new Set(seen(alternating(true)).slice(5))).toEqual(new Set(['escalate:claude-sonnet-5-5/xhigh']))
+      // The version that is not in use fails: the kind holds, run after run, and never reads the version it does not run
+      const held = new Set(seen(alternating(false)).slice(5))
+      expect([...held].map((entry) => entry.split(':')[0])).toEqual(['hold'])
+      expect([...held].join()).not.toContain('claude-sonnet-5-6')
     })
 
-    it('holds both ways: after a return, one run of the version left behind changes nothing either', () => {
+    it('holds both ways: after a return, one or two runs of the version left behind change nothing either', () => {
       const returned = history(failingOnB(), runs(20, { ...A, outcome: 'fail' }))
       const before = decide(returned)
       expect(before).toMatchObject({ action: 'escalate', evidence: { from: { candidate: 'claude-sonnet-5-5/xhigh' } } })
-      expect(decide(history(returned, [one({ ...B, outcome: 'success' })])).evidence).toEqual(before.evidence)
+      for (const odd of [1, 2]) expect(decide(history(returned, runs(odd, { ...B, outcome: 'success' }))).evidence).toEqual(before.evidence)
     })
 
-    it('counts the window the project sets: a smaller one goes back sooner', () => {
-      const small = { ...context(history(failingOnB(), runs(5, { ...A, outcome: 'fail' })), { shared: ALIASES }), policy: resolveAdjustPolicy({ window: 5 }) }
-      expect(evaluateKind('multi-file-feature', 'claude-code', small).evidence).toMatchObject({ from: { candidate: 'claude-sonnet-5-5/xhigh' } })
-      const short = { ...context(history(failingOnB(), runs(4, { ...A, outcome: 'fail' })), { shared: ALIASES }), policy: resolveAdjustPolicy({ window: 5 }) }
-      expect(evaluateKind('multi-file-feature', 'claude-code', short).evidence).toMatchObject({ from: { candidate: 'claude-sonnet-5-6/xhigh' } })
-    })
-
-    it('waits for the window of a version it has never seen: nothing escalates or descends on the first run of it, whatever the version before did', () => {
-      const first = history(failingOnB(), [one({ model: 'claude-sonnet-5-7' })])
-      expect(decide(first)).toMatchObject({ action: 'hold', hold: 'trial-not-proven' })
-      expect(adjustRouting(context(first, { shared: ALIASES })).moved).toBe(false)
+    it('does not depend on the window of the adjustment: 5, 20 and 500 runs put the same version in use', () => {
+      const rolled = history(runs(5, A), runs(10, B), sequence('fffff', A), runs(2, B))
+      const evidenceOf = (window: number) => evaluateKind('multi-file-feature', 'claude-code', { ...context(rolled, { shared: ALIASES }), policy: resolveAdjustPolicy({ window }) }).evidence
+      const small = evidenceOf(5)
+      expect(small).toMatchObject({ from: { candidate: 'claude-sonnet-5-5/xhigh' }, window: { rated: 5, failures: 5 } })
+      expect(evidenceOf(20)).toEqual(small)
+      expect(evidenceOf(500)).toEqual(small)
+      // The other direction: a new version in use at its third run under each of them
+      const forward = history(runs(10, A), runs(3, B))
+      for (const window of [5, 20, 500]) {
+        expect(evaluateKind('multi-file-feature', 'claude-code', { ...context(forward, { shared: ALIASES }), policy: resolveAdjustPolicy({ window }) })).toMatchObject({
+          action: 'hold',
+          hold: 'trial-not-proven'
+        })
+      }
     })
   })
 
@@ -333,7 +456,7 @@ describe('statistics by version (#1517, FR-AEX-017)', () => {
       const state = (shared?: RoutingOverrides): RoutingState => ({
         root: '/project',
         dir: undefined,
-        project: { routing: shared, decision: { routing: shared, policy: resolveAdjustPolicy(undefined) } } as unknown as ProjectRouting,
+        project: { routing: shared } as ProjectRouting,
         ledger: { runs: sequence('sssssssfff'), routes: [], statuses: [], skipped: 0, unmatchedSignals: 0 },
         local: emptyLocalRouting()
       })

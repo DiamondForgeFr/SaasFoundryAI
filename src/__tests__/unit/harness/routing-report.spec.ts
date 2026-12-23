@@ -426,17 +426,17 @@ describe('sf agents routing report (#1035, AC-3)', () => {
       const report = await buildRoutingReport(state(all, { shared }), NOW, { probe: probe(true) })
       return { report, row: report.kinds[0].tiers.find((entry) => entry.tier === 'build')! }
     }
-    // TC-AEX-016: ten runs of 5.5 with three failures, then a passing run of 5.6
-    const afterAnUpdate = () => history(sequence('sssssssfff', { cost: '1.00000000' }), [one({ model: 'claude-sonnet-5-6', cost: '2.00000000' })])
+    // TC-AEX-016: ten runs of 5.5 with three failures, then three passing runs of 5.6, which take the version over
+    const afterAnUpdate = () => history(sequence('sssssssfff', { cost: '1.00000000' }), runs(3, { model: 'claude-sonnet-5-6', cost: '2.00000000' }))
 
-    it('groups the runs of a tier by the exact version, the oldest first, and names the current one', async () => {
+    it('groups the runs of a tier by the exact version, in the order they first ran, and names the one in use', async () => {
       const { row } = await buildRow(afterAnUpdate(), ALIASES)
-      expect(row).toMatchObject({ tier: 'build', runs: 11, currentVersion: 'claude-sonnet-5-6' })
+      expect(row).toMatchObject({ tier: 'build', runs: 13, currentVersion: 'claude-sonnet-5-6' })
       expect(row.versions.map((entry) => [entry.version, entry.current, entry.runs, entry.successes, entry.failures])).toEqual([
         ['claude-sonnet-5-5', false, 10, 7, 3],
-        ['claude-sonnet-5-6', true, 1, 1, 0]
+        ['claude-sonnet-5-6', true, 3, 3, 0]
       ])
-      expect(row.versions[1]).toMatchObject({ successRate: 1, cost: { priced: 1, p95: '2.000000' } })
+      expect(row.versions[1]).toMatchObject({ successRate: 1, cost: { priced: 3, p95: '2.000000' } })
     })
 
     it('names the pinned model as the current version while a tier pins one, and still lists the others apart', async () => {
@@ -446,14 +446,41 @@ describe('sf agents routing report (#1035, AC-3)', () => {
         ['claude-sonnet-5-5', true],
         ['claude-sonnet-5-6', false]
       ])
+      // A pinned tier has no takeover: the model it names is its window, as it always was
+      expect(row.versions.map((entry) => entry.windowSince)).toEqual([null, null])
     })
 
-    it('keeps the newest version as the current one when one run of the older version comes after it', async () => {
-      const { row } = await buildRow(history(afterAnUpdate(), [one({ model: 'claude-sonnet-5-5', cost: '1.00000000' })]), ALIASES)
-      expect(row.currentVersion).toBe('claude-sonnet-5-6')
-      expect(row.versions.map((entry) => [entry.version, entry.current, entry.runs])).toEqual([
-        ['claude-sonnet-5-5', false, 11],
-        ['claude-sonnet-5-6', true, 1]
+    it('keeps the newer version in use when one or two runs of the older version come after it, and says where its window starts', async () => {
+      for (const odd of [1, 2]) {
+        const { row } = await buildRow(history(afterAnUpdate(), runs(odd, { model: 'claude-sonnet-5-5', cost: '1.00000000' })), ALIASES)
+        expect(row.currentVersion).toBe('claude-sonnet-5-6')
+        expect(row.versions.map((entry) => [entry.version, entry.current, entry.runs])).toEqual([
+          ['claude-sonnet-5-5', false, 10 + odd],
+          ['claude-sonnet-5-6', true, 3]
+        ])
+      }
+    })
+
+    it('says since when the version in use holds the window: the first of the three runs that took it over, and nothing for the first version', async () => {
+      const all = afterAnUpdate()
+      const { row } = await buildRow(all, ALIASES)
+      expect(row.versions.map((entry) => entry.windowSince)).toEqual([null, all[10].at])
+      // Back to the older version on three runs in a row: it is the one in use, from the first of them, and the other one is listed as it was
+      const back = history(all, runs(3, { model: 'claude-sonnet-5-5', cost: '1.00000000' }))
+      const returned = await buildRow(back, ALIASES)
+      expect(returned.row.currentVersion).toBe('claude-sonnet-5-5')
+      expect(returned.row.versions.map((entry) => [entry.version, entry.current, entry.windowSince])).toEqual([
+        ['claude-sonnet-5-5', true, back[13].at],
+        ['claude-sonnet-5-6', false, null]
+      ])
+    })
+
+    it('lists the versions by the run they first appeared at, not by their name: a version never seen before an older one is last', async () => {
+      const all = history(runs(3, { model: 'claude-sonnet-5-6', cost: '1.00000000' }), runs(3, { model: 'claude-sonnet-5-5', cost: '1.00000000' }))
+      const { row } = await buildRow(all, ALIASES)
+      expect(row.versions.map((entry) => [entry.version, entry.current])).toEqual([
+        ['claude-sonnet-5-6', false],
+        ['claude-sonnet-5-5', true]
       ])
     })
 
@@ -469,10 +496,13 @@ describe('sf agents routing report (#1035, AC-3)', () => {
       }
     })
 
-    it('measures the feature cost of the current version alone: a new version starts with nothing behind it', async () => {
+    it('measures the feature cost of the version in use over its own runs since it took over: a new version starts with nothing behind it', async () => {
       const { row } = await buildRow(afterAnUpdate(), ALIASES)
-      // One run at $2 that succeeded: c / s = 2, not the blend of the two versions
+      // Three runs at $2 that succeeded: c / s = 2, not the blend of the two versions
       expect(row.expectedFeatureCost).toBe('2.000000')
+      // A return to the older version: its three runs since it took over, not the ten before it left
+      const back = history(afterAnUpdate(), runs(3, { model: 'claude-sonnet-5-5', cost: '4.00000000' }))
+      expect((await buildRow(back, ALIASES)).row.expectedFeatureCost).toBe('4.000000')
       const pinned = await buildRow(afterAnUpdate())
       // 1 + 0.3 x (what the next tier up costs, never measured: c / s of the same window)
       expect(pinned.row.expectedFeatureCost).not.toBe('2.000000')
@@ -510,7 +540,11 @@ describe('sf agents routing report (#1035, AC-3)', () => {
       const text = renderRoutingReport((await buildRow(all, ALIASES)).report)
       expect(text).toContain('Per version')
       expect(text).toMatch(/multi-file-feature\s+claude-code\s+build\s+claude-sonnet-5-5\s+10\s+70% of 10/)
-      expect(text).toMatch(/multi-file-feature\s+claude-code\s+build\s+claude-sonnet-5-6 \(current\)\s+1\s+100% of 1/)
+      // The version that took over says since when its window runs; the first version of a tier has nothing to say (every run is its own)
+      expect(text).toMatch(/multi-file-feature\s+claude-code\s+build\s+claude-sonnet-5-6 \(current, window since 2026-10-01\)\s+3\s+100% of 3/)
+      const first = renderRoutingReport((await buildRow(history(runs(3, { cost: '1.00000000' })), ALIASES)).report)
+      expect(first).toMatch(/build\s+claude-sonnet-5-5 \(current\)\s+3/)
+      expect(first).not.toContain('window since')
       expect(text).toMatch(/multi-file-feature\s+claude-code\s+build\s+version unknown\s+1/)
       expect(text).toContain('1 delegation ran a version the host did not report')
       // Nothing to say when every run named its version
@@ -521,6 +555,7 @@ describe('sf agents routing report (#1035, AC-3)', () => {
       const { report } = await buildRow(afterAnUpdate(), ALIASES)
       expect(JSON.parse(JSON.stringify(report))).toEqual(report)
       expect(Object.keys(report.kinds[0].tiers[0])).toEqual(expect.arrayContaining(['currentVersion', 'versions', 'runs', 'rated', 'expectedFeatureCost']))
+      expect(Object.keys(report.kinds[0].tiers[0].versions[0])).toEqual(expect.arrayContaining(['version', 'current', 'windowSince']))
     })
   })
 

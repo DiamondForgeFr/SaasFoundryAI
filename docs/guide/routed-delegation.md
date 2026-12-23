@@ -192,10 +192,13 @@ The grid is a prior. The project's own runs correct it, within bounds, and every
   failures included. The cost band is 10 %, and a tie goes to the lower p95 duration.
 - **Trial.** The cheaper tier is tried on at most 10 % of the kind's rated runs. A failed trial leaves that tier alone for 14 days.
 - **Floors.** A candidate the grid excludes for a kind (Haiku for terminal and CI work) is never chosen, and the rule holds for the whole family of the model it names.
-- **Versions.** The statistics are about the exact version the host says ran. A tier that names a family (`opus`, `sonnet`, `haiku`) starts an empty window with each new version: the version in use is
-  the newest one the ledger has seen, taken from its first run, and until that window fills nothing escalates or descends on it. One run of an older version does not bring the older window back: that
-  takes a full window (20 runs by default) of the older version in a row. A run whose host gave no version is kept and counted in no window. Moving a tier from a pinned model to its family changes
-  nothing: the runs already recorded stay those of that version, and no trial or adoption follows.
+- **Versions.** The statistics are about the exact version the host says ran. A tier that names a family (`opus`, `sonnet`, `haiku`) starts an empty window each time the version in use changes. The
+  version in use changes after 3 runs in a row of one other version, whether it is a version never seen before or one seen before (a rollback): the first version seen is in use from its first run, and
+  the new one's window holds its own runs from the first of those 3. One or two runs of another version change nothing, and the failures of the version before are not counted against the one that took
+  over, nor an old bad spell against one that comes back. Until the new version has failures of its own, a kind stays where it is: it escalates on 3 failures of that version, and descends only on 8
+  trial successes of it. A run whose host gave no version is kept, counted in no window, and neither counts toward the 3 nor breaks the series. Two versions really used side by side change the version
+  in use from time to time and each change starts a new window, so such a kind mostly holds, and the report shows both versions. A tier that pins a model is not concerned. Moving a tier from a pinned
+  model to its family changes nothing: the runs already recorded stay those of that version, and no trial or adoption follows.
 
 A move is local to the clone and never committed. Two commands act on it:
 

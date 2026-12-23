@@ -202,11 +202,14 @@ La grille est un a priori. Les exécutions du projet la corrigent, dans des born
   livraison du travail coûte moins cher en espérance, échecs compris. La bande de coût est de 10 %, et à égalité c'est la durée au p95 la plus courte qui décide.
 - **Essai.** Le palier moins coûteux est essayé sur 10 % au plus des exécutions évaluées du type. Un essai raté laisse ce palier tranquille pendant 14 jours.
 - **Planchers.** Un candidat que la grille exclut pour un type (Haiku pour le travail terminal et CI) n'est jamais choisi, et la règle vaut pour toute la famille du modèle qu'elle nomme.
-- **Versions.** Les statistiques portent sur la version exacte que l'hôte dit avoir fait tourner. Un palier qui nomme une famille (`opus`, `sonnet`, `haiku`) repart d'une fenêtre vide à chaque
-  nouvelle version : la version en service est la plus récente que le registre a vue, retenue dès sa première exécution, et tant que cette fenêtre n'est pas remplie rien ne monte ni ne descend sur
-  elle. Une exécution d'une version plus ancienne ne ramène pas l'ancienne fenêtre : il faut une fenêtre entière (20 exécutions par défaut) de l'ancienne version, à la suite. Une exécution dont l'hôte
-  n'a donné aucune version est conservée sans compter dans aucune fenêtre. Passer un palier d'un modèle fixé à sa famille ne change rien : les exécutions déjà enregistrées restent celles de cette
-  version, aucun essai ni aucune adoption n'en résulte.
+- **Versions.** Les statistiques portent sur la version exacte que l'hôte dit avoir fait tourner. Un palier qui nomme une famille (`opus`, `sonnet`, `haiku`) repart d'une fenêtre vide chaque fois que
+  la version en service change. Elle change après 3 exécutions de suite d'une même autre version, qu'elle soit jamais vue ou déjà vue (un retour en arrière) : la première version vue est en service
+  dès sa première exécution, et la fenêtre de la nouvelle ne contient que ses propres exécutions, à partir de la première de ces 3. Une ou deux exécutions d'une autre version ne changent rien, et les
+  échecs de la version précédente ne comptent pas contre celle qui a pris la main, ni une vieille mauvaise période contre celle qui revient. Tant que la nouvelle version n'a pas d'échecs à elle, un
+  type reste où il est : il monte sur 3 échecs de cette version et ne descend que sur 8 réussites d'essai de sa part. Une exécution dont l'hôte n'a donné aucune version est conservée, ne compte dans
+  aucune fenêtre, ne compte pas dans les 3 et n'interrompt pas la série. Deux versions réellement utilisées côte à côte changent la version en service de temps en temps et chaque changement ouvre une
+  nouvelle fenêtre : un tel type reste le plus souvent en maintien, et le rapport montre les deux versions. Un palier qui fixe un modèle n'est pas concerné. Passer un palier d'un modèle fixé à sa
+  famille ne change rien : les exécutions déjà enregistrées restent celles de cette version, aucun essai ni aucune adoption n'en résulte.
 
 Un déplacement reste local au clone et n'est jamais commité. Deux commandes agissent dessus :
 

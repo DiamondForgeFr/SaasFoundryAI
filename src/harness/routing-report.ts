@@ -6,7 +6,7 @@ import { featureCosts, formatCost, HOLD_TEXT, ladderRungs, nearestRank, windowSt
 import { resolveRoute, resolveTierCandidate, ROUTING_PROVIDERS, TASK_KINDS, tierRank, type RoutingProvider, type TaskKind } from './routing-grid'
 import { autoKindsFor, listLocalAdjustments, listLocalHolds, staleTierAgentPaths, type LocalAdjustment } from './routing-local'
 import type { RoutingState } from './routing-runtime'
-import { runCandidateId, runVersion, versionResolverOf, type VersionResolver } from './routing-versions'
+import { notBefore, runCandidateId, runVersion, versionResolverOf, type Takeover, type VersionResolver } from './routing-versions'
 import { ExactRational } from '../execution/exact-cost'
 
 /**
@@ -44,10 +44,12 @@ interface RunFigures {
  */
 export interface VersionRow extends RunFigures {
   version: string | null
-  /** The version the tier's candidate runs now: the newest the ledger has seen at the tier's effort, which one run of an older version does not change. */
+  /** The version in use at the tier's effort: the one the last three runs agree on, which one or two odd runs of another version do not change. */
   current: boolean
   /** When the latest of these runs stopped. */
   lastAt: string
+  /** For the version in use that took over from another one: when its window starts (the first run of the series that put it in use). Null otherwise. */
+  windowSince: string | null
 }
 
 export interface TierRow extends RunFigures {
@@ -56,9 +58,9 @@ export interface TierRow extends RunFigures {
   tier: string
   /** The candidate most of the runs recorded. */
   candidate: { model: string | null; effort: string | null }
-  /** The version the tier's candidate runs now (a pinned model, or the newest version the ledger has seen for a family alias); null while nothing resolved it. */
+  /** The version the tier's candidate runs now (a pinned model, or the version in use of a family alias); null while nothing resolved it. */
   currentVersion: string | null
-  /** The runs by version, the oldest version first and the runs with no version last. Escalation, de-escalation and trials read the window of the current one only. */
+  /** The runs by version, in the order the versions first appeared, and the runs with no version last. Escalation, de-escalation and trials read the window of the current one only. */
   versions: VersionRow[]
   /** What delivering the work costs on this tier, failures included: c + (1 - s) x the cost of the next tier up. */
   expectedFeatureCost: string | null
@@ -204,13 +206,15 @@ const latestAt = (runs: readonly LedgerRun[]): string => runs.reduce((latest, ru
 const earliestAt = (runs: readonly LedgerRun[]): string => runs.reduce((earliest, run) => (earliest === '' || run.at < earliest ? run.at : earliest), '')
 
 /**
- * The runs of a tier by the exact version they ran, in the order the versions first appeared (the order the current one is chosen in); the
- * runs with no version come last, apart.
+ * The runs of a tier by the exact version they ran, in the order the versions first appeared; the runs with no version come last, apart.
  */
-function versionRows(runs: readonly LedgerRun[], shared: RoutingState['project']['routing'], current: string | undefined): VersionRow[] {
+function versionRows(runs: readonly LedgerRun[], shared: RoutingState['project']['routing'], current: string | undefined, since: Takeover | undefined): VersionRow[] {
   const byVersion = group(runs, (run) => runVersion(run, shared) ?? '')
   const first = new Map([...byVersion].map(([version, members]) => [version, earliestAt(members)]))
-  const rows = [...byVersion.entries()].map(([version, members]) => ({ version: version || null, current: version !== '' && version === current, ...figures(members), lastAt: latestAt(members) }))
+  const rows = [...byVersion.entries()].map(([version, members]) => {
+    const inUse = version !== '' && version === current
+    return { version: version || null, current: inUse, windowSince: inUse && since ? since.at : null, ...figures(members), lastAt: latestAt(members) }
+  })
   const appeared = (row: VersionRow): string => first.get(row.version ?? '') ?? ''
   return rows.sort(
     (left, right) =>
@@ -238,14 +242,14 @@ function tierRow(
     candidate: { model: mostCommon(runs.map((run) => run.candidate.model)), effort: mostCommon(runs.map((run) => run.candidate.effort)) },
     ...figures(runs),
     currentVersion: current ?? null,
-    versions: versionRows(runs, shared, current),
+    versions: versionRows(runs, shared, current, candidate ? versions.since(provider, candidate) : undefined),
     expectedFeatureCost: formatCost(expected)
   }
 }
 
 function kindRows(state: RoutingState): KindRow[] {
   const shared = state.project.routing
-  const versions = versionResolverOf(state.ledger.runs, shared, state.project.decision.policy.window)
+  const versions = versionResolverOf(state.ledger.runs, shared)
   // A stop that a later stop of the same agent supersedes is part of that delegation: the final stop stands for it.
   const delegations = state.ledger.runs.filter((run) => !run.superseded && run.taskKind !== null)
   const byKind = group(delegations, (run) => `${run.taskKind}/${run.provider}`)
@@ -262,7 +266,13 @@ function kindRows(state: RoutingState): KindRow[] {
         (run) => runCandidateId(run, shared) ?? null
       )
       // What delivering the work costs on each rung: a failure is paid at the rung above, once.
-      const costs = featureCosts(ladderRungs(kind, provider, shared, versions), (rung) => windowStats(rung.id, byCandidate.get(rung.id) ?? []))
+      // The window of the version in use starts where it took over: the runs of the version before it are not part of it.
+      const costs = featureCosts(ladderRungs(kind, provider, shared, versions), (rung) =>
+        windowStats(
+          rung.id,
+          (byCandidate.get(rung.id) ?? []).filter((run) => notBefore(run, rung.since))
+        )
+      )
       const tiers = [...byTier.keys()].sort((left, right) => tierRank(left) - tierRank(right) || left.localeCompare(right))
       rows.push({
         kind,
@@ -469,14 +479,14 @@ export function renderRoutingReport(report: RoutingReport): string {
     lines.push(
       'Feature cost: the cost of delivering the work on that tier, failures included (cost per run + failure rate x the feature cost of the next tier up; at the top, cost per run / success rate).'
     )
-    lines.push('', 'Per version (the version a tier runs now is the newest the ledger has seen: only its window moves the routing, an older version stays here as it was)')
+    lines.push('', 'Per version (the version in use is the one the last three runs agree on: only its window moves the routing, another version stays here as it was)')
     const versionRows = report.kinds.flatMap((kind) =>
       kind.tiers.flatMap((row) =>
         row.versions.map((entry) => [
           row.kind,
           row.provider,
           row.tier,
-          entry.version === null ? 'version unknown' : `${entry.version}${entry.current ? ' (current)' : ''}`,
+          entry.version === null ? 'version unknown' : `${entry.version}${entry.current ? (entry.windowSince ? ` (current, window since ${entry.windowSince.slice(0, 10)})` : ' (current)') : ''}`,
           String(entry.runs),
           `${percent(entry.successRate)} of ${entry.rated}`,
           String(entry.censored),
