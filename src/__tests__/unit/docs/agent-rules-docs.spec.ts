@@ -1,8 +1,8 @@
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 
-import { CI_RULES_END, CI_RULES_START, ciRulesBlockOf } from '../../../ci/agent-rules'
-import { CI_RULES_DIRECTORY } from '../../../harness/ci-rules'
+import { CI_RULES_END, CI_RULES_START, ciRulesBlockOf, withCiRulesBlock } from '../../../ci/agent-rules'
+import { CI_RULES_DIRECTORY, renderCiRulesDocuments } from '../../../harness/ci-rules'
 
 // #1418 (FR-CIP-004) — the AI testing status follows the placement, and the pages that tell it say what the code does: the markers, the two
 // documents, the command that updates them, the line `sf ci policy set` prints, the key of its JSON. The pages and the code cannot disagree
@@ -88,10 +88,13 @@ describe.each([
 })
 
 describe('the documents of this repository', () => {
-  it('hold the block the template ships: the placement here is the default one, so nothing is rendered over it', () => {
-    const template = read(SOLO_TEMPLATE)
-    expect(read('.claude/skills/sf-workflow/statuses/3-ai-testing.md')).toBe(template)
-    expect(read('.agents/skills/sf-workflow/statuses/3-ai-testing.md')).toBe(template)
+  it('hold the block the recorded placement renders, and the template everywhere else', async () => {
+    const dogfood = read('.claude/skills/sf-workflow/statuses/3-ai-testing.md')
+    const { documents, warnings } = await renderCiRulesDocuments(root, JSON.parse(read('.saasfoundry.json')))
+    expect(warnings).toEqual([])
+    expect(documents.map(({ path, stale }) => ({ path, stale }))).toEqual([{ path: '.claude/skills/sf-workflow/statuses/3-ai-testing.md', stale: false }])
+    expect(dogfood).toBe(withCiRulesBlock(read(SOLO_TEMPLATE), ciRulesBlockOf(dogfood) ?? ''))
+    expect(read('.agents/skills/sf-workflow/statuses/3-ai-testing.md')).toBe(dogfood)
   })
 
   it.each([

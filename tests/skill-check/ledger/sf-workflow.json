@@ -268,7 +268,17 @@
         "ci.overflow",
         "ran on <where>"
       ],
+      "views": ["template:solo"],
       "source": "molten-pipeline-rule.spec.ts, workflow-cli.local-ci-guard.spec.ts, github-projects-cli.local-ci-provenance.spec.ts"
+    },
+    {
+      "id": "status-ai-testing-github-ci",
+      "summary": "This repository places the pull-request-ready check on GitHub (#1507): a run that validates the draft's head is started and green before the PR leaves draft",
+      "owner": "statuses/3-ai-testing.md",
+      "tier": "step",
+      "tokens": ["ci.placement.prReady", "run no local pipeline", "gh workflow run <workflow> --ref <branch>", "local-ci-gate <ticket>"],
+      "views": ["repo"],
+      "source": "molten-pipeline-rule.spec.ts, github-projects-cli.pr-ready-placement.spec.ts"
     },
     {
       "id": "status-ai-testing-delegated-stop",

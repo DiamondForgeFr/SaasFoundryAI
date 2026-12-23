@@ -23,17 +23,14 @@ efficiently. Aggregate Epics never enter it; they stay `In progress` until their
 
 <!-- saasfoundry:ci-rules:start -->
 
-6. **Run the heavy local validation** on the pushed commit before marking the PR ready (the check is placed on this computer: `ci.placement.prReady`). A Molten pipeline counts only when
-   `.molten/project.json` declares at least one job in `ci.jobs` and `molten ci status` answers (exit 0, 1 or 2: a MoltenTerm runner is reachable): then run `molten ci run <branch>` and record its
-   verdict. A file with no job in `ci.jobs` declares no pipeline (`sf status`: `local-ci: npm suite`). Otherwise run the project's configured suite (`npm test`, `npm run test:pre-push` when declared
-   in `package.json`). Record command, commit, results.
-7. **Make the local CI gate green** on the exact pushed commit. The required statuses come from `workflow.localCi.requiredStatuses` when recorded (`sf workflow set-local-ci`); otherwise from
-   `local-<job>` for each job of `.molten/project.json` when it publishes to GitHub (`"ci": { "statuses": "github" }`), which `molten ci run <branch>` publishes; otherwise the status
-   `AI testing / Local CI`, which you publish once the project's suite is green on that commit: `workflow-cli.sh ai-status <ticket> "Local CI" success "<command, commit, result>"` (the draft PR must
-   exist to carry it). A narrower check (`lint`) does not count. When `ci.overflow` is set, a run of this exact commit on its target may publish a required status, only for a job that ran, with a
-   description starting `ran on <where>`: the gate prints where each ran and does not check it. `create-pr` (without `--draft`) and `ready-pr` refuse a head without them and name the command to run
-   (`workflow-cli.sh local-ci-gate <ticket>` runs the same check on its own). When it cannot be made green, stop and ask the developer: an escape hatch for the gate is theirs to apply
-   (escape-hatches.md).
+6. **Wait for the pull-request-ready check on GitHub** before marking the PR ready: the project placed it on GitHub (`ci.placement.prReady`: `github`; `sf ci placement`), so run no local pipeline for
+   it (`molten ci run`, `npm run test:pre-push`) and publish no status. The gate reads the required status checks of the base branch for the exact pushed commit. The `pull_request` run of a draft
+   defers the validation and does not count: start a run that validates the head (`gh workflow run <workflow> --ref <branch>`), then wait for it (`gh run watch`, `gh pr checks <pr>`). Record the run
+   and the commit.
+7. **Make the required checks green** on the exact pushed commit: `workflow-cli.sh local-ci-gate <ticket>` runs the check the gate applies (the command keeps its name), and `create-pr` (without
+   `--draft`) and `ready-pr` refuse a head whose checks are not green and name the command to run. A fix or a rebase moves the head: run the checks again on it. A pull request from a fork always runs
+   on GitHub-hosted runners, whatever is placed. The gate refuses while `sf ci placement` reports a `state` issue about the check, and when the placement cannot be read unless `.saasfoundry.json` puts
+   the check on this computer. When the checks cannot be made green, stop and ask the developer: an escape hatch for the gate is theirs to apply (escape-hatches.md).
 
 <!-- saasfoundry:ci-rules:end -->
 

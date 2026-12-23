@@ -1,6 +1,8 @@
 import { readFileSync } from 'fs'
 import path from 'path'
 
+import { ciRulesBlockOf, withCiRulesBlock } from '../../../ci/agent-rules'
+
 // Pin the headings that tools use to find the AI Testing comments (#1017):
 // the test plan comment starts with `## Test plan` and the report comment with
 // `## Test report`. Titles chosen freely ("AI Testing report") go unnoticed by
@@ -49,8 +51,10 @@ describe('AI Testing comment headings are pinned', () => {
     }
   })
 
-  it('the in-repo and .agents copies of the AI Testing status match the Solo template byte-for-byte', () => {
-    expect(read(DOGFOOD)).toBe(read(TEMPLATE_SOLO))
-    expect(read(AGENTS)).toBe(read(DOGFOOD))
+  // The block between the ci-rules markers follows this repository's own placement (#1507): agent-rules-docs.spec.ts pins it.
+  it('the in-repo and .agents copies of the AI Testing status match the Solo template byte-for-byte, the placement block apart', () => {
+    const dogfood = read(DOGFOOD)
+    expect(dogfood).toBe(withCiRulesBlock(read(TEMPLATE_SOLO), ciRulesBlockOf(dogfood) ?? ''))
+    expect(read(AGENTS)).toBe(dogfood)
   })
 })
