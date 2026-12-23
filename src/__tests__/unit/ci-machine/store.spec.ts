@@ -1,20 +1,24 @@
 import { chmodSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 
 import { analyzeMachine } from '../../../ci/machine/analysis'
 import {
+  MACHINE_STORE_DIR,
   MACHINE_STORE_FILE,
+  MACHINE_STORE_LOCK,
   MACHINE_STORE_VERSION,
   MachineStoreError,
   checkSiteUrl,
   machineLocalOf,
   machineStorePath,
   readMachineStore,
+  siteUrlOf,
   storedAnalysisOf,
   updateMachineLocal,
   writeMachineStore,
-  type MachineStore
+  type MachineStore,
+  type StoredAnalysis
 } from '../../../ci/machine/store'
 import { reportSandbox, withoutGitEnv, type ReportSandbox } from '../../helpers/report-sandbox'
 import { countingFactory, fakeMachine, NONCE } from './fake-machine'
@@ -25,6 +29,8 @@ import { countingFactory, fakeMachine, NONCE } from './fake-machine'
 
 const ALIAS = 'builder-one'
 const POSIX = process.platform !== 'win32'
+/** A process id that no process has: a lock that names it was left by a process that is gone. */
+const GONE_PID = 2147483646
 
 describe('the clone-local store of the machines (#1420)', () => {
   let restoreEnv: () => void
@@ -45,9 +51,23 @@ describe('the clone-local store of the machines (#1420)', () => {
   const store = (machines: MachineStore['machines'] = { 'mac-mini': { ssh: ALIAS } }): MachineStore => ({ v: MACHINE_STORE_VERSION, machines })
 
   describe('where it lives', () => {
-    it('is a file of the Git directory of the clone, outside the working tree', async () => {
-      expect(path).toBe(join(sandbox.gitDir, 'saasfoundry', MACHINE_STORE_FILE))
-      expect(MACHINE_STORE_FILE).toBe('ci-machines.json')
+    it('is a file of the Git directory of the clone, outside the working tree, in a folder of its own', async () => {
+      expect(path).toBe(join(sandbox.gitDir, 'saasfoundry', MACHINE_STORE_DIR, MACHINE_STORE_FILE))
+      expect(MACHINE_STORE_DIR).toBe('ci-machines')
+      expect(MACHINE_STORE_FILE).toBe('machines.json')
+    })
+
+    // the saasfoundry folder of the Git directory is shared (the delegation ledger and the queue keep their files there): a feature that tightens its
+    // mode would take it from the others, and one that does not could not promise that its own file sits in a folder only its owner enters
+    it('creates its own folder 0700 and leaves the mode of the shared folder as it found it', async () => {
+      if (!POSIX) return
+      const shared = join(sandbox.gitDir, 'saasfoundry')
+      mkdirSync(shared, { recursive: true, mode: 0o755 })
+      chmodSync(shared, 0o755)
+      await writeMachineStore(path, store())
+      expect(statSync(shared).mode & 0o777).toBe(0o755)
+      expect(statSync(join(shared, MACHINE_STORE_DIR)).mode & 0o777).toBe(0o700)
+      expect(statSync(path).mode & 0o777).toBe(0o600)
     })
 
     it('is the same one from a folder of the checkout: the common directory, not the folder the command runs from', async () => {
@@ -107,6 +127,17 @@ describe('the clone-local store of the machines (#1420)', () => {
       symlinkSync(real, join(sandbox.gitDir, 'saasfoundry'))
       await expect(writeMachineStore(path, store())).rejects.toBeInstanceOf(MachineStoreError)
       expect(readdirSync(real)).toEqual([])
+    })
+
+    it('refuses to write when its own folder is a link, and to read through it', async () => {
+      const real = join(sandbox.root, 'real-own-dir')
+      mkdirSync(real)
+      mkdirSync(join(sandbox.gitDir, 'saasfoundry'), { recursive: true })
+      symlinkSync(real, join(sandbox.gitDir, 'saasfoundry', MACHINE_STORE_DIR))
+      await expect(writeMachineStore(path, store())).rejects.toBeInstanceOf(MachineStoreError)
+      await expect(updateMachineLocal(path, 'mac-mini', () => ({ ssh: ALIAS }))).rejects.toBeInstanceOf(MachineStoreError)
+      expect(readdirSync(real)).toEqual([])
+      expect((await readMachineStore(path)).ok).toBe(false)
     })
 
     it('never writes what the reader would refuse', async () => {
@@ -228,6 +259,89 @@ describe('the clone-local store of the machines (#1420)', () => {
       await expect(updateMachineLocal(path, 'mac-mini', () => ({ ssh: ALIAS }))).rejects.toBeInstanceOf(MachineStoreError)
       expect(readFileSync(path, 'utf8')).toBe('{ nope')
     })
+
+    // a label is a name, and the names of the properties of every object are names: only what the store holds under a label is found under it
+    const PROTOTYPE_NAMES = ['constructor', 'toString', 'valueOf', 'hasOwnProperty', 'isPrototypeOf', 'toLocaleString']
+
+    it.each(PROTOTYPE_NAMES)('finds nothing under %s when nothing was kept under it, and no site of that name either', (label) => {
+      const kept = store({ 'mac-mini': { ssh: ALIAS, sites: { blog: 'https://example.com/health' } } })
+      expect(machineLocalOf(kept, label)).toBeUndefined()
+      expect(siteUrlOf(kept.machines['mac-mini'], label)).toBeUndefined()
+      expect(siteUrlOf(undefined, label)).toBeUndefined()
+    })
+
+    it.each(PROTOTYPE_NAMES)('keeps and finds a machine, and a site, labelled %s', async (label) => {
+      await updateMachineLocal(path, label, () => ({ ssh: ALIAS, sites: { [label.toLowerCase()]: 'https://example.com/health' } }))
+      const reading = await readMachineStore(path)
+      if (!reading.ok) throw new Error(reading.problem)
+      expect(Object.keys(reading.store.machines)).toEqual([label.toLowerCase()])
+      expect(machineLocalOf(reading.store, label)?.ssh).toBe(ALIAS)
+      expect(siteUrlOf(machineLocalOf(reading.store, label), label)).toBe('https://example.com/health')
+      expect(machineLocalOf(reading.store, 'builder')).toBeUndefined()
+    })
+
+    it('refuses a store that names a machine __proto__, as it refuses every name that is not a label', async () => {
+      mkdirSync(join(path, '..'), { recursive: true, mode: 0o700 })
+      writeFileSync(path, '{"v":1,"machines":{"__proto__":{"ssh":"builder-one"}}}', { mode: 0o600 })
+      expect((await readMachineStore(path)).ok).toBe(false)
+    })
+  })
+
+  describe('several commands at once', () => {
+    it('keeps every update when many run together: the read and the write of one are not interleaved with another', async () => {
+      const labels = Array.from({ length: 24 }, (_unused, index) => `box-${index}`)
+      await Promise.all(labels.map((label) => updateMachineLocal(path, label, () => ({ ssh: `alias-${label}` }))))
+      const reading = await readMachineStore(path)
+      if (!reading.ok) throw new Error(reading.problem)
+      expect(Object.keys(reading.store.machines).sort()).toEqual([...labels].sort())
+      for (const label of labels) expect(machineLocalOf(reading.store, label)?.ssh).toBe(`alias-${label}`)
+    })
+
+    it('keeps every update of one machine too: each change is made on what the one before it left', async () => {
+      await Promise.all(
+        Array.from({ length: 12 }, (_unused, index) =>
+          updateMachineLocal(path, 'mac-mini', (current) => ({ ...current, sites: { ...current?.sites, [`site-${index}`]: 'https://example.com/health' } }))
+        )
+      )
+      const reading = await readMachineStore(path)
+      if (!reading.ok) throw new Error(reading.problem)
+      expect(Object.keys(machineLocalOf(reading.store, 'mac-mini')?.sites ?? {})).toHaveLength(12)
+    })
+
+    it('leaves no lock behind it, and no temporary file', async () => {
+      await updateMachineLocal(path, 'mac-mini', () => ({ ssh: ALIAS }))
+      expect(readdirSync(dirname(path))).toEqual([MACHINE_STORE_FILE])
+    })
+
+    it('leaves no lock behind when the change throws, and keeps the store as it was', async () => {
+      await writeMachineStore(path, store())
+      await expect(
+        updateMachineLocal(path, 'mac-mini', () => {
+          throw new Error('the change failed')
+        })
+      ).rejects.toThrow('the change failed')
+      expect(readdirSync(dirname(path))).toEqual([MACHINE_STORE_FILE])
+      expect(JSON.parse(readFileSync(path, 'utf8')).machines['mac-mini'].ssh).toBe(ALIAS)
+    })
+
+    it('breaks a lock whose holder is gone, and goes on', async () => {
+      mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
+      writeFileSync(join(dirname(path), MACHINE_STORE_LOCK), `${GONE_PID}:abandoned`, { mode: 0o600 })
+      await updateMachineLocal(path, 'mac-mini', () => ({ ssh: ALIAS }))
+      expect(JSON.parse(readFileSync(path, 'utf8')).machines['mac-mini'].ssh).toBe(ALIAS)
+      expect(readdirSync(dirname(path))).toEqual([MACHINE_STORE_FILE])
+    })
+
+    it('waits a bounded time for a lock that a live process holds, then says so, and breaks nothing', async () => {
+      mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
+      const lock = join(dirname(path), MACHINE_STORE_LOCK)
+      writeFileSync(lock, `${process.pid}:somebody-else`, { mode: 0o600 })
+      const error = await updateMachineLocal(path, 'mac-mini', () => ({ ssh: ALIAS }), { waitMs: 150 }).catch((caught: Error) => caught)
+      expect(error).toBeInstanceOf(MachineStoreError)
+      expect((error as Error).message).toMatch(/locked by another command/)
+      expect(readFileSync(lock, 'utf8')).toBe(`${process.pid}:somebody-else`)
+      expect(() => statSync(path)).toThrow()
+    })
   })
 
   describe('the address of a site', () => {
@@ -286,6 +400,48 @@ describe('the clone-local store of the machines (#1420)', () => {
       await writeMachineStore(path, store({ 'mac-mini': { ssh: ALIAS, analysis: kept } }))
       const reading = await readMachineStore(path)
       expect(reading.ok && reading.store.machines['mac-mini'].analysis).toEqual(kept)
+    })
+
+    it('keeps what the machine measured of its own size, for a cap to be checked against: cores, total memory and the disk of the home directory', async () => {
+      const { factory } = countingFactory(fakeMachine('linux-vps'))
+      const outcome = await analyzeMachine({ consent: { given: true, by: 'flag' }, runner: factory, nonce: () => NONCE })
+      if (outcome.status !== 'done' && outcome.status !== 'interrupted') throw new Error('the analysis did not run')
+      const kept = storedAnalysisOf(outcome, new Date('2026-12-22T10:00:00Z'))
+      expect(kept.capacity).toEqual({ cores: 4, memoryGb: 7.77, diskGb: 78.24 })
+      await writeMachineStore(path, store({ 'mac-mini': { ssh: ALIAS, analysis: kept } }))
+      const reading = await readMachineStore(path)
+      expect(reading.ok && reading.store.machines['mac-mini'].analysis?.capacity).toEqual({ cores: 4, memoryGb: 7.77, diskGb: 78.24 })
+    })
+
+    it('reads an analysis kept before the capacity was, as one whose capacity is not known', async () => {
+      const { factory } = countingFactory(fakeMachine('linux-vps'))
+      const outcome = await analyzeMachine({ consent: { given: true, by: 'flag' }, runner: factory, nonce: () => NONCE })
+      if (outcome.status !== 'done' && outcome.status !== 'interrupted') throw new Error('the analysis did not run')
+      const older: Partial<StoredAnalysis> = { ...storedAnalysisOf(outcome, new Date('2026-12-22T10:00:00Z')) }
+      delete older.capacity
+      mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
+      writeFileSync(path, JSON.stringify({ v: 1, machines: { 'mac-mini': { ssh: ALIAS, analysis: older } } }), { mode: 0o600 })
+      const reading = await readMachineStore(path)
+      expect(reading.ok && reading.store.machines['mac-mini'].analysis?.capacity).toEqual({ cores: null, memoryGb: null, diskGb: null })
+    })
+
+    it.each([
+      ['a negative number of cores', { cores: -1, memoryGb: 4, diskGb: 40 }],
+      ['a fraction of a core', { cores: 1.5, memoryGb: 4, diskGb: 40 }],
+      ['more cores than any machine has', { cores: 100000, memoryGb: 4, diskGb: 40 }],
+      ['a memory that is not a number', { cores: 4, memoryGb: '4', diskGb: 40 }],
+      ['a disk of zero', { cores: 4, memoryGb: 4, diskGb: 0 }],
+      ['a key this release does not list', { cores: 4, memoryGb: 4, diskGb: 40, address: 'x' }],
+      ['a missing key', { cores: 4, memoryGb: 4 }],
+      ['a capacity that is not an object', 4]
+    ])('refuses a capacity with %s', async (_name, capacity) => {
+      const { factory } = countingFactory(fakeMachine('linux-vps'))
+      const outcome = await analyzeMachine({ consent: { given: true, by: 'flag' }, runner: factory, nonce: () => NONCE })
+      if (outcome.status !== 'done' && outcome.status !== 'interrupted') throw new Error('the analysis did not run')
+      const analysis = { ...storedAnalysisOf(outcome, new Date('2026-12-22T10:00:00Z')), capacity }
+      mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
+      writeFileSync(path, JSON.stringify({ v: 1, machines: { 'mac-mini': { ssh: ALIAS, analysis } } }), { mode: 0o600 })
+      expect((await readMachineStore(path)).ok).toBe(false)
     })
 
     it('keeps no proposal for a machine that looks like shared hosting', async () => {

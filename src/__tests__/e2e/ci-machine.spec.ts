@@ -49,7 +49,7 @@ describe('sf ci machine through the compiled CLI (#1420)', () => {
   const manifest = () => readFileSync(join(project, '.saasfoundry.json'), 'utf8')
   const storePath = () => {
     const gitDir = spawnSync('git', ['rev-parse', '--git-common-dir'], { cwd: project, encoding: 'utf8', env: sandboxGitEnv() }).stdout.trim()
-    return join(project, gitDir, 'saasfoundry', 'ci-machines.json')
+    return join(project, gitDir, 'saasfoundry', 'ci-machines', 'machines.json')
   }
   const everythingSaid = (run: { stdout: string; stderr: string }) => `${run.stdout}\n${run.stderr}`
 

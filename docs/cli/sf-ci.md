@@ -381,9 +381,10 @@ machine; the first time, it is passed once, and the clone remembers it for that 
   sample. Nothing is installed, written or started on the machine; the machine records the SSH login in its own logs. It asks for no password (it uses the login your SSH agent and configuration
   already give), and a host key it does not know ends the session instead of being accepted: connect once by hand first.
 - **What the machine answers is data.** Control and bidirectional characters are removed before anything is printed, and the text is never run, never followed, and never decides a consent or a limit.
-- **The alias and the result stay on your computer.** They are kept in `saasfoundry/ci-machines.json` of the Git directory of the clone, outside version control, readable only by you (mode `0600`, in
-  a folder `0700`), shared by the worktrees of the clone, and the file is refused if it is a link or readable by others. The alias is never printed, never recorded in `.saasfoundry.json` and never put
-  in an error. `analyze` writes nothing else: the manifest is unchanged.
+- **The alias and the result stay on your computer.** They are kept in `saasfoundry/ci-machines/machines.json` of the Git directory of the clone, outside version control, readable only by you (mode
+  `0600`, in a folder of their own created `0700`: the `saasfoundry` folder above it is shared with other features, and its mode is left as it is), shared by the worktrees of the clone, and the file
+  is refused if it is a link or readable by others. Commands that run at the same time (several `analyze` for several machines) take turns on a lock, so none of them drops the work of another. The
+  alias is never printed, never recorded in `.saasfoundry.json` and never put in an error. `analyze` writes nothing else: the manifest is unchanged.
 - **The report stays on your computer too.** It describes a machine that may serve other people, so it goes into no ticket, no pull request, no commit and no SRS page. A machine that looks like shared
   web hosting is said so first: its terms very likely forbid CI.
 

@@ -7,7 +7,7 @@ import { analyzeMachine } from '../../../ci/machine/analysis'
 import { runMachineAnalysis } from '../../../ci/machine/analyze-run'
 import { runMachineCommit } from '../../../ci/machine/commit'
 import { DEFAULT_INTERVAL_SECONDS, DEFAULT_WINDOW_MINUTES, MAX_WINDOW_MINUTES, MIN_WINDOW_MINUTES } from '../../../ci/machine/sampling'
-import { MACHINE_STORE_FILE, machineStorePath, storedAnalysisOf, updateMachineLocal } from '../../../ci/machine/store'
+import { MACHINE_STORE_DIR, MACHINE_STORE_FILE, machineStorePath, storedAnalysisOf, updateMachineLocal } from '../../../ci/machine/store'
 import { reportSandbox, withoutGitEnv } from '../../helpers/report-sandbox'
 import { fakeMachine, NONCE } from '../ci-machine/fake-machine'
 
@@ -143,7 +143,7 @@ describe('sf ci machine in the documentation (#1420)', () => {
 
     it('states where the alias and the result are kept, and how: the file, its modes, and that the manifest never holds it', () => {
       const text = flat(section())
-      expect(text).toContain(`saasfoundry/${MACHINE_STORE_FILE}`)
+      expect(text).toContain(`saasfoundry/${MACHINE_STORE_DIR}/${MACHINE_STORE_FILE}`)
       expect(text).toContain('`0600`')
       expect(text).toContain('`0700`')
       expect(text).toContain('`--ssh`')

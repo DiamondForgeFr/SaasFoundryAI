@@ -4,6 +4,7 @@ import type { ChildProcess } from 'node:child_process'
 import { readCiResources } from '../../../ci/resources'
 import {
   analyzeMachine,
+  capacityOf,
   CORE_MARGIN,
   LENT_SHARE,
   MIN_LOAD_THRESHOLD,
@@ -475,6 +476,49 @@ describe('a run that ends early keeps what it read', () => {
     expect(report.load?.perCore).toBeNull()
     expect(report.proposal?.maxLoadPerCore).toBeNull()
     expect(report.notRead.map((entry) => entry.id)).toContain('nproc')
+  })
+})
+
+// What a machine says about its own size is data, and it may be false: a count that is larger than what the machine also says it has, or that no machine
+// has, must never become a cap (#1420, a review of the first slice found a proposal of 74999 cores from `nproc` 100000 beside `nproc --all` 4).
+describe('the size a machine says it has', () => {
+  const coresOf = async (nproc: string | null, all: string | null) =>
+    reportOf((await run('linux-vps', { overrides: { nproc: nproc === null ? null : { text: `${nproc}\n` }, 'nproc-all': all === null ? null : { text: `${all}\n` } } })).outcome)
+
+  it('takes the smaller of the usable and the installed count, so that a count the machine inflates sets no cap above what it has', async () => {
+    const report = await coresOf('64', '4')
+    expect(report.cores).toEqual({ usable: 64, installed: 4 })
+    expect(report.proposal?.maxCores).toBeLessThanOrEqual(4)
+    expect(capacityOf(report).cores).toBe(4)
+  })
+
+  it('takes the usable count when it is the smaller one, as a container that is limited to fewer cores than the host has', async () => {
+    const report = await coresOf('2', '16')
+    expect(capacityOf(report).cores).toBe(2)
+    expect(report.proposal?.maxCores ?? 0).toBeLessThanOrEqual(2)
+  })
+
+  it('does not read a count that no machine has, and falls back on the other one', async () => {
+    const report = await coresOf('100000', '4')
+    expect(report.cores).toEqual({ usable: null, installed: 4 })
+    expect(report.proposal?.maxCores).toBeLessThanOrEqual(4)
+    expect(capacityOf(report).cores).toBe(4)
+    const both = await coresOf('100000', '100000')
+    expect(both.cores).toEqual({ usable: null, installed: null })
+    expect(both.proposal?.maxCores).toBeNull()
+    expect(capacityOf(both).cores).toBeNull()
+  })
+
+  it('states the capacity of the machine as what it measured: the cores, the total memory and the size of the disk the home directory is on', async () => {
+    const report = reportOf((await run('linux-vps')).outcome)
+    expect(capacityOf(report)).toEqual({ cores: 4, memoryGb: report.memory?.totalGb, diskGb: report.disks.find((disk) => disk.where === 'home')?.sizeGb })
+    expect(capacityOf(report).memoryGb).toBeGreaterThan(7)
+    expect(capacityOf(report).diskGb).toBeGreaterThan(70)
+  })
+
+  it('states no capacity for what it did not read', async () => {
+    const report = reportOf((await run('linux-vps', { overrides: { nproc: null, 'nproc-all': null, meminfo: null, disk: null } })).outcome)
+    expect(capacityOf(report)).toEqual({ cores: null, memoryGb: null, diskGb: null })
   })
 })
 

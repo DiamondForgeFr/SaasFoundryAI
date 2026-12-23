@@ -167,13 +167,41 @@ export async function analyzeMachine(options: AnalyzeOptions): Promise<AnalysisO
   return { status: ended || report.load?.interrupted === true ? 'interrupted' : 'done', report }
 }
 
+/**
+ * The most logical cores a count is read for. What a machine says about its own size is data, and a count past this is not one any machine has (the Linux
+ * kernel itself is built for at most 8192): it is not read, so that it can never become a cap.
+ */
+export const MAX_CORES = 8192
+
+/**
+ * The cores the analysis works with. A machine that says two counts that differ (`nproc` and `nproc --all`) is believed on the smaller one: a cap is a
+ * promise to stay under what the machine has, and the count that is too large cannot be checked.
+ */
+export function coreCount(usable: number | null, installed: number | null): number | null {
+  if (usable !== null && installed !== null) return Math.min(usable, installed)
+  return usable ?? installed
+}
+
+/** What the machine has, as it measured it: the cores, the total memory and the size of the disk the home directory is on. `null` for what was not read. */
+export interface MachineCapacity {
+  cores: number | null
+  memoryGb: number | null
+  diskGb: number | null
+}
+
+/** The capacity of the machine of a report: what no cap of its commitment may exceed. */
+export function capacityOf(report: Pick<AnalysisReport, 'cores' | 'memory' | 'disks'>): MachineCapacity {
+  const disk = report.disks.find((entry) => entry.where === 'home') ?? report.disks.find((entry) => entry.where === 'root')
+  return { cores: coreCount(report.cores.usable, report.cores.installed), memoryGb: report.memory?.totalGb ?? null, diskGb: disk?.sizeGb ?? null }
+}
+
 /** Reads the frames of the second session into the report. A reading that does not hold is `null` or absent, never a guess. */
 export function buildReport(platform: ProbePlatform, identity: Identity, frames: readonly Frame[], plan: SamplingPlan): AnalysisReport {
   const frame = (id: string) => frameOf(frames, id)
 
-  const usable = platform === 'linux' ? parseCount(frame('nproc')) : parseCount(frame('cores'))
-  const installed = platform === 'linux' ? parseCount(frame('nproc-all')) : usable
-  const cores = usable ?? installed
+  const usable = platform === 'linux' ? parseCount(frame('nproc'), MAX_CORES) : parseCount(frame('cores'), MAX_CORES)
+  const installed = platform === 'linux' ? parseCount(frame('nproc-all'), MAX_CORES) : usable
+  const cores = coreCount(usable, installed)
   const memory = platform === 'linux' ? parseMeminfo(frame('meminfo')) : parseMacMemory(frame('memsize'), frame('vmstat'))
   const disks = parseDisks(frame('disk'))
 
