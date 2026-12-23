@@ -1,10 +1,11 @@
-import { spawn as nodeSpawn, spawnSync } from 'node:child_process'
+import { spawn as nodeSpawn } from 'node:child_process'
 import type { ChildProcess } from 'node:child_process'
 import { EventEmitter } from 'node:events'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
+import { spawnSync } from '../../helpers/bounded-child'
 import { factsScript, identifyScript } from '../../../ci/machine/probes'
 import {
   classifyStderr,
