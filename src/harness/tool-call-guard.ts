@@ -34,6 +34,7 @@ export type GuardRule =
   | 'ci-generate'
   | 'ci-machine-analyze'
   | 'ci-machine-commit'
+  | 'ci-machine-join'
   | 'queue-limit'
   | 'full-test-run'
   | 'ready-pr'
@@ -619,16 +620,27 @@ function ciGenerate(command: SimpleCommand): Finding | undefined {
  * other people), the second is a commitment that is the owner's to give, so a delegated agent never runs either for real. `--dry-run` prints what the command
  * would do and connects to nothing and writes nothing, so it stays allowed, as for the placement and the definitions: it is how an agent finds out what the
  * command would do, and what it shows the developer. Reading the help writes nothing either.
+ *
+ * `sf ci machine join` (#1420) is the third: it records how the machine joins the CI (`via`), which decides what runs on it and what the pull-request-ready gate
+ * reads, and for a runner it renders the kit that registers the machine with GitHub. It runs nothing on the machine and never sees a token, but the validation
+ * is the developer's, and a self-hosted runner of a repository is one of the largest decisions a project makes about its CI. `--dry-run` renders the kit and
+ * writes nothing, so it stays allowed: it is how an agent shows the developer what they would run.
  */
+const CI_MACHINE_RULES = new Map<string, HatchRule>([
+  ['analyze', 'ci-machine-analyze'],
+  ['commit', 'ci-machine-commit'],
+  ['join', 'ci-machine-join']
+])
+
 function ciMachine(command: SimpleCommand): Finding | undefined {
   const { words } = command
   const spoken = commandWords(words)
   for (let n = 0; n + 2 < spoken.length; n++) {
     if (spoken[n].word !== 'ci' || spoken[n + 1].word !== 'machine') continue
-    const verb = spoken[n + 2].word
-    if (verb !== 'analyze' && verb !== 'commit') continue
+    const rule = CI_MACHINE_RULES.get(spoken[n + 2].word)
+    if (rule === undefined) continue
     const rest = words.slice(spoken[n + 2].index + 1)
-    return hasDryRun(rest) || asksForHelp(beforeDashes(rest)) ? undefined : { rule: verb === 'analyze' ? 'ci-machine-analyze' : 'ci-machine-commit' }
+    return hasDryRun(rest) || asksForHelp(beforeDashes(rest)) ? undefined : { rule }
   }
   return undefined
 }
@@ -915,6 +927,8 @@ function reasonFor(finding: Finding, host: GuardHost): string {
       return `${HEAD} a delegated agent never connects to a machine the developer lends: sf ci machine analyze logs in over SSH to read it, which needs the developer's own consent to the exact commands it runs, and what it finds describes a machine that may serve other people. Stop, show the commands (sf ci machine analyze <label> --dry-run prints the commands and connects to nothing) to the developer and ask. If they consent, ${developerPath(host)}.`
     case 'ci-machine-commit':
       return `${HEAD} a delegated agent never records what is committed of a machine: sf ci machine commit writes the caps, the windows and the sites to protect of a machine that is not the project's into the manifest, and what a machine's owner gives is theirs to say. Stop, show the machine and what it changes (sf ci machine commit <label> --dry-run prints it and writes nothing) to the developer and ask. If they decide, ${developerPath(host)}.`
+    case 'ci-machine-join':
+      return `${HEAD} a delegated agent never joins a machine to the CI: sf ci machine join records how a machine the developer lends takes part (as a GitHub self-hosted runner, or driven by an executor), which decides what runs on it and what the pull-request-ready gate reads, and for a runner it renders the kit that registers the machine with GitHub, which is run on that machine by the developer and never by the agent. A registration token is never an argument of it and an agent never sees one. Stop, show the change and the kit (sf ci machine join <label> --as runner --dry-run prints them and records nothing) to the developer and ask. If they decide, ${developerPath(host)}.`
     case 'queue-limit':
       return `${HEAD} a delegated agent never changes the limit of full test runs at once (sf ci queue limit): how many the computer takes is the developer's to say, and the queue holds the agent to it. Stop, and if the runs wait too long, report it (sf ci queue status shows who holds the slots) and ask the developer. If they decide, ${developerPath(host)}.`
     case 'full-test-run': {

@@ -134,8 +134,10 @@ export const HARNESS_ASK_COMMANDS: readonly string[] = [
   // The guard hook refuses a real run to a delegated agent and lets `--dry-run` through (`tool-call-guard.ts`).
   ...LINE_ENTRY_POINTS.map((entry) => `Bash(${entry} ci generate*)`),
   // A machine the developer lends (#1420): `sf ci machine analyze` logs in to it over SSH and `sf ci machine commit` records what its owner commits of it, so
-  // each asks on the same terms, whatever its flags. The guard hook refuses a real run of either to a delegated agent and lets `--dry-run` through.
-  ...LINE_ENTRY_POINTS.flatMap((entry) => [`Bash(${entry} ci machine analyze*)`, `Bash(${entry} ci machine commit*)`])
+  // each asks on the same terms, whatever its flags. `sf ci machine join` records how the machine joins the CI and renders the kit that registers it as a
+  // runner (it connects to nothing and never sees a token), and asks the same way. The guard hook refuses a real run of the three to a delegated agent and
+  // lets `--dry-run` through.
+  ...LINE_ENTRY_POINTS.flatMap((entry) => [`Bash(${entry} ci machine analyze*)`, `Bash(${entry} ci machine commit*)`, `Bash(${entry} ci machine join*)`])
 ]
 
 /**
