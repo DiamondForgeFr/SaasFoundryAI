@@ -22,7 +22,8 @@ import {
 import { checkMachineLabel, openMachineStore } from './command-support'
 import { machineChangeJson, machineChangeLines, machineChangePreview, type MachineChange } from './change-preview'
 import { sharedHostingStatement } from './hosting'
-import { MachineStoreError, checkSiteUrl, machineKey, machineLocalOf, updateMachineLocal, type StoredAnalysis } from './store'
+import { CAP_FIELDS, analysisFacts, checkCaps, fieldSources, notCheckedLines, provenanceLines, type CapField, type CapSetting, type Provenance } from './provenance'
+import { MachineStoreError, checkSiteUrl, machineKey, machineLocalOf, siteUrlOf, updateMachineLocal, type StoredAnalysis } from './store'
 
 /**
  * `sf ci machine commit <label>` (#1420, FR-CIP-006, AC-3): records what the developer commits of a lent machine, under its label, in
@@ -37,9 +38,15 @@ import { MachineStoreError, checkSiteUrl, machineKey, machineLocalOf, updateMach
  * ever written to the manifest, printed or put in an error: the value is refused before anything is written, and the refusal names the flag, not the value.
  *
  * **Where the values come from.** For each key of the commitment: what the manifest already records, then what the last analysis proposed
- * (`--from-analysis`), then the flags: the last one wins. A proposal is a proposal: it is shown like any other value and recorded only after the
- * validation. A machine whose last analysis says shared hosting is not recorded before the developer says that the terms of its host allow CI jobs
- * (`--terms-allow-ci`): the preview is printed, then the command refuses (exit 2) with the statement.
+ * (`--from-analysis`), then the flags, then `--clear`: the last one wins. A proposal is a proposal: it is shown like any other value, with where each
+ * value comes from, and recorded only after the validation. A key goes away only through `--clear <key>`, shown in the preview like any other change: a
+ * value that is not given is kept, never dropped. A machine whose last analysis says shared hosting is not recorded before the developer says that the
+ * terms of its host allow CI jobs (`--terms-allow-ci`): that is the first thing checked, before any preview or proposal, and the command refuses (exit 2)
+ * with the statement.
+ *
+ * **The caps are held against the machine.** What a machine says about its size is data, and a cap is a promise to stay under what the machine has: a cap
+ * that this run sets (a flag, or the proposal) and that is above what the last analysis measured is refused (exit 1) with the capacity named. With no
+ * analysis to compare to, the cap is let through and the preview says it was not checked.
  *
  * The placement is not written: the constraints place the kinds of work from what the manifest declares, so a machine that is trusted or of the right
  * platform can move a kind. The preview says which kinds; `sf ci policy set` records a placement.
@@ -66,6 +73,8 @@ export interface MachineCommitOptions {
   siteUrl?: string[]
   /** The developer says that the terms of the host of a machine that looks like shared hosting allow CI jobs. Not recorded. */
   termsAllowCi?: boolean
+  /** `max-cores`, repeatable: a key of the commitment to remove. The one way a recorded value goes away. */
+  clear?: string[]
   yes?: boolean
   dryRun?: boolean
   json?: boolean
@@ -78,6 +87,8 @@ export interface MachineCommitDeps {
   out(text: string): void
   /** The platform of this computer, which a kind that runs here is placed against. Absent: what Node reports. */
   localPlatform?: LocalPlatform
+  /** The date now, for the age of an analysis. Absent: the clock. */
+  now?(): Date
 }
 
 export type MachineCommitOutcome = 'written' | 'unchanged' | 'previewed' | 'declined'
@@ -156,18 +167,35 @@ function siteOf(text: string): { label: string; url: string } {
   return { label, url: checked.url }
 }
 
+/** What `--clear` takes: the word the developer types, the key of the commitment it removes, and the flag that would set that key (it cannot be given too). */
+const CLEARABLE: Readonly<Record<string, { key: keyof CiCommitment; flag: string }>> = {
+  'max-cores': { key: 'maxCores', flag: '--max-cores' },
+  'max-memory-gb': { key: 'maxMemoryGb', flag: '--max-memory-gb' },
+  'max-disk-gb': { key: 'maxDiskGb', flag: '--max-disk-gb' },
+  'max-load-per-core': { key: 'maxLoadPerCore', flag: '--max-load-per-core' },
+  timezone: { key: 'timezone', flag: '--timezone' },
+  windows: { key: 'windows', flag: '--window' },
+  protect: { key: 'protect', flag: '--protect' },
+  'low-priority': { key: 'lowPriority', flag: '--low-priority or --no-low-priority' }
+}
+
+/** Whether an object has a key of its own: a word typed by the developer may be the name of a property of every object (`constructor`). */
+const hasOwn = (object: object, key: string): boolean => Object.prototype.hasOwnProperty.call(object, key)
+
 interface Flags {
   platform?: CiPlatform
   arch?: CiArch
   trusted?: boolean
   /** The keys of the commitment the flags name, as given. */
   commitment: CiCommitment
-  /** The address of each protected site, by label in lower case. */
+  /** The keys of the commitment that `--clear` removes. */
+  clear: Set<string>
+  /** The address of each protected site, by label in lower case. It has no prototype: a site named `constructor` is a site, not a property of every object. */
   sites: Record<string, string>
 }
 
 function parseFlags(options: MachineCommitOptions): Flags {
-  const flags: Flags = { commitment: {}, sites: {} }
+  const flags: Flags = { commitment: {}, clear: new Set(), sites: Object.create(null) as Record<string, string> }
   if (options.platform !== undefined) {
     if (!(CI_PLATFORMS as readonly string[]).includes(options.platform)) throw bad('--platform does not hold.', `--platform takes ${CI_PLATFORMS.join(', ')}.`)
     flags.platform = options.platform as CiPlatform
@@ -200,15 +228,25 @@ function parseFlags(options: MachineCommitOptions): Flags {
     const site = siteOf(text)
     flags.sites[machineKey(site.label)] = site.url
   }
+  for (const name of options.clear ?? []) {
+    if (!hasOwn(CLEARABLE, name)) throw bad('--clear does not hold.', `--clear takes one of ${Object.keys(CLEARABLE).join(', ')}; repeat it for several.`)
+    const { key, flag } = CLEARABLE[name]
+    if (flags.commitment[key] !== undefined) throw bad(`--clear ${name} and ${flag} cannot be given together.`, `Either remove ${name} from the commitment, or give it a value: not both.`)
+    flags.clear.add(key)
+  }
   return flags
 }
 
 // ── the commitment ─────────────────────────────────────────────────────────
 
-/** The commitment with the keys of `over` laid over the ones of `under`, key by key, in the order of the manifest. Empty: `undefined`. */
-function layer(under: CiCommitment | undefined, ...over: Array<CiCommitment | undefined>): CiCommitment | undefined {
+/**
+ * The commitment with the keys of `over` laid over the ones of `under`, key by key, in the order of the manifest, then the keys of `clear` taken away: the
+ * one way a key goes. Empty: `undefined`.
+ */
+function layer(under: CiCommitment | undefined, over: Array<CiCommitment | undefined>, clear: ReadonlySet<string>): CiCommitment | undefined {
   const merged: Record<string, unknown> = { ...under }
   for (const commitment of over) Object.assign(merged, commitment)
+  for (const key of clear) delete merged[key]
   const ordered: Record<string, unknown> = {}
   for (const key of CI_COMMITMENT_KEYS) if (merged[key] !== undefined) ordered[key] = merged[key]
   return Object.keys(ordered).length === 0 ? undefined : (ordered as CiCommitment)
@@ -233,6 +271,19 @@ export async function runMachineCommit(params: { root: string; label: string; op
   // the store is read before the manifest is touched: a store that does not hold stops the command with everything as it was
   const { path: storePath, store } = await openMachineStore(root)
   const local = machineLocalOf(store, label)
+
+  // the terms of a host that looks like shared hosting come first: before a preview, before a proposal is read, whatever the other flags say. A machine
+  // that cannot be recorded until its terms allow CI jobs is not shown as one that can, and the only next step is the one that says so (L4 of the review)
+  const terms = local?.analysis?.hosting.verdict === 'shared-hosting' && options.termsAllowCi !== true ? sharedHostingStatement(local.analysis.hosting.signals) : undefined
+  if (terms !== undefined) {
+    if (options.json) deps.out(JSON.stringify({ machineVersion: MACHINE_VERSION, label, written: false, refused: true, terms: { required: true, statement: terms } }, null, 2))
+    throw new CiPlacementError(
+      `not written: ${terms}`,
+      2,
+      'Read the terms of your host. When they allow CI jobs, run it again with --terms-allow-ci (that is your statement, and it is not recorded). An agent asks the developer first.'
+    )
+  }
+  const now = (deps.now ?? (() => new Date()))()
 
   const manifest = await readProjectManifest(root)
   const current = isObject(manifest) ? manifest.ci : undefined
@@ -261,10 +312,23 @@ export async function runMachineCommit(params: { root: string; label: string; op
     if (analysis === undefined) {
       throw bad('no analysis of this machine is kept in this clone.', 'Run sf ci machine analyze <label> first (it asks for your consent), or give the values with the flags.')
     }
+    // a run that ended early read part of the machine: its proposal rests on part of the readings, and is not offered for recording
+    if (analysis.status === 'interrupted') {
+      throw bad(
+        'the last analysis of this machine was interrupted before it finished, so its proposal rests on part of the readings.',
+        `Run sf ci machine analyze ${label} again, or give the values yourself with the flags (without --from-analysis).`
+      )
+    }
     if (analysis.proposal === null) {
       throw bad(
-        'the last analysis of this machine proposed no commitment: the terms of the host must allow CI jobs first, and only you can establish that with the provider.',
-        'Give the caps yourself with the flags (--max-cores, --max-memory-gb, --max-disk-gb, --window), and say --terms-allow-ci once the terms allow it.'
+        'the last analysis of this machine proposed no commitment: nothing is measured on a machine that looks like shared hosting that a cap could rest on, whatever its terms allow.',
+        'Give the caps yourself with the flags (--max-cores, --max-memory-gb, --max-disk-gb, --window), without --from-analysis.'
+      )
+    }
+    if (flags.platform !== undefined && flags.platform !== analysis.platform) {
+      throw bad(
+        `the platform of the last analysis (${analysis.platform}) is not the one passed with --platform (${flags.platform}).`,
+        'Analyse the machine you mean, or give the values with the flags, without --from-analysis.'
       )
     }
     if (existing !== undefined && flags.platform === undefined && existing.platform !== analysis.platform) {
@@ -277,7 +341,8 @@ export async function runMachineCommit(params: { root: string; label: string; op
     throw bad('a new machine needs its platform.', `Pass --platform (${CI_PLATFORMS.join(', ')}), or analyse the machine first and pass --from-analysis.`)
   }
   const arch = flags.arch ?? existing?.arch ?? (analysis !== undefined && analysis.platform === platform ? (analysis.arch ?? undefined) : undefined)
-  const commitment = layer(existing?.commitment, analysis?.proposal?.commitment, flags.commitment)
+  const proposal = analysis?.proposal?.commitment
+  const commitment = layer(existing?.commitment, [proposal, flags.commitment], flags.clear)
   const candidate: CiMachine = {
     label: existing?.label ?? label,
     platform,
@@ -300,6 +365,23 @@ export async function runMachineCommit(params: { root: string; label: string; op
     )
   }
 
+  // where each value comes from, and the caps held against what the last analysis measured, before anything is shown: a cap above the machine is refused
+  const passed = new Set<string>(Object.keys(flags.commitment))
+  if (flags.platform !== undefined || flags.arch !== undefined) passed.add('platform')
+  if (flags.trusted !== undefined) passed.add('trusted')
+  const proposed = new Set<string>(Object.keys(proposal ?? {}))
+  if (analysis !== undefined && flags.platform === undefined && flags.arch === undefined) proposed.add('platform')
+  const sources = fieldSources({ existing, next, passed, proposed, cleared: flags.clear, windowIsDefault: analysis?.proposal?.window === 'default' })
+  const settings: Partial<Record<CapField, CapSetting>> = {}
+  for (const { field, source } of sources) {
+    const cap = CAP_FIELDS.find((candidate) => candidate === field)
+    const value = cap === undefined ? undefined : next.commitment?.[cap]
+    if (cap !== undefined && value !== undefined && (source === 'passed' || source === 'proposed')) settings[cap] = { value, by: source === 'passed' ? 'flag' : 'proposal' }
+  }
+  const caps = checkCaps({ settings, analysis: local?.analysis, platform: next.platform, label })
+  if (caps.refusal !== undefined) throw bad(caps.refusal.message, caps.refusal.remediation)
+  const provenance: Provenance = { analysis: analysis === undefined ? null : analysisFacts(analysis, now), fields: sources, capacity: caps.facts }
+
   const nextBlock = ciBlockWithMachine(current, label, next as unknown as Record<string, unknown>)
   const before = readCiPlacement(manifest, { context })
   const after = readCiPlacement({ ...(manifest as Record<string, unknown>), ci: nextBlock }, { context })
@@ -311,13 +393,20 @@ export async function runMachineCommit(params: { root: string; label: string; op
   if (stray.length > 0) {
     throw bad(`--site-url names a site that is not protected: ${stray.join(', ')}.`, 'Protect the site first with --protect <label>:<ms>, or give the address of a site that is.')
   }
-  const keptSites = Object.fromEntries(Object.entries(flags.sites).filter(([site, url]) => local?.sites?.[site] !== url))
-  const missingSites = protectedSites.filter((site) => flags.sites[site] === undefined && local?.sites?.[site] === undefined)
+  const keptSites = Object.fromEntries(Object.entries(flags.sites).filter(([site, url]) => siteUrlOf(local, site) !== url))
+  const missingSites = protectedSites.filter((site) => flags.sites[site] === undefined && siteUrlOf(local, site) === undefined)
   const manifestUnchanged = isDeepStrictEqual(nextBlock, current)
   const unchanged = manifestUnchanged && Object.keys(keptSites).length === 0
 
-  const termsAsked = local?.analysis?.hosting.verdict === 'shared-hosting' && options.termsAllowCi !== true
-  const statement = local?.analysis === undefined ? undefined : sharedHostingStatement(local.analysis.hosting.signals)
+  // what `--clear` did, or could not do: said in words, never left to be read between the lines of the change
+  const notes: string[] = []
+  for (const [word, { key }] of Object.entries(CLEARABLE)) {
+    if (flags.clear.has(key) && sources.find((entry) => entry.field === key)?.replaces === null) notes.push(`Nothing to clear for ${word}: no value is recorded for it.`)
+  }
+  const addresses = Object.keys(local?.sites ?? {})
+  if (flags.clear.has('protect') && addresses.length > 0) {
+    notes.push(`The addresses kept in this clone for ${addresses.join(', ')} stay there (they are never in the manifest): they are used again if the site is protected again.`)
+  }
 
   const kept = Object.keys(keptSites).map((site) => `site:${site}`)
   const show = (written: boolean, flagsOfRun: { refused?: boolean; unchanged?: boolean } = {}) => {
@@ -328,10 +417,11 @@ export async function runMachineCommit(params: { root: string; label: string; op
           machineVersion: MACHINE_VERSION,
           label: next.label,
           change: machineChangeJson(change),
+          provenance,
           written,
           ...(flagsOfRun.unchanged ? { unchanged: true } : {}),
           ...(flagsOfRun.refused ? { refused: true } : {}),
-          ...(termsAsked && statement !== undefined ? { terms: { required: true, statement } } : {}),
+          ...(notes.length > 0 ? { notes } : {}),
           local: { kept, missingSites }
         },
         null,
@@ -342,13 +432,17 @@ export async function runMachineCommit(params: { root: string; label: string; op
 
   if (unchanged) {
     if (options.json) show(false, { unchanged: true })
-    else deps.out(machineChangeLines(change).join('\n'))
+    else deps.out([...machineChangeLines(change), ...notes.flatMap((note) => ['', note])].join('\n'))
     return 'unchanged'
   }
 
   if (!options.json) {
     const lines = machineChangeLines(change)
-    if (kept.length > 0) lines.push('', `Kept in this clone only, never in the manifest: the address of ${Object.keys(keptSites).join(', ')}.`)
+    const where = provenanceLines(provenance, next)
+    if (where.length > 0) lines.push('', ...where)
+    for (const line of notCheckedLines(provenance.capacity)) lines.push('', line)
+    for (const note of notes) lines.push('', note)
+    if (kept.length > 0) lines.push('', `${options.dryRun ? 'Would keep' : 'Will keep'} in this clone only, never in the manifest: the address of ${Object.keys(keptSites).join(', ')}.`)
     if (missingSites.length > 0)
       lines.push(
         '',
@@ -356,15 +450,6 @@ export async function runMachineCommit(params: { root: string; label: string; op
       )
     lines.push('', manifestUnchanged ? 'Writes nothing in .saasfoundry.json.' : 'Writes this machine in ci.resources.machines of .saasfoundry.json, and nothing else of it.')
     deps.out(lines.join('\n'))
-  }
-
-  if (termsAsked && statement !== undefined) {
-    show(false, { refused: true })
-    throw new CiPlacementError(
-      `not written: ${statement}`,
-      2,
-      'Read the terms of your host. When they allow CI jobs, run it again with --terms-allow-ci (that is your statement, and it is not recorded). An agent asks the developer first.'
-    )
   }
 
   if (options.dryRun) {

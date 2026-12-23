@@ -6,8 +6,9 @@ import { runMachineCommit, type MachineCommitDeps, type MachineCommitOptions } f
 import { sharedHostingStatement } from '../../../ci/machine/hosting'
 import { machineStorePath, readMachineStore, storedAnalysisOf, updateMachineLocal, type StoredAnalysis } from '../../../ci/machine/store'
 import { CiPlacementError } from '../../../ci/placement-record'
+import type { CiWindow } from '../../../types'
 import { reportSandbox, withoutGitEnv, type ReportSandbox } from '../../helpers/report-sandbox'
-import { fakeMachine, NONCE } from './fake-machine'
+import { fakeMachine, NONCE, type FakeMachineOptions } from './fake-machine'
 
 // #1420 (FR-CIP-006, AC-1 to AC-3) — `sf ci machine commit`: records the commitment of a machine under its label, after showing it, and writes nothing
 // the developer did not validate. The manifest holds the label and the commitment; the address of a protected site stays in the store of the clone; an
@@ -20,6 +21,8 @@ const POSIX = process.platform !== 'win32'
 const dayList = (...days: string[]) => days
 const WEEKDAYS = dayList('mon', 'tue', 'wed', 'thu', 'fri')
 const NIGHT = { days: WEEKDAYS, from: '20:00', to: '07:00' }
+/** The same window, typed as the commitment of a stored analysis holds it. */
+const NIGHT_WINDOW = NIGHT as unknown as CiWindow
 
 const machine = (extra: Record<string, unknown> = {}) => ({ label: 'mac-mini', platform: 'macos', arch: 'arm64', trusted: false, ...extra })
 const resources = (machines: unknown[], extra: Record<string, unknown> = {}) => ({ resources: { github: {}, local: {}, machines }, ...extra })
@@ -31,6 +34,8 @@ interface Run {
   answer?: boolean
   /** Runs while the prompt is open, to change the project between the preview and the write. */
   during?: () => void
+  /** The date of the run. Absent: two days after the analyses the specs keep (2026-12-01), so that none of them is old. */
+  now?: Date
 }
 
 describe('runMachineCommit (#1420)', () => {
@@ -61,7 +66,8 @@ describe('runMachineCommit (#1420)', () => {
         return input.answer ?? false
       },
       out: (text) => out.push(text),
-      localPlatform: { platform: 'macos', arch: 'arm64' }
+      localPlatform: { platform: 'macos', arch: 'arm64' },
+      now: () => input.now ?? new Date('2026-12-03T10:00:00.000Z')
     }
     const result = await runMachineCommit({ root, label: input.label ?? 'mac-mini', options: input.options ?? {} }, deps).then(
       (outcome) => ({ outcome, error: undefined as CiPlacementError | undefined }),
@@ -81,12 +87,23 @@ describe('runMachineCommit (#1420)', () => {
   }
 
   /** What `sf ci machine analyze` leaves in the clone for a label: the alias and the summary of an analysis of a synthetic machine. */
-  async function keepAnalysis(root: string, scenario: string, label = 'mac-mini'): Promise<StoredAnalysis> {
-    const outcome = await analyzeMachine({ consent: { given: true, by: 'flag' }, runner: () => fakeMachine(scenario), nonce: () => NONCE })
+  async function keepAnalysis(root: string, scenario: string, label = 'mac-mini', machineOptions?: FakeMachineOptions): Promise<StoredAnalysis> {
+    const outcome = await analyzeMachine({ consent: { given: true, by: 'flag' }, runner: () => fakeMachine(scenario, machineOptions), nonce: () => NONCE })
     if (outcome.status !== 'done' && outcome.status !== 'interrupted') throw new Error('the fixture did not analyse')
     const analysis = storedAnalysisOf(outcome, new Date('2026-12-01T10:00:00.000Z'))
     await updateMachineLocal((await machineStorePath(root)) as string, label, () => ({ ssh: ALIAS, analysis }))
     return analysis
+  }
+
+  /** Changes the analysis the clone kept for a label, as a store of another release, or one that was edited, would hold it. */
+  async function tamper(root: string, change: (analysis: StoredAnalysis) => StoredAnalysis, label = 'mac-mini'): Promise<StoredAnalysis> {
+    let changed: StoredAnalysis | undefined
+    await updateMachineLocal((await machineStorePath(root)) as string, label, (current) => {
+      if (current?.analysis === undefined) throw new Error('no analysis kept')
+      changed = change(current.analysis)
+      return { ...current, analysis: changed }
+    })
+    return changed as StoredAnalysis
   }
 
   describe('a machine recorded from the flags', () => {
@@ -318,7 +335,7 @@ describe('runMachineCommit (#1420)', () => {
   })
 
   describe('a machine that looks like shared hosting', () => {
-    it('shows the commitment, then refuses (exit 2) with the statement, even with --yes, and writes nothing', async () => {
+    it('refuses (exit 2) with the statement, even with --yes, and writes nothing', async () => {
       const root = project()
       const analysis = await keepAnalysis(root, 'shared-cpanel')
       const before = manifestText(root)
@@ -326,8 +343,15 @@ describe('runMachineCommit (#1420)', () => {
       expect(result.error?.exitCode).toBe(2)
       expect(result.error?.message).toContain(sharedHostingStatement(analysis.hosting.signals))
       expect(result.error?.remediation).toMatch(/--terms-allow-ci/)
-      expect(result.out).toContain('Machine mac-mini: new')
       expect(manifestText(root)).toBe(before)
+    })
+
+    // the terms are the first thing said: a machine that cannot be recorded is not shown as one that can (L4 of the review)
+    it('says the terms first: no preview of the machine comes before them, and none comes at all', async () => {
+      const root = project()
+      await keepAnalysis(root, 'shared-cpanel')
+      const result = await run(root, { options: { platform: 'linux', maxCores: '1', yes: true } })
+      expect(result.out).toBe('')
     })
 
     it('refuses a dry run the same way: what an agent shows the developer says it first', async () => {
@@ -335,6 +359,44 @@ describe('runMachineCommit (#1420)', () => {
       await keepAnalysis(root, 'shared-cpanel')
       const result = await run(root, { options: { platform: 'linux', dryRun: true } })
       expect(result.error?.exitCode).toBe(2)
+      expect(result.out).toBe('')
+    })
+
+    it('refuses --from-analysis with the terms and exit 2, not with the missing proposal and exit 1: the next step that was printed works', async () => {
+      const root = project()
+      const analysis = await keepAnalysis(root, 'shared-cpanel')
+      const before = manifestText(root)
+      const result = await run(root, { options: { fromAnalysis: true, yes: true } })
+      expect(result.error?.exitCode).toBe(2)
+      expect(result.error?.message).toContain(sharedHostingStatement(analysis.hosting.signals))
+      expect(result.error?.message).not.toMatch(/proposed no commitment/)
+      expect(result.out).toBe('')
+      expect(manifestText(root)).toBe(before)
+    })
+
+    it('refuses the same way under --json: the JSON says the terms are required, and carries no preview', async () => {
+      const root = project()
+      const analysis = await keepAnalysis(root, 'shared-cpanel')
+      const result = await run(root, { options: { fromAnalysis: true, json: true, yes: true } })
+      expect(result.error?.exitCode).toBe(2)
+      const json = JSON.parse(result.out)
+      expect(json).toEqual({ machineVersion: 1, label: 'mac-mini', written: false, refused: true, terms: { required: true, statement: sharedHostingStatement(analysis.hosting.signals) } })
+    })
+
+    it('checks the terms before the caps against the machine: the terms are the first thing said, whatever else is wrong', async () => {
+      const root = project()
+      await keepAnalysis(root, 'shared-cpanel')
+      const result = await run(root, { options: { platform: 'linux', maxCores: '100', yes: true } })
+      expect(result.error?.exitCode).toBe(2)
+    })
+
+    it('says that nothing is proposed, exit 1, once the terms are said to allow CI, and gives the caps to the developer', async () => {
+      const root = project()
+      await keepAnalysis(root, 'shared-cpanel')
+      const result = await run(root, { options: { fromAnalysis: true, termsAllowCi: true, yes: true } })
+      expect(result.error?.exitCode).toBe(1)
+      expect(result.error?.message).toMatch(/proposed no commitment/)
+      expect(result.error?.remediation).toMatch(/--max-cores/)
     })
 
     it('records the machine once the developer says its terms allow CI jobs', async () => {
@@ -350,6 +412,471 @@ describe('runMachineCommit (#1420)', () => {
       await keepAnalysis(root, 'linux-vps')
       const result = await run(root, { options: { fromAnalysis: true, yes: true } })
       expect(result.error).toBeUndefined()
+    })
+  })
+
+  // What a machine says about its size is data, and a cap is a promise to stay under what the machine has (M2 of the review): a cap above what the last
+  // analysis measured is refused, naming the capacity; with nothing to compare to, it is let through and the preview says it was not checked.
+  describe('the caps held against the machine', () => {
+    const LINUX = { platform: 'linux', yes: true } as const
+
+    it('refuses a number of cores above what the last analysis measured, exit 1, naming the capacity and the date, and writes nothing', async () => {
+      const root = project()
+      const analysis = await keepAnalysis(root, 'linux-vps')
+      const before = manifestText(root)
+      const result = await run(root, { options: { ...LINUX, maxCores: String((analysis.capacity.cores as number) + 1) } })
+      expect(result.error?.exitCode).toBe(1)
+      expect(result.error?.message).toContain(`--max-cores ${(analysis.capacity.cores as number) + 1}`)
+      expect(result.error?.message).toContain(`${analysis.capacity.cores} cores`)
+      expect(result.error?.message).toContain('2026-12-01')
+      expect(result.error?.remediation).toMatch(/sf ci machine analyze mac-mini/)
+      expect(result.out).toBe('')
+      expect(manifestText(root)).toBe(before)
+    })
+
+    it('refuses a memory above, and a disk above, in the same way, each naming its own capacity', async () => {
+      const root = project()
+      const analysis = await keepAnalysis(root, 'linux-vps')
+      const memory = await run(root, { options: { ...LINUX, maxMemoryGb: String(Math.ceil(analysis.capacity.memoryGb as number) + 1) } })
+      expect(memory.error?.exitCode).toBe(1)
+      expect(memory.error?.message).toContain(`${analysis.capacity.memoryGb} GB of memory`)
+      const disk = await run(root, { options: { ...LINUX, maxDiskGb: String(Math.ceil(analysis.capacity.diskGb as number) + 1) } })
+      expect(disk.error?.exitCode).toBe(1)
+      expect(disk.error?.message).toContain(`${analysis.capacity.diskGb} GB of disk`)
+      expect(machinesOf(root)).toEqual([])
+    })
+
+    it('refuses a cap that is only just above what the machine has: the comparison is exact, not rounded', async () => {
+      const root = project()
+      const analysis = await keepAnalysis(root, 'linux-vps')
+      expect(analysis.capacity).toMatchObject({ memoryGb: 7.77, diskGb: 78.24 })
+      const memory = await run(root, { options: { ...LINUX, maxMemoryGb: '7.78' } })
+      expect(memory.error?.exitCode).toBe(1)
+      const disk = await run(root, { options: { ...LINUX, maxDiskGb: '78.25' } })
+      expect(disk.error?.exitCode).toBe(1)
+      const equal = await run(root, { options: { ...LINUX, maxMemoryGb: '7.77', maxDiskGb: '78.24' } })
+      expect(equal.error).toBeUndefined()
+    })
+
+    it('accepts a cap equal to what the machine has, and a lower one, and says each was checked', async () => {
+      const root = project()
+      const analysis = await keepAnalysis(root, 'linux-vps')
+      const { cores, memoryGb, diskGb } = analysis.capacity
+      const result = await run(root, { options: { ...LINUX, json: true, maxCores: String(cores), maxMemoryGb: String(memoryGb), maxDiskGb: String((diskGb as number) - 1) } })
+      expect(result.error).toBeUndefined()
+      expect(JSON.parse(result.out).provenance.capacity).toMatchObject({ measured: { cores, memoryGb, diskGb }, checked: ['maxCores', 'maxMemoryGb', 'maxDiskGb'], notChecked: [] })
+    })
+
+    it('does not let a core count that the machine inflates set a cap: nproc 100000 beside nproc --all 4 proposes no more than 4', async () => {
+      const root = project()
+      const analysis = await keepAnalysis(root, 'linux-vps', 'mac-mini', { overrides: { nproc: { text: '100000\n' } } })
+      expect(analysis.capacity.cores).toBe(4)
+      const result = await run(root, { options: { fromAnalysis: true, yes: true } })
+      expect(result.error).toBeUndefined()
+      expect(((machinesOf(root)[0].commitment ?? {}) as { maxCores?: number }).maxCores ?? 0).toBeLessThanOrEqual(4)
+      const above = await run(root, { options: { fromAnalysis: true, maxCores: '74999', yes: true }, label: 'mac-mini' })
+      expect(above.error?.exitCode).toBe(1)
+      expect(above.error?.message).toContain('4 cores')
+    })
+
+    it('refuses a proposal above what the machine has, as a store that was edited or kept by another release could hold it, and names it as the proposal', async () => {
+      const root = project()
+      await keepAnalysis(root, 'linux-vps')
+      await tamper(root, (analysis) => ({ ...analysis, proposal: { window: 'measured', commitment: { ...analysis.proposal?.commitment, maxCores: 74999 } } }))
+      const before = manifestText(root)
+      const result = await run(root, { options: { fromAnalysis: true, yes: true } })
+      expect(result.error?.exitCode).toBe(1)
+      expect(result.error?.message).toContain('the proposal kept for this machine (74999)')
+      expect(manifestText(root)).toBe(before)
+    })
+
+    it('lets a flag that is within the machine win over a proposal that is not: the cap that is recorded is the one that is checked', async () => {
+      const root = project()
+      await keepAnalysis(root, 'linux-vps')
+      await tamper(root, (analysis) => ({ ...analysis, proposal: { window: 'measured', commitment: { ...analysis.proposal?.commitment, maxCores: 74999 } } }))
+      const result = await run(root, { options: { fromAnalysis: true, maxCores: '2', yes: true } })
+      expect(result.error).toBeUndefined()
+      expect((machinesOf(root)[0].commitment as { maxCores: number }).maxCores).toBe(2)
+    })
+
+    it('says in the preview that a cap was not checked when no analysis of the machine is kept, and lets it through', async () => {
+      const root = project()
+      const result = await run(root, { options: { ...LINUX, maxCores: '64' } })
+      expect(result.error).toBeUndefined()
+      expect(result.out).toMatch(/Note: the caps \(cores\) were not checked against the machine: no analysis of this machine is kept in this clone/)
+      expect((machinesOf(root)[0].commitment as { maxCores: number }).maxCores).toBe(64)
+    })
+
+    it('says the same in the JSON: which cap, and why', async () => {
+      const root = project()
+      const result = await run(root, { options: { ...LINUX, maxCores: '64', maxMemoryGb: '8', json: true } })
+      const { capacity } = JSON.parse(result.out).provenance
+      expect(capacity).toEqual({
+        measured: null,
+        analysisAt: null,
+        checked: [],
+        notChecked: [
+          { field: 'maxCores', reason: 'no analysis of this machine is kept in this clone' },
+          { field: 'maxMemoryGb', reason: 'no analysis of this machine is kept in this clone' }
+        ]
+      })
+    })
+
+    it('says a cap was not checked when the analysis kept is of another platform, and does not compare to it', async () => {
+      const root = project()
+      await keepAnalysis(root, 'macos-mini')
+      const result = await run(root, { options: { ...LINUX, maxCores: '64' } })
+      expect(result.error).toBeUndefined()
+      expect(result.out).toMatch(/not checked against the machine: the analysis kept is of another platform \(macos, and this machine is linux\)/)
+    })
+
+    it('says a cap was not checked when the analysis kept did not read that size, as one kept before the sizes were: nothing is made up', async () => {
+      const root = project()
+      await keepAnalysis(root, 'linux-vps')
+      await tamper(root, (analysis) => ({ ...analysis, capacity: { cores: null, memoryGb: null, diskGb: null } }))
+      const result = await run(root, { options: { ...LINUX, maxCores: '64', maxDiskGb: '10' } })
+      expect(result.error).toBeUndefined()
+      expect(result.out).toMatch(/the caps \(cores, disk\) were not checked against the machine: the analysis kept did not read the cores of this machine; the analysis kept did not read the disk/)
+    })
+
+    it('checks only the caps this run sets: a cap that is recorded and not touched is left as it is, with no note', async () => {
+      const root = project(resources([machine({ platform: 'linux', arch: undefined, commitment: { maxCores: 64 } })]))
+      await keepAnalysis(root, 'linux-vps')
+      const result = await run(root, { options: { trusted: true, yes: true } })
+      expect(result.error).toBeUndefined()
+      expect(result.out).not.toMatch(/not checked/)
+      expect((machinesOf(root)[0].commitment as { maxCores: number }).maxCores).toBe(64)
+    })
+
+    it('says nothing about checking when the run sets no cap', async () => {
+      const root = project()
+      const result = await run(root, { options: { ...LINUX, timezone: 'Europe/Paris' } })
+      expect(result.out).not.toMatch(/not checked/)
+    })
+  })
+
+  // Where the values come from (M3 of the review): the developer who validates a preview knows which value the analysis proposed, which one a flag gave,
+  // which one was already recorded, and how old the analysis is.
+  describe('where the values come from', () => {
+    const FROM = { fromAnalysis: true } as const
+
+    it('says which analysis the values come from, by its date and whether it finished, and marks each value as proposed, passed, recorded or default', async () => {
+      const root = project()
+      await keepAnalysis(root, 'linux-vps')
+      const result = await run(root, { options: { ...FROM, maxMemoryGb: '2', dryRun: true } })
+      expect(result.out).toContain('Where the values come from: the analysis of 2026-12-01 (complete), then your flags.')
+      expect(result.out).toMatch(/platform\s+linux x64\s+proposed by the analysis/)
+      expect(result.out).toMatch(/trusted\s+no\s+the default of a new machine/)
+      expect(result.out).toMatch(/cores\s+\d+\s+proposed by the analysis/)
+      expect(result.out).toMatch(/memory\s+2 GB\s+passed with a flag/)
+    })
+
+    it('marks what the manifest already records as recorded, and names the recorded value that a proposal replaces', async () => {
+      const root = project(resources([machine({ platform: 'linux', arch: undefined, trusted: true })]))
+      const analysis = await keepAnalysis(root, 'linux-vps')
+      const proposedCores = analysis.proposal?.commitment.maxCores as number
+      await run(root, { options: { platform: 'linux', maxCores: String(proposedCores + 1), yes: true } })
+      const result = await run(root, { options: { ...FROM, dryRun: true } })
+      expect(result.out).toMatch(/trusted\s+yes\s+recorded/)
+      expect(result.out).toContain(`proposed by the analysis (replaces ${proposedCores + 1}, which was recorded)`)
+    })
+
+    it('says when the window is a default that was not measured, and only then', async () => {
+      const root = project()
+      await keepAnalysis(root, 'linux-vps')
+      await tamper(root, (analysis) => ({ ...analysis, proposal: { window: 'default', commitment: { ...analysis.proposal?.commitment, windows: [NIGHT_WINDOW] } } }))
+      const unmeasured = await run(root, { options: { ...FROM, dryRun: true } })
+      expect(unmeasured.out).toMatch(/windows\s+mon-fri 20:00-07:00\s+proposed by the analysis: a default, not measured on this machine/)
+      await tamper(root, (analysis) => ({ ...analysis, proposal: { window: 'measured', commitment: { ...analysis.proposal?.commitment, windows: [NIGHT_WINDOW] } } }))
+      const measured = await run(root, { options: { ...FROM, dryRun: true } })
+      expect(measured.out).toMatch(/windows\s+mon-fri 20:00-07:00\s+proposed by the analysis$/m)
+      expect(measured.out).not.toContain('not measured')
+    })
+
+    it('does not say a window is a default when a flag gave the windows', async () => {
+      const root = project()
+      await keepAnalysis(root, 'linux-vps')
+      await tamper(root, (analysis) => ({ ...analysis, proposal: { window: 'default', commitment: { ...analysis.proposal?.commitment, windows: [NIGHT_WINDOW] } } }))
+      const result = await run(root, { options: { ...FROM, window: ['sat 01:00-05:00'], dryRun: true } })
+      expect(result.out).toMatch(/windows\s+sat 01:00-05:00\s+passed with a flag/)
+      expect(result.out).not.toContain('not measured')
+    })
+
+    it('says nothing of an analysis when --from-analysis is not given: the values are the flags and the manifest', async () => {
+      const root = project()
+      await keepAnalysis(root, 'linux-vps')
+      const result = await run(root, { options: { platform: 'linux', maxCores: '2', dryRun: true } })
+      expect(result.out).not.toContain('Where the values come from')
+    })
+
+    it('refuses an analysis of another platform than the one passed with --platform, exit 1, naming both', async () => {
+      const root = project()
+      await keepAnalysis(root, 'linux-vps')
+      const before = manifestText(root)
+      const result = await run(root, { options: { ...FROM, platform: 'macos', yes: true } })
+      expect(result.error?.exitCode).toBe(1)
+      expect(result.error?.message).toContain('(linux)')
+      expect(result.error?.message).toContain('--platform (macos)')
+      expect(manifestText(root)).toBe(before)
+    })
+
+    it('accepts an analysis of the platform that is passed, and one of the platform that is recorded', async () => {
+      const root = project()
+      await keepAnalysis(root, 'linux-vps')
+      expect((await run(root, { options: { ...FROM, platform: 'linux', dryRun: true } })).error).toBeUndefined()
+      const recorded = project(resources([machine({ platform: 'linux', arch: undefined })]))
+      await keepAnalysis(recorded, 'linux-vps')
+      expect((await run(recorded, { options: { ...FROM, dryRun: true } })).error).toBeUndefined()
+    })
+
+    it('refuses an interrupted analysis, exit 1: it rests on part of the readings, and says to analyse again', async () => {
+      const root = project()
+      const analysis = await keepAnalysis(root, 'linux-vps', 'mac-mini', { cutAfterFrames: 3 })
+      expect(analysis.status).toBe('interrupted')
+      const before = manifestText(root)
+      const result = await run(root, { options: { ...FROM, yes: true } })
+      expect(result.error?.exitCode).toBe(1)
+      expect(result.error?.message).toMatch(/interrupted/)
+      expect(result.error?.remediation).toMatch(/sf ci machine analyze mac-mini/)
+      expect(manifestText(root)).toBe(before)
+    })
+
+    it('still takes the values of the developer when the analysis was interrupted: only its proposal is refused', async () => {
+      const root = project()
+      await keepAnalysis(root, 'linux-vps', 'mac-mini', { cutAfterFrames: 3 })
+      const result = await run(root, { options: { platform: 'linux', maxCores: '1', yes: true } })
+      expect(result.error).toBeUndefined()
+    })
+
+    it('warns of an analysis that is more than 7 days old, with its date, and still proposes it', async () => {
+      const root = project()
+      await keepAnalysis(root, 'linux-vps')
+      const old = await run(root, { options: { ...FROM, dryRun: true }, now: new Date('2026-12-20T10:00:00.000Z') })
+      expect(old.error).toBeUndefined()
+      expect(old.out).toContain('Note: this analysis is from 2026-12-01, 19 days ago: the machine may have changed since.')
+      const edge = await run(root, { options: { ...FROM, dryRun: true }, now: new Date('2026-12-08T10:00:00.000Z') })
+      expect(edge.out).not.toContain('days ago')
+      const past = await run(root, { options: { ...FROM, dryRun: true }, now: new Date('2026-12-09T10:00:00.000Z') })
+      expect(past.out).toContain('8 days ago')
+    })
+
+    it('carries the same facts in the JSON: the analysis, its age, and the source of each value', async () => {
+      const root = project()
+      const analysis = await keepAnalysis(root, 'linux-vps')
+      const result = await run(root, { options: { ...FROM, maxMemoryGb: '2', json: true, dryRun: true }, now: new Date('2026-12-20T10:00:00.000Z') })
+      const { provenance } = JSON.parse(result.out)
+      expect(provenance.analysis).toEqual({ at: '2026-12-01T10:00:00.000Z', status: 'done', ageDays: 19, stale: true })
+      const source = (field: string) => provenance.fields.find((entry: { field: string }) => entry.field === field)
+      expect(source('platform')).toEqual({ field: 'platform', source: 'proposed', replaces: null })
+      expect(source('trusted')).toEqual({ field: 'trusted', source: 'default', replaces: null })
+      expect(source('maxMemoryGb')).toEqual({ field: 'maxMemoryGb', source: 'passed', replaces: null })
+      expect(source('maxCores')).toEqual({ field: 'maxCores', source: 'proposed', replaces: null })
+      expect(analysis.proposal?.commitment.maxCores).toBeDefined()
+    })
+
+    it('says in the JSON that no analysis was read when --from-analysis is not given, and still says which values a flag gave', async () => {
+      const root = project()
+      const result = await run(root, { options: { platform: 'linux', maxCores: '2', json: true, dryRun: true } })
+      const { provenance } = JSON.parse(result.out)
+      expect(provenance.analysis).toBeNull()
+      expect(provenance.fields).toEqual(
+        expect.arrayContaining([
+          { field: 'platform', source: 'passed', replaces: null },
+          { field: 'maxCores', source: 'passed', replaces: null }
+        ])
+      )
+    })
+
+    it('marks a window that is a default in the JSON', async () => {
+      const root = project()
+      await keepAnalysis(root, 'linux-vps')
+      await tamper(root, (analysis) => ({ ...analysis, proposal: { window: 'default', commitment: { ...analysis.proposal?.commitment, windows: [NIGHT_WINDOW] } } }))
+      const result = await run(root, { options: { ...FROM, json: true, dryRun: true } })
+      expect(JSON.parse(result.out).provenance.fields).toContainEqual({ field: 'windows', source: 'proposed', replaces: null, notMeasured: true })
+    })
+  })
+
+  // A recorded value goes away only through `--clear`, which the preview shows like any other change (L1 of the review).
+  describe('clearing a recorded value', () => {
+    const FULL_COMMITMENT: Record<string, unknown> = {
+      maxCores: 2,
+      maxMemoryGb: 4,
+      maxDiskGb: 20,
+      windows: [NIGHT],
+      timezone: 'Europe/Paris',
+      lowPriority: true,
+      maxLoadPerCore: 0.7,
+      protect: [{ label: 'blog', maxResponseMs: 800 }]
+    }
+    const FULL = machine({ platform: 'linux', arch: undefined, commitment: FULL_COMMITMENT })
+    const commitmentOf = (root: string) => (machinesOf(root)[0].commitment ?? {}) as Record<string, unknown>
+
+    it.each([
+      ['max-cores', 'maxCores'],
+      ['max-memory-gb', 'maxMemoryGb'],
+      ['max-disk-gb', 'maxDiskGb'],
+      ['max-load-per-core', 'maxLoadPerCore'],
+      ['timezone', 'timezone'],
+      ['windows', 'windows'],
+      ['protect', 'protect'],
+      ['low-priority', 'lowPriority']
+    ])('removes %s from the machine, shows it going, and keeps every other value', async (word, key) => {
+      const root = project(resources([FULL]))
+      const result = await run(root, { options: { clear: [word], yes: true } })
+      expect(result.error).toBeUndefined()
+      expect(result.outcome).toBe('written')
+      const expected = { ...FULL_COMMITMENT }
+      delete expected[key]
+      expect(commitmentOf(root)).toEqual(expected)
+      expect(result.out).toMatch(/-> none/)
+    })
+
+    it('removes several at once, and every key if it is told to, leaving a machine with no commitment', async () => {
+      const root = project(resources([FULL]))
+      const all = ['max-cores', 'max-memory-gb', 'max-disk-gb', 'max-load-per-core', 'timezone', 'windows', 'protect', 'low-priority']
+      const result = await run(root, { options: { clear: all, yes: true } })
+      expect(result.error).toBeUndefined()
+      expect(machinesOf(root)[0]).toEqual({ label: 'mac-mini', platform: 'linux', trusted: false })
+    })
+
+    it('shows the value that goes, the way the other changes are shown, and writes nothing on a dry run', async () => {
+      const root = project(resources([FULL]))
+      const before = manifestText(root)
+      const result = await run(root, { options: { clear: ['max-cores'], dryRun: true } })
+      expect(result.outcome).toBe('previewed')
+      expect(result.out).toMatch(/cores\s+2 -> none/)
+      expect(manifestText(root)).toBe(before)
+    })
+
+    it('says it in the JSON: the field that goes, and where its value came from', async () => {
+      const root = project(resources([FULL]))
+      const result = await run(root, { options: { clear: ['timezone'], json: true, dryRun: true } })
+      const json = JSON.parse(result.out)
+      expect(json.change.fields).toContainEqual({ field: 'timezone', before: 'Europe/Paris', after: null })
+      expect(json.provenance.fields).toContainEqual({ field: 'timezone', source: 'cleared', replaces: 'Europe/Paris' })
+    })
+
+    it('drops nothing that it is not told to: a flag that is left out keeps its recorded value', async () => {
+      const root = project(resources([FULL]))
+      await run(root, { options: { maxCores: '3', yes: true } })
+      expect(commitmentOf(root)).toEqual({ ...FULL_COMMITMENT, maxCores: 3 })
+    })
+
+    it('wins over what the analysis proposes: the proposal does not bring the key back', async () => {
+      const root = project(resources([machine({ platform: 'linux', arch: undefined })]))
+      const analysis = await keepAnalysis(root, 'linux-vps')
+      expect(analysis.proposal?.commitment.maxMemoryGb).toBeDefined()
+      const result = await run(root, { options: { fromAnalysis: true, clear: ['max-memory-gb'], yes: true } })
+      expect(result.error).toBeUndefined()
+      expect(commitmentOf(root).maxMemoryGb).toBeUndefined()
+      expect(commitmentOf(root).maxCores).toBeDefined()
+    })
+
+    it('says that there is nothing to clear for a key that is not recorded, and writes nothing', async () => {
+      const root = project(resources([machine({ platform: 'linux', arch: undefined })]))
+      const before = manifestText(root)
+      const result = await run(root, { options: { clear: ['max-cores'], yes: true } })
+      expect(result.outcome).toBe('unchanged')
+      expect(result.out).toContain('Nothing to clear for max-cores: no value is recorded for it.')
+      expect(manifestText(root)).toBe(before)
+    })
+
+    it('refuses a key that cannot be cleared, exit 1, and names the keys that can', async () => {
+      const root = project(resources([FULL]))
+      const before = manifestText(root)
+      for (const word of ['platform', 'trusted', 'ssh', 'constructor', '__proto__', 'toString', '']) {
+        const result = await run(root, { options: { clear: [word], yes: true } })
+        expect(result.error?.exitCode).toBe(1)
+        expect(result.error?.message).toBe('--clear does not hold.')
+        expect(result.error?.remediation).toContain('max-cores, max-memory-gb')
+      }
+      expect(manifestText(root)).toBe(before)
+    })
+
+    it('refuses to clear and to set the same key, exit 1, whichever flag sets it', async () => {
+      const root = project(resources([FULL]))
+      const before = manifestText(root)
+      const pairs: Array<[string, MachineCommitOptions]> = [
+        ['max-cores', { maxCores: '3' }],
+        ['max-memory-gb', { maxMemoryGb: '3' }],
+        ['max-disk-gb', { maxDiskGb: '3' }],
+        ['max-load-per-core', { maxLoadPerCore: '1' }],
+        ['timezone', { timezone: 'UTC' }],
+        ['windows', { window: ['daily 01:00-02:00'] }],
+        ['protect', { protect: ['shop:100'] }],
+        ['low-priority', { lowPriority: false }]
+      ]
+      for (const [word, flag] of pairs) {
+        const result = await run(root, { options: { clear: [word], ...flag, yes: true } })
+        expect(result.error?.exitCode).toBe(1)
+        expect(result.error?.message).toMatch(/cannot be given together/)
+      }
+      expect(manifestText(root)).toBe(before)
+    })
+
+    it('says that the addresses of the sites stay in this clone when the sites are no longer protected', async () => {
+      const root = project(resources([FULL]))
+      await run(root, { options: { siteUrl: [`blog=${SITE}`], yes: true } })
+      const result = await run(root, { options: { clear: ['protect'], yes: true } })
+      expect(result.out).toContain('The addresses kept in this clone for blog stay there')
+      expect((await storeOf(root))?.machines['mac-mini']?.sites).toEqual({ blog: SITE })
+      expect(manifestText(root)).not.toContain('example.com')
+    })
+
+    it('says in the text where a cleared value came from when the values of an analysis are shown, and that the proposal does not bring it back', async () => {
+      const root = project(resources([machine({ platform: 'linux', arch: undefined, commitment: { maxMemoryGb: 4 } })]))
+      await keepAnalysis(root, 'linux-vps')
+      const result = await run(root, { options: { fromAnalysis: true, clear: ['max-memory-gb'], dryRun: true } })
+      expect(result.out).toMatch(/memory\s+none\s+cleared \(was 4 GB\)/)
+    })
+  })
+
+  // The address of a protected site is looked up by the label of the site, and a label is a name, not a property (L6 of the review); and the preview says
+  // what it would keep, not what it kept (L7).
+  describe('the sites kept in this clone', () => {
+    it('says that a protected site named like a property of every object has no address, as any other site without one', async () => {
+      const root = project()
+      await run(root, { options: { platform: 'linux', protect: ['blog:800'], siteUrl: [`blog=${SITE}`], yes: true } })
+      const result = await run(root, { options: { protect: ['blog:800', 'constructor:500'], yes: true } })
+      expect(result.error).toBeUndefined()
+      expect(result.out).toMatch(/no address kept in this clone for the protected site constructor/)
+      const none = project()
+      const first = await run(none, { options: { platform: 'linux', protect: ['constructor:500'], yes: true } })
+      expect(first.out).toMatch(/no address kept in this clone for the protected site constructor/)
+    })
+
+    it('keeps the address of a site named like a property of every object, and finds it again', async () => {
+      const root = project()
+      await run(root, { options: { platform: 'linux', protect: ['constructor:500'], siteUrl: [`constructor=${SITE}`], yes: true } })
+      expect(Object.keys((await storeOf(root))?.machines['mac-mini']?.sites ?? {})).toEqual(['constructor'])
+      const again = await run(root, { options: { protect: ['constructor:500'], dryRun: true } })
+      expect(again.out).not.toMatch(/no address kept/)
+    })
+
+    it('keeps a machine labelled like a property of every object, and its sites', async () => {
+      const root = project()
+      const result = await run(root, { label: 'constructor', options: { platform: 'linux', protect: ['blog:800'], siteUrl: [`blog=${SITE}`], yes: true } })
+      expect(result.error).toBeUndefined()
+      expect(machinesOf(root)[0].label).toBe('constructor')
+      expect(Object.entries((await storeOf(root))?.machines ?? {}).find(([key]) => key === 'constructor')?.[1].sites).toEqual({ blog: SITE })
+      const another = await run(root, { label: 'builder', options: { platform: 'linux', protect: ['blog:800'], yes: true } })
+      expect(another.out).toMatch(/no address kept in this clone for the protected site blog/)
+    })
+
+    it('says "would keep" in a dry run and never "kept": nothing is kept by a preview', async () => {
+      const root = project()
+      const result = await run(root, { options: { platform: 'linux', protect: ['blog:800'], siteUrl: [`blog=${SITE}`], dryRun: true } })
+      expect(result.out).toContain('Would keep in this clone only, never in the manifest: the address of blog.')
+      expect(result.out).not.toMatch(/Kept in/)
+      expect(Object.keys((await storeOf(root))?.machines ?? {})).toEqual([])
+    })
+
+    it('says "will keep" before the developer validates, and says it kept the address once it did', async () => {
+      const root = project()
+      const refused = await run(root, { options: { platform: 'linux', protect: ['blog:800'], siteUrl: [`blog=${SITE}`] } })
+      expect(refused.out).toContain('Will keep in this clone only, never in the manifest: the address of blog.')
+      const written = await run(root, { options: { platform: 'linux', protect: ['blog:800'], siteUrl: [`blog=${SITE}`], yes: true } })
+      expect(written.out).toContain('is kept in the Git directory of this clone')
     })
   })
 

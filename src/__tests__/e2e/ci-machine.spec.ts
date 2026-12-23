@@ -1,6 +1,6 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 
 import { checkReadOnly } from '../../ci/machine/probes'
 import { SSH_FIXED_OPTIONS } from '../../ci/machine/remote'
@@ -124,6 +124,63 @@ describe('sf ci machine through the compiled CLI (#1420)', () => {
       expect(run.stdout).toContain('uname -srm')
       expect(fake.calls()).toEqual([])
       expect(existsSync(storePath())).toBe(false)
+    })
+
+    // a dry run connects to nothing, so it asks for no alias: it is how the developer reads the commands of a machine that is not known yet
+    it('shows the commands of a machine that is not known yet with --dry-run, text and JSON, exit 0, with no alias to give', () => {
+      const text = sf('analyze', 'new-box', '--dry-run')
+      expect(text.status).toBe(0)
+      expect(text.stdout).toContain('uname -srm')
+      expect(text.stdout).toMatch(/--ssh/)
+      expect(text.stdout).toMatch(/contacted nothing and kept nothing/)
+      const json = sf('analyze', 'new-box', '--dry-run', '--json')
+      expect(json.status).toBe(0)
+      expect(JSON.parse(json.stdout)).toMatchObject({ status: 'dry-run', label: 'new-box', aliasFrom: 'passed-or-remembered', contacted: false, kept: [] })
+      expect(fake.calls()).toEqual([])
+      expect(existsSync(storePath())).toBe(false)
+    })
+
+    it('still refuses, exit 1, a real run of a machine that is not known yet and gives no alias, and says that --dry-run needs none', () => {
+      const run = sf('analyze', 'new-box', '--yes')
+      expect(run.status).toBe(1)
+      expect(run.stderr).toMatch(/--ssh/)
+      expect(run.stderr).toMatch(/--dry-run/)
+      expect(fake.calls()).toEqual([])
+    })
+
+    it('says in the consent that the alias is the one the clone remembers, without printing it', () => {
+      sf('analyze', 'mac-mini', '--ssh', ALIAS, '--yes', '--window', '1')
+      const run = sf('analyze', 'mac-mini')
+      expect(run.status).toBe(2)
+      expect(run.stdout).toMatch(/the SSH alias this clone remembers for it/)
+      expect(run.stdout).not.toMatch(/you passed/)
+      expect(everythingSaid(run)).not.toContain(ALIAS)
+    })
+
+    // `sf ci machine analyze a & sf ci machine analyze b`: each reads the store, adds its machine and writes it: without a lock the last one drops the others
+    // while every one of them says it kept its own (L2 of the review: 6 of 24 machines were left)
+    const concurrently = POSIX ? it : it.skip
+    concurrently('keeps every machine when several analyses run at once', () => {
+      const labels = Array.from({ length: 8 }, (_unused, index) => `box-${index}`)
+      const script = 'for label in "$@"; do "$0" "$SF_CLI" ci machine analyze "$label" --ssh "$SF_ALIAS" --yes --window 1 >/dev/null 2>&1 & done; wait'
+      spawnSync('sh', ['-c', script, process.execPath, ...labels], { cwd: project, encoding: 'utf8', env: { ...fake.env(), SF_CLI: CLI, SF_ALIAS: ALIAS } })
+
+      const stored = JSON.parse(readFileSync(storePath(), 'utf8')).machines as Record<string, { ssh: string; analysis: { platform: string } }>
+      expect(Object.keys(stored).sort()).toEqual([...labels].sort())
+      for (const label of labels) expect(stored[label].ssh).toBe(ALIAS)
+      expect(readdirSync(dirname(storePath()))).toEqual(['machines.json'])
+      expect(manifest()).not.toContain(ALIAS)
+    })
+
+    it('refuses an argument that nobody asked for, exit 1, and starts nothing: a flag after "--" is not a flag that was not seen', () => {
+      const run = sf('analyze', 'mac-mini', '--ssh', ALIAS, '--yes', '--', '--dry-run')
+      expect(run.status).toBe(1)
+      expect(run.stderr).toMatch(/too many arguments/)
+      expect(fake.calls()).toEqual([])
+      expect(existsSync(storePath())).toBe(false)
+      expect(everythingSaid(run)).not.toContain(ALIAS)
+      expect(sf('analyze', 'mac-mini', 'builder', '--ssh', ALIAS, '--yes').status).toBe(1)
+      expect(fake.calls()).toEqual([])
     })
 
     it('says what the report is, as JSON, with no alias', () => {
@@ -271,6 +328,63 @@ describe('sf ci machine through the compiled CLI (#1420)', () => {
       const allowed = sf('commit', 'shared', '--platform', 'linux', '--max-cores', '1', '--terms-allow-ci', '--yes')
       expect(allowed.status).toBe(0)
       expect(JSON.parse(manifest()).ci.resources.machines[0].label).toBe('shared')
+    })
+
+    it('refuses an argument that nobody asked for, exit 1, and writes nothing: "-- --dry-run" is not a dry run that was not seen', () => {
+      const before = manifest()
+      const run = sf('commit', 'mac-mini', '--platform', 'linux', '--max-cores', '3', '--yes', '--', '--dry-run')
+      expect(run.status).toBe(1)
+      expect(run.stderr).toMatch(/too many arguments/)
+      expect(manifest()).toBe(before)
+      expect(sf('commit', 'mac-mini', 'builder', '--platform', 'linux', '--yes').status).toBe(1)
+      expect(manifest()).toBe(before)
+    })
+
+    it('refuses a cap above what the machine has, though the machine says otherwise: nproc 100000 beside nproc --all 4', () => {
+      fake = machine({ scenario: 'linux-vps', answers: { nproc: '100000\n' } })
+      sf('analyze', 'vps', '--ssh', ALIAS, '--yes', '--window', '1')
+      const before = manifest()
+      const above = sf('commit', 'vps', '--from-analysis', '--max-cores', '5', '--yes')
+      expect(above.status).toBe(1)
+      expect(above.stderr).toContain('4 cores')
+      expect(manifest()).toBe(before)
+      const proposed = sf('commit', 'vps', '--from-analysis', '--yes')
+      expect(proposed.status).toBe(0)
+      expect(JSON.parse(manifest()).ci.resources.machines[0].commitment.maxCores).toBeLessThanOrEqual(4)
+    })
+
+    it('says where the values come from, with the date of the analysis, and says a cap was not checked when there is no analysis', () => {
+      sf('analyze', 'mac-mini', '--ssh', ALIAS, '--yes', '--window', '1')
+      const from = sf('commit', 'mac-mini', '--from-analysis', '--max-memory-gb', '1', '--dry-run')
+      expect(from.status).toBe(0)
+      expect(from.stdout).toMatch(/Where the values come from: the analysis of \d{4}-\d{2}-\d{2} \(complete\)/)
+      expect(from.stdout).toMatch(/memory\s+1 GB\s+passed with a flag/)
+      const none = sf('commit', 'other', '--platform', 'linux', '--max-cores', '2', '--dry-run')
+      expect(none.stdout).toMatch(/were not checked against the machine: no analysis of this machine is kept in this clone/)
+    })
+
+    it('clears a recorded value only when it is told to, shows it going, and writes it once validated', () => {
+      sf('commit', 'mac-mini', '--platform', 'linux', '--max-cores', '2', '--timezone', 'Europe/Paris', '--yes')
+      const kept = sf('commit', 'mac-mini', '--platform', 'linux', '--yes')
+      expect(kept.stdout).toContain('already recorded as shown')
+      const preview = sf('commit', 'mac-mini', '--clear', 'max-cores', '--dry-run')
+      expect(preview.status).toBe(0)
+      expect(preview.stdout).toMatch(/cores\s+2 -> none/)
+      expect(JSON.parse(manifest()).ci.resources.machines[0].commitment.maxCores).toBe(2)
+      const cleared = sf('commit', 'mac-mini', '--clear', 'max-cores', '--yes')
+      expect(cleared.status).toBe(0)
+      expect(JSON.parse(manifest()).ci.resources.machines[0].commitment).toEqual({ timezone: 'Europe/Paris' })
+      expect(sf('commit', 'mac-mini', '--clear', 'platform', '--yes').status).toBe(1)
+      expect(sf('commit', 'mac-mini', '--clear', 'timezone', '--timezone', 'UTC', '--yes').status).toBe(1)
+    })
+
+    it('says the terms first for a machine that looks like shared hosting, whatever else it was given: exit 2, with no preview before them', () => {
+      fake = machine({ scenario: 'shared-cpanel' })
+      sf('analyze', 'shared', '--ssh', ALIAS, '--yes', '--window', '1')
+      const refused = sf('commit', 'shared', '--from-analysis', '--yes')
+      expect(refused.status).toBe(2)
+      expect(refused.stdout).toBe('')
+      expect(refused.stderr).toContain('This looks like shared web hosting')
     })
 
     it('refuses a value that does not hold, exit 1, and says the flag, never the value', () => {

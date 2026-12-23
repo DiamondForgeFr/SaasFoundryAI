@@ -6,6 +6,7 @@ import chalk from 'chalk'
 import { analyzeMachine } from '../../../ci/machine/analysis'
 import { runMachineAnalysis } from '../../../ci/machine/analyze-run'
 import { runMachineCommit } from '../../../ci/machine/commit'
+import { STALE_AFTER_DAYS } from '../../../ci/machine/provenance'
 import { DEFAULT_INTERVAL_SECONDS, DEFAULT_WINDOW_MINUTES, MAX_WINDOW_MINUTES, MIN_WINDOW_MINUTES } from '../../../ci/machine/sampling'
 import { MACHINE_STORE_DIR, MACHINE_STORE_FILE, machineStorePath, storedAnalysisOf, updateMachineLocal } from '../../../ci/machine/store'
 import { reportSandbox, withoutGitEnv } from '../../helpers/report-sandbox'
@@ -36,7 +37,8 @@ const PAGES = [
     analyze: '### Analyze a machine',
     commit: '### Commit what you lend',
     window: `${MIN_WINDOW_MINUTES} to ${MAX_WINDOW_MINUTES} minutes (${DEFAULT_WINDOW_MINUTES} by default), once every ${DEFAULT_INTERVAL_SECONDS} seconds`,
-    anchor: '(#lending-a-machine)'
+    anchor: '(#lending-a-machine)',
+    old: `older than ${STALE_AFTER_DAYS} days`
   },
   {
     name: 'the French CLI page of sf ci',
@@ -45,13 +47,14 @@ const PAGES = [
     analyze: '### Analyser une machine',
     commit: '### Enregistrer ce que vous prêtez',
     window: `${MIN_WINDOW_MINUTES} à ${MAX_WINDOW_MINUTES} minutes (${DEFAULT_WINDOW_MINUTES} par défaut), une fois toutes les ${DEFAULT_INTERVAL_SECONDS} secondes`,
-    anchor: '(#preter-une-machine)'
+    anchor: '(#preter-une-machine)',
+    old: `de plus de ${STALE_AFTER_DAYS} jours`
   }
 ]
 
 const ANALYZE_USAGE = 'sf ci machine analyze <label> [--ssh <alias>] [--window <minutes>] [--yes] [--dry-run] [--json]'
 const COMMIT_USAGE =
-  'sf ci machine commit <label> [--from-analysis] [--platform <platform>] [--arch <arch>] [--trusted|--not-trusted] [--max-cores <n>] [--max-memory-gb <n>] [--max-disk-gb <n>] [--window <window>]... [--timezone <zone>] [--low-priority|--no-low-priority] [--max-load-per-core <n>] [--protect <site>]... [--site-url <site=address>]... [--terms-allow-ci] [--yes] [--dry-run] [--json]'
+  'sf ci machine commit <label> [--from-analysis] [--platform <platform>] [--arch <arch>] [--trusted|--not-trusted] [--max-cores <n>] [--max-memory-gb <n>] [--max-disk-gb <n>] [--window <window>]... [--timezone <zone>] [--low-priority|--no-low-priority] [--max-load-per-core <n>] [--protect <site>]... [--site-url <site=address>]... [--terms-allow-ci] [--clear <key>]... [--yes] [--dry-run] [--json]'
 
 describe('sf ci machine in the documentation (#1420)', () => {
   let restoreEnv: () => void
@@ -96,7 +99,7 @@ describe('sf ci machine in the documentation (#1420)', () => {
           label: 'mac-mini',
           options: { fromAnalysis: true, window: ['mon-fri 20:00-07:00'], timezone: 'Europe/Paris', protect: ['blog:800'], siteUrl: ['blog=https://example.com/health'], notTrusted: true, yes: true }
         },
-        { interactive: false, confirm: async () => false, out: (text) => out.push(text), localPlatform: { platform: 'macos', arch: 'arm64' } }
+        { interactive: false, confirm: async () => false, out: (text) => out.push(text), localPlatform: { platform: 'macos', arch: 'arm64' }, now: () => new Date('2026-12-02T10:00:00.000Z') }
       )
       return out.join('\n')
     } finally {
@@ -104,7 +107,7 @@ describe('sf ci machine in the documentation (#1420)', () => {
     }
   }
 
-  describe.each(PAGES)('in $name', ({ file, section: heading, analyze, commit, window, anchor }) => {
+  describe.each(PAGES)('in $name', ({ file, section: heading, analyze, commit, window, anchor, old }) => {
     const page = read(file)
     const section = (): string => {
       const from = page.indexOf(`\n${heading}\n`)
@@ -174,10 +177,24 @@ describe('sf ci machine in the documentation (#1420)', () => {
         '--protect',
         '--site-url',
         '--terms-allow-ci',
+        '--clear',
         '--ssh'
       ]) {
         expect(text).toContain(option)
       }
+    })
+
+    it('says what the review of the first slice found: a dry run needs no alias, a value goes only through --clear, the caps are held against the machine, the terms come first', () => {
+      const text = flat(section())
+      for (const key of ['max-cores', 'max-memory-gb', 'max-disk-gb', 'max-load-per-core', 'timezone', 'windows', 'protect', 'low-priority']) expect(text).toContain(`\`${key}\``)
+      expect(text).toContain('`provenance`')
+      expect(text).toContain(old)
+      expect(text).toContain('`--from-analysis`')
+      expect(text).toMatch(/lock|verrou/)
+      expect(text).toMatch(/needs no alias|n'a pas\s+besoin d'alias/)
+      expect(text).toMatch(/first thing checked|première chose contrôlée/)
+      expect(text).toMatch(/not checked against the machine|pas été comparé à la machine/)
+      expect(text).toMatch(/interrupted|interrompue/)
     })
 
     it('holds no address, no user, no path of this computer and no host name but the documentation ones', () => {

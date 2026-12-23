@@ -20,7 +20,7 @@ sf ci policy set fixed <resource> [--yes] [--dry-run] [--json]
 sf ci generate [--dry-run] [--json]
 sf ci resources list [--json]
 sf ci machine analyze <label> [--ssh <alias>] [--window <minutes>] [--yes] [--dry-run] [--json]
-sf ci machine commit <label> [--from-analysis] [--platform <platform>] [--arch <arch>] [--trusted|--not-trusted] [--max-cores <n>] [--max-memory-gb <n>] [--max-disk-gb <n>] [--window <window>]... [--timezone <zone>] [--low-priority|--no-low-priority] [--max-load-per-core <n>] [--protect <site>]... [--site-url <site=address>]... [--terms-allow-ci] [--yes] [--dry-run] [--json]
+sf ci machine commit <label> [--from-analysis] [--platform <platform>] [--arch <arch>] [--trusted|--not-trusted] [--max-cores <n>] [--max-memory-gb <n>] [--max-disk-gb <n>] [--window <window>]... [--timezone <zone>] [--low-priority|--no-low-priority] [--max-load-per-core <n>] [--protect <site>]... [--site-url <site=address>]... [--terms-allow-ci] [--clear <key>]... [--yes] [--dry-run] [--json]
 sf ci report [--month [YYYY-MM]] [--json]
 sf ci queue run [--ticket <n>] [--stage local-ci|suites] [--wait <minutes>] [--no-wait] [--no-reuse] -- <command...>
 sf ci queue status [--json]
@@ -375,7 +375,8 @@ machine; the first time, it is passed once, and the clone remembers it for that 
 
 - **Your consent comes first, and it is given to the command.** Without `--yes` the command prints the exact commands it would run, connects to nothing and exits `2`; at a terminal it asks instead,
   and the default answer is no. `--json` never asks: it prints the same refusal as JSON and exits `2`. A coding agent shows you those commands and passes `--yes` only on your answer; the guard hook
-  refuses a real run to a delegated agent. `--dry-run` prints the commands and connects to nothing, whatever else is passed.
+  refuses a real run to a delegated agent. `--dry-run` prints the commands and connects to nothing, whatever else is passed, and needs no alias: it is how you read the commands of a machine the clone
+  does not know yet. The consent says whose alias the run uses, the one you passed or the one the clone remembers for that label, and never prints it.
 - **It only reads.** A first login runs `uname -srm` to know the system. A second session runs the fixed catalogue of read-only commands of that system (the cores, the memory, the disks, what runs and
   listens, the signs of shared hosting, the Docker images) and reads the load for a window of 1 to 60 minutes (10 by default), once every 30 seconds, in that same session: one login, not one per
   sample. Nothing is installed, written or started on the machine; the machine records the SSH login in its own logs. It asks for no password (it uses the login your SSH agent and configuration
@@ -437,7 +438,8 @@ To record a commitment for mac-mini: sf ci machine commit mac-mini --from-analys
 ```
 
 The proposal is a starting point, not a decision: the three questions are the ones only you can answer, and `commit` takes your answers as flags. `--json` prints the same report as a versioned object
-(`analysisVersion`).
+(`analysisVersion`). The next step it prints is one that works: a machine that looks like shared hosting gets no `--from-analysis` step (nothing is proposed for it), but the one that gives your own
+values and `--terms-allow-ci`; an analysis that ended early gets the advice to run it again. A word after the label, or after `--`, is refused (exit `1`), never read as a flag.
 
 ### Commit what you lend
 
@@ -460,15 +462,27 @@ sites to protect). It builds the entry key by key, from what is already recorded
 | `--protect blog:800` (repeat it)                  | A site the machine serves and the CI must not slow down: its label and a response time in milliseconds                                                          |
 | `--site-url blog=<address>` (repeat it)           | The address of a protected site. It stays in this clone, never in the manifest, and it is the one thing here that holds an address                              |
 | `--terms-allow-ci`                                | Only for a machine that looks like shared hosting: you checked that its host's terms allow CI jobs. Not recorded                                                |
+| `--clear <key>` (repeat it)                       | Removes a recorded value: `max-cores`, `max-memory-gb`, `max-disk-gb`, `max-load-per-core`, `timezone`, `windows`, `protect` or `low-priority`                  |
 
+- **A value goes away only when you say so.** A flag you leave out keeps its recorded value; `--clear <key>` is the one way to remove one, and the preview shows it like any other change
+  (`cores 2 -> none`). It wins over a proposal of the analysis, and it is refused (exit `1`) together with the flag that sets the same key. Clearing `protect` leaves the addresses kept in this clone
+  where they are, and says so.
 - **It shows before it writes.** `commit` prints the machine as it will be recorded and what changes (the kinds of work that would run somewhere else under the constraints, with the reason), then asks
   for your validation: `--yes`, or an answer at a terminal. Without it the command exits `2` and writes nothing; `--dry-run` shows the same and never writes; `--json` never asks.
 - **It writes the label and the commitment, nothing else.** The manifest never holds an address, a host name, a user, an SSH alias or a key; `commit` refuses an entry that would, and it checks that
   the entry reads back exactly as shown. It does not touch `ci.policy` or `ci.placement`: when a kind of work would move, the preview says so, and `sf ci policy set` and `sf ci generate` are the
   commands that record and apply a placement.
-- **Shared hosting needs your word.** When the last analysis of the machine found signs of shared web hosting, `commit` prints that statement and refuses (exit `2`) until you pass `--terms-allow-ci`,
-  after checking the terms of the host.
-- **A `ci` block that does not hold is never written to.** A block that reports an issue, or that changed since the preview, stops the command: fix it, then run it again.
+- **It says where each value comes from.** With `--from-analysis` the preview gives the date of the analysis and whether it finished, then marks each value as proposed by the analysis, passed with a
+  flag, recorded (already in the manifest) or the default of a new machine, and names the recorded value a proposal replaces. A window that is a default, because the machine kept too little load
+  history to measure one, is said not to have been measured. `--json` carries the same facts under `provenance`. An analysis that was interrupted is refused (it rests on part of the readings), so is
+  one of another platform than the one you pass with `--platform` or than the one recorded, and one older than 7 days is used with a note that gives its date.
+- **The caps are held against the machine.** What a machine says about its size is data, so a cap is never taken from it unchecked: a cap you give, or that a proposal makes, above the cores, the
+  memory or the disk the last analysis measured is refused (exit `1`), naming that capacity. With no analysis to compare to (none kept, one of another platform, or one that did not read that size) the
+  cap is let through and the preview says that it was not checked against the machine.
+- **Shared hosting needs your word, and it is said first.** When the last analysis of the machine found signs of shared web hosting, `commit` prints that statement and refuses (exit `2`) until you
+  pass `--terms-allow-ci`, after checking the terms of the host. It is the first thing checked: no preview and no proposal comes before it, `--dry-run` and `--from-analysis` included.
+- **A `ci` block that does not hold is never written to.** A block that reports an issue, or that changed since the preview, stops the command: fix it, then run it again. A word after the label, or
+  after `--`, is refused (exit `1`) and writes nothing.
 
 ```bash
 sf ci machine commit mac-mini --from-analysis --window "mon-fri 20:00-07:00" --timezone Europe/Paris --protect blog:800 --site-url blog=https://example.com/health --not-trusted --yes
@@ -480,7 +494,19 @@ Machine mac-mini: new
 
 No kind of work runs somewhere else because of it.
 
-Kept in this clone only, never in the manifest: the address of blog.
+Where the values come from: the analysis of 2026-12-01 (complete), then your flags.
+  platform         linux x64            proposed by the analysis
+  trusted          no                   passed with a flag
+  cores            2                    proposed by the analysis
+  memory           2.5 GB               proposed by the analysis
+  disk             24 GB                proposed by the analysis
+  windows          mon-fri 20:00-07:00  passed with a flag
+  time zone        Europe/Paris         passed with a flag
+  low priority     yes                  proposed by the analysis
+  load per core    0.43                 proposed by the analysis
+  protected sites  blog (under 800 ms)  passed with a flag
+
+Will keep in this clone only, never in the manifest: the address of blog.
 
 Writes this machine in ci.resources.machines of .saasfoundry.json, and nothing else of it.
 Recorded in .saasfoundry.json.
@@ -673,12 +699,12 @@ documented with [the workflow system](../guide/workflow-system.md); the queue do
 
 ## Exit codes
 
-| Code | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `N`  | The command's own exit code, passed through by `queue run`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| `75` | No slot came in time (`--wait`), or none was free under `--no-wait`: the holders are named, and a retry keeps the place                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| `2`  | `policy set` said no on purpose: a resource that is not declared, a mode that is not `fixed`, a `ci` block that does not hold, a kind that no resource can take, or a placement that nobody validated (no `--yes`, and no terminal or `--json`); `generate` refused: the placement does not hold, so nothing was written; `machine analyze` refused: nobody consented to the commands (no `--yes`, and no terminal or `--json`), so nothing connected; `machine commit` refused: a machine that nobody validated, a `ci` block that does not hold, or a machine that looks like shared hosting without `--terms-allow-ci`, so nothing was written |
-| `1`  | The command cannot be used: not a Git checkout, no `.saasfoundry.json` or not JSON, an unwritable queue directory, a bad argument, no command after `--`, or a `ci` block changed since the preview; for `machine`: a label, an alias, an option or a value that does not hold, a store of the clone that is a link, readable by others or not valid, a machine that cannot be reached (the report says why), or a write that failed                                                                                                                                                                                                              |
+| Code | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| ---- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `N`  | The command's own exit code, passed through by `queue run`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `75` | No slot came in time (`--wait`), or none was free under `--no-wait`: the holders are named, and a retry keeps the place                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `2`  | `policy set` said no on purpose: a resource that is not declared, a mode that is not `fixed`, a `ci` block that does not hold, a kind that no resource can take, or a placement that nobody validated (no `--yes`, and no terminal or `--json`); `generate` refused: the placement does not hold, so nothing was written; `machine analyze` refused: nobody consented to the commands (no `--yes`, and no terminal or `--json`), so nothing connected; `machine commit` refused: a machine that nobody validated, a `ci` block that does not hold, or a machine that looks like shared hosting without `--terms-allow-ci` (said first, before any preview), so nothing was written |
+| `1`  | The command cannot be used: not a Git checkout, no `.saasfoundry.json` or not JSON, an unwritable queue directory, a bad argument, no command after `--`, or a `ci` block changed since the preview; for `machine`: a label, an alias, an option or a value that does not hold, a word nobody asked for after the label, a cap above what the machine has, an analysis that was interrupted or of another platform, a store of the clone that is a link, readable by others, not valid or locked for too long, a machine that cannot be reached (the report says why), or a write that failed                                                                                      |
 
 `sf ci placement` and `sf ci resources list` exit `0` even when the block has issues: the default is read and the issues are shown. `machine analyze` and `machine commit` exit `0` for a report, a
 `--dry-run`, a machine that is already recorded as shown, and a "no" typed at the prompt.
