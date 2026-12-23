@@ -741,7 +741,8 @@ prints the decisions. Only **decisive** runs count: rated, and recorded by a hos
   `maxDurationMs` is noted in the rule, not obeyed.
 - **De-escalate.** One tier down once the cheaper tier has 8 successes and no failure among the runs the routing **offered as a trial**, and costs less to deliver the work.
 - **Trial.** The cheaper tier is tried on at most 10 % of the kind's rated runs since the evidence started (and, for a tier that names a family, since the versions in use took over), the routes
-  already issued and not recorded yet included: `(trials + 1) / (runs + 1)` stays within that share. A failed trial leaves that tier alone for 14 days.
+  already issued and not recorded yet included: `(trials + 1) / (runs + 1)` stays within that share. A route issued before such a takeover is left out while no run has recorded it, as the runs before
+  it are: only the routes issued since count toward the share. A failed trial leaves that tier alone for 14 days.
 - **Floors.** A candidate the grid excludes for the kind (Haiku for terminal and CI work) is never chosen; the descent stops there. A rule names a model and holds for its whole family, so the one
   written for `claude-haiku-5-5` keeps `haiku`, every catalogued version of it and any model whose name plainly says it is a Haiku (`claude-haiku-…`, a cloud form of it included) off the same kinds. A
   floor only ever excludes, so a guess from a name can only keep a candidate away; a statistic never reads a family from a name.

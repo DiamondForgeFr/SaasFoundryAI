@@ -10,6 +10,9 @@ describe('versions and families of models (#1517, FR-AEX-017)', () => {
       expect(modelFamily('claude-sonnet-5-5')).toBe('sonnet')
       expect(modelFamily('claude-opus-5-5')).toBe('opus')
       expect(modelFamily('claude-haiku-5-5')).toBe('haiku')
+      // The two versions the catalogue listed after this entry was written carry their family too: a statistic reads it for every version a host reports
+      expect(modelFamily('claude-sonnet-5-6')).toBe('sonnet')
+      expect(modelFamily('claude-opus-5-6')).toBe('opus')
     })
 
     it('answers for a dated snapshot of a listed version, and for nothing the catalogue does not list', () => {
