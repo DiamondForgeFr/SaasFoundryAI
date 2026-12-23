@@ -2,11 +2,12 @@ import { randomUUID } from 'node:crypto'
 import { lstat, mkdir, open, readFile, rename, unlink } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 
+import { LedgerLockTimeout, withLock } from '../../harness/delegation-ledger'
 import { resolveGitCommonDir } from '../../harness/git-agent-scope'
 import type { CiArch, CiCommitment } from '../../types'
 import { isObject } from '../config-issue'
 import { isMachineLabel, isReservedResourceId, readCiResources } from '../resources'
-import { proposedCommitment, type AnalysisOutcome, type AnalysisReport } from './analysis'
+import { MAX_CORES, capacityOf, proposedCommitment, type AnalysisOutcome, type AnalysisReport, type MachineCapacity } from './analysis'
 import { HOSTING_SIGNAL_LABELS, type HostingSignal, type HostingVerdict } from './hosting'
 import type { ProbePlatform } from './probes'
 import { isSshAlias } from './remote'
@@ -14,20 +15,30 @@ import { isSshAlias } from './remote'
 /**
  * What the clone keeps about a lent machine and the manifest never holds (#1420, FR-CIP-006, AC-3): the SSH alias the developer typed, the address of each
  * site the machine serves and the CI must not slow down, and a summary of the last analysis. A machine is named, never located or unlocked, in a repository
- * other people clone, so this is where "how to reach it" lives: `<git-common-dir>/saasfoundry/ci-machines.json`, keyed by the label of the machine.
+ * other people clone, so this is where "how to reach it" lives: `<git-common-dir>/saasfoundry/ci-machines/machines.json`, keyed by the label of the machine.
  *
- * The file is private to the developer's computer. It is in the Git directory, which Git never tracks. It is written `0600` in a `0700` directory, by a
- * temporary file that is renamed over it (an interrupted write leaves the old file, never half of a new one), and **never through a link**: a link at the
- * place of the file, or of its directory, is refused, on writing and on reading. It holds no absolute path, and no key, password or token: how to log in
- * stays in the developer's SSH agent and `~/.ssh/config`.
+ * The file is private to the developer's computer. It is in the Git directory, which Git never tracks. It is written `0600` in a folder of its own, created
+ * `0700` (the `saasfoundry` folder above it is shared with the other features of the clone, which keep their files there, and its mode is not this module's to
+ * change), by a temporary file that is renamed over it (an interrupted write leaves the old file, never half of a new one), and **never through a link**: a
+ * link at the place of the file, or of either folder, is refused, on writing and on reading. It holds no absolute path, and no key, password or token: how to
+ * log in stays in the developer's SSH agent and `~/.ssh/config`.
+ *
+ * A change is made under an exclusive lock (`machines.lock`, in the same folder), read and written inside it, so that commands that run at the same time
+ * (several `analyze` of several machines, a `commit` beside an `analyze`) keep each other's work: without it, each reads the file before any of the others
+ * has written, and the last writer drops the rest while every one of them says it kept its own.
  *
  * It is read strictly. A file that is too large, that others can read, that is not JSON or that holds a key this release does not list is refused, never
  * half-read, and what a command was going to do with it is not done. Nothing the machine wrote ever enters it: the analysis is kept as numbers, the
  * verdict and the ids of the signals, never as text from the machine.
  */
 
-export const MACHINE_STORE_FILE = 'ci-machines.json'
+/** The folder of the store, in the `saasfoundry` folder of the Git directory: its own, so that its mode is its own to set. */
+export const MACHINE_STORE_DIR = 'ci-machines'
+export const MACHINE_STORE_FILE = 'machines.json'
+export const MACHINE_STORE_LOCK = 'machines.lock'
 export const MACHINE_STORE_VERSION = 1
+/** How long a change waits for the lock of another command, in milliseconds. */
+export const MACHINE_STORE_LOCK_WAIT_MS = 10_000
 /** The most a store holds: a file past this is not one of this release's. */
 export const STORE_MAX_BYTES = 256 * 1024
 export const STORE_MAX_MACHINES = 64
@@ -43,6 +54,11 @@ export interface StoredAnalysis {
   status: 'done' | 'interrupted'
   platform: ProbePlatform
   arch: CiArch | null
+  /**
+   * What the machine measured of its own size (the cores, the total memory, the disk the home directory is on): what no cap of its commitment may exceed.
+   * `null` for what was not read. An analysis kept before this was recorded reads as all `null`: its caps are not checked.
+   */
+  capacity: MachineCapacity
   hosting: { verdict: HostingVerdict; signals: HostingSignal[] }
   /**
    * What the analysis proposed, as the commitment the manifest holds, and whether its window was measured, a default that was not, or none. `null` for a
@@ -70,16 +86,22 @@ export type StoreReading = { ok: true; exists: boolean; store: MachineStore } | 
 /** Where the clone keeps its machines: the Git directory shared by every worktree. `undefined` outside a Git checkout. */
 export async function machineStorePath(root: string): Promise<string | undefined> {
   const commonDir = await resolveGitCommonDir(root)
-  return commonDir === undefined ? undefined : join(commonDir, 'saasfoundry', MACHINE_STORE_FILE)
+  return commonDir === undefined ? undefined : join(commonDir, 'saasfoundry', MACHINE_STORE_DIR, MACHINE_STORE_FILE)
 }
 
 /** The key of a label in the store. */
 export const machineKey = (label: string): string => label.toLowerCase()
 
-/** What is kept for a label, or `undefined`. */
-export const machineLocalOf = (store: MachineStore, label: string): MachineLocal | undefined => store.machines[machineKey(label)]
+/** Whether an object has a key of its own: a label is a name, and `constructor` is the name of a property of every object. */
+const hasOwn = (object: object | undefined, key: string): boolean => object !== undefined && Object.prototype.hasOwnProperty.call(object, key)
 
-const OWN_WHERE = 'the file of this clone that keeps the machines (ci-machines.json in the saasfoundry folder of its Git directory)'
+/** What is kept for a label, or `undefined`: only what the store holds under it, never what an object inherits. */
+export const machineLocalOf = (store: MachineStore, label: string): MachineLocal | undefined => (hasOwn(store.machines, machineKey(label)) ? store.machines[machineKey(label)] : undefined)
+
+/** The address kept for a protected site of a machine, or `undefined`: by the label of the site, without regard to case, and only a site the machine holds. */
+export const siteUrlOf = (local: MachineLocal | undefined, site: string): string | undefined => (hasOwn(local?.sites, machineKey(site)) ? local?.sites?.[machineKey(site)] : undefined)
+
+const OWN_WHERE = `the file of this clone that keeps the machines (${MACHINE_STORE_FILE} in the ${MACHINE_STORE_DIR} folder of the saasfoundry folder of its Git directory)`
 
 // ───────────────────────────────────────────────────────────────────────────
 // The address of a site
@@ -118,8 +140,13 @@ export function checkSiteUrl(value: unknown): SiteUrlCheck {
 const ISO_DATE_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?Z$/
 const HOSTING_VERDICTS: readonly HostingVerdict[] = ['shared-hosting', 'vps-or-dedicated', 'unknown']
 const HOSTING_SIGNALS = Object.keys(HOSTING_SIGNAL_LABELS) as HostingSignal[]
+/** What an analysis always holds. Its `capacity` is not listed: an analysis kept before the capacity was recorded has none, and reads as one that does not know it. */
 const ANALYSIS_KEYS = ['at', 'status', 'platform', 'arch', 'hosting', 'proposal']
 const MACHINE_KEYS = ['ssh', 'sites', 'analysis']
+const CAPACITY_KEYS = ['cores', 'memoryGb', 'diskGb']
+/** The largest memory or disk, in gigabytes, a capacity is read for: a petabyte, past which what a machine says of itself is not read. */
+const CAPACITY_MAX_GB = 1_000_000
+const UNKNOWN_CAPACITY: MachineCapacity = { cores: null, memoryGb: null, diskGb: null }
 
 /** The analysis a store keeps, from the outcome of a run: what a later `commit` reads, and no text the machine wrote. */
 export function storedAnalysisOf(outcome: Extract<AnalysisOutcome, { report: AnalysisReport }>, at: Date): StoredAnalysis {
@@ -129,6 +156,7 @@ export function storedAnalysisOf(outcome: Extract<AnalysisOutcome, { report: Ana
     status: outcome.status,
     platform: report.platform,
     arch: report.arch,
+    capacity: capacityOf(report),
     hosting: { verdict: report.hosting.verdict, signals: [...report.hosting.signals] },
     proposal:
       report.proposal === null ? null : { commitment: proposedCommitment(report.proposal), window: report.proposal.window === null ? 'none' : report.proposal.window.measured ? 'measured' : 'default' }
@@ -145,9 +173,28 @@ type Check<T> = { ok: true; value: T } | { ok: false; problem: string }
 
 const refused = (problem: string): { ok: false; problem: string } => ({ ok: false, problem })
 
+/** A size the machine measured: a number in range, or `null` for what was not read. */
+const isSize = (value: unknown, max: number, whole: boolean): value is number | null =>
+  value === null || (typeof value === 'number' && Number.isFinite(value) && value > 0 && value <= max && (!whole || Number.isInteger(value)))
+
+function readCapacity(value: unknown): Check<MachineCapacity> {
+  if (!isObject(value)) return refused('an analysis has a capacity that is not an object')
+  if (Object.keys(value).length !== CAPACITY_KEYS.length || CAPACITY_KEYS.some((key) => !(key in value))) return refused('an analysis has a capacity that does not hold the keys of this release')
+  if (!isSize(value.cores, MAX_CORES, true) || !isSize(value.memoryGb, CAPACITY_MAX_GB, false) || !isSize(value.diskGb, CAPACITY_MAX_GB, false))
+    return refused('an analysis has a capacity that does not hold')
+  return { ok: true, value: { cores: value.cores, memoryGb: value.memoryGb, diskGb: value.diskGb } }
+}
+
 function readAnalysis(value: unknown): Check<StoredAnalysis> {
   if (!isObject(value)) return refused('an analysis is not an object')
-  if (Object.keys(value).some((key) => !ANALYSIS_KEYS.includes(key)) || ANALYSIS_KEYS.some((key) => !(key in value))) return refused('an analysis does not hold the keys of this release')
+  if (Object.keys(value).some((key) => !ANALYSIS_KEYS.includes(key) && key !== 'capacity') || ANALYSIS_KEYS.some((key) => !(key in value)))
+    return refused('an analysis does not hold the keys of this release')
+  let capacity = UNKNOWN_CAPACITY
+  if (value.capacity !== undefined) {
+    const read = readCapacity(value.capacity)
+    if (!read.ok) return read
+    capacity = read.value
+  }
   if (typeof value.at !== 'string' || !ISO_DATE_TIME.test(value.at) || Number.isNaN(Date.parse(value.at))) return refused('an analysis has no date')
   if (value.status !== 'done' && value.status !== 'interrupted') return refused('an analysis has no status')
   if (value.platform !== 'linux' && value.platform !== 'macos') return refused('an analysis has no platform')
@@ -174,6 +221,7 @@ function readAnalysis(value: unknown): Check<StoredAnalysis> {
       status: value.status,
       platform: value.platform,
       arch: value.arch,
+      capacity,
       hosting: { verdict: hosting.verdict as HostingVerdict, signals: [...(signals as HostingSignal[])] },
       proposal
     }
@@ -233,16 +281,29 @@ export function checkMachineStore(value: unknown): Check<MachineStore> {
 
 const isErrno = (error: unknown, code: string): boolean => (error as NodeJS.ErrnoException | undefined)?.code === code
 
+/**
+ * What is wrong with the two folders of the store, the shared `saasfoundry` folder of the Git directory and the folder of its own: a link or not a folder.
+ * `missing` when one is not there yet (nothing is kept), `undefined` when both are folders.
+ */
+async function foldersProblem(path: string): Promise<{ problem: string } | 'missing' | undefined> {
+  for (const folder of [dirname(dirname(path)), dirname(path)]) {
+    try {
+      const found = await lstat(folder)
+      if (found.isSymbolicLink() || !found.isDirectory()) return { problem: `a folder of ${OWN_WHERE} is a link or not a folder: it is refused.` }
+    } catch (error) {
+      if (isErrno(error, 'ENOENT')) return 'missing'
+      return { problem: `${OWN_WHERE} cannot be reached (${(error as NodeJS.ErrnoException).code ?? 'unknown error'}).` }
+    }
+  }
+  return undefined
+}
+
 /** The store of a clone. A missing file is an empty store; a link, a file others can read, or content that does not hold is a problem, never a guess. */
 export async function readMachineStore(path: string): Promise<StoreReading> {
   const empty: MachineStore = { v: MACHINE_STORE_VERSION, machines: {} }
-  try {
-    const directory = await lstat(dirname(path))
-    if (directory.isSymbolicLink() || !directory.isDirectory()) return { ok: false, problem: `the folder of ${OWN_WHERE} is a link or not a folder: it is refused.` }
-  } catch (error) {
-    if (isErrno(error, 'ENOENT')) return { ok: true, exists: false, store: empty }
-    return { ok: false, problem: `${OWN_WHERE} cannot be reached (${(error as NodeJS.ErrnoException).code ?? 'unknown error'}).` }
-  }
+  const folders = await foldersProblem(path)
+  if (folders === 'missing') return { ok: true, exists: false, store: empty }
+  if (folders !== undefined) return { ok: false, problem: folders.problem }
   let info
   try {
     info = await lstat(path)
@@ -266,18 +327,17 @@ export async function readMachineStore(path: string): Promise<StoreReading> {
 
 /**
  * Replace the store, whole and atomically: a temporary file written `0600`, synced, then renamed over the file. A store that the reader would refuse is never
- * written, and neither is one through a link (of the file or of its directory).
+ * written, and neither is one through a link (of the file or of either of its folders). It does not lock: a change that reads first goes through
+ * `updateMachineLocal`, which does, and calls this inside the lock.
  */
 export async function writeMachineStore(path: string, store: MachineStore): Promise<void> {
   const checked = checkMachineStore(store)
   if (!checked.ok) throw new MachineStoreError(`nothing was kept: the store would not hold (${checked.problem}).`)
   const directory = dirname(path)
-  const found = await lstat(directory).catch((error: NodeJS.ErrnoException) => {
-    if (error.code === 'ENOENT') return undefined
-    throw error
-  })
-  if (found !== undefined && (found.isSymbolicLink() || !found.isDirectory())) throw new MachineStoreError(`nothing was kept: the folder of ${OWN_WHERE} is a link or not a folder.`)
-  if (found === undefined) await mkdir(directory, { recursive: true, mode: 0o700 })
+  const folders = await foldersProblem(path)
+  if (folders !== undefined && folders !== 'missing') throw new MachineStoreError(`nothing was kept: ${folders.problem}`)
+  // only what is missing is created, with a mode of its own: a folder that is there, the shared one above all, keeps the mode it has
+  if (folders === 'missing') await mkdir(directory, { recursive: true, mode: 0o700 })
 
   const temporary = `${path}.${randomUUID()}.tmp`
   try {
@@ -301,10 +361,33 @@ export async function writeMachineStore(path: string, store: MachineStore): Prom
   }
 }
 
-/** Change what is kept for one machine, and nothing about the others. A store that does not hold is refused, and left as it is. */
-export async function updateMachineLocal(path: string, label: string, change: (current: MachineLocal | undefined) => MachineLocal): Promise<void> {
-  const reading = await readMachineStore(path)
-  if (!reading.ok) throw new MachineStoreError(`nothing was kept: ${reading.problem}`)
-  const machines = { ...reading.store.machines, [machineKey(label)]: change(machineLocalOf(reading.store, label)) }
-  await writeMachineStore(path, { v: MACHINE_STORE_VERSION, machines })
+/**
+ * Change what is kept for one machine, and nothing about the others. A store that does not hold is refused, and left as it is. The read, the change and the
+ * write are made under the exclusive lock of the store, so that commands that run at the same time keep each other's work; a lock that stays taken for
+ * `waitMs` is a refusal that says so, and one whose holder is gone is broken.
+ */
+export async function updateMachineLocal(path: string, label: string, change: (current: MachineLocal | undefined) => MachineLocal, options: { waitMs?: number } = {}): Promise<void> {
+  // the lock is a file of the folder of the store: a folder that is a link is refused before anything is created in it
+  const folders = await foldersProblem(path)
+  if (folders !== undefined && folders !== 'missing') throw new MachineStoreError(`nothing was kept: ${folders.problem}`)
+  try {
+    await withLock(
+      dirname(path),
+      async () => {
+        const reading = await readMachineStore(path)
+        if (!reading.ok) throw new MachineStoreError(`nothing was kept: ${reading.problem}`)
+        const machines = { ...reading.store.machines, [machineKey(label)]: change(machineLocalOf(reading.store, label)) }
+        await writeMachineStore(path, { v: MACHINE_STORE_VERSION, machines })
+      },
+      MACHINE_STORE_LOCK,
+      options.waitMs ?? MACHINE_STORE_LOCK_WAIT_MS
+    )
+  } catch (error) {
+    if (error instanceof LedgerLockTimeout) {
+      throw new MachineStoreError(
+        'nothing was kept: the store of the machines is locked by another command of this clone (one is running, or was stopped a moment ago). Run the command again in a moment.'
+      )
+    }
+    throw error
+  }
 }

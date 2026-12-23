@@ -399,9 +399,11 @@ donne à la machine ; la première fois, il se passe une fois, et le clone s'en 
   acceptée : connectez-vous d'abord une fois à la main.
 - **Ce que la machine répond est une donnée.** Les caractères de contrôle et de bidirectionnalité sont retirés avant tout affichage, et le texte n'est jamais exécuté, jamais suivi, et ne décide jamais
   d'un consentement ni d'une limite.
-- **L'alias et le résultat restent sur votre ordinateur.** Ils sont gardés dans `saasfoundry/ci-machines.json` du répertoire Git du clone, hors du contrôle de version, lisibles par vous seul (mode
-  `0600`, dans un dossier `0700`), partagés par les worktrees du clone, et le fichier est refusé s'il est un lien ou lisible par d'autres. L'alias n'est jamais affiché, jamais enregistré dans
-  `.saasfoundry.json` et jamais mis dans une erreur. `analyze` n'écrit rien d'autre : le manifeste est inchangé.
+- **L'alias et le résultat restent sur votre ordinateur.** Ils sont gardés dans `saasfoundry/ci-machines/machines.json` du répertoire Git du clone, hors du contrôle de version, lisibles par vous seul
+  (mode `0600`, dans un dossier à eux, créé `0700` : le dossier `saasfoundry` au-dessus est partagé avec d'autres fonctions, et son mode est laissé tel quel), partagés par les worktrees du clone, et
+  le fichier est refusé s'il est un lien ou lisible par d'autres. Les commandes qui tournent en même temps (plusieurs `analyze` pour plusieurs machines) passent chacune à leur tour sur un verrou :
+  aucune ne perd le travail d'une autre. L'alias n'est jamais affiché, jamais enregistré dans `.saasfoundry.json` et jamais mis dans une erreur. `analyze` n'écrit rien d'autre : le manifeste est
+  inchangé.
 - **Le rapport reste lui aussi sur votre ordinateur.** Il décrit une machine qui peut servir d'autres personnes : il ne va donc dans aucun ticket, aucune pull request, aucun commit ni aucune page de
   SRS. Une machine qui ressemble à un hébergement web mutualisé le dit en premier : ses conditions interdisent très probablement la CI.
 
