@@ -706,6 +706,18 @@ jobs:
           script: |
             // A job cannot end as action required, a check run made through the API can: GitHub counts success, skipped and neutral as passing for a required
             // check, and nothing else, so this check blocks nothing by itself and never reads as a pass. CI / Required gate is what blocks.
+            // What GitHub documents, and what this step rests on:
+            // - "Successful check statuses are success, skipped, and neutral", and a job skipped by a condition reports "Success":
+            //   https://docs.github.com/en/pull-requests/collaborating-with-pull-requests/collaborating-on-repositories-with-code-quality-features/troubleshooting-required-status-checks
+            // - a check run takes the conclusion action_required, a details_url ("the URL of the integrator's site that has the full details of the check") and an
+            //   external_id, and "write permission for the REST API to interact with checks is only available to GitHub Apps" (the token of a run is the one of the GitHub Actions app):
+            //   https://docs.github.com/en/rest/checks/runs
+            // - "checks: write permits an action to create a check run", a permission that a job lists sets every other one of that job to none, and the token of a pull request
+            //   from a fork is read-only, so the call below fails there (caught, and the verdict says the reason):
+            //   https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax
+            // - "Re-run failed jobs" also re-runs the jobs that depend on them, and the jobs that are not re-run keep their outputs: the commitment job fails on a refusal, so that a re-run asks the machine again:
+            //   https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs
+            // Not documented: whether GitHub keeps the details_url given for a check run made with this token, and how it treats two check runs of one name, which is why this step updates the one it made.
             const NAME = 'CI / Commitment';
             const refused = process.env.REFUSED === 'true';
             const machine = process.env.MACHINE || 'the machine';

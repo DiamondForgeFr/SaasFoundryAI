@@ -343,6 +343,10 @@ all (`workflow.localCi.requiredStatuses` is ignored, not cleared):
   to `ready_for_review`). Once the pull request is ready, the gate counts the runs of those events that were created after the last time it was taken out of draft, and the refusal says
   `only a run from before the pull request was ready, which defers the validation`: wait for the run that taking it out of draft started, which counts once it is green. A pull request that was never a
   draft has no such time, and every one of its runs counts.
+- **A lent machine that refuses.** A machine registered as a runner that commits to a window, a load or a disk makes the workflow refuse a run it does not allow
+  ([`sf ci`](/cli/sf-ci#the-commitment-of-a-lent-machine)). The gate then finds `CI / Required gate` red, which is what keeps the pull request blocked: only `success` is green, and the check
+  `CI / Commitment`, published with the conclusion `action_required`, is not a required check and is not read. The refusal is neither a pass nor a skip: re-run the failed jobs of the run once the
+  machine allows it, then retry.
 
 ```text
 ✓ Pull-request-ready check green on 3f2a9c1e (placed on github): 1 check(s) required by develop

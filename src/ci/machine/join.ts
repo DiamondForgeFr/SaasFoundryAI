@@ -187,7 +187,7 @@ function kitLines(kit: RunnerKit, label: string, writes: boolean): string[] {
     `  2. Get a registration token for the repository (Settings, Actions, Runners, New self-hosted runner: it expires after one hour), and put it in ${KIT_TOKEN_VARIABLE} in the shell of the machine`,
     `     (bash or zsh: read -rs ${KIT_TOKEN_VARIABLE}, then export ${KIT_TOKEN_VARIABLE}). It is never an argument of this command, and nothing here asks for it, reads it or prints it.`,
     '  3. Run it there as an ordinary user, never as root: sh <the file>. It downloads the pinned runner release, checks its checksum before it unpacks it, and registers the runner.',
-    `The kit does not apply the caps, windows and priority of the commitment to the machine: they are recorded in the manifest and nothing keeps a job within them yet. It installs no service: it names the commands.`,
+    `The kit does not apply the caps, windows and priority of the commitment to the machine. The workflow that sf ci generate writes checks the windows, the load and the disk before a heavy job starts, and holds its PostgreSQL container to half of the caps; the caps and the priority are not applied to the machine itself yet. It installs no service: it names the commands.`,
     `${writes ? 'Recording it registers nothing' : 'Nothing is registered by this command'}: until the kit has run, a job placed on ${label} waits for a runner that is not there.`,
     runnerPublicNote(),
     '',

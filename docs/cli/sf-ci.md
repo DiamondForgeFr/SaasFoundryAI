@@ -253,6 +253,72 @@ condition is a seat belt and not a wall: a pull request runs the copy of the wor
 GitHub-hosted runners, and says why before it asks to apply the update. A macOS or Windows runner cannot start the PostgreSQL service container of the lifecycle job, and a Linux one needs Docker: the
 report says so.
 
+### The commitment of a lent machine
+
+A machine registered as a self-hosted runner that records a commitment the workflow can check (a window, a load per core or a disk limit, see [Commit what you lend](#commit-what-you-lend)) gets a job
+named `CI / Commitment gate`. It runs on the lent machine, after the classification, and `CI / Impact validation` and `CI / Lifecycle validation` wait for it: **no heavy job starts on the machine
+before it has said yes.** What it reads is the machine's own:
+
+| Code                | What it reads on the machine                                                                                                                                                                               | It refuses when                                                            |
+| ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------- |
+| `COMMITMENT_WINDOW` | The clock of the machine, or the time zone the commitment records (`--timezone`) when there is one. A window belongs to the day it opens: `mon-fri 20:00-07:00` covers Friday evening until Saturday 07:00 | The time is in no window (`from` is inside, `to` is not)                   |
+| `COMMITMENT_LOAD`   | The load average of the last minute, divided by the number of logical cores                                                                                                                                | It is above `maxLoadPerCore`                                               |
+| `COMMITMENT_DISK`   | The size of the work folder of the runner (`du -sk` of the folder that holds the working directory of the job), not of the whole disk                                                                      | It already holds `maxDiskGb` gigabytes. A size it cannot read is a failure |
+
+When several refuse, the code is the first of the table and the summary names them all. The job never says an address, an account or a path of the machine. A machine that only caps its cores or its
+memory, or only records a priority, has nothing to check before a job: the job is skipped, and the heavy jobs run. So do the kinds that are not on a lent machine (GitHub-hosted runners, this computer,
+a machine an executor drives), a pull request from a fork, the merge queue and a manual run, which all run on GitHub-hosted runners: **a gate that was not asked never holds a job back**, and the
+render of a project that has no such commitment is the one it had before.
+
+**A refusal is action required, and never reads as a pass.** When the machine refuses, the job `CI / Commitment gate` fails with the code, the heavy jobs are skipped, `CI / Validation result` fails
+and so does `CI / Required gate`, the only check branch protection requires: the pull request stays blocked. Next to them the workflow publishes a check named `CI / Commitment`, whose conclusion is
+`action_required`: its title says which machine is concerned, its summary says the reason (the window and when it opens next, the load, the disk) and what to do (re-run the failed jobs once the
+machine allows the run, from the page of the run, **Re-run failed jobs**, or `gh run rerun <run id> --failed`), and its link opens the page of the run. A job cannot end as `action_required`: GitHub
+jobs end as `success`, `failure`, `cancelled` or `skipped`. A check run made through the API can, so `CI / Validation result` publishes it with the token of the run. It is the one job of the workflow
+that holds `checks: write`, and the commitment job holds no permission at all. A re-run that is within the commitment turns the check into a success, so a refusal does not stay on a commit that was
+validated since, and a gate that crashed instead of refusing publishes nothing. A token that cannot write a check (the token of a pull request from a fork is read-only) publishes none, and the verdict
+says the reason in its annotation.
+
+**Why the gate itself stays red.** `CI / Required gate` is a job, so it cannot end as `action_required` either: it fails, and its message names the commitment as the cause instead of a plain failure
+of the validation. This is deliberate: "Successful check statuses are `success`, `skipped`, and `neutral`"
+([Troubleshooting required status checks](https://docs.github.com/en/pull-requests/collaborating-with-pull-requests/collaborating-on-repositories-with-code-quality-features/troubleshooting-required-status-checks)),
+and a job skipped by a condition reports "Success" there, so a gate that was green, skipped or neutral would let the pull request through. The check `CI / Commitment` is not a required check and must
+not become one: it exists only when the machine refuses, and a required check that nothing reports shows "Waiting for status to be reported". It reports the refusal; the gate blocks the merge.
+GitHub's own pages do not say more about a required check that ends as `action_required` than which statuses pass, which is why the gate is a failure and the check is not what protects the branch. A
+real failure of the tests stays a failure, with no `CI / Commitment` check.
+
+The check is a check run created through the API: its fields are `name`, `head_sha` (the head commit of the pull request), `status: completed`, `conclusion: action_required`, `details_url` (the page
+of the run, `<server>/<owner>/<repo>/actions/runs/<run id>`), `external_id` (the run id) and `output.title` and `output.summary`. GitHub documents `details_url` as "the URL of the integrator's site
+that has the full details of the check", and `action_required` among the conclusions of a check run ([Check runs](https://docs.github.com/en/rest/checks/runs)); the permission is `checks: write`,
+which "permits an action to create a check run" ([Workflow syntax](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax)), and the workflow grants it to one job only. A
+permission that a job lists replaces the default of the workflow for it: the other permissions of that job are `none`, and it needs no more.
+
+**Re-running.** "Re-run failed jobs" runs again the failed jobs and the jobs that depend on them, and keeps what succeeded
+([Re-running workflows and jobs](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs): "Jobs that aren't included keep their outputs from the previous attempt").
+That is why a refusal makes `CI / Commitment gate` fail rather than finish successfully with a "refused" output: a job that succeeded would not run again, and the re-run would read the old refusal,
+even inside the window. Failed, it runs again with the heavy jobs it held back and the verdict; the classification stays.
+
+**What `sf ci generate` warns about, and does not change.** A warning is never a refusal, and nothing is rewritten:
+
+- **A heavy job that is itself a required check.** A job the commitment holds back is skipped, which GitHub counts as a success, so a branch that requires `CI / Impact validation` or
+  `CI / Lifecycle validation` lets a pull request through that was never validated, and one that requires `CI / Commitment` blocks every pull request that was not refused. The command reads the
+  required checks of the working branch and of the main branch from GitHub (rulesets and branch protection) and says which one to remove: require `CI / Required gate` only. When GitHub cannot be
+  asked, it says so.
+- **A nightly schedule outside the windows.** The full suites of the night run on a schedule written in the workflow (`0 3 * * 1`, Monday 03:00 UTC). When the nightly machine records windows and a
+  time zone, and that time is outside every window (the changes of the clocks included), the command says it, and which command changes a window. It moves nothing: the schedule is yours. Without a
+  recorded time zone, the clock of the machine is unknown to the command, and it checks nothing.
+- **Containers.** The PostgreSQL service container of the lifecycle job gets `--cpus` and `--memory` at **half** of the caps of the machine, when its kind is on a Linux runner that caps them. Any
+  other container a job starts (`docker run`, `docker compose`, a container action) runs under the Docker daemon, outside the limits of the runner, and the command warns of it. A macOS or Windows
+  machine has no way to hold a process to a number of cores or an amount of memory, so its caps are not enforced, and the load average is not measured on Windows: the report says so.
+
+**What it does not do.** The check runs when the job starts: a window decides whether a run may start, not how long it may last, and a job that began at 06:59 ends when it ends. The disk read is the
+work folder of the runner, and the load is a number of the last minute. The workflow file is **pull-request code**: a pull request edits the workflow it runs, so this check keeps an honest run within
+the hours a machine lends, and does not stop someone who can change `.github/workflows/`: protect that folder with code owners (see
+[GitHub Actions policy](/guide/impact-aware-validation#github-actions-policy)) and keep a lent machine to a private repository. And a container escapes the cgroup of the runner: the caps hold the
+PostgreSQL container, nothing else. The caps on the machine itself and its system limits are not applied by the workflow ([Joining a machine](#joining-a-machine)).
+
+### What generation refuses, and what it writes
+
 **It refuses, and writes nothing, while the placement does not hold.** Generation reads the placement the way `sf ci placement --json` does and stops (exit `2`, with what stops it and how to fix it)
 while that reading reports a value that does not hold, a key the manifest never holds, or a `state` issue (a recorded placement a constraint refuses now, a kind no resource can take). It also checks
 each place against the constraints once more, so that a kind that needs secrets is never written onto a resource the constraints refuse, whatever the manifest records (a kind nobody chose a place for
@@ -576,9 +642,10 @@ sf ci machine join <label> --as runner|executor [--yes] [--dry-run] [--json]
   token that you paste at its prompt (GitHub gives it under Settings, Actions, Runners, the runner, Remove, and it expires); **Force remove this runner** on that page does it when the machine cannot
   be reached. The kit prints these steps at its end, the preview of `--as runner` repeats the warning, and `--as executor` prints the steps for a machine recorded as a runner. This command removes
   nothing and never asks for a removal token either.
-- **What the kit does not do.** It does not apply the caps, the windows and the priority of the commitment to the machine: they are recorded in the manifest, and nothing keeps a job within them yet.
-  The preview and the kit say so. It registers the runner and nothing more: a job placed on the machine waits for a runner until the kit has run. Anyone who can change the workflow of the repository
-  can run code on that machine as the user who runs the runner: use a user with no administrator rights and no access to what you do not lend.
+- **What the kit does not do.** It does not apply the caps, the windows and the priority of the commitment to the machine. The workflow that [`sf ci generate`](#the-commitment-of-a-lent-machine)
+  writes checks the windows, the load and the disk before a heavy job starts, and holds its PostgreSQL container to half of the caps; the caps and the priority are not applied to the machine itself
+  yet. The preview and the kit say so. It registers the runner and nothing more: a job placed on the machine waits for a runner until the kit has run. Anyone who can change the workflow of the
+  repository can run code on that machine as the user who runs the runner: use a user with no administrator rights and no access to what you do not lend.
 - **It shows before it writes.** `join` prints the entry as it will be recorded, how the machine is driven before and after, the kinds of work that would run somewhere else under the constraints, and
   what changes for the pull-request-ready gate (it reads the required checks on GitHub for a runner, and the local statuses for an executor), then the kit. It asks for your validation: `--yes`, or an
   answer at a terminal. Without it the command exits `2` and writes nothing; `--dry-run` shows the same and never writes; `--json` never asks. It records `via` and nothing else, through the same
@@ -607,7 +674,7 @@ The kit registers mac-mini as a self-hosted runner. This command runs nothing on
   2. Get a registration token for the repository (Settings, Actions, Runners, New self-hosted runner: it expires after one hour), and put it in SF_RUNNER_TOKEN in the shell of the machine
      (bash or zsh: read -rs SF_RUNNER_TOKEN, then export SF_RUNNER_TOKEN). It is never an argument of this command, and nothing here asks for it, reads it or prints it.
   3. Run it there as an ordinary user, never as root: sh <the file>. It downloads the pinned runner release, checks its checksum before it unpacks it, and registers the runner.
-The kit does not apply the caps, windows and priority of the commitment to the machine: they are recorded in the manifest and nothing keeps a job within them yet. It installs no service: it names the commands.
+The kit does not apply the caps, windows and priority of the commitment to the machine. The workflow that sf ci generate writes checks the windows, the load and the disk before a heavy job starts, and holds its PostgreSQL container to half of the caps; the caps and the priority are not applied to the machine itself yet. It installs no service: it names the commands.
 Nothing is registered by this command: until the kit has run, a job placed on mac-mini waits for a runner that is not there.
 Remove this runner BEFORE you make the repository public: a runner left registered on a public repository runs the code of the pull requests of any fork. The kit ends with the steps to remove it (./config.sh remove, with a removal token that GitHub gives).
 

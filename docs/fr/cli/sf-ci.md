@@ -262,6 +262,74 @@ tant que GitHub dit que le dépôt est public, et tant que la visibilité n'a pa
 le font les contraintes, la vérification échoue donc du côté sûr. `sf update` rend à la place le workflow par défaut, sur des runners hébergés par GitHub, et dit pourquoi avant de proposer d'appliquer
 la mise à jour. Un runner macOS ou Windows ne peut pas démarrer le conteneur de service PostgreSQL du job de cycle de vie, et un runner Linux a besoin de Docker : le rapport le dit.
 
+### L'engagement d'une machine prêtée
+
+Une machine enregistrée comme runner auto-hébergé qui enregistre un engagement que le workflow peut vérifier (une fenêtre, une charge par cœur ou une limite de disque, voir
+[Enregistrer ce que vous prêtez](#enregistrer-ce-que-vous-pretez)) reçoit un job nommé `CI / Commitment gate`. Il tourne sur la machine prêtée, après la classification, et `CI / Impact validation` et
+`CI / Lifecycle validation` l'attendent : **aucun job lourd ne démarre sur la machine avant qu'elle ait dit oui.** Ce qu'il lit est ce que la machine a elle-même :
+
+| Code                | Ce qu'il lit sur la machine                                                                                                                                                                                                   | Il refuse quand                                                            |
+| ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------- |
+| `COMMITMENT_WINDOW` | L'horloge de la machine, ou le fuseau horaire que l'engagement enregistre (`--timezone`) s'il y en a un. Une fenêtre appartient au jour où elle s'ouvre : `mon-fri 20:00-07:00` couvre le vendredi soir jusqu'au samedi 07:00 | L'heure est dans aucune fenêtre (`from` est dedans, `to` n'y est pas)      |
+| `COMMITMENT_LOAD`   | La charge moyenne de la dernière minute, divisée par le nombre de cœurs logiques                                                                                                                                              | Elle dépasse `maxLoadPerCore`                                              |
+| `COMMITMENT_DISK`   | La taille du dossier de travail du runner (`du -sk` du dossier qui contient le répertoire de travail du job), pas celle de tout le disque                                                                                     | Il contient déjà `maxDiskGb` gigaoctets. Une taille illisible est un échec |
+
+Quand plusieurs refusent, le code est le premier du tableau et le résumé les nomme tous. Le job ne dit jamais une adresse, un compte ni un chemin de la machine. Une machine qui plafonne seulement ses
+cœurs ou sa mémoire, ou n'enregistre qu'une priorité, n'a rien à vérifier avant un job : le job est sauté, et les jobs lourds tournent. Il en va de même des sortes qui ne sont pas sur une machine
+prêtée (runners hébergés par GitHub, cet ordinateur, une machine qu'un exécuteur pilote), d'une PR depuis un fork, de la merge queue et d'un run manuel, qui tournent tous sur des runners hébergés par
+GitHub : **une porte qu'on n'a pas demandée ne retient jamais un job**, et le rendu d'un projet sans tel engagement est celui qu'il avait avant.
+
+**Un refus est une action requise, et ne se lit jamais comme un succès.** Quand la machine refuse, le job `CI / Commitment gate` échoue avec le code, les jobs lourds sont sautés,
+`CI / Validation result` échoue et `CI / Required gate`, la seule vérification que la protection de branche exige, aussi : la PR reste bloquée. À côté, le workflow publie une vérification nommée
+`CI / Commitment`, dont la conclusion est `action_required` : son titre dit quelle machine est concernée, son résumé dit la raison (la fenêtre et sa prochaine ouverture, la charge, le disque) et quoi
+faire (relancer les jobs en échec quand la machine autorise le run, depuis la page du run, **Re-run failed jobs**, ou `gh run rerun <id du run> --failed`), et son lien ouvre la page du run. Un job ne
+peut pas se terminer en `action_required` : les jobs GitHub se terminent en `success`, `failure`, `cancelled` ou `skipped`. Un check run créé par l'API le peut, et `CI / Validation result` le publie
+donc avec le jeton du run. C'est le seul job du workflow qui détient `checks: write`, et le job d'engagement ne détient aucune permission. Un relancement dans l'engagement transforme la vérification
+en succès, de sorte qu'un refus ne reste pas sur un commit validé depuis, et une porte qui a planté au lieu de refuser ne publie rien. Un jeton qui ne peut pas écrire une vérification (le jeton d'une
+PR depuis un fork est en lecture seule) n'en publie aucune, et le verdict dit la raison dans son annotation.
+
+**Pourquoi la porte reste rouge.** `CI / Required gate` est un job, il ne peut donc pas se terminer en `action_required` non plus : il échoue, et son message nomme l'engagement comme cause au lieu
+d'un échec banal de la validation. C'est voulu : « Successful check statuses are `success`, `skipped`, and `neutral` »
+([Troubleshooting required status checks](https://docs.github.com/en/pull-requests/collaborating-with-pull-requests/collaborating-on-repositories-with-code-quality-features/troubleshooting-required-status-checks),
+en anglais), et un job sauté par une condition y est rapporté « Success » : une porte verte, sautée ou neutre laisserait passer la PR. La vérification `CI / Commitment` n'est pas une vérification
+exigée et ne doit pas le devenir : elle n'existe que quand la machine refuse, et une vérification exigée que rien ne rapporte affiche « Waiting for status to be reported ». Elle rapporte le refus ; la
+porte bloque la fusion. Les pages de GitHub n'en disent pas plus sur une vérification exigée qui se termine en `action_required` que les statuts qui passent : c'est pourquoi la porte est un échec et
+que la vérification n'est pas ce qui protège la branche. Un vrai échec des tests reste un échec, sans vérification `CI / Commitment`.
+
+La vérification est un check run créé par l'API : ses champs sont `name`, `head_sha` (le commit de tête de la PR), `status: completed`, `conclusion: action_required`, `details_url` (la page du run,
+`<serveur>/<propriétaire>/<dépôt>/actions/runs/<id du run>`), `external_id` (l'id du run) et `output.title` et `output.summary`. GitHub documente `details_url` comme « the URL of the integrator's site
+that has the full details of the check », et `action_required` parmi les conclusions d'un check run ([Check runs](https://docs.github.com/en/rest/checks/runs)) ; la permission est `checks: write`, qui
+« permits an action to create a check run » ([Workflow syntax](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax)), et le workflow ne l'accorde qu'à un job. Une
+permission qu'un job liste remplace le défaut du workflow pour lui : ses autres permissions sont `none`, et il n'en a pas besoin de plus.
+
+**Relancer.** « Re-run failed jobs » relance les jobs en échec et les jobs qui en dépendent, et garde ce qui a réussi
+([Re-running workflows and jobs](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs) : « Jobs that aren't included keep their outputs from the previous attempt
+»). C'est pourquoi un refus fait échouer `CI / Commitment gate` au lieu de se terminer en succès avec une sortie « refusé » : un job réussi ne serait pas relancé, et le relancement relirait l'ancien
+refus, même dans la fenêtre. En échec, il est relancé avec les jobs lourds qu'il a retenus et le verdict ; la classification reste.
+
+**Ce dont `sf ci generate` avertit, et ce qu'elle ne change pas.** Un avertissement n'est jamais un refus, et rien n'est réécrit :
+
+- **Un job lourd qui est lui-même une vérification exigée.** Un job que l'engagement retient est sauté, ce que GitHub compte comme un succès : une branche qui exige `CI / Impact validation` ou
+  `CI / Lifecycle validation` laisse passer une PR jamais validée, et une branche qui exige `CI / Commitment` bloque toute PR qui n'a pas été refusée. La commande lit les vérifications exigées de la
+  branche de travail et de la branche principale sur GitHub (rulesets et protection de branche) et dit laquelle retirer : n'exigez que `CI / Required gate`. Quand GitHub ne peut pas être interrogé,
+  elle le dit.
+- **Une planification de nuit hors des fenêtres.** Les suites complètes de nuit tournent sur une planification écrite dans le workflow (`0 3 * * 1`, lundi 03:00 UTC). Quand la machine de nuit
+  enregistre des fenêtres et un fuseau horaire, et que cette heure est hors de toutes les fenêtres (changements d'heure compris), la commande le dit, et dit quelle commande change une fenêtre. Elle ne
+  déplace rien : la planification est la vôtre. Sans fuseau horaire enregistré, l'horloge de la machine est inconnue de la commande, et elle ne vérifie rien.
+- **Les conteneurs.** Le conteneur de service PostgreSQL du job de cycle de vie reçoit `--cpus` et `--memory` à la **moitié** des plafonds de la machine, quand sa sorte est sur un runner Linux qui les
+  plafonne. Tout autre conteneur qu'un job démarre (`docker run`, `docker compose`, une action de conteneur) tourne sous le démon Docker, hors des limites du runner, et la commande l'avertit. Une
+  machine macOS ou Windows n'a aucun moyen de tenir un processus à un nombre de cœurs ou à une quantité de mémoire : ses plafonds ne sont pas appliqués, et la charge moyenne n'est pas mesurée sous
+  Windows : le rapport le dit.
+
+**Ce qu'elle ne fait pas.** La vérification a lieu au démarrage du job : une fenêtre décide si un run peut démarrer, pas combien de temps il peut durer, et un job commencé à 06:59 finit quand il
+finit. La lecture du disque porte sur le dossier de travail du runner, et la charge est un nombre de la dernière minute. Le fichier de workflow est du **code de PR** : une PR modifie le workflow
+qu'elle exécute, cette vérification tient donc un run honnête dans les heures qu'une machine prête, et n'arrête pas quelqu'un qui peut modifier `.github/workflows/` : protégez ce dossier par des
+propriétaires de code (voir [Politique GitHub Actions](/fr/guide/impact-aware-validation#politique-github-actions)) et réservez une machine prêtée à un dépôt privé. Et un conteneur échappe au cgroup
+du runner : les plafonds tiennent le conteneur PostgreSQL, rien d'autre. Les plafonds sur la machine elle-même et ses limites système ne sont pas appliqués par le workflow
+([Rejoindre la CI](#rejoindre-la-ci)).
+
+### Ce que la génération refuse, et ce qu'elle écrit
+
 **Elle refuse, et n'écrit rien, tant que le placement n'est pas valide.** La génération lit le placement comme le fait `sf ci placement --json` et s'arrête (code `2`, avec ce qui l'arrête et comment
 le corriger) tant que cette lecture signale une valeur invalide, une clé que le manifeste ne porte jamais, ou un problème `state` (un placement enregistré qu'une contrainte refuse maintenant, une
 sorte qu'aucune ressource ne peut prendre). Elle revérifie aussi chaque lieu contre les contraintes, de sorte qu'une sorte qui a besoin de secrets n'est jamais écrite sur une ressource que les
@@ -605,9 +673,10 @@ sf ci machine join <label> --as runner|executor [--yes] [--dry-run] [--json]
   `./config.sh remove`, qui demande un jeton de retrait que vous collez à son invite (GitHub le donne sous Settings, Actions, Runners, le runner, Remove, et il expire) ; **Force remove this runner**
   sur cette page le fait quand la machine est injoignable. Le kit affiche ces étapes à la fin, l'aperçu de `--as runner` répète l'avertissement, et `--as executor` affiche les étapes pour une machine
   enregistrée comme runner. Cette commande ne retire rien et ne demande jamais de jeton de retrait non plus.
-- **Ce que le kit ne fait pas.** Il n'applique pas à la machine les plafonds, les fenêtres et la priorité de l'engagement : ils sont enregistrés dans le manifeste, et rien ne tient encore un job dans
-  ces limites. L'aperçu et le kit le disent. Il enregistre le runner et rien de plus : un job placé sur la machine attend un runner tant que le kit n'a pas tourné. Quiconque peut modifier le workflow
-  du dépôt peut exécuter du code sur cette machine avec l'utilisateur qui lance le runner : prenez un utilisateur sans droits d'administration et sans accès à ce que vous ne prêtez pas.
+- **Ce que le kit ne fait pas.** Il n'applique pas à la machine les plafonds, les fenêtres et la priorité de l'engagement. Le workflow que [`sf ci generate`](#l-engagement-d-une-machine-pretee) écrit
+  vérifie les fenêtres, la charge et le disque avant le démarrage d'un job lourd, et tient son conteneur PostgreSQL à la moitié des plafonds ; les plafonds et la priorité ne sont pas encore appliqués
+  à la machine elle-même. L'aperçu et le kit le disent. Il enregistre le runner et rien de plus : un job placé sur la machine attend un runner tant que le kit n'a pas tourné. Quiconque peut modifier
+  le workflow du dépôt peut exécuter du code sur cette machine avec l'utilisateur qui lance le runner : prenez un utilisateur sans droits d'administration et sans accès à ce que vous ne prêtez pas.
 - **Il montre avant d'écrire.** `join` affiche l'entrée telle qu'elle sera enregistrée, comment la machine est pilotée avant et après, les sortes de travail qui tourneraient ailleurs sous les
   contraintes, et ce qui change pour la vérification « PR prête » (elle lit les vérifications requises sur GitHub pour un runner, et les statuts locaux pour un exécuteur), puis le kit. Il demande
   votre validation : `--yes`, ou une réponse à un terminal. Sans elle, la commande sort avec `2` et n'écrit rien ; `--dry-run` montre la même chose et n'écrit jamais ; `--json` ne demande jamais. Il
@@ -638,7 +707,7 @@ The kit registers mac-mini as a self-hosted runner. This command runs nothing on
   2. Get a registration token for the repository (Settings, Actions, Runners, New self-hosted runner: it expires after one hour), and put it in SF_RUNNER_TOKEN in the shell of the machine
      (bash or zsh: read -rs SF_RUNNER_TOKEN, then export SF_RUNNER_TOKEN). It is never an argument of this command, and nothing here asks for it, reads it or prints it.
   3. Run it there as an ordinary user, never as root: sh <the file>. It downloads the pinned runner release, checks its checksum before it unpacks it, and registers the runner.
-The kit does not apply the caps, windows and priority of the commitment to the machine: they are recorded in the manifest and nothing keeps a job within them yet. It installs no service: it names the commands.
+The kit does not apply the caps, windows and priority of the commitment to the machine. The workflow that sf ci generate writes checks the windows, the load and the disk before a heavy job starts, and holds its PostgreSQL container to half of the caps; the caps and the priority are not applied to the machine itself yet. It installs no service: it names the commands.
 Nothing is registered by this command: until the kit has run, a job placed on mac-mini waits for a runner that is not there.
 Remove this runner BEFORE you make the repository public: a runner left registered on a public repository runs the code of the pull requests of any fork. The kit ends with the steps to remove it (./config.sh remove, with a removal token that GitHub gives).
 

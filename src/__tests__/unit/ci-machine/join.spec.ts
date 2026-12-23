@@ -805,12 +805,14 @@ describe('runMachineJoin (#1420)', () => {
   })
 
   describe('the seam for the limits of the commitment (#1423)', () => {
-    it('applies none today: the kit has no section for them, and says the caps are recorded and not applied', async () => {
+    it('applies none today: the kit has no section for them, and says what the workflow checks and that the caps and the priority are not applied to the machine', async () => {
       expect(kitLimits(machine() as never)).toBeUndefined()
       const root = project(resources([machine()]))
       const result = await run(root, { options: { dryRun: true } })
       expect(result.out).not.toContain('--- System limits ---')
-      expect(result.out).toContain('they are recorded in the manifest and nothing keeps a job within them yet')
+      expect(result.out).toContain('checks the windows, the load and the disk before a heavy job starts')
+      expect(result.out).toContain('the caps and the priority are not applied to the machine itself yet')
+      expect(result.out).not.toContain('nothing keeps a job within them yet')
       expect(result.out).toContain('does not apply the caps, windows and priority of the commitment')
     })
   })

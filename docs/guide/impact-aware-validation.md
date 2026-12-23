@@ -130,6 +130,14 @@ for a project that did (`ci.placement`, see [`sf ci`](/cli/sf-ci#definitions)): 
 statuses of the local CI, and the validation placed on a self-hosted runner runs there. The classification, the merge queue, a manual run and every pull request that is not a branch of the repository
 stay on GitHub-hosted runners.
 
+**A lent machine says yes before a heavy job starts.** When the machine records a window, a load per core or a disk limit, the workflow gains a job, `CI / Commitment gate`, that runs on the machine
+and reads its clock (or the recorded time zone), its load and the work folder of its runner. The heavy jobs wait for it. When it refuses, the pull request is **blocked and reads as action required,
+never as a pass**: the heavy jobs are skipped, `CI / Validation result` and `CI / Required gate` fail, and a check named `CI / Commitment` is published with the conclusion `action_required`, the
+machine, the reason, when the window opens next and what to do (re-run the failed jobs once it opens). A real failure of the tests stays a failure. Only `CI / Required gate` is required: a heavy job
+that a commitment holds back is skipped, and GitHub counts a skipped required check as a success. The details, the fields of the check, the permission it needs (`checks: write`, on one job) and the
+limits (the workflow file is pull-request code, and a container escapes the cgroup of the runner) are in [`sf ci`](/cli/sf-ci#the-commitment-of-a-lent-machine); `sf ci generate` warns about a heavy
+job that is a required check.
+
 For pull requests and merge groups, GitHub Actions loads the classifier from the trusted base commit. A pull request cannot weaken its own classification rules and then use those weaker rules to skip
 tests. The first rollout into a repository without the classifier deliberately runs full.
 

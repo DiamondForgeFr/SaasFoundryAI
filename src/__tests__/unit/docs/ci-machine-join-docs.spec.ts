@@ -22,8 +22,20 @@ const read = (file: string) => readFileSync(resolve(root, file), 'utf8')
 const flat = (text: string) => text.replace(/\s+/g, ' ')
 
 const PAGES = [
-  { name: 'the CLI page of sf ci', file: 'docs/cli/sf-ci.md', heading: '## Joining a machine', anchor: '(#joining-a-machine)', notEnforced: 'nothing keeps a job within them yet' },
-  { name: 'the French CLI page of sf ci', file: 'docs/fr/cli/sf-ci.md', heading: '## Rejoindre la CI', anchor: '(#rejoindre-la-ci)', notEnforced: 'rien ne tient encore un job' }
+  {
+    name: 'the CLI page of sf ci',
+    file: 'docs/cli/sf-ci.md',
+    heading: '## Joining a machine',
+    anchor: '(#joining-a-machine)',
+    notEnforced: 'the caps and the priority are not applied to the machine itself yet'
+  },
+  {
+    name: 'the French CLI page of sf ci',
+    file: 'docs/fr/cli/sf-ci.md',
+    heading: '## Rejoindre la CI',
+    anchor: '(#rejoindre-la-ci)',
+    notEnforced: 'les plafonds et la priorité ne sont pas encore appliqués à la machine elle-même'
+  }
 ]
 
 const USAGE = 'sf ci machine join <label> --as runner|executor [--yes] [--dry-run] [--json]'

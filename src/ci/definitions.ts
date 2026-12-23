@@ -53,6 +53,15 @@ function branchesOf(manifest: Record<string, unknown>): { mainBranch: string; wo
   return { mainBranch: typeof manifest.mainBranch === 'string' && manifest.mainBranch !== '' ? manifest.mainBranch : 'main', ...(workingBranch !== undefined ? { workingBranch } : {}), workflow }
 }
 
+/**
+ * The branches whose required checks decide whether a pull request can be merged: the working branch (when the manifest names one) and the main branch.
+ * The lines of a project (`rc-*`, `milestone/**`) are rulesets of their own, which a name cannot ask for.
+ */
+export function pullRequestBranches(manifest: unknown): string[] {
+  const { mainBranch, workingBranch } = branchesOf(isObject(manifest) ? manifest : {})
+  return [...new Set([...(workingBranch !== undefined ? [workingBranch] : []), mainBranch])]
+}
+
 export type DefinitionsPlanning = { ok: true; reading: CiPlacementReading; plan: CiWorkflowPlan; warnings: string[] } | { ok: false; refusals: WorkflowRefusal[] }
 
 /**
