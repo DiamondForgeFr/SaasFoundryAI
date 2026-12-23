@@ -279,14 +279,25 @@ cœurs ou sa mémoire, ou n'enregistre qu'une priorité, n'a rien à vérifier a
 prêtée (runners hébergés par GitHub, cet ordinateur, une machine qu'un exécuteur pilote), d'une PR depuis un fork, de la merge queue et d'un run manuel, qui tournent tous sur des runners hébergés par
 GitHub : **une porte qu'on n'a pas demandée ne retient jamais un job**, et le rendu d'un projet sans tel engagement est celui qu'il avait avant.
 
+**La fenêtre est relue au démarrage de chaque job lourd.** `CI / Impact validation` et `CI / Lifecycle validation` commencent par les mêmes étapes que le job d'engagement, avant leur checkout, de
+sorte que rien du dépôt n'a été récupéré quand la machine dit non. Le modèle de workflow écrit ces étapes une seule fois et le générateur les colle (une copie qui pourrait diverger est une copie qu'on
+ne fait pas), et les specs vérifient les octets. Sans cela, deux runs démarreraient hors de la fenêtre : **Re-run failed jobs** après un vrai échec des tests garde le job d'engagement tel qu'il était
+(il a réussi, il ne tourne donc pas de nouveau), et un job qui a attendu derrière un autre sur un seul runner démarre quand la machine est libre, ce qui peut être après la fermeture de la fenêtre. Un
+job lourd ne relit que **la fenêtre** : la charge et le disque qu'il mesurerait sont en grande partie le travail de la CI elle-même (la charge sur une minute du job qui vient de tourner, le dossier
+qu'il a récupéré), et la machine refuserait la CI pour ce que la CI a fait. Un refus à cet endroit est un refus comme l'autre : le job échoue à sa première étape avec le code, le verdict le nomme, et
+`CI / Commitment` est publié en `action_required`, jamais rapporté comme un échec des tests. Un fuseau horaire que le Node.js de la machine ne connaît pas est un échec et non un refus : le job échoue
+avec un message qui nomme le fuseau et dit d'en enregistrer un que la machine connaît (`sf ci machine commit <label> --timezone <nom IANA>`) ou de mettre à jour les données de fuseaux horaires de la
+machine, et aucune vérification `CI / Commitment` n'est publiée.
+
 **Un refus est une action requise, et ne se lit jamais comme un succès.** Quand la machine refuse, le job `CI / Commitment gate` échoue avec le code, les jobs lourds sont sautés,
 `CI / Validation result` échoue et `CI / Required gate`, la seule vérification que la protection de branche exige, aussi : la PR reste bloquée. À côté, le workflow publie une vérification nommée
 `CI / Commitment`, dont la conclusion est `action_required` : son titre dit quelle machine est concernée, son résumé dit la raison (la fenêtre et sa prochaine ouverture, la charge, le disque) et quoi
 faire (relancer les jobs en échec quand la machine autorise le run, depuis la page du run, **Re-run failed jobs**, ou `gh run rerun <id du run> --failed`), et son lien ouvre la page du run. Un job ne
 peut pas se terminer en `action_required` : les jobs GitHub se terminent en `success`, `failure`, `cancelled` ou `skipped`. Un check run créé par l'API le peut, et `CI / Validation result` le publie
 donc avec le jeton du run. C'est le seul job du workflow qui détient `checks: write`, et le job d'engagement ne détient aucune permission. Un relancement dans l'engagement transforme la vérification
-en succès, de sorte qu'un refus ne reste pas sur un commit validé depuis, et une porte qui a planté au lieu de refuser ne publie rien. Un jeton qui ne peut pas écrire une vérification (le jeton d'une
-PR depuis un fork est en lecture seule) n'en publie aucune, et le verdict dit la raison dans son annotation.
+en succès, de sorte qu'un refus ne reste pas sur un commit validé depuis, et une porte qui a planté au lieu de refuser ne publie rien. Un jeton qui ne peut pas écrire une vérification n'en publie
+aucune, quelle qu'en soit la raison, et le verdict le dit dans son annotation. Une PR depuis un fork n'est pas ce cas : elle tourne sur des runners hébergés par GitHub, où aucun engagement n'est
+vérifié et aucune vérification n'est publiée.
 
 **Pourquoi la porte reste rouge.** `CI / Required gate` est un job, il ne peut donc pas se terminer en `action_required` non plus : il échoue, et son message nomme l'engagement comme cause au lieu
 d'un échec banal de la validation. C'est voulu : « Successful check statuses are `success`, `skipped`, and `neutral` »
@@ -321,12 +332,17 @@ refus, même dans la fenêtre. En échec, il est relancé avec les jobs lourds q
   machine macOS ou Windows n'a aucun moyen de tenir un processus à un nombre de cœurs ou à une quantité de mémoire : ses plafonds ne sont pas appliqués, et la charge moyenne n'est pas mesurée sous
   Windows : le rapport le dit.
 
-**Ce qu'elle ne fait pas.** La vérification a lieu au démarrage du job : une fenêtre décide si un run peut démarrer, pas combien de temps il peut durer, et un job commencé à 06:59 finit quand il
-finit. La lecture du disque porte sur le dossier de travail du runner, et la charge est un nombre de la dernière minute. Le fichier de workflow est du **code de PR** : une PR modifie le workflow
-qu'elle exécute, cette vérification tient donc un run honnête dans les heures qu'une machine prête, et n'arrête pas quelqu'un qui peut modifier `.github/workflows/` : protégez ce dossier par des
-propriétaires de code (voir [Politique GitHub Actions](/fr/guide/impact-aware-validation#politique-github-actions)) et réservez une machine prêtée à un dépôt privé. Et un conteneur échappe au cgroup
-du runner : les plafonds tiennent le conteneur PostgreSQL, rien d'autre. Les plafonds sur la machine elle-même et ses limites système ne sont pas appliqués par le workflow
-([Rejoindre la CI](#rejoindre-la-ci)).
+`sf update` rend le même workflow à partir du placement, et montre les avertissements sur la planification et les conteneurs, mais pas celui sur les vérifications exigées : il ne demande pas à GitHub
+les vérifications exigées de vos branches. Lancez `sf ci generate` pour obtenir cet avertissement.
+
+**Ce qu'elle ne fait pas.** La vérification a lieu au démarrage d'un job : une fenêtre décide si un run ou un job peut démarrer, pas combien de temps il peut durer, et un job commencé à 06:59 finit
+quand il finit. La charge et le disque sont lus une fois, par le job d'engagement au démarrage du run (et de nouveau seulement quand ce job lui-même tourne de nouveau, ce qu'il fait après un refus) :
+un relancement des jobs en échec après un échec des tests ne les mesure pas de nouveau, et un job lourd ne relit que la fenêtre. La lecture du disque porte sur le dossier de travail du runner, et la
+charge est un nombre de la dernière minute. Le conteneur de service du job de cycle de vie est démarré par GitHub à la mise en place du job, avant sa première étape : un refus à cette étape le démarre
+donc quand même, quelques secondes. Le fichier de workflow est du **code de PR** : une PR modifie le workflow qu'elle exécute, cette vérification tient donc un run honnête dans les heures qu'une
+machine prête, et n'arrête pas quelqu'un qui peut modifier `.github/workflows/` : protégez ce dossier par des propriétaires de code (voir
+[Politique GitHub Actions](/fr/guide/impact-aware-validation#politique-github-actions)) et réservez une machine prêtée à un dépôt privé. Et un conteneur échappe au cgroup du runner : les plafonds
+tiennent le conteneur PostgreSQL, rien d'autre. Les plafonds sur la machine elle-même et ses limites système ne sont pas appliqués par le workflow ([Rejoindre la CI](#rejoindre-la-ci)).
 
 ### Ce que la génération refuse, et ce qu'elle écrit
 

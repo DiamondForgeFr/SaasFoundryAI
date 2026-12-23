@@ -22,12 +22,21 @@ import { hasRunnerCommitment, isGateable, isGithubOnly, serviceContainerOptions 
  *   indentation. A line may end with `# @ci:runner <runner text>` too, which is what a render with enforced commitments writes in its place; alone, as
  *   `<text> # @ci:runner <runner text>`, it keeps `<text>` in every other render.
  *
+ * - a fragment that is written once and pasted where another job needs the very same lines (#1423: the commitment check that the heavy jobs repeat when they
+ *   start, which is the same code as the job that opens the run, and never a copy that could drift):
+ *     `# @ci:copy <name>` ... `# @ci:copy-end` keeps its lines where they are, and
+ *     `# @ci:paste <name>` is replaced by those lines, at the same indentation. A paste that stands in a block (`placed`, `runner`) is filtered with it.
+ *   Copies are resolved first of all, in every render, and leave no marker behind.
+ *
  * Every marker is a YAML comment where it stands between keys, and a line of text inside a block scalar (a script, a condition), so the template
  * stays a workflow GitHub (and a YAML reader) accepts as it is, which is how the specs of the workflow read it.
  */
 
 const BLOCK_START = /^\s*# @ci:(placed|runner)\s*$/
 const BLOCK_END = /^\s*# @ci:end\s*$/
+const COPY_START = /^(\s*)# @ci:copy ([a-z][a-z-]*)\s*$/
+const COPY_END = /^\s*# @ci:copy-end\s*$/
+const PASTE = /^(\s*)# @ci:paste ([a-z][a-z-]*)\s*$/
 const SWAP = /^(\s*)(.*?) # @ci:swap (.+)$/
 const RUNNER_SWAP = /^(\s*)(.*?) # @ci:runner (.+)$/
 
@@ -81,6 +90,43 @@ export function placedValues(plan: CiWorkflowPlan): Record<string, string> {
 }
 
 /**
+ * Resolves the fragments of the template: the lines between `# @ci:copy <name>` and `# @ci:copy-end` stay where they are, and each `# @ci:paste <name>` becomes
+ * a copy of them. A paste stands at the indentation of its copy, a name is copied once, a copy is not open inside another, and a paste names a copy that exists:
+ * anything else is a defect of the template, and the render refuses it instead of guessing.
+ */
+function resolveCopies(lines: readonly string[]): string[] {
+  const fragments = new Map<string, { indent: string; lines: string[] }>()
+  const kept: string[] = []
+  let open: { name: string; indent: string; lines: string[] } | null = null
+  for (const line of lines) {
+    const start = COPY_START.exec(line)
+    if (start !== null) {
+      if (open !== null) throw new Error('The workflow template opens a copy inside a copy.')
+      if (fragments.has(start[2])) throw new Error(`The workflow template copies ${start[2]} twice.`)
+      open = { name: start[2], indent: start[1], lines: [] }
+      continue
+    }
+    if (COPY_END.test(line)) {
+      if (open === null) throw new Error('The workflow template closes a copy that is not open.')
+      fragments.set(open.name, { indent: open.indent, lines: open.lines })
+      open = null
+      continue
+    }
+    open?.lines.push(line)
+    kept.push(line)
+  }
+  if (open !== null) throw new Error('The workflow template leaves a copy open.')
+  return kept.flatMap((line) => {
+    const paste = PASTE.exec(line)
+    if (paste === null) return [line]
+    const fragment = fragments.get(paste[2])
+    if (fragment === undefined) throw new Error(`The workflow template pastes ${paste[2]}, which it never copies.`)
+    if (fragment.indent !== paste[1]) throw new Error(`The workflow template pastes ${paste[2]} at another indentation than it is copied at.`)
+    return fragment.lines
+  })
+}
+
+/**
  * The template for a plan. `undefined`, or a plan that leaves everything on GitHub, is the legacy render. The values are written inside
  * single-quoted YAML strings of the template, so one that holds a quote or a line break cannot be written, and the render refuses it.
  */
@@ -90,7 +136,7 @@ export function renderWorkflowTemplate(template: string, plan?: CiWorkflowPlan):
   const out: string[] = []
   // the blocks that are open: a runner block may sit inside a placed one (what enforcing a commitment adds to a step that only a placed render has), nothing else nests
   const open: Array<'placed' | 'runner'> = []
-  for (const line of template.split('\n')) {
+  for (const line of resolveCopies(template.split('\n'))) {
     const start = BLOCK_START.exec(line)
     if (start !== null) {
       const kind = start[1] as 'placed' | 'runner'
