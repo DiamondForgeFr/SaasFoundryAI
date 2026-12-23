@@ -62,8 +62,8 @@ describe('the delegation ledger (#1035)', () => {
   describe('building a record', () => {
     it('prices the whole usage exactly from the shipped catalogue, cache included', () => {
       const record = buildRunRecord(run({ tokens: { input: 1_000_000, output: 100_000, cacheRead: 500_000, cacheWrite: 200_000 } }))
-      // 1M x $2 + 100k x $10 + 500k x $0.20 + 200k x ($2 x 1.25) per million
-      expect(record.cost).toEqual({ amount: '3.60000000', currency: 'USD' })
+      // 1M x $2 + 100k x $10 + 500k x $0.10 + 200k x ($2 x 1.25) per million
+      expect(record.cost).toEqual({ amount: '3.55000000', currency: 'USD' })
       expect(record.metering).toBe('complete')
       expect(record.outcome).toBe('success')
     })

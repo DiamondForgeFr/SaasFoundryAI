@@ -320,7 +320,7 @@ describe('capturing a host event (#1035)', () => {
         trial: false,
         durationMs: 200_000,
         tokens: { input: 10, output: 850, cacheRead: 2200, cacheWrite: 1200 },
-        cost: { amount: '0.01196000', currency: 'USD' },
+        cost: { amount: '0.01174000', currency: 'USD' },
         metering: 'complete',
         outcome: 'success',
         checks: ['type-check', 'automated-tests'],
@@ -643,7 +643,7 @@ describe('capturing a host event (#1035)', () => {
       const result = await captureHostEvent('claude-code', await payload('claude-subagent-stop.json', await claudeTranscript(), {}, route.id), { now: NOW })
       expect(result.status).toBe('appended')
       const [run] = (await ledger()).runs
-      expect(run).toMatchObject({ tier: 'build', taskKind: 'multi-file-feature', outcome: 'success', cost: { amount: '0.01196000' } })
+      expect(run).toMatchObject({ tier: 'build', taskKind: 'multi-file-feature', outcome: 'success', cost: { amount: '0.01174000' } })
       expect(run.evidenceRefs).toContain('routing-unreadable')
       await writeFile(join(root, '.saasfoundry.json'), '{ nope')
       expect((await captureHostEvent('claude-code', await payload('claude-subagent-stop.json', undefined, { agent_id: 'second' }), { now: NOW })).status).toBe('appended')

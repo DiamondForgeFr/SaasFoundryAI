@@ -15,6 +15,41 @@ describe('model prices (#1035)', () => {
     }
   })
 
+  describe('the Claude versions the table lists (#1519)', () => {
+    const PRICING_PAGE = 'https://platform.claude.com/docs/en/about-claude/pricing'
+    // What the pricing page lists, in USD per million tokens: base input, output, cache hit, 5-minute cache write.
+    // A price read again on the page changes these values and the entry's date in the same commit.
+    const listed = [
+      ['claude-opus-5-6', '4.00', '20.00', '0.20', '5.00', '2026-12-23'],
+      ['claude-opus-5-5', '4.00', '20.00', '0.20', '5.00', '2026-10-06'],
+      ['claude-sonnet-5-6', '2.00', '10.00', '0.10', '2.50', '2026-12-23'],
+      ['claude-sonnet-5-5', '2.00', '10.00', '0.10', '2.50', '2026-12-23']
+    ] as const
+
+    it.each(listed)('holds %s at the listed price, with the pricing page and the date it was read', (model, input, output, cacheRead, cacheWrite, date) => {
+      const price = getModelPriceCatalogue().models[model]
+      expect(price).toBeDefined()
+      expect([price.input, price.output, price.cacheRead]).toEqual([input, output, cacheRead])
+      expect(price.url).toBe(PRICING_PAGE)
+      expect(price.date).toBe(date)
+      const million = (call: ReturnType<typeof usage>) => costOfTokens(model, call)
+      expect(million(usage(1_000_000, 0))).toEqual({ amount: `${input}000000`, currency: 'USD' })
+      expect(million(usage(0, 1_000_000))).toEqual({ amount: `${output}000000`, currency: 'USD' })
+      expect(million(usage(0, 0, 1_000_000, 0))).toEqual({ amount: `${cacheRead}000000`, currency: 'USD' })
+      expect(million(usage(0, 0, 0, 1_000_000))).toEqual({ amount: `${cacheWrite}000000`, currency: 'USD' })
+    })
+
+    it('reads a cache hit of Sonnet 5.5 at 0.10, half of what the table held before, and leaves its input and output alone', () => {
+      expect(costOfTokens('claude-sonnet-5-5', usage(0, 0, 2_000_000, 0))).toEqual({ amount: '0.20000000', currency: 'USD' })
+      expect(costOfTokens('claude-sonnet-5-5', usage(1_000_000, 1_000_000))).toEqual({ amount: '12.00000000', currency: 'USD' })
+    })
+
+    it('prices a dated snapshot of a new version as that version', () => {
+      expect(costOfTokens('claude-opus-5-6-20261201', usage(1_000_000, 0))).toEqual({ amount: '4.00000000', currency: 'USD' })
+      expect(costOfTokens('claude-sonnet-5-6-20261201', usage(0, 1_000_000))).toEqual({ amount: '10.00000000', currency: 'USD' })
+    })
+  })
+
   it('does not invent a price for a model it has no public source for', () => {
     expect(resolveModelPrice('gpt-6.1-sol')).toBeUndefined()
     expect(costOfTokens('gpt-6.1-sol', usage(1, 1))).toBeNull()
@@ -30,7 +65,7 @@ describe('model prices (#1035)', () => {
   })
 
   it('derives the cache rates from the input rate when the source does not give them', () => {
-    // Sonnet 5.5 declares its cache-read rate ($0.20) and not a cache-write rate: 1.25 times its $2 input
+    // Sonnet 5.5 declares its cache-read rate ($0.10) and not a cache-write rate: 1.25 times its $2 input
     expect(costOfTokens('claude-sonnet-5-5', usage(0, 0, 0, 1_000_000))).toEqual({ amount: '2.50000000', currency: 'USD' })
     expect(costOfTokens('claude-opus-5-5', usage(0, 0, 1_000_000, 0))).toEqual({ amount: '0.20000000', currency: 'USD' })
     // Haiku 5.5 declares neither: a tenth of its $0.10 input rate to read, 1.25 times it to write
