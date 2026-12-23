@@ -1,5 +1,5 @@
 import { catalogueFamilies, getModelPriceCatalogue, modelFamily, modelPriceIssues } from '../../../harness/model-prices'
-import { familyOf, isFamilyAlias, mapReportedModel, sameFamily, versionKey } from '../../../harness/model-versions'
+import { declaredVersionKey, familyOf, isFamilyAlias, mapReportedModel, plainlyOfFamily, sameFamily, versionKey } from '../../../harness/model-versions'
 
 describe('versions and families of models (#1517, FR-AEX-017)', () => {
   describe('the family of a model', () => {
@@ -94,6 +94,46 @@ describe('versions and families of models (#1517, FR-AEX-017)', () => {
     it('passes a family alias through, for the caller to see that it names no version', () => {
       expect(mapReportedModel('sonnet')).toBe('sonnet')
       expect(isFamilyAlias(mapReportedModel('sonnet'))).toBe(true)
+    })
+
+    it('keys what a tier names as the id its runs are stored under: a cloud id and its snapshot are the Anthropic version', () => {
+      expect(declaredVersionKey('claude-sonnet-5-5')).toBe('claude-sonnet-5-5')
+      expect(declaredVersionKey('claude-sonnet-5-5-20261001')).toBe('claude-sonnet-5-5')
+      expect(declaredVersionKey('us.anthropic.claude-sonnet-5-5-20261001-v1:0')).toBe('claude-sonnet-5-5')
+      expect(declaredVersionKey('sonnet')).toBe('sonnet')
+      // What cannot be mapped keeps its own name
+      expect(declaredVersionKey('<synthetic>')).toBe('<synthetic>')
+    })
+  })
+
+  describe('a name that plainly belongs to a family (a floor only ever excludes)', () => {
+    it('is a claude id of the family, a cloud decoration removed, catalogued or not', () => {
+      for (const model of [
+        'claude-haiku-5-5',
+        'claude-haiku-5-6',
+        'claude-haiku-4-5-20250101',
+        'us.anthropic.claude-haiku-5-5-v1:0',
+        'global.anthropic.claude-haiku-5-6-20261201-v1:0',
+        'claude-haiku'
+      ]) {
+        expect({ model, plain: plainlyOfFamily('haiku', model) }).toEqual({ model, plain: true })
+      }
+    })
+
+    it('is not another family, a name that only contains the family, or something that is no model', () => {
+      for (const model of [
+        'claude-sonnet-5-5',
+        'sonnet',
+        'haiku',
+        'my-claude-haiku-5-5',
+        'claude-haikus-5',
+        'gpt-6-luna',
+        'arn:aws:bedrock:us-east-1::foundation-model/anthropic.claude-haiku-5-5-v1:0',
+        '<synthetic>'
+      ]) {
+        expect({ model, plain: plainlyOfFamily('haiku', model) }).toEqual({ model, plain: false })
+      }
+      expect(plainlyOfFamily('hai.*', 'claude-haiku-5-5')).toBe(false)
     })
   })
 })

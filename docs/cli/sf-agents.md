@@ -558,7 +558,10 @@ candidate says nothing about the tier. All of them are kept and shown but **cens
 stop whose transcript had none, whichever of the two lines arrives first, and never overrules one that named a version. When the host reports none, or an id that cannot be mapped (an ARN, a
 placeholder), the run is **version unknown**: it keeps the model its tier names (the family alias, for a tier that names one) next to the evidence reference `version-unknown`, it is kept and shown,
 and it is counted in **no** window. A tier that pins a version and whose host said nothing is still taken for that version, as it has always been. Nothing about the format changes: the reference is
-one more word in the list a run already carries, and no line already in the file is rewritten.
+one more word in the list a run already carries, and no line already in the file is rewritten. A line written before the capture mapped cloud ids, which still holds the raw form
+(`us.anthropic.claude-sonnet-5-5-v1:0`), is read the same way: **version unknown**, kept, shown, and counted in no window, under a grid that pins versions as under one that names families, so a CLI
+update or the switch of the grid never moves a kind by itself. A line that carries no model at all (written before models were recorded) is the version its tier pins, and version unknown under a tier
+that names a family.
 
 Writers take a lock that names its holder (`pid:token`). It is broken only when that pid is gone, and released only by the writer that took it. A writer that cannot get it in time leaves its line in a
 spool next to the ledger (`delegations.spool/`): every reader sees it at once and the next writer appends it, so a record is not lost to a killed hook.
@@ -729,9 +732,9 @@ A success that carries a signal counts as a failure, as does one that a later ru
 prints the decisions. Only **decisive** runs count: rated, and recorded by a host hook, never by hand. The shipped defaults:
 
 - **Window.** The last 20 rated runs of a candidate. Statistics follow the candidate (model and effort), not the tier name, and the candidate is a **version**: the window of a tier is the runs of the
-  version its latest attributed run resolved to, at the tier's effort. A tier that pins a model is that model, as before. A tier that names a family (`opus`, `sonnet`, `haiku`) runs whatever version
+  version in use, at the tier's effort (see "The version in use" below). A tier that pins a model is that model, as before. A tier that names a family (`opus`, `sonnet`, `haiku`) runs whatever version
   the host resolves it to, so a new version **starts with an empty window**: the failures of the version before are not counted against it, and escalation, de-escalation and trials read only the
-  window of the current version, the cooldown of a failed trial included. A run with no version is in no window. The family of a version comes from the alias a tier names or from the price catalogue,
+  window of the version in use, the cooldown of a failed trial included. A run with no version is in no window. The family of a version comes from the alias a tier names or from the price catalogue,
   never from the shape of an id.
 - **Escalate.** One tier up after 3 failures among the last 10 rated runs of the candidate the kind is routed to. It **does not depend on cost**: the rework of a failing tier is not metered, so the
   expected cost of staying is underestimated and a cost test would hold a kind on a failing tier. The expected costs of both tiers are in the evidence, and a stronger tier whose p95 duration is over
@@ -740,7 +743,8 @@ prints the decisions. Only **decisive** runs count: rated, and recorded by a hos
 - **Trial.** The cheaper tier is tried on at most 10 % of the kind's rated runs since the evidence started, the routes already issued and not recorded yet included: `(trials + 1) / (runs + 1)` stays
   within that share. A failed trial leaves that tier alone for 14 days.
 - **Floors.** A candidate the grid excludes for the kind (Haiku for terminal and CI work) is never chosen; the descent stops there. A rule names a model and holds for its whole family, so the one
-  written for `claude-haiku-5-5` keeps `haiku` and every later version of it off the same kinds.
+  written for `claude-haiku-5-5` keeps `haiku`, every catalogued version of it and any model whose name plainly says it is a Haiku (`claude-haiku-…`, a cloud form of it included) off the same kinds. A
+  floor only ever excludes, so a guess from a name can only keep a candidate away; a statistic never reads a family from a name.
 - **Ladder.** The tiers in grid order, `light`, `edit`, `build`, `fix`, `plan`, `terminal`. Tiers that share a candidate (the Codex ones mostly do) are one rung. A tier the project introduced is not
   on it. A kind that moves back to the shipped candidate loses its local entry and is routed to the shipped tier name again, even when that tier shares its candidate with another.
 
@@ -763,10 +767,24 @@ rung next to the routed tier is tried by itself within the same bounded share, b
 expected-cost rule, which then accepts it. A candidate that replaces another **under the same tier name** takes that tier at once: a tier agent runs one candidate, so the previous one cannot stay
 routed. A grid update keeps the measured history of every unchanged candidate and starts a fresh window only for a changed one.
 
+**The version in use.** For a tier that names a family, the version in use is **the newest version the ledger has seen** for that coding agent, family and effort, by first appearance, not the version
+of the latest run:
+
+- **A version never seen before is in use from its first run.** That run starts its window: the failures of the version before are not counted against it. Until the window holds enough runs the
+  routing decides on what it has, which is little: nothing escalates before 3 failures of the new version itself, nothing descends before the cheaper tier has proven itself on it, and a kind stays
+  where it is (a hold). The ledger cannot tell an older version that shows up late from a newer one, because a family is never read from the shape of an id, so a version first seen is taken for the
+  newer and starts its own window.
+- **A version already seen comes back only on sustained evidence:** the last `window` runs (20 by default, `adjust.window`) of that family and effort are all of it, nothing else between them. One odd
+  run of another version, in either direction (an older session, a cloud default), hides no failure of the version in use, offers no trial while it fails and makes no move oscillate. The same holds
+  after a return: one run of the version left behind changes nothing.
+
+A pinned model is its own version and none of this reads the ledger. The runs of the other versions stay in the ledger and in the report.
+
 **Moving a tier from a pinned model to its family changes nothing.** A run recorded under `claude-sonnet-5-5` is a run of that version of the Sonnet family, so a tier that now says `sonnet` reads the
 window those runs already fill: no window starts, no trial is reserved, no "new candidate" is adopted and no move is made. The memory of the ladder is compared by family at the same effort and is left
 as it was, not rewritten; a move already recorded in the local layer, its boundary of evidence and its holds keep working, because they name tiers and times, not models. A candidate that really
-changes (another family under a tier, or another effort) is still new.
+changes (another family under a tier, or another effort) is still new, and so is a pinned version the price catalogue does not list: it has no family the CLI can name, so moving from it to its alias
+is a new candidate once, as any candidate that changes.
 
 **What the decisions rest on.** A move applies to every worktree of the clone, and a delegated agent can edit the manifest of its own worktree. The thresholds, the prices and the overrides a decision
 uses are therefore read from the **committed working branch**, never from the manifest on disk. The branch is named by the `.saasfoundry.json` committed on the remote's default branch, then by the one
@@ -802,14 +820,14 @@ override is not changed.
 ### The report
 
 `sf agents routing report [--json]` is read-only. It shows, per task kind and tier, the delegations, the censored count, the success rate, the p95 cost and duration and the expected feature cost, then
-the same runs **by version** (the oldest version first, the one the tier runs now marked `(current)`, the runs of a `version unknown` last, and their count in the ledger totals), and, per ticket by
-complexity (and nature), the median and p95 of the cost, of the **active time** of the delegations, and of the time **from the first In progress to the first Human testing** (to In review for a ticket
-that skips it), taken from the status transitions `workflow-cli.sh` recorded. A ticket with a delegation that has no cost is a lower bound: it is counted apart from the medians and the p95. A resumed
-agent is one delegation, and the report says how many further stops it counted. It also names the models without a price, the capture state of each agent, the capture errors of the last 7 days
-(`Capture errors: 2 in 7 days (last 2026-11-06, ledger: …)`, or `none`), the holds and the local moves nobody promoted. `--json` is versioned (`reportVersion: 3`: each tier row gained `currentVersion`
-and `versions`, and the ledger totals `versionUnknown`). The expected feature cost of a tier is the one of its current version. The evidence of a move, which `promote` copies to its log entry, names
-the exact version, never the family; what `promote` writes to the manifest is a tier name. `sf status` carries one `routing:` line with the grid version and the project overrides, the unpromoted
-moves, the notable holds and the capture state, and a `tierAgents` precondition for the tier agents on disk (see [`sf status`](./sf-status.md#tier-agents)).
+the same runs **by version** (in the order the versions first appeared, the one the tier runs now marked `(current)`, the runs of a `version unknown` last, and their count in the ledger totals), and,
+per ticket by complexity (and nature), the median and p95 of the cost, of the **active time** of the delegations, and of the time **from the first In progress to the first Human testing** (to In
+review for a ticket that skips it), taken from the status transitions `workflow-cli.sh` recorded. A ticket with a delegation that has no cost is a lower bound: it is counted apart from the medians and
+the p95. A resumed agent is one delegation, and the report says how many further stops it counted. It also names the models without a price, the capture state of each agent, the capture errors of the
+last 7 days (`Capture errors: 2 in 7 days (last 2026-11-06, ledger: …)`, or `none`), the holds and the local moves nobody promoted. `--json` is versioned (`reportVersion: 3`: each tier row gained
+`currentVersion` and `versions`, and the ledger totals `versionUnknown`). The expected feature cost of a tier is the one of its current version. The evidence of a move, which `promote` copies to its
+log entry, names the exact version, never the family; what `promote` writes to the manifest is a tier name. `sf status` carries one `routing:` line with the grid version and the project overrides, the
+unpromoted moves, the notable holds and the capture state, and a `tierAgents` precondition for the tier agents on disk (see [`sf status`](./sf-status.md#tier-agents)).
 
 The report says what it cannot see: the tokens the session spends planning, talking and reviewing are metered by no host hook, so the cost of a ticket is the cost of its delegations. A ticket is
 counted once it has a recorded delegation; the report does not know whether it reached Done, and the time of a ticket needs the transitions to have been recorded in this clone.

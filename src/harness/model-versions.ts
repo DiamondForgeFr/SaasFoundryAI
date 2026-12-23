@@ -52,3 +52,19 @@ export function mapReportedModel(reported: unknown): string | null {
   id = id.replace(/@(\d{8})$/, '-$1')
   return MODEL_ID.test(id) ? id : null
 }
+
+/**
+ * The key of a model a tier (or a stored ladder entry) names: the Anthropic id it stands for, a dated snapshot being the same version. A tier
+ * that pins a cloud id (`us.anthropic.claude-sonnet-5-5-v1:0`) is keyed as the id the capture now stores for its runs, so the two meet.
+ */
+export const declaredVersionKey = (model: string): string => versionKey(mapReportedModel(model) ?? model)
+
+/**
+ * Whether a model's name plainly puts it in a family: `claude-<family>-…`, a cloud decoration removed. It is the other way to know a family, and
+ * it is used only where a mistake is harmless: a floor excludes, so an uncatalogued `claude-haiku-5-6` stays off the kinds Haiku is kept off,
+ * where a statistic would be filed under a family nobody confirmed. A statistic never reads a family from a name.
+ */
+export function plainlyOfFamily(family: string, model: string): boolean {
+  const id = mapReportedModel(model)
+  return id !== null && /^[a-z][a-z0-9-]*$/.test(family) && new RegExp(`^claude-${family}(?:-|$)`).test(id)
+}

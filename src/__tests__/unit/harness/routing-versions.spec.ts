@@ -1,6 +1,6 @@
 import { buildRunRecord, foldLedger, VERSION_UNKNOWN_REF, type LedgerRun } from '../../../harness/delegation-ledger'
 import type { RoutingOverrides } from '../../../harness/routing-grid'
-import { candidateId, DECLARED_VERSIONS, runCandidateId, runEffort, runVersion, sameLadderCandidate, versionResolverOf } from '../../../harness/routing-versions'
+import { candidateId, currentOf, DECLARED_VERSIONS, runCandidateId, runEffort, runVersion, sameLadderCandidate, versionResolverOf } from '../../../harness/routing-versions'
 
 import { T0 } from '../../helpers/ledger-runs'
 
@@ -76,6 +76,24 @@ describe('which version a statistic is about (#1517, FR-AEX-017)', () => {
       expect(runCandidateId(noModel, ALIASES)).toBeUndefined()
     })
 
+    // A line written before the capture mapped cloud ids: read as the Anthropic id it names, it would fill the window of a candidate that never counted it
+    it('is unknown for a stored cloud id, whatever the grid says: those lines stay in the ledger, and no window counts them', () => {
+      for (const model of ['us.anthropic.claude-sonnet-5-5-v1:0', 'global.anthropic.claude-sonnet-5-5-20261001-v1:0', 'anthropic.claude-sonnet-5-5-v1:0']) {
+        expect(runVersion(run({ model }), undefined)).toBeUndefined()
+        expect(runVersion(run({ model }), ALIASES)).toBeUndefined()
+        expect(runCandidateId(run({ model }), ALIASES)).toBeUndefined()
+      }
+      // The Anthropic id the capture stores now is a version as any other
+      expect(runVersion(run({ model: 'claude-sonnet-5-5' }), ALIASES)).toBe('claude-sonnet-5-5')
+    })
+
+    it('reads the model of a tier that pins a cloud id as the id its runs are stored under, a fallback included', () => {
+      const pinned: RoutingOverrides = { tiers: { build: { 'claude-code': { model: 'us.anthropic.claude-sonnet-5-5-v1:0', effort: 'xhigh' } } } }
+      expect(runVersion(run({ model: null }), pinned)).toBe('claude-sonnet-5-5')
+      expect(runVersion(run({ model: 'claude-sonnet-5-5' }), pinned)).toBe('claude-sonnet-5-5')
+      expect(versionResolverOf([], pinned).candidateId('claude-code', { model: 'us.anthropic.claude-sonnet-5-5-v1:0', effort: 'xhigh' })).toBe('claude-sonnet-5-5/xhigh')
+    })
+
     it('falls back to the effort of its tier when it recorded none', () => {
       expect(runEffort(run({ effort: null }), undefined)).toBe('xhigh')
       expect(runEffort(run({ effort: null }), { tiers: { build: { 'claude-code': { model: 'sonnet', effort: 'high' } } } })).toBe('high')
@@ -92,16 +110,73 @@ describe('which version a statistic is about (#1517, FR-AEX-017)', () => {
       expect(candidateId({ model: 'claude-sonnet-5-5-20261001', effort: 'xhigh' })).toBe('claude-sonnet-5-5/xhigh')
     })
 
-    it('is the version the latest attributed run of the family resolved to, at the effort of the candidate', () => {
+    it('is the newest version the ledger has seen for the family, at the effort of the candidate: a version never seen before is current from its first run', () => {
       const all = [run({ model: 'claude-sonnet-5-5', minute: 1 }), run({ model: 'claude-sonnet-5-5', minute: 2 }), run({ model: 'claude-sonnet-5-6', minute: 3 })]
       const versions = versionResolverOf(all, ALIASES)
       expect(versions.currentVersion('claude-code', SONNET)).toBe('claude-sonnet-5-6')
       expect(versions.candidateId('claude-code', SONNET)).toBe('claude-sonnet-5-6/xhigh')
     })
 
-    it('moves back when the latest run resolved to an older version: it is the latest one that says, not the highest number', () => {
-      const all = [run({ model: 'claude-sonnet-5-6', minute: 1 }), run({ model: 'claude-sonnet-5-5', minute: 2 })]
-      expect(versionResolverOf(all, ALIASES).currentVersion('claude-code', SONNET)).toBe('claude-sonnet-5-5')
+    // The ticket said "the version its latest attributed run ran": one run of the older version after the newer one flipped every decision of the family
+    describe('one run of another version does not change the version in use', () => {
+      const A = 'claude-sonnet-5-5'
+      const B = 'claude-sonnet-5-6'
+      const ran = (models: string[]): LedgerRun[] => models.map((model, index) => run({ model, minute: index + 1 }))
+      const current = (models: string[], window?: number) => versionResolverOf(ran(models), ALIASES, window).currentVersion('claude-code', SONNET)
+      const many = (model: string, count: number) => Array.from({ length: count }, () => model)
+
+      it('keeps the newest version when one run of the older one comes after it, and when several do, as long as they are not a full window', () => {
+        expect(current([A, A, A, B, B, B, A])).toBe(B)
+        expect(current([A, A, A, B, B, B, ...many(A, 19)])).toBe(B)
+        expect(current([A, A, A, B, B, B, ...many(A, 10), B, ...many(A, 12)])).toBe(B)
+      })
+
+      it('does not oscillate when two versions alternate: the one that appeared last stays, run after run', () => {
+        const alternating = Array.from({ length: 12 }, (_, index) => (index % 2 ? A : B))
+        const seen = alternating.map((_, index) => current(alternating.slice(0, index + 1)))
+        expect(seen).toEqual([B, A, A, A, A, A, A, A, A, A, A, A])
+      })
+
+      it('goes back to a version it already saw on sustained evidence only: its runs are the last full window, and nothing else is between them', () => {
+        expect(current([A, B, ...many(A, 20)])).toBe(A)
+        expect(current([A, B, ...many(A, 19)])).toBe(B)
+        expect(current([A, B, ...many(A, 10), B, ...many(A, 19)])).toBe(B)
+        expect(current([A, B, ...many(A, 10), B, ...many(A, 20)])).toBe(A)
+      })
+
+      it('counts the window the adjustment declares, not a number of its own', () => {
+        expect(current([A, B, ...many(A, 5)], 5)).toBe(A)
+        expect(current([A, B, ...many(A, 4)], 5)).toBe(B)
+        expect(current([A, B, ...many(A, 20)], 100)).toBe(B)
+        // Two resolvers of one ledger with two windows are two answers, each memoized apart
+        const all = ran([A, B, ...many(A, 5)])
+        expect([5, 20].map((window) => versionResolverOf(all, ALIASES, window).currentVersion('claude-code', SONNET))).toEqual([A, B])
+      })
+
+      it('holds both ways: after a return, one run of the version left behind changes nothing either', () => {
+        expect(current([A, B, ...many(A, 20), B])).toBe(A)
+        expect(current([A, B, ...many(A, 20), B, A, B, B, B])).toBe(A)
+        // ...and a version never seen before starts its window at once, whatever came before
+        expect(current([A, B, ...many(A, 20), 'claude-sonnet-5-7'])).toBe('claude-sonnet-5-7')
+      })
+
+      it('goes forward again on sustained evidence too: the version a rollback left is current when a full window of it has run', () => {
+        expect(current([A, B, ...many(A, 20), ...many(B, 20)])).toBe(B)
+        expect(current([A, B, ...many(A, 20), ...many(B, 19)])).toBe(A)
+      })
+
+      it('is the same whatever order the ledger hands the runs in', () => {
+        const all = ran([A, A, B, B, A, B])
+        expect(versionResolverOf([...all].reverse(), ALIASES).currentVersion('claude-code', SONNET)).toBe(B)
+      })
+    })
+
+    it('says the current version of a list of versions, oldest run first, with the window a return needs', () => {
+      expect(currentOf([], 20)).toBeUndefined()
+      expect(currentOf(['a'], 20)).toBe('a')
+      expect(currentOf(['a', 'b', 'a'], 20)).toBe('b')
+      expect(currentOf(['a', 'b', 'a', 'a'], 2)).toBe('a')
+      expect(currentOf(['a', 'b', 'c', 'b', 'a', 'b'], 20)).toBe('c')
     })
 
     it('has no version for a family nothing resolved yet: the key is the alias, and no run matches it', () => {
@@ -203,6 +278,13 @@ describe('which version a statistic is about (#1517, FR-AEX-017)', () => {
       expect(sameLadderCandidate('claude-sonnet-5-5/xhigh', { model: 'claude-sonnet-5-5', effort: 'xhigh' })).toBe(true)
       expect(sameLadderCandidate('claude-sonnet-5-5/xhigh', { model: 'claude-sonnet-5-5-20261001', effort: 'xhigh' })).toBe(true)
       expect(sameLadderCandidate('sonnet/xhigh', SONNET)).toBe(true)
+    })
+
+    it('reads a stored cloud id as the Anthropic id it names: the same candidate, and the family of it', () => {
+      expect(sameLadderCandidate('us.anthropic.claude-sonnet-5-5-v1:0/xhigh', { model: 'claude-sonnet-5-5', effort: 'xhigh' })).toBe(true)
+      expect(sameLadderCandidate('us.anthropic.claude-sonnet-5-5-v1:0/xhigh', SONNET)).toBe(true)
+      expect(sameLadderCandidate('us.anthropic.claude-sonnet-5-5-v1:0/xhigh', { model: 'us.anthropic.claude-sonnet-5-5-v1:0', effort: 'xhigh' })).toBe(true)
+      expect(sameLadderCandidate('us.anthropic.claude-sonnet-5-5-v1:0/xhigh', { model: 'opus', effort: 'xhigh' })).toBe(false)
     })
 
     it('knows a family alias for the version it replaced, at the same effort', () => {

@@ -596,7 +596,10 @@ passe en premier ; celui du résultat d'outil de l'hôte complète un arrêt don
 une version. Quand l'hôte n'en rapporte aucune, ou un identifiant qui ne se laisse pas convertir (un ARN, un texte de remplacement), l'exécution est **de version inconnue** : elle garde le modèle que
 son palier nomme (l'alias de famille, pour un palier qui en nomme un) à côté de la référence de preuve `version-unknown`, elle est conservée et affichée, et elle ne compte dans **aucune** fenêtre. Un
 palier qui fixe une version et dont l'hôte n'a rien dit est toujours pris pour cette version, comme il l'a toujours été. Le format ne change pas : la référence est un mot de plus dans la liste qu'une
-exécution porte déjà, et aucune ligne déjà présente dans le fichier n'est réécrite.
+exécution porte déjà, et aucune ligne déjà présente dans le fichier n'est réécrite. Une ligne écrite avant que la capture ne convertisse les identifiants de cloud, et qui porte encore la forme brute
+(`us.anthropic.claude-sonnet-5-5-v1:0`), se lit de la même façon : **de version inconnue**, conservée, affichée et comptée dans aucune fenêtre, sous une grille qui fixe des versions comme sous une
+grille qui nomme des familles, de sorte qu'une mise à jour du CLI ou le changement de grille ne déplace jamais un type de lui-même. Une ligne sans aucun modèle (écrite avant que les modèles ne soient
+enregistrés) est la version que son palier fixe, et de version inconnue sous un palier qui nomme une famille.
 
 Les écrivains prennent un verrou qui nomme son détenteur (`pid:jeton`). Il n'est brisé que lorsque ce pid n'existe plus, et n'est libéré que par l'écrivain qui l'a pris. Un écrivain qui ne l'obtient
 pas à temps dépose sa ligne dans un tampon à côté du registre (`delegations.spool/`) : tous les lecteurs la voient aussitôt et le prochain écrivain l'ajoute, si bien qu'un enregistrement n'est pas
@@ -777,9 +780,9 @@ pas de CLI.
 livrées :
 
 - **Fenêtre.** Les 20 dernières exécutions notées d'un candidat. Les statistiques suivent le candidat (modèle et effort), pas le nom du palier, et le candidat est une **version** : la fenêtre d'un
-  palier est celle des exécutions de la version à laquelle sa dernière exécution attribuée s'est résolue, à l'effort du palier. Un palier qui fixe un modèle est ce modèle, comme avant. Un palier qui
-  nomme une famille (`opus`, `sonnet`, `haiku`) fait tourner la version à laquelle l'hôte la résout, donc une nouvelle version **commence avec une fenêtre vide** : les échecs de la version précédente
-  ne comptent pas contre elle, et la montée, la descente et les essais ne lisent que la fenêtre de la version courante, le délai de repos d'un essai en échec compris. Une exécution sans version n'est
+  palier est celle des exécutions de la version en service, à l'effort du palier (voir « La version en service » plus bas). Un palier qui fixe un modèle est ce modèle, comme avant. Un palier qui nomme
+  une famille (`opus`, `sonnet`, `haiku`) fait tourner la version à laquelle l'hôte la résout, donc une nouvelle version **commence avec une fenêtre vide** : les échecs de la version précédente ne
+  comptent pas contre elle, et la montée, la descente et les essais ne lisent que la fenêtre de la version en service, le délai de repos d'un essai en échec compris. Une exécution sans version n'est
   dans aucune fenêtre. La famille d'une version vient de l'alias qu'un palier nomme ou du catalogue de prix, jamais de la forme d'un identifiant.
 - **Monter.** D'un palier après 3 échecs parmi les 10 dernières exécutions notées du candidat sur lequel le type est routé. Cela **ne dépend pas du coût** : la reprise d'un palier défaillant n'est pas
   mesurée, donc le coût attendu de rester est sous-estimé et un test de coût maintiendrait un type sur un palier qui échoue. Les coûts attendus des deux paliers figurent dans les preuves, et un palier
@@ -788,7 +791,8 @@ livrées :
 - **Essai.** Le palier moins cher est essayé sur au plus 10 % des exécutions notées du type depuis le début des preuves, routes déjà émises et pas encore enregistrées comprises :
   `(essais + 1) / (exécutions + 1)` reste dans cette part. Un essai en échec laisse ce palier tranquille pendant 14 jours.
 - **Planchers.** Un candidat que la grille exclut pour le type (Haiku pour le terminal et la CI) n'est jamais choisi ; la descente s'arrête là. Une règle nomme un modèle et vaut pour toute sa famille
-  : celle écrite pour `claude-haiku-5-5` tient `haiku` et chacune de ses versions ultérieures à l'écart des mêmes types.
+  : celle écrite pour `claude-haiku-5-5` tient `haiku`, chaque version cataloguée et tout modèle dont le nom dit clairement qu'il est un Haiku (`claude-haiku-…`, forme de cloud comprise) à l'écart des
+  mêmes types. Un plancher ne fait qu'exclure : une déduction tirée d'un nom ne peut que tenir un candidat à l'écart ; une statistique ne lit jamais une famille dans un nom.
 - **Échelle.** Les paliers dans l'ordre de la grille : `light`, `edit`, `build`, `fix`, `plan`, `terminal`. Les paliers qui partagent un candidat (c'est le cas de la plupart des paliers Codex) ne
   forment qu'un barreau. Un palier propre au projet n'y figure pas. Un type qui revient au candidat livré perd son entrée locale et est de nouveau routé sur le nom de palier livré, même quand ce
   palier partage son candidat avec un autre.
@@ -814,10 +818,25 @@ plus fort, et il est adopté par la même règle de coût attendu, qui l'accepte
 fait tourner qu'un candidat, donc le précédent ne peut pas rester routé. Une mise à jour de la grille conserve l'historique mesuré de tout candidat inchangé et ne rouvre une fenêtre que pour un
 candidat modifié.
 
+**La version en service.** Pour un palier qui nomme une famille, la version en service est **la plus récente que le registre a vue** pour cet agent de code, cette famille et cet effort, par ordre de
+première apparition, et non la version de la dernière exécution :
+
+- **Une version jamais vue est en service dès sa première exécution.** Cette exécution ouvre sa fenêtre : les échecs de la version précédente ne comptent pas contre elle. Tant que la fenêtre ne compte
+  pas assez d'exécutions, le routage décide sur ce qu'il a, c'est-à-dire peu : rien ne monte avant 3 échecs de la nouvelle version elle-même, rien ne descend avant que le palier moins cher ait fait
+  ses preuves sur elle, et un type reste où il est (un maintien). Le registre ne peut pas distinguer une version plus ancienne qui apparaît tard d'une version plus récente, puisqu'une famille n'est
+  jamais lue dans la forme d'un identifiant : une version vue pour la première fois est prise pour la plus récente et ouvre sa propre fenêtre.
+- **Une version déjà vue ne revient que sur des preuves soutenues :** les `window` dernières exécutions (20 par défaut, `adjust.window`) de cette famille et de cet effort sont toutes de cette version,
+  sans rien d'autre entre elles. Une exécution isolée d'une autre version, dans un sens ou dans l'autre (une session plus ancienne, une valeur par défaut du cloud), ne cache aucun échec de la version
+  en service, n'offre aucun essai pendant qu'elle échoue et ne fait osciller aucun déplacement. Il en va de même après un retour : une exécution de la version quittée ne change rien.
+
+Un modèle fixé est sa propre version et rien de cela ne lit le registre. Les exécutions des autres versions restent dans le registre et dans le rapport.
+
 **Passer un palier d'un modèle fixé à sa famille ne change rien.** Une exécution enregistrée sous `claude-sonnet-5-5` est une exécution de cette version de la famille Sonnet : un palier qui dit
 désormais `sonnet` lit donc la fenêtre que ces exécutions remplissent déjà. Aucune fenêtre ne s'ouvre, aucun essai n'est réservé, aucun « nouveau candidat » n'est adopté et aucun déplacement n'a lieu.
 La mémoire de l'échelle se compare par famille, au même effort, et reste telle quelle, sans être réécrite ; un déplacement déjà consigné dans la couche locale, sa borne de preuves et ses maintiens
-continuent de fonctionner, car ils nomment des paliers et des instants, pas des modèles. Un candidat qui change vraiment (une autre famille sous un palier, ou un autre effort) reste nouveau.
+continuent de fonctionner, car ils nomment des paliers et des instants, pas des modèles. Un candidat qui change vraiment (une autre famille sous un palier, ou un autre effort) reste nouveau, tout
+comme une version fixée que le catalogue de prix ne liste pas : elle n'a pas de famille que le CLI sache nommer, donc passer d'elle à son alias est une fois un nouveau candidat, comme pour tout
+candidat qui change.
 
 **Sur quoi reposent les décisions.** Un déplacement s'applique à tous les worktrees du clone, et un agent délégué peut modifier le manifeste de son propre worktree. Les seuils, les prix et les
 surcharges qu'une décision utilise sont donc lus dans la **branche de travail commitée**, jamais dans le manifeste présent sur le disque. La branche est nommée par le `.saasfoundry.json` commité sur
@@ -856,15 +875,15 @@ pour que les mêmes exécutions ne le déplacent pas de nouveau à la prochaine 
 ### Le rapport
 
 `sf agents routing report [--json]` est en lecture seule. Il montre, par type de tâche et palier, les délégations, le nombre censuré, le taux de succès, le coût et la durée p95 et le coût attendu de
-livraison, puis les mêmes exécutions **par version** (la plus ancienne d'abord, celle que le palier fait tourner marquée `(current)`, les exécutions de `version unknown` en dernier, et leur nombre
-dans les totaux du registre), et, par ticket selon la complexité (et la nature), la médiane et le p95 du coût, du **temps actif** des délégations, et du temps **entre le premier In progress et le
-premier Human testing** (In review pour un ticket qui le saute), tiré des transitions de statut que `workflow-cli.sh` a enregistrées. Un ticket qui a une délégation sans coût est une borne basse : il
-est compté à part des médianes et du p95. Un agent repris est une seule délégation, et le rapport dit combien d'arrêts supplémentaires il a comptés. Il nomme aussi les modèles sans prix, l'état de la
-capture de chaque agent, les erreurs de capture des 7 derniers jours (`Capture errors: 2 in 7 days (last 2026-11-06, ledger: …)`, ou `none`), les maintiens et les déplacements locaux que personne n'a
-promus. `--json` est versionné (`reportVersion: 3` : chaque ligne de palier a gagné `currentVersion` et `versions`, et les totaux du registre `versionUnknown`). Le coût attendu de livraison d'un
-palier est celui de sa version courante. Les preuves d'un déplacement, que `promote` copie dans son entrée de journal, nomment la version exacte, jamais la famille ; ce que `promote` écrit dans le
-manifeste est un nom de palier. `sf status` porte une ligne `routing:` avec la version de la grille et les surcharges du projet, les déplacements non promus, les maintiens notables et l'état de la
-capture, et une précondition `tierAgents` pour les agents de palier présents sur le disque (voir [`sf status`](./sf-status.md#agents-de-palier)).
+livraison, puis les mêmes exécutions **par version** (dans l'ordre où les versions sont apparues, celle que le palier fait tourner marquée `(current)`, les exécutions de `version unknown` en dernier,
+et leur nombre dans les totaux du registre), et, par ticket selon la complexité (et la nature), la médiane et le p95 du coût, du **temps actif** des délégations, et du temps **entre le premier In
+progress et le premier Human testing** (In review pour un ticket qui le saute), tiré des transitions de statut que `workflow-cli.sh` a enregistrées. Un ticket qui a une délégation sans coût est une
+borne basse : il est compté à part des médianes et du p95. Un agent repris est une seule délégation, et le rapport dit combien d'arrêts supplémentaires il a comptés. Il nomme aussi les modèles sans
+prix, l'état de la capture de chaque agent, les erreurs de capture des 7 derniers jours (`Capture errors: 2 in 7 days (last 2026-11-06, ledger: …)`, ou `none`), les maintiens et les déplacements
+locaux que personne n'a promus. `--json` est versionné (`reportVersion: 3` : chaque ligne de palier a gagné `currentVersion` et `versions`, et les totaux du registre `versionUnknown`). Le coût attendu
+de livraison d'un palier est celui de sa version courante. Les preuves d'un déplacement, que `promote` copie dans son entrée de journal, nomment la version exacte, jamais la famille ; ce que `promote`
+écrit dans le manifeste est un nom de palier. `sf status` porte une ligne `routing:` avec la version de la grille et les surcharges du projet, les déplacements non promus, les maintiens notables et
+l'état de la capture, et une précondition `tierAgents` pour les agents de palier présents sur le disque (voir [`sf status`](./sf-status.md#agents-de-palier)).
 
 Le rapport dit ce qu'il ne voit pas : les jetons que la session dépense à planifier, discuter et relire ne sont mesurés par aucun hook d'hôte, donc le coût d'un ticket est le coût de ses délégations.
 Un ticket est compté dès qu'il a une délégation enregistrée ; le rapport ne sait pas s'il est arrivé à Done, et le temps d'un ticket suppose que les transitions aient été enregistrées dans ce clone.

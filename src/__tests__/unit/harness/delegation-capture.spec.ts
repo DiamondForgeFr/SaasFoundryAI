@@ -628,6 +628,13 @@ describe('capturing a host event (#1035)', () => {
       expect(reportsNoVersion(run)).toBe(false)
     })
 
+    it('stores the Anthropic id a tier that pins a cloud id stands for when the host said nothing: the same key its statistics are read under', async () => {
+      await manifest({ version: 4, agents: ['claude-code'], routing: { tiers: { build: { 'claude-code': { model: 'us.anthropic.claude-sonnet-5-5-v1:0', effort: 'xhigh' } } } } })
+      const run = await capture(null)
+      expect(run.candidate).toEqual({ model: 'claude-sonnet-5-5', effort: 'xhigh' })
+      expect(reportsNoVersion(run)).toBe(false)
+    })
+
     it('marks a run whose transcript cannot be read and whose tier names its family, and never one of a tier that pins a version', async () => {
       await manifest(ALIAS_TIERS)
       const route = await issue()

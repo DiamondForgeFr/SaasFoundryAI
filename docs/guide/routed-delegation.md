@@ -192,9 +192,10 @@ The grid is a prior. The project's own runs correct it, within bounds, and every
   failures included. The cost band is 10 %, and a tie goes to the lower p95 duration.
 - **Trial.** The cheaper tier is tried on at most 10 % of the kind's rated runs. A failed trial leaves that tier alone for 14 days.
 - **Floors.** A candidate the grid excludes for a kind (Haiku for terminal and CI work) is never chosen, and the rule holds for the whole family of the model it names.
-- **Versions.** The statistics are about the exact version the host says ran. A tier that names a family (`opus`, `sonnet`, `haiku`) starts an empty window with each new version, and a run whose host
-  gave no version is kept and counted in no window. Moving a tier from a pinned model to its family changes nothing: the runs already recorded stay those of that version, and no trial or adoption
-  follows.
+- **Versions.** The statistics are about the exact version the host says ran. A tier that names a family (`opus`, `sonnet`, `haiku`) starts an empty window with each new version: the version in use is
+  the newest one the ledger has seen, taken from its first run, and until that window fills nothing escalates or descends on it. One run of an older version does not bring the older window back: that
+  takes a full window (20 runs by default) of the older version in a row. A run whose host gave no version is kept and counted in no window. Moving a tier from a pinned model to its family changes
+  nothing: the runs already recorded stay those of that version, and no trial or adoption follows.
 
 A move is local to the clone and never committed. Two commands act on it:
 
