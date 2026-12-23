@@ -790,7 +790,9 @@ livrées :
   supérieur dont la durée p95 dépasse `maxDurationMs` est noté dans la règle, sans être obéi.
 - **Descendre.** D'un palier une fois que le palier moins cher a 8 succès et aucun échec parmi les exécutions que le routage a **proposées comme essai**, et coûte moins cher pour livrer le travail.
 - **Essai.** Le palier moins cher est essayé sur au plus 10 % des exécutions notées du type depuis le début des preuves (et, pour un palier qui nomme une famille, depuis que les versions en service
-  ont pris la main), routes déjà émises et pas encore enregistrées comprises : `(essais + 1) / (exécutions + 1)` reste dans cette part. Un essai en échec laisse ce palier tranquille pendant 14 jours.
+  ont pris la main), routes déjà émises et pas encore enregistrées comprises : `(essais + 1) / (exécutions + 1)` reste dans cette part. Une route émise avant une telle prise de main est laissée de
+  côté tant qu'aucune exécution ne l'a enregistrée, comme les exécutions qui la précèdent : seules les routes émises depuis comptent dans la part. Un essai en échec laisse ce palier tranquille pendant
+  14 jours.
 - **Planchers.** Un candidat que la grille exclut pour le type (Haiku pour le terminal et la CI) n'est jamais choisi ; la descente s'arrête là. Une règle nomme un modèle et vaut pour toute sa famille
   : celle écrite pour `claude-haiku-5-5` tient `haiku`, chaque version cataloguée et tout modèle dont le nom dit clairement qu'il est un Haiku (`claude-haiku-…`, forme de cloud comprise) à l'écart des
   mêmes types. Un plancher ne fait qu'exclure : une déduction tirée d'un nom ne peut que tenir un candidat à l'écart ; une statistique ne lit jamais une famille dans un nom.
