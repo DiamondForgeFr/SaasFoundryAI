@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
 import chalk from 'chalk'
-import type { Command } from 'commander'
+import { Option, type Command } from 'commander'
 import inquirer from 'inquirer'
 
 import { recordQueueLimit } from '../harness/agent-support'
@@ -11,13 +11,14 @@ import { resolveGitRoot } from '../harness/git-agent-scope'
 import { definitionsStatus, generateCiDefinitions, type GenerateOptions } from '../ci/generate'
 import { runMachineAnalysis, type MachineAnalyzeOptions } from '../ci/machine/analyze-run'
 import { runMachineCommit, type MachineCommitOptions } from '../ci/machine/commit'
+import { runMachineJoin, TOKEN_OPTION_NAMES, type MachineJoinOptions } from '../ci/machine/join'
 import { createSshRunner } from '../ci/machine/remote'
 import { readCiPlacement } from '../ci/placement'
 import { prReadyGateSummary, resolvePrReadyGate } from '../ci/pr-ready-gate'
 import { CiPlacementError, readProjectManifest } from '../ci/placement-record'
 import { issueLines, placementJson, placementLines, resourcesJsonView, resourcesLines } from '../ci/placement-view'
 import { setCiPolicy, type PolicySetOptions } from '../ci/policy-set'
-import { contextOf, readRepositoryFacts, type RepositoryFacts } from '../ci/repo-context'
+import { contextOf, readPushRepository, readRepositoryFacts, type RepositoryFacts } from '../ci/repo-context'
 import { QUEUE_LIMIT_DEFAULT, QUEUE_LIMIT_MAX, QUEUE_LIMIT_MIN, readQueueLimit, type QueueLimitReading } from '../ci/queue-limit'
 import { gitOutput, isQueueStage, QUEUE_STAGES, QueueError, queueDirFor, queueStatus, runQueued, systemQueueHost, type QueueDeps, type QueueStage } from '../ci/queue'
 import { usageReportCommand, type UsageReportOptions } from '../ci/usage-run'
@@ -37,7 +38,8 @@ import { usageReportCommand, type UsageReportOptions } from '../ci/usage-run'
  * the command says no on purpose (no consent to the analysis, a machine nobody validated, a `ci` block that does not hold, a machine that looks like
  * shared hosting before the developer says its terms allow CI), `1` when it cannot be used as given (a label, an alias, a flag or a store that does not
  * hold, a machine that could not be analysed, a write that failed or a block that changed since the preview), `0` for a report, a preview, a "no" at the
- * prompt and a machine already recorded as shown. The logic is in `src/ci/machine/` (`analyze-run.ts`, `commit.ts`, `store.ts`).
+ * prompt and a machine already recorded as shown. `sf ci machine join` (#1420) follows it too: `2` for a machine with no recorded commitment, a runner of a repository
+ * that is public or whose visibility could not be read, and a join nobody validated. The logic is in `src/ci/machine/` (`analyze-run.ts`, `commit.ts`, `join.ts`, `store.ts`).
  */
 
 export interface QueueRunCliOptions {
@@ -245,6 +247,24 @@ export async function machineCommitCommand(label: string, options: MachineCommit
   await runMachineCommit({ root, label, options }, { interactive: isInteractive(), confirm: confirmWith, out: (text) => console.log(text) })
 }
 
+/**
+ * `sf ci machine join <label> --as runner|executor`: render the kit that registers a machine you lend as a GitHub self-hosted runner (the developer runs it on the
+ * machine; this command runs nothing there and never sees a token), or record that an executor drives it; records `via` only after you validate it (#1420).
+ */
+export async function machineJoinCommand(label: string, options: MachineJoinOptions = {}): Promise<void> {
+  const root = await checkoutRoot()
+  await runMachineJoin(
+    { root, label, options },
+    {
+      interactive: isInteractive(),
+      confirm: confirmWith,
+      out: (text) => console.log(text),
+      readFacts: () => readRepositoryFacts({ cwd: root }),
+      readRepository: () => readPushRepository(root)
+    }
+  )
+}
+
 /** What a repeatable option collects: the values given, in order. */
 const collect = (value: string, previous: string[] = []): string[] => [...previous, value]
 
@@ -321,6 +341,27 @@ export function registerCiCommands(ci: Command): Command {
     .option('--dry-run', 'Show the machine and what changes, and write nothing')
     .option('--json', 'Output the versioned preview and result')
     .action((label: string, options: MachineCommitOptions) => runCiCli('sf ci machine commit', () => machineCommitCommand(label, options)))
+  const join = machine
+    .command('join')
+    .description(
+      'Join a machine you commit to the CI: as a GitHub self-hosted runner (prints a kit that you run on the machine; nothing is run here) or as a machine an executor drives; records how only after you validate it'
+    )
+    .argument('<label>', 'the label of the machine, as recorded by sf ci machine commit (a name, never an address)')
+    // a word that nobody asked for is a mistake to refuse, never one to read: the usual parser says an unknown option back, value included, and a registration
+    // token is never to be said back, so an option nobody declared is an operand here, and an operand beyond the label is refused by its count
+    .allowUnknownOption()
+    .allowExcessArguments(false)
+    .option('--as <how>', 'runner (register the machine as a self-hosted runner of this repository: a private repository only) or executor (an executor drives it over SSH)')
+    .option('--yes', "Validate the change shown, and record it (an agent passes it only on the developer's answer)")
+    .option('--dry-run', 'Show the change and the kit, and write nothing')
+    .option('--json', 'Output the versioned preview and result (never prompts: without --yes it shows the change and refuses)')
+  // never an option of the command: declared only so that a registration token passed with one is refused without being said back
+  for (const name of TOKEN_OPTION_NAMES) join.addOption(new Option(`${name} [value]`).hideHelp())
+  join.addHelpText(
+    'after',
+    '\nA registration token is never an argument of this command: the kit reads it from SF_RUNNER_TOKEN, in the shell of the machine where you run the kit.\nA runner is refused for a public repository, and for one whose visibility could not be read.'
+  )
+  join.action((label: string, options: MachineJoinOptions) => runCiCli('sf ci machine join', () => machineJoinCommand(label, options)))
   ci.command('report')
     .description('Report the hours of CI each machine you lend ran in a month, from the forge, and what an executor measured')
     .option('--month [month]', 'the month as YYYY-MM, UTC (the current month, to date, without a value)')

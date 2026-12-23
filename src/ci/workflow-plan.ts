@@ -2,7 +2,7 @@ import { AGENT_LOCAL_CI_CONTEXT, type LocalCiGateResult } from '../local-ci-gate
 import { MOLTEN_PROJECT_FILE } from '../molten-pipeline'
 import type { CiKind, CiResourceId } from '../types'
 import { andList, orList } from './config-issue'
-import { CI_CONSTRAINTS, type PlacementConstraint, type PlacementContext } from './constraints'
+import { CI_CONSTRAINTS, type PlacementConstraint, type PlacementContext, type RepositoryVisibility } from './constraints'
 import { CI_KIND_LABELS } from './kinds'
 import { firstRefusal, type CiPlacementReading, type PlacedKind } from './placement'
 import { CI_MACHINE_VIA_DEFAULT, CI_RESOURCE_GITHUB, CI_RESOURCE_LOCAL, isMachineLabel } from './resources'
@@ -192,22 +192,21 @@ export function planCiWorkflow({ reading, context = {}, localGate, constraints =
   // pull request from naming the runner in the copy of the workflow it carries, so the generated conditions cannot keep a fork off it. Only a
   // repository known to be private or internal may have one: a visibility that was not read is treated as public, as the constraints treat it (the safe side).
   const runnerLabels = runnerLabelsOf(places)
-  if (runnerLabels.length > 0 && context.visibility !== 'private' && context.visibility !== 'internal') {
-    const subject = `${orList(runnerLabels)} ${runnerLabels.length === 1 ? 'is' : 'are'} a self-hosted runner`
-    const reach = `a pull request from a fork runs the workflow file it carries, and can name the runner in it, so no condition of the generated workflow keeps a fork's code off ${runnerLabels.length === 1 ? 'that machine' : 'those machines'}`
+  const runnerRefusal = runnerVisibilityRefusal(runnerLabels, context.visibility)
+  if (runnerRefusal !== undefined) {
     refusals.push(
-      context.visibility === 'public'
+      runnerRefusal.unread
         ? {
             path: 'ci.resources.machines',
-            issue: `${subject} and the repository is public: ${reach}.`,
+            issue: runnerRefusal.issue,
             remediation:
-              'Run the work on GitHub-hosted runners (sf ci policy set fixed github), drive the machine through an executor instead of a runner (via: executor), or make the repository private.'
+              'Let the CLI read the repository (the push remote must be a GitHub repository, and gh must be signed in), then generate the definitions again; or run the work on GitHub-hosted runners (sf ci policy set fixed github), or drive the machine through an executor instead of a runner (via: executor).'
           }
         : {
             path: 'ci.resources.machines',
-            issue: `${subject} and the visibility of the repository could not be read, so it is treated as public (as the constraints do): ${reach}.`,
+            issue: runnerRefusal.issue,
             remediation:
-              'Let the CLI read the repository (the push remote must be a GitHub repository, and gh must be signed in), then generate the definitions again; or run the work on GitHub-hosted runners (sf ci policy set fixed github), or drive the machine through an executor instead of a runner (via: executor).'
+              'Run the work on GitHub-hosted runners (sf ci policy set fixed github), drive the machine through an executor instead of a runner (via: executor), or make the repository private.'
           }
     )
   }
@@ -215,6 +214,20 @@ export function planCiWorkflow({ reading, context = {}, localGate, constraints =
   if (refusals.length > 0) return { ok: false, refusals }
   const plan: CiWorkflowPlan = { places: places as Record<WorkflowKind, CiPlace>, localStatuses }
   return { ok: true, plan, warnings: warningsOf(plan, reading, localGate) }
+}
+
+/**
+ * Why a repository may not have a self-hosted runner, in the words `sf ci generate` and `sf ci machine join --as runner` both use (#1420 reads the visibility the
+ * same way, and refuses with the same sentence), or `undefined` when it may: only a repository known to be private or internal may. `unread` says that GitHub
+ * did not answer, which is treated as public. Nothing the caller is passed lifts it.
+ */
+export function runnerVisibilityRefusal(runnerLabels: readonly string[], visibility: RepositoryVisibility | undefined): { unread: boolean; issue: string } | undefined {
+  if (runnerLabels.length === 0 || visibility === 'private' || visibility === 'internal') return undefined
+  const subject = `${orList([...runnerLabels])} ${runnerLabels.length === 1 ? 'is' : 'are'} a self-hosted runner`
+  const reach = `a pull request from a fork runs the workflow file it carries, and can name the runner in it, so no condition of the generated workflow keeps a fork's code off ${runnerLabels.length === 1 ? 'that machine' : 'those machines'}`
+  return visibility === 'public'
+    ? { unread: false, issue: `${subject} and the repository is public: ${reach}.` }
+    : { unread: true, issue: `${subject} and the visibility of the repository could not be read, so it is treated as public (as the constraints do): ${reach}.` }
 }
 
 /** The labels of the self-hosted runners the places use, each once. */
