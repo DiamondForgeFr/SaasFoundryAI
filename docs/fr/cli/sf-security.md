@@ -134,19 +134,24 @@ fichier à la base de fusion de la pull request, et le lockfile à sa tête. Ell
 
 Un avis est **propre** à la pull request quand quelque chose que le diff modifie pourrait apporter son paquet ou son module. C'est la règle des fichiers, et elle est toujours appliquée en premier :
 
-| Écosystème | Le diff modifie                                                                                                                                                                                                                                                               |
-| ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| npm        | Le `package-lock.json`, le `npm-shrinkwrap.json` ou le `package.json` du dossier de l'avis (`location`), ou le `package.json` d'un workspace que ce lockfile couvre. Un `.npmrc`, le lockfile d'un autre gestionnaire ou un fichier de workspace dans ce dossier ou au-dessus |
-| Go         | N'importe quel fichier sous le dossier du module de l'avis (tout le dépôt pour un module à la racine), ou un `go.mod`, `go.sum`, `go.work` ou `go.work.sum` dans ce dossier ou au-dessus                                                                                      |
-| Tous       | Un fichier que `security.scan.dependencyfiles` nomme, comme chemin, glob ou dossier                                                                                                                                                                                           |
+| Écosystème | Le diff modifie                                                                                                                                                                                                                                                                         |
+| ---------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| npm        | Le `package-lock.json`, le `npm-shrinkwrap.json` ou le `package.json` du dossier de l'avis (`location`), ou le `package.json` d'un workspace que ce lockfile couvre. Un `.npmrc`, le lockfile d'un autre gestionnaire ou un fichier de workspace dans ce dossier ou au-dessus           |
+| Go         | N'importe quel fichier sous le dossier du module de l'avis (tout le dépôt pour un module à la racine), ou, n'importe où dans le dépôt, un fichier que Go compile ou avec lequel il compile (`.go`, `.c`, `.h`, `go.mod`, `go.sum`, `go.work`, `vendor/modules.txt`…, listés ci-dessous) |
+| Tous       | Un fichier que `security.scan.dependencyfiles` nomme, comme chemin, glob ou dossier                                                                                                                                                                                                     |
 
 Un fichier renommé compte sous ses deux noms. L'avis est **partagé** seulement quand le diff ne modifie rien de tout cela. Le test porte sur les fichiers et non sur le paquet : une pull request qui
 ajoute une dépendance dont la propre dépendance est la vulnérable modifie un manifeste sans jamais nommer le paquet vulnérable, et cet avis reste le sien. Un monorepo à plusieurs lockfiles se lit
 lockfile par lockfile : une modification de `web/package-lock.json` rend propres à la pull request les avis de `web` et laisse partagés ceux de `api`.
 
 Go n'a pas de règle plus légère. La politique bloque un avis Go quand le code appelle la fonction vulnérable : une pull request qui ajoute seulement `api/handler.go`, appelant une fonction d'un module
-déjà requis, transforme un avis qui ne bloquait pas en avis qui bloque, sans aucun fichier de dépendances dans son diff. N'importe quel fichier sous le module compte, quel qu'il soit. Une directive
-`replace` qui pointe hors du module n'est pas suivie : listez ce dossier dans `security.scan.dependencyfiles`.
+déjà requis, transforme un avis qui ne bloquait pas en avis qui bloque, sans aucun fichier de dépendances dans son diff. N'importe quel fichier sous le module compte, quel qu'il soit.
+
+Un module compile aussi du code qui n'est pas sous lui : une directive `replace` de son `go.mod` (`replace example.com/lib => ../lib`), ou un `use` d'un `go.work`, le pointe vers n'importe quel
+dossier du dépôt, et la commande ne les lit pas pour suivre le chemin. Un avis Go est donc propre dès que le diff modifie, **n'importe où dans le dépôt**, un fichier que Go compile ou qui pilote sa
+compilation : `.go`, `.s`, `.c`, `.cc`, `.cpp`, `.cxx`, `.h`, `.hh`, `.hpp`, `.m` ou `.syso` (les fichiers C, C++, Objective-C et assembleur que cgo compile), `go.mod`, `go.sum`, `go.work`,
+`go.work.sum` ou `vendor/modules.txt`. Les extensions sont comparées sans tenir compte de la casse, et un fichier renommé compte sous ses deux noms. C'est trop large dans un dépôt qui contient
+plusieurs modules Go indépendants, où une modification dans l'un rend propres les avis des autres, et c'est le côté sûr : la pull request les corrige, comme pour tout check rouge.
 
 `security.scan.dependencyfiles` doit nommer la politique et chaque fichier d'où le contrôle s'exécute (par exemple `security/dependencies.json` et `scripts/saasfoundry/dependency-*.cjs`). La commande
 ne peut pas connaître un fichier que la déclaration ne liste pas, et une pull request qui en modifie un peut changer ce que le contrôle bloque.

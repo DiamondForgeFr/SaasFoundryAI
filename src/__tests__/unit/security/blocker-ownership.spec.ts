@@ -96,17 +96,70 @@ describe('whose a blocking advisory is (#1522)', () => {
     expect(whose([npm('web')], changes('web/yarn.lock'))).toEqual({ 'GHSA-web': 'own' })
   })
 
-  it('reads go.mod and go.sum by module, a go.mod, go.sum or go.work above it, and every file under the module', () => {
+  // A `replace ... => ../lib` of a go.mod, or a `use ../lib` of a go.work, points a module at a directory the diff does not name as the module's: the file that
+  // drives the build is the module's wherever it is, and so is a file Go compiles.
+  it('is own for every Go advisory when the diff changes a file that drives a Go build, anywhere in the repository', () => {
     const advisories = [go('svc/a'), go('svc/b')]
-    expect(whose(advisories, changes('svc/a/go.sum'))).toEqual({ 'GO-svc/a': 'own', 'GO-svc/b': 'shared' })
-    expect(whose(advisories, changes('svc/b/go.mod'))).toEqual({ 'GO-svc/a': 'shared', 'GO-svc/b': 'own' })
-    // the Go the standard library is judged against comes from the go.mod above the module: the root one reaches every module
-    expect(whose(advisories, changes('go.mod'))).toEqual({ 'GO-svc/a': 'own', 'GO-svc/b': 'own' })
-    expect(whose(advisories, changes('go.sum'))).toEqual({ 'GO-svc/a': 'own', 'GO-svc/b': 'own' })
-    expect(whose(advisories, changes('svc/go.work'))).toEqual({ 'GO-svc/a': 'own', 'GO-svc/b': 'own' })
-    expect(whose(advisories, changes('svc/go.work.sum', 'svc/go.mod'))).toEqual({ 'GO-svc/a': 'own', 'GO-svc/b': 'own' })
-    expect(whose(advisories, changes('other/go.work'))).toEqual({ 'GO-svc/a': 'shared', 'GO-svc/b': 'shared' })
-    expect(whose([go('svc/a')], changes('svc/a/vendor/modules.txt'))).toEqual({ 'GO-svc/a': 'own' })
+    const both = { 'GO-svc/a': 'own', 'GO-svc/b': 'own' }
+    for (const file of [
+      'svc/a/go.sum',
+      'svc/b/go.mod',
+      'go.mod',
+      'go.sum',
+      'svc/go.work',
+      'svc/go.work.sum',
+      'other/go.work',
+      'lib/go.mod',
+      'lib/go.sum',
+      'vendor/modules.txt',
+      'svc/a/vendor/modules.txt',
+      'tools/deep/vendor/modules.txt'
+    ]) {
+      expect([file, whose(advisories, changes(file))]).toEqual([file, both])
+    }
+    // wherever it is, and whatever the case: the build of a case-insensitive file system does not tell them apart
+    for (const file of ['GO.MOD', 'Lib/Go.Sum', 'lib/GO.WORK', 'lib/Vendor/Modules.txt']) expect([file, whose(advisories, changes(file))]).toEqual([file, both])
+    // a modules.txt that is not a vendor directory's, and a go.mod that is no file name (a directory of that name holds files of its own), do not drive a build
+    expect(whose(advisories, changes('docs/modules.txt', 'notes/go.mod.md', 'lib/mygo.mod'))).toEqual({ 'GO-svc/a': 'shared', 'GO-svc/b': 'shared' })
+    // a rename counts under both names
+    expect(whose(advisories, changes(['lib/go.mod', 'docs/gone.txt']))).toEqual(both)
+    expect(whose(advisories, changes(['docs/gone.txt', 'lib/go.mod']))).toEqual(both)
+  })
+
+  it('is own for every Go advisory when the diff changes a file Go compiles, anywhere in the repository: the module may build it through a replace or a use', () => {
+    const advisories = [go('svc/a'), go('svc/b')]
+    const both = { 'GO-svc/a': 'own', 'GO-svc/b': 'own' }
+    for (const file of [
+      'lib/calls.go',
+      'shared/pkg/util.go',
+      'lib/asm_amd64.s',
+      'lib/asm_amd64.S',
+      'lib/native.c',
+      'lib/native.cc',
+      'lib/native.cpp',
+      'lib/native.cxx',
+      'lib/native.h',
+      'lib/native.hh',
+      'lib/native.hpp',
+      'lib/native.m',
+      'lib/native.syso',
+      'lib/CALLS.GO',
+      'lib/Native.CPP',
+      'x.go'
+    ]) {
+      expect([file, whose(advisories, changes(file))]).toEqual([file, both])
+    }
+    // a rename counts under both names
+    expect(whose(advisories, changes(['docs/old.txt', 'lib/new.go']))).toEqual(both)
+    expect(whose(advisories, changes(['lib/old.go', 'docs/new.txt']))).toEqual(both)
+  })
+
+  it('does not take a file Go does not compile for the cause of a Go advisory: a TypeScript or a Markdown file of another directory still gives shared', () => {
+    const advisories = [go('svc/a'), go('svc/b')]
+    const none = { 'GO-svc/a': 'shared', 'GO-svc/b': 'shared' }
+    expect(whose(advisories, changes('web/src/app.ts', 'lib/readme.md', 'lib/Makefile', 'lib/data.json', 'lib/calls.go.md', 'lib/go.txt', 'lib/native.hxx'))).toEqual(none)
+    // and a module still owns every file under its own directory, whatever it is
+    expect(whose(advisories, changes('svc/a/readme.md'))).toEqual({ 'GO-svc/a': 'own', 'GO-svc/b': 'shared' })
   })
 
   // A Go finding blocks when the code CALLS the vulnerable function: a pull request that adds code calling a function of a module already required
@@ -120,13 +173,13 @@ describe('whose a blocking advisory is (#1522)', () => {
     expect(whose([go('.')], changes('docs/readme.md'))).toEqual({ 'GO-.': 'own' })
     // a rename out of the module counts: the old name is under it
     expect(whose([go('api')], changes(['elsewhere/handler.go', 'api/handler.go']))).toEqual({ 'GO-api': 'own' })
-    // another module, a sibling directory of the same prefix, and the web side are not under it
-    expect(whose([go('api')], changes('web/src/app.ts', 'api2/handler.go', 'apis/x.go', 'docs/api/readme.md'))).toEqual({ 'GO-api': 'shared' })
+    // a sibling directory of the same prefix, and the web side, are not under it (a Go file there is the next test's: Go may build it anyway)
+    expect(whose([go('api')], changes('web/src/app.ts', 'api2/readme.md', 'apis/Makefile', 'docs/api/readme.md'))).toEqual({ 'GO-api': 'shared' })
   })
 
   it('does not take an npm file for a Go advisory outside its module, nor a Go file of another directory for an npm one', () => {
     expect(whose([go('svc')], changes('package-lock.json', 'package.json', 'web/package.json'))).toEqual({ 'GO-svc': 'shared' })
-    expect(whose([npm('.')], changes('go.mod', 'go.sum', 'svc/handler.go'))).toEqual({ 'GHSA-.': 'shared' })
+    expect(whose([npm('.')], changes('go.mod', 'go.sum', 'svc/handler.go', 'lib/native.c', 'vendor/modules.txt'))).toEqual({ 'GHSA-.': 'shared' })
   })
 
   it('is own for every advisory when the diff changes a file the project declares as a dependency file, by path, glob or directory', () => {

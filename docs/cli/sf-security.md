@@ -133,19 +133,24 @@ the merge base of the pull request, and the lockfile at its head. It writes noth
 
 An advisory is the pull request's **own** when something the diff changes could bring its package or module. That is the file rule, and it is always applied first:
 
-| Ecosystem | The diff changes                                                                                                                                                                                                                                             |
-| --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| npm       | The `package-lock.json`, `npm-shrinkwrap.json` or `package.json` of the advisory's directory (`location`), or the `package.json` of a workspace that lockfile covers. A `.npmrc`, another manager's lockfile or workspace file in that directory or above it |
-| Go        | Any file under the directory of the advisory's module (the whole repository for a module at the root), or a `go.mod`, `go.sum`, `go.work` or `go.work.sum` in that directory or above it                                                                     |
-| Any       | A file that `security.scan.dependencyfiles` names, as a path, a glob or a directory                                                                                                                                                                          |
+| Ecosystem | The diff changes                                                                                                                                                                                                                                                 |
+| --------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| npm       | The `package-lock.json`, `npm-shrinkwrap.json` or `package.json` of the advisory's directory (`location`), or the `package.json` of a workspace that lockfile covers. A `.npmrc`, another manager's lockfile or workspace file in that directory or above it     |
+| Go        | Any file under the directory of the advisory's module (the whole repository for a module at the root), or, anywhere in the repository, a file Go compiles or builds with (`.go`, `.c`, `.h`, `go.mod`, `go.sum`, `go.work`, `vendor/modules.txt`…, listed below) |
+| Any       | A file that `security.scan.dependencyfiles` names, as a path, a glob or a directory                                                                                                                                                                              |
 
 A renamed file counts under both its names. It is **shared** only when the diff changes none of these. The test is on files and not on the package: a pull request that adds a dependency whose own
 dependency is the vulnerable one changes a manifest and never names the vulnerable package, and that advisory is still its own. A monorepo with several lockfiles is read lockfile by lockfile: a change
 to `web/package-lock.json` makes the advisories of `web` the pull request's own and leaves those of `api` shared.
 
 Go has no lighter rule. The policy blocks a Go finding when the code calls the vulnerable function, so a pull request that only adds `api/handler.go`, calling a function of a module that was already
-required, turns a finding that did not block into one that does, with no dependency file in its diff. Any file under the module counts, whatever it is. A `replace` directive that points outside the
-module is not followed: list that directory in `security.scan.dependencyfiles`.
+required, turns a finding that did not block into one that does, with no dependency file in its diff. Any file under the module counts, whatever it is.
+
+A module also builds code that is not under it: a `replace` directive in its `go.mod` (`replace example.com/lib => ../lib`), or a `use` in a `go.work`, points it at any directory of the repository,
+and the command does not read them to follow the path. So a Go advisory is own whenever the diff changes, **anywhere in the repository**, a file that Go compiles or that drives its build: `.go`, `.s`,
+`.c`, `.cc`, `.cpp`, `.cxx`, `.h`, `.hh`, `.hpp`, `.m` or `.syso` (the C, C++, Objective-C and assembly files cgo builds), `go.mod`, `go.sum`, `go.work`, `go.work.sum` or `vendor/modules.txt`. The
+extensions are compared without regard to case, and a renamed file counts under both its names. That is too broad in a repository that holds several independent Go modules, where a change in one makes
+the advisories of the others own, and it is the safe side: the pull request fixes them, as for any red check.
 
 `security.scan.dependencyfiles` must name the policy and every file the scan runs from (for example `security/dependencies.json` and `scripts/saasfoundry/dependency-*.cjs`). The command cannot know a
 file the declaration does not list, and a pull request that edits one can change what the scan blocks.
