@@ -1,0 +1,338 @@
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+
+import { KIT_TOKEN_VARIABLE, KitError, renderRunnerKit, type RunnerKitInput } from '../../../ci/machine/join-kit'
+import { RUNNER_RELEASE, RUNNER_RELEASE_ASSETS, isRunnerRelease, type RunnerRelease } from '../../../ci/machine/runner-release'
+import { spawnSync } from '../../helpers/bounded-child'
+
+// #1420 (FR-CIP-006, UR-CIP-003) — the kit that registers a lent machine as a self-hosted runner of the repository. It is a shell script that the developer
+// runs ON the machine: the CLI renders it and runs nothing. It is made only of validated values (the label, the repository, the runner version and its
+// checksums), and the body of the script is the same for every machine, so that what is reviewed once is what runs everywhere. The registration token is never
+// a value of the kit: the script reads it from an environment variable of the machine.
+
+const HERE = __dirname
+const FIXTURES = join(HERE, '../../fixtures/ci-machine-join')
+const golden = (name: string): string => readFileSync(join(FIXTURES, name), 'utf8')
+
+const base: RunnerKitInput = { label: 'mac-mini', platform: 'macos', arch: 'arm64', repository: { owner: 'example', name: 'project' } }
+const linux: RunnerKitInput = { label: 'builder', platform: 'linux', arch: 'x64', repository: { owner: 'example', name: 'project' } }
+const render = (input: Partial<RunnerKitInput> = {}): string => renderRunnerKit({ ...base, ...input }).script
+
+/** The hostile values that a label, a repository name or a version could hold if a manifest, a remote or a release table were hostile. */
+const HOSTILE = [
+  "'; touch /tmp/pwned; '",
+  '$(touch /tmp/pwned)',
+  '`touch /tmp/pwned`',
+  'a b',
+  'a\nb',
+  'a\rb',
+  '"quoted"',
+  "it's",
+  'back\\slash',
+  'semi;colon',
+  'amp&ersand',
+  'pipe|pipe',
+  'redir>file',
+  'glob*',
+  'brace{a,b}',
+  'tilde~',
+  'dollar$HOME',
+  '\u202eevil',
+  '\u2066isolate',
+  'nul\u0000byte',
+  'tab\tbyte',
+  '-rf',
+  '..',
+  '.',
+  '',
+  'x'.repeat(300),
+  'caf\u00e9'
+]
+
+describe('the runner kit (#1420)', () => {
+  describe('the shape of the script', () => {
+    it('is a POSIX shell script that turns tracing off before anything else', () => {
+      const lines = render().split('\n')
+      expect(lines[0]).toBe('#!/bin/sh')
+      const firstCommand = lines.find((line) => line !== '' && !line.startsWith('#'))
+      // a run under `sh -x` would print the expansion of the token: nothing is traced from the first command on
+      expect(firstCommand).toBe('set +x')
+      expect(lines.findIndex((line) => line === 'set -eu')).toBeGreaterThan(lines.findIndex((line) => line === 'set +x'))
+    })
+
+    it('ends with a newline and holds no character that moves a terminal', () => {
+      const script = render()
+      expect(script.endsWith('\n')).toBe(true)
+      expect(script).not.toMatch(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/)
+    })
+
+    it('is accepted by sh -n for a Linux machine and for a Mac', () => {
+      for (const input of [base, linux]) {
+        const run = spawnSync('/bin/sh', ['-n'], { input: render(input), encoding: 'utf8' })
+        expect(run.error).toBeUndefined()
+        expect(run.status).toBe(0)
+        expect(run.stderr).toBe('')
+      }
+    })
+
+    it('matches the kit that was reviewed, for a Mac and for a Linux machine', () => {
+      expect(render(base)).toBe(golden('runner-kit-macos-arm64.sh'))
+      expect(render(linux)).toBe(golden('runner-kit-linux-x64.sh'))
+    })
+
+    it('has a body that does not depend on the machine: only the lines that carry the values differ', () => {
+      const a = render(base).split('\n')
+      const b = render({ ...linux, label: 'builder-2', repository: { owner: 'other-org', name: 'other.repo' } }).split('\n')
+      expect(a).toHaveLength(b.length)
+      const differing = a.flatMap((line, index) => (line === b[index] ? [] : [index]))
+      // the header comment names the label, and the variables carry the label, the owner, the name, the platform and the architecture: a handful of lines, in the first 40
+      expect(differing.length).toBeGreaterThan(0)
+      expect(differing.length).toBeLessThanOrEqual(10)
+      expect(Math.max(...differing)).toBeLessThan(40)
+    })
+  })
+
+  describe('what it is made of', () => {
+    it('carries the label, the repository and the runner version as single-quoted values, and nothing else of the machine', () => {
+      const script = render()
+      expect(script).toContain("KIT_LABEL='mac-mini'")
+      expect(script).toContain("KIT_REPO_OWNER='example'")
+      expect(script).toContain("KIT_REPO_NAME='project'")
+      expect(script).toContain(`KIT_RUNNER_VERSION='${RUNNER_RELEASE.version}'`)
+      expect(script).toContain("KIT_WANT_OS='osx'")
+      expect(script).toContain("KIT_WANT_ARCH='arm64'")
+    })
+
+    it('pins the checksum of every archive it may download, from the release the runner publishes', () => {
+      const script = render()
+      for (const [asset, sha] of Object.entries(RUNNER_RELEASE.checksums)) {
+        expect(sha).toMatch(/^[0-9a-f]{64}$/)
+        expect(script).toContain(`${asset}) printf '%s' '${sha}'`)
+      }
+      expect(Object.keys(RUNNER_RELEASE.checksums).sort()).toEqual([...RUNNER_RELEASE_ASSETS].sort())
+    })
+
+    it('names no address, no user, no alias, no path and no e-mail', () => {
+      const script = render()
+      expect(script).not.toMatch(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/)
+      expect(script).not.toMatch(/\b(?:\d{1,3}\.){3}\d{1,3}\b/)
+      expect(script).not.toMatch(/\/(?:Users|home|root)\/[^\s]/)
+      expect(script).not.toMatch(/ssh/i)
+    })
+
+    it('uses only https addresses, on github.com, for the one download and the repository', () => {
+      const urls = render().match(/https?:\/\/[^\s'"]+/g) ?? []
+      expect(urls.length).toBeGreaterThan(0)
+      for (const url of urls) expect(url).toMatch(/^https:\/\/(?:github\.com|docs\.github\.com)\//)
+      expect(render()).toContain('https://github.com/actions/runner/releases/download/v')
+    })
+
+    it('does not leave a machine to a pipe into a shell, an eval, a sudo or a root override', () => {
+      const code = render()
+        .split('\n')
+        .filter((line) => !line.trimStart().startsWith('#'))
+        .join('\n')
+      expect(code).not.toMatch(/\|\s*(?:sh|bash|zsh|dash|python|perl|ruby|node)\b/)
+      expect(code).not.toMatch(/\b(?:eval|source)\b|(?:^|[\s;&|(])\.\s+\S/m)
+      expect(code).not.toMatch(/\bsudo\b(?!\s+\.\/svc\.sh)/)
+      expect(code).not.toMatch(/\bsh\s+-c\b|\bbash\s+-c\b/)
+      expect(code).not.toContain('RUNNER_ALLOW_RUNASROOT')
+      // a lone pipe after curl on a line (`||` is the shell's "or", and stops the script)
+      expect(code).not.toMatch(/\bcurl\b[^\n]*[^|]\|(?!\|)/)
+    })
+  })
+
+  describe('the registration token', () => {
+    const script = render()
+    const code = script.split('\n').filter((line) => !line.trimStart().startsWith('#'))
+
+    it('is read from an environment variable of the machine, which the kit names', () => {
+      expect(KIT_TOKEN_VARIABLE).toBe('SF_RUNNER_TOKEN')
+      expect(script).toContain('${SF_RUNNER_TOKEN:-}')
+    })
+
+    it('never reaches an argument: the runner reads it from its own environment, and the kit passes no --token', () => {
+      expect(code.join('\n')).not.toMatch(/--token\b/)
+      const registration = code.filter((line) => line.includes('./config.sh'))
+      expect(registration).toHaveLength(1)
+      expect(registration[0]).toMatch(/^\s*ACTIONS_RUNNER_INPUT_TOKEN="\$token" \.\/config\.sh --unattended --url "\$kit_repo_url" --name "\$KIT_LABEL" --labels "\$KIT_LABEL" \|\| stop /)
+    })
+
+    it('is never written out: no line that prints, logs, exports or stores it expands it', () => {
+      const expands = /\$\{?#?(?:token|SF_RUNNER_TOKEN)\b/
+      const expanding = code.filter((line) => expands.test(line))
+      expect(expanding.length).toBeGreaterThan(0)
+      for (const line of expanding) {
+        // the text a printing command is given, and the target of a redirection, come after the command word
+        expect(line).not.toMatch(/\b(?:say|stop|printf|echo|cat|tee|logger)\b[^\n]*\$\{?#?(?:token|SF_RUNNER_TOKEN)\b/)
+        // `export` as a command (the word also appears in the text that tells the developer how to set the variable)
+        expect(line).not.toMatch(/(?:^\s*|[;&|]\s*)export\b|>>?\s*\S|\bset\s+-x\b|\btrap\b|\beval\b/)
+      }
+    })
+
+    it('is checked before anything is downloaded, and the checks never say what was found', () => {
+      const text = code.join('\n')
+      const check = text.indexOf('token=${SF_RUNNER_TOKEN:-}')
+      expect(check).toBeGreaterThan(-1)
+      expect(check).toBeLessThan(text.indexOf('curl'))
+      expect(text).toMatch(/\*\[!A-Za-z0-9._~\+\/=-\]\*\) stop (["'])[^$"']*\1 ;;/)
+    })
+
+    it('is dropped from the environment of the script once the runner is registered', () => {
+      expect(code.join('\n')).toMatch(/unset token SF_RUNNER_TOKEN/)
+    })
+  })
+
+  describe('what it checks on the machine before it changes anything', () => {
+    const text = render()
+    const at = (needle: string) => text.indexOf(needle)
+
+    it('refuses to run as root, before anything else is done', () => {
+      expect(at('id -u')).toBeGreaterThan(-1)
+      expect(at('id -u')).toBeLessThan(at('curl'))
+      expect(text).toContain('do not run this as root')
+    })
+
+    it('refuses a machine that is not the one the label names (system and architecture)', () => {
+      expect(text).toContain('not the machine recorded under the label')
+      expect(at('KIT_WANT_OS')).toBeGreaterThan(-1)
+    })
+
+    it('checks the download against the pinned checksum before it unpacks anything', () => {
+      expect(at('kit_sha256_of')).toBeGreaterThan(-1)
+      expect(at('"$kit_actual" = "$kit_expected"')).toBeGreaterThan(-1)
+      expect(at('"$kit_actual" = "$kit_expected"')).toBeLessThan(at('tar -xzf'))
+    })
+
+    it('downloads over https only, from the release it names, and tells how to take the runner from the settings page instead', () => {
+      expect(text).toContain("--proto '=https'")
+      expect(text).toContain('Settings')
+      expect(text).toContain('New self-hosted runner')
+    })
+
+    it('registers under the label, never replaces a runner, and leaves a folder that is already there alone', () => {
+      expect(text).not.toMatch(/--replace\b/)
+      expect(text).toContain('already there')
+      expect(text).toContain('--name "$KIT_LABEL" --labels "$KIT_LABEL"')
+    })
+  })
+
+  describe('what it says it does not do', () => {
+    it('says that the caps, the windows and the priority of the commitment are recorded and are not applied by this kit', () => {
+      const script = render()
+      expect(script).toContain('does not apply')
+      expect(script).toMatch(/caps, windows and priority/)
+    })
+
+    it('does not install the service: it names the commands, and says which one needs administrator rights', () => {
+      const script = render()
+      expect(script).toContain('./svc.sh install')
+      expect(script).toContain('sudo ./svc.sh install')
+      // on a Mac the service is the user's own and the runner refuses sudo
+      expect(script).toMatch(/\n\s+say '  \.\/svc\.sh install'/)
+    })
+  })
+
+  describe('a value that does not hold is refused, never quoted into the script', () => {
+    const attempt = (input: Partial<RunnerKitInput>) => () => renderRunnerKit({ ...base, ...input })
+
+    it.each(HOSTILE)('refuses %j as a label', (value) => {
+      expect(attempt({ label: value })).toThrow(KitError)
+    })
+
+    it.each(HOSTILE)('refuses %j as the owner of the repository', (value) => {
+      expect(attempt({ repository: { owner: value, name: 'project' } })).toThrow(KitError)
+    })
+
+    // a name that starts with a dash is a name GitHub gives: it only ever follows a slash in an address, so it is not one of the hostile values here
+    it.each(HOSTILE.filter((value) => value !== '-rf'))('refuses %j as the name of the repository', (value) => {
+      expect(attempt({ repository: { owner: 'example', name: value } })).toThrow(KitError)
+    })
+
+    it('refuses a label that is not the shape of a machine label, though it is safe to quote', () => {
+      for (const label of ['mac.mini', '12345', 'github', 'local', 'a'.repeat(33), '_mini', '-mini']) expect(attempt({ label })).toThrow(KitError)
+    })
+
+    it('refuses a platform the kit does not cover, and an architecture it does not know', () => {
+      expect(attempt({ platform: 'windows' as never })).toThrow(KitError)
+      expect(attempt({ platform: 'plan9' as never })).toThrow(KitError)
+      expect(attempt({ arch: 'riscv' as never })).toThrow(KitError)
+    })
+
+    it('refuses a release whose version, asset or checksum is not exactly what the runner publishes', () => {
+      const release = (change: (copy: RunnerRelease) => void): RunnerRelease => {
+        const copy = JSON.parse(JSON.stringify(RUNNER_RELEASE)) as RunnerRelease
+        change(copy)
+        return copy
+      }
+      const bad: RunnerRelease[] = [
+        release((copy) => (copy.version = '2.339')),
+        release((copy) => (copy.version = "2.339.1'; id; '")),
+        release((copy) => (copy.version = 'latest')),
+        release((copy) => (copy.checksums['linux-x64'] = 'abc')),
+        release((copy) => (copy.checksums['linux-x64'] = `${'0'.repeat(63)}'`)),
+        release((copy) => (copy.checksums['osx-arm64'] = 'G'.repeat(64))),
+        release((copy) => delete (copy.checksums as Record<string, string>)['osx-x64']),
+        release((copy) => ((copy.checksums as Record<string, string>)['linux-riscv'] = '0'.repeat(64)))
+      ]
+      for (const candidate of bad) {
+        expect(isRunnerRelease(candidate)).toBe(false)
+        expect(attempt({ release: candidate })).toThrow(KitError)
+      }
+      expect(isRunnerRelease(RUNNER_RELEASE)).toBe(true)
+    })
+
+    it('never says the value it refused', () => {
+      // a value of one character is a letter or a dot of the sentence itself
+      for (const value of HOSTILE.filter((candidate) => candidate.length > 1 && candidate.length < 50)) {
+        try {
+          renderRunnerKit({ ...base, label: value })
+        } catch (error) {
+          expect((error as Error).message).not.toContain(value)
+        }
+      }
+    })
+
+    it('never lets a hostile value through, whatever else it is: it is refused, or it is not in the script', () => {
+      for (const value of HOSTILE.filter((candidate) => candidate !== '')) {
+        try {
+          const script = render({ label: value, repository: { owner: value, name: value } })
+          expect(script).not.toContain(value)
+        } catch (error) {
+          expect(error).toBeInstanceOf(KitError)
+        }
+      }
+    })
+  })
+
+  describe('the pinned runner release', () => {
+    it('is a version and a checksum for each archive of Linux and macOS, as the runner publishes them', () => {
+      expect(RUNNER_RELEASE.version).toMatch(/^\d+\.\d+\.\d+$/)
+      expect([...RUNNER_RELEASE_ASSETS]).toEqual(['linux-x64', 'linux-arm64', 'osx-x64', 'osx-arm64'])
+      expect(new Set(Object.values(RUNNER_RELEASE.checksums)).size).toBe(4)
+    })
+  })
+
+  describe('the seam for the limits of the commitment', () => {
+    it('renders a section built from validated values between the registration and the last words, and nowhere else', () => {
+      const script = render({ limits: { title: 'System limits', script: "say 'limits go here'" } })
+      const registration = script.indexOf('./config.sh')
+      const section = script.indexOf("say 'limits go here'")
+      const closing = script.indexOf('The runner is registered')
+      expect(registration).toBeGreaterThan(-1)
+      expect(section).toBeGreaterThan(registration)
+      expect(closing).toBeGreaterThan(section)
+      expect(script).toContain('# --- System limits ---')
+    })
+
+    it('renders nothing for it today', () => {
+      expect(render()).not.toContain('System limits')
+    })
+
+    it('refuses a section that holds a character that moves a terminal, or a title that is not one line', () => {
+      expect(() => render({ limits: { title: 'x', script: "say 'a\u202eb'" } })).toThrow(KitError)
+      expect(() => render({ limits: { title: 'two\nlines', script: 'true' } })).toThrow(KitError)
+      expect(() => render({ limits: { title: 'x', script: 'a\u0000b' } })).toThrow(KitError)
+    })
+  })
+})
