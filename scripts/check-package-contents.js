@@ -57,9 +57,11 @@ const forbiddenFixtureArtifacts = [...files].filter(
 // 0.1 MB packed) took the package from 24.0 to 25.3 MB unpacked.
 // #1502 raised the entry ceiling from 2000 to 2200: each module of src/ ships two entries (its .js
 // and its .d.ts), and ordinary growth had brought the package to exactly 2000.
+// #1420 raised the unpacked ceiling from 28 to 32 MiB: `sf ci machine` and its pages in two languages took the
+// package to 28.1 MB unpacked, most of it (about 18 MB) the built documentation; 7.2 MB packed, under its own ceiling.
 const packageBudgets = {
   size: 8 * 1024 * 1024,
-  unpackedSize: 28 * 1024 * 1024,
+  unpackedSize: 32 * 1024 * 1024,
   entryCount: 2200
 }
 const invalidReportFields = Object.keys(packageBudgets).filter((field) => !Number.isSafeInteger(packageReport?.[field]) || packageReport[field] < 0)
