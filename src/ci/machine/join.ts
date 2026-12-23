@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from 'node:util'
 import type { GithubRepository } from '../../lines/protection'
 import type { CiMachine, CiMachineVia } from '../../types'
 import { isObject } from '../config-issue'
-import type { LocalPlatform, PlacementContext } from '../constraints'
+import { runnerLimitsRefusal, type LocalPlatform, type PlacementContext } from '../constraints'
 import { readCiPlacement, type CiPlacementReading } from '../placement'
 import { CiPlacementError, ciBlockWithMachine, readProjectManifest, recordMachine } from '../placement-record'
 import { githubRunnerLabelProblem } from '../resources'
@@ -14,7 +14,8 @@ import { contextOf, localPlatformOf, type RepositoryFacts } from '../repo-contex
 import { runnerVisibilityRefusal } from '../workflow-plan'
 import { checkMachineLabel } from './command-support'
 import { machineChangeJson, machineChangePreview, movesLines, type MachineChange } from './change-preview'
-import { KIT_TOKEN_VARIABLE, KitError, renderRunnerKit, type KitSection, type RunnerKit } from './join-kit'
+import { KIT_TOKEN_VARIABLE, KitError, renderRunnerKit, type RunnerKit } from './join-kit'
+import { DROP_IN_FILE, LimitsError, UNIT_FOLDER, limitsLines, renderLimitsScript, runnerServiceName, systemLimitsOf, type SystemLimit } from './limits'
 
 /**
  * `sf ci machine join <label> --as runner|executor` (#1420, FR-CIP-006): the last step of lending a machine, and the one with a consent of its own. A machine
@@ -45,12 +46,20 @@ import { KIT_TOKEN_VARIABLE, KitError, renderRunnerKit, type KitSection, type Ru
  *
  * **The repository is read once.** The push remote names the repository the visibility is asked of AND the one the kit registers the runner with.
  *
- * **What it does not do.** The caps, windows and priority of the commitment are recorded and are not applied to the machine by this command or by the kit; the
- * kit's own section for the system limits (`kitLimits`, below) is the seam where the next ticket of the epic (#1423) renders them. The refusals say so.
+ * **Only a machine that can be held to its caps is a runner (#1423).** A Mac has no cgroups and a Windows machine has nothing that holds a process to a number
+ * of cores and an amount of memory, so neither is registered as a runner whose caps are a promise nobody keeps: `--as runner` refuses it (exit 2, before a repository
+ * is read or a kit rendered) and says to drive it through an executor. A machine already recorded `via: runner` on such a system, by hand, takes no work either:
+ * the constraint `runner-limits` (`constraints.ts`) leaves its kinds without a place, with the same reason, and `sf ci generate` refuses to render for it.
+ * A Linux runner gets enforced caps: the kit is followed by a second script (`limits.ts`), run by the developer with `sudo` after `./svc.sh install` and before
+ * `./svc.sh start`, that writes a systemd drop-in for the service of the runner. **This command still runs nothing and applies nothing**; it shows both scripts, and
+ * `sf ci machine verify` reads what the machine really has.
  *
- * Exit codes: `2` when it says no on purpose (a machine with no recorded commitment, a runner under a label of GitHub's, a runner of a repository that may not have
- * one, a system the kit does not cover, a change nobody validated, a `ci` block that does not hold), `1` when it cannot be used as given (a label, `--as`, an option
- * that does not hold, a kit that cannot be rendered, a block that changed since the preview, a write that failed).
+ * **What it does not do.** The windows, the load and the disk are checked by the workflow that `sf ci generate` writes, not by the machine; a container that a job
+ * starts runs outside the cgroup of the service, so the caps do not hold it (the workflow holds its PostgreSQL container to half of them).
+ *
+ * Exit codes: `2` when it says no on purpose (a machine with no recorded commitment, a runner under a label of GitHub's, a runner on a Mac or a Windows machine, a
+ * runner of a repository that may not have one, a change nobody validated, a `ci` block that does not hold), `1` when it cannot be used as given (a label, `--as`,
+ * an option that does not hold, a kit or a limits script that cannot be rendered, a block that changed since the preview, a write that failed).
  */
 
 export type JoinMode = 'runner' | 'executor'
@@ -99,16 +108,6 @@ export type JoinRefusal = 'no-machine' | 'no-commitment' | 'reserved-label' | 'p
 
 const bad = (message: string, remediation: string): CiPlacementError => new CiPlacementError(message, 1, remediation)
 const no = (message: string, remediation: string): CiPlacementError => new CiPlacementError(message, 2, remediation)
-
-/**
- * The seam for the system limits (#1423, the next slice of the epic): the part of the kit that applies the caps and the priority of the commitment to the
- * runner's service. It renders nothing today, so the kit applies no limit and says so. A later release returns a section here, built from the validated
- * numbers of the commitment and nothing else, and the kit places it between the registration and its last words.
- */
-// eslint-disable-next-line @typescript-eslint/no-unused-vars -- the machine is what a later release reads its limits from
-export function kitLimits(_machine: CiMachine): KitSection | undefined {
-  return undefined
-}
 
 /** `--as`, or a refusal that names the two forms and never repeats what was passed. */
 function joinMode(value: unknown): JoinMode {
@@ -164,7 +163,7 @@ function leftRunnerNotes(label: string): string[] {
   return [
     `${label} was recorded as a self-hosted runner. Recording it as a machine an executor drives does not remove it: a runner that the kit registered stays registered with the repository and keeps taking the jobs that name the label ${label} until it is removed.`,
     `To remove it, on the machine, in the folder actions-runner-${label} of the home folder of the user who ran the kit:`,
-    '  - if its service was installed: ./svc.sh stop, then ./svc.sh uninstall (with sudo on Linux, without it on a Mac);',
+    `  - if its service was installed: sudo ./svc.sh stop, then sudo ./svc.sh uninstall. If you ran the limits script, also remove its folder, the unit's name followed by .d, in ${UNIT_FOLDER} (the name is in the file .service of the runner folder);`,
     '  - then ./config.sh remove: it asks for a removal token, which you paste there and never put on a command line. GitHub gives it under Settings, Actions, Runners, the runner, Remove (it expires);',
     '  - the same page has Force remove this runner for a machine that cannot be reached.',
     'This command removes nothing, asks for no removal token and connects to nothing.',
@@ -179,7 +178,32 @@ function runnerPublicNote(): string {
 
 // ── what the developer does next ───────────────────────────────────────────
 
-function kitLines(kit: RunnerKit, label: string, writes: boolean): string[] {
+/** What the join says of the limits of a Linux runner: the directives, the unit they apply to, and the script that writes them. */
+interface JoinLimits {
+  directives: SystemLimit[]
+  unit: string
+  script: string
+}
+
+function limitsText(label: string, limits: JoinLimits | undefined): string[] {
+  if (limits === undefined) {
+    return [
+      `The commitment of ${label} holds no cap and no priority, so there is no limit to apply to the service. The workflow that sf ci generate writes checks the windows, the load and the disk before a heavy job starts.`
+    ]
+  }
+  return [
+    `The caps and the priority of the commitment are applied to the service of the runner by a second script, after the kit, that you read and run with sudo on the machine. The three commands go in this order (the kit ends with them too):`,
+    '  a. sudo ./svc.sh install   (installs the service and enables it; it does not start it)',
+    `  b. sudo sh <the limits script>   (writes a systemd drop-in for that service: ${UNIT_FOLDER}/<the service>.d/${DROP_IN_FILE}; no token, nothing from the network)`,
+    '  c. sudo ./svc.sh start   (the service starts with the limits in place)',
+    `What b writes for ${label}:`,
+    ...limitsLines(limits.directives),
+    `If b is never run, the service is not limited: it takes jobs without the caps whenever somebody starts it, and at the next boot of the machine, because step a enabled it. sf ci machine verify ${label} reads what the service really has and says the difference.`,
+    'The windows, the load and the disk are checked by the workflow that sf ci generate writes, before a heavy job starts. A container that a job starts runs outside the cgroup of the service, so the limits do not hold it (the workflow holds its PostgreSQL container to half of the caps).'
+  ]
+}
+
+function kitLines(kit: RunnerKit, label: string, writes: boolean, limits: JoinLimits | undefined): string[] {
   return [
     '',
     `The kit registers ${label} as a self-hosted runner. This command runs nothing on the machine, connects to nothing and never sees the registration token.`,
@@ -187,13 +211,22 @@ function kitLines(kit: RunnerKit, label: string, writes: boolean): string[] {
     `  2. Get a registration token for the repository (Settings, Actions, Runners, New self-hosted runner: it expires after one hour), and put it in ${KIT_TOKEN_VARIABLE} in the shell of the machine`,
     `     (bash or zsh: read -rs ${KIT_TOKEN_VARIABLE}, then export ${KIT_TOKEN_VARIABLE}). It is never an argument of this command, and nothing here asks for it, reads it or prints it.`,
     '  3. Run it there as an ordinary user, never as root: sh <the file>. It downloads the pinned runner release, checks its checksum before it unpacks it, and registers the runner.',
-    `The kit does not apply the caps, windows and priority of the commitment to the machine. The workflow that sf ci generate writes checks the windows, the load and the disk before a heavy job starts, and holds its PostgreSQL container to half of the caps; the caps and the priority are not applied to the machine itself yet. It installs no service: it names the commands.`,
+    'The kit uses no sudo and installs no service: it names the commands, and the ones that need administrator rights are yours.',
+    ...limitsText(label, limits),
     `${writes ? 'Recording it registers nothing' : 'Nothing is registered by this command'}: until the kit has run, a job placed on ${label} waits for a runner that is not there.`,
     runnerPublicNote(),
     '',
     '-----8<----- the kit',
     kit.script.replace(/\n$/, ''),
-    '-----8<----- end of the kit'
+    '-----8<----- end of the kit',
+    ...(limits === undefined
+      ? []
+      : [
+          '',
+          '-----8<----- the limits script (a second file: read it, then run it with sudo between ./svc.sh install and ./svc.sh start)',
+          limits.script.replace(/\n$/, ''),
+          '-----8<----- end of the limits script'
+        ])
   ]
 }
 
@@ -273,6 +306,7 @@ export async function runMachineJoin(params: { root: string; label: string; opti
   // ── the way of joining, and what it needs ──
   let facts: RepositoryFacts | undefined
   let kit: RunnerKit | undefined
+  let limits: JoinLimits | undefined
   if (as === 'runner') {
     // `runs-on: [self-hosted, linux]` is satisfied by every Linux runner: a machine registered under a label that GitHub gives to runners could be sent work that
     // is not its own, and another machine its work. It is a rule about the label, so it comes first: nothing is read, rendered or asked before it
@@ -286,12 +320,15 @@ export async function runMachineJoin(params: { root: string; label: string; opti
         )
       )
     }
-    if (existing.platform === 'windows') {
+    // a machine that nothing holds to its caps is not lent as a runner: its cores and its memory would be a promise nobody keeps (#1423). It is said before the
+    // repository is read, and it is one rule for a Mac and for a Windows machine, the one `sf ci generate` and the placement give too (`runner-limits`)
+    const unheld = runnerLimitsRefusal(existing.platform)
+    if (unheld !== undefined) {
       return refuse(
         'unsupported-platform',
         no(
-          `${existing.label} is a Windows machine, and the kit is a shell script for Linux and macOS.`,
-          'Register its runner by hand with the steps of the Runners page of the repository settings (Settings, Actions, Runners, New self-hosted runner), then set via to runner for it in .saasfoundry.json; or drive it through an executor (--as executor).'
+          `not joined as a runner: ${existing.label} is recorded as ${existing.platform}, and ${unheld}.`,
+          `Drive it through an executor (sf ci machine join ${existing.label} --as executor), which keeps the commitment. A Linux machine joins as a runner, with its caps enforced by systemd.`
         )
       )
     }
@@ -331,16 +368,20 @@ export async function runMachineJoin(params: { root: string; label: string; opti
       )
     }
     try {
-      const limits = kitLimits(existing)
+      const directives = systemLimitsOf(existing.commitment)
+      if (directives.length > 0) {
+        const script = renderLimitsScript({ label: existing.label, repository: { owner: repository.owner, name: repository.repo }, limits: directives })
+        limits = { directives, unit: runnerServiceName(repository.owner, repository.repo, existing.label), script }
+      }
       kit = renderRunnerKit({
         label: existing.label,
-        platform: existing.platform,
+        platform: 'linux',
         ...(existing.arch === undefined ? {} : { arch: existing.arch }),
         repository: { owner: repository.owner, name: repository.repo },
-        ...(limits === undefined ? {} : { limits })
+        ...(limits === undefined ? {} : { limited: true })
       })
     } catch (error) {
-      if (error instanceof KitError)
+      if (error instanceof KitError || error instanceof LimitsError)
         throw bad(
           `the kit cannot be rendered: ${error.message}`,
           'Nothing was written and nothing was run. A value of the manifest or of the remote does not hold: fix it, then run the command again.'
@@ -390,7 +431,21 @@ export async function runMachineJoin(params: { root: string; label: string; opti
           ...(notes.length > 0 ? { notes } : {}),
           ...(kit === undefined
             ? { declaration: { source: 'sf ci resources list --json', connectsTo: 'nothing', runsOnTheMachine: 'nothing' } }
-            : { kit: { format: 'sh', runnerVersion: kit.runnerVersion, tokenVariable: kit.tokenVariable, script: kit.script } }),
+            : {
+                kit: { format: 'sh', runnerVersion: kit.runnerVersion, tokenVariable: kit.tokenVariable, script: kit.script },
+                limits:
+                  limits === undefined
+                    ? { directives: [] }
+                    : {
+                        format: 'sh',
+                        runAs: 'root',
+                        unit: limits.unit,
+                        dropIn: `${UNIT_FOLDER}/${limits.unit}.d/${DROP_IN_FILE}`,
+                        directives: limits.directives,
+                        order: ['sudo ./svc.sh install', 'sudo sh <the limits script>', 'sudo ./svc.sh start'],
+                        script: limits.script
+                      }
+              }),
           written,
           ...(flags.unchanged ? { unchanged: true } : {}),
           ...(flags.refused ? { refused: true, reason: 'unvalidated' satisfies JoinRefusal } : {})
@@ -409,7 +464,7 @@ export async function runMachineJoin(params: { root: string; label: string; opti
       `  ${machineText(next)}`,
       ...movesLines(change, true),
       ...gateLines(next.label, gate),
-      ...(kit === undefined ? [...executorLines(next.label, !options.dryRun), ...(leftRunner ? ['', ...notes] : [])] : kitLines(kit, next.label, writes)),
+      ...(kit === undefined ? [...executorLines(next.label, !options.dryRun), ...(leftRunner ? ['', ...notes] : [])] : kitLines(kit, next.label, writes, limits)),
       '',
       manifestUnchanged ? 'Writes nothing in .saasfoundry.json: it is recorded as shown.' : `Writes via: ${as} for this machine in ci.resources.machines of .saasfoundry.json, and nothing else of it.`
     ]
@@ -450,7 +505,7 @@ export async function runMachineJoin(params: { root: string; label: string; opti
       [
         `Recorded in .saasfoundry.json: ${next.label} is driven as ${as === 'runner' ? 'a self-hosted runner' : 'a machine an executor drives'}.`,
         as === 'runner'
-          ? 'Run the kit on the machine to register the runner. sf ci generate writes the workflow that sends the validation to it (it shows what changes before it writes).'
+          ? `Run the kit on the machine to register the runner${limits === undefined ? '' : `, then the limits script with sudo between ./svc.sh install and ./svc.sh start, and read what the service has with sf ci machine verify ${next.label}`}. sf ci generate writes the workflow that sends the validation to it (it shows what changes before it writes).`
           : 'Declare the machine in your executor, under the same label.',
         ...(as === 'runner' ? [runnerPublicNote()] : []),
         ...(leftRunner ? [`The runner of ${next.label} is not removed: remove it before you make the repository public (the steps are above).`] : []),

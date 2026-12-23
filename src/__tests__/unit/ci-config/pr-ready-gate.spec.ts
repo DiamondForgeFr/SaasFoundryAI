@@ -13,6 +13,8 @@ import { prReadyGateRemedy, prReadyGateSummary, resolvePrReadyGate } from '../..
 const machine = (extra: Record<string, unknown> = {}) => ({ label: 'mac-mini', platform: 'macos', trusted: true, ...extra })
 const placed = (prReady: unknown, rest: Record<string, unknown> = {}) => ({ ci: { placement: { prReady }, ...rest } })
 const onMachine = (extra: Record<string, unknown> = {}, rest: Record<string, unknown> = {}) => placed('mac-mini', { resources: { github: {}, local: {}, machines: [machine(extra)] }, ...rest })
+/** A self-hosted runner is a Linux machine (#1423): a Mac or a Windows machine recorded as one takes no work, so the runner of these tests is not one. */
+const onRunner = () => placed('build-box', { resources: { github: {}, local: {}, machines: [{ label: 'build-box', platform: 'linux', arch: 'x64', trusted: true, via: 'runner' }] } })
 const withStatuses = (manifest: Record<string, unknown>, requiredStatuses: unknown = ['local-unit', 'local-lint']) => ({ ...manifest, workflow: { localCi: { requiredStatuses } } })
 
 describe('resolvePrReadyGate (#1417)', () => {
@@ -54,8 +56,8 @@ describe('resolvePrReadyGate (#1417)', () => {
     })
 
     it('reads the required checks of GitHub for a machine registered as a self-hosted runner', () => {
-      const gate = resolvePrReadyGate(root, withStatuses(onMachine({ via: 'runner' })))
-      expect(gate).toMatchObject({ resource: 'mac-mini', mode: 'forge', via: 'runner', recorded: true, allowedProvenance: [] })
+      const gate = resolvePrReadyGate(root, withStatuses(onRunner()))
+      expect(gate).toMatchObject({ resource: 'build-box', mode: 'forge', via: 'runner', recorded: true, allowedProvenance: [] })
       expect(gate.statuses).toBeUndefined()
     })
 
@@ -172,7 +174,7 @@ describe('the manifest is not authoritative on its own: the gate follows the rea
   }
 
   it('reports no state issue for a manifest the reader finds consistent', () => {
-    for (const manifest of [{}, placed('local'), placed('github'), onMachine(), onMachine({ via: 'runner' })]) {
+    for (const manifest of [{}, placed('local'), placed('github'), onMachine(), onRunner()]) {
       expect(resolvePrReadyGate(root, withStatuses(manifest)).stateIssues).toEqual([])
     }
   })
@@ -285,7 +287,7 @@ describe('prReadyGateSummary and prReadyGateRemedy (#1417)', () => {
 
   it('names the required checks of the base branch, for GitHub and for a self-hosted runner', () => {
     expect(summary(placed('github'))).toBe('the required checks of the base branch on GitHub (ci.placement.prReady: github)')
-    expect(summary(onMachine({ via: 'runner' }))).toBe('the required checks of the base branch on GitHub, run on mac-mini, a self-hosted runner (ci.placement.prReady: mac-mini)')
+    expect(summary(onRunner())).toBe('the required checks of the base branch on GitHub, run on build-box, a self-hosted runner (ci.placement.prReady: build-box)')
   })
 
   it('shows the local statuses with the reason when the placement cannot be used', () => {
@@ -300,7 +302,7 @@ describe('prReadyGateSummary and prReadyGateRemedy (#1417)', () => {
 
   it('names the command a refusal gives: gh workflow run on GitHub, the pipeline or the suite otherwise', () => {
     expect(remedy(placed('github'), 'feature/42-work')).toBe('gh workflow run <workflow> --ref feature/42-work')
-    expect(remedy(onMachine({ via: 'runner' }), 'feature/42-work')).toBe('gh workflow run <workflow> --ref feature/42-work')
+    expect(remedy(onRunner(), 'feature/42-work')).toBe('gh workflow run <workflow> --ref feature/42-work')
     expect(remedy({}, 'feature/42-work')).toBe(`the project's suite, then workflow-cli.sh ai-status <ticket> "Local CI" success`)
     expect(remedy(withStatuses({}), 'feature/42-work')).toBe("the project's local CI")
     expect(remedy(withStatuses(onMachine()), 'feature/42-work')).toBe("the project's local CI, on mac-mini")

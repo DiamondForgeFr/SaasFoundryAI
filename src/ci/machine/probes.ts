@@ -123,6 +123,73 @@ export const MACOS_PROBES: readonly Probe[] = [
   DOCKER_PROBE
 ]
 
+/**
+ * What `sf ci machine verify` reads of a Linux machine (#1423): whether the limits of the commitment are in effect on the service of its runner. A second
+ * catalogue, closed the same way: every command is written out in full, reads and changes nothing, and holds nothing from the machine, the manifest or the
+ * developer. The service is named by a **pattern** (`actions.runner.*.service`), not by a name built from the repository and the label, so that no value ever
+ * enters a command: the machine's own answer says which services exist, and the engine picks the one of the label from it (`verify.ts`).
+ *
+ * - `show` reads what systemd holds for the loaded runner services: `systemctl show` takes a pattern, and a pattern matches the units that are loaded (the
+ *   runner of a machine that was never started may not be), which the engine reports as such.
+ * - `units` and `drop-ins` read the folder of the unit files and of the limits drop-in, which is what the machine has written even when the service is not loaded.
+ * - `cgroup` reads the files of the kernel that hold the limits of the running service: what systemd asked for is one thing, what the kernel applies is the other.
+ */
+const SERVICE_PATTERN = 'actions.runner.*.service'
+const SERVICE_PROPERTIES = [
+  'Id',
+  'LoadState',
+  'ActiveState',
+  'SubState',
+  'NeedDaemonReload',
+  'DropInPaths',
+  'CPUQuotaPerSecUSec',
+  'MemoryMax',
+  'MemorySwapMax',
+  'TasksMax',
+  'Nice',
+  'CPUWeight',
+  'IOSchedulingClass'
+]
+const CGROUP_FILES = ['cpu.max', 'memory.max', 'memory.swap.max', 'pids.max', 'cpu.weight']
+
+export const VERIFY_IDENTIFY: Probe = { id: 'identify', command: 'uname -srm', what: 'the kernel, its release and the architecture', slow: false }
+
+export const VERIFY_PROBES: readonly Probe[] = [
+  { id: 'cgroup2', command: 'test -e /sys/fs/cgroup/cgroup.controllers', what: 'whether the machine uses the unified cgroup hierarchy (cgroup v2)', slow: false },
+  { id: 'systemd', command: 'systemctl --version', what: 'the version of systemd', slow: false },
+  { id: 'units', command: `ls -d /etc/systemd/system/${SERVICE_PATTERN}`, what: 'the names of the services of GitHub runners that are installed', slow: false },
+  {
+    id: 'drop-ins',
+    command: `grep -H "" /etc/systemd/system/actions.runner.*.service.d/saasfoundry-limits.conf`,
+    what: 'the limits files this CLI renders, as they are written on the machine',
+    slow: false
+  },
+  {
+    id: 'show',
+    command: `systemctl show --no-pager --property=${SERVICE_PROPERTIES.join(',')} "${SERVICE_PATTERN}"`,
+    what: 'what systemd holds for the services of runners that are loaded: their state, their limits and their priority',
+    slow: false
+  },
+  {
+    id: 'cgroup',
+    command: `grep -H "" ${CGROUP_FILES.map((file) => `/sys/fs/cgroup/system.slice/actions.runner.*.service/${file}`).join(' ')}`,
+    what: 'the limits the kernel applies to the running services of runners (their cgroup files)',
+    slow: false
+  }
+]
+
+/** The script of the one session of `verify`: the machine's system, then the catalogue above. */
+export function verifyScript(nonce: string): string {
+  return [VERIFY_IDENTIFY, ...VERIFY_PROBES].map((probe) => frame(probe.id, probe.command, nonce)).join('; ')
+}
+
+/** Every command of the verification, for the consent text: what would run, written out, in the order it runs. */
+export const plannedVerifyCommands = (): string[] => [VERIFY_IDENTIFY.command, ...VERIFY_PROBES.map((probe) => probe.command)]
+
+/** A command of the verification catalogue as the one form it may take, character for character: nothing else of its shape is accepted. */
+const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+const VERIFY_FORMS: readonly RegExp[] = VERIFY_PROBES.map((probe) => new RegExp(`^${escapeRegExp(probe.command)}$`))
+
 /** What one sample of the load reads: the same line, in the form each system gives it. */
 export const SAMPLE_COMMANDS: Record<ProbePlatform, string> = { linux: 'cat /proc/loadavg', macos: 'sysctl -n vm.loadavg' }
 
@@ -191,7 +258,8 @@ const ALLOWED_FORMS: readonly RegExp[] = [
   /^grep "\^Max processes" \/proc\/self\/limits$/,
   /^sleep [0-9]{1,3}$/,
   /^echo "\$SHELL"$/,
-  /^echo "@@SF:(BEGIN|END):[0-9a-f]{24}:[a-z0-9.-]{1,32}(:\$\?)?"$/
+  /^echo "@@SF:(BEGIN|END):[0-9a-f]{24}:[a-z0-9.-]{1,32}(:\$\?)?"$/,
+  ...VERIFY_FORMS
 ]
 
 /** The one loop of the catalogue: over the files sysstat keeps, named by a glob of two absolute directories. */

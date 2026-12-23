@@ -1,0 +1,306 @@
+import { isObject } from '../config-issue'
+import { runnerLimitsRefusal } from '../constraints'
+import { readCiPlacement } from '../placement'
+import { CiPlacementError, readProjectManifest } from '../placement-record'
+import { blockingIssues } from '../policy-set'
+import type { CiMachine } from '../../types'
+import { ALIAS_SENTENCE, type AliasFrom } from './analyze-run'
+import { checkMachineLabel, checkSshAlias, openMachineStore } from './command-support'
+import { LimitsError, limitsLines, systemLimitsOf, type SystemLimit } from './limits'
+import { plannedVerifyCommands } from './probes'
+import type { RemoteRunner } from './remote'
+import { machineLocalOf } from './store'
+import { verifyMachine, type Difference, type VerifiedUnit, type VerifyFailure, type VerifyOutcome, type VerifyReport } from './verify'
+
+/**
+ * `sf ci machine verify <label>` (#1423, FR-CIP-008, AC-1): is what the owner committed to in effect on the runner's service? Reads the machine over SSH, with the
+ * same consent, the same transport and the same closed catalogue of read-only commands as `analyze` (the commands are `VERIFY_PROBES`), compares what it finds with the
+ * limits the commitment gives, and says "in effect" or the exact difference. **It changes nothing on the machine and keeps nothing in this clone**: not the alias
+ * (it uses the one `--ssh` gives, or the one `analyze` kept), not the result, and it writes nothing in the manifest. The logic is here, with the terminal, the
+ * prompt, the output and the transport injected, so that a spec drives every path with a stand-in machine.
+ *
+ * **What it verifies.** A Linux machine recorded as a self-hosted runner (`via: runner`) whose commitment holds a cap or a priority: the limits the kit's second
+ * script writes (`limits.ts`). A Mac or a Windows machine has none to verify (it joins through an executor), a machine an executor drives has no service of a
+ * runner, and a commitment that holds only windows, a load limit or sites to protect has nothing a service holds: each is said before anything connects.
+ *
+ * Exit codes: `0` when the limits are in effect (and when the commitment has no limit to verify, and for `--dry-run` and a "no" at the prompt), `2` when it says no
+ * on purpose (the limits are NOT in effect, with the difference printed; no consent; a machine that no entry records, that has no service to verify or that an
+ * executor drives), `1` when it cannot be done as given (a label, an alias or an option that does not hold, a machine that cannot be reached, a session that ended
+ * early, a system that is not the one recorded, a store that does not hold).
+ */
+
+export interface MachineVerifyOptions {
+  /** The SSH alias. Absent: the one the clone kept for this label. It is not kept by this command. */
+  ssh?: string
+  yes?: boolean
+  dryRun?: boolean
+  json?: boolean
+}
+
+export interface MachineVerifyDeps {
+  /** Whether a person can answer a prompt: both the input and the output are a terminal. */
+  interactive: boolean
+  confirm(message: string): Promise<boolean>
+  out(text: string): void
+  /** Builds the transport for an alias. It is called after the consent and not before. */
+  runner(alias: string): RemoteRunner
+  nonce?(): string
+}
+
+export type MachineVerifyOutcome = 'in-effect' | 'nothing-to-verify' | 'previewed' | 'declined'
+
+export const VERIFY_VERSION = 1
+
+/** What is shown before the consent: every command that would run, what it is compared with, what stays unchanged. */
+export function verifyConsentLines(label: string, expected: readonly SystemLimit[], aliasFrom: AliasFrom = 'passed', dryRun = false): string[] {
+  const lines = [
+    `Verification of the limits of the machine ${label} over SSH (read-only)`,
+    '',
+    `With your consent, this logs in to the machine through ${ALIAS_SENTENCE[aliasFrom]} (it is never printed and never recorded in the repository) and runs only these read-only commands, in one session:`,
+    '',
+    ...plannedVerifyCommands().map((command) => `  ${command}`),
+    '',
+    `It compares what they print with the limits the commitment of ${label} gives the service of its runner:`,
+    ...limitsLines(expected),
+    'It installs, writes, starts and stops nothing on the machine, asks for no password (it uses the login your SSH agent and configuration already give) and never accepts a host key on its own. The machine records the SSH login in its own logs.',
+    'What the machine answers is read as data, never run and never followed.',
+    'Nothing is recorded in .saasfoundry.json, and nothing is kept in this clone: not the alias, not the result.'
+  ]
+  if (dryRun) lines.push('', 'This is a dry run: it contacted nothing and kept nothing.')
+  return lines
+}
+
+/** The same facts as the text of the consent, for `--json`: the commands and the limits, with no alias. Nothing ran, so nothing was contacted. */
+export function verifyConsentJson(label: string, expected: readonly SystemLimit[], status: 'dry-run' | 'no-consent', aliasFrom: AliasFrom = 'passed'): Record<string, unknown> {
+  return {
+    verifyVersion: VERIFY_VERSION,
+    status,
+    label,
+    commands: plannedVerifyCommands(),
+    expected: expected.map(({ key, value }) => ({ key, value })),
+    aliasFrom,
+    readOnly: true,
+    manifestWritten: false,
+    contacted: false,
+    kept: []
+  }
+}
+
+const FAILURE_WORDS: Readonly<Record<VerifyFailure, string>> = {
+  auth: 'SSH refused the login (no key or password was accepted)',
+  'host-key': 'SSH does not recognise the host key of the machine (connect once by hand to record it)',
+  connect: 'the connection was refused, reset or timed out',
+  resolve: 'the name of the machine did not resolve',
+  'not-posix': 'the machine does not run a POSIX shell',
+  'ssh-missing': 'ssh is not installed on this computer',
+  other: 'the session failed',
+  timeout: 'the session took longer than it may',
+  'no-answer': 'the machine answered nothing this release reads'
+}
+
+const MEANING_OF_STATE = (unit: VerifiedUnit): string => (unit.state === null ? 'not loaded' : `${unit.state.active} (${unit.state.sub})`)
+
+function differenceLines(report: VerifyReport): string[] {
+  const line = (difference: Difference): string =>
+    `  - ${difference.id}${difference.unit === undefined ? '' : ` of ${difference.unit}`}: the commitment says ${difference.expected}; found ${difference.found}`
+  return report.differences.map(line)
+}
+
+/** What puts the limits in effect, in order: the steps of the join, from the folder of the runner. */
+function remedyLines(label: string): string[] {
+  return [
+    'To put them in effect, on the machine, from the folder of the runner (sf ci machine join ' + label + ' --as runner --dry-run prints the limits script again):',
+    '  sudo ./svc.sh stop       (only if the service runs: the script refuses to write under a service that already took jobs)',
+    '  sudo sh <the limits script>',
+    '  sudo ./svc.sh start',
+    `then run sf ci machine verify ${label} again.`
+  ]
+}
+
+const COVERAGE =
+  'Not covered, and not read: a container that a job starts runs under the Docker daemon, outside the cgroup of this service, so these limits do not hold it. The windows, the load and the disk are checked by the workflow, when a job starts.'
+
+function inEffectLines(report: VerifyReport): string[] {
+  return [
+    `The limits of the commitment of ${report.label} are in effect on its runner service${report.systemd === null ? '' : ` (systemd ${report.systemd})`}.`,
+    ...report.units.map((unit) => `  ${unit.unit}: ${MEANING_OF_STATE(unit)}. The service holds these (systemd, and the kernel for the ones that are cgroup limits):`),
+    ...limitsLines(report.expected),
+    'Nice and the I/O class are read from the unit: systemd applies them when the service starts, so restart the service after any change to them.',
+    COVERAGE,
+    'Nothing was changed on the machine, and nothing was kept in this clone.'
+  ]
+}
+
+function differsLines(report: VerifyReport): string[] {
+  return [
+    `The limits of the commitment of ${report.label} are NOT in effect on its runner service. What differs:`,
+    ...differenceLines(report),
+    '',
+    ...remedyLines(report.label),
+    'Nothing was changed on the machine, and nothing was kept in this clone.'
+  ]
+}
+
+export function verifyJson(outcome: Extract<VerifyOutcome, { report: VerifyReport }>): Record<string, unknown> {
+  const { report } = outcome
+  return {
+    verifyVersion: VERIFY_VERSION,
+    label: report.label,
+    status: outcome.status,
+    readOnly: true,
+    contacted: true,
+    kept: [],
+    systemd: report.systemd,
+    expected: report.expected.map(({ key, value }) => ({ key, value })),
+    units: report.units.map((unit) => ({ unit: unit.unit, state: unit.state, dropIn: unit.dropIn, differences: unit.differences })),
+    differences: report.differences
+  }
+}
+
+const sameLabel = (a: string, b: string): boolean => a.toLowerCase() === b.toLowerCase()
+
+/**
+ * Verify a machine, once the developer consented. Returns what happened; a refusal or a failure is a `CiPlacementError` carrying its exit code (2: it says no on
+ * purpose, with the report printed first when there is one; 1: the command cannot be used as given, or the machine could not be read).
+ */
+export async function runMachineVerify(params: { root: string; label: string; options: MachineVerifyOptions }, deps: MachineVerifyDeps): Promise<MachineVerifyOutcome> {
+  const { root, options } = params
+  const label = checkMachineLabel(params.label)
+  const passed = options.ssh === undefined ? undefined : checkSshAlias(options.ssh)
+  const json = options.json === true
+  const show = (text: string) => deps.out(text)
+  // what a refusal says of the label is the recorded one: a label nobody recorded is whatever the developer typed, and a typo is not echoed
+  const refuse = (message: string, remediation: string, reason: string, recorded?: string): never => {
+    if (json) show(JSON.stringify({ verifyVersion: VERIFY_VERSION, ...(recorded === undefined ? {} : { label: recorded }), status: 'refused', reason, contacted: false, kept: [] }, null, 2))
+    throw new CiPlacementError(message, 2, remediation)
+  }
+
+  // ── what is committed, and whether there is anything to verify: all of it is read here, before anything is contacted ──
+  const manifest = await readProjectManifest(root)
+  const current = isObject(manifest) ? manifest.ci : undefined
+  if (current !== undefined && !isObject(current)) {
+    throw new CiPlacementError(
+      'ci in .saasfoundry.json is not an object, so no machine can be verified beside it.',
+      2,
+      'Fix it first, then run the command again (sf workflow validate says what is wrong).'
+    )
+  }
+  const reading = readCiPlacement(manifest)
+  const blocking = blockingIssues(reading)
+  if (blocking.length > 0) {
+    throw new CiPlacementError(
+      `the ci block of .saasfoundry.json does not hold, so no commitment can be read from it: ${[...new Set(blocking.map((issue) => issue.path))].join(', ')}.`,
+      2,
+      'Fix it first, then run the command again (sf workflow validate says what is wrong).'
+    )
+  }
+  const machine: CiMachine | undefined = reading.resources.machines.find((candidate) => sameLabel(candidate.label, label))
+  if (machine === undefined) {
+    return refuse(
+      'no machine is recorded under this label, so there is nothing to verify.',
+      'Record what you lend first: sf ci machine commit <label>, then join it as a runner (sf ci machine join <label> --as runner).',
+      'no-machine'
+    )
+  }
+  const unheld = runnerLimitsRefusal(machine.platform)
+  if (unheld !== undefined) {
+    return refuse(
+      `${machine.label} is recorded as ${machine.platform}, and ${unheld}: there are no limits of a service to verify on it.`,
+      `Drive it through an executor (sf ci machine join ${machine.label} --as executor): the executor keeps the commitment.`,
+      'unsupported-platform',
+      machine.label
+    )
+  }
+  if (machine.via !== 'runner') {
+    return refuse(
+      `${machine.label} is not recorded as a self-hosted runner (it is driven by an executor, or nothing is recorded), so it has no service of a runner whose limits could be read.`,
+      `If it is a runner, record it (sf ci machine join ${machine.label} --as runner); an executor keeps the commitment of a machine it drives, and this command does not read that.`,
+      'not-a-runner',
+      machine.label
+    )
+  }
+  let expected: SystemLimit[]
+  try {
+    expected = systemLimitsOf(machine.commitment)
+  } catch (error) {
+    if (error instanceof LimitsError)
+      throw new CiPlacementError(`the commitment of ${machine.label} cannot become limits: ${error.message}`, 1, 'Record a value that holds (sf ci machine commit), then run the command again.')
+    throw error
+  }
+  if (expected.length === 0) {
+    if (json) show(JSON.stringify({ verifyVersion: VERIFY_VERSION, label: machine.label, status: 'nothing-to-verify', contacted: false, kept: [] }, null, 2))
+    else {
+      show(
+        `The commitment of ${machine.label} holds no cap and no priority, so no limit is applied to the service of its runner and there is nothing to verify. Nothing was contacted.\nThe windows, the load limit and the disk are checked by the workflow when a job starts, not by the machine.`
+      )
+    }
+    return 'nothing-to-verify'
+  }
+
+  // a dry run connects to nothing and reads no store, so it needs no alias
+  if (options.dryRun) {
+    const aliasFrom: AliasFrom = passed === undefined ? 'passed-or-remembered' : 'passed'
+    show(json ? JSON.stringify(verifyConsentJson(machine.label, expected, 'dry-run', aliasFrom), null, 2) : verifyConsentLines(machine.label, expected, aliasFrom, true).join('\n'))
+    return 'previewed'
+  }
+
+  // the store is read before anything is contacted: a store that does not hold stops the command with the machine untouched
+  const { store } = await openMachineStore(root)
+  const alias = passed ?? machineLocalOf(store, machine.label)?.ssh
+  if (alias === undefined) {
+    throw new CiPlacementError(
+      'no SSH alias is known for this machine.',
+      1,
+      'Pass the name your SSH configuration gives it: sf ci machine verify <label> --ssh <alias> (it is not kept: sf ci machine analyze <label> --ssh <alias> keeps it in this clone only). --dry-run shows the commands without one.'
+    )
+  }
+  const aliasFrom: AliasFrom = passed === undefined ? 'remembered' : 'passed'
+
+  if (options.yes !== true) {
+    if (!json) show(verifyConsentLines(machine.label, expected, aliasFrom).join('\n'))
+    if (!deps.interactive || json) {
+      if (json) show(JSON.stringify({ ...verifyConsentJson(machine.label, expected, 'no-consent', aliasFrom), reason: 'the developer consents to the commands above' }, null, 2))
+      throw new CiPlacementError(
+        json && deps.interactive ? 'no verification ran: --json does not ask for a consent, so nobody gave it.' : 'no verification ran: the developer consents to the commands above.',
+        2,
+        'Read them, then run it again with --yes. An agent shows them to the developer and passes --yes only on their answer.'
+      )
+    }
+    if (!(await deps.confirm(`Run this read-only verification on the machine ${machine.label}?`))) {
+      show('Nothing was run: no consent was given.')
+      return 'declined'
+    }
+  }
+
+  const without = (text: string): string => text.split(alias).join('<alias>')
+  let outcome: VerifyOutcome
+  try {
+    outcome = await verifyMachine({
+      label: machine.label,
+      expected,
+      consent: { given: true, by: options.yes === true ? 'flag' : 'prompt' },
+      runner: () => deps.runner(alias),
+      ...(deps.nonce === undefined ? {} : { nonce: deps.nonce })
+    })
+  } catch (error) {
+    throw new CiPlacementError(`the verification could not start: ${without((error as Error).message)}`, 1, 'Nothing was changed on the machine.')
+  }
+
+  if (outcome.status === 'in-effect' || outcome.status === 'differs') {
+    show(json ? JSON.stringify(verifyJson(outcome), null, 2) : (outcome.status === 'in-effect' ? inEffectLines(outcome.report) : differsLines(outcome.report)).join('\n'))
+    if (outcome.status === 'in-effect') return 'in-effect'
+    throw new CiPlacementError(`the limits of ${machine.label} are not in effect on its runner service.`, 2, 'The differences are above; the steps that put them in effect are above too.')
+  }
+
+  // the machine could not be read: nothing is said of its limits
+  const why =
+    outcome.status === 'unreachable'
+      ? `the machine could not be read: ${FAILURE_WORDS[outcome.failure]}.`
+      : outcome.status === 'unsupported'
+        ? `the machine answered as ${outcome.system === 'macos' ? 'a Mac' : outcome.system === 'windows' ? 'a Windows machine' : 'a system this release does not read'}, and a runner whose limits are verified is a Linux one.`
+        : outcome.status === 'interrupted'
+          ? 'the session ended before the machine had answered everything, so nothing is said of its limits.'
+          : 'no verification ran.'
+  if (json) show(JSON.stringify({ verifyVersion: VERIFY_VERSION, label: machine.label, status: outcome.status, contacted: true, readOnly: true, kept: [], reason: why }, null, 2))
+  throw new CiPlacementError(`not verified: ${why}`, 1, 'Nothing was changed on the machine and nothing was kept. Fix what the message says, then run the command again.')
+}

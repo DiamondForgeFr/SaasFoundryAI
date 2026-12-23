@@ -1,6 +1,6 @@
 import { plainText } from '../lines/render'
 import type { CiConfig, CiKind, CiKindNeeds, CiOverflow, CiPolicy, CiPolicyMode, CiResourceId } from '../types'
-import { CI_CONSTRAINTS, type PlacementConstraint, type PlacementContext } from './constraints'
+import { CI_CONSTRAINTS, runnerLimitsRefusal, type PlacementConstraint, type PlacementContext } from './constraints'
 import { andList, isObject, orList, shown, type CiConfigIssue } from './config-issue'
 import { CI_KIND_LABELS, CI_KINDS } from './kinds'
 import { readCiNeeds } from './needs'
@@ -245,7 +245,10 @@ export function unplacedRemediation(kind: CiKind, context: PlacementContext): st
   const need = context.needs?.[kind]
   const machine = ['a', need?.secrets === true ? 'trusted' : '', need?.platform ?? '', need?.arch ?? '', 'machine in ci.resources.machines'].filter((word) => word !== '').join(' ')
   const github = need?.secrets === true ? ', or set ci.resources.github.trusted to true when the secrets are kept in GitHub' : ''
-  return `Declare ${machine}${github}`
+  // a Mac or a Windows machine recorded as a self-hosted runner is the one thing that leaves a kind no place without a machine being missing (#1423): say how it gets one
+  const unheld = (context.resources?.machines ?? []).filter((candidate) => candidate.via === 'runner' && runnerLimitsRefusal(candidate.platform) !== undefined).map((candidate) => candidate.label)
+  const executor = unheld.length === 0 ? '' : `, or drive ${andList(unheld)} through an executor (${unheld.map((label) => `sf ci machine join ${label} --as executor`).join('; ')})`
+  return `Declare ${machine}${github}${executor}`
 }
 
 /**

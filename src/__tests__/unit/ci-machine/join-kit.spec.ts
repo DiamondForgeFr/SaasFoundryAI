@@ -14,8 +14,9 @@ const HERE = __dirname
 const FIXTURES = join(HERE, '../../fixtures/ci-machine-join')
 const golden = (name: string): string => readFileSync(join(FIXTURES, name), 'utf8')
 
-const base: RunnerKitInput = { label: 'mac-mini', platform: 'macos', arch: 'arm64', repository: { owner: 'example', name: 'project' } }
-const linux: RunnerKitInput = { label: 'builder', platform: 'linux', arch: 'x64', repository: { owner: 'example', name: 'project' } }
+const base: RunnerKitInput = { label: 'builder', platform: 'linux', arch: 'x64', repository: { owner: 'example', name: 'project' } }
+const arm: RunnerKitInput = { ...base, label: 'builder-arm', arch: 'arm64' }
+const limited: RunnerKitInput = { ...base, limited: true }
 const render = (input: Partial<RunnerKitInput> = {}): string => renderRunnerKit({ ...base, ...input }).script
 
 /** The hostile values that a label, a repository name or a version could hold if a manifest, a remote or a release table were hostile. */
@@ -66,8 +67,8 @@ describe('the runner kit (#1420)', () => {
       expect(script).not.toMatch(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/)
     })
 
-    it('is accepted by sh -n for a Linux machine and for a Mac', () => {
-      for (const input of [base, linux]) {
+    it('is accepted by sh -n for an x64 machine, an arm64 one, and one whose commitment has limits', () => {
+      for (const input of [base, arm, limited]) {
         const run = spawnSync('/bin/sh', ['-n'], { input: render(input), encoding: 'utf8' })
         expect(run.error).toBeUndefined()
         expect(run.status).toBe(0)
@@ -85,14 +86,14 @@ describe('the runner kit (#1420)', () => {
       expect(script).not.toMatch(/(^|[\s|&;)])(say|stop) +['"]/m)
     })
 
-    it('matches the kit that was reviewed, for a Mac and for a Linux machine', () => {
-      expect(render(base)).toBe(golden('runner-kit-macos-arm64.sh'))
-      expect(render(linux)).toBe(golden('runner-kit-linux-x64.sh'))
+    it('matches the kit that was reviewed, with the limits of the commitment and without them', () => {
+      expect(render(base)).toBe(golden('runner-kit-linux-x64.sh'))
+      expect(render(limited)).toBe(golden('runner-kit-linux-x64-limited.sh'))
     })
 
     it('has a body that does not depend on the machine: only the lines that carry the values differ', () => {
       const a = render(base).split('\n')
-      const b = render({ ...linux, label: 'builder-2', repository: { owner: 'other-org', name: 'other.repo' } }).split('\n')
+      const b = render({ ...arm, label: 'builder-2', repository: { owner: 'other-org', name: 'other.repo' } }).split('\n')
       expect(a).toHaveLength(b.length)
       const differing = a.flatMap((line, index) => (line === b[index] ? [] : [index]))
       // the header comment names the label, and the variables carry the label, the owner, the name, the platform and the architecture: a handful of lines, in the first 40
@@ -105,12 +106,14 @@ describe('the runner kit (#1420)', () => {
   describe('what it is made of', () => {
     it('carries the label, the repository and the runner version as single-quoted values, and nothing else of the machine', () => {
       const script = render()
-      expect(script).toContain("KIT_LABEL='mac-mini'")
+      expect(script).toContain("KIT_LABEL='builder'")
       expect(script).toContain("KIT_REPO_OWNER='example'")
       expect(script).toContain("KIT_REPO_NAME='project'")
       expect(script).toContain(`KIT_RUNNER_VERSION='${RUNNER_RELEASE.version}'`)
-      expect(script).toContain("KIT_WANT_OS='osx'")
-      expect(script).toContain("KIT_WANT_ARCH='arm64'")
+      // the system is Linux, for every machine: there is no value for it to carry (#1423)
+      expect(script).not.toContain('KIT_WANT_OS')
+      expect(script).toContain("KIT_WANT_ARCH='x64'")
+      expect(render(arm)).toContain("KIT_WANT_ARCH='arm64'")
     })
 
     it('pins the checksum of every archive it may download, from the release the runner publishes', () => {
@@ -138,17 +141,31 @@ describe('the runner kit (#1420)', () => {
     })
 
     it('does not leave a machine to a pipe into a shell, an eval, a sudo or a root override', () => {
-      const code = render()
-        .split('\n')
-        .filter((line) => !line.trimStart().startsWith('#'))
-        .join('\n')
-      expect(code).not.toMatch(/\|\s*(?:sh|bash|zsh|dash|python|perl|ruby|node)\b/)
-      expect(code).not.toMatch(/\b(?:eval|source)\b|(?:^|[\s;&|(])\.\s+\S/m)
-      expect(code).not.toMatch(/\bsudo\b(?!\s+\.\/svc\.sh)/)
-      expect(code).not.toMatch(/\bsh\s+-c\b|\bbash\s+-c\b/)
-      expect(code).not.toContain('RUNNER_ALLOW_RUNASROOT')
-      // a lone pipe after curl on a line (`||` is the shell's "or", and stops the script)
-      expect(code).not.toMatch(/\bcurl\b[^\n]*[^|]\|(?!\|)/)
+      for (const input of [base, limited]) {
+        const code = render(input)
+          .split('\n')
+          .filter((line) => !line.trimStart().startsWith('#'))
+          .join('\n')
+        expect(code).not.toMatch(/\|\s*(?:sh|bash|zsh|dash|python|perl|ruby|node)\b/)
+        expect(code).not.toMatch(/\b(?:eval|source)\b|(?:^|[\s;&|(])\.\s+\S/m)
+        // `sudo` is only ever a word of the text the kit prints, in front of a command the developer runs: `./svc.sh`, or the second script when the commitment has limits
+        expect(code).not.toMatch(/\bsudo\b(?!\s+(?:\.\/svc\.sh|sh <the limits script>))/)
+        expect(code).not.toMatch(/\bsh\s+-c\b|\bbash\s+-c\b/)
+        expect(code).not.toContain('RUNNER_ALLOW_RUNASROOT')
+        // a lone pipe after curl on a line (`||` is the shell's "or", and stops the script)
+        expect(code).not.toMatch(/\bcurl\b[^\n]*[^|]\|(?!\|)/)
+      }
+    })
+
+    // #1423: the kit runs as an ordinary user. Everything that needs root is in a second script that the developer runs, so no line of the kit ever starts a program with sudo
+    it('starts no program with sudo: the lines that name sudo only print it', () => {
+      for (const input of [base, limited]) {
+        const sudoLines = render(input)
+          .split('\n')
+          .filter((line) => !line.trimStart().startsWith('#') && /\bsudo\b/.test(line))
+        expect(sudoLines.length).toBeGreaterThan(0)
+        for (const line of sudoLines) expect(line.trimStart()).toMatch(/^kit_say /)
+      }
     })
   })
 
@@ -263,9 +280,14 @@ describe('the runner kit (#1420)', () => {
       expect(text).toContain('do not run this as root')
     })
 
-    it('refuses a machine that is not the one the label names (system and architecture)', () => {
+    it('refuses a machine that is not the one the label names (architecture), and a system that is not Linux', () => {
       expect(text).toContain('not the machine recorded under the label')
-      expect(at('KIT_WANT_OS')).toBeGreaterThan(-1)
+      expect(at('KIT_WANT_ARCH')).toBeGreaterThan(-1)
+      // a Mac is no longer a runner (#1423): the kit stops on one and says where the machine goes
+      expect(text).toContain('[ "$(uname -s)" = Linux ] || kit_stop')
+      expect(text).toContain('a Mac or a Windows machine joins through an executor')
+      expect(text).not.toContain('Darwin')
+      expect(text).not.toContain('osx')
     })
 
     it('checks the download against the pinned checksum before it unpacks anything', () => {
@@ -313,18 +335,49 @@ describe('the runner kit (#1420)', () => {
   })
 
   describe('what it says it does not do', () => {
-    it('says that the caps, the windows and the priority of the commitment are recorded and are not applied by this kit', () => {
+    it('says that the caps and the priority are a second script, not this kit', () => {
       const script = render()
-      expect(script).toContain('does not apply')
-      expect(script).toMatch(/caps, windows and priority/)
+      expect(script).toContain('use sudo, install a service, or apply the caps and the priority of the commitment to the machine')
+      expect(script).toContain('that is the second script that')
     })
 
     it('does not install the service: it names the commands, and says which one needs administrator rights', () => {
       const script = render()
-      expect(script).toContain('./svc.sh install')
       expect(script).toContain('sudo ./svc.sh install')
-      // on a Mac the service is the user's own and the runner refuses sudo
-      expect(script).toMatch(/\n\s+kit_say '  \.\/svc\.sh install'/)
+      expect(script).toContain('sudo ./svc.sh start')
+      // the Mac form of the commands is gone with the Mac: every one of them needs sudo
+      expect(script).not.toMatch(/\n\s+kit_say '  \.\/svc\.sh install'/)
+    })
+
+    // #1423: a runner whose commitment has caps or a priority must not take a job before they are applied, so the service starts capped: install, then the
+    // limits script, then start. The kit says that order, and what happens when the second step is skipped or a reboot comes between the first and the second
+    describe('a commitment that has limits (limited)', () => {
+      const script = render(limited)
+      const at = (needle: string) => script.indexOf(needle)
+
+      it('names the three steps in the order that has the service start with the limits', () => {
+        const install = at('1. sudo ./svc.sh install')
+        const limits = at('2. sudo sh <the limits script>')
+        const start = at('3. sudo ./svc.sh start')
+        expect(install).toBeGreaterThan(-1)
+        expect(limits).toBeGreaterThan(install)
+        expect(start).toBeGreaterThan(limits)
+      })
+
+      it('says what happens when the second step is never run, or a reboot comes before it', () => {
+        expect(script).toContain('Do not start the service before step 2')
+        expect(script).toContain('a machine that restarts before step 2 starts the runner uncapped, and so does a step 2 that is never run')
+        expect(script).toContain('sf ci machine verify $KIT_LABEL says what the service has')
+      })
+
+      it('does not offer the two-command form, which would start the service without the limits', () => {
+        expect(script).not.toMatch(/kit_say '  sudo \.\/svc\.sh start'\n/)
+        expect(render(base)).toContain("kit_say '  sudo ./svc.sh start'")
+      })
+
+      it('says for a commitment with no limit that none is applied', () => {
+        expect(render(base)).toContain('has no cap and no priority, so no limit is applied to this machine')
+      })
     })
   })
 
@@ -364,7 +417,9 @@ describe('the runner kit (#1420)', () => {
       }
     )
 
-    it('refuses a platform the kit does not cover, and an architecture it does not know', () => {
+    it('refuses a platform the kit does not cover (a Mac and a Windows machine join through an executor), and an architecture it does not know', () => {
+      expect(attempt({ platform: 'macos' as never })).toThrow(KitError)
+      expect(attempt({ platform: 'macos' as never })).toThrow(/joins through an executor/)
       expect(attempt({ platform: 'windows' as never })).toThrow(KitError)
       expect(attempt({ platform: 'plan9' as never })).toThrow(KitError)
       expect(attempt({ arch: 'riscv' as never })).toThrow(KitError)
@@ -382,8 +437,10 @@ describe('the runner kit (#1420)', () => {
         release((copy) => (copy.version = 'latest')),
         release((copy) => (copy.checksums['linux-x64'] = 'abc')),
         release((copy) => (copy.checksums['linux-x64'] = `${'0'.repeat(63)}'`)),
-        release((copy) => (copy.checksums['osx-arm64'] = 'G'.repeat(64))),
-        release((copy) => delete (copy.checksums as Record<string, string>)['osx-x64']),
+        release((copy) => (copy.checksums['linux-arm64'] = 'G'.repeat(64))),
+        release((copy) => delete (copy.checksums as Record<string, string>)['linux-arm64']),
+        // a macOS archive is not one of the release any more: a Mac is no runner
+        release((copy) => ((copy.checksums as Record<string, string>)['osx-x64'] = '0'.repeat(64))),
         release((copy) => ((copy.checksums as Record<string, string>)['linux-riscv'] = '0'.repeat(64)))
       ]
       for (const candidate of bad) {
@@ -417,33 +474,19 @@ describe('the runner kit (#1420)', () => {
   })
 
   describe('the pinned runner release', () => {
-    it('is a version and a checksum for each archive of Linux and macOS, as the runner publishes them', () => {
+    it('is a version and a checksum for each archive of Linux, as the runner publishes them (no archive of macOS: a Mac is no runner)', () => {
       expect(RUNNER_RELEASE.version).toMatch(/^\d+\.\d+\.\d+$/)
-      expect([...RUNNER_RELEASE_ASSETS]).toEqual(['linux-x64', 'linux-arm64', 'osx-x64', 'osx-arm64'])
-      expect(new Set(Object.values(RUNNER_RELEASE.checksums)).size).toBe(4)
+      expect([...RUNNER_RELEASE_ASSETS]).toEqual(['linux-x64', 'linux-arm64'])
+      expect(new Set(Object.values(RUNNER_RELEASE.checksums)).size).toBe(2)
     })
   })
 
-  describe('the seam for the limits of the commitment', () => {
-    it('renders a section built from validated values between the registration and the last words, and nowhere else', () => {
-      const script = render({ limits: { title: 'System limits', script: "kit_say 'limits go here'" } })
-      const registration = script.indexOf('./config.sh')
-      const section = script.indexOf("kit_say 'limits go here'")
-      const closing = script.indexOf('The runner is registered')
-      expect(registration).toBeGreaterThan(-1)
-      expect(section).toBeGreaterThan(registration)
-      expect(closing).toBeGreaterThan(section)
-      expect(script).toContain('# --- System limits ---')
-    })
-
-    it('renders nothing for it today', () => {
-      expect(render()).not.toContain('System limits')
-    })
-
-    it('refuses a section that holds a character that moves a terminal, or a title that is not one line', () => {
-      expect(() => render({ limits: { title: 'x', script: "kit_say 'a\u202eb'" } })).toThrow(KitError)
-      expect(() => render({ limits: { title: 'two\nlines', script: 'true' } })).toThrow(KitError)
-      expect(() => render({ limits: { title: 'x', script: 'a\u0000b' } })).toThrow(KitError)
+  describe('the kit has no section for the limits of the commitment', () => {
+    it('holds no seam for one: the limits are a second script, rendered by limits.ts, and the kit only says in what order to run it', () => {
+      expect(render(limited)).not.toContain('System limits')
+      expect(render(limited)).not.toContain('systemctl')
+      expect(render(limited)).not.toContain('CPUQuota')
+      expect((limited as unknown as { limits?: unknown }).limits).toBeUndefined()
     })
   })
 })

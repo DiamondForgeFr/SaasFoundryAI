@@ -13,6 +13,7 @@ import { runMachineAnalysis, type MachineAnalyzeOptions } from '../ci/machine/an
 import { runMachineCommit, type MachineCommitOptions } from '../ci/machine/commit'
 import { runMachineJoin, TOKEN_OPTION_NAMES, type MachineJoinOptions } from '../ci/machine/join'
 import { createSshRunner } from '../ci/machine/remote'
+import { runMachineVerify, type MachineVerifyOptions } from '../ci/machine/verify-run'
 import { readCiPlacement } from '../ci/placement'
 import { prReadyGateSummary, resolvePrReadyGate } from '../ci/pr-ready-gate'
 import { CiPlacementError, readProjectManifest } from '../ci/placement-record'
@@ -39,7 +40,9 @@ import { usageReportCommand, type UsageReportOptions } from '../ci/usage-run'
  * shared hosting before the developer says its terms allow CI), `1` when it cannot be used as given (a label, an alias, a flag or a store that does not
  * hold, a machine that could not be analysed, a write that failed or a block that changed since the preview), `0` for a report, a preview, a "no" at the
  * prompt and a machine already recorded as shown. `sf ci machine join` (#1420) follows it too: `2` for a machine with no recorded commitment, a runner of a repository
- * that is public or whose visibility could not be read, and a join nobody validated. The logic is in `src/ci/machine/` (`analyze-run.ts`, `commit.ts`, `join.ts`, `store.ts`).
+ * that is public or whose visibility could not be read, a Mac or a Windows machine as a runner (#1423), and a join nobody validated. `sf ci machine verify` (#1423) follows it
+ * as well: `2` when the limits are not in effect or no consent was given, `1` when the machine could not be read. The logic is in `src/ci/machine/` (`analyze-run.ts`, `commit.ts`,
+ * `join.ts`, `verify-run.ts`, `store.ts`).
  */
 
 export interface QueueRunCliOptions {
@@ -269,6 +272,15 @@ export async function machineJoinCommand(label: string, options: MachineJoinOpti
   )
 }
 
+/**
+ * `sf ci machine verify <label>`: with your consent, read the service of the runner of a machine you lend over SSH (read-only) and say whether the limits of its
+ * commitment are in effect, or the exact difference. It keeps nothing in this clone and writes nothing; the transport is built after the consent (#1423).
+ */
+export async function machineVerifyCommand(label: string, options: MachineVerifyOptions = {}): Promise<void> {
+  const root = await checkoutRoot()
+  await runMachineVerify({ root, label, options }, { interactive: isInteractive(), confirm: confirmWith, out: (text) => console.log(text), runner: (alias) => createSshRunner(alias) })
+}
+
 /** What a repeatable option collects: the values given, in order. */
 const collect = (value: string, previous: string[] = []): string[] => [...previous, value]
 
@@ -299,7 +311,9 @@ export function registerCiCommands(ci: Command): Command {
     .description('List the declared resources: GitHub, this computer and the machines, with what each commits')
     .option('--json', 'Output the versioned list')
     .action((options: { json?: boolean }) => runCiCli('sf ci resources list', () => resourcesListCommand(options)))
-  const machine = ci.command('machine').description('Onboard a machine you lend to the CI: analyse it (read-only, with your consent), then record what you commit')
+  const machine = ci
+    .command('machine')
+    .description('Onboard a machine you lend to the CI: analyse it (read-only, with your consent), record what you commit, join it, and verify the limits of its runner')
   machine
     .command('analyze')
     .description(
@@ -363,9 +377,22 @@ export function registerCiCommands(ci: Command): Command {
   for (const name of TOKEN_OPTION_NAMES) join.addOption(new Option(`${name} [value]`).hideHelp())
   join.addHelpText(
     'after',
-    '\nA registration token is never an argument of this command: the kit reads it from SF_RUNNER_TOKEN, in the shell of the machine where you run the kit.\nA runner is refused for a public repository, and for one whose visibility could not be read.'
+    '\nA registration token is never an argument of this command: the kit reads it from SF_RUNNER_TOKEN, in the shell of the machine where you run the kit.\nA runner is refused for a public repository, and for one whose visibility could not be read, and for a Mac or a Windows machine, whose cores and memory cannot be held: those join through an executor.\nThe limits of the commitment are applied to a Linux runner by a second script, which you read and run with sudo on the machine; sf ci machine verify says whether they are in effect.'
   )
   join.action((label: string, options: MachineJoinOptions) => runCiCli('sf ci machine join', () => machineJoinCommand(label, options)))
+  machine
+    .command('verify')
+    .description(
+      'Read the service of the runner of a machine over SSH, read-only and only with your consent, and say whether the limits of its commitment are in effect (CPU, memory, tasks, priority), or the exact difference. Writes and keeps nothing'
+    )
+    .argument('<label>', 'the label of the machine, as recorded by sf ci machine commit (a name, never an address)')
+    // nothing after the label is read as anything else: a word that nobody asked for is a mistake to refuse, not a flag that was not seen (`-- --dry-run`)
+    .allowExcessArguments(false)
+    .option('--ssh <alias>', 'the SSH alias of the machine, as your SSH configuration names it (or the one sf ci machine analyze kept in this clone); it is not kept by this command')
+    .option('--yes', "Give your consent to the commands shown (an agent passes it only on the developer's answer)")
+    .option('--dry-run', 'Show the commands that would run and connect to nothing')
+    .option('--json', 'Output the versioned report (never prompts: without --yes it shows the commands and refuses)')
+    .action((label: string, options: MachineVerifyOptions) => runCiCli('sf ci machine verify', () => machineVerifyCommand(label, options)))
   ci.command('report')
     .description('Report the hours of CI each machine you lend ran in a month, from the forge, and what an executor measured')
     .option('--month [month]', 'the month as YYYY-MM, UTC (the current month, to date, without a value)')

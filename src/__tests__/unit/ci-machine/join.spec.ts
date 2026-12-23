@@ -2,7 +2,7 @@ import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 import type { GithubRepository } from '../../../lines/protection'
-import { kitLimits, runMachineJoin, TOKEN_OPTION_NAMES, type MachineJoinDeps, type MachineJoinOptions } from '../../../ci/machine/join'
+import { runMachineJoin, TOKEN_OPTION_NAMES, type MachineJoinDeps, type MachineJoinOptions } from '../../../ci/machine/join'
 import { KIT_TOKEN_VARIABLE } from '../../../ci/machine/join-kit'
 import { machineStorePath, updateMachineLocal } from '../../../ci/machine/store'
 import { readCiPlacement } from '../../../ci/placement'
@@ -22,9 +22,9 @@ const REPOSITORY: GithubRepository = { host: 'github.com', owner: 'example', rep
 const NIGHT = { days: ['mon', 'tue', 'wed', 'thu', 'fri'], from: '20:00', to: '07:00' }
 
 const machine = (extra: Record<string, unknown> = {}) => ({
-  label: 'mac-mini',
-  platform: 'macos',
-  arch: 'arm64',
+  label: 'build-box',
+  platform: 'linux',
+  arch: 'x64',
   trusted: false,
   commitment: { maxCores: 2, maxMemoryGb: 4, windows: [NIGHT] },
   ...extra
@@ -89,7 +89,7 @@ describe('runMachineJoin (#1420)', () => {
       },
       localPlatform: { platform: 'macos', arch: 'arm64' }
     }
-    const result = await runMachineJoin({ root, label: input.label ?? 'mac-mini', options: { as: input.as ?? 'runner', ...input.options } }, deps).then(
+    const result = await runMachineJoin({ root, label: input.label ?? 'build-box', options: { as: input.as ?? 'runner', ...input.options } }, deps).then(
       (outcome) => ({ outcome, error: undefined as CiPlacementError | undefined }),
       (error: CiPlacementError) => ({ outcome: undefined, error })
     )
@@ -111,15 +111,16 @@ describe('runMachineJoin (#1420)', () => {
       expect(result.outcome).toBe('previewed')
       expect(manifestText(root)).toBe(before)
       expect(result.prompts).toEqual([])
-      expect(result.out).toContain('mac-mini joins the CI as a self-hosted runner of this repository')
+      expect(result.out).toContain('build-box joins the CI as a self-hosted runner of this repository')
       expect(result.out).toContain('driven as  an executor (the default: it is not stated) -> a self-hosted runner')
       expect(result.out).toContain('Writes via: runner for this machine in ci.resources.machines of .saasfoundry.json, and nothing else of it.')
       expect(result.out).toContain('-----8<----- the kit')
       expect(result.out).toContain('#!/bin/sh')
       expect(result.out).toContain('-----8<----- end of the kit')
-      // the developer is told what the CLI does not do, and what the kit does not apply
+      // the developer is told what the CLI does not do, and that the limits are a second script that they run with sudo, in an order
       expect(result.out).toContain('This command runs nothing on the machine, connects to nothing and never sees the registration token.')
-      expect(result.out).toContain('The kit does not apply the caps, windows and priority of the commitment')
+      expect(result.out).toContain('The kit uses no sudo and installs no service')
+      expect(result.out).toContain('a second script, after the kit, that you read and run with sudo on the machine')
       expect(result.out).toContain(`${KIT_TOKEN_VARIABLE}`)
     })
 
@@ -140,7 +141,7 @@ describe('runMachineJoin (#1420)', () => {
       expect(after.ci.policy).toEqual(before.ci.policy)
       expect(after.ci.placement).toEqual(before.ci.placement)
       expect({ ...after, ci: undefined }).toEqual({ ...before, ci: undefined })
-      expect(result.out).toContain('Recorded in .saasfoundry.json: mac-mini is driven as a self-hosted runner.')
+      expect(result.out).toContain('Recorded in .saasfoundry.json: build-box is driven as a self-hosted runner.')
       expect(result.out).toContain('-----8<----- the kit')
       expect(result.out).toContain('Recording it registers nothing')
     })
@@ -198,25 +199,25 @@ describe('runMachineJoin (#1420)', () => {
     })
 
     it('says what changes for the pull-request-ready gate: from local statuses to the required checks on GitHub, run on the runner', async () => {
-      const root = project({ ...resources([machine({ trusted: true })]), ...placedOn('mac-mini') })
+      const root = project({ ...resources([machine({ trusted: true })]), ...placedOn('build-box') })
       const result = await run(root, { options: { dryRun: true } })
-      expect(result.out).toContain('The pull-request-ready check is placed on mac-mini, and what the gate reads changes:')
+      expect(result.out).toContain('The pull-request-ready check is placed on build-box, and what the gate reads changes:')
       expect(result.out).toMatch(/before\s+AI testing \/ Local CI/)
-      expect(result.out).toContain('after   the required checks of the base branch on GitHub, run on mac-mini, a self-hosted runner')
+      expect(result.out).toContain('after   the required checks of the base branch on GitHub, run on build-box, a self-hosted runner')
     })
 
     it('says that the gate does not change when the check is not placed on the machine', async () => {
       const root = project(resources([machine()]))
       const result = await run(root, { options: { dryRun: true } })
-      expect(result.out).toMatch(/The pull-request-ready check is not placed on mac-mini, so the gate does not change/)
+      expect(result.out).toMatch(/The pull-request-ready check is not placed on build-box, so the gate does not change/)
     })
 
     it('carries the same preview as the commitment: the entry as it will be, and the kinds of work that run somewhere else', async () => {
-      const root = project({ ...resources([machine({ trusted: true, via: 'executor' })]), ...placedOn('mac-mini') })
+      const root = project({ ...resources([machine({ trusted: true, via: 'executor' })]), ...placedOn('build-box') })
       const result = await run(root, { options: { dryRun: true } })
       expect(result.out).toContain('driven as  an executor, stated -> a self-hosted runner')
-      expect(result.out).toContain('mac-mini')
-      expect(result.out).toMatch(/pull-request-ready check is placed on mac-mini/)
+      expect(result.out).toContain('build-box')
+      expect(result.out).toMatch(/pull-request-ready check is placed on build-box/)
     })
   })
 
@@ -235,9 +236,9 @@ describe('runMachineJoin (#1420)', () => {
       const result = await run(root, { options, facts: { visibility: 'public', source: 'github' }, interactive: true, answer: true })
       expect(result.outcome).toBeUndefined()
       expect(result.error?.exitCode).toBe(2)
-      expect(result.error?.message).toContain('mac-mini is a self-hosted runner and the repository is public: a pull request from a fork runs the workflow file it carries')
+      expect(result.error?.message).toContain('build-box is a self-hosted runner and the repository is public: a pull request from a fork runs the workflow file it carries')
       expect(result.error?.remediation).toContain('No option lifts it')
-      expect(result.error?.remediation).toContain('sf ci machine join mac-mini --as executor')
+      expect(result.error?.remediation).toContain('sf ci machine join build-box --as executor')
       expect(result.prompts).toEqual([])
       expect(result.out).not.toContain('#!/bin/sh')
       expect(manifestText(root)).toBe(before)
@@ -253,7 +254,7 @@ describe('runMachineJoin (#1420)', () => {
         const before = manifestText(root)
         const result = await run(root, { options, facts })
         expect(result.error?.exitCode).toBe(2)
-        expect(result.error?.message).toContain('mac-mini is a self-hosted runner and the visibility of the repository could not be read, so it is treated as public (as the constraints do)')
+        expect(result.error?.message).toContain('build-box is a self-hosted runner and the visibility of the repository could not be read, so it is treated as public (as the constraints do)')
         expect(result.error?.remediation).toContain('gh must be signed in')
         expect(result.out).not.toContain('#!/bin/sh')
         expect(manifestText(root)).toBe(before)
@@ -263,7 +264,7 @@ describe('runMachineJoin (#1420)', () => {
     })
 
     it.each([['public'], [undefined]] as const)('says the same sentence as sf ci generate for the same case (visibility %s)', async (visibility) => {
-      const ci = { ...resources([machine({ via: 'runner' })]), policy: { mode: 'fixed' }, placement: { agentTests: 'github', prReady: 'mac-mini', nightly: 'github', release: 'github' } }
+      const ci = { ...resources([machine({ via: 'runner' })]), policy: { mode: 'fixed' }, placement: { agentTests: 'github', prReady: 'build-box', nightly: 'github', release: 'github' } }
       const plan = planCiWorkflow({ reading: readCiPlacement({ projectName: 'external', ci }), context: { ...(visibility === undefined ? {} : { visibility }), visibilityAsked: true } })
       if (plan.ok) throw new Error('expected a refusal')
       const root = project(resources([machine()]))
@@ -281,7 +282,7 @@ describe('runMachineJoin (#1420)', () => {
       const root = project(resources([machine()]))
       const result = await run(root, { options: { json: true, yes: true }, facts: { visibility: 'public', source: 'github' } })
       expect(result.error?.exitCode).toBe(2)
-      expect(JSON.parse(result.out)).toEqual({ joinVersion: 1, label: 'mac-mini', as: 'runner', written: false, refused: true, reason: 'public-repository' })
+      expect(JSON.parse(result.out)).toEqual({ joinVersion: 1, label: 'build-box', as: 'runner', written: false, refused: true, reason: 'public-repository' })
       const unread = await run(root, { options: { json: true, yes: true }, facts: { source: 'unknown' } })
       expect(JSON.parse(unread.out).reason).toBe('visibility-unread')
     })
@@ -338,16 +339,157 @@ describe('runMachineJoin (#1420)', () => {
         sandbox = undefined
       }
     })
+  })
 
-    it('refuses a Windows machine for a runner (the kit is a shell script) and joins it to an executor', async () => {
-      const windows = { label: 'win-box', platform: 'windows', trusted: false, commitment: { maxCores: 2 } }
-      const root = project(resources([windows]))
-      const refused = await run(root, { label: 'win-box', options: { yes: true } })
-      expect(refused.error?.exitCode).toBe(2)
-      expect(refused.error?.message).toContain('Windows machine')
-      expect(refused.reads.facts).toBe(0)
-      const joined = await run(root, { label: 'win-box', as: 'executor', options: { yes: true } })
+  // #1423 (D2, D10): a machine whose cores and memory nothing can hold is not lent as a runner, so its caps would be a promise nobody keeps. It joins only through an executor.
+  describe('a machine that nothing holds to its caps (a Mac, a Windows machine)', () => {
+    const mac = { label: 'mac-box', platform: 'macos', arch: 'arm64', trusted: false, commitment: { maxCores: 2, maxMemoryGb: 4 } }
+    const windows = { label: 'win-box', platform: 'windows', arch: 'x64', trusted: false, commitment: { maxCores: 2 } }
+
+    it.each([
+      [mac, 'a Mac cannot be held to the cores and the memory its owner commits'],
+      [windows, 'a Windows machine cannot be held to the cores and the memory its owner commits']
+    ] as const)('refuses %# for a runner (exit 2) before it reads the repository or renders a kit, and says to use --as executor', async (entry, words) => {
+      const root = project(resources([entry]))
+      const before = manifestText(root)
+      for (const options of [{ yes: true }, { dryRun: true }, { dryRun: true, json: true }]) {
+        const result = await run(root, { label: entry.label, options })
+        expect(result.error?.exitCode).toBe(2)
+        expect(result.error?.message).toContain(`not joined as a runner: ${entry.label} is recorded as ${entry.platform}, and ${words}`)
+        expect(result.error?.message).toContain('so it joins the CI through an executor only')
+        expect(result.error?.remediation).toContain(`sf ci machine join ${entry.label} --as executor`)
+        expect(result.reads).toEqual({ facts: 0, repository: 0 })
+        expect(result.out).not.toContain('#!/bin/sh')
+        expect(result.out).not.toContain('8<')
+      }
+      expect(manifestText(root)).toBe(before)
+    })
+
+    it('says it as data too, with the reason a script can read', async () => {
+      const root = project(resources([mac]))
+      const result = await run(root, { label: 'mac-box', options: { dryRun: true, json: true } })
+      expect(JSON.parse(result.out)).toEqual({ joinVersion: 1, label: 'mac-box', as: 'runner', written: false, refused: true, reason: 'unsupported-platform' })
+    })
+
+    it('still refuses it when the repository is private, and when the reserved label rule would have said another thing first', async () => {
+      const root = project(resources([mac]))
+      const result = await run(root, { label: 'mac-box', options: { yes: true }, facts: PRIVATE })
+      expect(result.error?.exitCode).toBe(2)
+      const reserved = project(resources([{ ...mac, label: 'macos' }]))
+      const first = await run(reserved, { label: 'macos', options: { yes: true } })
+      // a label that GitHub gives to runners is refused first, as before: the rule about the label comes before everything
+      expect(first.error?.message).toContain('GitHub')
+    })
+
+    it.each([[mac], [windows]] as const)('joins it to an executor, which keeps the commitment (%#)', async (entry) => {
+      const root = project(resources([entry]))
+      const joined = await run(root, { label: entry.label, as: 'executor', options: { yes: true } })
       expect(joined.outcome).toBe('written')
+      expect(machinesOf(root)).toEqual([{ ...entry, via: 'executor' }])
+    })
+
+    it('moves a Mac that was recorded as a runner by hand to an executor, and says the runner stays registered', async () => {
+      const root = project(resources([{ ...mac, via: 'runner' }]))
+      const joined = await run(root, { label: 'mac-box', as: 'executor', options: { yes: true } })
+      expect(joined.outcome).toBe('written')
+      expect(machinesOf(root)[0].via).toBe('executor')
+      expect(joined.out).toContain('mac-box was recorded as a self-hosted runner')
+    })
+
+    it('refuses nothing for a Linux machine, whatever its architecture', async () => {
+      for (const arch of ['x64', 'arm64']) {
+        const root = project(resources([machine({ arch })]))
+        const result = await run(root, { options: { dryRun: true } })
+        expect(result.error).toBeUndefined()
+        sandbox?.cleanup()
+        sandbox = undefined
+      }
+    })
+  })
+
+  // #1423 (FR-CIP-008, AC-1): a Linux runner gets enforced caps. They are a second script, rendered from the commitment, that the developer reads and runs with sudo,
+  // in an order that has the service start with them.
+  describe('the limits of a Linux runner', () => {
+    it('prints a limits script after the kit, with the directives the commitment gives, in the order of the steps', async () => {
+      const root = project(resources([machine({ commitment: { maxCores: 2, maxMemoryGb: 4, lowPriority: true } })]))
+      const result = await run(root, { options: { dryRun: true } })
+      expect(result.error).toBeUndefined()
+      const kitEnd = result.out.indexOf('-----8<----- end of the kit')
+      const limitsStart = result.out.indexOf('-----8<----- the limits script')
+      expect(kitEnd).toBeGreaterThan(0)
+      expect(limitsStart).toBeGreaterThan(kitEnd)
+      expect(result.out).toContain('-----8<----- end of the limits script')
+      for (const line of ['CPUQuota=200%', 'MemoryMax=4096M', 'MemorySwapMax=0', 'TasksMax=4096', 'Nice=19', 'CPUWeight=1', 'IOSchedulingClass=idle']) expect(result.out).toContain(line)
+      // the steps go in this order, and what happens when the second is skipped is said
+      const a = result.out.indexOf('a. sudo ./svc.sh install')
+      const b = result.out.indexOf('b. sudo sh <the limits script>')
+      const c = result.out.indexOf('c. sudo ./svc.sh start')
+      expect(a).toBeGreaterThan(0)
+      expect(b).toBeGreaterThan(a)
+      expect(c).toBeGreaterThan(b)
+      expect(result.out).toContain('If b is never run, the service is not limited')
+      expect(result.out).toContain('sf ci machine verify build-box reads what the service really has')
+      expect(result.out).toContain('A container that a job starts runs outside the cgroup of the service')
+    })
+
+    it('is in the JSON: the unit, the drop-in, the directives, the order and the script, and the CLI still applies nothing', async () => {
+      const root = project(resources([machine({ commitment: { maxCores: 1, maxMemoryGb: 0.5 } })]))
+      const result = await run(root, { options: { dryRun: true, json: true } })
+      const json = JSON.parse(result.out)
+      expect(json.commitment).toEqual({ recorded: true, appliedToTheMachine: false })
+      expect(json.limits.runAs).toBe('root')
+      expect(json.limits.unit).toBe('actions.runner.example-project.build-box.service')
+      expect(json.limits.dropIn).toBe('/etc/systemd/system/actions.runner.example-project.build-box.service.d/saasfoundry-limits.conf')
+      expect(json.limits.directives).toEqual([
+        { key: 'CPUQuota', value: '100%' },
+        { key: 'MemoryMax', value: '512M' },
+        { key: 'MemorySwapMax', value: '0' },
+        { key: 'TasksMax', value: '4096' }
+      ])
+      expect(json.limits.order).toEqual(['sudo ./svc.sh install', 'sudo sh <the limits script>', 'sudo ./svc.sh start'])
+      expect(json.limits.script).toContain("SF_UNIT='actions.runner.example-project.build-box.service'")
+      expect(json.kit.script).not.toContain('systemd')
+    })
+
+    it('has no limits script for a commitment with no cap and no priority, and says there is nothing to apply', async () => {
+      const root = project(resources([machine({ commitment: { windows: [NIGHT], maxLoadPerCore: 1 } })]))
+      const result = await run(root, { options: { dryRun: true } })
+      expect(result.error).toBeUndefined()
+      expect(result.out).not.toContain('the limits script')
+      expect(result.out).toContain('holds no cap and no priority, so there is no limit to apply to the service')
+      const json = JSON.parse((await run(root, { options: { dryRun: true, json: true } })).out)
+      expect(json.limits).toEqual({ directives: [] })
+    })
+
+    it('renders no limits for an executor', async () => {
+      const root = project(resources([machine()]))
+      const result = await run(root, { as: 'executor', options: { dryRun: true, json: true } })
+      expect(JSON.parse(result.out).limits).toBeUndefined()
+    })
+
+    it('refuses a service name too long, which the runner would shorten with a random suffix, and renders nothing', async () => {
+      const root = project(resources([machine()]))
+      const result = await run(root, { options: { yes: true }, repository: { host: 'github.com', owner: 'o'.repeat(39), repo: 'r'.repeat(100) } })
+      expect(result.error?.exitCode).toBe(1)
+      expect(result.error?.message).toContain('the kit cannot be rendered')
+      expect(result.error?.message).toContain('record the machine under a shorter label')
+      expect(machinesOf(root)[0].via).toBeUndefined()
+    })
+
+    it('refuses a memory cap no runner starts inside, and says so without the value', async () => {
+      const root = project(resources([machine({ commitment: { maxMemoryGb: 0.01 } })]))
+      const result = await run(root, { options: { yes: true } })
+      expect(result.error?.exitCode).toBe(1)
+      expect(result.error?.message).toContain('the memory cap is under 64 MiB')
+    })
+
+    it('holds no token and reads nothing from the network, in either script', async () => {
+      const root = project(resources([machine({ commitment: { maxCores: 2, maxMemoryGb: 4, lowPriority: true } })]))
+      const json = JSON.parse((await run(root, { options: { dryRun: true, json: true } })).out)
+      const limitsScript = json.limits.script as string
+      for (const forbidden of ['curl', 'wget', 'http://', KIT_TOKEN_VARIABLE, 'ACTIONS_RUNNER_INPUT', 'ssh ', 'nc ']) expect(limitsScript).not.toContain(forbidden)
+      // the only addresses are the ones of the documentation it cites
+      for (const url of limitsScript.match(/https?:\/\/\S+/g) ?? []) expect(url).toMatch(/^https:\/\/(www\.freedesktop\.org|docs\.github\.com)\//)
     })
   })
 
@@ -358,8 +500,8 @@ describe('runMachineJoin (#1420)', () => {
       for (const as of ['runner', 'executor']) {
         const result = await run(root, { as, options: { yes: true } })
         expect(result.error?.exitCode).toBe(2)
-        expect(result.error?.message).toContain('mac-mini has no commitment recorded')
-        expect(result.error?.remediation).toContain('sf ci machine commit mac-mini')
+        expect(result.error?.message).toContain('build-box has no commitment recorded')
+        expect(result.error?.remediation).toContain('sf ci machine commit build-box')
         expect(result.reads).toEqual({ facts: 0, repository: 0 })
       }
       expect(manifestText(root)).toBe(before)
@@ -400,8 +542,8 @@ describe('runMachineJoin (#1420)', () => {
       const result = await run(root, { as: 'executor', options: { yes: true } })
       expect(result.outcome).toBe('written')
       expect(machinesOf(root)).toEqual([machine({ via: 'executor' })])
-      expect(result.out).toContain('mac-mini joins the CI as a machine an executor drives')
-      expect(result.out).toContain('Nothing is installed or run on mac-mini, and this command connects to nothing.')
+      expect(result.out).toContain('build-box joins the CI as a machine an executor drives')
+      expect(result.out).toContain('Nothing is installed or run on build-box, and this command connects to nothing.')
       expect(result.out).toContain('sf ci resources list --json')
       expect(result.out).toContain('never in this repository')
       expect(result.out).not.toContain('#!/bin/sh')
@@ -426,10 +568,10 @@ describe('runMachineJoin (#1420)', () => {
     })
 
     it('says what changes for the gate when the check runs on the machine: from the forge to local statuses', async () => {
-      const root = project({ ...resources([machine({ trusted: true, via: 'runner' })]), ...placedOn('mac-mini') })
+      const root = project({ ...resources([machine({ trusted: true, via: 'runner' })]), ...placedOn('build-box') })
       const result = await run(root, { as: 'executor', options: { dryRun: true } })
       expect(result.out).toContain('what the gate reads changes:')
-      expect(result.out).toContain('before  the required checks of the base branch on GitHub, run on mac-mini, a self-hosted runner')
+      expect(result.out).toContain('before  the required checks of the base branch on GitHub, run on build-box, a self-hosted runner')
     })
 
     it('records nothing when the machine is already an executor stated as such', async () => {
@@ -458,10 +600,10 @@ describe('runMachineJoin (#1420)', () => {
       await run(root, { options: { yes: true } })
       const result = await run(root, { as: 'executor', options: { yes: true } })
       expect(result.outcome).toBe('written')
-      expect(result.out).toContain('mac-mini was recorded as a self-hosted runner')
+      expect(result.out).toContain('build-box was recorded as a self-hosted runner')
       expect(result.out).toContain('does not remove it')
-      expect(result.out).toContain('stays registered with the repository and keeps taking the jobs that name the label mac-mini until it is removed')
-      expect(result.out).toContain('actions-runner-mac-mini')
+      expect(result.out).toContain('stays registered with the repository and keeps taking the jobs that name the label build-box until it is removed')
+      expect(result.out).toContain('actions-runner-build-box')
       expect(result.out).toContain('./config.sh remove')
       expect(result.out).toContain('./svc.sh stop')
       expect(result.out).toContain('./svc.sh uninstall')
@@ -477,7 +619,7 @@ describe('runMachineJoin (#1420)', () => {
       const root = project(resources([machine({ via: 'runner' })]))
       const result = await run(root, { as: 'executor', options: { yes: true } })
       const closing = result.out.slice(result.out.indexOf('Recorded in .saasfoundry.json'))
-      expect(closing).toContain('The runner of mac-mini is not removed')
+      expect(closing).toContain('The runner of build-box is not removed')
       expect(closing).toContain('before you make the repository public')
     })
 
@@ -599,7 +741,7 @@ describe('runMachineJoin (#1420)', () => {
     it('refuses a missing --as', async () => {
       const root = project(resources([machine()]))
       const result = await runMachineJoin(
-        { root, label: 'mac-mini', options: { yes: true } },
+        { root, label: 'build-box', options: { yes: true } },
         {
           interactive: false,
           confirm: async () => true,
@@ -678,7 +820,7 @@ describe('runMachineJoin (#1420)', () => {
       const json = JSON.parse(result.out)
       expect(json).toMatchObject({
         joinVersion: 1,
-        label: 'mac-mini',
+        label: 'build-box',
         as: 'runner',
         driven: { before: null, after: 'runner' },
         commitment: { recorded: true, appliedToTheMachine: false },
@@ -731,7 +873,7 @@ describe('runMachineJoin (#1420)', () => {
 
     it('never reads the store of the clone: an alias or an address kept there is not said, rendered or recorded', async () => {
       const root = project(resources([machine()]))
-      await updateMachineLocal((await machineStorePath(root)) as string, 'mac-mini', () => ({ ssh: ALIAS, sites: { blog: `https://${ADDRESS}/health` } }) as never)
+      await updateMachineLocal((await machineStorePath(root)) as string, 'build-box', () => ({ ssh: ALIAS, sites: { blog: `https://${ADDRESS}/health` } }) as never)
       for (const options of [{ dryRun: true }, { yes: true }, { json: true, dryRun: true }]) {
         const result = await run(root, { options })
         expect(said(result)).not.toContain(ALIAS)
@@ -766,7 +908,7 @@ describe('runMachineJoin (#1420)', () => {
       for (const label of ['x;touch pwned', '$(id)', 'a b', '../../etc', 'x\u202Ey']) {
         const root = project(resources([machine({ label })]))
         const before = manifestText(root)
-        const result = await run(root, { label: 'mac-mini', options: { yes: true } })
+        const result = await run(root, { label: 'build-box', options: { yes: true } })
         expect(result.error).toBeDefined()
         expect(result.out).not.toContain('#!/bin/sh')
         expect(said(result)).not.toContain(label)
@@ -804,16 +946,15 @@ describe('runMachineJoin (#1420)', () => {
     })
   })
 
-  describe('the seam for the limits of the commitment (#1423)', () => {
-    it('applies none today: the kit has no section for them, and says what the workflow checks and that the caps and the priority are not applied to the machine', async () => {
-      expect(kitLimits(machine() as never)).toBeUndefined()
+  describe('what the CLI itself applies of the limits (#1423)', () => {
+    it('nothing: it renders two scripts, runs neither, and the kit has no section for the limits', async () => {
       const root = project(resources([machine()]))
       const result = await run(root, { options: { dryRun: true } })
       expect(result.out).not.toContain('--- System limits ---')
-      expect(result.out).toContain('checks the windows, the load and the disk before a heavy job starts')
-      expect(result.out).toContain('the caps and the priority are not applied to the machine itself yet')
-      expect(result.out).not.toContain('nothing keeps a job within them yet')
-      expect(result.out).toContain('does not apply the caps, windows and priority of the commitment')
+      expect(result.out).toContain('The kit uses no sudo and installs no service: it names the commands, and the ones that need administrator rights are yours.')
+      expect(result.out).toContain('The windows, the load and the disk are checked by the workflow that sf ci generate writes, before a heavy job starts.')
+      expect(result.out).toContain('holds its PostgreSQL container to half of the caps')
+      expect(JSON.parse((await run(root, { options: { dryRun: true, json: true } })).out).commitment.appliedToTheMachine).toBe(false)
     })
   })
 })

@@ -3,8 +3,12 @@ import { CI_ARCHES, isGithubRunnerLabel, isMachineLabel, isReservedResourceId } 
 import { RUNNER_RELEASE, RUNNER_RELEASE_ASSETS, isRunnerRelease, type RunnerRelease } from './runner-release'
 
 /**
- * The kit of `sf ci machine join <label> --as runner` (#1420, FR-CIP-006): a POSIX shell script that registers a lent machine as a self-hosted runner of the
+ * The kit of `sf ci machine join <label> --as runner` (#1420, FR-CIP-006): a POSIX shell script that registers a lent Linux machine as a self-hosted runner of the
  * repository, under its label. **The CLI renders it and runs nothing**: the developer reads it and runs it on the machine, as an ordinary user.
+ *
+ * **Linux only (#1423).** A Mac or a Windows machine joins only through an executor: nothing holds a runner there to the cores and the memory its owner commits
+ * (no cgroups, and no limit that launchd or a job object enforces), and a machine whose caps cannot be held is not lent as a runner. `join.ts` refuses it before
+ * a kit is rendered, and `renderRunnerKit` refuses it too.
  *
  * **What it is made of.** Four validated values (the label, the repository, the runner version with its checksums, and the system the label names) are quoted
  * into a block of assignments at the top; everything below is a constant of this file, the same for every machine, so that what a reviewer read once is what
@@ -23,10 +27,10 @@ import { RUNNER_RELEASE, RUNNER_RELEASE_ASSETS, isRunnerRelease, type RunnerRele
  * `LABELS`...) changes what the kit registers without a word of it in the script the developer read. The kit stops when one is set, names the variable and never
  * says what it holds.
  *
- * **The shells it runs under.** A POSIX shell: `/bin/sh` on Linux and macOS, dash, and ksh93 (which macOS ships). Every function of the script is named `kit_*`,
- * because ksh93 predefines aliases (`stop` is `kill -STOP`, and there are `type`, `r`, `history`...) and an alias is expanded before a function of the same name
- * is looked up: a function named `stop` would never run there, and its message would go to `kill`. Nothing the script defines carries a name a shell predefines,
- * and the spec of the kit runs it under every one of those shells the host has.
+ * **The shells it runs under.** A POSIX shell: `/bin/sh` on Linux (dash on Debian and Ubuntu, bash elsewhere), and ksh93 where a host has it. Every function of the
+ * script is named `kit_*`, because ksh93 predefines aliases (`stop` is `kill -STOP`, and there are `type`, `r`, `history`...) and an alias is expanded before a
+ * function of the same name is looked up: a function named `stop` would never run there, and its message would go to `kill`. Nothing the script defines carries a
+ * name a shell predefines, and the spec of the kit runs it under every one of those shells the host has.
  *
  * **Where each flag comes from** (checked on 2026-12-23, against the runner at the pinned tag):
  * - `./config.sh --url <repository> --token <token> --labels <label>`: https://docs.github.com/en/actions/how-tos/manage-runners/self-hosted-runners/apply-labels
@@ -37,20 +41,21 @@ import { RUNNER_RELEASE, RUNNER_RELEASE_ASSETS, isRunnerRelease, type RunnerRele
  *   secrets masked) are not on those pages: they are read from the source of the runner at the pinned tag,
  *   `src/Runner.Listener/CommandSettings.cs` and `src/Runner.Common/Constants.cs`.
  * - `config.sh` refuses to run as root unless `RUNNER_ALLOW_RUNASROOT` is set (`src/Misc/layoutroot/config.sh`): the kit stops before it gets there and never sets it.
- * - The service is `./svc.sh install|start`: on Linux `sudo ./svc.sh install [user]` installs a systemd unit that runs as that user, and on macOS `svc.sh` refuses
- *   sudo and installs a launchd agent of the user (https://docs.github.com/en/actions/how-tos/manage-runners/self-hosted-runners/configure-the-application,
- *   `src/Misc/layoutbin/systemd.svc.sh.template` and `darwin.svc.sh.template`). The kit names these commands and runs none of them: the one that needs
- *   administrator rights is the developer's.
+ * - The service is `./svc.sh install|start`: `sudo ./svc.sh install [user]` installs a systemd unit that runs as that user, enables it and does NOT start it, and
+ *   `sudo ./svc.sh start` starts it (https://docs.github.com/en/actions/how-tos/manage-runners/self-hosted-runners/configure-the-application and
+ *   `src/Misc/layoutbin/systemd.svc.sh.template`; the unit is named in `limits.ts`). The kit names these commands and runs none of them: the ones that need
+ *   administrator rights are the developer's.
  * - **Removing the runner.** The kit prints how, and runs none of it. The page https://docs.github.com/en/actions/how-tos/manage-runners/self-hosted-runners/remove-runners
  *   says to take the removal command and its token from Settings, Actions, Runners, the runner, Remove (the token is time-limited; it is created with
  *   `POST /repos/{owner}/{repo}/actions/runners/remove-token`, admin access), and to use "Force remove this runner" when the machine cannot be reached. That page
  *   does not name `config.sh remove`: the command is read from the runner source (`Constants.cs`: `remove`), where `GetRunnerDeletionToken` asks for the token
  *   ("Enter runner remove token:") when it is neither an argument nor in the environment, so the kit says to paste it at that prompt. Stopping and removing the
- *   service is `./svc.sh stop` and `./svc.sh uninstall` (`sudo` on Linux, not on a Mac), from the page of "configure the application" cited above.
+ *   service is `sudo ./svc.sh stop` and `sudo ./svc.sh uninstall`, from the page of "configure the application" cited above.
  *   The token to remove is as secret as the one to register: the kit takes none.
  *
- * **What it does not do.** It applies none of the caps, windows or priority of the commitment to the machine (they are recorded in the manifest; limits on the
- * runner's service come with the next ticket of the epic, through `limits` below), and it installs no service. The script says both plainly.
+ * **What it does not do.** It uses no `sudo`, installs no service and applies none of the caps or the priority of the commitment to the machine: those are a second
+ * script of its own, rendered by `limits.ts`, that the developer reads and runs with `sudo` between `./svc.sh install` and `./svc.sh start`. The kit says so and
+ * prints the three steps in that order (`limited`). The windows, the load and the disk are checked by the workflow that `sf ci generate` writes.
  */
 
 /** The environment variable of the machine that the kit reads the registration token from. The CLI never reads it. */
@@ -59,26 +64,21 @@ export const KIT_TOKEN_VARIABLE = 'SF_RUNNER_TOKEN'
 /** A kit that cannot be rendered: a value does not hold. The message names the kind of value and never the value. */
 export class KitError extends Error {}
 
-/**
- * A part of the script that another module builds from validated values, rendered between the registration and the last words (#1423 renders the system
- * limits of the runner's service here). The title is one printable line, and the script holds no control or bidirectional character.
- */
-export interface KitSection {
-  title: string
-  script: string
-}
-
 export interface RunnerKitInput {
   label: string
-  /** The system of the machine, as the manifest records it. Windows has its own runner script: it is declared by hand. */
-  platform: 'linux' | 'macos'
+  /** The system of the machine, as the manifest records it. Only Linux: a Mac and a Windows machine join through an executor (#1423). */
+  platform: 'linux'
   /** The architecture the manifest records, if it does. The kit stops on a machine of another one. */
   arch?: CiArch
   repository: { owner: string; name: string }
   /** The runner release to download. Absent: the one this release of the CLI pins. */
   release?: RunnerRelease
-  /** What a later ticket adds to the kit. Absent today: the kit applies no limit. */
-  limits?: KitSection
+  /**
+   * The commitment of the machine has caps or a priority, which a second script (`limits.ts`) applies with `sudo` between `./svc.sh install` and `./svc.sh start`.
+   * The last words of the kit then print the three steps in that order, and say what happens when the second is skipped. Absent: the service is installed and
+   * started in two commands, as before.
+   */
+  limited?: boolean
 }
 
 export interface RunnerKit {
@@ -95,8 +95,6 @@ const QUOTABLE = /^[A-Za-z0-9_.-]+$/
 /** A control character, DEL, a C1 control, or a character that reorders text: none of them goes into a script that a terminal prints. */
 const MOVES_A_TERMINAL = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/
 
-const OS_OF: Readonly<Record<RunnerKitInput['platform'], 'linux' | 'osx'>> = { linux: 'linux', macos: 'osx' }
-
 /** `ACTIONS_RUNNER_INPUT_` as a `sed` pattern that matches it in any case: the runner reads the variables it names whatever the case of their name. */
 const RUNNER_INPUT_PATTERN = [...'ACTIONS_RUNNER_INPUT_'].map((char) => (/[A-Z]/.test(char) ? `[${char}${char.toLowerCase()}]` : char)).join('')
 
@@ -106,12 +104,12 @@ function quote(value: string, kind: string): string {
   return `'${value}'`
 }
 
-function validated(input: RunnerKitInput): { label: string; owner: string; name: string; os: 'linux' | 'osx'; arch: CiArch | ''; release: RunnerRelease } {
+function validated(input: RunnerKitInput): { label: string; owner: string; name: string; arch: CiArch | ''; release: RunnerRelease } {
   const { label, platform, arch, repository } = input
   if (typeof label !== 'string' || !isMachineLabel(label) || isReservedResourceId(label) || !QUOTABLE.test(label)) throw new KitError('the label of the machine does not hold.')
   // GitHub gives `linux`, `x64`... to every self-hosted runner: a runner registered under one would be selected by the jobs of every other machine too (#1420)
   if (isGithubRunnerLabel(label)) throw new KitError('the label of the machine is one that GitHub gives to runners: choose a label of your own.')
-  if (platform !== 'linux' && platform !== 'macos') throw new KitError('the kit covers Linux and macOS machines only: a Windows machine is declared by hand.')
+  if ((platform as string) !== 'linux') throw new KitError('the kit covers Linux machines only: a Mac or a Windows machine joins through an executor.')
   if (arch !== undefined && !(CI_ARCHES as readonly unknown[]).includes(arch)) throw new KitError('the architecture of the machine does not hold.')
   const owner = repository?.owner
   const name = repository?.name
@@ -119,22 +117,15 @@ function validated(input: RunnerKitInput): { label: string; owner: string; name:
   if (typeof name !== 'string' || !NAME.test(name) || name === '.' || name === '..' || !QUOTABLE.test(name)) throw new KitError('the name of the repository does not hold.')
   const release = input.release ?? RUNNER_RELEASE
   if (!isRunnerRelease(release)) throw new KitError('the runner release does not hold: a version and one SHA-256 for each archive.')
-  return { label, owner, name, os: OS_OF[platform], arch: arch ?? '', release }
-}
-
-function section(limits: KitSection | undefined): string[] {
-  if (limits === undefined) return []
-  const { title, script } = limits
-  if (typeof title !== 'string' || title === '' || title.length > 80 || /[\n\r]/.test(title) || MOVES_A_TERMINAL.test(title)) throw new KitError('the title of a section of the kit does not hold.')
-  if (typeof script !== 'string' || script.length > 8192 || /[\r]/.test(script) || MOVES_A_TERMINAL.test(script)) throw new KitError('a section of the kit does not hold.')
-  return ['', `# --- ${title} ---`, script.replace(/\n+$/, '')]
+  return { label, owner, name, arch: arch ?? '', release }
 }
 
 /**
  * Render the kit for a machine, or refuse. Pure: it reads nothing, runs nothing and contacts nothing; the same input gives the same bytes.
  */
 export function renderRunnerKit(input: RunnerKitInput): RunnerKit {
-  const { label, owner, name, os, arch, release } = validated(input)
+  const { label, owner, name, arch, release } = validated(input)
+  const limited = input.limited === true
   const sums = RUNNER_RELEASE_ASSETS.map((asset) => `    ${asset}) printf '%s' ${quote(release.checksums[asset], 'checksum')} ;;`)
   const lines = [
     '#!/bin/sh',
@@ -148,8 +139,9 @@ export function renderRunnerKit(input: RunnerKitInput): RunnerKit {
     '#   3. downloads the runner release it names, checks its SHA-256 against the value pinned below, and only then unpacks it in your home folder;',
     '#   4. registers the runner with the repository under the label, through the config.sh of the runner;',
     '#   5. says how to remove the runner again, which is to be done BEFORE the repository is made public.',
-    '# What it does not do: use sudo, install a service, or apply the caps, windows and priority of the commitment to the machine (they are recorded in the',
-    '# manifest, and nothing here keeps a job within them yet). It leaves nothing outside the folder it creates in your home folder, and a temporary one it removes.',
+    '# What it does not do: use sudo, install a service, or apply the caps and the priority of the commitment to the machine (that is the second script that',
+    '# sf ci machine join prints, which you run with sudo; the last words below give the order). It leaves nothing outside the folder it creates in your home',
+    '# folder, and a temporary one it removes.',
     '#',
     '# GitHub documents the runner and its registration token (valid for one hour) at',
     '#   https://docs.github.com/en/actions/how-tos/manage-runners/self-hosted-runners/add-runners',
@@ -165,7 +157,6 @@ export function renderRunnerKit(input: RunnerKitInput): RunnerKit {
     `KIT_REPO_OWNER=${quote(owner, 'owner')}`,
     `KIT_REPO_NAME=${quote(name, 'repository name')}`,
     `KIT_RUNNER_VERSION=${quote(release.version, 'version')}`,
-    `KIT_WANT_OS=${quote(os, 'system')}`,
     `KIT_WANT_ARCH=${quote(arch, 'architecture')}`,
     'kit_sha256_for() {',
     '  case "$1" in',
@@ -186,17 +177,13 @@ export function renderRunnerKit(input: RunnerKitInput): RunnerKit {
     '',
     '# 2. who runs it, and where',
     `[ "$(id -u)" -ne 0 ] || kit_stop 'do not run this as root: the runner refuses it, and a job must never run as root. Run it as an ordinary user that is meant to run the CI jobs.'`,
-    'case "$(uname -s)" in',
-    '  Linux) kit_os=linux ;;',
-    '  Darwin) kit_os=osx ;;',
-    "  *) kit_stop 'this kit covers Linux and macOS machines only.' ;;",
-    'esac',
+    `[ "$(uname -s)" = Linux ] || kit_stop 'this kit covers Linux machines only: a Mac or a Windows machine joins through an executor, because nothing can hold a runner there to the cores and the memory it is lent with.'`,
+    'kit_os=linux',
     'case "$(uname -m)" in',
     '  x86_64 | amd64) kit_arch=x64 ;;',
     '  aarch64 | arm64) kit_arch=arm64 ;;',
     "  *) kit_stop 'this kit covers x64 and arm64 machines only.' ;;",
     'esac',
-    '[ "$kit_os" = "$KIT_WANT_OS" ] || kit_stop "this is not the machine recorded under the label $KIT_LABEL (that one is $KIT_WANT_OS, this one is $kit_os): run the kit on the machine the label names."',
     'if [ -n "$KIT_WANT_ARCH" ] && [ "$kit_arch" != "$KIT_WANT_ARCH" ]; then',
     '  kit_stop "this is not the machine recorded under the label $KIT_LABEL (that one is $KIT_WANT_ARCH, this one is $kit_arch): run the kit on the machine the label names."',
     'fi',
@@ -256,30 +243,29 @@ export function renderRunnerKit(input: RunnerKitInput): RunnerKit {
     'kit_say "Registering $KIT_LABEL with $KIT_REPO_OWNER/$KIT_REPO_NAME..."',
     'ACTIONS_RUNNER_INPUT_TOKEN="$token" ./config.sh --unattended --url "$kit_repo_url" --name "$KIT_LABEL" --labels "$KIT_LABEL" || kit_stop "the registration failed (a token is valid for one hour and for one registration). The folder was left as it is: remove it before you run the kit again."',
     'unset token',
-    ...section(input.limits),
     '',
     "kit_say ''",
-    'kit_say "The runner is registered as $KIT_LABEL, but it is not running yet. To keep it running, install its service, from $kit_dir:"',
-    'if [ "$kit_os" = linux ]; then',
-    `  kit_say '  sudo ./svc.sh install "$(id -un)"'`,
-    "  kit_say '  sudo ./svc.sh start'",
-    'else',
-    "  kit_say '  ./svc.sh install'",
-    "  kit_say '  ./svc.sh start'",
-    'fi',
+    ...(limited
+      ? [
+          'kit_say "The runner is registered as $KIT_LABEL, but it is not running yet. The commitment of this machine has caps or a priority, so its service is installed, limited and only then started, in this order, from $kit_dir:"',
+          `kit_say '  1. sudo ./svc.sh install "$(id -un)"   (installs and enables the service; it does not start it)'`,
+          "kit_say '  2. sudo sh <the limits script>         (the second script that sf ci machine join printed: save it on this machine, read it, run it from this folder)'",
+          "kit_say '  3. sudo ./svc.sh start'",
+          'kit_say "Do not start the service before step 2: it would take jobs without the limits. Step 1 enables the service, so a machine that restarts before step 2 starts the runner uncapped, and so does a step 2 that is never run. From the computer that holds the project, sf ci machine verify $KIT_LABEL says what the service has."'
+        ]
+      : [
+          'kit_say "The runner is registered as $KIT_LABEL, but it is not running yet. To keep it running, install its service, from $kit_dir:"',
+          `kit_say '  sudo ./svc.sh install "$(id -un)"'`,
+          "kit_say '  sudo ./svc.sh start'",
+          'kit_say "The commitment of $KIT_LABEL has no cap and no priority, so no limit is applied to this machine: the windows, the load and the disk are checked by the workflow that sf ci generate writes."'
+        ]),
     "kit_say 'The runner registers under the label of the machine, beside the labels GitHub gives every self-hosted runner: a workflow written by sf ci generate asks for [self-hosted, <label>].'",
-    'kit_say "This kit does not apply the caps, windows and priority of the commitment of $KIT_LABEL to this machine: they are recorded in the manifest, and nothing here keeps a job within them yet."',
     "kit_say 'Anyone who can change the workflow of the repository can run code on this machine as this user: keep that user without administrator rights and without access to what you do not lend.'",
     `kit_say 'The registration token is for one registration: unset ${KIT_TOKEN_VARIABLE} in the shell where you set it, so that nothing started from that shell (the runner and its service included) inherits it.'`,
     "kit_say ''",
     'kit_say "To remove this runner (from the folder $kit_dir):"',
-    'if [ "$kit_os" = linux ]; then',
-    "  kit_say '  sudo ./svc.sh stop        (only if you installed its service)'",
-    "  kit_say '  sudo ./svc.sh uninstall'",
-    'else',
-    "  kit_say '  ./svc.sh stop             (only if you installed its service)'",
-    "  kit_say '  ./svc.sh uninstall'",
-    'fi',
+    "kit_say '  sudo ./svc.sh stop        (only if you installed its service)'",
+    "kit_say '  sudo ./svc.sh uninstall'",
     "kit_say '  ./config.sh remove        (it asks for a removal token: paste it there, never on a command line)'",
     "kit_say 'GitHub gives the removal token, which expires, under Settings, Actions, Runners, this runner, Remove. If this machine cannot be reached, use Force remove this runner on that page.'",
     "kit_say 'Remove this runner BEFORE you make the repository public: a runner left registered on a public repository runs the code of the pull requests of any fork.'"
