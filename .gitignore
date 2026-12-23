@@ -46,6 +46,9 @@ prisma/migrationsdocs/.vitepress/dist
 docs/.vitepress/cache/
 docs/.vitepress/dist/
 
+# The replay bench (#934): ledgers, reports and redacted transcripts of a run. Never committed.
+/.bench/
+
 # Claude Code runtime
 .claude/scheduled_tasks.lock
 .claude/worktrees/

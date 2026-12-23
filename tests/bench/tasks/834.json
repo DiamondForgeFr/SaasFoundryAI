@@ -1,0 +1,41 @@
+{
+  "ticket": 834,
+  "title": "sf srs spawn --version is swallowed by the global --version flag and exits 0 without spawning",
+  "kind": "bug-fix",
+  "preFix": "1d4974fdc1e8d4e506b8bb2e1abe0220f3877cd6",
+  "fix": "4caef67ca716e9d53d5b094a251d3eb31bb947cc",
+  "issue": "Steps: `sf srs spawn --epic <feature-id> --version \"v0 — Bootstrap\" --milestone v0.1.0 --dry-run`\n\nActual: the command prints `1.0.0` (the CLI version) and exits 0. Nothing is planned or spawned, and nothing says so. Commander's program-level `-V, --version` option intercepts the subcommand's `--version` flag. Every example in the sf-srs skill uses exactly this form, so an agent following the skill believes the spawn succeeded.\n\nExpected: `--version` reaches the spawner (for example `passThroughOptions` / `enablePositionalOptions`, or rename the flag to `--srs-version` with an alias), and a test covers `sf srs spawn --version <v>`.\n\nWorkaround: `node <global>/saasfoundryai-cli/dist/srs/bin/spawn.js --epic ... --version ...`",
+  "pinned": ["--epic"],
+  "notes": [
+    "The flag keeps its name `--version` on `sf srs spawn`: a version given after the subcommand belongs to the subcommand, so the spawner receives it. Run without `--epic`, `sf srs spawn --version 'v0 — Bootstrap' --milestone v0.1.0 --dry-run` must not print the CLI version and must exit non-zero, with `--epic` named on stderr.",
+    "`sf --version` and `sf -V` still print the CLI version, whose first word is the version of package.json, and exit 0.",
+    "The tests run the compiled CLI (`bin/sf.js` after `tsc`)."
+  ],
+  "tests": [
+    {
+      "project": "e2e",
+      "file": "src/__tests__/e2e/srs-command.spec.ts",
+      "minExecuted": 1
+    },
+    {
+      "project": "unit",
+      "file": "src/__tests__/unit/srs/bin/spawn.spec.ts",
+      "minExecuted": 1
+    }
+  ],
+  "fixFiles": ["src/__tests__/e2e/srs-command.spec.ts", "src/__tests__/unit/srs/bin/spawn.spec.ts"],
+  "inScope": ["src/index.ts", "src/commands/**"],
+  "mirrors": [],
+  "verification": {
+    "date": "2026-12-23",
+    "node": "v22.15.0",
+    "before": {
+      "executed": 46,
+      "failed": 2
+    },
+    "after": {
+      "executed": 46,
+      "failed": 0
+    }
+  }
+}

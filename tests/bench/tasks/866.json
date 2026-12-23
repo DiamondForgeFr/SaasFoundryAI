@@ -1,0 +1,35 @@
+{
+  "ticket": 866,
+  "title": "tool-saasfoundry read-project.sh fails: input.catalogue must be an array",
+  "kind": "scoped-edit",
+  "preFix": "ddc164373c1fde9f6a44426dab0a23944de9e92d",
+  "fix": "bfba4897711be06de36e4ddf47561320000389aa",
+  "issue": "The `tool-saasfoundry` skill's `scripts/read-project.sh` embeds the output of `sf modules list --json` as the catalogue, but that command has returned `{cliVersion, modules: [...]}` since #60; `read-project.js` requires an array and exits with `read-project: input.catalogue must be an array (output of sf modules list --json)`.\n\nFix: unwrap `.modules`.\n\nRepro: run `scripts/read-project.sh` from any SaaSFoundryAI project with CLI 1.0.0.",
+  "pinned": ["input.catalogue must be the `sf modules list --json` output"],
+  "notes": [
+    "The script is `scaffolds/skills-templates/tool-saasfoundry/scripts/read-project.js`. Its `catalogue` input is the whole output of `sf modules list --json`, `{ cliVersion, modules: [...] }`; a bare array of entries is still accepted.",
+    "When the catalogue is neither of those (a string such as `oops`, or an object with no `modules` array) the script exits 2 and its stderr contains `input.catalogue must be the `sf modules list --json` output`."
+  ],
+  "tests": [
+    {
+      "project": "unit",
+      "file": "src/__tests__/unit/skill/read-project.spec.ts",
+      "minExecuted": 17
+    }
+  ],
+  "fixFiles": ["src/__tests__/unit/skill/read-project.spec.ts"],
+  "inScope": ["scaffolds/skills-templates/tool-saasfoundry/scripts/read-project.js"],
+  "mirrors": [],
+  "verification": {
+    "date": "2026-12-23",
+    "node": "v22.15.0",
+    "before": {
+      "executed": 17,
+      "failed": 3
+    },
+    "after": {
+      "executed": 17,
+      "failed": 0
+    }
+  }
+}

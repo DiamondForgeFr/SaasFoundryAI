@@ -1,0 +1,55 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://github.com/DiamondForgeFr/SaaSFoundry/tests/bench/task.schema.json",
+  "title": "A task of the replay bench (#934)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["ticket", "title", "kind", "preFix", "fix", "issue", "pinned", "notes", "tests", "fixFiles", "inScope", "mirrors"],
+  "properties": {
+    "ticket": { "type": "integer", "minimum": 1 },
+    "title": { "type": "string", "minLength": 1 },
+    "kind": { "enum": ["scoped-edit", "bug-fix"] },
+    "preFix": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
+    "fix": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
+    "issue": { "type": "string", "minLength": 1 },
+    "pinned": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+    "notes": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+    "tests": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["project", "file", "minExecuted"],
+        "properties": {
+          "project": { "enum": ["unit", "integration", "e2e"] },
+          "file": { "type": "string", "pattern": "^src/__tests__/.+\\.spec\\.ts$" },
+          "namePattern": { "type": "string", "minLength": 1 },
+          "minExecuted": { "type": "integer", "minimum": 1 }
+        }
+      }
+    },
+    "fixFiles": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } },
+    "inScope": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } },
+    "mirrors": { "type": "array", "items": { "type": "array", "minItems": 2, "items": { "type": "string", "minLength": 1 } } },
+    "verification": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["date", "node", "before", "after"],
+      "properties": {
+        "date": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "node": { "type": "string" },
+        "before": { "$ref": "#/definitions/counts" },
+        "after": { "$ref": "#/definitions/counts" }
+      }
+    }
+  },
+  "definitions": {
+    "counts": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["executed", "failed"],
+      "properties": { "executed": { "type": "integer", "minimum": 0 }, "failed": { "type": "integer", "minimum": 0 } }
+    }
+  }
+}

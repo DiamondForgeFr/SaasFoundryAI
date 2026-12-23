@@ -1,0 +1,287 @@
+import { add, compare, display, scale, text, usd, zero, type Usd } from './money'
+import type { LedgerRecord, TaskKind } from './types'
+
+/**
+ * The report and the proposals of a bench run (#934). Both are files: nothing here, and nothing in the bench, writes to the
+ * routing grid or to `sf agents routing`. A proposal is evidence for a person to read; applying one is a change of its own,
+ * made by hand, with its own review.
+ *
+ * The metric is the cost of delivering the work, not the cost of an attempt: the money of every run of a candidate,
+ * failures and errors included, divided by the number of tasks it passed, with the wall-clock time beside it.
+ */
+
+/** The rule of the shipped grid (NFR-AEX-004): the cheapest candidate within 5 points of the best score at no more than half its cost. */
+export const SCORE_MARGIN = 0.05
+export const COST_RATIO = 0.5
+/** Below this many tasks of a kind, a proposal says its sample is small. */
+export const SMALL_SAMPLE = 8
+
+export interface GridSnapshot {
+  gridVersion: number
+  tiers: Record<string, Record<string, { model: string; effort: string }>>
+  kinds: Record<string, { tier: string }>
+}
+
+export interface CandidateStats {
+  candidate: string
+  provider: string
+  model: string
+  effort: string
+  planned: number
+  graded: number
+  passed: number
+  errors: number
+  invalid: number
+  skipped: number
+  passRate: number | null
+  /** 95% Wilson interval of the pass rate. */
+  interval: [number, number] | null
+  spent: Usd
+  costPerPassed: Usd | null
+  costPerAttempt: Usd | null
+  wallClockMs: number
+  wallClockPerPassedMs: number | null
+  medianWallClockMs: number | null
+  answeredModels: string[]
+}
+
+export interface Proposal {
+  id: string
+  kind: TaskKind
+  current: { tier: string; model: string; effort: string } | null
+  proposed: { model: string; effort: string; provider: string } | null
+  /** True when the proposal names what the grid already has for the kind. */
+  unchanged: boolean
+  rule: string
+  sampleSize: number
+  confidence: 'low' | 'ok'
+  completeTasks: boolean
+  evidence: { candidate: string; passRate: number | null; costPerPassedUsd: string | null; wallClockPerPassedMs: number | null; graded: number; passed: number }[]
+  reason: string
+}
+
+export interface ProposalsFile {
+  schema: 1
+  benchId: string
+  generatedAt: string
+  /** Always false: nothing applies a proposal. */
+  applied: false
+  note: string
+  proposals: Proposal[]
+}
+
+const wilson = (passed: number, total: number): [number, number] | null => {
+  if (total === 0) return null
+  const z = 1.96
+  const p = passed / total
+  const centre = (p + (z * z) / (2 * total)) / (1 + (z * z) / total)
+  const margin = (z * Math.sqrt((p * (1 - p)) / total + (z * z) / (4 * total * total))) / (1 + (z * z) / total)
+  return [Math.max(0, centre - margin), Math.min(1, centre + margin)]
+}
+
+const median = (values: number[]): number | null => {
+  if (values.length === 0) return null
+  const sorted = [...values].sort((a, b) => a - b)
+  const middle = Math.floor(sorted.length / 2)
+  return sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2
+}
+
+const isRun = (record: LedgerRecord): boolean => record.cost !== null
+
+export function statsOf(candidate: string, records: LedgerRecord[]): CandidateStats {
+  const rows = records.filter((record) => record.candidate.id === candidate)
+  const first = rows[0]
+  const graded = rows.filter((record) => record.status === 'graded')
+  const passed = graded.filter((record) => record.grade?.passed).length
+  const spent = rows.reduce((sum, record) => (record.cost ? add(sum, usd(record.cost.estimateUsd)) : sum), zero())
+  const ran = rows.filter(isRun).length
+  const wallClockMs = rows.reduce((sum, record) => sum + (record.wallClockMs ?? 0), 0)
+  return {
+    candidate,
+    provider: first?.candidate.provider ?? '',
+    model: first?.candidate.model ?? '',
+    effort: first?.candidate.effort ?? '',
+    planned: rows.length,
+    graded: graded.length,
+    passed,
+    errors: rows.filter((record) => record.status === 'error' || record.status === 'isolation-failed').length,
+    invalid: rows.filter((record) => record.status === 'invalid-model').length,
+    skipped: rows.filter((record) => record.status === 'skipped-budget' || record.status === 'skipped-stopped').length,
+    passRate: graded.length ? passed / graded.length : null,
+    interval: wilson(passed, graded.length),
+    spent,
+    costPerPassed: passed > 0 ? spent.divide(BigInt(passed)) : null,
+    costPerAttempt: ran > 0 ? spent.divide(BigInt(ran)) : null,
+    wallClockMs,
+    wallClockPerPassedMs: passed > 0 ? wallClockMs / passed : null,
+    medianWallClockMs: median(rows.filter(isRun).map((record) => record.wallClockMs ?? 0)),
+    answeredModels: [...new Set(rows.flatMap((record) => record.answeredModels))].sort()
+  }
+}
+
+const candidatesOf = (records: LedgerRecord[]): string[] => [...new Set(records.map((record) => record.candidate.id))]
+
+/** The tasks of a kind on which every candidate has a graded row: the only ones a comparison between candidates is fair on. */
+function completeTasks(records: LedgerRecord[], kind: TaskKind): { rows: LedgerRecord[]; tasks: number } {
+  const inKind = records.filter((record) => record.kind === kind)
+  const candidates = candidatesOf(records)
+  const tickets = [...new Set(inKind.map((record) => record.ticket))].filter((ticket) =>
+    candidates.every((candidate) => inKind.some((record) => record.ticket === ticket && record.candidate.id === candidate && record.status === 'graded'))
+  )
+  return { rows: inKind.filter((record) => tickets.includes(record.ticket)), tasks: tickets.length }
+}
+
+function propose(kind: TaskKind, records: LedgerRecord[], grid: GridSnapshot | null): Proposal | null {
+  const complete = completeTasks(records, kind)
+  const useComplete = complete.tasks > 0
+  const rows = useComplete ? complete.rows : records.filter((record) => record.kind === kind)
+  const tasks = useComplete ? complete.tasks : new Set(rows.map((record) => record.ticket)).size
+  if (rows.length === 0) return null
+  const stats = candidatesOf(rows)
+    .map((candidate) => statsOf(candidate, rows))
+    .filter((stat) => stat.graded > 0)
+  if (stats.length === 0) return null
+  const tier = grid?.kinds[kind]?.tier
+  const gridRow = tier ? grid?.tiers[tier]?.['claude-code'] : undefined
+  const current = tier && gridRow ? { tier, model: gridRow.model, effort: gridRow.effort } : null
+  const rule = `the cheapest candidate within ${SCORE_MARGIN * 100} points of the best pass rate at no more than ${COST_RATIO * 100}% of its cost per passed task, compared inside this bench only`
+  const evidence = stats.map((stat) => ({
+    candidate: stat.candidate,
+    passRate: stat.passRate,
+    costPerPassedUsd: stat.costPerPassed ? text(stat.costPerPassed) : null,
+    wallClockPerPassedMs: stat.wallClockPerPassedMs,
+    graded: stat.graded,
+    passed: stat.passed
+  }))
+  const scored = stats.filter((stat) => stat.passRate !== null && stat.passed > 0)
+  const base = { id: '', kind, current, rule, sampleSize: tasks, confidence: (tasks >= SMALL_SAMPLE ? 'ok' : 'low') as 'ok' | 'low', completeTasks: useComplete, evidence }
+  if (scored.length === 0) return { ...base, id: `${kind}:none`, proposed: null, unchanged: false, reason: 'no candidate passed a task of this kind: nothing to propose' }
+
+  const best = [...scored].sort((a, b) => (b.passRate as number) - (a.passRate as number) || compare(a.costPerPassed as Usd, b.costPerPassed as Usd))[0]
+  const ceiling = scale(best.costPerPassed as Usd, String(COST_RATIO))
+  const eligible = scored.filter((stat) => (stat.passRate as number) >= (best.passRate as number) - SCORE_MARGIN - 1e-9 && (stat === best || compare(stat.costPerPassed as Usd, ceiling) <= 0))
+  const chosen = [...eligible].sort((a, b) => compare(a.costPerPassed as Usd, b.costPerPassed as Usd) || (b.passRate as number) - (a.passRate as number))[0]
+  const unchanged = current !== null && current.model === chosen.model && current.effort === chosen.effort
+  const reason =
+    chosen === best
+      ? `${chosen.candidate} has the best pass rate (${Math.round((chosen.passRate as number) * 100)}%) and no candidate within ${SCORE_MARGIN * 100} points costs half as much per passed task`
+      : `${chosen.candidate} passes ${Math.round((chosen.passRate as number) * 100)}% against ${Math.round((best.passRate as number) * 100)}% for ${best.candidate}, at ${display(chosen.costPerPassed as Usd)} per passed task against ${display(best.costPerPassed as Usd)}`
+  return {
+    ...base,
+    id: `${kind}:${chosen.model}@${chosen.effort}`,
+    proposed: { provider: chosen.provider, model: chosen.model, effort: chosen.effort },
+    unchanged,
+    reason: `${reason}${tasks < SMALL_SAMPLE ? `. Small sample: ${tasks} task(s) of this kind.` : ''}`
+  }
+}
+
+export function buildProposals(benchId: string, records: LedgerRecord[], grid: GridSnapshot | null, generatedAt = new Date().toISOString()): ProposalsFile {
+  const kinds = [...new Set(records.map((record) => record.kind))].sort()
+  const proposals = kinds.map((kind) => propose(kind, records, grid)).filter((proposal): proposal is Proposal => proposal !== null)
+  return {
+    schema: 1,
+    benchId,
+    generatedAt,
+    applied: false,
+    note: 'Evidence for a person to read. Nothing applies these proposals: not the bench, not `sf agents routing`. A change to the grid is made by hand, in its own ticket, with this file as its evidence.',
+    proposals
+  }
+}
+
+const percent = (value: number | null): string => (value === null ? 'n/a' : `${Math.round(value * 100)}%`)
+const seconds = (ms: number | null): string => (ms === null ? 'n/a' : `${(ms / 1000).toFixed(0)} s`)
+
+export interface ReportInput {
+  benchId: string
+  records: LedgerRecord[]
+  budgetUsd: string
+  spentUsd: string
+  stoppedReason: string | null
+  grid: GridSnapshot | null
+  generatedAt?: string
+}
+
+export function buildReport(input: ReportInput): { markdown: string; proposals: ProposalsFile } {
+  const { records } = input
+  const proposals = buildProposals(input.benchId, records, input.grid, input.generatedAt)
+  const candidates = candidatesOf(records)
+  const stats = candidates.map((candidate) => statsOf(candidate, records))
+  const lines: string[] = []
+  lines.push(`# Replay bench ${input.benchId}`, '')
+  lines.push(
+    `- Spent: **${display(usd(input.spentUsd))}** of a ${display(usd(input.budgetUsd))} budget. These amounts are \`total_cost_usd\` of Claude Code, an **estimate at list price**, not a bill: the runs use the subscription login.`
+  )
+  lines.push(
+    `- Runs: ${records.length} planned, ${records.filter((record) => record.status === 'graded').length} graded, ${records.filter((record) => record.status === 'skipped-budget' || record.status === 'skipped-stopped').length} not run.`
+  )
+  if (input.stoppedReason) lines.push(`- **Stopped early**: ${input.stoppedReason}`)
+  const versions = [...new Set(records.map((record) => record.cliVersion).filter(Boolean))]
+  if (versions.length) lines.push(`- Claude Code: ${versions.join(', ')}`)
+  lines.push('', '## How to read it', '')
+  lines.push(
+    'The number that matters is the **cost per passed task**: everything the candidate spent on all its runs, failures included, divided by the tasks it passed. A cheap candidate that fails often is not cheap. Wall-clock time per passed task sits beside it. Cost per attempt is shown only to read the first against.',
+    ''
+  )
+  lines.push('## Candidates', '')
+  lines.push('| Candidate | Answered by | Graded | Passed | Pass rate (95% interval) | Spent (estimate) | Cost per passed task | Per attempt | Wall-clock per passed | Median run |')
+  lines.push('| --- | --- | ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: |')
+  for (const stat of stats) {
+    const interval = stat.interval ? ` (${percent(stat.interval[0])} to ${percent(stat.interval[1])})` : ''
+    lines.push(
+      `| ${stat.candidate} | ${stat.answeredModels.join(', ') || 'n/a'} | ${stat.graded} | ${stat.passed} | ${percent(stat.passRate)}${interval} | ${display(stat.spent)} | ${stat.costPerPassed ? display(stat.costPerPassed) : 'no pass'} | ${stat.costPerAttempt ? display(stat.costPerAttempt) : 'n/a'} | ${seconds(stat.wallClockPerPassedMs)} | ${seconds(stat.medianWallClockMs)} |`
+    )
+  }
+  const kinds = [...new Set(records.map((record) => record.kind))].sort()
+  for (const kind of kinds) {
+    const inKind = records.filter((record) => record.kind === kind)
+    lines.push('', `### ${kind}`, '', '| Candidate | Graded | Passed | Pass rate | Cost per passed task | Wall-clock per passed |', '| --- | ---: | ---: | ---: | ---: | ---: |')
+    for (const candidate of candidates) {
+      const stat = statsOf(candidate, inKind)
+      lines.push(
+        `| ${candidate} | ${stat.graded} | ${stat.passed} | ${percent(stat.passRate)} | ${stat.costPerPassed ? display(stat.costPerPassed) : 'no pass'} | ${seconds(stat.wallClockPerPassedMs)} |`
+      )
+    }
+  }
+  const tickets = [...new Set(records.map((record) => record.ticket))].sort((a, b) => a - b)
+  lines.push('', '## Task by task', '', `| Task | ${candidates.join(' | ')} |`, `| --- | ${candidates.map(() => '---').join(' | ')} |`)
+  for (const ticket of tickets) {
+    const cells = candidates.map((candidate) => {
+      const row = records.find((record) => record.ticket === ticket && record.candidate.id === candidate)
+      if (!row) return 'n/a'
+      if (row.status === 'graded') return `${row.grade?.passed ? 'pass' : 'FAIL'}${row.cost ? ` ${display(usd(row.cost.estimateUsd))}` : ''}`
+      return row.status
+    })
+    lines.push(`| #${ticket} | ${cells.join(' | ')} |`)
+  }
+  const unrun = records.filter((record) => record.status === 'skipped-budget' || record.status === 'skipped-stopped')
+  if (unrun.length) {
+    lines.push('', '## Not run', '')
+    for (const record of unrun.slice(0, 40)) lines.push(`- #${record.ticket} on ${record.candidate.id}: ${record.reason ?? record.status}`)
+    if (unrun.length > 40) lines.push(`- and ${unrun.length - 40} more, all in the ledger`)
+  }
+  const troubles = records.filter((record) => ['error', 'isolation-failed', 'invalid-model'].includes(record.status))
+  if (troubles.length) {
+    lines.push('', '## Runs that did not complete', '')
+    for (const record of troubles) lines.push(`- #${record.ticket} on ${record.candidate.id}: ${record.status}: ${record.reason ?? ''}`)
+  }
+  lines.push('', '## Proposals', '', 'Written to `proposals.json`. **Nothing applies them.**', '')
+  if (proposals.proposals.length === 0) lines.push('No candidate passed a task: nothing to propose.')
+  for (const proposal of proposals.proposals) {
+    const now = proposal.current ? `${proposal.current.model} at ${proposal.current.effort} (tier ${proposal.current.tier})` : 'unknown'
+    lines.push(
+      `- **${proposal.kind}**: ${proposal.proposed ? `${proposal.proposed.model} at ${proposal.proposed.effort}` : 'none'}${proposal.unchanged ? ' (what the grid has)' : ''}; the grid has ${now}. ${proposal.reason}`
+    )
+  }
+  lines.push(
+    '',
+    '## Limits',
+    '',
+    `- **Small sample.** The corpus holds ${tickets.length} task(s) in this run, one trial each. Differences of a few points are noise; the intervals above show how wide it is.`,
+    '- **Tickets this repository fixed may be known to the models.** A model that has seen the fix scores above its real skill on them.',
+    '- **Estimates, not bills.** `total_cost_usd` is computed by the client at list price. A subscription is not billed per token, and the estimate can drift from the price lists.',
+    '- **One repository, two kinds.** The corpus has scoped edits and bug fixes of one project. It says nothing about planning, review, long features or other codebases.',
+    '- **A proposal is not a decision.** It compares candidates inside this bench only, with the rule of the grid; a person weighs it against the grid before any change.',
+    ''
+  )
+  return { markdown: lines.join('\n'), proposals }
+}

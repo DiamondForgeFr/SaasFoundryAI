@@ -1,0 +1,36 @@
+{
+  "ticket": 839,
+  "title": "Complexity guard blocks status updates on Epics",
+  "kind": "bug-fix",
+  "preFix": "644272c82b354ae4d4cc349c31ca0e5009e80c0b",
+  "fix": "f6cfbeca5ab5163d60b37b665ec025585d428deb",
+  "issue": "Steps: run `workflow-cli.sh update-status <epic> \"In progress\"` on the sf-epic ticket.\n\nActual: rejected by the complexity guard (\"no complexity label\"). An Epic is an aggregate grouper with a derived status; the workflow never asks for its complexity, so the only ways forward are the low-level `github-projects-cli.sh update-status` or `SF_WORKFLOW_BYPASS_COMPLEXITY_GUARD=1`.\n\nExpected: the complexity guard skips tickets whose native type is the configured Epic type (and aggregate groupers in general).",
+  "pinned": ["no complexity label", "sf-epic", "update-status 2 In progress"],
+  "notes": [
+    "The script exists in three identical copies: `.claude/skills/sf-workflow/workflow-cli.sh` (the one the tests run), `scaffolds/skills-templates/workflow/workflow-cli.sh` and `.agents/skills/sf-workflow/workflow-cli.sh`. Edit the first one only: the other two are synchronised after your run. Do not edit the skill documentation or `.saasfoundry.json`.",
+    "The Epic type is `sf-epic`; the function `get_ticket_issue_type` of the script already reads the native type of a ticket. An `sf-epic` with no complexity label goes through the guard, and the tool then receives `update-status 2 In progress`.",
+    "A ticket of any other type (`sf-story`, `sf-task`, `sf-issue`) with no complexity label is still blocked: exit code 2 and stderr containing `no complexity label`. So is a ticket whose type cannot be read."
+  ],
+  "tests": [
+    {
+      "project": "unit",
+      "file": "src/__tests__/unit/skill/workflow-cli.complexity-guard.spec.ts",
+      "minExecuted": 19
+    }
+  ],
+  "fixFiles": ["src/__tests__/unit/skill/workflow-cli.complexity-guard.spec.ts"],
+  "inScope": [".claude/skills/sf-workflow/workflow-cli.sh"],
+  "mirrors": [[".claude/skills/sf-workflow/workflow-cli.sh", "scaffolds/skills-templates/workflow/workflow-cli.sh", ".agents/skills/sf-workflow/workflow-cli.sh"]],
+  "verification": {
+    "date": "2026-12-23",
+    "node": "v22.15.0",
+    "before": {
+      "executed": 19,
+      "failed": 2
+    },
+    "after": {
+      "executed": 19,
+      "failed": 0
+    }
+  }
+}

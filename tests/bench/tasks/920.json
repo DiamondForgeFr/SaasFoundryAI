@@ -1,0 +1,47 @@
+{
+  "ticket": 920,
+  "title": "transition-drafting done moves the board to Done but leaves the drafting issue open",
+  "kind": "bug-fix",
+  "preFix": "37e7c1c0ee45f9e243d9b6acedeeb1145aacc1fe",
+  "fix": "41e019e1762d5b377d8e1f2086aabb761ad0d781",
+  "issue": "GitHub Projects, SaaSFoundry Solo. After `workflow-cli.sh transition-drafting <ticket> done` the board Status is Done and the command prints \"Ticket #N → Done\" and \"cycle complete\", but the GitHub issue stays OPEN. Rule 5 of sf-workflow requires a ticket in Done to be closed (verify state is CLOSED), so the agent has to run `gh issue close` by hand, which the skill says never to do with raw provider commands.\n\nExpected: the done phase closes the issue (state reason completed) after setting the board, and reports a failure if it cannot close it. An SRS drafting ticket owns no PR, so no merge will ever close it.\n\nThe status change itself is made by `update-status` of `github-projects-cli.sh`, which `workflow-cli.sh` calls.",
+  "pinned": ["issue close 42 --reason completed", "✓ Issue #42 closed", "#42 is Done on the board but its issue is still open"],
+  "notes": [
+    "The script exists in three identical copies: `.claude/skills/sf-tool-github-projects/github-projects-cli.sh` (the one the tests run), `scaffolds/skills-templates/tools/github-projects/github-projects-cli.sh` and `.agents/skills/sf-tool-github-projects/github-projects-cli.sh`. Edit the first one only: the other two are synchronised after your run. Do not edit the skill documentation or `.saasfoundry.json`.",
+    "`update-status <ticket> Done` (the status name matched without regard to case) reads the issue state with `gh issue view <n> --json state`. A board may close the issue itself through its own automation: then nothing more is done and nothing about closing is printed. Otherwise the script runs `gh issue close 42 --reason completed` for ticket 42 and prints `✓ Issue #42 closed`.",
+    "When the issue is still not closed afterwards, the command exits non-zero and prints on stderr a line containing `#42 is Done on the board but its issue is still open`. Any other status leaves the issue state alone: no `gh issue view` and no `gh issue close`."
+  ],
+  "tests": [
+    {
+      "project": "unit",
+      "file": "src/__tests__/unit/skill/github-projects-cli.done-closes.spec.ts",
+      "minExecuted": 1
+    },
+    {
+      "project": "unit",
+      "file": "src/__tests__/unit/skill/github-projects-cli.api-cost.spec.ts",
+      "minExecuted": 1
+    }
+  ],
+  "fixFiles": ["src/__tests__/unit/skill/github-projects-cli.done-closes.spec.ts", "src/__tests__/unit/skill/github-projects-cli.api-cost.spec.ts"],
+  "inScope": [".claude/skills/sf-tool-github-projects/github-projects-cli.sh"],
+  "mirrors": [
+    [
+      ".claude/skills/sf-tool-github-projects/github-projects-cli.sh",
+      "scaffolds/skills-templates/tools/github-projects/github-projects-cli.sh",
+      ".agents/skills/sf-tool-github-projects/github-projects-cli.sh"
+    ]
+  ],
+  "verification": {
+    "date": "2026-12-23",
+    "node": "v22.15.0",
+    "before": {
+      "executed": 8,
+      "failed": 3
+    },
+    "after": {
+      "executed": 8,
+      "failed": 0
+    }
+  }
+}

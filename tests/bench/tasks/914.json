@@ -1,0 +1,40 @@
+{
+  "ticket": 914,
+  "title": "Interactive sf new ignores --tracker and still asks for the tracker",
+  "kind": "bug-fix",
+  "preFix": "9f17eb2fd483ae262dd503654673054d7e1e8acd",
+  "fix": "756a476912c1e0cae87900aa8bf56696fe14366d",
+  "issue": "An interactive `sf new --tracker none` still asks \"Issue / project tracker:\", so the flag is ignored.\n\nExpected: `--tracker <tool>` pre-answers the tools-first tracker question, `none` included, as it does non-interactively. An unknown value is refused before any question.\n\nRepro: `sf new --project-name demo --profile harness --tracker none` (interactive); the session asks \"Issue / project tracker: (Use arrow keys)\".\n\n`buildPrefillFromOptions` (`src/commands/new.options.ts`) maps `--tracker` into `toolSelections.tracker`; the tools-first step in the config-engine (`src/config-engine/steps/tools.step.ts`) does not take it as an answer interactively, or does not accept `none`.\n\nImpact: a user who passes the flag is asked anyway, and a scripted TTY run stops on a question it meant to skip. The same applies to `--docs` and `--design`.",
+  "pinned": ["--tracker trello: unknown tracker tool", "--docs wiki: unknown docs tool", "--design paint: unknown design tool"],
+  "notes": [
+    "A category given on the command line (`--tracker`, `--docs`, `--design`) is an answer: the interactive tools step asks nothing for it, `none` included. With `prefill.toolSelections` of `{ tracker: { name: 'none' }, docs: { name: 'notion' } }` only the design question is asked, and the step returns `toolSelections` of `{ docs: { name: 'notion' } }`: `none` is an answer, never a tool kept in the result.",
+    "`buildPrefillFromOptions` refuses an unknown value before any question, with the message `<flag> <value>: unknown <category> tool` followed by the valid names: `--tracker trello: unknown tracker tool`, `--docs wiki: unknown docs tool`, and for `--design figma,paint` the message `--design paint: unknown design tool`. `none` is valid for `--tracker` and `--docs`, not for `--design`; `buildPrefillFromOptions({ tracker: 'none' }).toolSelections` equals `{ tracker: { name: 'none' } }`."
+  ],
+  "tests": [
+    {
+      "project": "unit",
+      "file": "src/__tests__/unit/commands/new.options.spec.ts",
+      "minExecuted": 1
+    },
+    {
+      "project": "unit",
+      "file": "src/__tests__/unit/config-engine/tools.step.spec.ts",
+      "minExecuted": 1
+    }
+  ],
+  "fixFiles": ["src/__tests__/unit/commands/new.options.spec.ts", "src/__tests__/unit/config-engine/tools.step.spec.ts"],
+  "inScope": ["src/commands/new.options.ts", "src/config-engine/**"],
+  "mirrors": [],
+  "verification": {
+    "date": "2026-12-23",
+    "node": "v22.15.0",
+    "before": {
+      "executed": 57,
+      "failed": 4
+    },
+    "after": {
+      "executed": 57,
+      "failed": 0
+    }
+  }
+}

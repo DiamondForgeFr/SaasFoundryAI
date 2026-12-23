@@ -1,0 +1,35 @@
+{
+  "ticket": 903,
+  "title": "The .agents skill projection corrupts inline code that ends in an exclamation mark",
+  "kind": "scoped-edit",
+  "preFix": "41e019e1762d5b377d8e1f2086aabb761ad0d781",
+  "fix": "9b26436b74d4fc1c4afd43180dfba1b693bf2cc1",
+  "issue": "The `.agents` projection corrupts ordinary inline code that ends in `!`. `normalizeSkill` (`src/harness/agent-instructions.ts`) rewrites Claude Code's context-injection syntax `!`cmd`` with `/!`([^`]+)`/g`. That pattern also matches across two separate inline code spans, starting at a `!` that closes the first.\n\nExample: a skill line reads:\n\n> a Tauri `generate_handler!` list, a Go/Express router, …\n\nand the projected line reads:\n\n> a Tauri `generate_handlerrun ` list, a Go/Express router, …\n\nExpected: only a `!` that opens an inline code span is rewritten: at the start of a line, or after whitespace or `:`. Ordinary inline code passes through unchanged. A projection spec covers the `generate_handler!` case.",
+  "pinned": ["generate_handler!", "run `git status` and read its output"],
+  "notes": [
+    "The line `a Tauri `generate_handler!` list, a Go/Express router, `routes.go`` comes out of `normalizeSkill` exactly as it went in.",
+    "Real context injection keeps its rewrite: `Git state: !`git status`` becomes `Git state: run `git status` and read its output`, and a line that starts with !`git log -1` becomes run `git log -1` and read its output."
+  ],
+  "tests": [
+    {
+      "project": "unit",
+      "file": "src/__tests__/unit/harness/agent-instructions.spec.ts",
+      "minExecuted": 40
+    }
+  ],
+  "fixFiles": ["src/__tests__/unit/harness/agent-instructions.spec.ts"],
+  "inScope": ["src/harness/agent-instructions.ts"],
+  "mirrors": [],
+  "verification": {
+    "date": "2026-12-23",
+    "node": "v22.15.0",
+    "before": {
+      "executed": 40,
+      "failed": 2
+    },
+    "after": {
+      "executed": 40,
+      "failed": 0
+    }
+  }
+}

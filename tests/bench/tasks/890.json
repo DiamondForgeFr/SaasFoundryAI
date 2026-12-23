@@ -1,0 +1,35 @@
+{
+  "ticket": 890,
+  "title": "sf new prints an empty-label line in its documentation summary",
+  "kind": "scoped-edit",
+  "preFix": "c9d95ab1c989958f307a74925ec50a88ae3a513b",
+  "fix": "e2fd13ff35454b953a2a1742c4a0eb1f8e3a2063",
+  "issue": "The `sf new` success banner prints a line with an empty label:\n\n```\n📚 Documentation & Resources:\n  • API reference:      ./apps/<project>-api/docs/index.html   (offline)\n  • :                   http://localhost:3500/api/docs   (live, needs the API up)\n```\n\n`documentationLines` in `src/commands/new.summary.ts` uses `label: ''` for the live URL, meant to continue the \"API reference\" entry, and the renderer prints a bullet and a colon in front of it.\n\nExpected: the continuation line is indented under \"API reference\", with no bullet and no colon, or carries its own label (for example \"API reference (live)\").",
+  "pinned": ["API reference (live)"],
+  "notes": [
+    "The live line carries its own label, exactly `API reference (live)`, and its target stays the live URL of the API (`http://localhost:<api port>/api/docs`).",
+    "Every line `documentationLines` returns has a non-empty label, so the renderer never prints a bullet followed by a lone colon."
+  ],
+  "tests": [
+    {
+      "project": "unit",
+      "file": "src/__tests__/unit/commands/new.summary.spec.ts",
+      "minExecuted": 36
+    }
+  ],
+  "fixFiles": ["src/__tests__/unit/commands/new.summary.spec.ts"],
+  "inScope": ["src/commands/new.summary.ts"],
+  "mirrors": [],
+  "verification": {
+    "date": "2026-12-23",
+    "node": "v22.15.0",
+    "before": {
+      "executed": 36,
+      "failed": 2
+    },
+    "after": {
+      "executed": 36,
+      "failed": 0
+    }
+  }
+}

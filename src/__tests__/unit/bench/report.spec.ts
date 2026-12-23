@@ -1,0 +1,248 @@
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+
+import { text, type Usd } from '../../../../tests/bench/money'
+import { buildProposals, buildReport, statsOf, type GridSnapshot } from '../../../../tests/bench/report'
+import { candidateId, type LedgerRecord, type RunStatus, type TaskKind } from '../../../../tests/bench/types'
+
+// #934 — the metric is the cost of delivering the work: everything a candidate spent, failures included, per task it passed.
+
+interface RecordInput {
+  ticket: number
+  kind?: TaskKind
+  model: string
+  effort?: string
+  status?: RunStatus
+  passed?: boolean
+  cost?: string | null
+  wallClockMs?: number
+}
+
+let sequence = 0
+const record = (input: RecordInput): LedgerRecord => {
+  sequence += 1
+  const candidate = { provider: 'claude-code', model: input.model, effort: input.effort ?? 'high', capUsd: '2.00' }
+  const status = input.status ?? 'graded'
+  const cost = input.cost === undefined ? '0.10' : input.cost
+  return {
+    schema: 1,
+    benchId: 'bench-1',
+    runId: `bench-1-${sequence}`,
+    sequence,
+    startedAt: '2026-12-24T10:00:00.000Z',
+    ticket: input.ticket,
+    kind: input.kind ?? 'bug-fix',
+    candidate: { ...candidate, id: candidateId(candidate) },
+    status,
+    answeredModels: [input.model],
+    cost: cost === null ? null : { estimateUsd: cost, priceBasis: ['list'], capUsd: '2.00', overshootUsd: '0' },
+    wallClockMs: input.wallClockMs ?? 60_000,
+    apiDurationMs: 50_000,
+    numTurns: 8,
+    subtype: 'success',
+    cliVersion: '2.1.357',
+    apiKeySource: 'none',
+    usage: {},
+    grade:
+      status === 'graded'
+        ? {
+            passed: input.passed ?? true,
+            checks: { tests: 'pass', scope: 'pass', mirrors: 'skipped', typecheck: 'skipped', lint: 'skipped' },
+            executed: 5,
+            failedTests: 0,
+            changedFiles: [],
+            outOfScope: [],
+            notes: []
+          }
+        : null,
+    transcript: null,
+    notes: []
+  }
+}
+
+/** One candidate on tasks 1..total: it passes the first `passes` of them, each run costing `cost`. */
+const field = (model: string, passes: number, total: number, cost: string, kind: TaskKind = 'bug-fix'): LedgerRecord[] =>
+  Array.from({ length: total }, (_, index) => record({ ticket: index + 1, kind, model, cost, passed: index < passes }))
+
+const GRID: GridSnapshot = {
+  gridVersion: 1,
+  tiers: { fix: { 'claude-code': { model: 'claude-opus-5-5', effort: 'medium' } }, edit: { 'claude-code': { model: 'claude-haiku-5-5', effort: 'high' } } },
+  kinds: { 'bug-fix': { tier: 'fix' }, 'scoped-edit': { tier: 'edit' } }
+}
+
+const id = (model: string, effort = 'high'): string => `claude-code/${model}/${effort}`
+
+describe('the statistics of a candidate', () => {
+  it('divides everything spent, failed runs included, by the tasks passed', () => {
+    const rows = [
+      record({ ticket: 1, model: 'cheap', passed: true, cost: '0.05' }),
+      record({ ticket: 2, model: 'cheap', passed: false, cost: '0.05' }),
+      record({ ticket: 3, model: 'cheap', passed: false, cost: '0.05' }),
+      record({ ticket: 4, model: 'cheap', passed: false, cost: '0.05' })
+    ]
+    const stats = statsOf(id('cheap'), rows)
+    expect(stats).toMatchObject({ planned: 4, graded: 4, passed: 1, passRate: 0.25 })
+    // Four runs of 5 cents for one pass: 20 cents per passed task, not the 5 cents an attempt costs.
+    expect(text(stats.spent)).toBe('0.2')
+    expect(text(stats.costPerPassed as Usd)).toBe('0.2')
+    expect(text(stats.costPerAttempt as Usd)).toBe('0.05')
+    expect(buildReport({ benchId: 'b', records: rows, budgetUsd: '1', spentUsd: '0.2', stoppedReason: null, grid: GRID }).markdown).toContain('$0.20 | $0.20 | $0.05')
+  })
+
+  it('ranks by cost per passed task, so a cheaper attempt that fails more often is not cheaper', () => {
+    const haiku = statsOf(id('haiku'), [...field('haiku', 1, 4, '0.05')])
+    const sonnet = statsOf(id('sonnet'), [...field('sonnet', 4, 4, '0.15')])
+    expect(text(haiku.costPerAttempt as Usd)).toBe('0.05')
+    expect(text(sonnet.costPerAttempt as Usd)).toBe('0.15')
+    expect(text(haiku.costPerPassed as Usd)).toBe('0.2')
+    expect(text(sonnet.costPerPassed as Usd)).toBe('0.15')
+  })
+
+  it('has no cost per passed task for a candidate that passed nothing', () => {
+    const stats = statsOf(id('lost'), field('lost', 0, 2, '0.10'))
+    expect(stats.passed).toBe(0)
+    expect(stats.costPerPassed).toBeNull()
+    expect(stats.wallClockPerPassedMs).toBeNull()
+    expect(text(stats.spent)).toBe('0.2')
+  })
+
+  it('counts runs that were not graded as spend or as not run, never as a pass or a failure', () => {
+    const rows = [
+      record({ ticket: 1, model: 'm', passed: true, cost: '0.10', wallClockMs: 30_000 }),
+      record({ ticket: 2, model: 'm', status: 'invalid-model', cost: '0.20' }),
+      record({ ticket: 3, model: 'm', status: 'error', cost: '0.40' }),
+      record({ ticket: 4, model: 'm', status: 'skipped-budget', cost: null }),
+      record({ ticket: 5, model: 'm', status: 'skipped-stopped', cost: null })
+    ]
+    const stats = statsOf(id('m'), rows)
+    expect(stats).toMatchObject({ planned: 5, graded: 1, passed: 1, passRate: 1, errors: 1, invalid: 1, skipped: 2 })
+    // 0.10 + 0.20 + 0.40 over one pass.
+    expect(text(stats.spent)).toBe('0.7')
+    expect(text(stats.costPerPassed as Usd)).toBe('0.7')
+  })
+
+  it('gives a Wilson interval that is wide on a small sample', () => {
+    const stats = statsOf(id('m'), field('m', 1, 2, '0.10'))
+    expect(stats.interval?.[0]).toBeCloseTo(0.095, 2)
+    expect(stats.interval?.[1]).toBeCloseTo(0.905, 2)
+  })
+
+  it('reports the wall-clock time per passed task beside the cost', () => {
+    const rows = [record({ ticket: 1, model: 'm', passed: true, wallClockMs: 40_000 }), record({ ticket: 2, model: 'm', passed: false, wallClockMs: 80_000 })]
+    const stats = statsOf(id('m'), rows)
+    expect(stats.wallClockPerPassedMs).toBe(120_000)
+    expect(stats.medianWallClockMs).toBe(60_000)
+  })
+})
+
+describe('the proposals of a bench', () => {
+  it('picks a candidate within five points of the best that costs at most half as much per passed task', () => {
+    // Sonnet passes 20 of 20 at $0.30 a task; Haiku passes 19 of 20 (95%, five points behind) at $0.10 a run: $0.105 per passed task.
+    const rows = [...field('sonnet', 20, 20, '0.30'), ...field('haiku', 19, 20, '0.10')]
+    const file = buildProposals('bench-1', rows, GRID, '2026-12-24T10:00:00.000Z')
+    expect(file.proposals).toHaveLength(1)
+    const [proposal] = file.proposals
+    expect(proposal).toMatchObject({ kind: 'bug-fix', proposed: { model: 'haiku', effort: 'high' }, unchanged: false, sampleSize: 20, confidence: 'ok', completeTasks: true })
+    expect(proposal.current).toEqual({ tier: 'fix', model: 'claude-opus-5-5', effort: 'medium' })
+    expect(proposal.reason).toContain('passes 95% against 100% for claude-code/sonnet/high')
+    expect(proposal.evidence.map((row) => row.candidate).sort()).toEqual([id('haiku'), id('sonnet')])
+  })
+
+  it('keeps the best candidate when the cheaper one is more than five points behind', () => {
+    const rows = [...field('sonnet', 20, 20, '0.30'), ...field('haiku', 18, 20, '0.05')]
+    expect(buildProposals('bench-1', rows, GRID).proposals[0].proposed?.model).toBe('sonnet')
+  })
+
+  it('keeps the best candidate when the cheaper one does not cost half as much per passed task', () => {
+    // Haiku is within five points but spends $0.20 a run: $0.21 per passed task against $0.30, more than half.
+    const rows = [...field('sonnet', 20, 20, '0.30'), ...field('haiku', 19, 20, '0.20')]
+    const [proposal] = buildProposals('bench-1', rows, GRID).proposals
+    expect(proposal.proposed?.model).toBe('sonnet')
+    expect(proposal.reason).toContain('no candidate within 5 points costs half as much')
+  })
+
+  it('takes the cheapest of the candidates that tie for the best pass rate', () => {
+    const rows = [...field('opus', 4, 4, '0.40'), ...field('sonnet', 4, 4, '0.15')]
+    const [proposal] = buildProposals('bench-1', rows, GRID).proposals
+    expect(proposal.proposed?.model).toBe('sonnet')
+    expect(proposal).toMatchObject({ sampleSize: 4, confidence: 'low' })
+    expect(proposal.reason).toContain('Small sample: 4 task(s)')
+  })
+
+  it('proposes nothing when no candidate passed a task of the kind', () => {
+    const [proposal] = buildProposals('bench-1', [...field('a', 0, 2, '0.10'), ...field('b', 0, 2, '0.10')], GRID).proposals
+    expect(proposal.proposed).toBeNull()
+    expect(proposal.reason).toContain('nothing to propose')
+  })
+
+  it('compares candidates on the tasks they all ran, so an early stop does not favour the one that ran less', () => {
+    const rows = [
+      record({ ticket: 1, model: 'opus', cost: '0.40', passed: true }),
+      record({ ticket: 1, model: 'sonnet', cost: '0.15', passed: true }),
+      // Task 2 reached Opus only: the budget stopped before Sonnet.
+      record({ ticket: 2, model: 'opus', cost: '0.40', passed: false }),
+      record({ ticket: 2, model: 'sonnet', status: 'skipped-budget', cost: null })
+    ]
+    const [proposal] = buildProposals('bench-1', rows, GRID).proposals
+    expect(proposal).toMatchObject({ completeTasks: true, sampleSize: 1 })
+    expect(proposal.evidence.find((row) => row.candidate === id('opus'))).toMatchObject({ graded: 1, passed: 1 })
+  })
+
+  it('writes one proposal per kind, marked as applied by nothing, with the grid it would replace', () => {
+    const rows = [record({ ticket: 1, kind: 'scoped-edit', model: 'claude-haiku-5-5', cost: '0.05' }), record({ ticket: 2, kind: 'bug-fix', model: 'claude-opus-5-5', effort: 'medium', cost: '0.40' })]
+    const file = buildProposals('bench-1', rows, GRID)
+    expect(file.applied).toBe(false)
+    expect(file.note).toContain('Nothing applies these proposals')
+    expect(file.proposals.map((proposal) => proposal.kind)).toEqual(['bug-fix', 'scoped-edit'])
+    expect(file.proposals.map((proposal) => proposal.current?.tier)).toEqual(['fix', 'edit'])
+    expect(file.proposals.map((proposal) => proposal.unchanged)).toEqual([true, true])
+  })
+
+  it('reads the grid of the repository as it is', () => {
+    const grid = JSON.parse(readFileSync(join(__dirname, '../../../harness/routing-grid.json'), 'utf8')) as GridSnapshot
+    const [proposal] = buildProposals('bench-1', [record({ ticket: 1, kind: 'bug-fix', model: 'claude-opus-5-5', effort: 'medium' })], grid).proposals
+    expect(proposal.current).toEqual({ tier: 'fix', model: 'claude-opus-5-5', effort: 'medium' })
+    expect(proposal.unchanged).toBe(true)
+  })
+})
+
+describe('the report', () => {
+  const rows = (): LedgerRecord[] => {
+    const all: LedgerRecord[] = []
+    for (const ticket of [1, 2]) {
+      all.push(record({ ticket, model: 'opus', cost: '0.40' }))
+      all.push(record({ ticket, model: 'haiku', cost: '0.05', passed: false }))
+    }
+    all.push(record({ ticket: 3, model: 'opus', status: 'skipped-budget', cost: null }))
+    return all
+  }
+  const report = (stoppedReason: string | null = null) => buildReport({ benchId: 'bench-1', records: rows(), budgetUsd: '40', spentUsd: '0.9', stoppedReason, grid: GRID })
+
+  it('says its amounts are estimates at list price, not a bill', () => {
+    const { markdown } = report('budget: nothing left')
+    expect(markdown).toContain('estimate at list price')
+    expect(markdown).toContain('not a bill')
+    expect(markdown).toContain('**Stopped early**: budget: nothing left')
+    expect(markdown).toContain('cost per passed task')
+  })
+
+  it('lists what was not run and why, and states its limits', () => {
+    const { markdown } = report()
+    expect(markdown).toContain('## Not run')
+    expect(markdown).toContain('Small sample')
+    expect(markdown).toContain('may be known to the models')
+    expect(markdown).toContain('**Nothing applies them.**')
+  })
+
+  it('has a row per task with the verdict of every candidate', () => {
+    const { markdown } = report()
+    expect(markdown).toMatch(/\| #1 \| pass \$0\.40 \| FAIL \$0\.05 \|/)
+    expect(markdown).toMatch(/\| #3 \| skipped-budget \| n\/a \|/)
+  })
+
+  it('has no apply step: the report and the proposals are the only outputs', () => {
+    const { markdown, proposals } = report()
+    expect(proposals.applied).toBe(false)
+    expect(markdown).not.toMatch(/bench -- apply/)
+  })
+})
