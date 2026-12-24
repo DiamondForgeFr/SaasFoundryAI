@@ -437,6 +437,9 @@ jobs:
             }
             const first = refusals[0];
             const runId = process.env.GITHUB_RUN_ID || '';
+            // The page of this run, as a link in the summary: GitHub gives the check it publishes the page of the check itself (<server>/<owner>/<repo>/runs/<check id>), which
+            // does not say which run it is about, so the summary is where the run is named, with its number in the command that re-runs it.
+            const runPage = runId && process.env.GITHUB_REPOSITORY ? `${process.env.GITHUB_SERVER_URL || 'https://github.com'}/${process.env.GITHUB_REPOSITORY}/actions/runs/${runId}` : '';
             core.setOutput('refused', 'true');
             core.setOutput('code', first.code);
             core.setOutput('title', first.title);
@@ -446,7 +449,7 @@ jobs:
               [
                 `**${refusals.map(refusal => refusal.code).join(', ')}**`,
                 ...refusals.map(refusal => refusal.reason),
-                `**What to do.** Nothing is wrong with the change: ${machine} did not let ${what} start. Re-run the failed jobs of this run ${first.todo}: Actions, this run, Re-run jobs, Re-run failed jobs${runId ? `, or gh run rerun ${runId} --failed` : ''}. This check turns green by itself when the re-run is within the commitment.`
+                `**What to do.** Nothing is wrong with the change: ${machine} did not let ${what} start. Re-run the failed jobs of this run ${first.todo}: ${runPage ? `open [the page of the run](${runPage})` : 'Actions, this run'}, Re-run jobs, Re-run failed jobs${runId ? `, or gh run rerun ${runId} --failed` : ''}. This check turns green by itself when the re-run is within the commitment.`
               ].join('\n\n')
             );
             core.warning(first.reason);
@@ -757,15 +760,18 @@ jobs:
             // What GitHub documents, and what this step rests on:
             // - "Successful check statuses are success, skipped, and neutral", and a job skipped by a condition reports "Success":
             //   https://docs.github.com/en/pull-requests/collaborating-with-pull-requests/collaborating-on-repositories-with-code-quality-features/troubleshooting-required-status-checks
-            // - a check run takes the conclusion action_required, a details_url ("the URL of the integrator's site that has the full details of the check") and an
-            //   external_id, and "write permission for the REST API to interact with checks is only available to GitHub Apps" (the token of a run is the one of the GitHub Actions app):
+            // - a check run takes the conclusion action_required and an external_id (a reference of the integrator's own), and "write permission for the REST API to
+            //   interact with checks is only available to GitHub Apps" (the token of a run is the one of the GitHub Actions app):
             //   https://docs.github.com/en/rest/checks/runs
             // - "checks: write permits an action to create a check run", and a permission that a job lists sets every other one of that job to none; a token that cannot write a
             //   check makes the call below fail (caught, and the verdict says the reason):
             //   https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax
             // - "Re-run failed jobs" also re-runs the jobs that depend on them, and the jobs that are not re-run keep their outputs: the commitment job fails on a refusal, so that a re-run asks the machine again:
             //   https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs
-            // Not documented: whether GitHub keeps the details_url given for a check run made with this token, and how it treats two check runs of one name, which is why this step updates the one it made.
+            // Measured on a real pull request, and not documented: GitHub REPLACES the details_url of a check run made with this token by the page of the check itself
+            // (<server>/<owner>/<repo>/runs/<check id>, app github-actions), so none is sent. The run is only in the external_id of the check and in its summary, which links
+            // to the page of the run: a tool that wants the run reads external_id. Not documented either: how GitHub treats two check runs of one name, which is why this step
+            // updates the one it made.
             const NAME = 'CI / Commitment';
             // Who said no: the commitment job, which opens the run, or a heavy job that read the window again when it started. The first of them that refused is the cause.
             const env = process.env;
@@ -785,8 +791,6 @@ jobs:
               core.warning('The check CI / Commitment is not published: the head commit of this run is not known.');
               return;
             }
-            // the page of this run, from which a tool can offer to re-run its failed jobs
-            const detailsUrl = `${process.env.GITHUB_SERVER_URL || 'https://github.com'}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
             try {
               const listed = await github.rest.checks.listForRef({ ...context.repo, ref: sha, check_name: NAME, filter: 'latest', per_page: 100 });
               // only the check this workflow publishes: the same name from another app is not ours to change
@@ -794,7 +798,8 @@ jobs:
               const completed_at = new Date().toISOString();
               if (refused) {
                 const output = { title: refusal.title, summary: refusal.summary };
-                const body = { status: 'completed', conclusion: 'action_required', completed_at, details_url: detailsUrl, external_id: String(context.runId), output };
+                // the run is named by external_id: what a tool reads to know which run this check is about
+                const body = { status: 'completed', conclusion: 'action_required', completed_at, external_id: String(context.runId), output };
                 if (earlier) await github.rest.checks.update({ ...context.repo, check_run_id: earlier.id, ...body });
                 else await github.rest.checks.create({ ...context.repo, name: NAME, head_sha: sha, ...body });
                 core.info(`${NAME} is published as action required: ${output.title}`);
@@ -808,7 +813,6 @@ jobs:
                   status: 'completed',
                   conclusion: 'success',
                   completed_at,
-                  details_url: detailsUrl,
                   external_id: String(context.runId),
                   output: { title: `${machine} is within its commitment`, summary: `${machine} allowed this run: it is within what it commits to. The refusal this check showed on this commit no longer applies, and there is nothing left to do.` }
                 });

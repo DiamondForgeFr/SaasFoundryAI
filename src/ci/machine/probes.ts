@@ -134,8 +134,8 @@ export const MACOS_PROBES: readonly Probe[] = [
  * - `units` and `drop-ins` read the folder of the unit files and of the limits drop-in, which is what the machine has written even when the service is not loaded.
  * - `cgroup` reads the files of the kernel that hold the limits of the running service: what systemd asked for is one thing, what the kernel applies is the other.
  * - `listener` reads the `Runner.Listener` processes (`ps` selects them by name, and prints a number, a niceness and a cgroup: no argument and no other process).
- *   `Nice=` is applied by systemd when the service starts, so the unit cannot say what runs: the process can. A runner started by hand is in the cgroup of no
- *   service, which the same answer shows.
+ *   `Nice=` is applied by systemd when the service starts, so the unit cannot say what runs: the process can. A runner outside every service (started by hand, in a
+ *   container, another project's) is in the cgroup of no service, which the same answer shows.
  */
 const SERVICE_PATTERN = 'actions.runner.*.service'
 const SERVICE_PROPERTIES = [

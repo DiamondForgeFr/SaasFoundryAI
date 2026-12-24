@@ -5,8 +5,9 @@
 #
 # What it does:
 #   1. stops unless it runs as root (sudo), on a Linux system with systemd and the unified cgroup hierarchy (cgroup v2), where systemd applies these limits;
-#   2. reads the name of the service in the file .service of the folder it runs in (./svc.sh install wrote it there), and stops unless it is the name below, the unit
-#      file is installed and runs from this folder, the folder has no line break in its name, and the service is not running, starting or stopping;
+#   2. reads the name of the service in the file .service of the folder it runs in (./svc.sh install wrote it there), and stops unless it is the name below (the case of
+#      its letters does not count: GitHub does not tell it apart), the unit file is installed and runs from this folder, the folder has no line break in its name, and
+#      the service is not running, starting or stopping;
 #   3. writes ONE file, /etc/systemd/system/<service>.d/saasfoundry-limits.conf (a systemd drop-in: it changes nothing in the unit file that svc.sh wrote), then
 #      runs systemctl daemon-reload so that systemd reads it (if that fails it says what was written and what to do, and the service must not be started).
 # What it does not do: start, stop, enable or disable a service, take a token, read or write anything on the network, or touch any other file.
@@ -57,7 +58,9 @@ command -v systemctl >/dev/null 2>&1 || sf_stop 'systemctl was not found: this s
 # 2. which service, and that it can still be limited before it runs
 [ -f ./svc.sh ] && [ -f ./.service ] || sf_stop 'run it from the folder of the runner (the one that holds svc.sh), after sudo ./svc.sh install: the file .service is not here.'
 sf_found=$(cat ./.service)
-[ "$sf_found" = "$SF_UNIT" ] || sf_stop "the service of this runner is not the one this script was rendered for ($SF_UNIT): run it in the folder of the runner of the machine $SF_LABEL."
+# the service keeps the case of the owner and of the repository the runner was registered with, and GitHub does not tell it apart: compare the letters without it, then use the name the machine holds
+[ "$(printf '%s' "$sf_found" | LC_ALL=C tr 'A-Z' 'a-z')" = "$(printf '%s' "$SF_UNIT" | LC_ALL=C tr 'A-Z' 'a-z')" ] || sf_stop "the service of this runner is not the one this script was rendered for ($SF_UNIT): run it in the folder of the runner of the machine $SF_LABEL."
+SF_UNIT=$sf_found
 sf_file="/etc/systemd/system/$SF_UNIT"
 [ -f "$sf_file" ] || sf_stop "$SF_UNIT is not installed: run sudo ./svc.sh install first."
 sf_here=$(pwd -P)

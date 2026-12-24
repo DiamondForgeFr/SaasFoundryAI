@@ -46,7 +46,9 @@ import { isGithubRunnerLabel, isMachineLabel, isReservedResourceId } from '../re
  * **never starts it**, and `./svc.sh start` is `systemctl start` (`src/Misc/layoutbin/systemd.svc.sh.template`, at the tag the kit pins). GitHub documents the
  * commands, and a customised service, at
  * https://docs.github.com/en/actions/how-tos/manage-runners/self-hosted-runners/configure-the-application. A name that would be cut is refused here, so that the
- * script never has to guess one; the script itself reads the name from `.service` and stops unless it is exactly the one it was rendered for.
+ * script never has to guess one; the script itself reads the name from `.service` and stops unless it is the one it was rendered for, whatever the case of its
+ * letters (GitHub does not tell an owner or a repository by the case of its name, and the service keeps the case the runner was registered with): it then works on the
+ * name the machine holds.
  *
  * **The drop-in.** `/etc/systemd/system/<unit>.d/saasfoundry-limits.conf`: systemd.unit(5) says that "along with a unit file `foo.service`, a drop-in directory
  * `foo.service.d/` may exist", that "all files with the suffix .conf" in it are merged, and that those in `/etc/` win over the other directories. The page does not
@@ -213,8 +215,9 @@ export function renderLimitsScript(input: LimitsInput): string {
     '#',
     '# What it does:',
     '#   1. stops unless it runs as root (sudo), on a Linux system with systemd and the unified cgroup hierarchy (cgroup v2), where systemd applies these limits;',
-    '#   2. reads the name of the service in the file .service of the folder it runs in (./svc.sh install wrote it there), and stops unless it is the name below, the unit',
-    '#      file is installed and runs from this folder, the folder has no line break in its name, and the service is not running, starting or stopping;',
+    '#   2. reads the name of the service in the file .service of the folder it runs in (./svc.sh install wrote it there), and stops unless it is the name below (the case of',
+    '#      its letters does not count: GitHub does not tell it apart), the unit file is installed and runs from this folder, the folder has no line break in its name, and',
+    '#      the service is not running, starting or stopping;',
     `#   3. writes ONE file, ${UNIT_FOLDER}/<service>.d/${DROP_IN_FILE} (a systemd drop-in: it changes nothing in the unit file that svc.sh wrote), then`,
     '#      runs systemctl daemon-reload so that systemd reads it (if that fails it says what was written and what to do, and the service must not be started).',
     '# What it does not do: start, stop, enable or disable a service, take a token, read or write anything on the network, or touch any other file.',
@@ -262,7 +265,9 @@ export function renderLimitsScript(input: LimitsInput): string {
     '# 2. which service, and that it can still be limited before it runs',
     "[ -f ./svc.sh ] && [ -f ./.service ] || sf_stop 'run it from the folder of the runner (the one that holds svc.sh), after sudo ./svc.sh install: the file .service is not here.'",
     'sf_found=$(cat ./.service)',
-    '[ "$sf_found" = "$SF_UNIT" ] || sf_stop "the service of this runner is not the one this script was rendered for ($SF_UNIT): run it in the folder of the runner of the machine $SF_LABEL."',
+    '# the service keeps the case of the owner and of the repository the runner was registered with, and GitHub does not tell it apart: compare the letters without it, then use the name the machine holds',
+    `[ "$(printf '%s' "$sf_found" | LC_ALL=C tr 'A-Z' 'a-z')" = "$(printf '%s' "$SF_UNIT" | LC_ALL=C tr 'A-Z' 'a-z')" ] || sf_stop "the service of this runner is not the one this script was rendered for ($SF_UNIT): run it in the folder of the runner of the machine $SF_LABEL."`,
+    'SF_UNIT=$sf_found',
     `sf_file="${UNIT_FOLDER}/$SF_UNIT"`,
     '[ -f "$sf_file" ] || sf_stop "$SF_UNIT is not installed: run sudo ./svc.sh install first."',
     'sf_here=$(pwd -P)',
