@@ -11,17 +11,21 @@ hands when it should. The **tier agents** are the files that let the session nam
 
 Every delegated task has a kind. The shipped grid maps each kind to a tier, and each tier to a candidate (a model and an effort) for each supported agent:
 
-| Task kind            | Tier       | Tier agent (Claude Code) | Shipped candidate for Claude Code |
-| -------------------- | ---------- | ------------------------ | --------------------------------- |
-| `exploration`        | `light`    | `sf-light`               | claude-haiku-5-5, effort medium   |
-| `prose`              | `light`    | `sf-light`               | claude-haiku-5-5, effort medium   |
-| `scoped-edit`        | `edit`     | `sf-edit`                | claude-haiku-5-5, effort high     |
-| `multi-file-feature` | `build`    | `sf-build`               | claude-sonnet-5-5, effort xhigh   |
-| `tests`              | `build`    | `sf-build`               | claude-sonnet-5-5, effort xhigh   |
-| `bug-fix`            | `fix`      | `sf-fix`                 | claude-opus-5-5, effort medium    |
-| `review`             | `fix`      | `sf-fix`                 | claude-opus-5-5, effort medium    |
-| `planning`           | `plan`     | `sf-plan`                | claude-opus-5-5, effort high      |
-| `terminal-ci`        | `terminal` | `sf-terminal`            | claude-opus-5-5, effort xhigh     |
+| Task kind            | Tier       | Tier agent (Claude Code) | Shipped candidate for Claude Code (family, effort) |
+| -------------------- | ---------- | ------------------------ | -------------------------------------------------- |
+| `exploration`        | `light`    | `sf-light`               | `haiku`, effort medium                             |
+| `prose`              | `light`    | `sf-light`               | `haiku`, effort medium                             |
+| `scoped-edit`        | `edit`     | `sf-edit`                | `haiku`, effort high                               |
+| `multi-file-feature` | `build`    | `sf-build`               | `sonnet`, effort xhigh                             |
+| `tests`              | `build`    | `sf-build`               | `sonnet`, effort xhigh                             |
+| `bug-fix`            | `fix`      | `sf-fix`                 | `opus`, effort medium                              |
+| `review`             | `fix`      | `sf-fix`                 | `opus`, effort medium                              |
+| `planning`           | `plan`     | `sf-plan`                | `opus`, effort high                                |
+| `terminal-ci`        | `terminal` | `sf-terminal`            | `opus`, effort xhigh                               |
+
+A Claude Code candidate names a **family**, never a version: `haiku`, `sonnet` or `opus` is the latest release of that family that your Claude Code offers, so a new release reaches every delegation
+without a release of this CLI. The routing still measures each version on its own (see [Bounded adjustment](#bounded-adjustment)). What the alias resolves to, on the Anthropic API and on the cloud
+providers, and which settings change it, is in [`sf agents`](/cli/sf-agents#claude-code-a-family-alias-never-a-version). The Codex and Kimi Code candidates are models, and stay pinned.
 
 The table reflects the grid shipped with this release. The grid is versioned and can change, so ask the CLI for the current answer:
 
@@ -92,8 +96,9 @@ refuses `sf agents route --provider kimi`, and skips (and counts) a ledger line 
 ## The tier agents
 
 For each declared coding agent that the grid routes and whose profile declares tier agents, the harness writes one subagent per tier. For Claude Code these are `.claude/agents/sf-<tier>.md`, with the
-model and effort in their frontmatter; for Codex they are `.codex/agents/sf-<tier>.toml`; for Kimi Code they are `.kimi-code/agents/sf-<tier>.md`, which name no model (the call passes the
-[alias the route names](#kimi-code)). Each description lists the task kinds the tier serves, so Claude Code can pick the right agent from its description alone; a Kimi file puts them in `whenToUse`.
+family alias (`model: sonnet`) and the effort in their frontmatter, and a description that says the tier runs the latest release of the family; for Codex they are `.codex/agents/sf-<tier>.toml`; for
+Kimi Code they are `.kimi-code/agents/sf-<tier>.md`, which name no model (the call passes the [alias the route names](#kimi-code)). Each description lists the task kinds the tier serves, so Claude
+Code can pick the right agent from its description alone; a Kimi file puts them in `whenToUse`.
 
 Which agents are routed, which efforts a tier agent can carry, and which folder and format it is written in are not decided by the harness's code: each coding-agent profile declares them in its
 `capabilities` block ([`sf agents`](/cli/sf-agents#the-capability-block-of-a-profile)). A tool whose profile declares no routing has no route and no tier agent, and a command that needs one tells you
@@ -190,15 +195,17 @@ The grid is a prior. The project's own runs correct it, within bounds, and every
   test would keep a kind on a failing tier.
 - **De-escalate.** A kind moves one tier down only after the cheaper tier has 8 successes, no failure among the runs offered to it as a trial, and a lower expected cost of delivering the work,
   failures included. The cost band is 10 %, and a tie goes to the lower p95 duration.
-- **Trial.** The cheaper tier is tried on at most 10 % of the kind's rated runs. A failed trial leaves that tier alone for 14 days.
-- **Floors.** A candidate the grid excludes for a kind (Haiku for terminal and CI work) is never chosen, and the rule holds for the whole family of the model it names.
+- **Trial.** The cheaper tier is tried on at most 10 % of the kind's rated runs. A route that was issued and not recorded yet holds its place in that share until it is recorded or expires, even if
+  another version takes over meanwhile. A failed trial leaves that tier alone for 14 days, and the cooldown follows the version that failed, even when that version leaves and comes back.
+- **Floors.** A candidate the grid excludes for a kind (Haiku for terminal and CI work) is never chosen. The rule names a family (`haiku`) and holds for every version of it, the alias included.
 - **Versions.** The statistics are about the exact version the host says ran. A tier that names a family (`opus`, `sonnet`, `haiku`) starts an empty window each time the version in use changes. The
   version in use changes after 3 runs in a row of one other version, whether it is a version never seen before or one seen before (a rollback): the first version seen is in use from its first run, and
   the new one's window holds its own runs from the first of those 3. One or two runs of another version change nothing, and the failures of the version before are not counted against the one that took
   over, nor an old bad spell against one that comes back. Until the new version has failures of its own, a kind stays where it is: it escalates on 3 failures of that version, and descends only on 8
-  trial successes of it. A run whose host gave no version is kept, counted in no window, and neither counts toward the 3 nor breaks the series. Two versions really used side by side change the version
-  in use from time to time and each change starts a new window, so such a kind mostly holds, and the report shows both versions. A tier that pins a model is not concerned. Moving a tier from a pinned
-  model to its family changes nothing: the runs already recorded stay those of that version, and no trial or adoption follows.
+  trial successes of it. A run whose host gave no version is kept, counted in no window, and neither counts toward the 3 nor breaks the series. Two limits are accepted. Two versions really used side
+  by side, in blocks of three runs or more, change the version in use from time to time and each change starts a new window, so a version that fails often in such a mix may never be acted on and the
+  kind mostly holds; the report shows both versions with their failures. And the failures of a version from before it left do not count when it comes back. A tier that pins a model is not concerned.
+  Moving a tier from a pinned model to its family changes nothing: the runs already recorded stay those of that version, and no trial or adoption follows.
 
 A move is local to the clone and never committed. Two commands act on it:
 

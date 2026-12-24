@@ -434,18 +434,17 @@ export interface TrialOffer {
   direction: 'down' | 'up'
 }
 
-/** Routes issued for a kind and not echoed by a run yet: each will become a run, and a trial among them holds its share. */
-function pendingRoutes(ctx: AdjustContext, kind: TaskKind, provider: RoutingProvider, takeovers: readonly (Takeover | undefined)[]): LedgerRoute[] {
+/**
+ * Routes issued for a kind and not echoed by a run yet: each will become a run, and a trial among them holds its share until it expires,
+ * **whatever version is in use** (#1516). A route issued before a version took over is still pending, and the run that echoes it will happen
+ * after the takeover, in the window of the version then in use: leaving it out of the share would offer one more trial than the cap for each
+ * takeover. Only the runs from before a takeover are left out of the share, as they are left out of every statistic of the new version.
+ */
+function pendingRoutes(ctx: AdjustContext, kind: TaskKind, provider: RoutingProvider): LedgerRoute[] {
   const boundary = ctx.local.boundaries[kind]?.[provider]
   const now = ctx.now.toISOString()
   return (ctx.routes ?? []).filter(
-    (route) =>
-      route.taskKind === kind &&
-      route.provider === provider &&
-      route.consumedBy === null &&
-      route.expiresAt > now &&
-      (boundary === undefined || route.at > boundary) &&
-      takeovers.every((start) => start === undefined || route.at >= start.at)
+    (route) => route.taskKind === kind && route.provider === provider && route.consumedBy === null && route.expiresAt > now && (boundary === undefined || route.at > boundary)
   )
 }
 
@@ -461,9 +460,10 @@ function pendingRoutes(ctx: AdjustContext, kind: TaskKind, provider: RoutingProv
  * - not again for the cooldown after a trial of that tier failed, and not once it has proven itself (the
  *   adjustment moves the kind then).
  *
- * The evidence of a version in use starts where it took over (#1517): the routed tier's window, the trials of the rung and the cooldown of its
- * failures, and the share of trials all ignore the runs before the takeover of the version they are about, as they ignore the runs before the
- * evidence boundary of a move.
+ * The evidence of a version in use starts where it took over (#1517): the routed tier's window, the trials of the rung and the share of trials
+ * ignore the runs before the takeover of the version they are about, as they ignore the runs before the evidence boundary of a move. Two things
+ * do not start there (#1516): the **cooldown** of a failed trial follows the version that failed, however its window was cut since, and a **route
+ * issued and not yet recorded** holds its share until it expires, across a takeover.
  */
 export function selectTrial(kind: TaskKind, provider: RoutingProvider, ctx: AdjustContext): TrialOffer | undefined {
   const route = resolveRoute(kind, provider, ctx.shared, autoKindsFor(ctx.local, provider))
@@ -478,8 +478,11 @@ export function selectTrial(kind: TaskKind, provider: RoutingProvider, ctx: Adju
       const history = stats(ctx, kind, provider, rung, { fresh: false })
       if (history.durationP95Ms !== null && history.durationP95Ms > policy.maxDurationMs) return false
     }
+    // The cooldown follows the version that failed, not the window (#1516): a version that left and came back is still the one that failed, and
+    // the 14 days run from its failure whatever happened to the version in use in between. It is the candidate that is read (`rung.id`: this
+    // version at this effort), so a failure of another version never holds this one back.
     const failedRecently = kindRuns(ctx, kind, provider).some(
-      (run) => run.decisive && run.trial && run.effectiveOutcome !== 'success' && Date.parse(run.at) >= cutoff && notBefore(run, rung.since) && runCandidateId(run, ctx.shared) === rung.id
+      (run) => run.decisive && run.trial && run.effectiveOutcome !== 'success' && Date.parse(run.at) >= cutoff && runCandidateId(run, ctx.shared) === rung.id
     )
     if (failedRecently) return false
     return !proven(policy, stats(ctx, kind, provider, rung, { fresh: true, trialOnly: true }))
@@ -497,7 +500,7 @@ export function selectTrial(kind: TaskKind, provider: RoutingProvider, ctx: Adju
   const boundary = ctx.local.boundaries[kind]?.[provider]
   const takeovers = [here.since, pick.rung.since]
   const since = kindRuns(ctx, kind, provider).filter((run) => run.decisive && (boundary === undefined || run.at > boundary) && takeovers.every((start) => notBefore(run, start)))
-  const pending = pendingRoutes(ctx, kind, provider, takeovers)
+  const pending = pendingRoutes(ctx, kind, provider)
   const trials = since.filter((run) => run.trial).length + pending.filter((entry) => entry.trial).length
   const total = since.length + pending.length
   // Whole numbers on both sides: a share that is exactly reached must not be refused by a rounding error.

@@ -14,7 +14,8 @@ import { resolveLedgerDir } from '../harness/delegation-ledger'
 import { guardStanding, type GuardProbe, type GuardState } from '../harness/guard-hook'
 import { DEFAULT_SHELL_SHAPE, recordedShellShape } from '../harness/shell-guard-mode'
 import type { ShellShapeMode } from '../harness/tool-call-guard'
-import { ROUTING_GRID_VERSION, type RoutingOverrides } from '../harness/routing-grid'
+import { isFamilyAlias } from '../harness/model-versions'
+import { isRoutingProvider, ROUTING_GRID_VERSION, shipsFamilyAliases, type RoutingOverrides } from '../harness/routing-grid'
 import { emptyLocalRouting, listLocalAdjustments, listLocalHolds, readLocalRouting } from '../harness/routing-local'
 import { type LocalCiGateResult, resolveLocalCiGate } from '../local-ci-gate'
 import { readMoltenCiJobs } from '../molten-pipeline'
@@ -148,7 +149,11 @@ export interface StatusTierAgent {
 /** What `modules.harness.routing` replaces in the shipped grid (#933): the kinds sent to another tier, and the tiers given other candidates. */
 export interface StatusRoutingOverrides {
   kinds: { kind: string; tier: string }[]
-  tiers: { tier: string; providers: string[] }[]
+  /**
+   * `pinned` (#1516): the coding agents whose candidate for the tier names a full model id where the shipped grid names a family alias, so the tier
+   * runs that version and not the latest release of the family. Absent when the project pins nothing.
+   */
+  tiers: { tier: string; providers: string[]; pinned?: { provider: string; model: string }[] }[]
 }
 
 /**
@@ -468,7 +473,18 @@ const isRecord = (value: unknown): value is Record<string, unknown> => typeof va
 /** The kinds and tiers `modules.harness.routing` replaces. A malformed entry is skipped here: the render reports it as an issue. */
 function routingOverrides(routing: RoutingOverrides | undefined): StatusRoutingOverrides {
   const kinds = isRecord(routing?.kinds) ? Object.entries(routing.kinds).flatMap(([kind, entry]) => (isRecord(entry) && typeof entry.tier === 'string' ? [{ kind, tier: entry.tier }] : [])) : []
-  const tiers = isRecord(routing?.tiers) ? Object.entries(routing.tiers).map(([tier, candidates]) => ({ tier, providers: isRecord(candidates) ? Object.keys(candidates) : [] })) : []
+  const tiers = isRecord(routing?.tiers)
+    ? Object.entries(routing.tiers).map(([tier, candidates]) => {
+        const declared: Record<string, unknown> = isRecord(candidates) ? candidates : {}
+        const providers = Object.keys(declared)
+        const pinned = providers.flatMap((provider) => {
+          const candidate = declared[provider]
+          const model = isRecord(candidate) ? candidate.model : undefined
+          return typeof model === 'string' && isRoutingProvider(provider) && shipsFamilyAliases(provider) && !isFamilyAlias(model) ? [{ provider, model }] : []
+        })
+        return { tier, providers, ...(pinned.length ? { pinned } : {}) }
+      })
+    : []
   return { kinds, tiers }
 }
 

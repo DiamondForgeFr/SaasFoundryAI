@@ -1,7 +1,7 @@
 ---
 name: sf-plan
-description: "SaaSFoundry plan tier: claude-opus-5-5 at high effort. Use for planning (planning a ticket, a design or an approach). Do not use for exploration, prose (use sf-light); scoped-edit (use sf-edit); bug-fix, review (use sf-fix); multi-file-feature, tests (use sf-build); terminal-ci (use sf-terminal)."
-model: claude-opus-5-5
+description: "SaaSFoundry plan tier: the latest release of the opus family at high effort. Use for planning (planning a ticket, a design or an approach). Do not use for exploration, prose (use sf-light); scoped-edit (use sf-edit); bug-fix, review (use sf-fix); multi-file-feature, tests (use sf-build); terminal-ci (use sf-terminal)."
+model: opus
 effort: high
 ---
 

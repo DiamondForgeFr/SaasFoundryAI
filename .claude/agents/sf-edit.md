@@ -1,7 +1,7 @@
 ---
 name: sf-edit
-description: "SaaSFoundry edit tier: claude-haiku-5-5 at high effort. Use for scoped-edit (a small change confined to one or two files). Do not use for exploration, prose (use sf-light); bug-fix, review (use sf-fix); multi-file-feature, tests (use sf-build); planning (use sf-plan); terminal-ci (use sf-terminal)."
-model: claude-haiku-5-5
+description: "SaaSFoundry edit tier: the latest release of the haiku family at high effort. Use for scoped-edit (a small change confined to one or two files). Do not use for exploration, prose (use sf-light); bug-fix, review (use sf-fix); multi-file-feature, tests (use sf-build); planning (use sf-plan); terminal-ci (use sf-terminal)."
+model: haiku
 effort: high
 ---
 

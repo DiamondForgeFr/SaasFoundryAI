@@ -7,11 +7,12 @@ import { autoKindsFor, emptyLocalRouting, type LocalLadderEntry, type LocalRouti
 import { routeRetry, type RoutingState } from '../../../harness/routing-runtime'
 
 import { history, one, pending, runs, sequence, type RunSpec } from '../../helpers/ledger-runs'
+import { PINNED } from '../../helpers/pinned-grid'
 
 /**
- * The shipped grid still pins exact versions (#1516 changes that). These specs inject what it will say once it names the family of each
- * tier, as a project's own tiers, and hold the two to one behaviour: nothing is measured twice, nothing starts over, nothing is tried
- * as new because a tier now says `sonnet` where it said `claude-sonnet-5-5` (NFR-AEX-008).
+ * The shipped grid names the family of each Claude Code tier since #1516 (`ALIASES` below says it out loud, as a project's own tiers).
+ * `PINNED` is what it named before, an exact version per tier. These specs hold the two to one behaviour: nothing is measured twice,
+ * nothing starts over, nothing is tried as new because a tier now says `sonnet` where it said `claude-sonnet-5-5` (NFR-AEX-008).
  */
 const ALIASES: RoutingOverrides = {
   tiers: {
@@ -31,8 +32,8 @@ function context(all: LedgerRun[], overrides: { shared?: RoutingOverrides; local
   return { shared: overrides.shared, local: overrides.local ?? emptyLocalRouting(), policy: resolveAdjustPolicy(undefined), runs: all, routes: overrides.routes ?? [], now: overrides.now ?? NOW }
 }
 
-/** The first look at the ladder has happened under the grid that pins exact versions: its memory names them. */
-const known = (): LocalRouting => reconcileLadders(emptyLocalRouting(), undefined, new Date('2026-09-01T00:00:00.000Z'))
+/** The first look at the ladder has happened under the grid that pinned exact versions: its memory names them. */
+const known = (): LocalRouting => reconcileLadders(emptyLocalRouting(), PINNED, new Date('2026-09-01T00:00:00.000Z'))
 
 /** A run whose host named no version: it is stored under the alias, or the mark says nothing was reported. */
 const unknown = (spec: RunSpec = {}): LedgerRun => {
@@ -95,7 +96,9 @@ describe('statistics by version (#1517, FR-AEX-017)', () => {
 
     it('keeps measuring the version it was on while a tier pins it: a pinned id is its own candidate, as it was', () => {
       const next = history(failing(), runs(3, B))
-      expect(evaluateKind('multi-file-feature', 'claude-code', context(next))).toMatchObject({ action: 'escalate' })
+      expect(evaluateKind('multi-file-feature', 'claude-code', context(next, { shared: PINNED }))).toMatchObject({ action: 'escalate' })
+      // The same runs under the family alias: the new version took over, and its three healthy runs are all its window holds
+      expect(evaluateKind('multi-file-feature', 'claude-code', context(next))).toMatchObject({ action: 'hold' })
     })
 
     it('does not come back to the old window on one or two runs of the old version: the failures of the version in use stay seen', () => {
@@ -172,19 +175,42 @@ describe('statistics by version (#1517, FR-AEX-017)', () => {
       expect(selectTrial('multi-file-feature', 'claude-code', context(newer, { shared: ALIASES }))).toMatchObject({ tier: 'edit', direction: 'down' })
     })
 
-    it('does not read the cooldown of a trial a version failed before it left, once it is back', () => {
+    // Ticket #1516, comment 2, point 2: the cooldown belongs to the version that failed, not to the window of the version in use
+    it('keeps the cooldown of a trial a version failed with that version when it leaves and comes back', () => {
       const failed = timed('f', { tier: 'edit', trial: true, model: 'claude-haiku-5-5' }, -9)
       const gone = timed('sss', { tier: 'edit', model: 'claude-haiku-5-6' }, -6)
       const traffic = (offsetDays: number): LedgerRun[] => timed('ssssssssss', {}, offsetDays)
       const base = history(runs(60), failed, gone, traffic(-5))
+      const trial = (all: LedgerRun[], now?: Date) => selectTrial('multi-file-feature', 'claude-code', context(all, { shared: ALIASES, now }))
       // While the other version is in use its own cooldown is the only one to read, and the old version is not the rung
-      expect(selectTrial('multi-file-feature', 'claude-code', context(base, { shared: ALIASES }))).toMatchObject({ tier: 'edit', direction: 'down' })
-      // The version of the failure is back: the failure is nine days old, inside the 14 days, and it is from before its takeover
+      expect(trial(base)).toMatchObject({ tier: 'edit', direction: 'down' })
+      // The version of the failure is back: the failure is nine days old, inside the 14 days, and it is still its failure
       const back = history(base, timed('sss', { tier: 'edit', model: 'claude-haiku-5-5' }, -1), traffic(-0.5))
-      expect(selectTrial('multi-file-feature', 'claude-code', context(back, { shared: ALIASES }))).toMatchObject({ tier: 'edit', direction: 'down' })
+      expect(trial(back)).toBeUndefined()
+      // Fourteen days after the failure the cooldown is over, the share of the window being what it was
+      expect(trial(back, new Date(day(6)))).toMatchObject({ tier: 'edit', direction: 'down' })
       // Without the takeover, the same failure still holds back the version that was never left: it was in use throughout
       const kept = history(runs(60), failed, timed('sss', { tier: 'edit', model: 'claude-haiku-5-5' }, -6), traffic(-5))
-      expect(selectTrial('multi-file-feature', 'claude-code', context(kept, { shared: ALIASES }))).toBeUndefined()
+      expect(trial(kept)).toBeUndefined()
+    })
+
+    it('holds a version that failed a trial back for 14 days across a takeover that comes and goes, and never holds another version back for it', () => {
+      const failed = timed('f', { tier: 'edit', trial: true, model: 'claude-haiku-5-5' }, -9)
+      const traffic = (offsetDays: number): LedgerRun[] => timed('ssssssssss', {}, offsetDays)
+      // Two round trips of the other version: each time the old one comes back, the cooldown it earned is still there
+      const trips = history(
+        runs(60),
+        failed,
+        timed('sss', { tier: 'edit', model: 'claude-haiku-5-6' }, -7),
+        timed('sss', { tier: 'edit', model: 'claude-haiku-5-5' }, -5),
+        timed('sss', { tier: 'edit', model: 'claude-haiku-5-6' }, -3),
+        timed('sss', { tier: 'edit', model: 'claude-haiku-5-5' }, -1),
+        traffic(-0.5)
+      )
+      expect(selectTrial('multi-file-feature', 'claude-code', context(trips, { shared: ALIASES }))).toBeUndefined()
+      // The version that is in use meanwhile was never held back by it
+      const away = history(runs(60), failed, timed('sss', { tier: 'edit', model: 'claude-haiku-5-6' }, -7), traffic(-5))
+      expect(selectTrial('multi-file-feature', 'claude-code', context(away, { shared: ALIASES }))).toMatchObject({ tier: 'edit', direction: 'down' })
     })
 
     it('counts the share of trials from the takeover: a version that just took over has no traffic behind it yet', () => {
@@ -196,14 +222,19 @@ describe('statistics by version (#1517, FR-AEX-017)', () => {
       expect(trial(history(runs(30, A), runs(9, B)))).toMatchObject({ tier: 'edit', direction: 'down' })
     })
 
-    it('counts a trial route that is not echoed yet in the share only from the takeover too', () => {
+    // Ticket #1516, comment 2, point 1: a route nobody has recorded yet holds its place in the share until it expires, whatever version is in use
+    it('keeps a trial route that is not echoed yet in the share until it expires, across a takeover of the version in use', () => {
       const ledger = history(runs(30, A), timed('sssssssss', B, -1))
       const trial = (routes: AdjustContext['routes']) => selectTrial('multi-file-feature', 'claude-code', context(ledger, { shared: ALIASES, routes }))
       expect(trial([])).toMatchObject({ tier: 'edit', direction: 'down' })
-      // Reserved before the version took over: it belongs to the window of the version before
-      expect(trial([pending({ trial: true, now: new Date(day(-3)) })])).toMatchObject({ tier: 'edit', direction: 'down' })
-      // Reserved since: it will become a run of this window, and a trial of it
+      // Reserved before the version took over: the run that echoes it will be a run of the version then in use, so it holds its place
+      expect(trial([pending({ trial: true, now: new Date(day(-3)) })])).toBeUndefined()
+      // Reserved since: the same
       expect(trial([pending({ trial: true, now: new Date(day(-0.5)) })])).toBeUndefined()
+      // It stops holding it when it expires: seven days after it was issued, so one issued eight days ago holds nothing
+      expect(trial([pending({ trial: true, now: new Date(day(-8)) })])).toMatchObject({ tier: 'edit', direction: 'down' })
+      // And when a run has recorded it: it is a run of the window, no longer a reservation
+      expect(trial([{ ...pending({ trial: true, now: new Date(day(-3)) }), consumedBy: 'a-run' }])).toMatchObject({ tier: 'edit', direction: 'down' })
     })
 
     it('reads the later of the evidence boundary of a move and the takeover, never a run before either', () => {
@@ -311,14 +342,17 @@ describe('statistics by version (#1517, FR-AEX-017)', () => {
 
     it('does not count a marked run under the pinned id it was stored with either', () => {
       const marked = Array.from({ length: 10 }, () => unknown({ outcome: 'fail' }))
-      expect(evaluateKind('multi-file-feature', 'claude-code', context(marked))).toMatchObject({ action: 'hold', hold: 'no-evidence' })
+      expect(evaluateKind('multi-file-feature', 'claude-code', context(marked, { shared: PINNED }))).toMatchObject({ action: 'hold', hold: 'no-evidence' })
       expect(evaluateKind('multi-file-feature', 'claude-code', context(marked, { shared: ALIASES }))).toMatchObject({ action: 'hold', hold: 'no-evidence' })
     })
 
     // Lines written before the capture mapped cloud ids hold the raw form: an update of the CLI, or the switch of the grid, must not move a kind by itself
     describe('a line that holds a raw cloud id is read as version unknown, under both grids', () => {
       const raw = { model: 'us.anthropic.claude-sonnet-5-5-v1:0' }
-      const both = (all: LedgerRun[]) => [evaluateKind('multi-file-feature', 'claude-code', context(all)), evaluateKind('multi-file-feature', 'claude-code', context(all, { shared: ALIASES }))]
+      const both = (all: LedgerRun[]) => [
+        evaluateKind('multi-file-feature', 'claude-code', context(all, { shared: PINNED })),
+        evaluateKind('multi-file-feature', 'claude-code', context(all, { shared: ALIASES }))
+      ]
 
       it('moves nothing on ten failures of it, whether the tier pins an id or names its family', () => {
         for (const decision of both(sequence('sssssssfff', raw))) expect(decision).toMatchObject({ action: 'hold', hold: 'no-evidence' })
@@ -359,7 +393,7 @@ describe('statistics by version (#1517, FR-AEX-017)', () => {
 
     it.each(scenarios)('decides what it decided with the pinned ids: %s', (_, build) => {
       const all = build()
-      const pinned = adjustRouting(context(all, { local: known() }))
+      const pinned = adjustRouting(context(all, { shared: PINNED, local: known() }))
       const alias = adjustRouting(context(all, { shared: ALIASES, local: known() }))
       expect(alias.decisions.map(shape)).toEqual(pinned.decisions.map(shape))
       expect(alias.moved).toBe(pinned.moved)
@@ -386,7 +420,7 @@ describe('statistics by version (#1517, FR-AEX-017)', () => {
         const first = adjustRouting(context(all, { shared, local: known() }))
         return { first, second: adjustRouting({ ...context(all, { shared, local: first.local }), now: new Date(NOW.getTime() + 60_000) }) }
       }
-      const pinned = pass(undefined)
+      const pinned = pass(PINNED)
       const alias = pass(ALIASES)
       expect(alias.first.decisions[0]).toMatchObject({ action: 'deescalate', from: 'build', to: 'edit' })
       expect(alias.second.moved).toBe(false)
@@ -402,7 +436,7 @@ describe('statistics by version (#1517, FR-AEX-017)', () => {
 
     it('reserves no trial: the family name is no new candidate to try', () => {
       const offer = (shared?: RoutingOverrides, local = known()) => selectTrial('multi-file-feature', 'claude-code', context(runs(9), { shared, local }))
-      expect(offer(undefined)).toMatchObject({ tier: 'edit', effectiveTier: 'build', direction: 'down' })
+      expect(offer(PINNED)).toMatchObject({ tier: 'edit', effectiveTier: 'build', direction: 'down' })
       expect(offer(ALIASES)).toMatchObject({ tier: 'edit', effectiveTier: 'build', direction: 'down' })
       // Nor once the adjustment looked at the ladder under the aliases
       expect(offer(ALIASES, reconcileLadders(known(), ALIASES, NOW))).toMatchObject({ tier: 'edit', effectiveTier: 'build', direction: 'down' })
@@ -436,7 +470,7 @@ describe('statistics by version (#1517, FR-AEX-017)', () => {
     })
 
     it('honours a move recorded before the alias, and its boundary of evidence', () => {
-      const moved = adjustRouting(context(sequence('sssssssfff')))
+      const moved = adjustRouting(context(sequence('sssssssfff'), { shared: PINNED }))
       expect(resolveRoute('multi-file-feature', 'claude-code', ALIASES, autoKindsFor(moved.local, 'claude-code'))).toMatchObject({ tier: 'fix' })
       // The three runs after the move are fewer than a trial needs: the history before the boundary counts for nothing
       const after = { ...context(runs(3), { shared: ALIASES, local: moved.local }), now: new Date(NOW.getTime() + 86_400_000) }
@@ -447,7 +481,7 @@ describe('statistics by version (#1517, FR-AEX-017)', () => {
       const onFix = Array.from({ length: 10 }, (_, index) => one({ tier: 'fix', cost: '4.00000000', at: at(index) }))
       const onBuild = Array.from({ length: 8 }, (_, index) => one({ tier: 'build', trial: true, cost: '0.50000000', at: at(20 + index) }))
       const down = (shared?: RoutingOverrides) => adjustRouting({ ...context(history(sequence('sssssssfff'), onFix, onBuild), { shared, local: moved.local }), now: later })
-      expect(down(ALIASES).decisions.map(shape)).toEqual(down(undefined).decisions.map(shape))
+      expect(down(ALIASES).decisions.map(shape)).toEqual(down(PINNED).decisions.map(shape))
       expect(down(ALIASES).decisions[0]).toMatchObject({ action: 'deescalate', from: 'fix', to: 'build' })
       expect(moves(down(ALIASES).local)).toEqual({})
     })
@@ -461,7 +495,7 @@ describe('statistics by version (#1517, FR-AEX-017)', () => {
         local: emptyLocalRouting()
       })
       const retried = { id: 'earlier', tier: 'build', provider: 'claude-code' as const, kind: 'multi-file-feature' as const }
-      const pinned = routeRetry(state(undefined), 'multi-file-feature', 'claude-code', retried)
+      const pinned = routeRetry(state(PINNED), 'multi-file-feature', 'claude-code', retried)
       const alias = routeRetry(state(ALIASES), 'multi-file-feature', 'claude-code', retried)
       expect(alias).toMatchObject({ tier: 'fix', trial: false, retry: { of: 'earlier', from: 'build' } })
       expect(alias.tier).toBe(pinned.tier)
@@ -473,7 +507,7 @@ describe('statistics by version (#1517, FR-AEX-017)', () => {
     it('keeps the rungs of every kind and agent the grid kept when a tier names its family', () => {
       for (const kind of TASK_KINDS) {
         for (const provider of ROUTING_PROVIDERS) {
-          const pinned = ladderRungs(kind, provider, undefined).map((rung) => rung.tier)
+          const pinned = ladderRungs(kind, provider, PINNED).map((rung) => rung.tier)
           expect({ kind, provider, tiers: ladderRungs(kind, provider, ALIASES).map((rung) => rung.tier) }).toEqual({ kind, provider, tiers: pinned })
         }
       }

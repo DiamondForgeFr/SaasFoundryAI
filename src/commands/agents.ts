@@ -124,7 +124,9 @@ async function routeTask(options: AgentCommandOptions): Promise<void> {
     const label = route.trial ? `${route.source}, trial` : route.source
     const id = route.routeId ? ` route=${route.routeId}` : ''
     const alias = route.alias ? `, alias ${route.alias}` : ''
-    process.stdout.write(`${route.kind} → ${route.tier} (${label}) ${route.provider}: ${route.candidate.model}, effort ${route.candidate.effort}${alias} — ${evidence}${id}\n`)
+    // A family alias (`opus`) is the latest release the host offers: the version its last run resolved to is said when this clone's ledger knows one (#1516).
+    const ran = route.lastVersion ? ` (last run on ${route.lastVersion})` : ''
+    process.stdout.write(`${route.kind} → ${route.tier} (${label}) ${route.provider}: ${route.candidate.model}${ran}, effort ${route.candidate.effort}${alias} — ${evidence}${id}\n`)
     if (route.excluded)
       process.stderr.write(`Warning: ${route.provider} ${route.candidate.model} (${route.candidate.effort}) is on the exclusion list for ${route.kind}: public scores collapse there.\n`)
   }

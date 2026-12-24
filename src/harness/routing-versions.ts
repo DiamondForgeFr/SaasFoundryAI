@@ -61,7 +61,8 @@ export function runCandidateId(run: Pick<LedgerRun, 'candidate' | 'evidenceRefs'
 
 /**
  * Where the window of a version in use starts: the first of the runs that put it in use. A run before it, whatever version it ran, is not read by
- * any statistic of that version: not the window of an escalation, not a trial, not the cooldown of a failed trial, not the share of trials.
+ * any statistic of that version: not the window of an escalation, not a trial, not the share of trials. Two readings do not start here (#1516): the
+ * cooldown of a failed trial follows the version that failed, and a route issued and not yet recorded holds its share until it expires.
  */
 export interface Takeover {
   at: string
@@ -195,6 +196,26 @@ class LedgerVersions implements VersionResolver {
     }
     return this.latest
   }
+}
+
+/**
+ * The version the last run of a family alias resolved to, for what `sf agents route` says next to the alias (#1516): the run recorded by a host
+ * hook that came last, of a coding agent, whose version the host reported and the catalogue (or the alias of its tier) puts in the family. It is
+ * information, never a statistic: it is not the version in use (that one changes after three runs in a row, `currentOf`), a run no route attributed
+ * counts, and a run with no version, recorded by hand or replaced by a later stop of its agent does not. Undefined when the ledger knows none.
+ */
+export function lastRunVersion(runs: readonly LedgerRun[], shared: RoutingOverrides | undefined, provider: RoutingProvider, family: string): string | undefined {
+  const tierFamilies = new Map<string, string | undefined>()
+  let last: { run: LedgerRun; version: string } | undefined
+  for (const run of runs) {
+    if (run.provider !== provider || run.host === 'manual' || run.superseded) continue
+    const version = runVersion(run, shared)
+    if (!version) continue
+    if (!tierFamilies.has(run.tier)) tierFamilies.set(run.tier, familyOf(resolveTierCandidate(run.tier, run.provider, shared)?.model))
+    if ((familyOf(version) ?? tierFamilies.get(run.tier)) !== family) continue
+    if (!last || later(run, last.run)) last = { run, version }
+  }
+  return last?.version
 }
 
 const resolvers = new WeakMap<readonly LedgerRun[], WeakMap<object, VersionResolver>>()

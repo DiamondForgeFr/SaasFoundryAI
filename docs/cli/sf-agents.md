@@ -408,13 +408,73 @@ Kimi Code is routed by its profile and the grid (`routing: { vendor: "moonshot",
 A CLI older than this release does not know `kimi` as a routed agent: it refuses `sf agents route --provider kimi` and `sf agents outcome record --provider kimi`, and reads a ledger line whose
 provider is `kimi` as an invalid line, which it skips and counts. Upgrade the CLI of every clone that shares a ledger before recording Kimi delegations in it.
 
+### Claude Code: a family alias, never a version
+
+The shipped candidates of Claude Code name a **family alias**, `haiku`, `sonnet` or `opus`, and never a version. Its tier agents carry `model: sonnet` (and so on), their description says that the tier
+runs the latest release of the family, and `sf agents route` prints the alias:
+
+```text
+multi-file-feature → build (shipped) claude-code: sonnet, effort xhigh — measured: CursorBench 4.0, score 53.1, $2.81 per task
+# once a run of that family is in the ledger of the clone, the version it ran is said next to the alias:
+multi-file-feature → build (shipped) claude-code: sonnet (last run on claude-sonnet-5-6), effort xhigh — …
+```
+
+A new release of a family reaches every delegation the day the developer's Claude Code offers it, with no release of this CLI. The version in that parenthesis is read from the ledger (the last run of
+the coding agent, recorded by a hook, whose host reported a version of the family), never from the grid: `--json` carries it as the optional `lastVersion` of the route (additive, so `routeVersion`
+stays 2), and a route says nothing of a version while no run has resolved the family. The grid, the tier agents and every instruction the harness writes for Claude Code name no version. Codex and Kimi
+Code are unchanged: their candidates stay pinned models, and so do their tier agents and the Kimi alias pool.
+
+**What the alias does in an agent file.** This comes from Claude Code's own documentation ([Choose a model](https://code.claude.com/docs/en/sub-agents#choose-a-model) and
+[Model configuration](https://code.claude.com/docs/en/model-config), read on 2026-12-24); it is theirs to change, so read them for the current answer:
+
+- **On the Anthropic API**, `opus` resolves to Opus 5.6, `sonnet` to Sonnet 5.6 and `haiku` to Haiku 5.5 (Claude Code 2.1.354 or later for the 5.6 versions). **On Amazon Bedrock, Google Cloud's Agent
+  Platform and Microsoft Foundry**, `opus` and `sonnet` resolve to the same two and `haiku` to **Haiku 4.5, an earlier release**. Claude Code's page lists the cases where an alias gives an earlier
+  version: Amazon Bedrock on Mantle or in a region that keeps an older version, an organisation that has not allowed the listed version, and fast mode on a saved `opus` alias.
+- **Order of a subagent's model.** The per-invocation `model` parameter of the `Agent` tool, then the `model` field of the agent file, then `CLAUDE_CODE_SUBAGENT_MODEL`, then the model of the
+  conversation. So the delegation of a tier agent runs the alias of its file unless the session passes a model itself.
+- **A family alias follows the session.** When the model of the conversation is of the same family, a subagent with `model: opus` runs that exact version: a session on Opus 4.7 runs `sf-plan` on Opus
+  4.7. Where Claude Code cannot tell the family of the session's model (an Amazon Bedrock ARN it cannot look up), the `opus` alias takes the version `ANTHROPIC_DEFAULT_OPUS_MODEL` names. A full model
+  ID in the `model` field is the way to run another version: a project override that names one **pins** the tier (below).
+- **What changes an alias.** `ANTHROPIC_DEFAULT_OPUS_MODEL`, `ANTHROPIC_DEFAULT_SONNET_MODEL` and `ANTHROPIC_DEFAULT_HAIKU_MODEL` set the model each alias resolves to, and Claude Code recommends
+  pinning them before a rollout on a cloud provider. `CLAUDE_CODE_SUBAGENT_MODEL` is the default for a subagent that has no model of its own; with `CLAUDE_CODE_SUBAGENT_MODEL_FORCE=1` Claude Code
+  ignores the `model` field of **every** subagent definition, so every tier agent runs that one model (the routing then measures one model under six tier names). An `availableModels` allowlist in the
+  settings of an organisation replaces a blocked family alias by the newest permitted version of the family, `deniedModels` blocks a version, and `modelOverrides` maps a version to a provider's own
+  ID. A provider can also lag the newest release: without a pin, an alias resolves to the default of that provider, which the model of the account may not have enabled yet, and Claude Code then falls
+  back to an earlier version (Amazon Bedrock and Agent Platform after a startup check, Microsoft Foundry with an older model or a failed request).
+- **An effort the model lacks.** Claude Code falls back to the highest effort the model supports at or below the one the file says (`xhigh` runs as `high` on a model that has no `xhigh`), and a model
+  that is not in its table, Haiku 4.5 for one, supports no effort at all.
+
+**A user on an older cloud version gets the earlier release the alias points to there**, not an error: the tier runs, at the effort that model supports, and the ledger records the version that ran.
+That version is a version of its own for the routing: it starts its own window after 3 runs in a row (see [the version in use](#the-adjustment)), the failures of the release before are not counted
+against it, and its runs are in the report next to the others. Its cost is the price the catalogue lists for that exact version, and an unlisted version is **unpriced** until a CLI lists it or the
+project declares its price in `modules.harness.routing.adjust.prices`: its runs count for reliability and not for cost, so a descent that needs a cost holds (`unpriced`). When the host reports no
+version at all, the run is version unknown and is counted in no window.
+
+**What the switch moves: nothing.** On the same ledger, a CLI that names the families makes the same decisions, trials, adoptions and log as one that pins the versions of the grid before it. A run
+recorded under `claude-sonnet-5-5` is a run of that version of the Sonnet family, so the tier that now says `sonnet` reads the window those runs already fill; the memory of the ladder is read by
+family and left as it is, and the moves, holds and boundaries kept in `routing.json` name tiers and times, so they keep working. The first run that resolves to a new release (Opus 5.6 where the grid
+pinned Opus 5.5) is an odd run until it has company, and starts a window of its own only at its third run in a row.
+
+**A pinned tier.** A project override in `modules.harness.routing.tiers` that names a full model id (`"model": "claude-opus-5-5"`) instead of a family pins that tier: the tier agent carries the id and
+runs that version. `sf status` says so, `tier plan for claude-code (pinned to claude-opus-5-5)`, so a session knows the route is not the latest release. Pinning stays the developer's decision, and the
+automatic adjustment never writes one.
+
+**The floors hold by family.** A rule of the grid names a family (`haiku`) and applies to every version of it, an alias included: Haiku stays off `terminal-ci` whether a tier names `haiku`, a
+catalogued version of it, or a model whose name plainly says it is a Haiku. A rule an older CLI wrote for one version (`claude-haiku-5-5`) keeps its whole family off the same kinds.
+
+**What `sf update` does.** The tier agents of Claude Code are the same files at the same paths with another text, so `sf update` and `sf agents refresh` rewrite an untouched one with the alias and
+leave an edited one beside a `.saasfoundry.new` sidecar, like every tier agent. The manifest does not change shape and the deposited file set does not change, so there is **no manifest migration and
+no module migration**: `harness.currentVersion` stays where it was. The local state (the ledger, `routing.json`) is read, never rewritten. A CLI one version behind still reads the project: the ledger
+lines and the memory of the ladder are the same, and it takes a tier agent that names the alias for one that differs from its own grid, so its `sf status` warns that it is outdated until the CLI is
+updated.
+
 ### Tier agents
 
 The harness turns the grid into one subagent per tier for each declared coding agent the grid routes and whose profile declares tier agents, so a delegation can pick a cheaper tier by name:
 
 | Agent         | File                             | Model and effort                                                                                  |
 | ------------- | -------------------------------- | ------------------------------------------------------------------------------------------------- |
-| `claude-code` | `.claude/agents/sf-<tier>.md`    | `model` and `effort` frontmatter                                                                  |
+| `claude-code` | `.claude/agents/sf-<tier>.md`    | `model` (a family alias) and `effort` frontmatter                                                 |
 | `codex`       | `.codex/agents/sf-<tier>.toml`   | `model` and `model_reasoning_effort`                                                              |
 | `kimi`        | `.kimi-code/agents/sf-<tier>.md` | None in the file: the call passes the alias `sf agents route` names (see [Kimi Code](#kimi-code)) |
 
@@ -572,7 +632,7 @@ What a delegate says about itself is not believed. The session issues the truth 
 
 ```bash
 sf agents route --task multi-file-feature --provider claude-code --ticket 1035 --complexity complex --nature user-facing --record
-# multi-file-feature → build (shipped) claude-code: claude-sonnet-5-5, effort xhigh — … route=0a1b2c3d4e5f60718293
+# multi-file-feature → build (shipped) claude-code: sonnet, effort xhigh — … route=0a1b2c3d4e5f60718293
 ```
 
 `--record` writes a **route record** in the ledger (the kind, the tier, whether it is a trial, the ticket, the complexity and the nature) and prints its id (`routeId` in `--json`, `routeVersion: 2`).
@@ -734,18 +794,22 @@ prints the decisions. Only **decisive** runs count: rated, and recorded by a hos
 - **Window.** The last 20 rated runs of a candidate. Statistics follow the candidate (model and effort), not the tier name, and the candidate is a **version**: the window of a tier is the runs of the
   version in use, at the tier's effort, **since it took over** (see "The version in use" below). A tier that pins a model is that model, as before. A tier that names a family (`opus`, `sonnet`,
   `haiku`) runs whatever version the host resolves it to, so a version that takes over **starts with an empty window**: the failures of the version before are not counted against it, and escalation,
-  de-escalation, trials, the cooldown of a failed trial and the share of trials read only that window, never a run from before the takeover. A run with no version is in no window. The family of a
-  version comes from the alias a tier names or from the price catalogue, never from the shape of an id.
+  de-escalation, trials and the share of trials read only that window, never a run from before the takeover. Two things do not start at the takeover: the cooldown of a failed trial follows the version
+  that failed, and a route issued and not recorded yet keeps its place in the share (see "Trial"). A run with no version is in no window. The family of a version comes from the alias a tier names or
+  from the price catalogue, never from the shape of an id.
 - **Escalate.** One tier up after 3 failures among the last 10 rated runs of the candidate the kind is routed to. It **does not depend on cost**: the rework of a failing tier is not metered, so the
   expected cost of staying is underestimated and a cost test would hold a kind on a failing tier. The expected costs of both tiers are in the evidence, and a stronger tier whose p95 duration is over
   `maxDurationMs` is noted in the rule, not obeyed.
 - **De-escalate.** One tier down once the cheaper tier has 8 successes and no failure among the runs the routing **offered as a trial**, and costs less to deliver the work.
 - **Trial.** The cheaper tier is tried on at most 10 % of the kind's rated runs since the evidence started (and, for a tier that names a family, since the versions in use took over), the routes
-  already issued and not recorded yet included: `(trials + 1) / (runs + 1)` stays within that share. A route issued before such a takeover is left out while no run has recorded it, as the runs before
-  it are: only the routes issued since count toward the share. A failed trial leaves that tier alone for 14 days.
-- **Floors.** A candidate the grid excludes for the kind (Haiku for terminal and CI work) is never chosen; the descent stops there. A rule names a model and holds for its whole family, so the one
-  written for `claude-haiku-5-5` keeps `haiku`, every catalogued version of it and any model whose name plainly says it is a Haiku (`claude-haiku-…`, a cloud form of it included) off the same kinds. A
-  floor only ever excludes, so a guess from a name can only keep a candidate away; a statistic never reads a family from a name.
+  already issued and not recorded yet included: `(trials + 1) / (runs + 1)` stays within that share. **A route holds its place in the share until a run echoes it or it expires** (seven days), whatever
+  version is in use: a version that takes over in between does not free it, because the run that echoes it will be a run of the window of the version then in use, so a takeover never offers one more
+  trial than the cap. Only the runs from before a takeover are left out of the share. A failed trial leaves that tier alone for 14 days, and the cooldown follows **the version that failed** (at the
+  effort it ran), not the window: a version that leaves and comes back is still on cooldown, and the failure of another version never holds it back.
+- **Floors.** A candidate the grid excludes for the kind (Haiku for terminal and CI work) is never chosen; the descent stops there. The rules of the grid name a family for Claude Code (`haiku`, with
+  the efforts it applies to when it names some) and hold for every version of it, so Haiku stays off `terminal-ci` for the alias, for every catalogued version and for any model whose name plainly says
+  it is a Haiku (`claude-haiku-…`, a cloud form of it included). A rule written for one version (`claude-haiku-5-5`, in a project or an older grid) holds for its whole family the same way. A floor
+  only ever excludes, so a guess from a name can only keep a candidate away; a statistic never reads a family from a name.
 - **Ladder.** The tiers in grid order, `light`, `edit`, `build`, `fix`, `plan`, `terminal`. Tiers that share a candidate (the Codex ones mostly do) are one rung. A tier the project introduced is not
   on it. A kind that moves back to the shipped candidate loses its local entry and is routed to the shipped tier name again, even when that tier shares its candidate with another.
 
@@ -777,15 +841,18 @@ number of runs it takes to change is a constant of the CLI, not a field of the m
   runs of another version (an older session, a cloud default) change nothing, so they hide no failure of the version in use, offer no trial while it fails, and two versions that alternate strictly
   leave the first one in use. A run that names no version (version unknown, recorded by hand, attributed to no kind, or at another effort) neither counts toward the 3 nor breaks the series.
 - **Its window holds only its own runs since it took over,** counted from the first of those 3 runs; for the first version, every run. The runs of that version from before it was left stay out: a bad
-  spell of last month does not weigh on a version that comes back healthy, and the failures of a rollback count from the day it starts. The window, the trials that prove a cheaper tier, the cooldown
-  of a failed trial, the share of trials and the evidence boundary of a move all start there, the later of the two applying when a move was recorded in between.
+  spell of last month does not weigh on a version that comes back healthy, and the failures of a rollback count from the day it starts. The window, the trials that prove a cheaper tier, the share of
+  trials (the runs of it) and the evidence boundary of a move all start there, the later of the two applying when a move was recorded in between. The cooldown of a failed trial and the routes issued
+  and not recorded yet are the two readings that do not.
 - **What is decided meanwhile.** For the first two runs of a new version the version before stays in use and decides as it did. From its third run the window of the new one holds those 3 runs and
   little else: nothing escalates before 3 failures of the version itself (a rollback that fails escalates once three of them are in), nothing descends before the cheaper tier has 8 successes of its
   own as a trial, and a kind stays where it is (a hold).
 
-Remaining limits. Two versions really used side by side (two sessions, a split rollout) change the version in use from time to time, each time one of them runs 3 times in a row, and every change
-starts a new window: such a kind mostly holds, and the report shows both versions with their figures, though only the one in use decides. A version also needs its 3 runs to be told from an odd one. A
-tier that pins a model is not concerned: it is its own version, and none of this reads the ledger. The runs of the other versions stay in the ledger and in the report.
+Remaining limits, accepted. Two versions really used side by side, in blocks of three runs or more (two sessions, a split rollout), change the version in use from time to time, each time one of them
+runs 3 times in a row, and every change starts a new window: **a version that fails often in such a mix may never be acted on**, and such a kind mostly holds. The report shows both versions with their
+figures and their failures, though only the one in use decides, so read it when a kind holds for a long time. **The failures of a version from before it left do not count when it comes back**: it is
+judged on its own runs since it took over, so a version that fails in bursts separated by a spell of another version is held to the current burst only. A version also needs its 3 runs to be told from
+an odd one. A tier that pins a model is not concerned: it is its own version, and none of this reads the ledger. The runs of the other versions stay in the ledger and in the report.
 
 **Moving a tier from a pinned model to its family changes nothing.** A run recorded under `claude-sonnet-5-5` is a run of that version of the Sonnet family, so a tier that now says `sonnet` reads the
 window those runs already fill: no window starts, no trial is reserved, no "new candidate" is adopted and no move is made. The memory of the ladder is compared by family at the same effort and is left

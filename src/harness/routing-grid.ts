@@ -1,6 +1,6 @@
 import { agentsWith, agentSuggestion, capabilityLimitation, findAgentProfile, getAgentProfile, hasCapability, type RoutingProvider } from './agent-registry'
 import { adjustConfigIssues, type RoutingAdjustConfig } from './routing-adjust-config'
-import { familyOf, plainlyOfFamily, sameFamily } from './model-versions'
+import { familyOf, isFamilyAlias, plainlyOfFamily, sameFamily } from './model-versions'
 import gridData from './routing-grid.json'
 import { createExecutionCandidateId } from '../execution/catalogue'
 import type { NormalizedEffort } from '../execution/types'
@@ -286,6 +286,15 @@ export const TIER_LADDER: readonly string[] = Object.freeze(Object.keys(shippedG
 /** Position of a shipped tier on the ladder; -1 for a tier the project introduced. */
 export function tierRank(tier: string): number {
   return TIER_LADDER.indexOf(tier)
+}
+
+/**
+ * Whether the shipped grid names a family alias (`opus`, `sonnet`, `haiku`) for a coding agent's tiers (#1516): those are the agents whose host
+ * resolves the latest release itself, so a project candidate that names a full model id for them **pins** the tier, which `sf status` reports.
+ * Codex and Kimi Code name models, so a model id there pins nothing the grid did not.
+ */
+export function shipsFamilyAliases(provider: RoutingProvider): boolean {
+  return Object.values(shippedGrid.tiers).some((candidates) => isFamilyAlias(candidates[provider].model))
 }
 
 /** A deep copy of the shipped grid, for display. */

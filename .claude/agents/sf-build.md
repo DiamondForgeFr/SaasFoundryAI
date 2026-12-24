@@ -1,7 +1,7 @@
 ---
 name: sf-build
-description: "SaaSFoundry build tier: claude-sonnet-5-5 at xhigh effort. Use for multi-file-feature (a feature spread over several files), tests (writing or repairing tests). Do not use for exploration, prose (use sf-light); scoped-edit (use sf-edit); bug-fix, review (use sf-fix); planning (use sf-plan); terminal-ci (use sf-terminal)."
-model: claude-sonnet-5-5
+description: "SaaSFoundry build tier: the latest release of the sonnet family at xhigh effort. Use for multi-file-feature (a feature spread over several files), tests (writing or repairing tests). Do not use for exploration, prose (use sf-light); scoped-edit (use sf-edit); bug-fix, review (use sf-fix); planning (use sf-plan); terminal-ci (use sf-terminal)."
+model: sonnet
 effort: xhigh
 ---
 

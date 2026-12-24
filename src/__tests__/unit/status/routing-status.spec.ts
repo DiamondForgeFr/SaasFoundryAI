@@ -453,10 +453,47 @@ describe('the automatic routing in sf status (#1035)', () => {
         })
         const routing = (await report()).routing as StatusRoutingState
         expect(routing.gridVersion).toBe(ROUTING_GRID_VERSION)
-        expect(routing.overrides).toEqual({ kinds: [{ kind: 'multi-file-feature', tier: 'plan' }], tiers: [{ tier: 'build', providers: ['claude-code'] }] })
-        expect(await render(renderAgentFriendly)).toContain(`- routing: grid v${ROUTING_GRID_VERSION}, 2 overrides (multi-file-feature → plan; tier build for claude-code); `)
-        expect(await render(renderHuman)).toMatch(/Routing:.*2 overrides \(multi-file-feature → plan; tier build for claude-code\)/)
+        // The shipped Claude Code tiers name a family, so a full model id pins the tier to that version (#1516, AC-4)
+        expect(routing.overrides).toEqual({
+          kinds: [{ kind: 'multi-file-feature', tier: 'plan' }],
+          tiers: [{ tier: 'build', providers: ['claude-code'], pinned: [{ provider: 'claude-code', model: 'claude-sonnet-5-5' }] }]
+        })
+        const line = 'tier build for claude-code (pinned to claude-sonnet-5-5)'
+        expect(await render(renderAgentFriendly)).toContain(`- routing: grid v${ROUTING_GRID_VERSION}, 2 overrides (multi-file-feature → plan; ${line}); `)
+        expect(await render(renderHuman)).toMatch(/Routing:.*2 overrides \(multi-file-feature → plan; tier build for claude-code \(pinned to claude-sonnet-5-5\)\)/)
         expect(JSON.parse(await render(renderJson)).routing).toMatchObject({ gridVersion: ROUTING_GRID_VERSION, overrides: routing.overrides })
+      })
+
+      // #1516 AC-4: pinned means a version chosen by the developer; a family alias, another host and a model nobody pinned are not
+      it('reports a tier as pinned only when a full model id replaces the family the shipped tier names', async () => {
+        await manifest({
+          version: 4,
+          agents: ['claude-code', 'codex'],
+          routing: {
+            tiers: {
+              build: { 'claude-code': { model: 'opus', effort: 'high' } },
+              fix: { 'claude-code': { model: 'claude-opus-5-5', effort: 'medium' }, codex: { model: 'gpt-6.1-sol', effort: 'high' } },
+              plan: { 'claude-code': { model: 'us.anthropic.claude-opus-5-5-v1:0', effort: 'high' } }
+            }
+          }
+        })
+        const routing = (await report()).routing as StatusRoutingState
+        expect(routing.overrides.tiers).toEqual([
+          { tier: 'build', providers: ['claude-code'] },
+          { tier: 'fix', providers: ['claude-code', 'codex'], pinned: [{ provider: 'claude-code', model: 'claude-opus-5-5' }] },
+          { tier: 'plan', providers: ['claude-code'], pinned: [{ provider: 'claude-code', model: 'us.anthropic.claude-opus-5-5-v1:0' }] }
+        ])
+        const text = await render(renderAgentFriendly)
+        expect(text).toContain('tier build for claude-code;')
+        expect(text).toContain('tier fix for claude-code (pinned to claude-opus-5-5), codex;')
+        expect(text).toContain('tier plan for claude-code (pinned to us.anthropic.claude-opus-5-5-v1:0)')
+      })
+
+      it('says nothing of a pin when the project keeps the shipped routing', async () => {
+        await manifest({ version: 4, agents: ['claude-code'] })
+        const routing = (await report()).routing as StatusRoutingState
+        expect(routing.overrides).toEqual({ kinds: [], tiers: [] })
+        expect(await render(renderAgentFriendly)).not.toContain('pinned')
       })
     })
 

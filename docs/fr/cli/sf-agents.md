@@ -433,6 +433,72 @@ sont `moonshot/kimi/<modèle>/<effort>` :
 Un CLI antérieur à cette release ne connaît pas `kimi` comme agent routé : il refuse `sf agents route --provider kimi` et `sf agents outcome record --provider kimi`, et lit une ligne du registre dont
 le fournisseur est `kimi` comme une ligne invalide, qu'il ignore et compte. Mettez à jour le CLI de chaque clone qui partage un registre avant d'y enregistrer des délégations Kimi.
 
+### Claude Code : un alias de famille, jamais une version
+
+Les candidats livrés de Claude Code nomment un **alias de famille**, `haiku`, `sonnet` ou `opus`, et jamais une version. Ses agents de palier portent `model: sonnet` (et ainsi de suite), leur
+description dit que le palier fait tourner la dernière version de la famille, et `sf agents route` affiche l'alias :
+
+```text
+multi-file-feature → build (shipped) claude-code: sonnet, effort xhigh — measured: CursorBench 4.0, score 53.1, $2.81 per task
+# dès qu'une exécution de cette famille figure dans le registre du clone, la version qu'elle a fait tourner est dite à côté de l'alias :
+multi-file-feature → build (shipped) claude-code: sonnet (last run on claude-sonnet-5-6), effort xhigh — …
+```
+
+Une nouvelle version d'une famille atteint chaque délégation le jour où le Claude Code du développeur la propose, sans release de ce CLI. La version entre parenthèses se lit dans le registre (la
+dernière exécution de l'agent de code, enregistrée par un hook, dont l'hôte a déclaré une version de la famille), jamais dans la grille : `--json` la porte dans le champ facultatif `lastVersion` de la
+route (additif, donc `routeVersion` reste 2), et une route ne dit rien d'une version tant qu'aucune exécution n'a résolu la famille. La grille, les agents de palier et toute instruction que le harness
+écrit pour Claude Code ne nomment aucune version. Codex et Kimi Code ne changent pas : leurs candidats restent des modèles fixés, comme leurs agents de palier et le pool d'alias Kimi.
+
+**Ce que fait l'alias dans un fichier d'agent.** Cela vient de la documentation de Claude Code ([Choose a model](https://code.claude.com/docs/en/sub-agents#choose-a-model) et
+[Model configuration](https://code.claude.com/docs/en/model-config), lues le 2026-12-24) ; elle peut changer, lisez-la pour la réponse actuelle :
+
+- **Sur l'API d'Anthropic**, `opus` se résout en Opus 5.6, `sonnet` en Sonnet 5.6 et `haiku` en Haiku 5.5 (Claude Code 2.1.354 ou plus récent pour les versions 5.6). **Sur Amazon Bedrock, l'Agent
+  Platform de Google Cloud et Microsoft Foundry**, `opus` et `sonnet` se résolvent en ces deux versions et `haiku` en **Haiku 4.5, une version antérieure**. La page de Claude Code liste les cas où un
+  alias donne une version antérieure : Amazon Bedrock sur Mantle ou dans une région qui garde une version plus ancienne, une organisation qui n'a pas autorisé la version indiquée, et le mode rapide
+  sur un alias `opus` enregistré.
+- **Ordre du modèle d'un sous-agent.** Le paramètre `model` de l'appel à l'outil `Agent`, puis le champ `model` du fichier d'agent, puis `CLAUDE_CODE_SUBAGENT_MODEL`, puis le modèle de la
+  conversation. La délégation à un agent de palier fait donc tourner l'alias de son fichier, sauf si la session passe elle-même un modèle.
+- **Un alias de famille suit la session.** Quand le modèle de la conversation est de la même famille, un sous-agent avec `model: opus` fait tourner cette version exacte : une session sur Opus 4.7 fait
+  tourner `sf-plan` sur Opus 4.7. Là où Claude Code ne peut pas dire la famille du modèle de la session (un ARN Amazon Bedrock qu'il ne sait pas interroger), l'alias `opus` prend la version que nomme
+  `ANTHROPIC_DEFAULT_OPUS_MODEL`. Un identifiant complet dans le champ `model` est le moyen de faire tourner une autre version : une surcharge de projet qui en nomme un **fixe** le palier
+  (ci-dessous).
+- **Ce qui change un alias.** `ANTHROPIC_DEFAULT_OPUS_MODEL`, `ANTHROPIC_DEFAULT_SONNET_MODEL` et `ANTHROPIC_DEFAULT_HAIKU_MODEL` fixent le modèle auquel chaque alias se résout, et Claude Code
+  recommande de les fixer avant un déploiement sur un fournisseur cloud. `CLAUDE_CODE_SUBAGENT_MODEL` est le modèle par défaut d'un sous-agent qui n'a pas le sien ; avec
+  `CLAUDE_CODE_SUBAGENT_MODEL_FORCE=1`, Claude Code ignore le champ `model` de **toutes** les définitions de sous-agents, donc chaque agent de palier fait tourner ce seul modèle (le routage mesure
+  alors un seul modèle sous six noms de palier). Une liste `availableModels` dans les réglages d'une organisation remplace un alias de famille bloqué par la plus récente version permise de la famille,
+  `deniedModels` bloque une version, et `modelOverrides` associe une version à l'identifiant propre d'un fournisseur. Un fournisseur peut aussi avoir du retard sur la dernière version : sans fixation,
+  un alias se résout en la valeur par défaut du fournisseur, que le compte n'a peut-être pas encore activée, et Claude Code se rabat alors sur une version antérieure (Amazon Bedrock et Agent Platform
+  après une vérification au démarrage, Microsoft Foundry avec un modèle plus ancien ou une requête en échec).
+- **Un effort que le modèle n'a pas.** Claude Code se rabat sur le plus haut effort que le modèle gère, au plus égal à celui du fichier (`xhigh` tourne en `high` sur un modèle sans `xhigh`), et un
+  modèle absent de son tableau, Haiku 4.5 par exemple, ne gère aucun effort.
+
+**Un utilisateur sur une version cloud plus ancienne obtient la version antérieure vers laquelle l'alias pointe chez lui**, pas une erreur : le palier tourne, à l'effort que ce modèle gère, et le
+registre enregistre la version qui a tourné. Cette version est une version à part pour le routage : elle ouvre sa propre fenêtre après 3 exécutions de suite (voir
+[la version en service](#l-ajustement)), les échecs de la version d'avant ne comptent pas contre elle, et ses exécutions figurent dans le rapport à côté des autres. Son coût est le prix que le
+catalogue liste pour cette version exacte, et une version non listée n'est **pas valorisée** tant qu'un CLI ne la liste pas ou que le projet ne déclare pas son prix dans
+`modules.harness.routing.adjust.prices` : ses exécutions comptent pour la fiabilité et pas pour le coût, donc une descente qui a besoin d'un coût reste en maintien (`unpriced`). Quand l'hôte ne
+déclare aucune version, l'exécution est de version inconnue et n'est comptée dans aucune fenêtre.
+
+**Ce que le changement déplace : rien.** Sur le même registre, un CLI qui nomme les familles prend les mêmes décisions, essais, adoptions et le même journal qu'un CLI qui fixait les versions de la
+grille avant lui. Une exécution enregistrée sous `claude-sonnet-5-5` est une exécution de cette version de la famille Sonnet : le palier qui dit désormais `sonnet` lit donc la fenêtre que ces
+exécutions remplissent déjà ; la mémoire de l'échelle se lit par famille et reste telle quelle, et les déplacements, maintiens et bornes de `routing.json` nomment des paliers et des instants, donc
+continuent de fonctionner. La première exécution qui se résout en une nouvelle version (Opus 5.6 là où la grille fixait Opus 5.5) est une exécution isolée tant qu'elle n'a pas de compagnie, et n'ouvre
+sa propre fenêtre qu'à sa troisième exécution de suite.
+
+**Un palier fixé.** Une surcharge de projet dans `modules.harness.routing.tiers` qui nomme un identifiant de modèle complet (`"model": "claude-opus-5-5"`) au lieu d'une famille fixe ce palier :
+l'agent de palier porte l'identifiant et fait tourner cette version. `sf status` le dit, `tier plan for claude-code (pinned to claude-opus-5-5)`, pour qu'une session sache que la route n'est pas la
+dernière version. Fixer reste une décision du développeur, et l'ajustement automatique n'en écrit jamais.
+
+**Les planchers valent par famille.** Une règle de la grille nomme une famille (`haiku`) et s'applique à chacune de ses versions, alias compris : Haiku reste hors de `terminal-ci` qu'un palier nomme
+`haiku`, une version cataloguée ou un modèle dont le nom dit clairement qu'il est un Haiku. Une règle qu'un CLI plus ancien a écrite pour une version (`claude-haiku-5-5`) tient toute sa famille à
+l'écart des mêmes types.
+
+**Ce que fait `sf update`.** Les agents de palier de Claude Code sont les mêmes fichiers aux mêmes chemins avec un autre texte : `sf update` et `sf agents refresh` réécrivent donc un fichier intact
+avec l'alias et laissent un fichier modifié à côté d'un fichier `.saasfoundry.new`, comme pour tout agent de palier. Le manifeste ne change pas de forme et le jeu de fichiers déposés non plus : il n'y
+a donc **aucune migration de manifeste et aucune migration de module**, et `harness.currentVersion` reste où il était. L'état local (le registre, `routing.json`) est lu, jamais réécrit. Un CLI en
+retard d'une version lit encore le projet : les lignes du registre et la mémoire de l'échelle sont les mêmes, et il prend un agent de palier qui nomme l'alias pour un fichier qui diffère de sa propre
+grille, donc son `sf status` avertit qu'il est périmé tant que le CLI n'est pas mis à jour.
+
 ### Agents de palier
 
 Le harness traduit la grille en un sous-agent par palier pour chaque agent de développement déclaré que la grille route et dont le profil déclare des agents de palier : une délégation peut ainsi
@@ -440,7 +506,7 @@ choisir un palier moins cher par son nom.
 
 | Agent         | Fichier                          | Modèle et effort                                                                                         |
 | ------------- | -------------------------------- | -------------------------------------------------------------------------------------------------------- |
-| `claude-code` | `.claude/agents/sf-<tier>.md`    | frontmatter `model` et `effort`                                                                          |
+| `claude-code` | `.claude/agents/sf-<tier>.md`    | frontmatter `model` (un alias de famille) et `effort`                                                    |
 | `codex`       | `.codex/agents/sf-<tier>.toml`   | `model` et `model_reasoning_effort`                                                                      |
 | `kimi`        | `.kimi-code/agents/sf-<tier>.md` | Aucun dans le fichier : l'appel passe l'alias que nomme `sf agents route` (voir [Kimi Code](#kimi-code)) |
 
@@ -611,7 +677,7 @@ Ce qu'un délégué dit de lui-même n'est pas cru. La session émet la vérité
 
 ```bash
 sf agents route --task multi-file-feature --provider claude-code --ticket 1035 --complexity complex --nature user-facing --record
-# multi-file-feature → build (shipped) claude-code: claude-sonnet-5-5, effort xhigh — … route=0a1b2c3d4e5f60718293
+# multi-file-feature → build (shipped) claude-code: sonnet, effort xhigh — … route=0a1b2c3d4e5f60718293
 ```
 
 `--record` écrit dans le registre un **enregistrement de route** (le type, le palier, s'il s'agit d'un essai, le ticket, la complexité et la nature) et affiche son identifiant (`routeId` avec
@@ -782,20 +848,25 @@ livrées :
 - **Fenêtre.** Les 20 dernières exécutions notées d'un candidat. Les statistiques suivent le candidat (modèle et effort), pas le nom du palier, et le candidat est une **version** : la fenêtre d'un
   palier est celle des exécutions de la version en service, à l'effort du palier, **depuis qu'elle a pris la main** (voir « La version en service » plus bas). Un palier qui fixe un modèle est ce
   modèle, comme avant. Un palier qui nomme une famille (`opus`, `sonnet`, `haiku`) fait tourner la version à laquelle l'hôte la résout, donc une version qui prend la main **commence avec une fenêtre
-  vide** : les échecs de la version précédente ne comptent pas contre elle, et la montée, la descente, les essais, le délai de repos d'un essai en échec et la part des essais ne lisent que cette
-  fenêtre, jamais une exécution antérieure à la prise de main. Une exécution sans version n'est dans aucune fenêtre. La famille d'une version vient de l'alias qu'un palier nomme ou du catalogue de
-  prix, jamais de la forme d'un identifiant.
+  vide** : les échecs de la version précédente ne comptent pas contre elle, et la montée, la descente, les essais et la part des essais ne lisent que cette fenêtre, jamais une exécution antérieure à
+  la prise de main. Deux choses ne commencent pas à la prise de main : le délai de repos d'un essai en échec suit la version qui a échoué, et une route émise et pas encore enregistrée garde sa place
+  dans la part (voir « Essai »). Une exécution sans version n'est dans aucune fenêtre. La famille d'une version vient de l'alias qu'un palier nomme ou du catalogue de prix, jamais de la forme d'un
+  identifiant.
 - **Monter.** D'un palier après 3 échecs parmi les 10 dernières exécutions notées du candidat sur lequel le type est routé. Cela **ne dépend pas du coût** : la reprise d'un palier défaillant n'est pas
   mesurée, donc le coût attendu de rester est sous-estimé et un test de coût maintiendrait un type sur un palier qui échoue. Les coûts attendus des deux paliers figurent dans les preuves, et un palier
   supérieur dont la durée p95 dépasse `maxDurationMs` est noté dans la règle, sans être obéi.
 - **Descendre.** D'un palier une fois que le palier moins cher a 8 succès et aucun échec parmi les exécutions que le routage a **proposées comme essai**, et coûte moins cher pour livrer le travail.
 - **Essai.** Le palier moins cher est essayé sur au plus 10 % des exécutions notées du type depuis le début des preuves (et, pour un palier qui nomme une famille, depuis que les versions en service
-  ont pris la main), routes déjà émises et pas encore enregistrées comprises : `(essais + 1) / (exécutions + 1)` reste dans cette part. Une route émise avant une telle prise de main est laissée de
-  côté tant qu'aucune exécution ne l'a enregistrée, comme les exécutions qui la précèdent : seules les routes émises depuis comptent dans la part. Un essai en échec laisse ce palier tranquille pendant
-  14 jours.
-- **Planchers.** Un candidat que la grille exclut pour le type (Haiku pour le terminal et la CI) n'est jamais choisi ; la descente s'arrête là. Une règle nomme un modèle et vaut pour toute sa famille
-  : celle écrite pour `claude-haiku-5-5` tient `haiku`, chaque version cataloguée et tout modèle dont le nom dit clairement qu'il est un Haiku (`claude-haiku-…`, forme de cloud comprise) à l'écart des
-  mêmes types. Un plancher ne fait qu'exclure : une déduction tirée d'un nom ne peut que tenir un candidat à l'écart ; une statistique ne lit jamais une famille dans un nom.
+  ont pris la main), routes déjà émises et pas encore enregistrées comprises : `(essais + 1) / (exécutions + 1)` reste dans cette part. **Une route garde sa place dans la part tant qu'une exécution ne
+  l'a pas reprise ou qu'elle n'a pas expiré** (sept jours), quelle que soit la version en service : une version qui prend la main entre-temps ne la libère pas, car l'exécution qui la reprendra sera
+  une exécution de la fenêtre de la version alors en service ; une prise de main n'offre donc jamais un essai de plus que le plafond. Seules les exécutions antérieures à une prise de main restent hors
+  de la part. Un essai en échec laisse ce palier tranquille pendant 14 jours, et ce délai suit **la version qui a échoué** (à l'effort où elle a tourné), pas la fenêtre : une version qui part puis
+  revient est toujours en repos, et l'échec d'une autre version ne la retient jamais.
+- **Planchers.** Un candidat que la grille exclut pour le type (Haiku pour le terminal et la CI) n'est jamais choisi ; la descente s'arrête là. Les règles de la grille nomment une famille pour Claude
+  Code (`haiku`, avec les efforts auxquels elle s'applique quand elle en nomme) et valent pour chacune de ses versions : Haiku reste donc hors de `terminal-ci` pour l'alias, pour chaque version
+  cataloguée et pour tout modèle dont le nom dit clairement qu'il est un Haiku (`claude-haiku-…`, forme de cloud comprise). Une règle écrite pour une version (`claude-haiku-5-5`, dans un projet ou une
+  grille plus ancienne) vaut de la même façon pour toute sa famille. Un plancher ne fait qu'exclure : une déduction tirée d'un nom ne peut que tenir un candidat à l'écart ; une statistique ne lit
+  jamais une famille dans un nom.
 - **Échelle.** Les paliers dans l'ordre de la grille : `light`, `edit`, `build`, `fix`, `plan`, `terminal`. Les paliers qui partagent un candidat (c'est le cas de la plupart des paliers Codex) ne
   forment qu'un barreau. Un palier propre au projet n'y figure pas. Un type qui revient au candidat livré perd son entrée locale et est de nouveau routé sur le nom de palier livré, même quand ce
   palier partage son candidat avec un autre.
@@ -833,16 +904,19 @@ dernière exécution, et le nombre d'exécutions qu'il faut pour en changer est 
   nomme aucune version (version inconnue, enregistrée à la main, rattachée à aucun type, ou à un autre effort) ne compte pas dans les 3 et n'interrompt pas la série.
 - **Sa fenêtre ne contient que ses propres exécutions depuis qu'elle a pris la main**, comptées à partir de la première de ces 3 exécutions ; pour la première version, toutes. Les exécutions de cette
   version antérieures à son départ restent dehors : une mauvaise période d'il y a un mois ne pèse pas sur une version qui revient en bonne santé, et les échecs d'un retour en arrière comptent à partir
-  du jour où il commence. La fenêtre, les essais qui font la preuve d'un palier moins cher, le délai de repos d'un essai en échec, la part des essais et la borne de preuves d'un déplacement commencent
-  tous là, la plus tardive des deux s'appliquant quand un déplacement a été consigné entre-temps.
+  du jour où il commence. La fenêtre, les essais qui font la preuve d'un palier moins cher, la part des essais (ses exécutions) et la borne de preuves d'un déplacement commencent tous là, la plus
+  tardive des deux s'appliquant quand un déplacement a été consigné entre-temps. Le délai de repos d'un essai en échec et les routes émises et pas encore enregistrées sont les deux lectures qui ne
+  commencent pas là.
 - **Ce qui se décide entre-temps.** Pour les deux premières exécutions d'une nouvelle version, la version précédente reste en service et décide comme avant. À partir de la troisième, la fenêtre de la
   nouvelle ne compte que ces 3 exécutions : rien ne monte avant 3 échecs de la version elle-même (un retour en arrière qui échoue monte dès que trois échecs sont comptés), rien ne descend avant que le
   palier moins cher ait 8 succès de lui-même en essai, et un type reste où il est (un maintien).
 
-Limites restantes. Deux versions réellement utilisées côte à côte (deux sessions, un déploiement partagé) changent la version en service de temps en temps, chaque fois que l'une d'elles tourne 3 fois
-de suite, et chaque changement ouvre une nouvelle fenêtre : un tel type reste le plus souvent en maintien, et le rapport montre les deux versions avec leurs chiffres, même si seule la version en
-service décide. Une version a aussi besoin de ses 3 exécutions pour se distinguer d'une exécution isolée. Un palier qui fixe un modèle n'est pas concerné : c'est sa propre version, et rien de cela ne
-lit le registre. Les exécutions des autres versions restent dans le registre et dans le rapport.
+Limites restantes, acceptées. Deux versions réellement utilisées côte à côte, par blocs de trois exécutions ou plus (deux sessions, un déploiement partagé), changent la version en service de temps en
+temps, chaque fois que l'une d'elles tourne 3 fois de suite, et chaque changement ouvre une nouvelle fenêtre : **une version qui échoue souvent dans un tel mélange peut ne jamais être traitée**, et un
+tel type reste le plus souvent en maintien. Le rapport montre les deux versions avec leurs chiffres et leurs échecs, même si seule la version en service décide : lisez-le quand un type reste longtemps
+en maintien. **Les échecs d'une version antérieurs à son départ ne comptent pas quand elle revient** : elle est jugée sur ses propres exécutions depuis qu'elle a pris la main, donc une version qui
+échoue par salves séparées par une période d'une autre version n'est tenue qu'à la salve en cours. Une version a aussi besoin de ses 3 exécutions pour se distinguer d'une exécution isolée. Un palier
+qui fixe un modèle n'est pas concerné : c'est sa propre version, et rien de cela ne lit le registre. Les exécutions des autres versions restent dans le registre et dans le rapport.
 
 **Passer un palier d'un modèle fixé à sa famille ne change rien.** Une exécution enregistrée sous `claude-sonnet-5-5` est une exécution de cette version de la famille Sonnet : un palier qui dit
 désormais `sonnet` lit donc la fenêtre que ces exécutions remplissent déjà. Aucune fenêtre ne s'ouvre, aucun essai n'est réservé, aucun « nouveau candidat » n'est adopté et aucun déplacement n'a lieu.

@@ -132,9 +132,10 @@ the layer it comes from and its date, for example `delegation: allowed (shared, 
 On the same projects, a `routing:` line (and a `routing` object in `--json`) says where the routing stands in this clone (see
 [`sf agents routing`](./sf-agents.md#measured-delegations-and-the-adjusted-routing)). It starts with the grid and what the project replaces in it:
 `grid v1, 2 overrides (multi-file-feature → plan; tier build for claude-code)` is the version of the grid this CLI ships, then one entry per kind that `modules.harness.routing` sends to another tier
-and one per tier it gives other candidates (`grid v1, 0 overrides` when the project keeps the shipped routing). `--json` carries them in the `routing` object as `gridVersion` and `overrides`
-(`{ kinds: [{ kind, tier }], tiers: [{ tier, providers }] }`), next to `tierAgents` ([below](#tier-agents)). The line goes on with the moves the adjustment made that nobody promoted yet, so a session
-knows the route it gets is not the shipped one, for example
+and one per tier it gives other candidates (`grid v1, 0 overrides` when the project keeps the shipped routing). A tier that names a full model id for a coding agent whose shipped candidates name a
+family (Claude Code: `haiku`, `sonnet`, `opus`) is **pinned** to that version, not to the latest release of the family, and the line says so: `tier plan for claude-code (pinned to claude-opus-5-5)`.
+`--json` carries them in the `routing` object as `gridVersion` and `overrides` (`{ kinds: [{ kind, tier }], tiers: [{ tier, providers, pinned? }] }`, `pinned` being `[{ provider, model }]`), next to
+`tierAgents` ([below](#tier-agents)). The line goes on with the moves the adjustment made that nobody promoted yet, so a session knows the route it gets is not the shipped one, for example
 `routing: grid v1, 0 overrides; 1 local automatic adjustment not promoted (multi-file-feature → fix for claude-code, escalate on 2026-10-20; sf agents routing report, promote or reset)`. It names a
 kind the adjustment looked at and cannot move (`terminal-ci (claude-code) held: top-of-ladder since 2026-10-20`) and counts the ones that only wait for evidence. It also says, for each declared coding
 agent, whether the hooks that record every delegation are in place **and can run**: `claude-code capture enforced` only when the hook is declared and the project's own CLI answers

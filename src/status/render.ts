@@ -59,7 +59,15 @@ export function workflowSummary(workflow: WorkflowConfig | undefined): string {
 function gridSummary(routing: StatusRoutingState): string {
   const { kinds, tiers } = routing.overrides
   const count = kinds.length + tiers.length
-  const named = [...kinds.map((entry) => `${entry.kind} → ${entry.tier}`), ...tiers.map((entry) => `tier ${entry.tier}${entry.providers.length ? ` for ${entry.providers.join(', ')}` : ''}`)]
+  // A tier of a coding agent whose shipped candidates name a family, given a full model id by the project, is **pinned** to that version (#1516).
+  const providerText = (entry: (typeof tiers)[number], provider: string): string => {
+    const pin = entry.pinned?.find((pinned) => pinned.provider === provider)
+    return pin ? `${provider} (pinned to ${pin.model})` : provider
+  }
+  const named = [
+    ...kinds.map((entry) => `${entry.kind} → ${entry.tier}`),
+    ...tiers.map((entry) => `tier ${entry.tier}${entry.providers.length ? ` for ${entry.providers.map((provider) => providerText(entry, provider)).join(', ')}` : ''}`)
+  ]
   return `grid v${routing.gridVersion}, ${count} override${count === 1 ? '' : 's'}${named.length ? ` (${named.join('; ')})` : ''}`
 }
 

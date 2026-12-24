@@ -11,6 +11,7 @@ import { emptyLocalRouting, type LocalRouting } from '../../../harness/routing-l
 import { buildRoutingReport, renderRoutingReport, REPORT_VERSION } from '../../../harness/routing-report'
 import type { RoutingState } from '../../../harness/routing-runtime'
 import { history, one, runs, sequence, T0, type RunSpec } from '../../helpers/ledger-runs'
+import { PINNED } from '../../helpers/pinned-grid'
 
 const NOW = new Date('2026-10-20T08:00:00.000Z')
 const evidence = {
@@ -440,7 +441,7 @@ describe('sf agents routing report (#1035, AC-3)', () => {
     })
 
     it('names the pinned model as the current version while a tier pins one, and still lists the others apart', async () => {
-      const { row } = await buildRow(afterAnUpdate())
+      const { row } = await buildRow(afterAnUpdate(), PINNED)
       expect(row.currentVersion).toBe('claude-sonnet-5-5')
       expect(row.versions.map((entry) => [entry.version, entry.current])).toEqual([
         ['claude-sonnet-5-5', true],
@@ -503,7 +504,7 @@ describe('sf agents routing report (#1035, AC-3)', () => {
       // A return to the older version: its three runs since it took over, not the ten before it left
       const back = history(afterAnUpdate(), runs(3, { model: 'claude-sonnet-5-5', cost: '4.00000000' }))
       expect((await buildRow(back, ALIASES)).row.expectedFeatureCost).toBe('4.000000')
-      const pinned = await buildRow(afterAnUpdate())
+      const pinned = await buildRow(afterAnUpdate(), PINNED)
       // 1 + 0.3 x (what the next tier up costs, never measured: c / s of the same window)
       expect(pinned.row.expectedFeatureCost).not.toBe('2.000000')
     })
