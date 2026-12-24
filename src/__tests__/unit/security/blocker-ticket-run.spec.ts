@@ -519,7 +519,7 @@ describe('sf security ticket, the decisions (#1523)', () => {
       return { board, result }
     }
 
-    it.each(['In progress', 'AI testing', 'Human testing', 'In review', 'Done', 'in  PROGRESS'])('a reused ticket in %s has a fix under way', async (column) => {
+    it.each(['In progress', 'AI testing', 'Human testing', 'In review', 'in  PROGRESS'])('a reused ticket in %s has a fix under way', async (column) => {
       const { board, result } = await reused(column)
       expect(result).toMatchObject({ outcome: 'reused', ticket: 7, ticketStatus: column, fixUnderWay: true })
       // the pull request is still added to the ticket: that is the one thing the session does
@@ -534,10 +534,16 @@ describe('sf security ticket, the decisions (#1523)', () => {
       expect((await reused('')).result).toMatchObject({ ticketStatus: null, fixUnderWay: false })
     })
 
-    it('judges "In progress or later" by the columns of the project, in their order', async () => {
-      const statuses = ['To do', 'Refine', 'In progress', 'Ship']
+    // an open ticket in the last column while the check is red: nobody is delivering its fix
+    it('a ticket still open in the last column has none under way', async () => {
+      expect((await reused('Done')).result).toMatchObject({ ticketStatus: 'Done', fixUnderWay: false })
+    })
+
+    it('judges "In progress or later" by the columns of the project, in their order, the last one apart', async () => {
+      const statuses = ['To do', 'Refine', 'In progress', 'Ship', 'Shipped']
       expect((await reused('Refine', { statuses })).result.fixUnderWay).toBe(false)
       expect((await reused('Ship', { statuses })).result.fixUnderWay).toBe(true)
+      expect((await reused('Shipped', { statuses })).result.fixUnderWay).toBe(false)
     })
 
     it('cannot tell for a column the workflow does not name', async () => {

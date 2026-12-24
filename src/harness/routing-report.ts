@@ -1,16 +1,6 @@
 import { CAPTURE_ERROR_WINDOW_DAYS, captureErrorWindowStart, readCaptureErrors, type CaptureErrorSummary } from './capture-errors'
 import { captureState, type CaptureProbe, type CaptureState } from './delegation-hooks'
-import {
-  distinctEstimates,
-  isBlockerClaimUnverified,
-  isBlockerExcused,
-  isLeftoverHandBack,
-  reportsNoVersion,
-  type Complexity,
-  type LedgerRun,
-  type Nature,
-  type TicketStatusRecord
-} from './delegation-ledger'
+import { distinctEstimates, isLeftoverHandBack, reportsNoVersion, type Complexity, type LedgerRun, type Nature, type TicketStatusRecord } from './delegation-ledger'
 import { describeEstimate, type PriceEstimate } from './model-prices'
 import type { AdjustPolicy } from './routing-adjust-config'
 import { featureCosts, formatCost, HOLD_TEXT, ladderRungs, nearestRank, windowStats, type HoldReason, type WindowStats } from './routing-adjust'
@@ -520,8 +510,9 @@ export async function buildRoutingReport(state: RoutingState, now: Date = new Da
       censored: runs.filter((run) => run.censored).length,
       interim: runs.filter((run) => run.interim).length,
       leftover: runs.filter((run) => run.interim && isLeftoverHandBack(run)).length,
-      blockerExcused: runs.filter((run) => run.censored && isBlockerExcused(run)).length,
-      blockerUnverified: runs.filter(isBlockerClaimUnverified).length,
+      // one for a delegation, on its last stop: a delegate that was blocked, resumed and went past the block is not counted
+      blockerExcused: runs.filter((run) => run.censored && run.blockerClaim === 'excused').length,
+      blockerUnverified: runs.filter((run) => !run.censored && run.blockerClaim === 'unverified').length,
       manual: runs.filter((run) => run.host === 'manual').length,
       unattributed: runs.filter((run) => run.taskKind === null).length,
       versionUnknown: runs.filter((run) => run.taskKind !== null && runVersion(run, state.project.routing) === undefined).length,

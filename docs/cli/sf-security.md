@@ -375,23 +375,29 @@ pull request, writes no ticket, no file and no comment, and the harness allows i
    a ticket that changed meanwhile stays open. A `gh` that has no `--duplicate-of` closes it with the comment, in the same call, as not planned, and a warning says so. When the close fails, or one of
    these does not hold, both tickets stay open: the answer names the one left open and says why, and a later run does not finish the job. When this run's ticket was closed meanwhile, the warning says
    only that, and the answer is the earlier ticket. When the ticket is not returned within 30 seconds, the answer says so and the ticket stays: nothing is guessed.
-7. Last, for the ticket it created or reused, it reads the column of the board (`status --json` of the adapter) and says in `fixUnderWay` whether the ticket is In progress or later, in the order of
-   `workflow.statuses`: then somebody is already delivering the fix, and only the pull request was to be added. A column the workflow does not name, or a board that cannot be read, leaves it `null`
-   with a warning for the second, and the ticket is read before anybody starts a fix.
+7. Last, for the ticket it created or reused, it reads the column of the board (`status --json` of the adapter) and says in `fixUnderWay` whether the ticket is In progress or later, before the last
+   column, in the order of `workflow.statuses`: then somebody is already delivering the fix, and only the pull request was to be added. An open ticket in the last column while the check is still red
+   is delivered by nobody, so it is `false`. A column the workflow does not name, or a board that cannot be read in full (GitHub answered errors and no status of the board), leaves it `null` with a
+   warning for the second, and the ticket is read before anybody starts a fix.
 
 ### Who fixes it
 
 The workflow skill of a project says it in `reference/shared-blocker.md`, which its status documents point to when a check is red:
 
-- **With delegation `allowed`**, the session asks the developer nothing. It moves the ticket to In progress, routes the fix (`sf agents route --task bug-fix --ticket <n> --record`) and starts that
-  agent in a worktree of its own, cut from the base of the blocked pull request. A ticket that `fixUnderWay` says is under way is not delegated again.
+- **With delegation `allowed`**, the session asks the developer nothing. It runs the command once more just before it starts, moves the ticket to In progress, routes the fix
+  (`sf agents route --task bug-fix --ticket <n> --record`) and starts that agent in a worktree of its own. A ticket that `fixUnderWay` says is under way is not delegated again.
+- **The base of the fix** is the one of the blocked pull request, delegated or not: the worktree is cut from it, and the fix's pull request targets it (`create-pr <ticket> --draft --base <base>`),
+  whatever line the ticket of the fix is on.
 - **A delegated agent** that meets the block neither fixes it in its own pull request nor delegates it. On a `split` it fixes its own advisories only. Its hand-back names the ticket, and adds
   `blocker=<ticket>` to its [`SF-DELEGATION` line](./sf-agents.md#a-shared-blocker-is-not-a-failure) when the block alone keeps it from its check.
 - **With delegation `declined`**, or on a host that cannot delegate, the session tells the developer that it builds the fix itself and when, and says so in the ticket.
 
 So that a delegate's claim is checked rather than believed, a run that created or reused a ticket writes one line in the Git common directory of the clone (`saasfoundry/shared-blockers.jsonl`): the
-ticket, the pull request, the verdict (`shared` or `split`), the tickets the pull request delivers (from its branch and its closing lines) and the time. A dry run writes nothing, a tool that filed
-nothing leaves no line, and a line that cannot be written is a warning of the answer, never a failure of the command.
+ticket, the pull request, the verdict (`shared` or `split`), the tickets the pull request delivers (the one its branch names, and those a closing keyword names; `Part of` closes nothing) and the time.
+A later run that finds something else than `shared` for that pull request writes that down too, and the earlier line no longer counts: `split`, `own`, no advisory blocking the check any more (the
+check no longer fails, or its report blocks on none), or a pull request that changes what is checked (the scan or its declaration), which leaves nothing to verify the excuse with. A run that settles
+nothing changes nothing: another check, a rate limit, no network, a check still running, a report that cannot be read. A dry run writes nothing, a tool that filed nothing adds no ticket, and a line
+that cannot be written is a warning of the answer, never a failure of the command.
 
 ### The ticket
 
@@ -500,7 +506,7 @@ there, in this order. The human output is the same facts on a few lines.
 | `verdict`               | The verdict of `sf security classify`                                                                                             |
 | `ticket`                | The number of the ticket to read and to fix, or `null` when there is none: no address, no account, no repository                  |
 | `ticketStatus`          | The column of the board `ticket` is in; `null` when it is in none, when it could not be read, and when no ticket was worked on    |
-| `fixUnderWay`           | `true` when that column is In progress or later, `false` when it is earlier or none, `null` when this could not be told           |
+| `fixUnderWay`           | `true` from In progress to the column before the last, `false` earlier, in the last one or in none, `null` when unknown           |
 | `milestone`             | The milestone a created ticket was put in; `null` when it was not created, or when the project has none being prepared            |
 | `added`                 | `{ advisories, pullRequest }`: the ids this run added to the ticket, and whether it added the pull request to its list            |
 | `linked`                | The closed tickets the created ticket links, newest first, none reopened                                                          |

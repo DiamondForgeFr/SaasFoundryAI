@@ -82,15 +82,16 @@ const DEFAULT_COLUMNS = ['Backlog', 'Ready', 'In progress', 'AI testing', 'Human
 const column = (name: string): string => name.trim().toLowerCase().replace(/\s+/g, ' ')
 
 /**
- * Whether a ticket in `status` is being delivered (In progress or a later column of `statuses`): `false` on an earlier column or on none, `null` for a column the
- * workflow does not name, which says nothing either way.
+ * Whether a ticket in `status` is being delivered (In progress or a later column of `statuses`, the last one apart): `false` on an earlier column, on the last
+ * one or on none, `null` for a column the workflow does not name, which says nothing either way. The ticket asked about is open and its check is red: in the
+ * last column, nobody is delivering its fix.
  */
 export function isFixUnderWay(status: string, statuses: readonly string[] = []): boolean | null {
   const named = statuses.map(column)
   const order = named.includes('in progress') ? named : DEFAULT_COLUMNS.map(column)
   if (column(status) === '') return false
   const at = order.indexOf(column(status))
-  return at === -1 ? null : at >= order.indexOf('in progress')
+  return at === -1 ? null : at >= order.indexOf('in progress') && at < order.length - 1
 }
 
 /** The outcomes after which a session decides whether to start a fix, so the board is asked about the ticket. */

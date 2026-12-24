@@ -66,8 +66,7 @@ export const interimVerdictRef = (verdict: 'pass' | 'fail'): string => `interim-
  * (`shared-blockers.ts`). The run is censored, never a failure; a claim that did not hold is `shared-blocker-unverified:<ticket>:<why>` and stays a failure.
  */
 export const SHARED_BLOCKER_REF = 'shared-blocker:'
-export const isBlockerExcused = (run: Pick<DelegationRunRecord, 'evidenceRefs'>): boolean => run.evidenceRefs.some((ref) => ref.startsWith(SHARED_BLOCKER_REF))
-export const isBlockerClaimUnverified = (run: Pick<DelegationRunRecord, 'evidenceRefs'>): boolean => run.evidenceRefs.some((ref) => ref.startsWith('shared-blocker-unverified:'))
+const UNVERIFIED_BLOCKER_REF = 'shared-blocker-unverified:'
 
 /**
  * A `pass` or `fail` hand-back sent while background work the agent launched still ran (#1449): a monitor left armed
@@ -607,6 +606,11 @@ export interface LedgerRun extends DelegationRunRecord {
    * wrote `SF-DELEGATION: pending`. The delegation has no verdict until a final stop: censored, an earlier verdict included.
    */
   interim: boolean
+  /**
+   * What a claim of a shared blocker did to the outcome of this delegation (#1524), on its last stop only: `excused`, it has no verdict because of one;
+   * `unverified`, its failure names one that did not hold. `null` when none did either.
+   */
+  blockerClaim: 'excused' | 'unverified' | null
   /** The outcome the rates use: the agent's latest verdict, and a success the session reworked, a Human Testing defect or a retry on a higher tier is a failure. */
   effectiveOutcome: ExecutionActualOutcomeCode
   /**
@@ -697,6 +701,28 @@ function sumCosts(costs: (PricedCost | null)[]): PricedCost | null {
   return { amount: exactCostEvidence(total, 'USD', 8).amount, currency: 'USD' }
 }
 
+/** The ticket of the blocker a failure was put on, when the claim did not hold. */
+const refusedBlocker = (run: LedgerRun): string | undefined => run.evidenceRefs.find((ref) => ref.startsWith(UNVERIFIED_BLOCKER_REF))?.split(':')[1]
+
+/**
+ * The stop whose verdict a delegation is judged on: the latest one that gave one. A failure put on a blocker the claim did not hold for is left out once a
+ * later stop of the same agent is excused on that same blocker (#1524): the claim was early, not false. A success, and any other failure, stands.
+ */
+function latestVerdict(stops: readonly LedgerRun[]): { verdict: LedgerRun | undefined; claim: LedgerRun['blockerClaim'] } {
+  const excused = new Set<string>()
+  let verdict: LedgerRun | undefined
+  for (const stop of [...stops].reverse()) {
+    const refused = refusedBlocker(stop)
+    if (stop.outcome !== 'outcome-unknown' && (refused === undefined || !excused.has(refused))) {
+      verdict = stop
+      break
+    }
+    for (const ref of stop.evidenceRefs) if (ref.startsWith(SHARED_BLOCKER_REF)) excused.add(ref.slice(SHARED_BLOCKER_REF.length))
+  }
+  if (verdict) return { verdict, claim: verdict.outcome !== 'success' && refusedBlocker(verdict) !== undefined ? 'unverified' : null }
+  return { verdict, claim: excused.size > 0 ? 'excused' : null }
+}
+
 const byTime = (left: { at: string; id: string }, right: { at: string; id: string }): number => (left.at < right.at ? -1 : left.at > right.at ? 1 : left.id.localeCompare(right.id))
 const FAILED_TOOL_STATUS = new Set(['failed', 'error', 'timeout', 'timed_out'])
 const CANCELLED_TOOL_STATUS = new Set(['killed', 'cancelled', 'canceled'])
@@ -723,6 +749,7 @@ export function foldLedger(entries: readonly LedgerEntry[], skipped = 0): Ledger
     superseded: false,
     chainSegments: 1,
     interim: record.evidenceRefs.includes(INTERIM_STOP_REF),
+    blockerClaim: null,
     effectiveOutcome: record.outcome,
     countedCost: record.cost,
     recordedCost: record.cost,
@@ -773,16 +800,20 @@ export function foldLedger(entries: readonly LedgerEntry[], skipped = 0): Ledger
     }
   }
 
+  for (const run of runs) if (!run.agentId && !run.interim) run.blockerClaim = latestVerdict([run]).claim
+
   const finals = new Map<string, LedgerRun>()
   for (const chain of chains.values()) {
     const last = chain[chain.length - 1]
     for (const run of chain) finals.set(run.id, last)
     last.chainSegments = chain.length
+    const { verdict, claim } = latestVerdict(chain)
+    if (!last.interim) last.blockerClaim = claim
     if (chain.length === 1) continue
     for (const run of chain.slice(0, -1)) run.superseded = true
     // The agent's latest verdict is its outcome, and its cost is every segment's. An agent whose latest stop is interim
     // is still working (#1241): no verdict counts until its final stop, not even one an earlier stop gave.
-    last.effectiveOutcome = last.interim ? 'outcome-unknown' : ([...chain].reverse().find((run) => run.outcome !== 'outcome-unknown')?.outcome ?? last.outcome)
+    last.effectiveOutcome = last.interim ? 'outcome-unknown' : (verdict?.outcome ?? 'outcome-unknown')
     last.countedCost = sumCosts(chain.map((run) => run.cost))
     last.recordedCost = last.countedCost
     const spans = chain.flatMap((run) => (run.durationMs === null ? [] : [run.durationMs]))
@@ -830,7 +861,10 @@ export function foldLedger(entries: readonly LedgerEntry[], skipped = 0): Ledger
     if (run.interim) run.effectiveOutcome = 'outcome-unknown'
     run.effectiveOutcome = run.effectiveOutcome === 'success' && retried ? 'validation-failed' : run.effectiveOutcome
     // A run excused by a shared blocker (#1524) is censored, until the session says its own work did not hold (a mark, or a retry)
-    if (retried && !run.interim && run.effectiveOutcome === 'outcome-unknown' && isBlockerExcused(run)) run.effectiveOutcome = 'validation-failed'
+    if (retried && run.blockerClaim === 'excused') {
+      run.effectiveOutcome = 'validation-failed'
+      run.blockerClaim = null
+    }
     run.censored = run.taskKind === null || run.superseded || !RATED_OUTCOMES.includes(run.effectiveOutcome)
     run.decisive = !run.censored && run.host !== 'manual'
   }

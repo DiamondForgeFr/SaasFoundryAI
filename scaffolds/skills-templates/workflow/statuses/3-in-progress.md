@@ -29,7 +29,7 @@ Active development: branch, child tickets, iterative commits, validation, push. 
    delegated ticket delivery" of the project instructions. A ticket handed to an agent is sized by the task kind of the profile's `steps.execute.taskKind`
    (`sf agents route --task <kind> --provider <current-agent> --ticket <n> --record`); the brief, the route and the measured record are in [Delegated ticket delivery](../reference/delegation.md). The
    agent that receives the ticket builds it itself and does not hand it on again. Done when the builder is named.
-4. **Branch**, one command per call, from `<base>`, which `workflow-cli.sh base-branch <ticket>` prints, named by
+4. **Branch**, one command per call, from `<base>`, which your brief names, else `workflow-cli.sh base-branch <ticket>` prints, named by
    `jq -r '.workflow.branchNaming.feature' .saasfoundry.json`. One ticket per branch.
    - Built in the session, a trivial change included: in a worktree of its own, never in the primary checkout, whose branch stays `<workingBranch>` (the guard hook refuses `git checkout <branch>`,
      `git switch` and `git stash` there): `git fetch origin`, then `git worktree add <path> -b feature/<N>-<description> origin/<base>`, then work in `<path>`.

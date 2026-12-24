@@ -2,7 +2,7 @@ import chalk from 'chalk'
 
 import { readPushRepository } from '../ci/repo-context'
 import { resolveLedgerDir } from '../harness/delegation-ledger'
-import { recordSharedBlocker, ticketsDeliveredBy } from '../harness/shared-blockers'
+import { readSharedBlockers, recordSharedBlocker, settledVerdict, takenBack, ticketsDeliveredBy } from '../harness/shared-blockers'
 import { deliveryPatterns } from '../lines/move'
 import type { GithubRepository } from '../lines/protection'
 import { readLines } from '../lines/resolve'
@@ -104,29 +104,35 @@ export async function securityTicketCommand(options: SecurityTicketOptions = {},
 
 /**
  * What the capture of a delegation believes a `blocker=<ticket>` claim against (#1524): one line in the clone for each shared blocker filed or found, with the
- * tickets its pull request delivers. A line that cannot be written is a warning, never a failed command: the ticket is there.
+ * tickets its pull request delivers, and, when a later run finds something else than `shared` for that pull request, one that takes it back. A run that
+ * settles nothing (another check, a rate limit, no network, a check still running) writes nothing. A line that cannot be written is a warning, never a failed
+ * command: the ticket is there.
  */
 async function noteBlocker(
   answer: TicketAnswer,
   classified: ClassifyAnswer,
   context: { gh: GhApi; repository: GithubRepository | null; manifest: SaaSFoundryManifest; ledgerDir: () => Promise<string | undefined>; now: () => number }
 ): Promise<void> {
-  const { verdict } = classified
-  if (answer.dryRun || answer.ticket === null || (answer.outcome !== 'created' && answer.outcome !== 'reused') || (verdict !== 'shared' && verdict !== 'split')) return
-  if (context.repository === null) return
+  const verdict = settledVerdict(classified.verdict, classified.reason)
+  if (answer.dryRun || verdict === undefined || context.repository === null) return
+  const filed = (answer.outcome === 'created' || answer.outcome === 'reused') && (verdict === 'shared' || verdict === 'split') ? answer.ticket : null
   try {
     const dir = await context.ledgerDir()
     if (dir === undefined) return
+    const at = new Date(context.now()).toISOString()
+    if (verdict !== 'shared') {
+      const lines = takenBack(await readSharedBlockers(dir), { pullRequest: answer.pullRequest, verdict, at, except: filed ?? undefined })
+      for (const line of lines) await recordSharedBlocker(dir, line)
+    }
+    if (filed === null || (verdict !== 'shared' && verdict !== 'split')) return
     const pullRequest = await readPullRequest(context.gh, context.repository, answer.pullRequest)
-    await recordSharedBlocker(dir, {
-      ticket: answer.ticket,
-      pullRequest: answer.pullRequest,
-      verdict,
-      delivers: ticketsDeliveredBy(pullRequest, deliveryPatterns(context.manifest)),
-      at: new Date(context.now()).toISOString()
-    })
+    await recordSharedBlocker(dir, { ticket: filed, pullRequest: answer.pullRequest, verdict, delivers: ticketsDeliveredBy(pullRequest, deliveryPatterns(context.manifest)), at })
   } catch {
-    answer.warnings.push(`This blocker could not be written down in this clone, so a delegation that names #${answer.ticket} as what stopped it is judged as any other.`)
+    answer.warnings.push(
+      filed === null
+        ? `What this clone had written down for pull request #${answer.pullRequest} could not be brought up to date, so a delegation it blocked may still be excused.`
+        : `This blocker could not be written down in this clone, so a delegation that names #${filed} as what stopped it is judged as any other.`
+    )
   }
 }
 

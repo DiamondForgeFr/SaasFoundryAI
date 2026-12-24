@@ -290,6 +290,21 @@ describe('sf agents routing report (#1035, AC-3)', () => {
       expect(text).toContain('1 claim of a shared blocker did not hold against what this clone filed, and stays a failure')
     })
 
+    it('counts a delegation once, and not at all once it went past the blocker', async () => {
+      const stops = (agent: string, ...each: { evidenceRefs: string[]; outcome: string | null }[]) =>
+        each.map(({ evidenceRefs, outcome }, index) => ({
+          ...run(`${agent}-${index}`, evidenceRefs, outcome),
+          agentId: agentToken(agent),
+          segment: { from: index * 10, to: (index + 1) * 10 }
+        }))
+      const excused = { evidenceRefs: ['shared-blocker:41'], outcome: null }
+      const refused = { evidenceRefs: ['shared-blocker-unverified:41:not-filed'], outcome: 'validation-failed' }
+      const passed = { evidenceRefs: [], outcome: 'success' }
+      const fold = foldLedger([...stops('twice', excused, excused), ...stops('resumed', excused, passed), ...stops('early', refused, passed), ...stops('proven', refused, excused)])
+      const report = await buildRoutingReport({ ...state(fold.runs), ledger: fold }, NOW, { probe: probe(true) })
+      expect(report.ledger).toMatchObject({ blockerExcused: 2, blockerUnverified: 0 })
+    })
+
     it('says nothing of them when there are none', async () => {
       const report = await buildRoutingReport(state([]), NOW, { probe: probe(true) })
       expect(report.ledger).toMatchObject({ blockerExcused: 0, blockerUnverified: 0 })

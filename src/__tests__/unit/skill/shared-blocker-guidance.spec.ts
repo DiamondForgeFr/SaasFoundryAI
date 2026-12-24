@@ -36,14 +36,28 @@ describe.each(RED_CHECK_DOCUMENTS)('the shared-blocker guidance — %s', (_label
   })
 
   it('has the session route the fix and start the agent in its own worktree, cut from the base of the blocked pull request, with no question (AC-1)', () => {
-    expect(reference).toContain('`false` with `delegation: allowed`: ask the developer nothing')
+    expect(reference).toContain('With `delegation: allowed`, ask the developer nothing')
     expect(reference).toContain('`sf agents route --task bug-fix --provider <current-agent> --ticket <ticket> --record`')
-    expect(reference).toContain('worktree of its own, cut from `origin/<base of the blocked pull request>`')
+    expect(reference).toContain('worktree of its own, cut from `origin/<base of the blocked pull request>`, with that base in its brief')
   })
 
   it('has no second delegation of a fix under way, and no delegation over a status that could not be read (AC-2)', () => {
     expect(reference).toContain('`true`: start nothing')
-    expect(reference).toContain('`null`: read `workflow-cli.sh status <ticket>` first')
+    expect(reference).toContain('`null`: read `workflow-cli.sh status <ticket>`, and ask when it names no column')
+    expect(reference).toContain('run step 1 again just before you start a fix, and start only if it still reads `false`')
+  })
+
+  // one base for the worktree and for the pull request: the line of the ticket of the fix is not the one the blocked pull request is on
+  it('states one base for the fix, the blocked pull request’s, for the worktree and the pull request, delegated or not (AC-1)', () => {
+    expect(reference).toContain(
+      "The fix's base is the blocked pull request's (`head.base` of `classify --json`), whatever `base-branch` prints, and it opens with `create-pr <ticket> --draft --base <base>`."
+    )
+    expect(reference.indexOf('whatever `base-branch` prints')).toBeLessThan(reference.indexOf('With `delegation: allowed`'))
+    expect(read(skillDir, 'reference/delegation.md')).toContain("(its line, else the working branch; a blocker's fix: [shared-blocker.md](shared-blocker.md))")
+  })
+
+  it('has a filed blocker asked about again after each run of the check, so that a verdict that changed is written down', () => {
+    expect(reference).toContain('Once it filed one, run it again after each new run of the check.')
   })
 
   it('has a delegate neither fix nor delegate the shared part, and name the ticket in its hand-back (AC-3)', () => {

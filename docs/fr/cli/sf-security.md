@@ -385,23 +385,30 @@ lancement et le diff de la pull request, n'écrit ni ticket, ni fichier, ni comm
    commentaire, dans le même appel, comme non planifié, et un avertissement le dit. Quand la fermeture échoue, ou que l'une de ces conditions n'est pas remplie, les deux tickets restent ouverts : la
    réponse nomme celui qui reste ouvert et dit pourquoi, et un lancement suivant ne termine pas le travail. Quand le ticket de ce lancement a été fermé entre-temps, l'avertissement dit seulement cela,
    et la réponse est le ticket plus ancien. Quand le ticket n'est pas renvoyé en 30 secondes, la réponse le dit et le ticket reste : rien n'est deviné.
-7. Enfin, pour le ticket qu'il a créé ou réutilisé, il lit la colonne du tableau (`status --json` de l'adaptateur) et dit dans `fixUnderWay` si le ticket est « In progress » ou au-delà, dans l'ordre
-   de `workflow.statuses` : quelqu'un livre alors déjà le correctif, et il ne fallait qu'ajouter la demande de fusion. Une colonne que le workflow ne nomme pas, ou un tableau illisible, laisse la
-   valeur à `null`, avec un avertissement pour le second, et le ticket est lu avant que quiconque commence un correctif.
+7. Enfin, pour le ticket qu'il a créé ou réutilisé, il lit la colonne du tableau (`status --json` de l'adaptateur) et dit dans `fixUnderWay` si le ticket est « In progress » ou au-delà, avant la
+   dernière colonne, dans l'ordre de `workflow.statuses` : quelqu'un livre alors déjà le correctif, et il ne fallait qu'ajouter la demande de fusion. Un ticket ouvert dans la dernière colonne alors
+   que la vérification est toujours en rouge n'est livré par personne : c'est `false`. Une colonne que le workflow ne nomme pas, ou un tableau qui ne se lit pas en entier (GitHub a répondu des erreurs
+   et aucun statut du tableau), laisse la valeur à `null`, avec un avertissement pour le second, et le ticket est lu avant que quiconque commence un correctif.
 
 ### Qui le corrige
 
 La skill de workflow d'un projet le dit dans `reference/shared-blocker.md`, vers laquelle ses documents de statut renvoient quand une vérification est en rouge :
 
-- **Avec la délégation `allowed`**, la session ne demande rien au développeur. Elle passe le ticket à « In progress », route le correctif (`sf agents route --task bug-fix --ticket <n> --record`) et
-  démarre cet agent dans son propre worktree, tiré de la base de la demande de fusion bloquée. Un ticket que `fixUnderWay` dit en cours n'est pas délégué une seconde fois.
+- **Avec la délégation `allowed`**, la session ne demande rien au développeur. Elle relance la commande juste avant de commencer, passe le ticket à « In progress », route le correctif
+  (`sf agents route --task bug-fix --ticket <n> --record`) et démarre cet agent dans son propre worktree. Un ticket que `fixUnderWay` dit en cours n'est pas délégué une seconde fois.
+- **La base du correctif** est celle de la demande de fusion bloquée, délégué ou non : le worktree en est tiré, et la demande de fusion du correctif la vise
+  (`create-pr <ticket> --draft --base <base>`), quelle que soit la ligne du ticket du correctif.
 - **Un agent délégué** qui rencontre le blocage ne le corrige pas dans sa demande de fusion et ne le délègue pas. Sur un `split`, il ne corrige que ses propres avis. Son compte rendu nomme le ticket,
   et ajoute `blocker=<ticket>` à sa [ligne `SF-DELEGATION`](./sf-agents.md#un-blocage-partage-n-est-pas-un-echec) quand ce blocage seul l'empêche de satisfaire sa vérification.
 - **Avec la délégation `declined`**, ou sur un hôte qui ne sait pas déléguer, la session dit au développeur qu'elle construit le correctif elle-même et quand, et le dit dans le ticket.
 
 Pour que l'affirmation d'un délégué soit vérifiée et non crue sur parole, un lancement qui a créé ou réutilisé un ticket écrit une ligne dans le répertoire Git commun du clone
-(`saasfoundry/shared-blockers.jsonl`) : le ticket, la demande de fusion, le verdict (`shared` ou `split`), les tickets que la demande de fusion livre (d'après sa branche et ses lignes de fermeture) et
-l'heure. Une simulation n'écrit rien, un outil qui n'a rien enregistré ne laisse aucune ligne, et une ligne impossible à écrire est un avertissement de la réponse, jamais un échec de la commande.
+(`saasfoundry/shared-blockers.jsonl`) : le ticket, la demande de fusion, le verdict (`shared` ou `split`), les tickets que la demande de fusion livre (celui que nomme sa branche, et ceux qu'un mot-clé
+de fermeture nomme ; `Part of` ne ferme rien) et l'heure. Un lancement ultérieur qui établit autre chose que `shared` pour cette demande de fusion l'écrit aussi, et la ligne précédente ne compte plus.
+C'est le cas d'un `split`, d'un `own`, d'une vérification que plus aucun avis ne bloque (elle n'est plus en échec, ou son rapport ne bloque sur aucun), et d'une demande de fusion qui change ce qui est
+vérifié (le scan ou sa déclaration), ce qui ne laisse plus rien pour vérifier l'excuse. Un lancement qui n'établit rien ne change rien : une autre vérification, une limite de débit, pas de réseau, une
+vérification encore en cours, un rapport illisible. Une simulation n'écrit rien, un outil qui n'a rien enregistré n'ajoute aucun ticket, et une ligne impossible à écrire est un avertissement de la
+réponse, jamais un échec de la commande.
 
 ### Le ticket
 
@@ -513,7 +520,7 @@ toujours là, dans cet ordre. La sortie lisible est les mêmes faits sur quelque
 | `verdict`               | Le verdict de `sf security classify`                                                                                                          |
 | `ticket`                | Le numéro du ticket à lire et à corriger, ou `null` quand il n'y en a pas : ni adresse, ni compte, ni dépôt                                   |
 | `ticketStatus`          | La colonne du tableau où est `ticket` ; `null` quand il n'est dans aucune, qu'elle n'a pas pu être lue, ou qu'aucun ticket n'a été traité     |
-| `fixUnderWay`           | `true` quand cette colonne est « In progress » ou au-delà, `false` avant ou sans colonne, `null` quand cela n'a pas pu être établi            |
+| `fixUnderWay`           | `true` d'« In progress » à l'avant-dernière colonne, `false` avant, dans la dernière ou sans colonne, `null` si on ne sait pas                |
 | `milestone`             | Le jalon dans lequel un ticket créé a été mis ; `null` quand il n'a pas été créé, ou que le projet n'en prépare aucun                         |
 | `added`                 | `{ advisories, pullRequest }` : les identifiants que ce lancement a ajoutés au ticket, et s'il a ajouté la pull request à sa liste            |
 | `linked`                | Les tickets fermés que le ticket créé lie, du plus récent au plus ancien, aucun rouvert                                                       |
