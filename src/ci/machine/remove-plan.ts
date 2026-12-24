@@ -5,9 +5,10 @@ import { isObject } from '../config-issue'
 import type { PlacementContext } from '../constraints'
 import { planDefinitions } from '../definitions'
 import { CI_KIND_LABELS, CI_KINDS } from '../kinds'
-import { firstRefusal, readCiPlacement, unplacedRemediation, type PlacementReason } from '../placement'
+import { firstRefusal, planFixedPolicy, readCiPlacement, unplacedRemediation, type PlacedKind, type PlacementReason } from '../placement'
 import { CiPlacementError, addedIssues, ciBlockWithoutMachine, referencesTo } from '../placement-record'
 import { CI_RESOURCE_GITHUB, CI_RESOURCE_LOCAL, declaredResourceIds, isMachineLabel, isReservedResourceId } from '../resources'
+import { WORKFLOW_KINDS, placeText } from '../workflow-plan'
 
 /**
  * What removing a machine does to the placement (#1421, FR-CIP-007, AC-1, AC-2), worked out before anything is written. It reads nothing but the project's own
@@ -26,9 +27,12 @@ import { CI_RESOURCE_GITHUB, CI_RESOURCE_LOCAL, declaredResourceIds, isMachineLa
  * a manifest that is left naming a machine that is not declared is a manifest that does not hold.
  *
  * **What the block that results must be.** It is read again, as the writer will read it, and it must carry no issue it did not carry, **where the placement stands against
- * the constraints included** (a state issue stops `sf ci generate`). A policy that stays and no longer gives the placement that is recorded (`fixed on github`, the nightly
- * suites moved to this computer by the developer) is dropped, and said; when no policy to drop explains it, the removal does not hold. Last, `sf ci generate` must plan the
- * project it leaves as well as it planned it before: a refusal it did not make before is a refusal of the removal (exit 2).
+ * the constraints included** (a state issue stops `sf ci generate`). A policy that stays places a kind that goes with the machine where `sf ci policy set` would put it (the
+ * default of the kind only when the policy gives it nothing). One that no longer gives the placement that is recorded (`fixed on github`, the nightly suites moved to this
+ * computer by the developer) is dropped, and said; when no policy to drop explains it, the removal does not hold. Last, `sf ci generate` must plan the project it leaves as
+ * well as it planned it before: a refusal it did not make before is a refusal of the removal (exit 2; a refusal at the key of a kind that has a place now is told apart by
+ * its words), and so is a workflow that would **move work that did not run on the machine** (a kind recorded as this computer reads as "nobody chose" once no policy stands
+ * behind it, and the workflow runs it on GitHub): the removal cannot keep it where it is, and says which kind and what settles it.
  */
 
 /** A resource the constraints refuse for a kind, with the words of the constraint. */
@@ -186,6 +190,11 @@ export function planMachineRemoval(input: { manifest: unknown; label: string; mo
   const ruled = readCiPlacement({ ...(manifest as Record<string, unknown>), ci: bare }, { context })
   const declared = declaredResourceIds(ruled.resources)
   const judged: PlacementContext = { ...context, resources: ruled.resources, needs: ruled.needs, isForkPr: false }
+  // a policy that stays (it is not fixed on the machine) still places a kind that goes with the machine: where `sf ci policy set fixed <resource>` puts it, a constraint's move
+  // included. The rules alone know only the default of the kind, which the policy would then disagree with.
+  const policyResource = ruled.policy.resource
+  const fixed = policyResource === undefined ? undefined : planFixedPolicy(ruled, policyResource, context)
+  const byPolicy: PlacedKind[] = fixed !== undefined && (fixed.ok || fixed.reason === 'unplaced') ? fixed.kinds : []
 
   // a kind is displaced when it runs on the machine, or when its key names it, wherever it runs now: a kind recorded on a machine that cannot take it (a Mac that is
   // a self-hosted runner, an untrusted machine for a check that needs secrets) runs nowhere, and still names the machine
@@ -219,7 +228,10 @@ export function planMachineRemoval(input: { manifest: unknown; label: string; mo
       else refused.push({ resource, reason: refusal.reason })
     }
     if (moved === undefined) {
-      const after = rule?.resource ?? null
+      // the policy that stays gives the kind its place when it can; the rules (its default, or the next resource the constraints accept) only when it gives it none
+      const given = byPolicy.find((placed) => placed.kind === kind)
+      const decided = given !== undefined && given.resource !== null ? given : rule
+      const after = decided?.resource ?? null
       return {
         ...base,
         after,
@@ -229,7 +241,7 @@ export function planMachineRemoval(input: { manifest: unknown; label: string; mo
         stillUnplaced: after === null && was === null,
         accepted,
         refused,
-        ...(rule === undefined ? {} : { reason: rule.reason })
+        ...(decided === undefined ? {} : { reason: decided.reason })
       }
     }
     const resource = declaredSpelling(declared, moved)
@@ -304,9 +316,17 @@ export function planMachineRemoval(input: { manifest: unknown; label: string; mo
   // and not the visibility (which only GitHub can say); a refusal it already made is the project's, a new one is the removal's
   const asked: PlacementContext = { ...context, visibility: 'private' }
   const planned = planDefinitions(manifest, root, asked)
-  const stood = new Set(planned.ok ? [] : planned.refusals.map((refusal) => refusal.path))
+  const stoodPaths = new Set(planned.ok ? [] : planned.refusals.map((refusal) => refusal.path))
+  const stoodTexts = new Set(planned.ok ? [] : planned.refusals.map((refusal) => `${refusal.path}\n${refusal.issue}`))
   const left = planDefinitions({ ...(manifest as Record<string, unknown>), ci: next }, root, asked)
-  const fresh = left.ok ? [] : left.refusals.filter((refusal) => !stood.has(refusal.path))
+  // a refusal is the project's when it was made before: the same words at the same key, or (for the place of a kind that has none still) the same key, since the words then
+  // say why nothing can take it. The key of a kind that has a place now is not known by its path alone: a refusal there is another one, with another reason.
+  const knownRefusal = (refusal: { path: string; issue: string }): boolean => {
+    const kind = CI_KINDS.find((candidate) => refusal.path === `ci.placement.${candidate}`)
+    if (kind === undefined) return stoodPaths.has(refusal.path)
+    return stoodTexts.has(`${refusal.path}\n${refusal.issue}`) || (stoodPaths.has(refusal.path) && held.placement[kind] === null)
+  }
+  const fresh = left.ok ? [] : left.refusals.filter((refusal) => !knownRefusal(refusal))
   if (fresh.length > 0) {
     const where = [...new Set(fresh.map((refusal) => refusal.path))].join(', ')
     throw new RemovalRefused(
@@ -314,6 +334,24 @@ export function planMachineRemoval(input: { manifest: unknown; label: string; mo
       `${fresh[0].remediation}${displacedKinds.length === 0 ? '' : ` Or name where ${displacedKinds.length === 1 ? 'it goes' : 'each goes'} instead: ${displacedKinds.map((kind) => `--move ${kind}=<resource>`).join(' ')}.`}`,
       'generation'
     )
+  }
+
+  // and the work that did not run on the machine stays where the workflow runs it: dropping the policy, or pinning a kind, can move it with no refusal and no word in the
+  // preview (a kind recorded as this computer reads as "nobody chose" once no policy stands behind it, and the workflow runs it on GitHub). A removal that cannot keep it is refused
+  if (planned.ok && left.ok) {
+    const moved = WORKFLOW_KINDS.filter((kind) => !displacedKinds.includes(kind) && !isDeepStrictEqual(planned.plan.places[kind], left.plan.places[kind]))
+    if (moved.length > 0) {
+      const policyGives = (kind: CiKind): CiResourceId | null => byPolicy.find((placed) => placed.kind === kind)?.resource ?? null
+      const settle = kinds
+        .filter((entry) => entry.chosen && policyGives(entry.kind) !== null && policyGives(entry.kind) !== entry.after)
+        .map((entry) => `--move ${entry.kind}=${policyGives(entry.kind)}`)
+      const movedNames = moved.map((kind) => `the ${CI_KIND_LABELS[kind]} from ${placeText(planned.plan.places[kind])} to ${placeText(left.plan.places[kind])}`).join('; ')
+      throw new RemovalRefused(
+        `not written: ${policyDropped === null ? `once ${machine.label} is gone` : `the policy fixed on ${policyDropped.was} could not stay once ${machine.label} is gone, and without it`}, sf ci generate would move ${movedNames}: ${moved.length === 1 ? 'it did not run' : 'none of them ran'} on ${machine.label}, and a removal does not move work that was not on the machine.`,
+        `${settle.length > 0 ? `Keep the policy by placing each kind where it puts it: ${settle.join(' ')}. Or choose` : 'Choose'} where the work runs first with sf ci policy set fixed <resource>, then run the removal again.`,
+        'generation'
+      )
+    }
   }
 
   const writes: CiKeyChange[] = []
@@ -331,7 +369,9 @@ function referenceLines(ci: unknown, label: string, kinds: readonly KindRemoval[
       return { path, was: `when this computer is loaded, its work may run on ${label}`, becomes: 'removed: nothing overflows, every job stays where the placement puts it' }
     const kind = path.slice('ci.placement.'.length)
     const entry = kinds.find((candidate) => candidate.kind === kind)
-    return { path, was: label, becomes: entry?.after ?? 'not recorded (nothing can take it)' }
+    // a kind that has nowhere to run is not recorded: when a resource would take it, it is named with --move, not "nothing can take it"
+    const nowhere = entry !== undefined && entry.accepted.length > 0 ? `not recorded (nowhere to run until --move names one of: ${entry.accepted.join(', ')})` : 'not recorded (nothing can take it)'
+    return { path, was: label, becomes: entry?.after ?? nowhere }
   })
 }
 

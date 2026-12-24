@@ -34,13 +34,15 @@ import { MachineStoreError, machineLocalOf, removeMachineLocal, type MachineLoca
  * and never printed.
  *
  * **The project it leaves must still generate.** The block it writes is read again before it is written, and it may carry no issue the block did not carry, the placement
- * against the constraints included (an issue of that kind is what stops `sf ci generate`). A policy that stays and no longer gives the placement that is recorded is
- * dropped, and the preview says so; the planner of the definitions is then run on the result, and a refusal it did not make before is a refusal of the removal.
+ * against the constraints included (an issue of that kind is what stops `sf ci generate`). A policy that stays places a kind that goes with the machine where it puts it;
+ * one that no longer gives the placement that is recorded is dropped, and the preview says so; the planner of the definitions is then run on the result, and a refusal it
+ * did not make before is a refusal of the removal, and so is a workflow that would move work that did not run on the machine (exit 2, `generation`).
  *
  * **What it cannot do, it says, with the commands**: it makes no SSH call and no request to GitHub, so a runner stays registered with the repository and its service stays
  * on the machine until the developer removes them, and a workflow that still names the label of the runner (any `.yml` or `.yaml` of the workflow folders, read within
- * bounds, what could not be read said) would wait for ever for it until `sf ci generate` is run again: that command writes at once, and its `--dry-run` shows first.
- * Every command it prints is built from a label the manifest holds and from constants; it holds no token and asks for none.
+ * bounds, what could not be read said; the label is looked for in the values a job chooses its runner from, not in any line) would wait for ever for it. For the workflow
+ * that `sf ci generate` writes, that command renders it again (it writes at once, and its `--dry-run` shows first); for any other, it rewrites nothing, and the developer
+ * edits it by hand. Every command it prints is built from a label the manifest holds and from constants; it holds no token and asks for none.
  *
  * Exit codes: `2` when it says no on purpose (a machine nobody recorded, a `ci` block that does not hold, a kind that the removal itself leaves with nowhere to run, a
  * project `sf ci generate` would refuse once the machine is gone, a `--move` the project refuses, a removal nobody validated), `1` when it cannot be used as given (a
@@ -186,7 +188,13 @@ function stillNowhereLines(plan: RemovalPlan): string[] {
   const lines = [`Still nowhere to run once ${plan.machine.label} is gone (they had none before, and the removal does not change it):`]
   for (const entry of plan.stillUnplaced) {
     lines.push(`  ${entry.label}${entry.reason === undefined ? '' : `: ${entry.reason.detail}`}`)
-    lines.push(`    ${unplacedRemediation(entry.kind, plan.judged)}.`)
+    // a kind that the machine named, and that a resource would take: said with the command that names it (a kind that did not run on the machine takes no --move)
+    if (entry.accepted.length > 0) {
+      lines.push(
+        `    the constraints accept: ${entry.accepted.join(', ')}.`,
+        `    Name where it goes, for example: ${moveCommand(plan.machine.label, [entry])} (it shows the result again, and writes nothing until you validate it).`
+      )
+    } else lines.push(`    ${unplacedRemediation(entry.kind, plan.judged)}.`)
   }
   return lines
 }
@@ -227,10 +235,16 @@ const GENERATE_FIRST = 'sf ci generate --dry-run shows what changes first'
 /** What the search of the workflows says: the files that still name the label, what could not be read, and the limit that was passed. */
 function workflowLines(workflows: WorkflowNaming, label: string): string[] {
   const lines: string[] = []
-  const { paths, unread, incomplete } = workflows
-  if (paths.length > 0) {
+  const { generated, unread, incomplete } = workflows
+  const byHand = workflows.paths.filter((path) => !generated.includes(path))
+  const waits = 'a job that asks for it waits for ever for a runner that is not there'
+  if (generated.length > 0) {
+    lines.push(`${generated.join(', ')} still ${generated.length === 1 ? 'names' : 'name'} the label ${label}: ${waits}. Run sf ci generate once the machine is removed (${GENERATE_FIRST}).`)
+  }
+  // `sf ci generate` rewrites the workflow it generates and no other: a file of the developer's own that names the label is theirs to edit
+  if (byHand.length > 0) {
     lines.push(
-      `${paths.join(', ')} still ${paths.length === 1 ? 'names' : 'name'} the label ${label}: a job that asks for it waits for ever for a runner that is not there. Run sf ci generate once the machine is removed (${GENERATE_FIRST}).`
+      `${byHand.join(', ')} still ${byHand.length === 1 ? 'names' : 'name'} the label ${label}: ${waits}. sf ci generate rewrites only the workflow it generates, not ${byHand.length === 1 ? 'this one' : 'these'}: edit ${byHand.length === 1 ? 'it' : 'them'} by hand.`
     )
   }
   if (unread.length > 0) {
@@ -403,7 +417,8 @@ export async function runMachineRemove(params: { root: string; label: string; op
                 writes: plan.writes
               }),
           local: { kept: kept ?? null, removed: written && kept !== undefined },
-          workflows: workflows.paths.map((path) => ({ path, namesLabel: true })),
+          // `generated`: `sf ci generate` rewrites the file; otherwise it is the developer's own, to edit by hand
+          workflows: workflows.paths.map((path) => ({ path, namesLabel: true, generated: workflows.generated.includes(path) })),
           // what could not be read, and the limit that was passed: a file that was not read may name the label
           workflowsUnread: workflows.unread,
           workflowsIncomplete: workflows.incomplete,
@@ -480,13 +495,21 @@ export async function runMachineRemove(params: { root: string; label: string; op
     }
   }
 
+  const byHandAfter = workflows.paths.filter((path) => !workflows.generated.includes(path))
   if (json) show(true)
   else {
     deps.out(
       [
         ...(plan === undefined ? [] : [`Removed from .saasfoundry.json: the machine ${plan.machine.label}${plan.references.length > 0 ? ' and what named it' : ''}. It reads back as shown.`]),
         ...(kept === undefined ? [] : [`Removed from this clone: what it kept of ${recorded}.`]),
-        ...(workflows.paths.length > 0 ? [`${workflows.paths.join(', ')} still ${workflows.paths.length === 1 ? 'names' : 'name'} ${recorded}: run sf ci generate (${GENERATE_FIRST}).`] : []),
+        ...(workflows.generated.length > 0
+          ? [`${workflows.generated.join(', ')} still ${workflows.generated.length === 1 ? 'names' : 'name'} ${recorded}: run sf ci generate (${GENERATE_FIRST}).`]
+          : []),
+        ...(byHandAfter.length > 0
+          ? [
+              `${byHandAfter.join(', ')} still ${byHandAfter.length === 1 ? 'names' : 'name'} ${recorded}: sf ci generate does not rewrite ${byHandAfter.length === 1 ? 'it' : 'them'}, edit ${byHandAfter.length === 1 ? 'it' : 'them'} by hand.`
+            ]
+          : []),
         'sf ci placement shows where each kind of work runs now; what is left on the machine and on GitHub is yours (the steps are above).'
       ].join('\n')
     )

@@ -214,10 +214,60 @@ const withoutComments = (text: string): string =>
     .filter((line) => !/^\s*#/.test(line))
     .join('\n')
 
+/** A trailing comment of a line is dropped: a `#` that follows a space (or starts the line) outside quotes. */
+function withoutTrailingComment(line: string): string {
+  let quote: string | undefined
+  for (let index = 0; index < line.length; index++) {
+    const char = line[index]
+    if (quote !== undefined) {
+      if (char === quote) quote = undefined
+    } else if (char === '"' || char === "'") quote = char
+    else if (char === '#' && (index === 0 || /\s/.test(line[index - 1]))) return line.slice(0, index)
+  }
+  return line
+}
+
+/** The value of every `key: ...` line whose key `wanted` accepts: what follows the colon, and the lines that belong to it (a block sequence or mapping under the key, a `- ` at its indent). */
+function valuesOfKeys(lines: readonly string[], wanted: (key: string) => boolean): string[] {
+  const found: string[] = []
+  lines.forEach((line, index) => {
+    const match = /^(\s*)(- +)?([A-Za-z_][\w-]*)\s*:(.*)$/.exec(line)
+    if (match === null || !wanted(match[3])) return
+    const indent = match[1].length + (match[2]?.length ?? 0)
+    const parts = [withoutTrailingComment(match[4])]
+    for (let at = index + 1; at < lines.length; at++) {
+      const next = lines[at]
+      if (next.trim() === '') continue
+      const lead = next.length - next.trimStart().length
+      if (lead > indent || (lead === indent && next.trimStart().startsWith('- '))) parts.push(withoutTrailingComment(next))
+      else break
+    }
+    found.push(parts.join(' '))
+  })
+  return found
+}
+
+/**
+ * What a workflow chooses its runner with: the `runs-on` of a job (a label, a list, a group and its labels, or a key of the matrix it reads), and the `RUNS_ON_*` values the
+ * workflow `sf ci generate` writes carries the labels in. A word that stands elsewhere (the name of a job or of a step, a command, an environment variable) sends nothing
+ * to a runner. The reading is by line, as the rest of the search is: it is no parser of YAML, and an expression it cannot resolve (`${{ inputs.runner }}`) is not followed.
+ */
+function runnerValues(text: string): string[] {
+  const lines = text.split('\n').map((line) => line.replace(/\r$/, ''))
+  const direct = valuesOfKeys(lines, (key) => key === 'runs-on' || /^RUNS_ON_[A-Z_]+$/.test(key))
+  const matrixKeys = new Set(direct.flatMap((value) => [...value.matchAll(/\bmatrix\.([A-Za-z_][\w-]*)/g)].map((found) => found[1])))
+  return [...direct, ...(matrixKeys.size === 0 ? [] : valuesOfKeys(lines, (key) => matrixKeys.has(key)))]
+}
+
+/** Whether a workflow asks for a runner by the label: it stands in a value the job chooses its runner from, not in any line. */
+const namesRunner = (text: string, label: string): boolean => runnerValues(withoutComments(text)).some((value) => namesWord(value, label))
+
 /** What a search of the workflows of a project for a label found, and what it could not look at. */
 export interface WorkflowNaming {
   /** The workflow files that name the label, as paths of the project. */
   paths: string[]
+  /** Those of them that `sf ci generate` writes: it rewrites these, and no other. */
+  generated: string[]
   /** What could not be read, and why: never what it holds. A file that was not read may name the label. */
   unread: Array<{ path: string; because: string }>
   /** The limits that were passed (a folder with more workflow files than are read): the list of paths may not be complete. */
@@ -229,12 +279,14 @@ export interface WorkflowNaming {
  * not there, until `sf ci generate` renders the placement again. **Every `.yml` and `.yaml` of the workflow folders is read** (the folder of the project, and those of
  * each repository of a multirepo: the folders `declared-jobs.ts` reads), not only the file `sf ci generate` writes, because a workflow of the developer's own sends work
  * to a runner as well. The reading is the one of `declared-jobs.ts`: bounded (a hundred files of a folder, a mebibyte a file), it never follows a link and never reads a
- * file that is not a regular one, and says what it could not read, never what is in it. Comment lines are not code, and the label is matched without regard to case.
- * Read without writing; the paths are the project's own.
+ * file that is not a regular one, and says what it could not read, never what is in it. **The label is looked for where a job chooses its runner** (the `runs-on` values, and
+ * the `RUNS_ON_*` values the generated workflow carries), not in any line: the name of a job or of a step is no runner. Comment lines are not code, and the label is matched
+ * without regard to case. Which of the files are the ones `sf ci generate` writes is said too: it rewrites those and no other. Read without writing; the paths are the project's own.
  */
 export async function workflowsNaming(root: string, manifest: unknown, label: string): Promise<WorkflowNaming> {
-  const found: WorkflowNaming = { paths: [], unread: [], incomplete: [] }
+  const found: WorkflowNaming = { paths: [], generated: [], unread: [], incomplete: [] }
   if (!isObject(manifest)) return found
+  const written = new Set(workflowTargets(manifest).map((target) => target.path))
   let rootReal: string
   try {
     rootReal = await realpath(root)
@@ -261,7 +313,10 @@ export async function workflowsNaming(root: string, manifest: unknown, label: st
       const path = printable(`${folder}/${entry}`, 200)
       const file = await readSmallFile(join(root, folder, entry))
       if (file.read === 'unread') found.unread.push({ path, because: file.because })
-      else if (file.read === 'text' && namesWord(withoutComments(file.text), label)) found.paths.push(path)
+      else if (file.read === 'text' && namesRunner(file.text, label)) {
+        found.paths.push(path)
+        if (written.has(path)) found.generated.push(path)
+      }
     }
   }
   return found

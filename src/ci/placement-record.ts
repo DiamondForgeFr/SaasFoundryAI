@@ -160,12 +160,21 @@ export function referencesTo(ci: unknown, label: string): string[] {
  * What a reading of a block carries that the reading before it did not (#1421): the issues a change adds. A value that does not hold is added when its path and its
  * words are new. **Where the placement stands against the constraints is added when its path is new** (`state`: a kind that no resource can take, a recorded value
  * that is no longer what the policy gives): it is what `sf ci generate` and `sf ci policy set` refuse, and a removal must not leave a project in a state that
- * neither accepts. A kind that had no place before the change keeps its issue (the same path), which the change did not cause and is not hidden by it.
+ * neither accepts. A kind that had no place before the change and has none after keeps its issue (the same path), which the change did not cause and is not hidden by it;
+ * **a kind that has a place after is told apart by the words**: an old issue at its key does not stand for a new one with another reason (a kind that had no place and is
+ * given one a constraint refuses, a value that was stale for another reason).
  */
-export function addedIssues(before: Pick<CiPlacementReading, 'issues'>, after: Pick<CiPlacementReading, 'issues'>): CiConfigIssue[] {
-  const known = new Set(before.issues.filter((issue) => issue.kind !== 'state').map((issue) => `${issue.path}\n${issue.issue}`))
-  const stood = new Set(before.issues.filter((issue) => issue.kind === 'state').map((issue) => issue.path))
-  return after.issues.filter((issue) => (issue.kind === 'state' ? !stood.has(issue.path) : !known.has(`${issue.path}\n${issue.issue}`)))
+export function addedIssues(before: Pick<CiPlacementReading, 'issues'>, after: Pick<CiPlacementReading, 'issues' | 'placement'>): CiConfigIssue[] {
+  const text = (issue: CiConfigIssue): string => `${issue.path}\n${issue.issue}`
+  const known = new Set(before.issues.filter((issue) => issue.kind !== 'state').map(text))
+  const stoodTexts = new Set(before.issues.filter((issue) => issue.kind === 'state').map(text))
+  const stoodPaths = new Set(before.issues.filter((issue) => issue.kind === 'state').map((issue) => issue.path))
+  return after.issues.filter((issue) => {
+    if (issue.kind !== 'state') return !known.has(text(issue))
+    if (!stoodPaths.has(issue.path)) return true
+    const kind = CI_KINDS.find((candidate) => issue.path === `ci.placement.${candidate}`)
+    return kind !== undefined && after.placement[kind] !== null && !stoodTexts.has(text(issue))
+  })
 }
 
 /**

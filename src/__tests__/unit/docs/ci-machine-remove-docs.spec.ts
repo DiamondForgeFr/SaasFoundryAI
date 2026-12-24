@@ -56,6 +56,24 @@ const PAGES = [
   }
 ]
 
+/** What the third review added to the section, in each language: where the label is looked for, the workflow that is edited by hand, the policy that stays, the work that is kept where it is. */
+const THIRD_REVIEW: Record<string, { runsOn: string; byHand: string; policyStays: string; keptWork: string; acceptsNamed: string }> = {
+  'docs/cli/sf-ci.md': {
+    runsOn: 'the `runs-on` values, a key of the matrix they read, and the `RUNS_ON_*` values of the generated workflow',
+    byHand: 'For any other workflow it says to edit it by hand',
+    policyStays: 'A policy that stays (it is not fixed on the machine) still places a kind that goes with the machine',
+    keptWork: 'Work that did not run on the machine stays where the workflow runs it',
+    acceptsNamed: 'the preview names the resources the constraints accept and the `--move` command'
+  },
+  'docs/fr/cli/sf-ci.md': {
+    runsOn: "les valeurs de `runs-on`, une clé de la matrice qu'elles lisent, et les valeurs `RUNS_ON_*` du workflow généré",
+    byHand: 'Pour tout autre workflow, elle dit de le modifier à la main',
+    policyStays: "Une politique qui reste (elle n'est pas fixée sur la machine) place encore une sorte qui part avec la machine",
+    keptWork: 'Un travail qui ne tournait pas sur la machine reste où le workflow le fait tourner',
+    acceptsNamed: "l'aperçu nomme les ressources que les contraintes acceptent et la commande `--move`"
+  }
+}
+
 const USAGE = 'sf ci machine remove <label> [--move <kind=resource>]... [--yes] [--dry-run] [--json]'
 
 /** The section of a page that starts at a heading and ends at the next `##`. */
@@ -186,6 +204,21 @@ describe('sf ci machine remove in the documentation (#1421)', () => {
       expect(text).not.toMatch(/it shows what changes before it writes|il montre ce qui change avant d'écrire/)
     })
 
+    it('says where the label is looked for, and that a workflow that sf ci generate does not write is edited by hand (third review, L3, L4)', () => {
+      const text = flat(section)
+      expect(text).toContain(flat(THIRD_REVIEW[file].runsOn))
+      expect(text).toContain(flat(THIRD_REVIEW[file].byHand))
+      expect(text).toContain('`generated`')
+    })
+
+    it('says that a policy that stays places a kind that goes with the machine, that work that was not on it stays where the workflow runs it, and what a kind with nowhere to run is told (third review, M1, M2, L1)', () => {
+      const text = flat(section)
+      expect(text).toContain(flat(THIRD_REVIEW[file].policyStays))
+      expect(text).toContain(flat(THIRD_REVIEW[file].keptWork))
+      expect(text).toContain(flat(THIRD_REVIEW[file].acceptsNamed))
+      expect(text).toContain('`sf ci policy set fixed <resource>`')
+    })
+
     it('says that a kind that had nowhere to run before is named and does not stop the removal, and what the JSON carries for it', () => {
       const text = flat(section)
       expect(text).toContain(flat(stillUnplaced))
@@ -257,7 +290,7 @@ describe('sf ci machine remove in the documentation (#1421)', () => {
     expect(text).toContain('It exits `2` when it says no on purpose')
     expect(text).toContain('a kind of work that the removal itself would leave with nowhere to run')
     expect(text).toContain('a kind that had nowhere to run before and still has none is named and does not stop it')
-    expect(text).toContain('a project that `sf ci generate` would refuse once the machine is gone')
+    expect(text).toContain('a project that `sf ci generate` would refuse once the machine is gone, or whose generated workflow would move work that did not run on the machine')
     expect(text).toContain('`--yes` and `--dry-run` do not change it')
     expect(text).toContain('a `ci` block that changed since the preview')
     expect(text).toContain('It runs nothing on the machine and on GitHub, and holds no token')

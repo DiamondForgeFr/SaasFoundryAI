@@ -1025,13 +1025,16 @@ same guarantees: it shows before it writes, and it writes nothing you did not va
   `ci.placement` records it there too, even when it runs nowhere now (a Mac recorded as a self-hosted runner takes no work, and a check that needs secrets runs nowhere on a machine that is not
   trusted): the kind that names the machine is the kind that goes. Every other kind stays exactly where it is, and the command records it there when the rules alone would move it: removing a machine
   never moves work that was not on it. A kind can run on a machine without anything recorded for it, because a constraint moved it there (secrets need a trusted machine); the preview shows that one
-  too.
+  too. A policy that stays (it is not fixed on the machine) still places a kind that goes with the machine: where `sf ci policy set` would put it, a constraint's move included, and the default of its
+  kind only when the policy gives it nothing.
 - **A kind with nowhere to run is named first.** When the constraints leave a kind that ran on the machine no resource (the nightly suites that need secrets, when the machine is the only trusted one;
   a kind bound to a platform that no other resource has), the preview opens with it, before any question: the kind, why, the resources the constraints accept for it (the machines that are left,
   GitHub, this computer) and the command that names one. When none accepts it, the command says why and what to change in the manifest, and stops (exit `2`).
 - **A kind that had nowhere to run before is said, and does not stop it.** A kind that had no resource before the removal and has none after it (a check that needs a Windows machine that nobody lent)
   is named too, under `Still nowhere to run`, with why and what to declare, and its row says `nowhere to run, as before`. That state was there before, so the removal does not refuse for it: a machine
-  that nothing can replace must stay removable. Only a kind that the removal itself leaves with nowhere to run stops it.
+  that nothing can replace must stay removable. Only a kind that the removal itself leaves with nowhere to run stops it. When a resource would take such a kind (this computer, for a check that needs
+  secrets when no machine is trusted), the preview names the resources the constraints accept and the `--move` command, the same way as for a kind the removal leaves with nowhere to run; it says that
+  nothing can take it only when no resource would.
 - **`--move <kind>=<resource>` is how you place it.** The kind is `agentTests`, `prReady`, `nightly` or `release`; the resource is `github`, `local` or the label of a machine that stays. It is checked
   against the same constraints: a resource they refuse, or one that is not declared once the machine is gone, exits `2` with the reason and what is accepted; a kind that did not run on the machine
   exits `1`. Repeat it for several kinds. `--yes` never places a kind that has nowhere to run: the command exits `2`, with or without it, until you name where it goes.
@@ -1045,7 +1048,10 @@ same guarantees: it shows before it writes, and it writes nothing you did not va
   included: that is what stops [`sf ci generate`](#what-generation-refuses-and-what-it-writes). A policy that stays and no longer gives the placement that is recorded (fixed on GitHub, and the nightly
   suites you moved to this computer because the only trusted machine is gone) is dropped, and the preview says so: every kind stays placed as `ci.placement` records it, and `sf ci policy set` chooses
   a resource again. And `sf ci generate` must plan the project as well as it planned it before: a refusal it did not make before is a refusal of the removal (exit `2`, naming the key it refuses, and
-  `--move` to place the kind elsewhere). An overflow that stays and now applies to a kind that moved to this computer is said in one line.
+  `--move` to place the kind elsewhere). A refusal at the key of a kind that has a place now is told apart by its words: an old refusal at that key does not stand for a new one with another reason.
+  **Work that did not run on the machine stays where the workflow runs it**: when dropping the policy (or recording a kind) would move such a kind in the generated workflow, from this computer to
+  GitHub for one (a kind recorded as this computer reads as "nobody chose" once no policy stands behind it), the removal is refused (exit `2`, reason `generation`), naming the kind and what settles
+  it: the `--move` that keeps the policy, or `sf ci policy set fixed <resource>` first. An overflow that stays and now applies to a kind that moved to this computer is said in one line.
 - **What this clone kept of the machine goes with it.** Its SSH alias, the addresses of its protected sites and the summary of its last analysis live in the Git directory of the clone
   ([Analyze a machine](#analyze-a-machine)). They are removed after the manifest is written, and the preview and `--json` say which kinds of fact go, never their values. A machine that the manifest no
   longer names but that the clone still keeps facts of is cleaned the same way, after the same validation; if that cleanup fails after the manifest was written, the command says so (exit `1`) and a
@@ -1055,10 +1061,12 @@ same guarantees: it shows before it writes, and it writes nothing you did not va
   limits script, `./config.sh remove` (it asks for a removal token, which you paste where it asks and never put on a command line), or **Force remove this runner** on GitHub for a machine that cannot
   be reached. For a machine that an executor drives, it says to remove it from the executor's own configuration too.
 - **A workflow that still names the label is said.** When a workflow still sends a job to the label of the machine, that job waits for ever for a runner that is not there. The command reads every
-  `.yml` and `.yaml` file of the workflow folders (`.github/workflows`, and those of each repository of a multirepo), not only the one `sf ci generate` writes, matches the label without regard to case
-  and ignores comment lines. It reads at most a hundred files of a folder and a mebibyte of each, never follows a link, and says what it could not read (a link, a file that is not a regular one, a
-  file over a mebibyte, a folder the system refuses) and which limit it passed, without ever printing what a file holds. It names the file, and says to run
-  [`sf ci generate`](#what-generation-refuses-and-what-it-writes) once the machine is removed: `sf ci generate` writes at once, and `sf ci generate --dry-run` is what shows what changes first.
+  `.yml` and `.yaml` file of the workflow folders (`.github/workflows`, and those of each repository of a multirepo), not only the one `sf ci generate` writes, and looks for the label where a job
+  chooses its runner (the `runs-on` values, a key of the matrix they read, and the `RUNS_ON_*` values of the generated workflow), without regard to case: the name of a job or of a step is no runner,
+  and neither are comment lines. It reads at most a hundred files of a folder and a mebibyte of each, never follows a link, and says what it could not read (a link, a file that is not a regular one, a
+  file over a mebibyte, a folder the system refuses) and which limit it passed, without ever printing what a file holds. It names the file. For the workflow that `sf ci generate` writes, it says to
+  run [`sf ci generate`](#what-generation-refuses-and-what-it-writes) once the machine is removed: `sf ci generate` writes at once, and `sf ci generate --dry-run` is what shows what changes first. For
+  any other workflow it says to edit it by hand: `sf ci generate` rewrites only the file it generates (`--json` tells which with `generated`).
 - **A `ci` block that does not hold is never written to.** A block that reports an issue stops the command (exit `2`): fix it, then run it again. A machine that nobody recorded, with nothing kept for
   it in the clone, exits `2` too, and its label is not said back.
 
@@ -1088,7 +1096,7 @@ Named in .saasfoundry.json besides its own entry, and what becomes of it:
   ci.policy.resource       fixed on build-box -> fixed, no resource chosen (each kind is recorded in ci.placement)
   ci.placement.agentTests  build-box -> local
   ci.placement.prReady     build-box -> local
-  ci.placement.nightly     build-box -> not recorded (nothing can take it)
+  ci.placement.nightly     build-box -> not recorded (nowhere to run until --move names one of: local)
   ci.placement.release     build-box -> github
 
 Would be removed from this clone too (in its Git directory, never in the manifest): its SSH alias, the address of 1 protected site, the summary of its last analysis. Their values are not shown.
