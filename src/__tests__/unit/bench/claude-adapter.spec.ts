@@ -11,7 +11,8 @@ import {
   createClaudeAdapter,
   flagsOf,
   HIDDEN_FROM_HELP,
-  NEUTRALISING_ENVIRONMENT
+  NEUTRALISING_ENVIRONMENT,
+  toolsFor
 } from '../../../../tests/bench/adapters/claude'
 import { checkInit, compareVersions, StreamReader, summariseResult } from '../../../../tests/bench/adapters/claude-stream'
 import type { ProviderRunRequest } from '../../../../tests/bench/adapters/types'
@@ -72,6 +73,18 @@ describe('the arguments of a Claude Code run', () => {
     expect(valueOf('--allowedTools')).toBe(BUILT_IN_TOOLS.join(','))
     const denied = (valueOf('--disallowedTools') ?? '').split(',')
     expect(denied).toEqual(expect.arrayContaining(['WebFetch', 'WebSearch', 'Agent', 'Task', 'mcp__*']))
+  })
+
+  it('gives the model the file tools only with no shell (--shell none), and denies the shell by name', () => {
+    const none = buildClaudeArguments({ model: 'm', effort: 'high', capUsd: '1', maxTurns: 1, settings: '{}', tools: toolsFor('none') })
+    expect(none[none.indexOf('--tools') + 1]).toBe('Edit,Glob,Grep,Read,Write')
+    expect(none[none.indexOf('--allowedTools') + 1]).toBe('Edit,Glob,Grep,Read,Write')
+    expect((none[none.indexOf('--disallowedTools') + 1] ?? '').split(',')).toContain('Bash')
+    expect(toolsFor('sandboxed')).toEqual(BUILT_IN_TOOLS)
+    const settings = buildClaudeSettings({ protectedPaths: [], deniedRoots: [], reopened: [], home: '/Users/dev', shell: 'none' }) as { permissions: { allow: string[]; deny: string[] } }
+    expect(settings.permissions.allow).toEqual(['Edit', 'Glob', 'Grep', 'Read', 'Write'])
+    expect(settings.permissions.deny).toContain('Bash')
+    expect((buildClaudeSettings({ protectedPaths: [], deniedRoots: [], reopened: [], home: '/Users/dev' }) as typeof settings).permissions.deny).not.toContain('Bash')
   })
 
   it('keeps the prompt out of the argument list: it goes through stdin', () => {

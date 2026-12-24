@@ -11,6 +11,13 @@ import { add, compare, display, positiveDifference, scale, text, usd, zero, type
 export const DEFAULT_RESERVE = '0.25'
 
 /**
+ * The lowest overshoot reserve the gate accepts, a fraction of a run's cap. `--reserve 0` would let the sum of the caps reach the ceiling to the cent,
+ * and the host checks a run's spend against its cap only after a response arrives, so one response can carry a run past it. `--reserve` can raise the
+ * reserve and never lower it below this floor.
+ */
+export const MINIMUM_RESERVE = '0.10'
+
+/**
  * The most the bench may ever spend on this computer for this ticket, in USD. It is written here, in the code: `--budget` can
  * lower it and never raise it. Raising it is an edit of this line, reviewed like any other.
  */
@@ -42,6 +49,10 @@ export class BudgetGate {
     this.before = usd(alreadySpent)
     this.spentUsd = this.before
     if (compare(this.ceiling, zero()) <= 0) throw new Error('The budget must be above zero.')
+    if (compare(usd(reserve), usd(MINIMUM_RESERVE)) < 0)
+      throw new Error(
+        `The overshoot reserve ${reserve} is below the floor of ${MINIMUM_RESERVE} written in tests/bench/budget.ts: --reserve can raise it, never lower it under that. A response can carry a run past its cap, and the budget is a hard ceiling.`
+      )
     if (compare(this.ceiling, usd(HARD_CEILING_USD)) > 0)
       throw new Error(`The budget ${display(this.ceiling)} is above the hard ceiling of ${display(usd(HARD_CEILING_USD))} written in tests/bench/budget.ts: --budget can lower it, never raise it.`)
   }

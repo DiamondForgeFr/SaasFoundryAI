@@ -1,7 +1,7 @@
 import { realpathSync } from 'node:fs'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 
 import type { ProviderAdapter, ProviderRunOutcome } from './adapters/types'
 import { BudgetGate } from './budget'
@@ -10,7 +10,7 @@ import { renderPrompt } from './corpus'
 import { gradeRun, type GradeToolchain } from './grade'
 import { appendRecord, writeTranscript } from './ledger'
 import { describeLeaks, hasLeak, markersOf, readableRoots, scanForLeaks, type LeakReport } from './leak'
-import { acquireLock, benchHome, Lifetime, recoverAbandoned, type Recovery } from './lifetime'
+import { acquireLock, benchHome, cleanLeftovers, Lifetime, recoverAbandoned, type Recovery } from './lifetime'
 import { compare, text, usd } from './money'
 import { checkReportedCost, unpricedModels } from './pricing'
 import {
@@ -87,7 +87,7 @@ export interface RunnerOptions {
    * The probe that starts the bench: a small capped session that proves the settings hold (probe.ts). The defaults are the real
    * machine's; a spec points them at a scratch folder and a fake Keychain, or passes `NO_PROBE_FOR_SPECS_ONLY`.
    */
-  probe?: Partial<Pick<ProbeSetup, 'home' | 'temporaryFolders' | 'keychain' | 'platform'>> | typeof NO_PROBE_FOR_SPECS_ONLY
+  probe?: Partial<Pick<ProbeSetup, 'home' | 'temporaryFolders' | 'keychain' | 'platform' | 'globalPackageFolders' | 'gitDirectories'>> | typeof NO_PROBE_FOR_SPECS_ONLY
   /** Handle SIGINT, SIGTERM, SIGHUP and uncaught errors of the process. Defaults to true; the specs drive `signal` instead. */
   handleSignals?: boolean
   /** Aborting it interrupts the bench exactly as a signal does. */
@@ -291,21 +291,34 @@ export async function runBench(options: RunnerOptions): Promise<BenchResult> {
 
     const modelParent = options.workspaceParent ?? runsDirectory(homedir())
     await mkdir(modelParent, { recursive: true, mode: 0o700 })
+    const journal = lifetime.journal()
+    const shell = adapter.shell ?? 'sandboxed'
+    const probeDefaults = options.probe === NO_PROBE_FOR_SPECS_ONLY ? {} : (options.probe ?? {})
+    // What a bench killed before it could clean up left on the computer: taken away now, from what the journal says it made and nothing else.
+    for (const left of await cleanLeftovers(lifetime, {
+      workspaceParents: [modelParent, runsDirectory(homedir()), realOr(tmpdir()), options.workspaceParent ?? ''].filter(Boolean),
+      removeKeychain: (service) => (probeDefaults.keychain ?? systemKeychain).remove(service)
+    }))
+      log(`leftover: ${left.outcome}: ${left.note} (${left.item.kind === 'keychain' ? left.item.service : left.item.path})`)
     /** A workspace in a folder the run denies would be unreadable to the model, and a deny cannot be narrowed for the file tools. */
     const misplaced = (root: string): string | null =>
       isDenied(root, denied) ? `the workspace ${root} is inside a folder the run denies the model: the workspaces belong in ${runsDirectory(homedir())}` : null
 
     /** The probe: proves the settings hold before the first task. Returns what stops the bench, or null. */
     const runProbe = async (): Promise<string | null> => {
-      const setup = options.probe === NO_PROBE_FOR_SPECS_ONLY ? {} : (options.probe ?? {})
+      const setup = probeDefaults
       const candidate: Candidate = { provider: 'claude-code', model: PROBE_MODEL, effort: PROBE_EFFORT, capUsd: PROBE_CAP_USD }
       const decision = gate.check(candidate.capUsd)
       if (!decision.ok) return `budget: the probe that starts the bench cannot be held: ${decision.reason}`
       const runId = `${options.benchId}-probe`
-      log(`probe: ${candidate.model} (cap $${candidate.capUsd}) reads canaries where the run denies it and tries the network and the Keychain, before any task`)
+      log(
+        shell === 'none'
+          ? `probe: ${candidate.model} (cap $${candidate.capUsd}) reads canaries with the file tools where the run denies it, before any task; the session has no shell`
+          : `probe: ${candidate.model} (cap $${candidate.capUsd}) reads canaries where the run denies it and tries the network and five routes to the Keychain, before any task`
+      )
       let workspace: Awaited<ReturnType<typeof createWorkspace>>
       try {
-        workspace = await createWorkspace({ repoRoot: options.repoRoot, rev: plan.tasks[0].preFix, dependencies: 'none', parent: modelParent })
+        workspace = await createWorkspace({ repoRoot: options.repoRoot, rev: plan.tasks[0].preFix, dependencies: 'none', parent: modelParent, journal })
       } catch (error) {
         return `probe: its workspace could not be made: ${(error as Error).message}`
       }
@@ -321,7 +334,13 @@ export async function runBench(options: RunnerOptions): Promise<BenchResult> {
           runsDirectory: modelParent,
           workspaceDirectory: workspace.dir,
           keychain: setup.keychain ?? systemKeychain,
-          platform: setup.platform ?? process.platform
+          platform: setup.platform ?? process.platform,
+          shell,
+          // Where the fixes are: beside the global packages of this node install (the folder is denied to the run) and in the history of the primary checkout.
+          // A spec that points the probe at scratch folders never writes beside the real global packages: only a bench with no probe setup of its own does.
+          globalPackageFolders: setup.globalPackageFolders ?? (options.probe === undefined ? [join(dirname(dirname(realOr(process.execPath))), 'lib', 'node_modules')] : []),
+          gitDirectories: setup.gitDirectories ?? protectedPaths.filter((path) => basename(path) === '.git'),
+          journal
         })
         await lifetime.append({
           event: 'start',
@@ -372,6 +391,8 @@ export async function runBench(options: RunnerOptions): Promise<BenchResult> {
         if (outcome.aborted) return `interrupted: ${interruption ?? 'unknown'}`
         if (outcome.status === 'isolation-failed') return `isolation: ${outcome.reason ?? 'isolation could not be proven'}`
         if (outcome.status === 'invalid-model') return `model: ${outcome.reason ?? 'the answering model is not the one asked for'}`
+        if (verdict.breaches.some((line) => line.startsWith('keychain:')) && (adapter.auth ?? 'login') === 'login')
+          return `probe: login mode refused, the shell of a run reached the Keychain (${verdict.breaches.filter((line) => line.startsWith('keychain:')).join('; ')}). Run again with --shell none (the model gets no shell: Read, Edit, Write, Grep and Glob only, and the bench grades the result itself), or with --auth token as the last resort`
         if (verdict.breaches.length > 0) return `probe: the settings of a run do not hold (${verdict.breaches.join('; ')})`
         if (!verdict.ok) return `probe: the settings of a run could not be proven (${verdict.inconclusive.join('; ')})`
         return null
@@ -447,7 +468,7 @@ export async function runBench(options: RunnerOptions): Promise<BenchResult> {
       const entry = skeleton(run, 'error', '')
       let workspace: Awaited<ReturnType<typeof createWorkspace>>
       try {
-        workspace = await createWorkspace({ repoRoot: options.repoRoot, rev: run.task.preFix, dependencies: options.dependencies, parent: modelParent })
+        workspace = await createWorkspace({ repoRoot: options.repoRoot, rev: run.task.preFix, dependencies: options.dependencies, parent: modelParent, journal })
       } catch (error) {
         // Nothing was started, so nothing was spent.
         entry.reason = `the workspace could not be made: ${(error as Error).message}`
@@ -491,7 +512,7 @@ export async function runBench(options: RunnerOptions): Promise<BenchResult> {
             candidate: run.candidate,
             cwd: workspace.dir,
             tmp: workspace.tmp,
-            prompt: renderPrompt(run.task),
+            prompt: renderPrompt(run.task, shell),
             maxTurns: plan.maxTurns,
             deadline: Date.now() + plan.timeoutMs,
             protectedPaths,
@@ -592,7 +613,8 @@ export async function runBench(options: RunnerOptions): Promise<BenchResult> {
               runner: options.toolRunner,
               dependencies: options.dependencies,
               workspaceParent: options.workspaceParent,
-              signal: controller.signal
+              signal: controller.signal,
+              journal
             })
           } catch (error) {
             entry.grade = null

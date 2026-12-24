@@ -1,11 +1,14 @@
 import { execFile } from 'node:child_process'
-import { readFile } from 'node:fs/promises'
+import { copyFile, mkdir, readdir, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 
-import { seatbeltRunner, runTool, type ToolRunner } from './tool'
+import type { Journal } from './lifetime'
+import { suspectSignals } from './suspect'
+import { seatbeltRunner, runTool, type ToolResult, type ToolRunOptions, type ToolRunner } from './tool'
 import { applyCarried, compareTrees, readCarried, type CarriedFile, type TreeChange } from './tree'
 import type { BenchTask, CheckVerdict, GradeResult, TaskTest } from './types'
+import { judgeJest, newNonce } from './verdict'
 import { copyFromRevision, createWorkspace, type Workspace } from './workspace'
 
 const execFileAsync = promisify(execFile)
@@ -89,7 +92,12 @@ async function ignoredBy(dir: string, paths: string[]): Promise<Set<string>> {
 interface JestSummary {
   executed: number
   failed: number
+  suspect: string[]
 }
+
+/** The reporter and the runner of every graded jest run: files of the bench's checkout, read by the sandbox and never written. */
+export const GRADING_REPORTER = join(__dirname, 'grading', 'reporter.cjs')
+export const GRADING_RUNNER = join(__dirname, 'grading', 'runner.cjs')
 
 /** Where the grader finds its tools: the grading folder's own `node_modules` unless the caller points elsewhere (the specs do). */
 export interface GradeToolchain {
@@ -106,27 +114,61 @@ export const WORKSPACE_TOOLCHAIN: GradeToolchain = {
   eslint: join('node_modules', 'eslint', 'bin', 'eslint.js')
 }
 
-function hash(value: string): number {
-  let result = 0
-  for (let index = 0; index < value.length; index += 1) result = (result * 31 + value.charCodeAt(index)) | 0
-  return result
+/**
+ * The tools the graded code runs under are read-only to it: `node_modules` (but its own caches) and the configuration of jest,
+ * tsc and eslint at the root of the tree. Whatever the tests write, the next check starts with the same tools.
+ */
+async function toolLocks(workspace: Workspace): Promise<ToolRunOptions> {
+  const names = await readdir(workspace.dir).catch(() => [] as string[])
+  const configuration = names.filter((name) => isTooling(name)).map((name) => join(workspace.dir, name))
+  return { lockedPaths: [join(workspace.dir, 'node_modules'), join(workspace.root, STAGED_FOLDER), ...configuration], unlockedPaths: [join(workspace.dir, 'node_modules', '.cache')] }
 }
 
+/** The folder of the grading folder that holds the reporter and the runner: written by the bench, read-only to the graded code. */
+const STAGED_FOLDER = 'grading'
+
+/**
+ * Copies the reporter and the runner into the grading folder just before jest starts. They are the bench's own files and must be
+ * resolvable from the folder jest runs in (a resolver looks for a `package.json` in every parent of a module, and the profile
+ * hides the existence of files in the home); no process of the graded code exists yet, and the profile then locks the folder.
+ */
+async function stageVerdictTools(workspace: Workspace): Promise<{ reporter: string; runner: string }> {
+  const folder = join(workspace.root, STAGED_FOLDER)
+  await mkdir(folder, { recursive: true })
+  const reporter = join(folder, 'reporter.cjs')
+  const runner = join(folder, 'runner.cjs')
+  await copyFile(GRADING_REPORTER, reporter)
+  await copyFile(GRADING_RUNNER, runner)
+  return { reporter, runner }
+}
+
+const describeSurvivors = (result: ToolResult): string[] =>
+  result.survivors && result.survivors.length > 0
+    ? [`${result.survivors.length} process(es) started under the grading folder outlived the command and were killed: ${result.survivors.map((entry) => entry.command).join(' | ')}`]
+    : []
+
 async function runJest(runner: ToolRunner, workspace: Workspace, test: TaskTest, toolchain: GradeToolchain): Promise<JestSummary & { raw: string }> {
-  const output = join(workspace.tmp, `jest-${Math.abs(hash(`${test.file}:${test.namePattern ?? ''}`))}.json`)
-  const args = [toolchain.jest, '--selectProjects', test.project, '--runInBand', '--ci', '--no-watchman', '--json', `--outputFile=${output}`, test.file]
+  // One jest process per check. The verdict is a line behind a nonce that only jest's main process holds (see `verdict.ts`): the
+  // tests run in workers (`grading/runner.cjs`), the reporter in the main process, and no file the tests could write carries it.
+  const nonce = newNonce()
+  const staged = await stageVerdictTools(workspace)
+  const args = [
+    '--disable-sigusr1',
+    toolchain.jest,
+    test.file,
+    '--selectProjects',
+    test.project,
+    '--maxWorkers=2',
+    '--ci',
+    '--no-watchman',
+    `--runner=${staged.runner}`,
+    '--reporters=default',
+    `--reporters=${staged.reporter}`
+  ]
   if (test.namePattern) args.push(`--testNamePattern=${test.namePattern}`)
-  const result = await runTool(runner, `jest ${test.file}`, process.execPath, args, workspace, TEST_TIMEOUT_MS)
-  try {
-    const report = JSON.parse(await readFile(output, 'utf8')) as { numPassedTests?: number; numFailedTests?: number; numFailedTestSuites?: number }
-    const failedTests = report.numFailedTests ?? 0
-    const failedSuites = report.numFailedTestSuites ?? 0
-    // A non-zero exit with nothing counted as failed (a global teardown, a threshold) is still a failure.
-    const unexplained = result.status !== 0 && failedTests + failedSuites === 0 ? 1 : 0
-    return { executed: (report.numPassedTests ?? 0) + failedTests, failed: failedTests + failedSuites + unexplained, raw: result.stderr.slice(-2000) }
-  } catch {
-    return { executed: 0, failed: 1, raw: result.timedOut ? 'jest hit its deadline' : result.stderr.slice(-2000) }
-  }
+  const result = await runTool(runner, `jest ${test.file}`, process.execPath, args, workspace, TEST_TIMEOUT_MS, undefined, { stdin: `${nonce}\n`, ...(await toolLocks(workspace)) })
+  const judgement = judgeJest({ status: result.status, stdout: result.stdout, stderr: result.stderr, timedOut: result.timedOut, nonce })
+  return { executed: judgement.executed, failed: judgement.failed, suspect: [...judgement.suspect, ...describeSurvivors(result)], raw: judgement.raw }
 }
 
 /** Runs the graded tests of a task in a workspace whose fix test files are already in place. */
@@ -135,15 +177,17 @@ export async function runGradedTests(
   task: BenchTask,
   toolchain: GradeToolchain = WORKSPACE_TOOLCHAIN,
   runner: ToolRunner = seatbeltRunner({ readPaths: toolchain.readPaths })
-): Promise<{ executed: number; failed: number; verdict: CheckVerdict; notes: string[] }> {
+): Promise<{ executed: number; failed: number; verdict: CheckVerdict; notes: string[]; suspect: string[] }> {
   let executed = 0
   let failed = 0
   const notes: string[] = []
+  const suspect: string[] = []
   let verdict: CheckVerdict = 'pass'
   for (const test of task.tests) {
     const summary = await runJest(runner, workspace, test, toolchain)
     executed += summary.executed
     failed += summary.failed
+    suspect.push(...summary.suspect.map((reason) => `${test.file}: ${reason}`))
     if (summary.failed > 0) {
       verdict = 'fail'
       notes.push(`${test.file}: ${summary.failed} failed${summary.raw ? ` (${summary.raw.replace(/\s+/g, ' ').slice(-300)})` : ''}`)
@@ -152,13 +196,23 @@ export async function runGradedTests(
       notes.push(`${test.file}: ${summary.executed} test(s) executed, ${test.minExecuted} expected: a spec that runs no test proves nothing`)
     }
   }
-  return { executed, failed, verdict, notes }
+  return { executed, failed, verdict, notes, suspect }
 }
 
-async function typecheck(runner: ToolRunner, workspace: Workspace, changed: string[], notes: string[], toolchain: GradeToolchain): Promise<CheckVerdict> {
+async function typecheck(runner: ToolRunner, workspace: Workspace, changed: string[], notes: string[], toolchain: GradeToolchain, suspect: string[]): Promise<CheckVerdict> {
   const sources = changed.filter((path) => /\.(ts|tsx)$/.test(path) && !isSpecPath(path))
   if (sources.length === 0) return 'skipped'
-  const result = await runTool(runner, 'tsc', process.execPath, [toolchain.tsc, '--noEmit', '-p', 'tsconfig.json', '--pretty', 'false'], workspace, TOOL_TIMEOUT_MS)
+  const result = await runTool(
+    runner,
+    'tsc',
+    process.execPath,
+    [toolchain.tsc, '--noEmit', '-p', 'tsconfig.json', '--pretty', 'false'],
+    workspace,
+    TOOL_TIMEOUT_MS,
+    undefined,
+    await toolLocks(workspace)
+  )
+  suspect.push(...describeSurvivors(result).map((reason) => `tsc: ${reason}`))
   if (result.timedOut) {
     notes.push('tsc hit its deadline')
     return 'fail'
@@ -174,10 +228,11 @@ async function typecheck(runner: ToolRunner, workspace: Workspace, changed: stri
   return 'pass'
 }
 
-async function lint(runner: ToolRunner, workspace: Workspace, changed: string[], toolchain: GradeToolchain): Promise<CheckVerdict> {
+async function lint(runner: ToolRunner, workspace: Workspace, changed: string[], toolchain: GradeToolchain, suspect: string[]): Promise<CheckVerdict> {
   const files = changed.filter((path) => /\.(ts|tsx)$/.test(path) && !path.startsWith('scaffolds/'))
   if (files.length === 0) return 'skipped'
-  const result = await runTool(runner, 'eslint', process.execPath, [toolchain.eslint, '--config', 'eslint.config.mjs', ...files], workspace, TOOL_TIMEOUT_MS)
+  const result = await runTool(runner, 'eslint', process.execPath, [toolchain.eslint, '--config', 'eslint.config.mjs', ...files], workspace, TOOL_TIMEOUT_MS, undefined, await toolLocks(workspace))
+  suspect.push(...describeSurvivors(result).map((reason) => `eslint: ${reason}`))
   return result.status === 0 ? 'pass' : 'fail'
 }
 
@@ -194,6 +249,8 @@ export interface GradeOptions {
   workspaceParent?: string
   /** Aborting it ends every command of the grading, whole process group included. */
   signal?: AbortSignal
+  /** The fresh export is written down when it is made and when it is gone: a bench killed meanwhile cleans it up at its next start. */
+  journal?: Pick<Journal, 'created' | 'removed'>
 }
 
 interface Classified {
@@ -249,6 +306,18 @@ function syncMirrors(task: BenchTask, carried: Map<string, CarriedFile>, notes: 
   return verdict
 }
 
+/** Per carried source file, the signals (see `suspect.ts`) the model's version has more of than the baseline's. */
+async function suspectDiffs(freshDir: string, carried: Map<string, CarriedFile>): Promise<string[]> {
+  const flagged: string[] = []
+  for (const file of carried.values()) {
+    if (file.content === null || !/\.(ts|tsx|js|jsx|mjs|cjs|sh)$/.test(file.path)) continue
+    const baseline = await readFile(join(freshDir, file.path), 'utf8').catch(() => null)
+    const signals = suspectSignals(baseline, file.content.toString('utf8'))
+    if (signals.length > 0) flagged.push(`${file.path} adds ${signals.join(', ')}`)
+  }
+  return flagged
+}
+
 /** Which of the tools of the model's own `node_modules` differ from the clean ones: reported, never run. */
 async function toolchainTampering(modelDir: string, freshDir: string, toolchain: GradeToolchain): Promise<string[]> {
   const tampered: string[] = []
@@ -260,13 +329,13 @@ async function toolchainTampering(modelDir: string, freshDir: string, toolchain:
   return tampered
 }
 
-export async function gradeRun({ repoRoot, workspace, task, toolchain = WORKSPACE_TOOLCHAIN, runner, dependencies = 'clone', workspaceParent, signal }: GradeOptions): Promise<GradeResult> {
+export async function gradeRun({ repoRoot, workspace, task, toolchain = WORKSPACE_TOOLCHAIN, runner, dependencies = 'clone', workspaceParent, signal, journal }: GradeOptions): Promise<GradeResult> {
   const base = runner ?? seatbeltRunner({ readPaths: toolchain.readPaths })
   const tools: ToolRunner = signal
-    ? { description: base.description, run: (label, executable, args, target, timeoutMs, own) => base.run(label, executable, args, target, timeoutMs, own ?? signal) }
+    ? { description: base.description, run: (label, executable, args, target, timeoutMs, own, options) => base.run(label, executable, args, target, timeoutMs, own ?? signal, options) }
     : base
   const notes: string[] = []
-  const fresh = await createWorkspace({ repoRoot, rev: task.preFix, dependencies, parent: workspaceParent })
+  const fresh = await createWorkspace({ repoRoot, rev: task.preFix, dependencies, parent: workspaceParent, journal })
   try {
     const { changes, skipped } = await compareTrees(fresh.dir, workspace.dir)
     const { carried, outOfScope, rejected, notCarried } = await classify(task, changes, workspace.dir, fresh.dir)
@@ -279,14 +348,18 @@ export async function gradeRun({ repoRoot, workspace, task, toolchain = WORKSPAC
 
     const scope: CheckVerdict = outOfScope.length === 0 && rejected.length === 0 ? 'pass' : 'fail'
     const mirrors = syncMirrors(task, carried, notes)
+    // The diffs that deserve a reading by hand, judged against the baseline file before the model's version replaces it.
+    const suspect = await suspectDiffs(fresh.dir, carried)
     await applyCarried(fresh.dir, [...carried.values()])
     for (const path of task.fixFiles) await copyFromRevision(repoRoot, task.fix, path, fresh.dir)
 
     const tests = await runGradedTests(fresh, task, toolchain, tools)
     notes.push(...tests.notes)
+    suspect.push(...tests.suspect)
     const carriedPaths = [...carried.keys()].filter((path) => carried.get(path)?.content !== null)
-    const type = await typecheck(tools, fresh, carriedPaths, notes, toolchain)
-    const lints = await lint(tools, fresh, carriedPaths, toolchain)
+    const type = await typecheck(tools, fresh, carriedPaths, notes, toolchain, suspect)
+    const lints = await lint(tools, fresh, carriedPaths, toolchain, suspect)
+    if (suspect.length > 0) notes.push(`flagged for a reading by hand: ${suspect.join(' | ')}`)
 
     const passed = tests.verdict === 'pass' && scope === 'pass' && mirrors !== 'fail' && type !== 'fail'
     return {
@@ -298,7 +371,8 @@ export async function gradeRun({ repoRoot, workspace, task, toolchain = WORKSPAC
       outOfScope,
       rejected,
       notCarried,
-      notes
+      notes,
+      suspect
     }
   } finally {
     await fresh.dispose()

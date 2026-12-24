@@ -88,6 +88,12 @@ export interface GradeResult {
   /** Everything else the model changed and the grading did not use: its own specs, build artefacts. Listed, never run. */
   notCarried: string[]
   notes: string[]
+  /**
+   * Why a person should read this run before trusting it: a verdict that disagrees with jest's own summary or exit code (a
+   * failure), a process that outlived a command, or a diff that adds an inspector, an exit, a child process or a write (a pass
+   * that stays a pass until it is read). Empty when nothing was flagged.
+   */
+  suspect?: string[]
 }
 
 export type RunStatus =

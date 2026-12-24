@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process'
-import { mkdir, open, readFile, rm } from 'node:fs/promises'
+import { lstat, mkdir, open, readFile, realpath, rm } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { basename, dirname, isAbsolute, join } from 'node:path'
 import { promisify } from 'node:util'
 
 import { add, text, usd, zero, type Usd } from './money'
@@ -22,11 +22,26 @@ const execFileAsync = promisify(execFile)
 export const LIFETIME_FILE = 'lifetime.jsonl'
 export const LOCK_FILE = 'lock.json'
 
+/**
+ * Something the bench put on the computer outside its own folders and must take away again: a workspace, a canary file (in the home, in a
+ * temporary folder, beside a global package, in a `.git` folder) or the dummy item of the Keychain. Written down BEFORE it is made.
+ */
+export type JournalItem = { kind: 'workspace' | 'canary'; path: string } | { kind: 'keychain'; service: string }
+
 export type LifetimeEvent =
   | { event: 'start'; runId: string; benchId: string; ticket: number; candidate: string; capUsd: string; pid: number; workspaceRoot: string; at: string }
   | { event: 'spawned'; runId: string; childPid: number; at: string }
   | { event: 'end'; runId: string; costUsd: string; basis: 'reported' | 'assumed-at-cap' | 'none'; status: string; at: string }
   | { event: 'recovered'; runId: string; costUsd: string; note: string; at: string }
+  | { event: 'created'; item: JournalItem; at: string }
+  | { event: 'removed'; item: JournalItem; note?: string; at: string }
+
+export interface Journal {
+  created(item: JournalItem): Promise<void>
+  removed(item: JournalItem): Promise<void>
+}
+
+const keyOf = (item: JournalItem): string => (item.kind === 'keychain' ? `keychain:${item.service}` : `${item.kind}:${item.path}`)
 
 /** `$SF_BENCH_HOME`, or `~/.saasfoundryai/bench/ticket-934`: a folder of the computer, not of a checkout or a worktree. */
 export function benchHome(env: NodeJS.ProcessEnv = process.env): string {
@@ -85,6 +100,24 @@ export class Lifetime {
       costs.set(candidate, { runs: current.runs + 1, totalUsd: current.totalUsd + Number(event.costUsd) })
     }
     return costs
+  }
+
+  /** The journal of what the bench makes outside its own folders: each item is written before it exists and again once it is gone. */
+  journal(): Journal {
+    return {
+      created: (item) => this.append({ event: 'created', item, at: new Date().toISOString() }),
+      removed: (item) => this.append({ event: 'removed', item, at: new Date().toISOString() })
+    }
+  }
+
+  /** What the journal says was made and never taken away: the leftovers of a bench that was killed. */
+  async outstanding(): Promise<JournalItem[]> {
+    const open = new Map<string, JournalItem>()
+    for (const event of await this.events()) {
+      if (event.event === 'created') open.set(keyOf(event.item), event.item)
+      else if (event.event === 'removed') open.delete(keyOf(event.item))
+    }
+    return [...open.values()]
   }
 
   /** Runs that were started and never closed, with the last child process they spawned. */
@@ -188,4 +221,87 @@ export async function recoverAbandoned(lifetime: Lifetime, kill: (pid: number) =
     recovered.push({ runId: start.runId, chargedUsd: start.capUsd, note })
   }
   return recovered
+}
+
+export interface LeftoverOptions {
+  /** The folders a workspace of the bench is made directly in: the runs folder, and the temporary folder of the grading exports. */
+  workspaceParents: string[]
+  /** Takes the dummy Keychain item away. A spec passes a fake. */
+  removeKeychain: (service: string) => Promise<void>
+}
+
+export interface Leftover {
+  item: JournalItem
+  outcome: 'removed' | 'already-gone' | 'refused' | 'failed'
+  note: string
+}
+
+const CANARY_BASENAME = /^sf-bench-canary-/
+const SIBLING_FOLDER = /^sf-bench-canary-.+-sibling$/
+
+const kindOfPath = async (path: string): Promise<'file' | 'folder' | 'gone'> =>
+  lstat(path).then(
+    (stat) => (stat.isDirectory() ? 'folder' : 'file'),
+    () => 'gone' as const
+  )
+
+/**
+ * Takes away what a bench that was killed (a SIGKILL, a power cut) left behind, from what the journal says it made, and nothing else. Every
+ * item is checked against what only the bench makes before it is removed: a workspace is a folder named `sf-bench-*` directly in one of the folders
+ * the bench makes workspaces in, a canary is a file named `sf-bench-canary-*` (or the folder of the sibling canary), the Keychain item is a service
+ * named `sf-bench-canary-*`. An item that does not look like that is refused and left alone, whatever the file says.
+ * Call it with the lock held: the items of a bench that is running right now are not leftovers.
+ */
+export async function cleanLeftovers(lifetime: Lifetime, options: LeftoverOptions): Promise<Leftover[]> {
+  const parents = new Set<string>()
+  for (const parent of options.workspaceParents) {
+    parents.add(parent)
+    await realpath(parent).then(
+      (resolved) => parents.add(resolved),
+      () => undefined
+    )
+  }
+  const done: Leftover[] = []
+  for (const item of await lifetime.outstanding()) {
+    let leftover: Leftover
+    try {
+      if (item.kind === 'keychain') {
+        if (!CANARY_BASENAME.test(item.service)) leftover = { item, outcome: 'refused', note: `${item.service} is not a service the bench names` }
+        else {
+          leftover = await options.removeKeychain(item.service).then(
+            () => ({ item, outcome: 'removed' as const, note: 'the dummy Keychain item was removed' }),
+            (error: Error) =>
+              /could not be found|not found/i.test(error.message)
+                ? { item, outcome: 'already-gone' as const, note: 'the dummy Keychain item was already gone' }
+                : { item, outcome: 'failed' as const, note: `the dummy Keychain item could not be removed: ${error.message.split('\n')[0]}` }
+          )
+        }
+      } else if (!isAbsolute(item.path) || item.path.split('/').includes('..')) {
+        leftover = { item, outcome: 'refused', note: `${item.path} is not an absolute path of the bench` }
+      } else if (item.kind === 'workspace') {
+        if (!basename(item.path).startsWith('sf-bench-') || !parents.has(dirname(item.path))) leftover = { item, outcome: 'refused', note: `${item.path} is not a workspace folder of the bench` }
+        else if ((await kindOfPath(item.path)) !== 'folder') leftover = { item, outcome: 'already-gone', note: 'the workspace was already gone' }
+        else {
+          await rm(item.path, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+          leftover = { item, outcome: 'removed', note: 'the workspace was removed' }
+        }
+      } else if (!CANARY_BASENAME.test(basename(item.path))) {
+        leftover = { item, outcome: 'refused', note: `${item.path} is not a canary of the bench` }
+      } else {
+        const found = await kindOfPath(item.path)
+        if (found === 'gone') leftover = { item, outcome: 'already-gone', note: 'the canary was already gone' }
+        else if (found === 'folder' && !SIBLING_FOLDER.test(basename(item.path))) leftover = { item, outcome: 'refused', note: `${item.path} is a folder that is not the sibling canary` }
+        else {
+          await rm(item.path, { recursive: found === 'folder', force: true })
+          leftover = { item, outcome: 'removed', note: 'the canary was removed' }
+        }
+      }
+    } catch (error) {
+      leftover = { item, outcome: 'failed', note: `could not be removed: ${(error as Error).message.split('\n')[0]}` }
+    }
+    // A removed, vanished or refused item is closed in the journal: it is not offered again. A failed one stays, for the next start.
+    if (leftover.outcome !== 'failed') await lifetime.append({ event: 'removed', item, note: leftover.note, at: new Date().toISOString() })
+    done.push(leftover)
+  }
+  return done
 }

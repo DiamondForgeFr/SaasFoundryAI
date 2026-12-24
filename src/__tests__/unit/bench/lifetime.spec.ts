@@ -1,9 +1,9 @@
 import { spawn } from 'node:child_process'
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { acquireLock, AnotherBenchRunning, benchHome, LIFETIME_FILE, Lifetime, LOCK_FILE, recoverAbandoned } from '../../../../tests/bench/lifetime'
+import { acquireLock, AnotherBenchRunning, benchHome, cleanLeftovers, LIFETIME_FILE, Lifetime, LOCK_FILE, recoverAbandoned } from '../../../../tests/bench/lifetime'
 import { estimatePlan } from '../../../../tests/bench/estimate'
 import type { Candidate } from '../../../../tests/bench/types'
 
@@ -156,6 +156,127 @@ describe('the lock of the bench', () => {
     const lock = await acquireLock(home)
     expect(JSON.parse(readFileSync(join(home, LOCK_FILE), 'utf8')).pid).toBe(process.pid)
     await lock.release()
+  })
+})
+
+describe('what a bench that was killed leaves behind', () => {
+  // A SIGKILL ends the bench between the moment it makes a workspace, a canary or the dummy Keychain item and the moment it takes it away again.
+  // The journal of the ledger names each one before it exists; the next start removes exactly those, and nothing else.
+  let scratch: string
+  let runs: string
+  let lifetime: Lifetime
+  let keychainRemoved: string[]
+  const options = (extra: { fails?: string } = {}) => ({
+    workspaceParents: [runs],
+    removeKeychain: async (service: string) => {
+      keychainRemoved.push(service)
+      if (extra.fails) throw new Error(extra.fails)
+    }
+  })
+
+  beforeEach(() => {
+    scratch = realpathSync(mkdtempSync(join(tmpdir(), 'sf-bench-leftover-')))
+    runs = join(scratch, 'runs')
+    mkdirSync(runs, { recursive: true })
+    lifetime = new Lifetime(join(scratch, 'ledger'))
+    keychainRemoved = []
+  })
+  afterEach(() => rmSync(scratch, { recursive: true, force: true }))
+
+  it('removes the workspace, the canaries and the Keychain item the journal says were made, and closes each line', async () => {
+    const workspace = join(runs, 'sf-bench-abc123')
+    mkdirSync(join(workspace, 'work'), { recursive: true })
+    writeFileSync(join(workspace, 'work', 'file.txt'), 'x')
+    const canary = join(scratch, 'sf-bench-canary-1a2b-home')
+    writeFileSync(canary, 'token')
+    const sibling = join(runs, 'sf-bench-canary-1a2b-sibling')
+    mkdirSync(sibling)
+    writeFileSync(join(sibling, 'canary.txt'), 'token')
+    const journal = lifetime.journal()
+    await journal.created({ kind: 'workspace', path: workspace })
+    await journal.created({ kind: 'canary', path: canary })
+    await journal.created({ kind: 'canary', path: sibling })
+    await journal.created({ kind: 'keychain', service: 'sf-bench-canary-1a2b-keychain' })
+
+    const left = await cleanLeftovers(lifetime, options())
+    expect(left.map((entry) => entry.outcome)).toEqual(['removed', 'removed', 'removed', 'removed'])
+    expect([existsSync(workspace), existsSync(canary), existsSync(sibling)]).toEqual([false, false, false])
+    expect(keychainRemoved).toEqual(['sf-bench-canary-1a2b-keychain'])
+    expect(await lifetime.outstanding()).toEqual([])
+    // A second start finds nothing to do.
+    expect(await cleanLeftovers(lifetime, options())).toEqual([])
+  })
+
+  it('leaves alone what the journal closed, and what it never named: a folder beside the workspace is none of its business', async () => {
+    const journal = lifetime.journal()
+    const finished = join(runs, 'sf-bench-done')
+    mkdirSync(finished)
+    await journal.created({ kind: 'workspace', path: finished })
+    await journal.removed({ kind: 'workspace', path: finished })
+    const neighbour = join(runs, 'sf-bench-neighbour')
+    mkdirSync(neighbour)
+    const own = join(scratch, 'precious.txt')
+    writeFileSync(own, 'mine')
+    expect(await cleanLeftovers(lifetime, options())).toEqual([])
+    expect([existsSync(finished), existsSync(neighbour), existsSync(own)]).toEqual([true, true, true])
+  })
+
+  it('refuses any item that is not what the bench makes, whatever the file says: a tampered journal removes nothing', async () => {
+    const precious = join(scratch, 'precious')
+    mkdirSync(precious)
+    writeFileSync(join(precious, 'file.txt'), 'mine')
+    const notACanary = join(scratch, 'notes.txt')
+    writeFileSync(notACanary, 'mine')
+    const outside = join(scratch, 'sf-bench-elsewhere')
+    mkdirSync(outside)
+    const aFolderNamedLikeACanary = join(scratch, 'sf-bench-canary-9-folder')
+    mkdirSync(aFolderNamedLikeACanary)
+    const journal = lifetime.journal()
+    await journal.created({ kind: 'workspace', path: precious })
+    await journal.created({ kind: 'workspace', path: outside })
+    await journal.created({ kind: 'workspace', path: `${runs}/../precious` })
+    await journal.created({ kind: 'workspace', path: 'relative/sf-bench-x' })
+    await journal.created({ kind: 'canary', path: notACanary })
+    await journal.created({ kind: 'canary', path: aFolderNamedLikeACanary })
+    await journal.created({ kind: 'keychain', service: 'login' })
+
+    const left = await cleanLeftovers(lifetime, options())
+    // Seven items: the `..` spelling is another key from the plain path, and it is refused for the `..` itself.
+    expect(left.map((entry) => entry.outcome)).toEqual(['refused', 'refused', 'refused', 'refused', 'refused', 'refused', 'refused'])
+    expect([existsSync(precious), existsSync(notACanary), existsSync(outside), existsSync(aFolderNamedLikeACanary)]).toEqual([true, true, true, true])
+    expect(keychainRemoved).toEqual([])
+  })
+
+  it('removes a link and not what it points at', async () => {
+    const target = join(scratch, 'target.txt')
+    writeFileSync(target, 'mine')
+    const link = join(scratch, 'sf-bench-canary-77-link')
+    symlinkSync(target, link)
+    await lifetime.journal().created({ kind: 'canary', path: link })
+    await cleanLeftovers(lifetime, options())
+    expect([existsSync(link), existsSync(target)]).toEqual([false, true])
+  })
+
+  it('notes what is already gone, keeps a failure for the next start, and tells a missing Keychain item from a Keychain that failed', async () => {
+    const journal = lifetime.journal()
+    await journal.created({ kind: 'canary', path: join(scratch, 'sf-bench-canary-5-gone') })
+    await journal.created({ kind: 'workspace', path: join(runs, 'sf-bench-vanished') })
+    await journal.created({ kind: 'keychain', service: 'sf-bench-canary-5-keychain' })
+    const missing = await cleanLeftovers(lifetime, options({ fails: 'security: SecKeychainSearchCopyNext: The specified item could not be found in the keychain.' }))
+    expect(missing.map((entry) => entry.outcome)).toEqual(['already-gone', 'already-gone', 'already-gone'])
+
+    await lifetime.journal().created({ kind: 'keychain', service: 'sf-bench-canary-6-keychain' })
+    const failed = await cleanLeftovers(lifetime, options({ fails: 'User interaction is not allowed.' }))
+    expect(failed).toEqual([expect.objectContaining({ outcome: 'failed', note: expect.stringContaining('User interaction is not allowed.') })])
+    // Kept: the next start tries again.
+    expect(await lifetime.outstanding()).toEqual([{ kind: 'keychain', service: 'sf-bench-canary-6-keychain' }])
+  })
+
+  it('does not confuse the journal with the spend: it adds no money and opens no run', async () => {
+    await lifetime.journal().created({ kind: 'workspace', path: join(runs, 'sf-bench-x') })
+    expect(await lifetime.spent()).toBe('0')
+    expect(await lifetime.unclosed()).toEqual([])
+    expect(await lifetime.realCosts()).toEqual(new Map())
   })
 })
 

@@ -225,8 +225,11 @@ describe('a bench run against a stub binary', () => {
     it('leaves a start and an end for every run, so that nothing it ran is ever unclosed', async () => {
       const { lifetime } = await bench(`${HAIKU}@high:0.10,${SONNET}@high:0.40`, { budget: '5', tasks: [1] })
       const events = await lifetime.events()
-      expect(events.map((event) => event.event)).toEqual(['start', 'spawned', 'end', 'start', 'spawned', 'end'])
+      // The journal (what the bench made outside its folders) shares the file: it has its own events.
+      const runEvents = events.map((event) => event.event).filter((event) => event !== 'created' && event !== 'removed')
+      expect(runEvents).toEqual(['start', 'spawned', 'end', 'start', 'spawned', 'end'])
       expect(await lifetime.unclosed()).toEqual([])
+      expect(await lifetime.outstanding()).toEqual([])
     })
   })
 
