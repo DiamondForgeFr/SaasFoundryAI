@@ -3,9 +3,10 @@ import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 
 import { mutateProjectManifestSafe } from '../manifest-file'
-import type { SaaSFoundryManifest } from '../types'
+import type { CiKind, SaaSFoundryManifest } from '../types'
 import { isObject } from './config-issue'
-import { defaultCiBlock } from './placement'
+import { CI_KINDS } from './kinds'
+import { defaultCiBlock, readCiPlacement } from './placement'
 import { readCiResources } from './resources'
 
 /** A run that is an error for the placement commands: the caller prints the message and the remediation, then exits with `exitCode` (1: cannot be used, 2: the CLI said no on purpose). */
@@ -116,6 +117,105 @@ export async function recordMachine(params: { root: string; label: string; expec
         )
       }
       return { ...manifest, ci } as SaaSFoundryManifest
+    })
+  } catch (error) {
+    if (error instanceof CiPlacementError) throw error
+    throw new CiPlacementError(`.saasfoundry.json was not written: ${(error as Error).message}`, 1, 'Nothing was changed. Run the command again once the cause is gone.')
+  }
+}
+
+// ── removing a machine (#1421, FR-CIP-007) ─────────────────────────────────
+
+/** Whether a value is a string that names the label, without regard to case: the way every reference to a machine in the `ci` block is read. */
+const namesLabel = (value: unknown, label: string): boolean => typeof value === 'string' && value.toLowerCase() === label.toLowerCase()
+
+/** The places of the `ci` block, besides its own entry, that name a machine: the resource of the policy, the resource of each kind, the target of the overflow. */
+export function referencesTo(ci: unknown, label: string): string[] {
+  if (!isObject(ci)) return []
+  const found: string[] = []
+  if (isObject(ci.policy) && namesLabel(ci.policy.resource, label)) found.push('ci.policy.resource')
+  if (isObject(ci.placement)) for (const kind of CI_KINDS) if (namesLabel(ci.placement[kind], label)) found.push(`ci.placement.${kind}`)
+  if (isObject(ci.overflow) && namesLabel(ci.overflow.to, label)) found.push('ci.overflow.to')
+  return found
+}
+
+/**
+ * The `ci` block with one machine taken out, and everything that names it moved with it, and nothing else of it changed (#1421): the other machines, `github`,
+ * `local`, `needs` and every key that does not name the machine stay as they are, key for key. What names it is dealt with in one place, so that the preview
+ * and the write build the block with this one function, as `ciBlockWithMachine` does for an addition:
+ * - the resource of the policy (`ci.policy.resource`) goes: a policy that is fixed on a machine that is no longer there is a policy without a resource, which every
+ *   kind is then recorded under in `ci.placement`;
+ * - the kinds named in `placement` are set to the resource given, or removed from `ci.placement` for `null` (a kind that nothing can take is not recorded);
+ * - the overflow (`ci.overflow`) goes when it names the machine: its target would be a machine that is not declared.
+ * A key is changed where it stands, so that the order of the block, which is the developer's, is kept; a key that is new goes last, in the order of the kinds.
+ * The block it is given is not changed.
+ */
+export function ciBlockWithoutMachine(current: unknown, label: string, placement: Partial<Record<CiKind, string | null>> = {}): Record<string, unknown> {
+  if (current !== undefined && !isObject(current)) throw new CiPlacementError('ci in .saasfoundry.json is not an object, so no machine can be removed from it.', 2, BLOCK_FIRST)
+  const base = isObject(current) ? current : {}
+  const resources = base.resources
+  if (!isObject(resources)) throw new CiPlacementError('ci.resources in .saasfoundry.json is not an object, so no machine can be removed from it.', 2, BLOCK_FIRST)
+  const machines = resources.machines
+  if (!Array.isArray(machines)) throw new CiPlacementError('ci.resources.machines in .saasfoundry.json is not a list, so no machine can be removed from it.', 2, BLOCK_FIRST)
+  const at = machines.flatMap((machine, index) => (sameLabel(machine, label) ? [index] : []))
+  if (at.length === 0) throw new CiPlacementError('no machine is recorded under this label.', 1, 'Nothing was removed.')
+  if (at.length > 1) throw new CiPlacementError('ci.resources.machines in .saasfoundry.json lists this label more than once, so it is not clear which entry to remove.', 2, BLOCK_FIRST)
+
+  const next: Record<string, unknown> = { ...base, resources: { ...resources, machines: machines.filter((_machine, index) => index !== at[0]) } }
+  if (isObject(base.policy) && namesLabel(base.policy.resource, label)) {
+    const policy: Record<string, unknown> = { ...base.policy }
+    delete policy.resource
+    next.policy = policy
+  }
+  if (isObject(base.overflow) && namesLabel(base.overflow.to, label)) delete next.overflow
+  const kinds = CI_KINDS.filter((kind) => placement[kind] !== undefined)
+  if (kinds.length > 0) {
+    if (base.placement !== undefined && !isObject(base.placement)) throw new CiPlacementError('ci.placement in .saasfoundry.json is not an object, so no kind can be placed in it.', 2, BLOCK_FIRST)
+    const recorded: Record<string, unknown> = { ...(isObject(base.placement) ? base.placement : {}) }
+    for (const kind of kinds) {
+      const value = placement[kind]
+      if (value === null || value === undefined) delete recorded[kind]
+      else recorded[kind] = value
+    }
+    // a block that is left with nothing in it is no block: it reads as the placement of before the placement existed, which is what it was
+    if (Object.keys(recorded).length === 0) delete next.placement
+    else next.placement = recorded
+  }
+  return next
+}
+
+/**
+ * Take one machine out of `ci.resources.machines` of the manifest, with what names it, in ONE change through the same atomic, edit-detecting, locked writer as the
+ * placement. `expected` is the `ci` block the developer was shown, and a block that changed since, in any key, writes nothing: the placement the preview showed
+ * would no longer be the one that results. A technical transition in progress refuses it, as it does the other writers.
+ *
+ * What is written is checked inside the lock, before it is: the machine is no longer read, no other machine changed, nothing names the machine any more, and the
+ * block carries no issue it did not carry before. The refusal names where, and never a value.
+ */
+export async function recordMachineRemoval(params: { root: string; label: string; expected: unknown; next: Record<string, unknown> }): Promise<void> {
+  try {
+    await mutateProjectManifestSafe(params.root, (manifest: SaaSFoundryManifest) => {
+      if (JSON.stringify(manifest.ci) !== JSON.stringify(params.expected)) {
+        throw new CiPlacementError(
+          'the ci block of .saasfoundry.json changed since the preview: nothing was written.',
+          1,
+          'Run the command again to see the machine and the placement as they are now.'
+        )
+      }
+      const before = readCiPlacement(manifest)
+      const held = readCiPlacement({ ...manifest, ci: params.next })
+      const known = new Set(before.issues.map((issue) => `${issue.path}\n${issue.issue}`))
+      const added = held.issues.filter((issue) => !known.has(`${issue.path}\n${issue.issue}`) && issue.kind !== 'state')
+      const others = before.resources.machines.filter((machine) => machine.label.toLowerCase() !== params.label.toLowerCase())
+      const gone = !held.resources.machines.some((machine) => machine.label.toLowerCase() === params.label.toLowerCase())
+      if (!gone || !isDeepStrictEqual(held.resources.machines, others) || referencesTo(params.next, params.label).length > 0 || added.length > 0) {
+        throw new CiPlacementError(
+          `the removal does not hold, so nothing was written: ${added.length > 0 ? added.map((issue) => issue.path).join(', ') : 'the machine is still named, or another machine would change.'}`,
+          1,
+          'Nothing was changed. Run the command again to see the machine and the placement as they are now.'
+        )
+      }
+      return { ...manifest, ci: params.next } as SaaSFoundryManifest
     })
   } catch (error) {
     if (error instanceof CiPlacementError) throw error

@@ -179,22 +179,40 @@ export interface WorkflowReach {
 export async function existingWorkflowReach(root: string, manifest: unknown): Promise<WorkflowReach[]> {
   if (!isObject(manifest)) return []
   const labels = readCiPlacement(manifest).resources.machines.map((machine) => machine.label)
+  return (await workflowCode(root, manifest)).map(({ path, code }) => ({ path, lentMachine: namesWord(code, 'self-hosted') || labels.some((label) => namesWord(code, label)) }))
+}
+
+/**
+ * The code of each generated workflow file that is there, read without writing: the lines that are not comments (a word in a comment sends nothing anywhere). A
+ * file that is not there, or that resolves outside the project, is not read.
+ */
+async function workflowCode(root: string, manifest: Record<string, unknown>): Promise<Array<{ path: string; code: string }>> {
   const rootReal = await realpath(root)
-  const reach: WorkflowReach[] = []
+  const files: Array<{ path: string; code: string }> = []
   for (const target of workflowTargets(manifest)) {
     const full = join(root, target.path)
     if (!existsSync(full)) continue
     const real = await realpath(full)
     if (!real.startsWith(rootReal + sep)) continue
-    // the lines that are not comments: a word in a comment sends nothing anywhere
     const code = (await readFile(full, 'utf8'))
       .split('\n')
       .filter((line) => !/^\s*#/.test(line))
       .join('\n')
-    const names = (label: string) => new RegExp(`(?<![\\w-])${label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w-])`).test(code)
-    reach.push({ path: target.path, lentMachine: names('self-hosted') || labels.some(names) })
+    files.push({ path: target.path, code })
   }
-  return reach
+  return files
+}
+
+/** Whether a word stands in the code on its own: `mac-mini` is named by `["self-hosted","mac-mini"]`, and not by `mac-mini-2` or `old-mac-mini`. */
+const namesWord = (code: string, word: string): boolean => new RegExp(`(?<![\\w-])${word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w-])`).test(code)
+
+/**
+ * The workflow files of the project that still name a label (#1421): once a machine is removed, a job that asks for its label waits for ever for a runner that is
+ * not there, until `sf ci generate` renders the placement again. Read without writing; the paths are the project's own, never a value of the file.
+ */
+export async function workflowsNaming(root: string, manifest: unknown, label: string): Promise<string[]> {
+  if (!isObject(manifest)) return []
+  return (await workflowCode(root, manifest)).filter(({ code }) => namesWord(code, label)).map(({ path }) => path)
 }
 
 /** What the files that are there reach, as the lines `sf ci generate` adds to a refusal. */

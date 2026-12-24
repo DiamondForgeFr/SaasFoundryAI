@@ -400,6 +400,22 @@ export async function updateMachineLocal(path: string, label: string, change: (c
 }
 
 /**
+ * Forget one machine, and nothing about the others (#1421): its alias, the addresses of its sites and the summary of its last analysis go with its entry. Made under
+ * the same exclusive lock as every other change of the store, and refused the same way when the store does not hold. A machine the store does not keep is not an error:
+ * what was asked, that nothing is kept for it, is true. Returns whether something was removed. When it was the last one, the file stays, with no machine in it.
+ */
+export async function removeMachineLocal(path: string, label: string, options: { waitMs?: number } = {}): Promise<boolean> {
+  return underStoreLock(path, 'nothing was removed from this clone: ', options.waitMs ?? MACHINE_STORE_LOCK_WAIT_MS, async () => {
+    const reading = await readMachineStore(path)
+    if (!reading.ok) throw new MachineStoreError(`nothing was removed from this clone: ${reading.problem}`)
+    if (machineLocalOf(reading.store, label) === undefined) return false
+    const machines = Object.fromEntries(Object.entries(reading.store.machines).filter(([key]) => key !== machineKey(label)))
+    await writeMachineStore(path, { v: MACHINE_STORE_VERSION, machines })
+    return true
+  })
+}
+
+/**
  * Whether a change of the store would be written, found out without making one: the folders are folders, the lock can be taken (and is given back at once),
  * and the file, if there is one, holds. A command that reads a machine for a long time calls it before it connects, so that a store that cannot be written
  * costs the developer a message and not a login and a whole sampling window. The change itself is still made under the lock, later and by `updateMachineLocal`:

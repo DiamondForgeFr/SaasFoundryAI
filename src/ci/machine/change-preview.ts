@@ -1,5 +1,5 @@
-import type { CiMachine } from '../../types'
-import { diffPlacement, type CiPlacementReading, type PlacementChange } from '../placement'
+import type { CiKind, CiMachine, CiResourceId } from '../../types'
+import { diffPlacement, firstRefusal, type CiPlacementReading, type PlacementChange } from '../placement'
 import { machineText, windowText } from '../placement-view'
 
 /**
@@ -7,7 +7,23 @@ import { machineText, windowText } from '../placement-view'
  * kinds of work that would run somewhere else because of it. A machine that is added, or whose trust or platform changes, can move a kind (the hard
  * constraints walk the declared machines in order to find where a refused kind goes), and a move nobody was shown is a silent one. The text and the
  * JSON are built from the same change, so they cannot say two things; neither holds more than the manifest holds (no address, no user, no alias).
+ *
+ * #1421 (FR-CIP-007): adding a machine also says where it could be used. The placement of every kind is shown before and after (kind by kind, the ones that
+ * stay too), and each kind the hard constraints accept the machine for is named, with the exact `sf ci policy set` command for the choice that is the
+ * developer's. Nothing here records a placement.
  */
+
+/** What the constraints say about the machine for one kind: where the kind runs once the change is made, and whether the machine could take it. */
+export interface MachineCandidate {
+  kind: CiKind
+  label: string
+  /** Where the kind runs after the change, or `null` when no resource can take it. */
+  runsOn: CiResourceId | null
+  /** The hard constraints accept the machine for this kind. */
+  accepted: boolean
+  /** Why they do not, in the words of the constraint, when `accepted` is false. */
+  reason?: string
+}
 
 export interface MachineFieldChange {
   /** The key of the commitment, or `platform`, `trusted` or `via`. */
@@ -30,6 +46,8 @@ export interface MachineChange {
   placement: PlacementChange[]
   /** The kinds that run somewhere else because of it. */
   moves: PlacementChange[]
+  /** For each kind, whether the hard constraints accept the machine for it (#1421): where it could be used. */
+  candidates: MachineCandidate[]
 }
 
 const yesNo = (value: boolean): string => (value ? 'yes' : 'no')
@@ -82,7 +100,13 @@ export function machineChangePreview(before: CiPlacementReading, after: CiPlacem
     return was === now ? [] : [{ field, before: was ?? null, after: now ?? null }]
   })
   const placement = diffPlacement(before.kinds, after.kinds)
-  return { label: next.label, isNew: current === null, before: current, after: next, fields, placement, moves: placement.filter((change) => change.changed) }
+  // a machine is judged by what it is (its platform, its trust, how it is driven) and by what each kind needs: neither the visibility of the repository nor the platform of this computer enters
+  const own = { resources: after.resources, needs: after.needs, isForkPr: false }
+  const candidates = after.kinds.map((placed): MachineCandidate => {
+    const refusal = firstRefusal(placed.kind, next.label, own)
+    return { kind: placed.kind, label: placed.label, runsOn: placed.resource, accepted: refusal === undefined, ...(refusal === undefined ? {} : { reason: refusal.reason }) }
+  })
+  return { label: next.label, isNew: current === null, before: current, after: next, fields, placement, moves: placement.filter((change) => change.changed), candidates }
 }
 
 const pad = (text: string, width: number): string => text.padEnd(width)
@@ -100,8 +124,56 @@ export function machineChangeLines(change: MachineChange): string[] {
     for (const field of change.fields) lines.push(`  ${pad(FIELD_LABELS[field.field] ?? field.field, width)}  ${field.before ?? 'none'} -> ${field.after ?? 'none'}`)
   }
   lines.push(...movesLines(change, change.isNew || change.fields.length > 0))
+  // a preview of a change that changes nothing says nothing more of it; one that changes the machine shows the whole placement and where the machine could be used
+  if (change.isNew || change.fields.length > 0) lines.push('', ...placementBlockLines('The placement of each kind of work, before and after:', change.placement), ...useLines(change))
   return lines
 }
+
+/** `from -> to` for a kind that moves, `to (unchanged)` for one that stays, one row per kind: the shape every preview of a placement change takes. */
+export function changeRows(changes: readonly PlacementChange[]): string[] {
+  const width = Math.max(...changes.map((change) => change.label.length))
+  const resourceWidth = Math.max(...changes.map((change) => (change.from ?? 'none').length))
+  return changes.map((change) => {
+    const why = change.reason === undefined ? '' : `${change.reason.type}: ${change.reason.detail}`
+    return change.changed
+      ? `  ${pad(change.label, width)}  ${pad(change.from ?? 'none', resourceWidth)}  -> ${change.to ?? 'none'}${why === '' ? '' : ` (${why})`}`
+      : `  ${pad(change.label, width)}  ${pad(change.to ?? 'none', resourceWidth)}     (unchanged${why === '' ? '' : `; ${why}`})`
+  })
+}
+
+/** A title and the rows of a placement change under it. */
+export function placementBlockLines(title: string, changes: readonly PlacementChange[]): string[] {
+  return [title, ...changeRows(changes)]
+}
+
+/**
+ * Where the machine could be used (#1421): the kinds the hard constraints accept it for, the ones they refuse it for and why, and the command that records a
+ * placement. It proposes and never records: the choice is the developer's, and `sf ci policy set` shows the placement it gives before it writes it.
+ */
+export function useLines(change: MachineChange): string[] {
+  const accepted = change.candidates.filter((candidate) => candidate.accepted)
+  const refused = change.candidates.filter((candidate) => !candidate.accepted)
+  const lines: string[] = ['']
+  if (accepted.length === 0) lines.push(`No kind of work could run on ${change.label} under the constraints.`)
+  else {
+    const free = accepted.filter((candidate) => candidate.runsOn !== change.label)
+    lines.push(
+      free.length === 0
+        ? `Every kind of work the constraints accept ${change.label} for already runs there.`
+        : `${change.label} could take, under the constraints: ${free.map((candidate) => candidate.label).join(', ')}.`
+    )
+  }
+  for (const candidate of refused) lines.push(`  not ${candidate.label}: ${candidate.reason}`)
+  if (accepted.some((candidate) => candidate.runsOn !== change.label)) {
+    lines.push(
+      `This command moves none of them. To put work on ${change.label}, choose it with ${policyCommand(change.label)} (it shows the placement it gives, and writes only after you validate it).`
+    )
+  }
+  return lines
+}
+
+/** The command that records where the work runs, for a label that is validated before anything is shown. */
+export const policyCommand = (label: string): string => `sf ci policy set fixed ${label}`
 
 /**
  * The part of the preview about the kinds of work that run somewhere else because of the change: the table of those that do, or, when none does, the statement
@@ -130,6 +202,9 @@ export function machineChangeJson(change: MachineChange): Record<string, unknown
     unchanged: !change.isNew && change.fields.length === 0,
     fields: change.fields,
     moves: change.moves.map(placementJson),
-    placement: change.placement.map(placementJson)
+    placement: change.placement.map(placementJson),
+    // where the machine could be used: each kind, whether the constraints accept the machine for it, and why not (#1421). The command is the developer's to run
+    candidates: change.candidates.map(({ kind, label, runsOn, accepted, reason }) => ({ kind, label, runsOn, accepted, ...(reason === undefined ? {} : { reason }) })),
+    ...(change.candidates.some((candidate) => candidate.accepted && candidate.runsOn !== change.label) ? { policyCommand: policyCommand(change.label) } : {})
   }
 }

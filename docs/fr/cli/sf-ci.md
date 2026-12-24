@@ -28,6 +28,7 @@ sf ci machine analyze <label> [--ssh <alias>] [--window <minutes>] [--yes] [--dr
 sf ci machine commit <label> [--from-analysis] [--platform <platform>] [--arch <arch>] [--trusted|--not-trusted] [--max-cores <n>] [--max-memory-gb <n>] [--max-disk-gb <n>] [--window <window>]... [--timezone <zone>] [--low-priority|--no-low-priority] [--max-load-per-core <n>] [--protect <site>]... [--when-busy <wait|next>] [--site-url <site=address>]... [--terms-allow-ci] [--clear <key>]... [--yes] [--dry-run] [--json]
 sf ci machine join <label> --as runner|executor [--yes] [--dry-run] [--json]
 sf ci machine verify <label> [--ssh <alias>] [--yes] [--dry-run] [--json]
+sf ci machine remove <label> [--move <kind=resource>]... [--yes] [--dry-run] [--json]
 sf ci report [--month [YYYY-MM]] [--json]
 sf ci events [--machine <label>] [--since <date>] [--limit <n>] [--json]
 sf ci queue run [--ticket <n>] [--stage local-ci|suites] [--wait <minutes>] [--no-wait] [--no-reuse] -- <command...>
@@ -49,6 +50,7 @@ sf ci queue limit <n|default>
 | `machine commit`  | Montre ce que l'enregistrement de l'engagement d'une machine sous son label change, et l'écrit dans `ci.resources.machines` une fois que vous l'avez validé                                                                                                                                                              | Demande, et le hook de garde refuse l'exécution réelle à un agent délégué |
 | `machine join`    | Affiche le kit qui enregistre une machine Linux comme runner auto-hébergé et le script de ses limites (ils ne lancent rien et ne voient jamais de jeton), ou dit ce qu'un exécuteur déclare, et enregistre `via` une fois que vous l'avez validé. Un Mac ou une machine Windows rejoint la CI par un exécuteur seulement | Demande, et le hook de garde refuse l'exécution réelle à un agent délégué |
 | `machine verify`  | Lit, avec votre consentement, en SSH et en lecture seule, ce que le service d'un runner Linux a vraiment, et dit que les limites de l'engagement sont en vigueur ou la différence exacte                                                                                                                                 | Demande, et le hook de garde refuse l'exécution réelle à un agent délégué |
+| `machine remove`  | Montre où tourne chaque sorte de travail avec une machine que vous prêtez et sans elle, nomme les sortes de travail qui n'auraient plus nulle part où tourner, et retire la machine et ce qui la nomme de `ci.resources.machines` une fois que vous l'avez validé. Ne lance rien sur la machine ni sur GitHub            | Demande, et le hook de garde refuse l'exécution réelle à un agent délégué |
 | `report`          | Rapporte les heures de CI de chaque machine prêtée sur un mois, d'après le forge, et ce que l'exécuteur a mesuré. `--json` donne la même chose sous forme d'objet versionné                                                                                                                                              | Demande : il lit GitHub                                                   |
 | `events`          | Dit ce qu'un exécuteur a enregistré sur les machines que vous prêtez, événement par événement : la machine, le job, l'engagement franchi, ce qui a été fait et ce qui reste à faire. Il lit le journal du clone et le manifeste seulement. `--json` donne la même chose sous forme d'objet versionné                     | Autorisé                                                                  |
 | `queue run`       | Attend un créneau, lance la commande, libère le créneau et sort avec le code de la commande                                                                                                                                                                                                                              | Demande : elle lance n'importe quelle commande                            |
@@ -478,9 +480,9 @@ CI resources (recorded in .saasfoundry.json)
 No machine is lent to the CI.
 ```
 
-[`sf ci machine analyze` et `sf ci machine commit`](#preter-une-machine) ajoutent une machine à cette liste une fois que vous l'avez lue et que vous avez validé ce qui est enregistré. Retirer une
-machine, et la connexion d'un coéquipier à une machine déjà enregistrée, n'ont pas encore de commande : en attendant, une entrée se retire à la main dans `.saasfoundry.json`, et `sf workflow validate`
-la vérifie.
+[`sf ci machine analyze` et `sf ci machine commit`](#preter-une-machine) ajoutent une machine à cette liste une fois que vous l'avez lue et que vous avez validé ce qui est enregistré, et
+[`sf ci machine remove`](#retirer-une-machine) en retire une, avec ce qui la nomme, après avoir montré où tourne chaque sorte de travail sans elle. La connexion d'un coéquipier à une machine déjà
+enregistrée n'a pas encore de commande.
 
 ## Pour un exécuteur
 
@@ -573,8 +575,9 @@ fichier et les clés, et [Événements de l'exécuteur](#evenements-de-l-execute
 `sf ci machine` intègre une machine que vous prêtez à la CI en trois étapes, dont chacune est à vous d'autoriser (une quatrième, `verify`, lit un runner ensuite). `analyze` se connecte à la machine
 avec votre consentement, la lit avec des commandes en lecture seule, et affiche ce qu'il a trouvé avec un engagement pour commencer. `commit` enregistre ce que vous en engagez, sous son label, dans
 `ci.resources.machines`, après vous avoir montré le changement. `join` dit ensuite comment la machine participe à la CI, comme runner (une machine Linux) ou par un exécuteur
-([Rejoindre la CI](#rejoindre-la-ci)), et `verify` dit si les limites d'un runner sont en vigueur ([Vérifier les limites d'un runner](#verifier-les-limites-d-un-runner)). Aucune des trois ne décide où
-tourne un travail : cela reste à [`sf ci policy set`](#politique).
+([Rejoindre la CI](#rejoindre-la-ci)), et `verify` dit si les limites d'un runner sont en vigueur ([Vérifier les limites d'un runner](#verifier-les-limites-d-un-runner)). Quand vous cessez de prêter
+la machine, `remove` la retire à nouveau ([Retirer une machine](#retirer-une-machine)). Aucune des quatre premières ne décide où tourne un travail : cela reste à [`sf ci policy set`](#politique).
+`remove` est celle qui doit dire où va le travail, car une machine qui part emporte son travail : elle montre où va chaque sorte de travail, et ne l'écrit qu'une fois que vous l'avez validé.
 
 ### Analyser une machine
 
@@ -697,6 +700,10 @@ analyse quand `--from-analysis` est passé, puis de vos options, qui l'emportent
 - **Il montre avant d'écrire.** `commit` affiche la machine telle qu'elle sera enregistrée et ce qui change (les sortes de travail qui tourneraient ailleurs sous les contraintes, avec la raison), puis
   demande votre validation : `--yes`, ou une réponse à un terminal. Sans elle, la commande sort avec `2` et n'écrit rien ; `--dry-run` montre la même chose et n'écrit jamais ; `--json` ne demande
   jamais.
+- **Il dit où la machine pourrait servir.** Après le changement, `commit` affiche où tourne chaque sorte de travail maintenant, et les sortes que la machine pourrait prendre sous les contraintes dures
+  (une sorte qui a besoin de secrets sur une machine qui n'est pas de confiance n'en fait pas partie, avec la raison). Il n'en déplace aucune, et il affiche la commande qui le ferait :
+  `sf ci policy set fixed <label>`, qui montre le placement qu'elle donne et ne l'écrit qu'une fois que vous l'avez validé. `--json` porte la même chose sous `change.candidates` et
+  `change.policyCommand`.
 - **Il écrit le label et l'engagement, rien d'autre.** Le manifeste ne porte jamais une adresse, un nom d'hôte, un utilisateur, un alias SSH ni une clé ; `commit` refuse une entrée qui en porterait
   une, et vérifie que l'entrée se relit exactement comme montrée. Il ne touche ni `ci.policy` ni `ci.placement` : quand une sorte de travail se déplacerait, l'aperçu le dit, et `sf ci policy set` et
   `sf ci generate` sont les commandes qui enregistrent et appliquent un placement.
@@ -731,6 +738,15 @@ Machine mac-mini: new
   linux x64, not trusted, 2 cores at most, 2.5 GB memory at most, 24 GB disk at most, only mon-fri 20:00-07:00 (Europe/Paris), low priority, no job above a load of 0.43 per core, protects blog (under 800 ms)
 
 No kind of work runs somewhere else because of it.
+
+The placement of each kind of work, before and after:
+  agent tests while coding  local      (unchanged)
+  pull-request-ready check  local      (unchanged)
+  nightly full suites       github     (unchanged)
+  release builds            github     (unchanged)
+
+mac-mini could take, under the constraints: agent tests while coding, pull-request-ready check, nightly full suites, release builds.
+This command moves none of them. To put work on mac-mini, choose it with sf ci policy set fixed mac-mini (it shows the placement it gives, and writes only after you validate it).
 
 Where the values come from: the analysis of 2026-12-01 (complete), then your flags.
   platform         linux x64            proposed by the analysis
@@ -1039,6 +1055,136 @@ Corrigez-le avec les étapes qu'il affiche, dans cet ordre : `sudo ./svc.sh stop
 et donne d'abord le script, jamais le démarrage seul. Quand il est arrêté et que ses limites sont en place (après qu'un job a dépassé le plafond de mémoire, par exemple : `failed (failed)` avec
 `Result=oom-kill`), il n'affiche que le démarrage.
 
+## Retirer une machine
+
+```bash
+sf ci machine remove <label> [--move <kind=resource>]... [--yes] [--dry-run] [--json]
+```
+
+`remove` retire une machine que vous prêtez de `ci.resources.machines`, et déplace avec elle tout ce que `.saasfoundry.json` contient qui la nomme. C'est l'autre moitié de
+[`commit`](#enregistrer-ce-que-vous-pretez), avec les mêmes garanties : il montre avant d'écrire, et il n'écrit rien que vous n'ayez validé.
+
+- **Il résout le placement avec la machine et sans elle, sorte par sorte.** L'aperçu donne, pour chaque sorte de travail, où elle tourne maintenant et où elle tourne une fois la machine partie, et
+  pourquoi (le placement par défaut, une ressource que vous avez choisie, une contrainte). Seule une sorte qui tournait sur la machine bouge, et elle va où les règles du [placement](#placement) le
+  disent. Toute autre sorte reste exactement où elle est, et la commande l'y enregistre quand les règles seules la déplaceraient : retirer une machine ne déplace jamais un travail qui n'y était pas.
+  Une sorte peut tourner sur une machine sans que rien ne soit enregistré pour elle, parce qu'une contrainte l'y a mise (les secrets demandent une machine de confiance) ; l'aperçu montre celle-là
+  aussi.
+- **Une sorte sans nulle part où tourner est nommée en premier.** Quand les contraintes ne laissent aucune ressource à une sorte qui tournait sur la machine (les suites de nuit qui ont besoin de
+  secrets, quand la machine est la seule de confiance ; une sorte liée à une plateforme qu'aucune autre ressource n'a), l'aperçu commence par elle, avant toute question : la sorte, pourquoi, les
+  ressources que les contraintes acceptent pour elle (les machines qui restent, GitHub, cet ordinateur) et la commande qui en nomme une. Quand aucune ne l'accepte, la commande dit pourquoi et ce qu'il
+  faut changer dans le manifeste, puis s'arrête (sortie `2`).
+- **`--move <kind>=<resource>` est la façon de la placer.** La sorte est `agentTests`, `prReady`, `nightly` ou `release` ; la ressource est `github`, `local` ou le label d'une machine qui reste. Elle
+  est contrôlée par les mêmes contraintes : une ressource qu'elles refusent, ou qui n'est pas déclarée une fois la machine partie, sort avec `2` avec la raison et ce qui est accepté ; une sorte qui ne
+  tournait pas sur la machine sort avec `1`. Répétez l'option pour plusieurs sortes. `--yes` ne place jamais une sorte qui n'a nulle part où tourner : la commande sort avec `2`, avec ou sans lui, tant
+  que vous n'avez pas dit où elle va.
+- **Rien n'est écrit sans votre validation.** `--yes`, ou une réponse à un terminal (la question vaut non par défaut, et un non sort avec `0` et `Nothing written.`). Sans terminal, ou avec `--json`,
+  et sans `--yes`, la commande affiche le retrait et sort avec `2`. `--dry-run` montre la même chose et n'écrit jamais. Un mot après le label, ou après `--`, est refusé (sortie `1`).
+- **Un seul changement.** La machine quitte la liste, la ressource de la politique (`ci.policy.resource`) et les sortes enregistrées sur elle (`ci.placement`) bougent, et un débordement qui la nomme
+  (`ci.overflow`) disparaît, puisque rien ne peut déborder vers une machine qui n'est plus là : le tout en une écriture, sous le verrou du manifeste que toutes les autres commandes utilisent.
+  L'écriture est refusée (sortie `1`) quand le bloc `ci` a changé depuis l'aperçu, et ce qui a été écrit est relu par les lecteurs du bloc. Les autres machines, GitHub, cet ordinateur et toute autre
+  clé restent comme elles étaient.
+- **Ce que ce clone gardait de la machine part avec elle.** Son alias SSH, les adresses de ses sites protégés et le résumé de sa dernière analyse vivent dans le répertoire Git du clone
+  ([Analyser une machine](#analyser-une-machine)). Ils sont retirés après l'écriture du manifeste, et l'aperçu et `--json` disent quelles sortes de faits partent, jamais leurs valeurs. Une machine que
+  le manifeste ne nomme plus mais dont le clone garde encore des faits est nettoyée de la même façon, après la même validation ; si ce nettoyage échoue après l'écriture du manifeste, la commande le
+  dit (sortie `1`) et une seconde exécution retire ce qui reste.
+- **Il ne lance rien sur la machine ni sur GitHub.** Il ne fait aucun appel SSH et aucune requête à GitHub, et il ne tient aucun jeton. Un runner reste enregistré auprès du dépôt, et continue de
+  prendre les jobs qui nomment son label, jusqu'à ce que vous le retiriez : la commande affiche donc les étapes, construites à partir du label et du dépôt vers lequel le clone pousse : arrêter et
+  désinstaller le service, retirer l'unique fichier du script des limites, `./config.sh remove` (il demande un jeton de retrait, que vous collez là où il le demande et que vous ne mettez jamais sur
+  une ligne de commande), ou **Force remove this runner** sur GitHub pour une machine injoignable. Pour une machine qu'un exécuteur pilote, elle dit de la retirer aussi de la configuration propre de
+  l'exécuteur.
+- **Un workflow qui nomme encore le label est signalé.** Quand un workflow généré envoie encore un job au label de la machine, ce job attend pour toujours un runner qui n'est plus là. La commande le
+  dit, nomme le fichier, et dit de lancer [`sf ci generate`](#ce-que-la-generation-refuse-et-ce-qu-elle-ecrit) une fois la machine retirée : il montre ce qui change avant d'écrire.
+- **Un bloc `ci` qui n'est pas valide n'est jamais écrit.** Un bloc qui signale un problème arrête la commande (sortie `2`) : corrigez-le, puis relancez-la. Une machine que personne n'a enregistrée,
+  et dont le clone ne garde rien, sort aussi avec `2`, et son label n'est pas répété.
+
+```bash
+sf ci machine remove build-box --dry-run
+```
+
+Le projet de l'exemple prête une machine, `build-box`, qui est de confiance, fait tourner chaque sorte de travail (`sf ci policy set fixed build-box`), et dont les suites de nuit ont besoin de
+secrets. La retirer ne laisse aucun endroit où faire tourner les suites de nuit, puisque GitHub n'est pas de confiance : la commande le dit donc d'abord, propose la seule ressource que les contraintes
+acceptent (cet ordinateur), n'écrit rien et sort avec `2` :
+
+```text
+Once build-box is gone, this kind of work has nowhere to run:
+  nightly full suites (it ran on build-box): secrets-trusted: this work needs secrets, and GitHub is not trusted (ci.resources.github.trusted is not true); no declared resource is trusted
+    the constraints accept: local
+Name where it goes, for example: sf ci machine remove build-box --move nightly=local (it shows the result again before it writes).
+
+Machine build-box: remove
+  linux x64, trusted, self-hosted runner, 2 cores at most, 4 GB memory at most, only mon-fri 20:00-07:00 (Europe/Paris), low priority
+
+Where each kind of work runs, before and after:
+  agent tests while coding  build-box  -> local (default: as before the placement existed)
+  pull-request-ready check  build-box  -> local (default: as before the placement existed)
+  nightly full suites       build-box  -> none (nowhere to run)
+  release builds            build-box  -> github (default: as before the placement existed)
+
+Named in .saasfoundry.json besides its own entry, and what becomes of it:
+  ci.policy.resource       fixed on build-box -> fixed, no resource chosen (each kind is recorded in ci.placement)
+  ci.placement.agentTests  build-box -> local
+  ci.placement.prReady     build-box -> local
+  ci.placement.nightly     build-box -> not recorded (nothing can take it)
+  ci.placement.release     build-box -> github
+
+Would be removed from this clone too (in its Git directory, never in the manifest): its SSH alias, the address of 1 protected site, the summary of its last analysis. Their values are not shown.
+
+.github/workflows/test.yml still names the label build-box: a job that asks for it waits for ever for a runner that is not there. Run sf ci generate once the machine is removed (it shows what changes before it writes).
+
+This command removes nothing on the machine and nothing on GitHub: it makes no SSH call, no request to GitHub, and it holds no token.
+build-box is registered as a self-hosted runner of the repository: it stays registered, and keeps taking the jobs that name the label build-box, until it is removed.
+To remove a runner, on the machine, in the folder actions-runner-build-box of the home folder of the user who ran the kit:
+  - if its service was installed: sudo ./svc.sh stop, then sudo ./svc.sh uninstall. If you ran the limits script, also remove its one file, /etc/systemd/system/actions.runner.example-project.build-box.service.d/saasfoundry-limits.conf (not the folder around it, which may hold other drop-ins), then run sudo systemctl daemon-reload;
+  - then ./config.sh remove: it asks for a removal token, which you paste there and never put on a command line. GitHub gives it under Settings, Actions, Runners, the runner, Remove (it expires);
+  - the same page has Force remove this runner for a machine that cannot be reached.
+```
+
+Dites où elle va, et validez :
+
+```bash
+sf ci machine remove build-box --move nightly=local --yes
+```
+
+```text
+Machine build-box: remove
+  linux x64, trusted, self-hosted runner, 2 cores at most, 4 GB memory at most, only mon-fri 20:00-07:00 (Europe/Paris), low priority
+
+Where each kind of work runs, before and after:
+  agent tests while coding  build-box  -> local (default: as before the placement existed)
+  pull-request-ready check  build-box  -> local (default: as before the placement existed)
+  nightly full suites       build-box  -> local (your choice, --move nightly=local)
+  release builds            build-box  -> github (default: as before the placement existed)
+
+Named in .saasfoundry.json besides its own entry, and what becomes of it:
+  ci.policy.resource       fixed on build-box -> fixed, no resource chosen (each kind is recorded in ci.placement)
+  ci.placement.agentTests  build-box -> local
+  ci.placement.prReady     build-box -> local
+  ci.placement.nightly     build-box -> local
+  ci.placement.release     build-box -> github
+
+Will be removed from this clone too (in its Git directory, never in the manifest): its SSH alias, the address of 1 protected site, the summary of its last analysis. Their values are not shown.
+
+.github/workflows/test.yml still names the label build-box: a job that asks for it waits for ever for a runner that is not there. Run sf ci generate once the machine is removed (it shows what changes before it writes).
+
+This command removes nothing on the machine and nothing on GitHub: it makes no SSH call, no request to GitHub, and it holds no token.
+build-box is registered as a self-hosted runner of the repository: it stays registered, and keeps taking the jobs that name the label build-box, until it is removed.
+To remove a runner, on the machine, in the folder actions-runner-build-box of the home folder of the user who ran the kit:
+  - if its service was installed: sudo ./svc.sh stop, then sudo ./svc.sh uninstall. If you ran the limits script, also remove its one file, /etc/systemd/system/actions.runner.example-project.build-box.service.d/saasfoundry-limits.conf (not the folder around it, which may hold other drop-ins), then run sudo systemctl daemon-reload;
+  - then ./config.sh remove: it asks for a removal token, which you paste there and never put on a command line. GitHub gives it under Settings, Actions, Runners, the runner, Remove (it expires);
+  - the same page has Force remove this runner for a machine that cannot be reached.
+
+Writes in .saasfoundry.json, in one change: the machine leaves ci.resources.machines, and what names it moves with it. Nothing else of the ci block changes.
+Removed from .saasfoundry.json: the machine build-box and what named it. It reads back as shown.
+Removed from this clone: what it kept of build-box.
+.github/workflows/test.yml still names build-box: run sf ci generate (it shows what changes before it writes).
+sf ci placement shows where each kind of work runs now; what is left on the machine and on GitHub is yours (the steps are above).
+```
+
+`--json` affiche la même chose sous forme d'objet versionné (`removalVersion`) : la machine, pour chaque sorte où elle tourne avant et après, si elle est déplacée, placée par `--move` ou sans place,
+et ce que les contraintes acceptent et refusent pour elle, les endroits qui nomment la machine, ce qui change dans l'ordre de repli, les faits que ce clone garde sous forme de catégories et de
+nombres, les workflows qui nomment encore le label, les étapes qui vous restent, et `written`. Un refus dit `refused` et l'une des raisons stables `no-machine`, `unplaced`, `no-resource`,
+`move-refused` ou `unvalidated`.
+
 ## Rapport d'usage
 
 `sf ci report` dit, pour un mois et pour chaque machine que vous prêtez, combien de CI elle a fait tourner et dans quels engagements, et, quand un exécuteur les a mesurés, si la machine les a tenus et
@@ -1323,17 +1469,19 @@ la signalent. C'est documenté dans [le système de workflow](../guide/workflow-
 
 ## Codes de sortie
 
-| Code | Signification                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| ---- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `N`  | Le code de sortie propre de la commande, transmis par `queue run`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| `75` | Aucun créneau à temps (`--wait`), ou aucun libre avec `--no-wait` : les occupants sont nommés, et une nouvelle tentative garde la place                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| `2`  | `policy set` a dit non volontairement : une ressource non déclarée, un mode qui n'est pas `fixed`, un bloc `ci` qui n'est pas valide, une sorte qu'aucune ressource ne peut prendre, ou un placement que personne n'a validé (pas de `--yes`, et pas de terminal ou `--json`) ; `generate` a refusé : le placement n'est pas valide, rien n'a été écrit ; `machine analyze` a refusé : personne n'a consenti aux commandes (pas de `--yes`, et pas de terminal ou `--json`), rien ne s'est donc connecté ; `machine commit` a refusé : une machine que personne n'a validée, un bloc `ci` qui n'est pas valide, ou une machine qui ressemble à un hébergement mutualisé sans `--terms-allow-ci` (dit en premier, avant tout aperçu), rien n'a donc été écrit ; `machine join` a refusé : une machine sans engagement enregistré, un runner pour un dépôt public ou dont la visibilité n'a pas pu être lue, un Mac ou une machine Windows comme runner (elle rejoint la CI par un exécuteur seulement), un remote de push qui n'est pas sur github.com, ou un rattachement que personne n'a validé, rien n'a donc été écrit ; `machine verify` a dit non : les limites ne sont pas en vigueur (la différence est affichée en premier), personne n'a consenti aux commandes, un Mac ou une machine Windows, une machine qu'un exécuteur pilote, une machine que personne n'a enregistrée, ou un remote de push qui n'est pas sur github.com |
-| `1`  | La commande ne peut pas servir : pas un checkout Git, pas de `.saasfoundry.json` ou pas du JSON, un répertoire de file non inscriptible, un argument invalide, pas de commande après `--`, ou un bloc `ci` modifié depuis l'aperçu ; pour `machine` : un label, un alias, une option ou une valeur qui ne tient pas, un mot que personne n'a demandé après le label, un plafond au-dessus de ce que la machine a, une analyse interrompue ou d'une autre plateforme, un magasin du clone qui est un lien, lisible par d'autres, invalide, verrouillé trop longtemps ou verrouillé par quelque chose qui n'est pas un fichier de verrou (contrôlé avant toute connexion), une machine qui ne peut pas être jointe (le rapport dit pourquoi), ou une écriture qui a échoué (pour `analyze`, après l'affichage du rapport) ; pour `machine join` : un `--as` absent ou qui n'est ni `runner` ni `executor`, un jeton d'enregistrement passé en option (il n'est pas lu), ou une valeur que le kit ne peut pas porter ; pour `machine verify` : un label, un alias ou une option qui ne tient pas, aucun alias connu pour la machine, un service de runner dont le nom serait coupé par le runner, une machine qui ne peut pas être jointe ou qui termine sa session avant d'avoir tout répondu (une machine qu'on ne peut pas lire n'est jamais « en vigueur »)                                                                              |
+| Code | Signification                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| ---- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `N`  | Le code de sortie propre de la commande, transmis par `queue run`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `75` | Aucun créneau à temps (`--wait`), ou aucun libre avec `--no-wait` : les occupants sont nommés, et une nouvelle tentative garde la place                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `2`  | `policy set` a dit non volontairement : une ressource non déclarée, un mode qui n'est pas `fixed`, un bloc `ci` qui n'est pas valide, une sorte qu'aucune ressource ne peut prendre, ou un placement que personne n'a validé (pas de `--yes`, et pas de terminal ou `--json`) ; `generate` a refusé : le placement n'est pas valide, rien n'a été écrit ; `machine analyze` a refusé : personne n'a consenti aux commandes (pas de `--yes`, et pas de terminal ou `--json`), rien ne s'est donc connecté ; `machine commit` a refusé : une machine que personne n'a validée, un bloc `ci` qui n'est pas valide, ou une machine qui ressemble à un hébergement mutualisé sans `--terms-allow-ci` (dit en premier, avant tout aperçu), rien n'a donc été écrit ; `machine join` a refusé : une machine sans engagement enregistré, un runner pour un dépôt public ou dont la visibilité n'a pas pu être lue, un Mac ou une machine Windows comme runner (elle rejoint la CI par un exécuteur seulement), un remote de push qui n'est pas sur github.com, ou un rattachement que personne n'a validé, rien n'a donc été écrit ; `machine verify` a dit non : les limites ne sont pas en vigueur (la différence est affichée en premier), personne n'a consenti aux commandes, un Mac ou une machine Windows, une machine qu'un exécuteur pilote, une machine que personne n'a enregistrée, ou un remote de push qui n'est pas sur github.com ; `machine remove` a refusé : une machine que personne n'a enregistrée (et dont le clone ne garde rien), un bloc `ci` qui n'est pas valide, une sorte de travail qui n'aurait plus nulle part où tourner (dite en premier, quelles que soient les options), un `--move` que les contraintes refusent, ou un retrait que personne n'a validé (pas de `--yes`, et pas de terminal ou `--json`), rien n'a donc été écrit |
+| `1`  | La commande ne peut pas servir : pas un checkout Git, pas de `.saasfoundry.json` ou pas du JSON, un répertoire de file non inscriptible, un argument invalide, pas de commande après `--`, ou un bloc `ci` modifié depuis l'aperçu ; pour `machine` : un label, un alias, une option ou une valeur qui ne tient pas, un mot que personne n'a demandé après le label, un plafond au-dessus de ce que la machine a, une analyse interrompue ou d'une autre plateforme, un magasin du clone qui est un lien, lisible par d'autres, invalide, verrouillé trop longtemps ou verrouillé par quelque chose qui n'est pas un fichier de verrou (contrôlé avant toute connexion), une machine qui ne peut pas être jointe (le rapport dit pourquoi), ou une écriture qui a échoué (pour `analyze`, après l'affichage du rapport) ; pour `machine join` : un `--as` absent ou qui n'est ni `runner` ni `executor`, un jeton d'enregistrement passé en option (il n'est pas lu), ou une valeur que le kit ne peut pas porter ; pour `machine verify` : un label, un alias ou une option qui ne tient pas, aucun alias connu pour la machine, un service de runner dont le nom serait coupé par le runner, une machine qui ne peut pas être jointe ou qui termine sa session avant d'avoir tout répondu (une machine qu'on ne peut pas lire n'est jamais « en vigueur ») ; pour `machine remove` : un label, un `--move` ou une option qui ne tient pas, un `--move` pour une sorte qui ne tournait pas sur la machine, un bloc `ci` qui a changé depuis l'aperçu, un magasin du clone qui n'est pas valide (contrôlé avant toute écriture), ou une écriture qui a échoué (le manifeste d'abord, puis ce que le clone gardait de la machine : la commande dit laquelle a été écrite)                                                                                        |
 
 `sf ci placement` et `sf ci resources list` sortent avec `0` même quand le bloc a des problèmes : le défaut est lu et les problèmes sont affichés. `sf ci events` sort avec `0` pour toute lecture, un
 journal absent ou seulement en partie lisible compris, et avec `1` pour une machine que le projet ne déclare pas, un `--since` ou un `--limit` qui ne tient pas, et pas de checkout ni de manifeste.
-`machine analyze`, `machine commit`, `machine join` et `machine verify` sortent avec `0` pour un rapport, un `--dry-run`, une machine déjà enregistrée comme montrée, et un « non » tapé à l'invite ;
-`machine verify` sort aussi avec `0` quand les limites sont en vigueur, et quand l'engagement ne porte ni plafond ni priorité (il n'y a rien à vérifier, et rien n'est contacté).
+`machine analyze`, `machine commit`, `machine join`, `machine verify` et `machine remove` sortent avec `0` pour un rapport, un `--dry-run`, une machine déjà enregistrée comme montrée, et un « non »
+tapé à l'invite ; `machine verify` sort aussi avec `0` quand les limites sont en vigueur, et quand l'engagement ne porte ni plafond ni priorité (il n'y a rien à vérifier, et rien n'est contacté). Un
+`machine remove --dry-run` sort avec `0` seulement quand chaque sorte de travail a un endroit où tourner une fois la machine partie : il sort avec `2` quand une n'en a pas, puisque c'est ce qu'il est
+là pour dire.
 
 ## Exemples
 
@@ -1405,6 +1553,16 @@ sf ci machine verify build-box --ssh builder --dry-run
 ```bash
 # Les limites de l'engagement sont-elles en vigueur sur son service ? En lecture seule, en SSH, une fois ces commandes lues
 sf ci machine verify build-box --ssh builder --yes
+```
+
+```bash
+# Où tournerait chaque sorte de travail sans cette machine, et l'une n'a-t-elle nulle part où tourner ? Rien d'écrit
+sf ci machine remove build-box --dry-run
+```
+
+```bash
+# La retirer, une fois le changement lu, en disant où vont les suites de nuit
+sf ci machine remove build-box --move nightly=local --yes
 ```
 
 ```bash

@@ -161,12 +161,92 @@ describe('machineChangePreview (#1420)', () => {
       expect(machineChangeLines(machineChangePreview(before, after, 'mac-mini')).join('\n')).toContain('Machine mac-mini: already recorded as shown')
     })
 
+    // #1421 (FR-CIP-007) — adding a machine proposes the new placement: the whole table, before and after, and where the machine could be used
+    it('shows the placement of each kind, before and after, with the machine added', () => {
+      const ci = { resources: { github: {}, local: {}, machines: [] }, ...RELEASE_NEEDS_SECRETS }
+      const { before, after } = readings(ci, machine({ trusted: true }))
+      const lines = machineChangeLines(machineChangePreview(before, after, 'mac-mini')).join('\n')
+      expect(lines).toContain('The placement of each kind of work, before and after:')
+      expect(lines).toMatch(/agent tests while coding\s+local\s+\(unchanged/)
+      expect(lines).toMatch(/release builds\s+none\s+-> mac-mini/)
+    })
+
+    it('says where the machine could be used, for the kinds the constraints accept it for, and gives the command that records it', () => {
+      const { before, after } = readings(undefined, machine({ trusted: true }))
+      const change = machineChangePreview(before, after, 'mac-mini')
+      expect(change.candidates.map((candidate) => [candidate.kind, candidate.accepted])).toEqual([
+        ['agentTests', true],
+        ['prReady', true],
+        ['nightly', true],
+        ['release', true]
+      ])
+      const lines = machineChangeLines(change).join('\n')
+      expect(lines).toContain('mac-mini could take, under the constraints:')
+      expect(lines).toContain('This command moves none of them.')
+      expect(lines).toContain('sf ci policy set fixed mac-mini')
+    })
+
+    it('names the kinds a machine that is not trusted cannot take, with the constraint that refuses it', () => {
+      const ci = { resources: { github: {}, local: {}, machines: [] }, ...RELEASE_NEEDS_SECRETS }
+      const { before, after } = readings(ci, machine({ trusted: false }))
+      const change = machineChangePreview(before, after, 'mac-mini')
+      const release = change.candidates.find((candidate) => candidate.kind === 'release')
+      expect(release?.accepted).toBe(false)
+      expect(release?.reason).toMatch(/trusted/)
+      expect(machineChangeLines(change).join('\n')).toMatch(/not release builds: .*trusted/)
+    })
+
+    it('says no kind could run on a machine that every constraint refuses, and proposes no command', () => {
+      const ci = { resources: { github: {}, local: {}, machines: [] }, needs: { agentTests: { secrets: true }, prReady: { secrets: true }, nightly: { secrets: true }, release: { secrets: true } } }
+      const { before, after } = readings(ci, machine({ trusted: false }))
+      const change = machineChangePreview(before, after, 'mac-mini')
+      expect(change.candidates.every((candidate) => !candidate.accepted)).toBe(true)
+      const lines = machineChangeLines(change).join('\n')
+      expect(lines).toContain('No kind of work could run on mac-mini under the constraints.')
+      expect(lines).not.toContain('sf ci policy set fixed')
+      expect(machineChangeJson(change)).not.toHaveProperty('policyCommand')
+    })
+
+    it('proposes nothing for a machine every kind it can take already runs on, and nothing for an entry that is the same', () => {
+      const ci = {
+        resources: { github: {}, local: {}, machines: [machine({ trusted: true })] },
+        placement: { agentTests: 'mac-mini', prReady: 'mac-mini', nightly: 'mac-mini', release: 'mac-mini' }
+      }
+      const { before, after } = readings(ci, machine({ trusted: true, commitment: { maxCores: 2 } }))
+      const lines = machineChangeLines(machineChangePreview(before, after, 'mac-mini')).join('\n')
+      expect(lines).toContain('Every kind of work the constraints accept mac-mini for already runs there.')
+      expect(lines).not.toContain('sf ci policy set fixed')
+      const same = readings(ci, machine({ trusted: true }))
+      const unchanged = machineChangeLines(machineChangePreview(same.before, same.after, 'mac-mini')).join('\n')
+      expect(unchanged).not.toContain('could take')
+      expect(unchanged).not.toContain('The placement of each kind of work')
+    })
+
+    it('never changes the policy: the preview of an added machine moves no kind that a constraint did not move', () => {
+      const { before, after } = readings(undefined, machine({ trusted: true }))
+      const change = machineChangePreview(before, after, 'mac-mini')
+      expect(change.moves).toEqual([])
+      expect(after.policy).toEqual(before.policy)
+    })
+
     it('has a JSON of the same facts: the fields, the moves, and never an address', () => {
       const { before, after } = readings(undefined, machine({ commitment: { protect: [{ label: 'blog', maxResponseMs: 800 }] } }))
       const json = machineChangeJson(machineChangePreview(before, after, 'mac-mini'))
       expect(json).toMatchObject({ label: 'mac-mini', isNew: true, moves: [] })
       expect((json.fields as unknown[]).length).toBeGreaterThan(0)
       expect(JSON.stringify(json)).not.toMatch(/https?:/)
+    })
+
+    it('has the candidates and the command in its JSON, so that a script reads where the machine could be used', () => {
+      const { before, after } = readings(undefined, machine({ trusted: true }))
+      const json = machineChangeJson(machineChangePreview(before, after, 'mac-mini'))
+      expect(json.policyCommand).toBe('sf ci policy set fixed mac-mini')
+      expect(json.candidates).toEqual([
+        { kind: 'agentTests', label: 'agent tests while coding', runsOn: 'local', accepted: true },
+        { kind: 'prReady', label: 'pull-request-ready check', runsOn: 'local', accepted: true },
+        { kind: 'nightly', label: 'nightly full suites', runsOn: 'github', accepted: true },
+        { kind: 'release', label: 'release builds', runsOn: 'github', accepted: true }
+      ])
     })
   })
 })
