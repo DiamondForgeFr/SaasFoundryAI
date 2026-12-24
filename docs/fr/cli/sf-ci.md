@@ -1069,14 +1069,18 @@ sf ci machine remove <label> [--move <kind=resource>]... [--yes] [--dry-run] [--
   disent. Une sorte part aussi avec la machine quand `ci.placement` l'y enregistre, même si elle ne tourne nulle part pour l'instant (un Mac enregistré comme runner auto-hébergé ne prend aucun
   travail, et un contrôle qui a besoin de secrets ne tourne nulle part sur une machine qui n'est pas de confiance) : la sorte qui nomme la machine est la sorte qui part. Toute autre sorte reste
   exactement où elle est, et la commande l'y enregistre quand les règles seules la déplaceraient : retirer une machine ne déplace jamais un travail qui n'y était pas. Une sorte peut tourner sur une
-  machine sans que rien ne soit enregistré pour elle, parce qu'une contrainte l'y a mise (les secrets demandent une machine de confiance) ; l'aperçu montre celle-là aussi.
+  machine sans que rien ne soit enregistré pour elle, parce qu'une contrainte l'y a mise (les secrets demandent une machine de confiance) ; l'aperçu montre celle-là aussi. Une politique qui reste
+  (elle n'est pas fixée sur la machine) place encore une sorte qui part avec la machine : là où `sf ci policy set` la mettrait, le déplacement d'une contrainte compris, et le défaut de sa sorte
+  seulement quand la politique ne lui donne rien.
 - **Une sorte sans nulle part où tourner est nommée en premier.** Quand les contraintes ne laissent aucune ressource à une sorte qui tournait sur la machine (les suites de nuit qui ont besoin de
   secrets, quand la machine est la seule de confiance ; une sorte liée à une plateforme qu'aucune autre ressource n'a), l'aperçu commence par elle, avant toute question : la sorte, pourquoi, les
   ressources que les contraintes acceptent pour elle (les machines qui restent, GitHub, cet ordinateur) et la commande qui en nomme une. Quand aucune ne l'accepte, la commande dit pourquoi et ce qu'il
   faut changer dans le manifeste, puis s'arrête (sortie `2`).
 - **Une sorte qui n'avait nulle part où tourner avant est dite, et n'arrête rien.** Une sorte qui n'avait aucune ressource avant le retrait et n'en a aucune après (un contrôle qui a besoin d'une
   machine Windows que personne n'a prêtée) est nommée aussi, sous `Still nowhere to run`, avec pourquoi et quoi déclarer, et sa ligne dit `nowhere to run, as before`. Cet état existait avant : le
-  retrait ne refuse donc pas pour lui, car une machine que rien ne peut remplacer doit rester retirable. Seule une sorte que le retrait lui-même laisse sans place l'arrête.
+  retrait ne refuse donc pas pour lui, car une machine que rien ne peut remplacer doit rester retirable. Seule une sorte que le retrait lui-même laisse sans place l'arrête. Quand une ressource
+  prendrait une telle sorte (cet ordinateur, pour un contrôle qui a besoin de secrets quand aucune machine n'est de confiance), l'aperçu nomme les ressources que les contraintes acceptent et la
+  commande `--move`, comme pour une sorte que le retrait laisse sans place ; il ne dit que rien ne peut la prendre que quand aucune ressource ne le ferait.
 - **`--move <kind>=<resource>` est la façon de la placer.** La sorte est `agentTests`, `prReady`, `nightly` ou `release` ; la ressource est `github`, `local` ou le label d'une machine qui reste. Elle
   est contrôlée par les mêmes contraintes : une ressource qu'elles refusent, ou qui n'est pas déclarée une fois la machine partie, sort avec `2` avec la raison et ce qui est accepté ; une sorte qui ne
   tournait pas sur la machine sort avec `1`. Répétez l'option pour plusieurs sortes. `--yes` ne place jamais une sorte qui n'a nulle part où tourner : la commande sort avec `2`, avec ou sans lui, tant
@@ -1092,8 +1096,11 @@ sf ci machine remove <label> [--move <kind=resource>]... [--yes] [--dry-run] [--
   aux contraintes : c'est ce qui arrête [`sf ci generate`](#ce-que-la-generation-refuse-et-ce-qu-elle-ecrit). Une politique qui reste et ne donne plus le placement enregistré (fixée sur GitHub, et les
   suites de nuit que vous avez mises sur cet ordinateur parce que la seule machine de confiance est partie) est abandonnée, et l'aperçu le dit : chaque sorte reste placée comme `ci.placement`
   l'enregistre, et `sf ci policy set` choisit de nouveau une ressource. Et `sf ci generate` doit planifier le projet aussi bien qu'il le planifiait avant : un refus qu'il ne faisait pas avant est un
-  refus du retrait (sortie `2`, qui nomme la clé refusée, et `--move` pour placer la sorte ailleurs). Un débordement qui reste et s'applique désormais à une sorte passée sur cet ordinateur est dit en
-  une ligne.
+  refus du retrait (sortie `2`, qui nomme la clé refusée, et `--move` pour placer la sorte ailleurs). Un refus à la clé d'une sorte qui a désormais une place se distingue par ses mots : un ancien
+  refus à cette clé ne tient pas lieu d'un nouveau refus pour une autre raison. **Un travail qui ne tournait pas sur la machine reste où le workflow le fait tourner** : quand abandonner la politique
+  (ou enregistrer une sorte) déplacerait une telle sorte dans le workflow généré, de cet ordinateur vers GitHub par exemple (une sorte enregistrée comme cet ordinateur se lit comme « personne n'a
+  choisi » dès qu'aucune politique ne la soutient), le retrait est refusé (sortie `2`, raison `generation`), en nommant la sorte et ce qui règle le cas : le `--move` qui garde la politique, ou d'abord
+  `sf ci policy set fixed <resource>`. Un débordement qui reste et s'applique désormais à une sorte passée sur cet ordinateur est dit en une ligne.
 - **Ce que ce clone gardait de la machine part avec elle.** Son alias SSH, les adresses de ses sites protégés et le résumé de sa dernière analyse vivent dans le répertoire Git du clone
   ([Analyser une machine](#analyser-une-machine)). Ils sont retirés après l'écriture du manifeste, et l'aperçu et `--json` disent quelles sortes de faits partent, jamais leurs valeurs. Une machine que
   le manifeste ne nomme plus mais dont le clone garde encore des faits est nettoyée de la même façon, après la même validation ; si ce nettoyage échoue après l'écriture du manifeste, la commande le
@@ -1104,11 +1111,13 @@ sf ci machine remove <label> [--move <kind=resource>]... [--yes] [--dry-run] [--
   une ligne de commande), ou **Force remove this runner** sur GitHub pour une machine injoignable. Pour une machine qu'un exécuteur pilote, elle dit de la retirer aussi de la configuration propre de
   l'exécuteur.
 - **Un workflow qui nomme encore le label est signalé.** Quand un workflow envoie encore un job au label de la machine, ce job attend pour toujours un runner qui n'est plus là. La commande lit chaque
-  fichier `.yml` et `.yaml` des dossiers de workflows (`.github/workflows`, et ceux de chaque dépôt d'un multirepo), pas seulement celui que `sf ci generate` écrit, compare le label sans tenir compte
-  de la casse et ignore les lignes de commentaire. Elle lit au plus cent fichiers d'un dossier et un mébioctet de chacun, ne suit jamais un lien, et dit ce qu'elle n'a pas pu lire (un lien, un fichier
-  qui n'est pas un fichier ordinaire, un fichier de plus d'un mébioctet, un dossier que le système refuse) et quelle limite elle a dépassée, sans jamais afficher ce qu'un fichier contient. Elle nomme
-  le fichier, et dit de lancer [`sf ci generate`](#ce-que-la-generation-refuse-et-ce-qu-elle-ecrit) une fois la machine retirée : `sf ci generate` écrit tout de suite, et `sf ci generate --dry-run`
-  est ce qui montre d'abord ce qui change.
+  fichier `.yml` et `.yaml` des dossiers de workflows (`.github/workflows`, et ceux de chaque dépôt d'un multirepo), pas seulement celui que `sf ci generate` écrit, et cherche le label là où un job
+  choisit son runner (les valeurs de `runs-on`, une clé de la matrice qu'elles lisent, et les valeurs `RUNS_ON_*` du workflow généré), sans tenir compte de la casse : le nom d'un job ou d'une étape
+  n'est pas un runner, ni une ligne de commentaire. Elle lit au plus cent fichiers d'un dossier et un mébioctet de chacun, ne suit jamais un lien, et dit ce qu'elle n'a pas pu lire (un lien, un
+  fichier qui n'est pas un fichier ordinaire, un fichier de plus d'un mébioctet, un dossier que le système refuse) et quelle limite elle a dépassée, sans jamais afficher ce qu'un fichier contient.
+  Elle nomme le fichier. Pour le workflow que `sf ci generate` écrit, elle dit de lancer [`sf ci generate`](#ce-que-la-generation-refuse-et-ce-qu-elle-ecrit) une fois la machine retirée :
+  `sf ci generate` écrit tout de suite, et `sf ci generate --dry-run` est ce qui montre d'abord ce qui change. Pour tout autre workflow, elle dit de le modifier à la main : `sf ci generate` ne réécrit
+  que le fichier qu'il génère (`--json` dit lequel avec `generated`).
 - **Un bloc `ci` qui n'est pas valide n'est jamais écrit.** Un bloc qui signale un problème arrête la commande (sortie `2`) : corrigez-le, puis relancez-la. Une machine que personne n'a enregistrée,
   et dont le clone ne garde rien, sort aussi avec `2`, et son label n'est pas répété.
 
@@ -1139,7 +1148,7 @@ Named in .saasfoundry.json besides its own entry, and what becomes of it:
   ci.policy.resource       fixed on build-box -> fixed, no resource chosen (each kind is recorded in ci.placement)
   ci.placement.agentTests  build-box -> local
   ci.placement.prReady     build-box -> local
-  ci.placement.nightly     build-box -> not recorded (nothing can take it)
+  ci.placement.nightly     build-box -> not recorded (nowhere to run until --move names one of: local)
   ci.placement.release     build-box -> github
 
 Would be removed from this clone too (in its Git directory, never in the manifest): its SSH alias, the address of 1 protected site, the summary of its last analysis. Their values are not shown.

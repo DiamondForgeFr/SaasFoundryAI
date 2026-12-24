@@ -1,8 +1,10 @@
 import { chmodSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
+import type { CiConfigIssue } from '../../../ci/config-issue'
 import type { LocalPlatform } from '../../../ci/constraints'
-import { CiPlacementError, ciBlockWithoutMachine, recordCiPolicy, recordMachine, recordMachineRemoval, referencesTo, writeFailureCause } from '../../../ci/placement-record'
+import { CiPlacementError, addedIssues, ciBlockWithoutMachine, recordCiPolicy, recordMachine, recordMachineRemoval, referencesTo, writeFailureCause } from '../../../ci/placement-record'
+import type { CiKind, CiResourceId } from '../../../types'
 import { reportSandbox, withoutGitEnv, type ReportSandbox } from '../../helpers/report-sandbox'
 
 // #1421 (FR-CIP-007, AC-2) — `recordMachineRemoval` takes one machine out of `ci.resources.machines` with what names it, in ONE change, through the locked, edit-detecting
@@ -28,6 +30,40 @@ describe('referencesTo (#1421)', () => {
     expect(referencesTo(BLOCK, 'ghost')).toEqual([])
     expect(referencesTo('text', 'vault')).toEqual([])
     expect(referencesTo(undefined, 'vault')).toEqual([])
+  })
+})
+
+describe('addedIssues (#1421, third review, L2)', () => {
+  const state = (path: string, issue: string): CiConfigIssue => ({ path, issue, remediation: 'Fix it.', kind: 'state' })
+  const none: Record<CiKind, CiResourceId | null> = { agentTests: 'local', prReady: 'local', nightly: 'github', release: 'github' }
+  const reading = (issues: CiConfigIssue[], placement: Partial<Record<CiKind, CiResourceId | null>> = {}) => ({ issues, placement: { ...none, ...placement } })
+
+  it('does not count an issue of a kind that had no place and has none: the removal did not cause it', () => {
+    const before = reading([state('ci.placement.release', 'The release builds cannot be placed: no resource is trusted.')], { release: null })
+    const after = reading([state('ci.placement.release', 'The release builds cannot be placed: no resource is trusted (and none is declared).')], { release: null })
+    expect(addedIssues(before, after)).toEqual([])
+  })
+
+  it('does not count an issue of a kind that has a place, when its words are the same ones', () => {
+    const issue = state('ci.placement.nightly', 'ci.placement.nightly is "local", which a constraint refuses: the nightly suites run on github.')
+    expect(addedIssues(reading([issue]), reading([issue]))).toEqual([])
+  })
+
+  it('counts an issue at the key of a kind that has a place now, when its reason is not the one that stood: an old issue does not hide a new one', () => {
+    const was = state('ci.placement.prReady', 'The pull-request-ready check cannot be placed: runner-limits.')
+    const now = state('ci.placement.prReady', 'ci.placement.prReady is "other", which a constraint refuses (secrets-trusted): the pull-request-ready check run on github.')
+    expect(addedIssues(reading([was], { prReady: null }), reading([now], { prReady: 'github' }))).toEqual([now])
+  })
+
+  it('keeps an issue that is no kind of work known by its key: the fork pull requests', () => {
+    const was = state('ci.placement.forkPullRequests', 'A pull request from a fork would run on a lent machine.')
+    const now = state('ci.placement.forkPullRequests', 'A pull request from a fork would run on another lent machine.')
+    expect(addedIssues(reading([was]), reading([now]))).toEqual([])
+  })
+
+  it('counts an issue at a key that had none', () => {
+    const now = state('ci.placement.nightly', 'The nightly suites cannot be placed: platform-match.')
+    expect(addedIssues(reading([]), reading([now], { nightly: null }))).toEqual([now])
   })
 })
 

@@ -78,6 +78,25 @@ const NOWHERE_AFTER_TOO = resources([builder], { needs: { prReady: { secrets: tr
 /** The release builds have nowhere to run, and the machine that leaves does not run them: only the tests of the agent are on it. */
 const ANOTHER_KIND_HAS_NO_PLACE = resources([vault, builder], { needs: { release: { secrets: true, platform: 'windows' } }, placement: { agentTests: 'vault' } })
 
+/** Two trusted runners, fixed on GitHub, and the pull-request-ready check needs secrets: the policy puts it on the first trusted machine, and on the second once the first is gone. */
+const other = { ...vault, label: 'other' }
+const POLICY_STILL_PLACES = resources([vault, other], {
+  needs: { prReady: { secrets: true } },
+  policy: { mode: 'fixed', resource: 'github' },
+  placement: { agentTests: 'github', prReady: 'vault', nightly: 'github', release: 'github' }
+})
+/** Fixed on this computer (a Mac), the nightly suites need Linux: the policy puts them on the first Linux machine, and on the second once the first is gone. */
+const FIXED_LOCAL_NIGHTLY_ON_LINUX = resources([vault, other], {
+  needs: { nightly: { platform: 'linux' } },
+  policy: { mode: 'fixed', resource: 'local' },
+  placement: { agentTests: 'local', prReady: 'local', nightly: 'vault', release: 'local' }
+})
+/** The nightly suites need secrets, are recorded on a machine that is not trusted, and no resource the rules move work to takes them: only this computer would. */
+const ONLY_THIS_COMPUTER_TAKES_IT = resources([builder], { needs: { nightly: { secrets: true } }, placement: { nightly: 'builder' } })
+/** A Mac recorded as a self-hosted runner holds the pull-request-ready check, which therefore runs nowhere, and a Linux machine whose label GitHub gives to every runner. */
+const reserved = { label: 'linux', platform: 'linux', arch: 'x64', trusted: false, via: 'runner' }
+const OLD_REFUSAL_ON_THE_SAME_KEY = resources([mac, reserved], { placement: { prReady: 'mac' } })
+
 interface Run {
   options?: MachineRemoveOptions
   label?: string
@@ -1044,6 +1063,210 @@ describe('runMachineRemove (#1421)', () => {
       const written = await run(root, { options: { yes: true } })
       expect(written.out).toContain('run sf ci generate (sf ci generate --dry-run shows what changes first).')
       expect(`${preview.out}${written.out}`).not.toContain('before it writes')
+    })
+  })
+
+  describe('a policy that still places a kind that goes with the machine keeps it (third review, M1)', () => {
+    it('places the kind where the policy puts it, on the second trusted machine, and keeps the policy', async () => {
+      const root = project(POLICY_STILL_PLACES)
+      expect(stateOf(root)).toEqual([])
+
+      const preview = await run(root, { options: { dryRun: true } })
+      expect(preview.error).toBeUndefined()
+      expect(preview.out).toMatch(/pull-request-ready check\s+vault\s+-> other/)
+      expect(preview.out).not.toContain('no longer gives the placement')
+      expect(JSON.parse((await run(root, { options: { dryRun: true, json: true } })).out).policyDropped).toBeNull()
+
+      const written = await run(root, { options: { yes: true } })
+      expect(written.outcome).toBe('written')
+      expect(ciOf(root).policy).toEqual({ mode: 'fixed', resource: 'github' })
+      expect(ciOf(root).placement).toEqual({ agentTests: 'github', prReady: 'other', nightly: 'github', release: 'github' })
+      expect(stateOf(root)).toEqual([])
+      expect(generates(root)).toMatchObject({ ok: true })
+    })
+
+    it('uses the default only when the policy gives the kind nothing: the policy is then dropped, as before', async () => {
+      const root = project(PR_READY_ON_VAULT)
+      const written = await run(root, { options: { yes: true } })
+
+      expect(written.outcome).toBe('written')
+      expect(ciOf(root).policy).toEqual({ mode: 'fixed' })
+      expect(ciOf(root).placement).toMatchObject({ prReady: 'local' })
+      expect(stateOf(root)).toEqual([])
+    })
+  })
+
+  describe('a removal does not move work that was not on the machine (third review, M2)', () => {
+    /** Where each kind of the workflow runs, as `sf ci generate` plans it (against a private repository). */
+    const placesOf = (root: string) => {
+      const planned = generates(root)
+      if (!planned.ok) throw new Error('the project does not generate')
+      return planned.plan.places
+    }
+
+    it('keeps the pull-request-ready check on this computer when the policy places the nightly suites on the second machine', async () => {
+      const root = project(FIXED_LOCAL_NIGHTLY_ON_LINUX)
+      expect(stateOf(root)).toEqual([])
+      const before = placesOf(root)
+      expect(before.prReady).toEqual({ type: 'elsewhere', resource: 'local' })
+
+      const written = await run(root, { options: { yes: true } })
+      expect(written.outcome).toBe('written')
+      expect(ciOf(root).policy).toEqual({ mode: 'fixed', resource: 'local' })
+      expect(ciOf(root).placement).toMatchObject({ nightly: 'other', prReady: 'local' })
+      expect(placesOf(root).prReady).toEqual(before.prReady)
+    })
+
+    it('refuses, exit 2, when keeping the policy is not possible and dropping it would send the check to GitHub: it names the kind and what settles it', async () => {
+      const root = project(FIXED_LOCAL_NIGHTLY_ON_LINUX)
+      const before = manifestText(root)
+
+      const refused = await run(root, { options: { yes: true, move: ['nightly=github'] } })
+      expect(refused.error?.exitCode).toBe(2)
+      expect(refused.error?.message).toContain('pull-request-ready check')
+      expect(refused.error?.message).toContain('did not run on vault')
+      expect(refused.error?.remediation).toContain('--move nightly=other')
+      expect(refused.error?.remediation).toContain('sf ci policy set fixed <resource>')
+      expect(manifestText(root)).toBe(before)
+      expect(JSON.parse((await run(root, { options: { dryRun: true, json: true, move: ['nightly=github'] } })).out)).toMatchObject({ written: false, refused: true, reason: 'generation' })
+      expect((await run(root, { options: { dryRun: true, move: ['nightly=github'] } })).error?.exitCode).toBe(2)
+
+      // what the refusal names settles it
+      const settled = await run(root, { options: { yes: true, move: ['nightly=other'] } })
+      expect(settled.outcome).toBe('written')
+      expect(placesOf(root).prReady).toEqual({ type: 'elsewhere', resource: 'local' })
+    })
+  })
+
+  describe('a kind with nowhere to run as before, that a resource would take (third review, L1)', () => {
+    it('says which resources the constraints accept and the command that names one, instead of "nothing can take it"', async () => {
+      const root = project(ONLY_THIS_COMPUTER_TAKES_IT)
+      const preview = await run(root, { label: 'builder', options: { dryRun: true } })
+
+      expect(preview.error).toBeUndefined()
+      expect(preview.out).toContain('Still nowhere to run once builder is gone')
+      expect(preview.out).toContain('the constraints accept: local')
+      expect(preview.out).toContain('sf ci machine remove builder --move nightly=local')
+      expect(preview.out).not.toContain('nothing can take it')
+      expect(JSON.parse((await run(root, { label: 'builder', options: { dryRun: true, json: true } })).out).kinds.find((entry: { kind: string }) => entry.kind === 'nightly')).toMatchObject({
+        stillUnplaced: true,
+        accepted: ['local']
+      })
+
+      const written = await run(root, { label: 'builder', options: { yes: true, move: ['nightly=local'] } })
+      expect(written.outcome).toBe('written')
+      expect(ciOf(root).placement).toMatchObject({ nightly: 'local' })
+    })
+
+    it('says "nothing can take it" only when no resource would', async () => {
+      const root = project(NOWHERE_AFTER_TOO)
+      const preview = await run(root, { label: 'builder', options: { dryRun: true } })
+
+      expect(preview.out).toContain('Declare a trusted windows machine')
+      expect(preview.out).toContain('ci.placement.prReady  builder -> not recorded (nothing can take it)')
+      expect(preview.out).not.toContain('the constraints accept')
+      expect(preview.out).not.toContain('--move prReady')
+    })
+  })
+
+  describe('an old refusal on the same key does not hide a new one (third review, L2)', () => {
+    it('refuses, exit 2, the removal that leaves the kind a place that sf ci generate refuses for another reason', async () => {
+      const root = project(OLD_REFUSAL_ON_THE_SAME_KEY)
+      expect(generates(root)).toMatchObject({ ok: false })
+      const before = manifestText(root)
+
+      const refused = await run(root, { label: 'mac', options: { yes: true, move: ['prReady=linux'] } })
+      expect(refused.error?.exitCode).toBe(2)
+      expect(refused.error?.message).toContain('sf ci generate would refuse')
+      expect(refused.error?.message).toContain('ci.placement.prReady')
+      expect(manifestText(root)).toBe(before)
+    })
+  })
+
+  describe('a workflow that sf ci generate does not write is edited by hand (third review, L3)', () => {
+    it('says to run sf ci generate for the file it writes, and to edit by hand any other that names the label', async () => {
+      const root = project(TWO_MACHINES, 'jobs:\n  a:\n    runs-on: [self-hosted, vault]\n')
+      writeWorkflow(root, '.github/workflows/deploy.yaml', 'jobs:\n  a:\n    runs-on: [self-hosted, vault]\n')
+      const preview = await run(root, { options: { dryRun: true } })
+
+      expect(preview.out).toContain('.github/workflows/test.yml still names the label vault')
+      expect(preview.out).toContain('Run sf ci generate once the machine is removed (sf ci generate --dry-run shows what changes first).')
+      expect(preview.out).toContain('.github/workflows/deploy.yaml still names the label vault')
+      expect(preview.out).toContain('sf ci generate rewrites only the workflow it generates, not this one: edit it by hand.')
+      // the file that is not generated is never told to be generated
+      expect(preview.out).not.toMatch(/deploy\.yaml[^\n]*Run sf ci generate/)
+
+      const json = JSON.parse((await run(root, { options: { dryRun: true, json: true } })).out)
+      expect(json.workflows).toEqual([
+        { path: '.github/workflows/deploy.yaml', namesLabel: true, generated: false },
+        { path: '.github/workflows/test.yml', namesLabel: true, generated: true }
+      ])
+
+      const written = await run(root, { options: { yes: true } })
+      expect(written.out).toContain('.github/workflows/test.yml still names vault: run sf ci generate (sf ci generate --dry-run shows what changes first).')
+      expect(written.out).toContain('.github/workflows/deploy.yaml still names vault: sf ci generate does not rewrite it, edit it by hand.')
+    })
+
+    it('tells the workflows of each repository of a multirepo that sf ci generate writes from the ones it does not, and a project with no stack has none that it writes', async () => {
+      const root = project(TWO_MACHINES)
+      setManifest(root, { structure: 'multirepo' })
+      writeWorkflow(root, 'apps/external-api/.github/workflows/test.yml', 'jobs:\n  a:\n    runs-on: [self-hosted, vault]\n')
+      writeWorkflow(root, 'apps/external-web/.github/workflows/release.yml', 'jobs:\n  a:\n    runs-on: [self-hosted, vault]\n')
+      const multirepo = JSON.parse((await run(root, { options: { dryRun: true, json: true } })).out).workflows
+      expect(multirepo).toEqual([
+        { path: 'apps/external-api/.github/workflows/test.yml', namesLabel: true, generated: true },
+        { path: 'apps/external-web/.github/workflows/release.yml', namesLabel: true, generated: false }
+      ])
+
+      setManifest(root, { structure: 'cli' })
+      writeWorkflow(root, '.github/workflows/test.yml', 'jobs:\n  a:\n    runs-on: [self-hosted, vault]\n')
+      expect(JSON.parse((await run(root, { options: { dryRun: true, json: true } })).out).workflows).toEqual([{ path: '.github/workflows/test.yml', namesLabel: true, generated: false }])
+    })
+
+    it('does not tell to edit by hand when only the generated file names the label', async () => {
+      const root = project(TWO_MACHINES, 'jobs:\n  a:\n    runs-on: [self-hosted, vault]\n')
+      const preview = await run(root, { options: { dryRun: true } })
+
+      expect(preview.out).not.toContain('by hand')
+    })
+  })
+
+  describe('the label is looked for where a job chooses its runner (third review, L4)', () => {
+    it('does not take a name, a step, a script or a comment for a runner', async () => {
+      const root = project(TWO_MACHINES)
+      writeWorkflow(
+        root,
+        '.github/workflows/names.yml',
+        [
+          'name: Deploy to vault',
+          'jobs:',
+          '  vault:',
+          '    name: vault',
+          '    runs-on: ubuntu-latest # vault is not the runner',
+          '    steps:',
+          '      - name: Copy to vault',
+          '        run: echo "vault"',
+          ''
+        ].join('\n')
+      )
+      const preview = await run(root, { options: { dryRun: true } })
+
+      expect(preview.out).not.toContain('still names the label')
+      expect(preview.out).not.toContain('names.yml')
+    })
+
+    it('reads a runs-on given as a block, as a mapping, through a matrix, and as the labels the generated workflow bakes in', async () => {
+      const root = project(TWO_MACHINES)
+      writeWorkflow(root, '.github/workflows/block.yml', 'jobs:\n  a:\n    runs-on:\n      - self-hosted\n      - vault\n')
+      writeWorkflow(root, '.github/workflows/same-indent.yml', 'jobs:\n  a:\n    runs-on:\n    - self-hosted\n    - vault\n')
+      writeWorkflow(root, '.github/workflows/group.yml', 'jobs:\n  a:\n    runs-on:\n      group: lent\n      labels: [vault]\n')
+      writeWorkflow(root, '.github/workflows/matrix.yml', 'jobs:\n  a:\n    strategy:\n      matrix:\n        runner: [ubuntu-latest, vault]\n    runs-on: ${{ matrix.runner }}\n')
+      writeWorkflow(root, '.github/workflows/baked.yml', 'jobs:\n  classify:\n    env:\n      RUNS_ON_NIGHTLY: \'["self-hosted","vault"]\'\n')
+      writeWorkflow(root, '.github/workflows/other-machine.yml', 'jobs:\n  a:\n    runs-on:\n      - self-hosted\n      - vault-two\n')
+      const preview = await run(root, { options: { dryRun: true } })
+
+      for (const file of ['block', 'same-indent', 'group', 'matrix', 'baked']) expect(preview.out).toContain(`.github/workflows/${file}.yml`)
+      expect(preview.out).not.toContain('other-machine.yml')
     })
   })
 })
