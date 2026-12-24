@@ -24,10 +24,12 @@ Chaque tâche déléguée a un type. La grille livrée associe chaque type à un
 | `planning`           | `plan`     | `sf-plan`                     | `opus`, effort high                               |
 | `terminal-ci`        | `terminal` | `sf-terminal`                 | `opus`, effort xhigh                              |
 
-Un candidat de Claude Code nomme une **famille**, jamais une version : `haiku`, `sonnet` ou `opus` est la dernière version de cette famille que votre Claude Code propose, si bien qu'une nouvelle
-version atteint chaque délégation sans release de ce CLI. Le routage continue de mesurer chaque version à part (voir [Ajustement borné](#ajustement-borne)). Ce que l'alias donne, sur l'API d'Anthropic
-et chez les fournisseurs cloud, et les réglages qui le changent, se trouvent dans [`sf agents`](/fr/cli/sf-agents#claude-code-un-alias-de-famille-jamais-une-version). Les candidats de Codex et de Kimi
-Code sont des modèles et restent fixés.
+Un candidat de Claude Code nomme une **famille**, jamais une version : `haiku`, `sonnet` ou `opus` est la version de cette famille que votre Claude Code résout, si bien qu'une nouvelle version atteint
+chaque délégation sans release de ce CLI. Normalement c'est la plus récente que le fournisseur propose, mais pas toujours : un sous-agent dont l'alias est la famille du modèle de la session fait
+tourner la version exacte de la session, et un fournisseur cloud, la liste autorisée d'une organisation ou quelques variables d'environnement peuvent la résoudre vers une autre. Le routage continue de
+mesurer chaque version à part (voir [Ajustement borné](#ajustement-borne)), et la preuve de la grille dit la version sur laquelle elle a été mesurée (`measured on claude-opus-5-5`), sans rien affirmer
+d'une version plus récente. Ce que l'alias donne, sur l'API d'Anthropic et chez les fournisseurs cloud, et les réglages qui le changent, se trouvent dans
+[`sf agents`](/fr/cli/sf-agents#claude-code-un-alias-de-famille-jamais-une-version). Les candidats de Codex et de Kimi Code sont des modèles et restent fixés.
 
 Le tableau reflète la grille livrée avec cette version. La grille est versionnée et peut évoluer : demandez au CLI la réponse courante :
 
@@ -102,9 +104,10 @@ registre avant d'y enregistrer des délégations Kimi.
 ## Les agents de palier
 
 Pour chaque agent de développement déclaré que la grille route et dont le profil déclare des agents de palier, le harness écrit un sous-agent par palier. Pour Claude Code, ce sont les fichiers
-`.claude/agents/sf-<palier>.md`, avec l'alias de famille (`model: sonnet`) et l'effort dans leur frontmatter, et une description qui dit que le palier fait tourner la dernière version de la famille ;
-pour Codex, ce sont `.codex/agents/sf-<palier>.toml` ; pour Kimi Code, ce sont `.kimi-code/agents/sf-<palier>.md`, qui ne nomment aucun modèle (l'appel passe [l'alias que la route nomme](#kimi-code)).
-Chaque description liste les types de tâches servis par le palier, afin que Claude Code choisisse le bon agent à partir de sa seule description ; un fichier Kimi les met dans `whenToUse`.
+`.claude/agents/sf-<palier>.md`, avec l'alias de famille (`model: sonnet`) et l'effort dans leur frontmatter, et une description qui dit que le palier fait tourner la version de la famille que Claude
+Code résout ; pour Codex, ce sont `.codex/agents/sf-<palier>.toml` ; pour Kimi Code, ce sont `.kimi-code/agents/sf-<palier>.md`, qui ne nomment aucun modèle (l'appel passe
+[l'alias que la route nomme](#kimi-code)). Chaque description liste les types de tâches servis par le palier, afin que Claude Code choisisse le bon agent à partir de sa seule description ; un fichier
+Kimi les met dans `whenToUse`.
 
 Les agents routés, les efforts qu'un agent de palier peut porter, son dossier et son format de fichier ne sont pas décidés par le code du harness : chaque profil d'agent de développement les déclare
 dans son bloc `capabilities` ([`sf agents`](/fr/cli/sf-agents#le-bloc-de-capacites-d-un-profil)). Un outil dont le profil ne déclare aucun routage n'a ni route ni agent de palier, et une commande qui
@@ -209,7 +212,7 @@ La grille est un a priori. Les exécutions du projet la corrigent, dans des born
   enregistrée ou qu'elle expire, même si une autre version prend la main entre-temps. Un essai raté laisse ce palier tranquille pendant 14 jours, et ce délai suit la version qui a échoué, même quand
   cette version part puis revient.
 - **Planchers.** Un candidat que la grille exclut pour un type (Haiku pour le travail terminal et CI) n'est jamais choisi. La règle nomme une famille (`haiku`) et vaut pour chacune de ses versions,
-  alias compris.
+  alias compris, quelle que soit la casse (`HAIKU`, `CLAUDE-HAIKU-5-5`) et pour les anciennes formes d'identifiant (`claude-3-5-haiku-20241022`).
 - **Versions.** Les statistiques portent sur la version exacte que l'hôte dit avoir fait tourner. Un palier qui nomme une famille (`opus`, `sonnet`, `haiku`) repart d'une fenêtre vide chaque fois que
   la version en service change. Elle change après 3 exécutions de suite d'une même autre version, qu'elle soit jamais vue ou déjà vue (un retour en arrière) : la première version vue est en service
   dès sa première exécution, et la fenêtre de la nouvelle ne contient que ses propres exécutions, à partir de la première de ces 3. Une ou deux exécutions d'une autre version ne changent rien, et les

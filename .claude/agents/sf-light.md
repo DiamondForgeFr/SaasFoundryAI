@@ -1,6 +1,6 @@
 ---
 name: sf-light
-description: "SaaSFoundry light tier: the latest release of the haiku family at medium effort. Use for exploration (read-only codebase search and questions), prose (documentation and other prose). Do not use for scoped-edit (use sf-edit); bug-fix, review (use sf-fix); multi-file-feature, tests (use sf-build); planning (use sf-plan); terminal-ci (use sf-terminal)."
+description: "SaaSFoundry light tier: the version of the haiku family that Claude Code resolves, at medium effort. Use for exploration (read-only codebase search and questions), prose (documentation and other prose). Do not use for scoped-edit (use sf-edit); bug-fix, review (use sf-fix); multi-file-feature, tests (use sf-build); planning (use sf-plan); terminal-ci (use sf-terminal)."
 model: haiku
 effort: medium
 ---

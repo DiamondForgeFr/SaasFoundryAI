@@ -57,5 +57,5 @@ This first contract deliberately stops before task classification, plan ranking,
 which evidence and prices informed a decision.
 
 The task-kind allocation grid behind [`sf agents route`](/cli/sf-agents#delegation-routing-sf-agents-route) names its candidates with the same canonical `provider/runtime/model/effort` identity (for
-example `anthropic/claude-code/opus/medium`, where `opus` is a family alias that Claude Code resolves to the latest release, and `openai/codex/gpt-6.1-sol/medium` for a pinned model). It is a static,
-evidence-backed recommendation per task kind, not a catalogue snapshot: it carries no availability or live price.
+example `anthropic/claude-code/opus/medium`, where `opus` is a family alias that Claude Code resolves to a version of the family, and `openai/codex/gpt-6.1-sol/medium` for a pinned model). It is a
+static, evidence-backed recommendation per task kind, not a catalogue snapshot: it carries no availability or live price.

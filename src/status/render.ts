@@ -59,10 +59,13 @@ export function workflowSummary(workflow: WorkflowConfig | undefined): string {
 function gridSummary(routing: StatusRoutingState): string {
   const { kinds, tiers } = routing.overrides
   const count = kinds.length + tiers.length
-  // A tier of a coding agent whose shipped candidates name a family, given a full model id by the project, is **pinned** to that version (#1516).
+  // A tier of a coding agent whose shipped candidates name a family, given a full model id by the project, is **pinned** to that version (#1516). When
+  // the catalogue lists a newer version of the family, the line says how to follow the family again: information, not a warning.
   const providerText = (entry: (typeof tiers)[number], provider: string): string => {
     const pin = entry.pinned?.find((pinned) => pinned.provider === provider)
-    return pin ? `${provider} (pinned to ${pin.model})` : provider
+    if (!pin) return provider
+    const follow = pin.newer && pin.family ? `; ${pin.newer} is listed, to follow the family write ${pin.family} in its place, then sf agents refresh --scope shared` : ''
+    return `${provider} (pinned to ${pin.model}${follow})`
   }
   const named = [
     ...kinds.map((entry) => `${entry.kind} → ${entry.tier}`),
@@ -85,7 +88,17 @@ export function routingSummary(routing: StatusRouting): string {
         .join('; ')}; sf agents routing report, promote or reset)`
     : 'shipped grid and shared overrides, no local adjustment'
   const capture = routing.capture.map((entry) => `${entry.agent} ${CAPTURE_TEXT[entry.state](entry)}`).join('; ')
-  return `${gridSummary(routing)}; ${moves}${holdsSummary(routing.holds ?? [])}; ${capture}${guardSummary(routing.guard, routing.shellShape)}${captureErrorsSummary(routing.captureErrors)}${routing.adjustment === 'off' ? '; automatic adjustment off' : ''}`
+  return `${gridSummary(routing)}; ${moves}${holdsSummary(routing.holds ?? [])}; ${capture}${guardSummary(routing.guard, routing.shellShape)}${captureErrorsSummary(routing.captureErrors)}${versionlessSummary(routing.versionless)}${routing.adjustment === 'off' ? '; automatic adjustment off' : ''}`
+}
+
+/**
+ * The recent runs of a coding agent that carry no version (#1516), said only when there are some: such a run counts in no window, so the routing
+ * learns nothing from it. `; claude-code: 3 of its 5 runs of the last 7 days carry no version, so nothing is learnt from them (sf agents routing report)`.
+ */
+export function versionlessSummary(entries: StatusRoutingState['versionless']): string {
+  if (!entries?.length) return ''
+  const named = entries.map((entry) => `${entry.provider}: ${entry.unversioned} of its ${entry.runs} run${entry.runs === 1 ? '' : 's'} of the last ${CAPTURE_ERROR_WINDOW_DAYS} days carry no version`)
+  return `; ${named.join('; ')}, so nothing is learnt from them (sf agents routing report)`
 }
 
 /**

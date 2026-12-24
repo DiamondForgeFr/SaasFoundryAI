@@ -23,9 +23,12 @@ Every delegated task has a kind. The shipped grid maps each kind to a tier, and 
 | `planning`           | `plan`     | `sf-plan`                | `opus`, effort high                                |
 | `terminal-ci`        | `terminal` | `sf-terminal`            | `opus`, effort xhigh                               |
 
-A Claude Code candidate names a **family**, never a version: `haiku`, `sonnet` or `opus` is the latest release of that family that your Claude Code offers, so a new release reaches every delegation
-without a release of this CLI. The routing still measures each version on its own (see [Bounded adjustment](#bounded-adjustment)). What the alias resolves to, on the Anthropic API and on the cloud
-providers, and which settings change it, is in [`sf agents`](/cli/sf-agents#claude-code-a-family-alias-never-a-version). The Codex and Kimi Code candidates are models, and stay pinned.
+A Claude Code candidate names a **family**, never a version: `haiku`, `sonnet` or `opus` is the version of that family that your Claude Code resolves, so a new release reaches every delegation without
+a release of this CLI. Normally that is the latest version the provider offers, but not always: a subagent whose alias is the family of the session's own model runs the session's exact version, and a
+cloud provider, an organisation's allowlist or a few environment variables can resolve it to another one. The routing still measures each version on its own (see
+[Bounded adjustment](#bounded-adjustment)), and the evidence of the grid says the version it was measured on (`measured on claude-opus-5-5`), with no claim about a later one. What the alias resolves
+to, on the Anthropic API and on the cloud providers, and which settings change it, is in [`sf agents`](/cli/sf-agents#claude-code-a-family-alias-never-a-version). The Codex and Kimi Code candidates
+are models, and stay pinned.
 
 The table reflects the grid shipped with this release. The grid is versioned and can change, so ask the CLI for the current answer:
 
@@ -96,9 +99,9 @@ refuses `sf agents route --provider kimi`, and skips (and counts) a ledger line 
 ## The tier agents
 
 For each declared coding agent that the grid routes and whose profile declares tier agents, the harness writes one subagent per tier. For Claude Code these are `.claude/agents/sf-<tier>.md`, with the
-family alias (`model: sonnet`) and the effort in their frontmatter, and a description that says the tier runs the latest release of the family; for Codex they are `.codex/agents/sf-<tier>.toml`; for
-Kimi Code they are `.kimi-code/agents/sf-<tier>.md`, which name no model (the call passes the [alias the route names](#kimi-code)). Each description lists the task kinds the tier serves, so Claude
-Code can pick the right agent from its description alone; a Kimi file puts them in `whenToUse`.
+family alias (`model: sonnet`) and the effort in their frontmatter, and a description that says the tier runs the version of the family that Claude Code resolves; for Codex they are
+`.codex/agents/sf-<tier>.toml`; for Kimi Code they are `.kimi-code/agents/sf-<tier>.md`, which name no model (the call passes the [alias the route names](#kimi-code)). Each description lists the task
+kinds the tier serves, so Claude Code can pick the right agent from its description alone; a Kimi file puts them in `whenToUse`.
 
 Which agents are routed, which efforts a tier agent can carry, and which folder and format it is written in are not decided by the harness's code: each coding-agent profile declares them in its
 `capabilities` block ([`sf agents`](/cli/sf-agents#the-capability-block-of-a-profile)). A tool whose profile declares no routing has no route and no tier agent, and a command that needs one tells you
@@ -197,7 +200,8 @@ The grid is a prior. The project's own runs correct it, within bounds, and every
   failures included. The cost band is 10 %, and a tie goes to the lower p95 duration.
 - **Trial.** The cheaper tier is tried on at most 10 % of the kind's rated runs. A route that was issued and not recorded yet holds its place in that share until it is recorded or expires, even if
   another version takes over meanwhile. A failed trial leaves that tier alone for 14 days, and the cooldown follows the version that failed, even when that version leaves and comes back.
-- **Floors.** A candidate the grid excludes for a kind (Haiku for terminal and CI work) is never chosen. The rule names a family (`haiku`) and holds for every version of it, the alias included.
+- **Floors.** A candidate the grid excludes for a kind (Haiku for terminal and CI work) is never chosen. The rule names a family (`haiku`) and holds for every version of it, the alias included, in any
+  case (`HAIKU`, `CLAUDE-HAIKU-5-5`) and for the older id forms (`claude-3-5-haiku-20241022`).
 - **Versions.** The statistics are about the exact version the host says ran. A tier that names a family (`opus`, `sonnet`, `haiku`) starts an empty window each time the version in use changes. The
   version in use changes after 3 runs in a row of one other version, whether it is a version never seen before or one seen before (a rollback): the first version seen is in use from its first run, and
   the new one's window holds its own runs from the first of those 3. One or two runs of another version change nothing, and the failures of the version before are not counted against the one that took

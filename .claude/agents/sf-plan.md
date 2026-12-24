@@ -1,6 +1,6 @@
 ---
 name: sf-plan
-description: "SaaSFoundry plan tier: the latest release of the opus family at high effort. Use for planning (planning a ticket, a design or an approach). Do not use for exploration, prose (use sf-light); scoped-edit (use sf-edit); bug-fix, review (use sf-fix); multi-file-feature, tests (use sf-build); terminal-ci (use sf-terminal)."
+description: "SaaSFoundry plan tier: the version of the opus family that Claude Code resolves, at high effort. Use for planning (planning a ticket, a design or an approach). Do not use for exploration, prose (use sf-light); scoped-edit (use sf-edit); bug-fix, review (use sf-fix); multi-file-feature, tests (use sf-build); terminal-ci (use sf-terminal)."
 model: opus
 effort: high
 ---

@@ -36,8 +36,21 @@ describe('compiled sf agents route (#930)', () => {
     // Claude Code names a family, never a version (#1516, AC-1): nothing but the clone's ledger says a version, and this project has none
     expect(output.routes[0]).toMatchObject({ tier: 'fix', candidate: { id: 'anthropic/claude-code/opus/medium', model: 'opus' }, evidence: { status: 'measured' } })
     expect(output.routes[0]).not.toHaveProperty('lastVersion')
-    expect(JSON.stringify(output.routes[0])).not.toMatch(/claude-(opus|sonnet|haiku)-\d/)
+    // The candidate names no version; only the evidence says on which one the score was measured, and claims nothing of a later one (#1516)
+    expect(JSON.stringify({ ...output.routes[0], evidence: undefined })).not.toMatch(/claude-(opus|sonnet|haiku)-\d/)
+    expect(output.routes[0].evidence).toMatchObject({ measuredOn: 'claude-opus-5-5' })
+    expect(JSON.stringify(output.routes[0].evidence)).not.toMatch(/5[.-]6/)
     expect(output.routes[1]).toMatchObject({ tier: 'fix', candidate: { id: 'openai/codex/gpt-6.1-sol/medium' }, evidence: { status: 'measured' } })
+  })
+
+  // #1516 point 7: the evidence was measured on a version, and the route says which where it shows the evidence
+  it('says on which version the shown evidence was measured, in the text and nowhere else on the line', async () => {
+    await manifest({ version: 4, agents: ['claude-code'] })
+    const text = run('--task', 'multi-file-feature', '--provider', 'claude-code', '--no-trial').stdout
+    expect(text).toContain('multi-file-feature → build (shipped) claude-code: sonnet, effort xhigh — measured on claude-sonnet-5-5: CursorBench 4.0, score 53.1, $2.81 per task')
+    expect(text.replace(/measured on claude-sonnet-5-5/, '')).not.toMatch(/claude-sonnet-\d/)
+    // The evidence of Codex carries no such claim: nothing was changed for it
+    expect(run('--task', 'multi-file-feature', '--provider', 'codex', '--no-trial').stdout).toMatch(/— measured: /)
   })
 
   it('returns a project override with its source, and keeps every other kind on the shipped grid (TC-AEX-008)', async () => {

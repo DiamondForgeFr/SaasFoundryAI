@@ -1,6 +1,6 @@
 ---
 name: sf-fix
-description: "SaaSFoundry fix tier: the latest release of the opus family at medium effort. Use for bug-fix (diagnosing and fixing a defect), review (reviewing a diff or a pull request). Do not use for exploration, prose (use sf-light); scoped-edit (use sf-edit); multi-file-feature, tests (use sf-build); planning (use sf-plan); terminal-ci (use sf-terminal)."
+description: "SaaSFoundry fix tier: the version of the opus family that Claude Code resolves, at medium effort. Use for bug-fix (diagnosing and fixing a defect), review (reviewing a diff or a pull request). Do not use for exploration, prose (use sf-light); scoped-edit (use sf-edit); multi-file-feature, tests (use sf-build); planning (use sf-plan); terminal-ci (use sf-terminal)."
 model: opus
 effort: medium
 ---

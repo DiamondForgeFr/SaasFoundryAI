@@ -35,6 +35,11 @@ export interface CataloguedModelPrice extends ModelPrice {
    * It is declared here, never read from the shape of the id: a vendor can rename its models, and an entry without it simply has no family.
    */
   family?: string
+  /**
+   * The listed version of the same family that this one follows: `claude-opus-5-6` succeeds `claude-opus-5-5` (#1516). It is how the CLI knows a version
+   * is older than another one the catalogue lists (`sf status` says so for a pinned tier). It is declared here, never worked out from the numbers of an id.
+   */
+  succeeds?: string
   source: string
   url: string
   date: string
@@ -95,7 +100,7 @@ function rateIssues(value: Record<string, unknown>, label: string, extra: string
 export function modelPriceIssues(value: unknown, label: string, catalogued = false): string[] {
   if (!isObject(value)) return [`${label} must be an object`]
   const { longPrompt, ...rates } = value
-  const issues = rateIssues(rates, label, ['longPrompt', ...(catalogued ? ['family', 'source', 'url', 'date', 'note'] : [])])
+  const issues = rateIssues(rates, label, ['longPrompt', ...(catalogued ? ['family', 'succeeds', 'source', 'url', 'date', 'note'] : [])])
   if (longPrompt !== undefined) {
     if (!isObject(longPrompt)) issues.push(`${label}.longPrompt must be an object`)
     else {
@@ -106,6 +111,7 @@ export function modelPriceIssues(value: unknown, label: string, catalogued = fal
   }
   if (catalogued) {
     if (value.family !== undefined && (typeof value.family !== 'string' || !FAMILY.test(value.family))) issues.push(`${label}.family must be a lowercase family name (opus, sonnet, haiku)`)
+    if (value.succeeds !== undefined && (typeof value.succeeds !== 'string' || !MODEL_ID.test(value.succeeds))) issues.push(`${label}.succeeds must be the identifier of the version it follows`)
     for (const key of ['source', 'note'] as const) if (typeof value[key] !== 'string' || !value[key].trim()) issues.push(`${label}.${key} must say where the price comes from`)
     if (typeof value.url !== 'string' || !value.url.startsWith('https://')) issues.push(`${label}.url must be an https URL`)
     if (typeof value.date !== 'string' || !DATE.test(value.date)) issues.push(`${label}.date must be YYYY-MM-DD`)
@@ -142,7 +148,36 @@ function validateCatalogue(value: unknown): asserts value is ModelPriceCatalogue
     if (!MODEL_ID.test(model)) issues.push(`models.${model} is not a model identifier`)
     issues.push(...modelPriceIssues(price, `models.${model}`, true))
   }
+  issues.push(...successionIssues(value.models))
   if (issues.length) throw new Error(`Invalid model price catalogue:\n- ${issues.join('\n- ')}`)
+}
+
+/**
+ * The versions a catalogue says follow one another (#1516): a version follows a listed version of its own family, a version has one successor, and
+ * no chain loops, so "the newest version after this one" has one answer.
+ */
+export function successionIssues(models: Record<string, unknown>): string[] {
+  const issues: string[] = []
+  const followers = new Map<string, string>()
+  for (const [model, price] of Object.entries(models)) {
+    if (!isObject(price) || typeof price.succeeds !== 'string') continue
+    const before = models[price.succeeds]
+    if (price.succeeds === model || !isObject(before)) issues.push(`models.${model}.succeeds must name another version the catalogue lists`)
+    else if (typeof price.family !== 'string' || before.family !== price.family) issues.push(`models.${model}.succeeds must name a version of its own family`)
+    else if (followers.has(price.succeeds)) issues.push(`models.${price.succeeds} is followed by both ${followers.get(price.succeeds)} and ${model}`)
+    else followers.set(price.succeeds, model)
+  }
+  for (const start of followers.keys()) {
+    const seen = new Set<string>([start])
+    for (let next = followers.get(start); next !== undefined; next = followers.get(next)) {
+      if (seen.has(next)) {
+        issues.push(`models.${start} is part of a loop of versions that follow one another`)
+        break
+      }
+      seen.add(next)
+    }
+  }
+  return issues
 }
 
 validateCatalogue(priceData)
@@ -181,6 +216,20 @@ export function modelFamily(model: string | null | undefined): string | undefine
 /** The families the catalogue names: the aliases a tier can use in place of a version. */
 export function catalogueFamilies(): string[] {
   return [...new Set(Object.values(catalogue.models).flatMap((price) => (price.family ? [price.family] : [])))].sort()
+}
+
+/**
+ * The newest version the catalogue lists after a version of its family (#1516): `claude-opus-5-6` for `claude-opus-5-5`, a dated snapshot read as the
+ * version it is a snapshot of. Undefined for a version nobody lists, and for the newest one: a version the catalogue does not know is never called old.
+ */
+export function newerListedVersion(model: string | null | undefined): string | undefined {
+  if (!model) return undefined
+  const start = [model, model.replace(/[-@]\d{8}$/, '')].find((key) => has(catalogue.models, key))
+  if (!start) return undefined
+  const followers = new Map(Object.entries(catalogue.models).flatMap(([id, price]) => (price.succeeds ? [[price.succeeds, id] as const] : [])))
+  let newest = start
+  for (let next = followers.get(newest); next !== undefined; next = followers.get(newest)) newest = next
+  return newest === start ? undefined : newest
 }
 
 function usageCost(tokens: TokenUsage, rates: PriceRates): ExactRational {

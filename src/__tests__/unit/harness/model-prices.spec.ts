@@ -1,4 +1,14 @@
-import { catalogueFamilies, costOfTokens, costOfUsage, getModelPriceCatalogue, modelPriceIssues, priceOverrideIssues, resolveModelPrice } from '../../../harness/model-prices'
+import {
+  catalogueFamilies,
+  costOfTokens,
+  costOfUsage,
+  getModelPriceCatalogue,
+  modelPriceIssues,
+  newerListedVersion,
+  priceOverrideIssues,
+  resolveModelPrice,
+  successionIssues
+} from '../../../harness/model-prices'
 import { getRoutingGrid } from '../../../harness/routing-grid'
 
 const usage = (input: number, output: number, cacheRead = 0, cacheWrite = 0) => ({ input, output, cacheRead, cacheWrite })
@@ -19,6 +29,49 @@ describe('model prices (#1035)', () => {
         expect(price.date).toMatch(/^\d{4}-\d{2}-\d{2}$/)
       }
     }
+  })
+
+  describe('which listed version follows another (#1516)', () => {
+    it('names the newest listed version after an older one of its family, a dated snapshot read as the version it is of', () => {
+      expect(newerListedVersion('claude-opus-5-5')).toBe('claude-opus-5-6')
+      expect(newerListedVersion('claude-sonnet-5-5')).toBe('claude-sonnet-5-6')
+      expect(newerListedVersion('claude-opus-5-5-20261001')).toBe('claude-opus-5-6')
+    })
+
+    it('names nothing for the newest version, for a family with one version, and for a model nobody lists', () => {
+      for (const model of ['claude-opus-5-6', 'claude-sonnet-5-6', 'claude-haiku-5-5', 'claude-opus-9-9', 'gpt-6.1-sol', 'opus', '', null, undefined]) {
+        expect({ model, newer: newerListedVersion(model) }).toEqual({ model, newer: undefined })
+      }
+    })
+
+    it('declares the order in the catalogue, never reads it from the numbers of an id', () => {
+      const models = getModelPriceCatalogue().models
+      expect(Object.entries(models).flatMap(([id, price]) => (price.succeeds ? [[id, price.succeeds]] : []))).toEqual([
+        ['claude-sonnet-5-6', 'claude-sonnet-5-5'],
+        ['claude-opus-5-6', 'claude-opus-5-5']
+      ])
+      for (const [id, price] of Object.entries(models)) if (price.succeeds) expect(models[price.succeeds].family).toBe(models[id].family)
+    })
+
+    it('refuses a succession that is no identifier, and the price of a project may not declare one', () => {
+      const price = (extra: Record<string, unknown>) => ({ input: '1.00', output: '2.00', source: 's', url: 'https://example.com', date: '2026-12-24', note: 'n', ...extra })
+      expect(modelPriceIssues(price({ family: 'opus', succeeds: 'claude-opus-5-5' }), 'm', true)).toEqual([])
+      expect(modelPriceIssues(price({ family: 'opus', succeeds: 'not a model' }), 'm', true)).toEqual(['m.succeeds must be the identifier of the version it follows'])
+      expect(modelPriceIssues({ input: '1.00', output: '2.00', succeeds: 'claude-opus-5-5' }, 'm')).toEqual(['m.succeeds is not a price field'])
+    })
+
+    it('refuses a succession that names no listed version, another family, a second successor or a loop', () => {
+      const entry = (family: string, succeeds?: string) => ({ family, ...(succeeds ? { succeeds } : {}) })
+      expect(successionIssues({ a: entry('opus'), b: entry('opus', 'a') })).toEqual([])
+      expect(successionIssues({ b: entry('opus', 'a') })).toEqual(['models.b.succeeds must name another version the catalogue lists'])
+      expect(successionIssues({ a: entry('opus', 'a') })).toEqual(['models.a.succeeds must name another version the catalogue lists'])
+      expect(successionIssues({ a: entry('opus'), b: entry('sonnet', 'a') })).toEqual(['models.b.succeeds must name a version of its own family'])
+      expect(successionIssues({ a: entry('opus'), b: entry('opus', 'a'), c: entry('opus', 'a') })).toEqual(['models.a is followed by both b and c'])
+      expect(successionIssues({ a: entry('opus', 'b'), b: entry('opus', 'a') })).toEqual([
+        'models.b is part of a loop of versions that follow one another',
+        'models.a is part of a loop of versions that follow one another'
+      ])
+    })
   })
 
   it('does not price an alias: a family says no version, so a run that names no version has no cost until the host reports one', () => {

@@ -436,41 +436,53 @@ le fournisseur est `kimi` comme une ligne invalide, qu'il ignore et compte. Mett
 ### Claude Code : un alias de famille, jamais une version
 
 Les candidats livrés de Claude Code nomment un **alias de famille**, `haiku`, `sonnet` ou `opus`, et jamais une version. Ses agents de palier portent `model: sonnet` (et ainsi de suite), leur
-description dit que le palier fait tourner la dernière version de la famille, et `sf agents route` affiche l'alias :
+description dit que le palier fait tourner la version de la famille que Claude Code résout, et `sf agents route` affiche l'alias :
 
 ```text
-multi-file-feature → build (shipped) claude-code: sonnet, effort xhigh — measured: CursorBench 4.0, score 53.1, $2.81 per task
-# dès qu'une exécution de cette famille figure dans le registre du clone, la version qu'elle a fait tourner est dite à côté de l'alias :
-multi-file-feature → build (shipped) claude-code: sonnet (last run on claude-sonnet-5-6), effort xhigh — …
+multi-file-feature → build (shipped) claude-code: sonnet, effort xhigh — measured on claude-sonnet-5-5: CursorBench 4.0, score 53.1, $2.81 per task
+# dès qu'une exécution d'un palier qui nomme cet alias figure dans le registre du clone, la version qu'elle a fait tourner est dite à côté de l'alias :
+multi-file-feature → build (shipped) claude-code: sonnet (last run on claude-sonnet-5-6), effort xhigh — measured on claude-sonnet-5-5: …
 ```
 
-Une nouvelle version d'une famille atteint chaque délégation le jour où le Claude Code du développeur la propose, sans release de ce CLI. La version entre parenthèses se lit dans le registre (la
-dernière exécution de l'agent de code, enregistrée par un hook, dont l'hôte a déclaré une version de la famille), jamais dans la grille : `--json` la porte dans le champ facultatif `lastVersion` de la
-route (additif, donc `routeVersion` reste 2), et une route ne dit rien d'une version tant qu'aucune exécution n'a résolu la famille. La grille, les agents de palier et toute instruction que le harness
-écrit pour Claude Code ne nomment aucune version. Codex et Kimi Code ne changent pas : leurs candidats restent des modèles fixés, comme leurs agents de palier et le pool d'alias Kimi.
+Une nouvelle version d'une famille atteint chaque délégation dès que le Claude Code du développeur résout l'alias vers elle, sans release de ce CLI. Quelle version, c'est la décision de Claude Code et
+non de ce CLI : normalement la plus récente que le fournisseur propose, et la version de la session elle-même quand elle est de la même famille (voir plus bas). La version entre parenthèses se lit
+dans le registre (la dernière exécution enregistrée par un hook, d'un palier qui nomme l'alias, dont l'hôte a déclaré une version de la famille ; l'exécution d'un palier que le projet a fixé à une
+version de la même famille dit ce que cette fixation a fait tourner, donc elle n'est pas lue), jamais dans la grille : `--json` la porte dans le champ facultatif `lastVersion` de la route (additif,
+donc `routeVersion` reste 2), et une route ne dit rien d'une version tant qu'aucune exécution n'a résolu la famille. La grille, les agents de palier et toute instruction que le harness écrit pour
+Claude Code ne nomment aucune version. Les preuves de la grille ont été **mesurées sur `claude-opus-5-5` et `claude-sonnet-5-5`** : chaque entrée mesurée porte `measuredOn`, et la route le dit
+(`measured on claude-sonnet-5-5`) là où elle montre la preuve. Rien n'y affirme quoi que ce soit d'une version plus récente, dont le registre mesure les exécutions à part. Codex et Kimi Code ne
+changent pas : leurs candidats restent des modèles fixés, comme leurs agents de palier et le pool d'alias Kimi.
 
-**Ce que fait l'alias dans un fichier d'agent.** Cela vient de la documentation de Claude Code ([Choose a model](https://code.claude.com/docs/en/sub-agents#choose-a-model) et
+**Quelle version un alias fait tourner.** Cela vient de la documentation de Claude Code ([Choose a model](https://code.claude.com/docs/en/sub-agents#choose-a-model) et
 [Model configuration](https://code.claude.com/docs/en/model-config), lues le 2026-12-24) ; elle peut changer, lisez-la pour la réponse actuelle :
 
-- **Sur l'API d'Anthropic**, `opus` se résout en Opus 5.6, `sonnet` en Sonnet 5.6 et `haiku` en Haiku 5.5 (Claude Code 2.1.354 ou plus récent pour les versions 5.6). **Sur Amazon Bedrock, l'Agent
-  Platform de Google Cloud et Microsoft Foundry**, `opus` et `sonnet` se résolvent en ces deux versions et `haiku` en **Haiku 4.5, une version antérieure**. La page de Claude Code liste les cas où un
-  alias donne une version antérieure : Amazon Bedrock sur Mantle ou dans une région qui garde une version plus ancienne, une organisation qui n'a pas autorisé la version indiquée, et le mode rapide
-  sur un alias `opus` enregistré.
-- **Ordre du modèle d'un sous-agent.** Le paramètre `model` de l'appel à l'outil `Agent`, puis le champ `model` du fichier d'agent, puis `CLAUDE_CODE_SUBAGENT_MODEL`, puis le modèle de la
-  conversation. La délégation à un agent de palier fait donc tourner l'alias de son fichier, sauf si la session passe elle-même un modèle.
-- **Un alias de famille suit la session.** Quand le modèle de la conversation est de la même famille, un sous-agent avec `model: opus` fait tourner cette version exacte : une session sur Opus 4.7 fait
-  tourner `sf-plan` sur Opus 4.7. Là où Claude Code ne peut pas dire la famille du modèle de la session (un ARN Amazon Bedrock qu'il ne sait pas interroger), l'alias `opus` prend la version que nomme
-  `ANTHROPIC_DEFAULT_OPUS_MODEL`. Un identifiant complet dans le champ `model` est le moyen de faire tourner une autre version : une surcharge de projet qui en nomme un **fixe** le palier
+- **Sur l'API d'Anthropic**, `opus` se résout en Opus 5.6, `sonnet` en Sonnet 5.6 et `haiku` en Haiku 5.5. **Sur Claude Platform on AWS, Claude Models on Google Cloud (Anthropic managed), Amazon
+  Bedrock (Mantle compris), l'Agent Platform de Google Cloud et Microsoft Foundry**, `opus` et `sonnet` se résolvent en ces deux versions et `haiku` en **Haiku 4.5, une version antérieure**. Sur une
+  passerelle Claude apps, la passerelle fixe `opus` et `sonnet`, et `haiku` est Haiku 4.5 si la passerelle le propose, sinon (Claude Code 2.1.354 ou plus récent) le Haiku le plus récent qu'elle
+  propose. Claude Code 2.1.354 ou plus récent est le premier à résoudre `opus` et `sonnet` vers les versions 5.6. La page liste aussi les cas où un alias donne une version antérieure : Amazon Bedrock
+  sur Mantle ou dans une région qui garde une version plus ancienne, une organisation qui n'a pas autorisé la version indiquée, et le mode rapide sur un alias `opus` enregistré.
+- **Un alias de famille suit la session.** Quand le modèle de la conversation est de la même famille, un sous-agent avec `model: opus` fait tourner cette version exacte, pas celle vers laquelle
+  l'alias pointe : une session sur Opus 4.7 fait tourner `sf-plan` sur Opus 4.7. C'est pourquoi les agents de palier ne promettent pas la dernière version. Là où Claude Code ne peut pas dire la
+  famille du modèle de la session (un ARN Amazon Bedrock qu'il ne sait pas interroger), l'alias `opus`, sur un fournisseur autre que l'API d'Anthropic, prend la version que nomme
+  `ANTHROPIC_DEFAULT_OPUS_MODEL`. Un identifiant complet dans le champ `model` du fichier est le moyen de faire tourner une autre version : une surcharge de projet qui en nomme un **fixe** le palier
   (ci-dessous).
+- **Ordre du modèle d'un sous-agent.** Le paramètre `model` de l'appel à l'outil `Agent`, puis le champ `model` du fichier d'agent, puis `CLAUDE_CODE_SUBAGENT_MODEL`, puis le modèle de la
+  conversation. La délégation à un agent de palier fait donc tourner l'alias de son fichier, sauf si la session passe elle-même un modèle. Dans un appel `Agent`, ce paramètre prend un **alias** de
+  modèle, jamais un identifiant complet ni `inherit` : une session ne peut donc pas fixer une version ainsi.
 - **Ce qui change un alias.** `ANTHROPIC_DEFAULT_OPUS_MODEL`, `ANTHROPIC_DEFAULT_SONNET_MODEL` et `ANTHROPIC_DEFAULT_HAIKU_MODEL` fixent le modèle auquel chaque alias se résout, et Claude Code
   recommande de les fixer avant un déploiement sur un fournisseur cloud. `CLAUDE_CODE_SUBAGENT_MODEL` est le modèle par défaut d'un sous-agent qui n'a pas le sien ; avec
   `CLAUDE_CODE_SUBAGENT_MODEL_FORCE=1`, Claude Code ignore le champ `model` de **toutes** les définitions de sous-agents, donc chaque agent de palier fait tourner ce seul modèle (le routage mesure
-  alors un seul modèle sous six noms de palier). Une liste `availableModels` dans les réglages d'une organisation remplace un alias de famille bloqué par la plus récente version permise de la famille,
-  `deniedModels` bloque une version, et `modelOverrides` associe une version à l'identifiant propre d'un fournisseur. Un fournisseur peut aussi avoir du retard sur la dernière version : sans fixation,
-  un alias se résout en la valeur par défaut du fournisseur, que le compte n'a peut-être pas encore activée, et Claude Code se rabat alors sur une version antérieure (Amazon Bedrock et Agent Platform
-  après une vérification au démarrage, Microsoft Foundry avec un modèle plus ancien ou une requête en échec).
+  alors un seul modèle sous six noms de palier). `modelOverrides` associe une version à l'identifiant propre d'un fournisseur, et `deniedModels` (réglages gérés) bloque une version.
+- **Une liste `availableModels`.** **Sur l'API d'Anthropic et Claude Platform on AWS seulement**, un alias de famille dont le modèle habituel est bloqué par la liste est remplacé par la plus récente
+  version de la famille que la liste permet, avec un avis qui nomme les deux. Ailleurs, un sous-agent dont le modèle est bloqué par la liste tourne sur le premier de : le modèle de
+  `CLAUDE_CODE_SUBAGENT_MODEL` s'il est défini (sous les mêmes règles), puis le modèle de la conversation.
+- **Un modèle que le compte ne peut pas utiliser, et un fournisseur en retard.** Quand le fournisseur refuse le modèle pour le compte (l'API d'Anthropic, Amazon Bedrock, l'Agent Platform de Google
+  Cloud et Microsoft Foundry, et depuis Claude Code 2.1.354 Claude Platform on AWS et Claude Models on Google Cloud), Claude Code rejoue la requête sur un autre modèle et le dit ;
+  `CLAUDE_CODE_DISABLE_MODEL_ACCESS_FALLBACK=1` fait échouer la requête à la place. Sans fixation, un alias se résout en la valeur par défaut du fournisseur, qui peut avoir du retard sur la dernière
+  version et ne pas être activée pour le compte : sur Amazon Bedrock et l'Agent Platform de Google Cloud, Claude Code se rabat sur une version antérieure après une vérification au démarrage, et sur
+  Microsoft Foundry il passe à un modèle plus ancien ou la requête échoue.
 - **Un effort que le modèle n'a pas.** Claude Code se rabat sur le plus haut effort que le modèle gère, au plus égal à celui du fichier (`xhigh` tourne en `high` sur un modèle sans `xhigh`), et un
-  modèle absent de son tableau, Haiku 4.5 par exemple, ne gère aucun effort.
+  modèle absent de son tableau (Haiku 4.5, par exemple) ne gère aucun effort.
 
 **Un utilisateur sur une version cloud plus ancienne obtient la version antérieure vers laquelle l'alias pointe chez lui**, pas une erreur : le palier tourne, à l'effort que ce modèle gère, et le
 registre enregistre la version qui a tourné. Cette version est une version à part pour le routage : elle ouvre sa propre fenêtre après 3 exécutions de suite (voir
@@ -487,17 +499,26 @@ sa propre fenêtre qu'à sa troisième exécution de suite.
 
 **Un palier fixé.** Une surcharge de projet dans `modules.harness.routing.tiers` qui nomme un identifiant de modèle complet (`"model": "claude-opus-5-5"`) au lieu d'une famille fixe ce palier :
 l'agent de palier porte l'identifiant et fait tourner cette version. `sf status` le dit, `tier plan for claude-code (pinned to claude-opus-5-5)`, pour qu'une session sache que la route n'est pas la
-dernière version. Fixer reste une décision du développeur, et l'ajustement automatique n'en écrit jamais.
+version que Claude Code résout pour la famille. Fixer reste une décision du développeur, et l'ajustement automatique n'en écrit jamais.
+
+Une fixation ne suit pas la famille. Une surcharge qui voulait seulement un autre effort doit nommer l'alias avec lui (`{ "model": "opus", "effort": "high" }`), car écrire l'identifiant complet garde
+le palier sur cette version pour toujours. Quand la version fixée est plus ancienne qu'une version que le catalogue de prix liste pour sa famille, `sf status` ajoute comment suivre de nouveau la
+famille, comme une information et non un avertissement :
+`tier plan for claude-code (pinned to claude-opus-5-5; claude-opus-5-6 is listed, to follow the family write opus in its place, then sf agents refresh --scope shared)`. Quelle version succède à quelle
+autre est déclaré dans le catalogue (`succeeds`), jamais lu dans les chiffres d'un identifiant : une fixation sur la version listée la plus récente, sur une version que personne ne liste ou sur
+l'unique version listée d'une famille ne dit rien.
 
 **Les planchers valent par famille.** Une règle de la grille nomme une famille (`haiku`) et s'applique à chacune de ses versions, alias compris : Haiku reste hors de `terminal-ci` qu'un palier nomme
-`haiku`, une version cataloguée ou un modèle dont le nom dit clairement qu'il est un Haiku. Une règle qu'un CLI plus ancien a écrite pour une version (`claude-haiku-5-5`) tient toute sa famille à
-l'écart des mêmes types.
+`haiku`, une version cataloguée ou un modèle dont le nom dit clairement qu'il est un Haiku, quelle que soit la casse (`HAIKU`, `Haiku`, `CLAUDE-HAIKU-5-5`) et dans les anciennes formes d'identifiant
+(`claude-3-5-haiku-20241022`, `claude-3-haiku-20240307`). Une règle qu'un CLI plus ancien a écrite pour une version (`claude-haiku-5-5`) tient toute sa famille à l'écart des mêmes types. Seul le
+plancher lit les noms aussi largement : il ne fait qu'exclure, et la version à laquelle une ligne enregistrée est rattachée se lit exactement comme avant.
 
 **Ce que fait `sf update`.** Les agents de palier de Claude Code sont les mêmes fichiers aux mêmes chemins avec un autre texte : `sf update` et `sf agents refresh` réécrivent donc un fichier intact
 avec l'alias et laissent un fichier modifié à côté d'un fichier `.saasfoundry.new`, comme pour tout agent de palier. Le manifeste ne change pas de forme et le jeu de fichiers déposés non plus : il n'y
 a donc **aucune migration de manifeste et aucune migration de module**, et `harness.currentVersion` reste où il était. L'état local (le registre, `routing.json`) est lu, jamais réécrit. Un CLI en
 retard d'une version lit encore le projet : les lignes du registre et la mémoire de l'échelle sont les mêmes, et il prend un agent de palier qui nomme l'alias pour un fichier qui diffère de sa propre
-grille, donc son `sf status` avertit qu'il est périmé tant que le CLI n'est pas mis à jour.
+grille, donc son `sf status` avertit qu'il est périmé tant que le CLI n'est pas mis à jour. Son propre remède, `sf agents refresh`, réécrirait les alias en identifiants fixés de sa grille : mettez à
+jour le CLI plutôt que de le suivre.
 
 ### Agents de palier
 

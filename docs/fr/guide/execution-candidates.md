@@ -62,5 +62,6 @@ Ce premier contrat s’arrête volontairement avant la classification des tâche
 instantanés immuables du catalogue afin de pouvoir expliquer les preuves et les prix ayant motivé une décision.
 
 La grille d'allocation par type de tâche de [`sf agents route`](/fr/cli/sf-agents#routage-des-delegations-sf-agents-route) nomme ses candidats avec la même identité canonique
-`provider/runtime/model/effort` (par exemple `anthropic/claude-code/opus/medium`, où `opus` est un alias de famille que Claude Code résout en la dernière version, et `openai/codex/gpt-6.1-sol/medium`
-pour un modèle fixé). C'est une recommandation statique par type de tâche, appuyée sur des preuves, et non un instantané du catalogue : elle ne porte ni disponibilité ni prix en direct.
+`provider/runtime/model/effort` (par exemple `anthropic/claude-code/opus/medium`, où `opus` est un alias de famille que Claude Code résout en une version de la famille, et
+`openai/codex/gpt-6.1-sol/medium` pour un modèle fixé). C'est une recommandation statique par type de tâche, appuyée sur des preuves, et non un instantané du catalogue : elle ne porte ni disponibilité
+ni prix en direct.

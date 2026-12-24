@@ -123,6 +123,33 @@ describe('versions and families of models (#1517, FR-AEX-017)', () => {
       }
     })
 
+    it('is also the name in any case, and the older generations of ids (#1516, the floor of terminal-ci)', () => {
+      for (const model of [
+        'CLAUDE-HAIKU-5-5',
+        'Claude-Haiku-5-5',
+        ' claude-haiku-5-5 ',
+        'claude-3-5-haiku-20241022',
+        'claude-3-haiku-20240307',
+        'claude-3-5-haiku-latest',
+        'US.ANTHROPIC.CLAUDE-3-5-HAIKU-20241022-V1:0'
+      ]) {
+        expect({ model, plain: plainlyOfFamily('haiku', model) }).toEqual({ model, plain: true })
+      }
+      // Another family stays another family, whatever the generation
+      for (const model of ['claude-3-5-sonnet-20241022', 'claude-3-opus-20240229', 'claude-3-5-haikus-20241022']) {
+        expect({ model, plain: plainlyOfFamily('haiku', model) }).toEqual({ model, plain: false })
+      }
+    })
+
+    // The floor reads names more widely than the statistics do: it only excludes. What a stored run is attributed to must not move with it.
+    it('does not widen what a stored line is attributed to: the version, the family and the alias are read as before', () => {
+      for (const model of ['HAIKU', 'Haiku', 'CLAUDE-HAIKU-5-5', 'claude-3-5-haiku-20241022', 'claude-3-haiku-20240307']) {
+        expect({ model, alias: isFamilyAlias(model), family: familyOf(model), same: sameFamily('haiku', model) }).toEqual({ model, alias: false, family: undefined, same: false })
+        expect(mapReportedModel(model)).toBe(model)
+        expect(versionKey(model)).toBe(model.replace(/-\d{8}$/, ''))
+      }
+    })
+
     it('is not another family, a name that only contains the family, or something that is no model', () => {
       for (const model of [
         'claude-sonnet-5-5',
