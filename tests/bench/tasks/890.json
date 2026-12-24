@@ -19,6 +19,7 @@
   ],
   "fixFiles": ["src/__tests__/unit/commands/new.summary.spec.ts"],
   "inScope": ["src/commands/new.summary.ts"],
+  "needed": ["src/commands/new.summary.ts"],
   "mirrors": [],
   "verification": {
     "date": "2026-12-24",

@@ -20,6 +20,7 @@
   ],
   "fixFiles": ["src/__tests__/unit/skill/workflow-cli.parent-child-guards.spec.ts"],
   "inScope": ["scaffolds/skills-templates/workflow/workflow-cli.sh"],
+  "needed": ["scaffolds/skills-templates/workflow/workflow-cli.sh"],
   "mirrors": [["scaffolds/skills-templates/workflow/workflow-cli.sh", ".claude/skills/sf-workflow/workflow-cli.sh", ".agents/skills/sf-workflow/workflow-cli.sh"]],
   "promptRevision": 2,
   "verification": {

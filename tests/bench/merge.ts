@@ -16,11 +16,13 @@ import type { BenchTask, LedgerRecord, SetAsideKind } from './types'
  *   the spend and count a cell twice.
  * - A cell is one task on one candidate, and it is measured once: the FIRST valid attempt counts, a later run of the same cell is set aside (a replay is not a
  *   second draw to keep the better of).
- * - A run in which the host refused an edit of a file the task needs, and the model wrote none of them, is not a measurement of the model. The transcript is the
- *   evidence, read here with the same rule as the runner (`refusalVerdict`: only a path under the workspace the session reports, with no `..`, that the task
- *   needs): a ledger's own word (`refusedEdits`, status `edit-refused`) is believed only when there is no transcript to read. A run that wrote a needed file and
- *   was refused another is an ordinary run: an infrastructure error is never a way out of a failure. Every set-aside run whose transcript shows a refusal is
- *   listed with what became of its cell (`replayedBy`), so that a replay that follows a refusal can be read against the run it replaces.
+ * - A run in which the host refused an edit of a file the task needs (`needed`, the files the real fix changed), and the model changed none of them, is not a
+ *   measurement of the model. The runner says so in its ledger (`refusal`, read from the files of its workspace) and the merge keeps that verdict, graded or
+ *   not: it never reads a transcript again to overturn it. Only a ledger written before has no `refusal`, and its transcript is the evidence, read with the same
+ *   rule (`refusalVerdict`: only a path under the workspace the session reports, with no `..`, that the task needs; the write calls stand for the files); a
+ *   ledger's own word (`refusedEdits`, status `edit-refused`) is believed only when there is no transcript to read either. A run that changed a needed file and
+ *   was refused another is an ordinary run: an infrastructure error is never a way out of a failure. Every set-aside run that shows a refusal is listed with
+ *   what became of its cell (`replayedBy`: the run that measured it later), so that a replay that follows a refusal can be read against the run it replaces.
  * - A run made with another prompt is not merged with a run made with the current one: the two answered different questions. A record carries a digest of the
  *   prompt it was given, and only the digest of the shell mode of ITS bench is the current prompt (a prompt with a shell and one without are two questions); a
  *   record from before the digest was recorded is the first prompt of its task, and is set aside for a task whose prompt has been revised since
@@ -55,7 +57,7 @@ export interface Merged {
   /** Every run of every bench, in the order the benches were started, the ones that are not measurements marked with `setAside`. Runs never made are in it. */
   records: LedgerRecord[]
   setAside: LedgerRecord[]
-  /** Runs the benches did not make (a stop, the budget) for a cell no valid run measures: they stay in `records`. */
+  /** Cells (a task on a candidate) that the benches did not run (a stop, the budget) and that no valid run measures: their runs stay in `records`. */
   notRun: number
   /** Runs a bench did not make for a cell that another bench measured: left out, the cell is measured. */
   superseded: number
@@ -123,19 +125,21 @@ export async function mergeBenches(given: readonly LedgerOfBench[], tasks: reado
       records.push({ ...record, fromBench: bench.name, ...seen, ...(verdict.reason === null ? {} : { setAside: verdict.reason, setAsideKind: verdict.kind }) })
     }
   }
-  // What became of a cell whose run was set aside after the host refused a write there: the run of another bench that measured it.
-  for (const record of records) {
-    if (record.setAside === undefined || (record.refusalSeen?.length ?? 0) === 0) continue
-    const replay = records.find((other) => other.setAside === undefined && isAttempt(other) && cellOf(other) === cellOf(record) && other.runId !== record.runId)
+  // What became of a cell whose run was set aside after the host refused a write there: the run that measured it LATER. A run set aside as a second run of a
+  // cell was not set aside for the refusal (an earlier run measured the cell), and a run that came before is not a replay of anything.
+  records.forEach((record, index) => {
+    if (record.setAside === undefined || record.setAsideKind === 'duplicate' || (record.refusalSeen?.length ?? 0) === 0) return
+    const replay = records.slice(index + 1).find((other) => other.setAside === undefined && isAttempt(other) && cellOf(other) === cellOf(record))
     if (replay) record.replayedBy = replay.runId
-  }
+  })
   // A run a bench never made stays in the merge unless another bench measured its cell: a cell nobody measured is a cell to replay, not one that is measured.
   const measuredCells = new Set(records.filter((record) => record.setAside === undefined && isAttempt(record)).map(cellOf))
   const kept = records.filter((record) => !isNotRun(record) || !measuredCells.has(cellOf(record)))
   return {
     records: kept,
     setAside: kept.filter((record) => record.setAside !== undefined),
-    notRun: kept.filter(isNotRun).length,
+    // Cells, not runs: two benches that both skipped a cell leave one cell to run.
+    notRun: new Set(kept.filter(isNotRun).map(cellOf)).size,
     superseded: records.length - kept.length,
     benches: benches.map((bench) => ({ name: bench.name, shell: bench.shell ?? null, stoppedReason: bench.stoppedReason ?? null, summarised: bench.stoppedReason !== undefined })),
     shell: shells[0] ?? null
@@ -156,31 +160,39 @@ async function judge(record: LedgerRecord, task: BenchTask | undefined, bench: L
   if (!attempt && !refusedRecord) return { reason: null, refusalSeen: [] }
   if (!task) return { reason: `task #${record.ticket} is no longer in the corpus: it cannot be replayed`, kind: 'task-gone', refusalSeen: [] }
 
-  // The transcript is the evidence. A ledger that has none to read (none kept, or one with no `result` in it) is believed, and says so.
-  const text = record.transcript ? await bench.transcriptOf(record) : null
-  const readable = text !== null && /"type"\s*:\s*"result"/.test(text)
+  // A ledger the runner wrote since it records its own verdict (`refusal`) is believed: the runner read the files of the workspace, which a transcript cannot
+  // show (a shell edit, a path spelled with `..`, a link out of the workspace), and a merge that read the transcript again could overturn it. Only a ledger
+  // written before has to be judged from its transcript, and one that has none to read (none kept, or one with no `result` in it) is believed, and says so.
   let refusalSeen: string[] = []
   let lost = false
   let refused: string[] = []
   let source = ''
-  if (text !== null && readable) {
-    const session = writesOfTranscript(text)
-    const verdict = refusalVerdict(task, session)
-    refusalSeen = [...new Set(session.denied.filter((path) => needsPath(task, path) || protectedReason(path) !== null))].sort()
-    lost = verdict.lost
-    refused = verdict.refused
-    source = ' (read from the transcript)'
-  } else if (record.refusedEdits !== undefined || refusedRecord) {
-    refused = record.refusedEdits ?? []
+  if (record.refusal !== undefined) {
+    refused = record.refusal.refused
     lost = refusedRecord
     refusalSeen = [...refused]
-    source = ' (the ledger says so: there is no transcript to read)'
+    source = ' (the verdict the runner recorded, read from the files of the workspace)'
+  } else {
+    const text = record.transcript ? await bench.transcriptOf(record) : null
+    if (text !== null && /"type"\s*:\s*"result"/.test(text)) {
+      const session = writesOfTranscript(text)
+      const verdict = refusalVerdict(task, { denied: session.denied, changed: session.written })
+      refusalSeen = [...new Set(session.denied.filter((path) => needsPath(task, path) || protectedReason(path) !== null))].sort()
+      lost = verdict.lost
+      refused = verdict.refused
+      source = ' (read from the transcript)'
+    } else if (record.refusedEdits !== undefined || refusedRecord) {
+      refused = record.refusedEdits ?? []
+      lost = refusedRecord
+      refusalSeen = [...refused]
+      source = ' (the ledger says so: there is no transcript to read)'
+    }
   }
 
   // A refusal is what it is whatever the prompt: the run measured the session, not the model.
   if (lost)
     return {
-      reason: `the host refused an edit of ${refused.join(', ') || 'a file of the task'}${source}: the model wrote none of the files the task needs, so the run measured the session, not the model`,
+      reason: `the host refused an edit of ${refused.join(', ') || 'a file of the task'}${source}: the model changed none of the files the task needs, so the run measured the session, not the model`,
       kind: 'refused-edit',
       refusalSeen
     }
@@ -235,8 +247,9 @@ export function missingCells(records: readonly LedgerRecord[]): { ticket: number
 }
 
 /**
- * The command that replays what the merged benches still lack: the tasks that have a candidate with no valid attempt, and the candidates concerned when they
- * are not all of them. A task that left the corpus (`known`) is not one to replay. Nothing here runs it.
+ * The command that replays what the merged benches still lack: the tasks that have a candidate with no valid attempt, and the candidates concerned, always
+ * named: the default candidates of the bench are not the ones that ran (a bench of other models, other efforts), and a command without `--candidates` would
+ * replay the wrong ones. A task that left the corpus (`known`) is not one to replay. Nothing here runs it.
  */
 export function replayCommand(records: readonly LedgerRecord[], options: { budgetUsd: string; shell?: string; known?: ReadonlySet<number> }): string | null {
   const candidates = [...new Map(records.map((record) => [record.candidate.id, record.candidate])).values()]
@@ -244,13 +257,14 @@ export function replayCommand(records: readonly LedgerRecord[], options: { budge
   const missingCandidates = new Set(missing.map((cell) => cell.candidate))
   const missingTickets = new Set(missing.map((cell) => cell.ticket))
   if (missingTickets.size === 0) return null
-  const flags = [`--budget ${options.budgetUsd}`, ...(options.shell ? [`--shell ${options.shell}`] : []), `--tasks ${[...missingTickets].sort((a, b) => a - b).join(',')}`]
-  if (missingCandidates.size < candidates.length)
-    flags.push(
-      `--candidates ${candidates
-        .filter((candidate) => missingCandidates.has(candidate.id))
-        .map((candidate) => `${candidate.model}@${candidate.effort}:${candidate.capUsd}`)
-        .join(',')}`
-    )
+  const flags = [
+    `--budget ${options.budgetUsd}`,
+    ...(options.shell ? [`--shell ${options.shell}`] : []),
+    `--tasks ${[...missingTickets].sort((a, b) => a - b).join(',')}`,
+    `--candidates ${candidates
+      .filter((candidate) => missingCandidates.has(candidate.id))
+      .map((candidate) => `${candidate.model}@${candidate.effort}:${candidate.capUsd}`)
+      .join(',')}`
+  ]
   return `npm run bench -- run ${flags.join(' ')}`
 }

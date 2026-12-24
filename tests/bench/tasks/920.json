@@ -25,6 +25,7 @@
   ],
   "fixFiles": ["src/__tests__/unit/skill/github-projects-cli.done-closes.spec.ts", "src/__tests__/unit/skill/github-projects-cli.api-cost.spec.ts"],
   "inScope": ["scaffolds/skills-templates/tools/github-projects/github-projects-cli.sh"],
+  "needed": ["scaffolds/skills-templates/tools/github-projects/github-projects-cli.sh"],
   "mirrors": [
     [
       "scaffolds/skills-templates/tools/github-projects/github-projects-cli.sh",

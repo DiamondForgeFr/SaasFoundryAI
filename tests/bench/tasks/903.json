@@ -19,6 +19,7 @@
   ],
   "fixFiles": ["src/__tests__/unit/harness/agent-instructions.spec.ts"],
   "inScope": ["src/harness/agent-instructions.ts"],
+  "needed": ["src/harness/agent-instructions.ts"],
   "mirrors": [],
   "verification": {
     "date": "2026-12-24",

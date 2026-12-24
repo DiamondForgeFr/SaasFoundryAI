@@ -26,6 +26,7 @@
   ],
   "fixFiles": ["src/__tests__/unit/skill/github-projects-cli.milestone.spec.ts", "src/__tests__/unit/skill/github-projects-cli.create-ticket.spec.ts"],
   "inScope": ["scaffolds/skills-templates/tools/github-projects/github-projects-cli.sh"],
+  "needed": ["scaffolds/skills-templates/tools/github-projects/github-projects-cli.sh"],
   "mirrors": [
     [
       "scaffolds/skills-templates/tools/github-projects/github-projects-cli.sh",

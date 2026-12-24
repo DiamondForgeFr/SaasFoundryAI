@@ -199,7 +199,8 @@ interface Summary {
   spentThisBenchUsd?: string
   stoppedReason?: string | null
   shell?: string
-  probe?: { verdict?: { passed?: string[] } | null } | null
+  /** What the probe that started the bench cost: money the bench spent that no run of its ledger carries. */
+  probe?: { verdict?: { passed?: string[] } | null; costUsd?: string } | null
 }
 
 /**
@@ -252,7 +253,9 @@ async function mergedReport(directories: string[], out: string, io: CliIo): Prom
     entries.map((entry) => entry.bench),
     corpus
   )
-  const spent = text(merged.records.reduce((sum, record) => (record.cost ? add(sum, usd(record.cost.estimateUsd)) : sum), zero()))
+  // What these benches spent: their runs, and their probes, which are in no ledger (a bench with no summary cannot say what its probe cost).
+  const probes = entries.reduce((sum, entry) => (entry.summary?.probe?.costUsd ? add(sum, usd(entry.summary.probe.costUsd)) : sum), zero())
+  const spent = text(merged.records.reduce((sum, record) => (record.cost ? add(sum, usd(record.cost.estimateUsd)) : sum), probes))
   const latest = [...ordered].reverse().find((entry) => entry.summary !== null)?.summary ?? null
   const budgetUsd = latest?.budgetUsd ?? spent
   const shell = merged.shell ?? undefined

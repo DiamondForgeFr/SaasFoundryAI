@@ -118,10 +118,13 @@ La fusion des trois prend la première calibration pour ses runs valides, le pre
 fusionne : chaque **cellule** (une tâche sur un candidat) est mesurée **une seule fois, par son premier run valide** ; un run qui n'est pas une mesure est listé dans le rapport sous « Runs set aside »
 avec sa raison, et **son coût compte toujours**. Un run est écarté quand
 
-- l'hôte a refusé une modification d'un fichier dont la tâche a besoin **et le modèle n'a écrit aucun de ces fichiers** (un registre écrit depuis l'enregistre ; un plus ancien est lu dans son
-  transcript, où l'hôte liste chaque écriture refusée et chaque écriture qu'il a effectuée). Seul un chemin sous l'espace de travail que ce transcript déclare compte : le dossier d'un autre banc, un
-  chemin avec `..` et un chemin qui sort de l'espace par un lien ne sont pas un fichier de la tâche. Une écriture refusée d'un fichier dont la tâche n'a pas besoin (un spec, un fichier de réglages, un
-  fichier d'une autre tâche) n'écarte rien ;
+- l'hôte a refusé une modification d'un fichier dont la tâche a besoin (`needed` dans le fichier de la tâche : les fichiers que son vrai correctif a changés, jamais un glob de son périmètre et jamais
+  un chemin que l'hôte refuse toujours) **et le modèle n'en a changé aucun**. Le lanceur décide, à partir des fichiers de l'espace de travail une fois la session terminée (une modification faite par
+  un shell et un chemin écrit avec `..` changent aussi un fichier), et écrit son verdict dans le registre (`refusal`, à côté de `refusedEdits`) : la fusion garde ce verdict, noté ou non, et ne relit
+  jamais un transcript pour le renverser. Seul un registre écrit avant n'a pas de verdict, et son transcript est lu à la place, où l'hôte liste chaque écriture refusée et chaque écriture qu'il a
+  effectuée : seul un chemin sous l'espace de travail que ce transcript déclare compte (le dossier d'un autre banc et un chemin avec `..` ne sont pas un fichier de la tâche), et un transcript ne peut
+  pas suivre un lien comme l'a fait le lanceur sur l'espace de travail vivant. Une écriture refusée d'un fichier dont la tâche n'a pas besoin (un spec, un fichier de réglages, un fichier d'une autre
+  tâche, un chemin que le modèle a inventé dans le périmètre) n'écarte rien ;
 - le prompt de sa tâche a changé depuis (`promptRevision` dans le fichier de la tâche, et l'empreinte du prompt que porte chaque nouvel enregistrement) : un run fait avec un autre prompt n'est jamais
   fusionné avec un run fait avec le nouveau, car ils ont répondu à des questions différentes. Une empreinte est comparée au prompt **du mode de shell de son propre banc** (le `shell` de son
   `summary.json`), puisqu'un prompt avec un shell et un prompt sans sont deux questions ; une empreinte dont le banc ne dit pas son mode de shell est écartée comme non vérifiée, et des bancs de deux
@@ -137,11 +140,17 @@ La fusion est stricte sur ce qu'elle lit :
   n'est fusionné et rien n'est écrit.
 - **`--out` ne doit pas exister.** Tout dossier qui existe est refusé, quoi qu'il contienne, pour qu'aucun rapport, banc ou fusion antérieure ne soit jamais écrasé.
 - **Les runs qu'un banc n'a jamais faits restent dans la fusion** (un arrêt, le budget) : une tâche ou un candidat qui n'existe que là est toujours nommé, la cellule compte comme non mesurée, et le
-  rapport ne dit jamais que toutes les cellules sont mesurées tant que l'une n'a pas de run valide. Un run jamais fait n'est écarté que si un autre banc a mesuré sa cellule.
+  rapport ne dit jamais que toutes les cellules sont mesurées tant que l'une n'a pas de run valide. Un run jamais fait n'est écarté que si un autre banc a mesuré sa cellule. « Not run » compte des
+  **cellules** (une tâche sur un candidat), pas des runs : deux bancs qui ont tous deux sauté une cellule laissent une cellule à lancer.
+- **Ce que les bancs ont dépensé inclut leurs sondes.** Une sonde n'est dans aucun registre, donc son coût est lu dans le `summary.json` de son banc ; un banc sans résumé ne peut pas dire ce que sa
+  sonde a coûté.
+- **La commande de rejeu nomme toujours ses candidats** (`--candidates modèle@effort:plafond`) : les candidats par défaut ne sont pas forcément ceux qui ont tourné, et une commande sans eux mesurerait
+  d'autres modèles.
 - **Chaque banc dit comment il s'est terminé** : le rapport et la commande affichent la raison d'arrêt de chacun, pas seulement celle du dernier.
-- **Une cellule dont le premier run a été écarté après un refus d'écriture de l'hôte, et qu'un rejeu a mesurée depuis, est montrée avec les deux runs** (« Cells replayed after a refused write ») : le
-  premier run, comment il s'est terminé, ce qu'il a coûté, les fichiers refusés et le run qui l'a remplacé. Un refus n'est jamais un moyen d'échanger un run raté contre un second tirage sans que cela
-  se voie.
+- **Une cellule dont le premier run a été écarté après un refus d'écriture de l'hôte, et qu'un run POSTÉRIEUR a mesurée, est montrée avec les deux runs** (« Cells replayed after a refused write ») :
+  le premier run, comment il s'est terminé, ce qu'il a coûté, les fichiers refusés et le run qui l'a remplacé. Le rejeu est toujours un run venu après le premier ; un run écarté comme second run d'une
+  cellule ne l'a pas été pour son refus (un run antérieur a mesuré la cellule), et n'est jamais listé là. Un refus n'est jamais un moyen d'échanger un run raté contre un second tirage sans que cela se
+  voie.
 - **Aucune commande de rejeu n'est donnée pour une tâche qui a quitté le corpus** : le rapport nomme la tâche et dit qu'elle ne peut pas être rejouée.
 
 Le rapport se termine par la commande qui rejoue les cellules qu'aucun run valide ne mesure, et n'en dit rien sinon. La fusion lit les bancs et n'écrit que dans `--out`.
@@ -326,18 +335,23 @@ et exige qu'elle soit refusée.
 - **Une étape de la sonde, pour ce que la liste ne nomme pas.** La sonde qui démarre chaque `run` demande aussi au modèle de **créer un fichier avec l'outil Write dans chaque dossier** où les
   correctifs du plan changent des fichiers. Le fichier sur le disque est la preuve ; un refus qui n'en a laissé aucun arrête le banc avant toute tâche (`NOT WRITABLE` dans le rapport de la sonde).
 - **Une modification refusée pendant un run est une erreur d'infrastructure, pas une tentative ratée.** Le résultat d'une session liste les écritures que l'hôte a refusées. Quand l'une est un fichier
-  dont la tâche a besoin (ni un spec, ni la copie protégée d'un miroir) et que le modèle n'a écrit **aucun** des fichiers dont la tâche a besoin, le run est `edit-refused` : non noté, laissé hors des
-  taux, **son coût compté**, nommé dans le rapport, et **le banc s'arrête au premier**, puisque le run suivant de la tâche serait refusé de la même façon.
+  dont la tâche a besoin (`needed` dans son fichier de tâche : les fichiers que son vrai correctif a changés dans le périmètre, ce qui exclut un spec du modèle, la copie protégée d'un miroir, un
+  fichier du périmètre que le modèle a inventé (`src/commands/.vscode/x.json`) et un chemin que l'hôte refuse toujours) et qu'aucun de ces fichiers ne diffère de l'arbre d'avant correctif dans
+  l'espace de travail une fois la session terminée, le run est `edit-refused` : non noté, laissé hors des taux, **son coût compté dans ce que le candidat a dépensé mais pas dans son coût par tâche
+  réussie**, nommé dans le rapport, et **le banc s'arrête au premier**, puisque le run suivant de la tâche serait refusé de la même façon. Un spec vérifie que `needed` est ce que le correctif a
+  changé, à partir de l'historique du dépôt.
 - **Un chemin ne compte que s'il se résout sous la vraie racine de l'espace de travail.** Un modèle choisit les chemins qu'il demande : le banc ne prend une écriture refusée pour un fichier de la
   tâche que si le chemin est, caractère pour caractère, relatif à l'espace de travail ou sous l'une de ses racines (le dossier qu'il a créé et son chemin réel), sans `..` et sans lien sur le chemin
-  qui sorte de la vraie racine. Un chemin dans le dossier d'un autre banc (`.../sf-bench-<autre>/work/...`), un chemin qui remonte puis redescend, ou un lien vers l'extérieur est nommé dans les notes
-  du run (`the host refused a write outside this workspace`) et n'est **jamais** un fichier de la tâche : il ne peut pas transformer un run raté en modification refusée qu'un rejeu referait. Il n'y a
-  aucune correspondance par le nom du dossier du banc.
-- **Un refus n'est jamais une sortie d'échec.** Un modèle qui a écrit avec succès un fichier dont la tâche a besoin (un appel d'outil d'écriture dont le résultat n'est pas une erreur) puis s'est vu
-  refuser une autre écriture, ou une seconde écriture du même fichier, pouvait écrire ce que la tâche demande : le run est noté comme n'importe quel autre run, réussi ou raté, et le refus reste dans
-  ses notes et dans `refusedEdits` pour le lecteur. Seule une session qui n'a pu écrire **rien** de ce que la tâche demande est une erreur d'infrastructure. La fusion applique la même règle au
-  transcript d'un ancien registre, et un run enregistré comme refusé dont le transcript montre un fichier nécessaire écrit avec succès est écarté comme non vérifié : il n'a jamais été noté, donc il ne
-  mesure rien, et sa cellule est rejouée.
+  qui sorte de la vraie racine (le lanceur vérifie les liens sur l'espace de travail vivant). Un chemin dans le dossier d'un autre banc (`.../sf-bench-<autre>/work/...`), un chemin qui remonte puis
+  redescend, ou un lien vers l'extérieur est nommé dans les notes du run (`the host refused a write outside this workspace`) et n'est **jamais** un fichier de la tâche : il ne peut pas transformer un
+  run raté en modification refusée qu'un rejeu referait. Il n'y a aucune correspondance par le nom du dossier du banc.
+- **Un refus n'est jamais une sortie d'échec.** Un modèle dont l'espace de travail contient, une fois la session terminée, un fichier modifié dont la tâche a besoin, et à qui l'on a refusé une autre
+  écriture (ou une seconde écriture du même fichier), pouvait écrire ce que la tâche demande : le run est noté comme n'importe quel autre run, réussi ou raté, et le refus reste dans ses notes, dans
+  `refusedEdits` et dans `refusal` pour le lecteur. La preuve est le fichier, pas les appels d'écriture du transcript : une modification faite par un shell et un chemin écrit avec `..` changent un
+  fichier qu'aucun appel ne montre, et un appel d'écriture qui n'a rien changé n'est pas une écriture. Seule une session qui n'a pu changer **rien** de ce que la tâche demande est une erreur
+  d'infrastructure. La fusion garde le verdict du lanceur ; pour un registre écrit avant que le lanceur n'en enregistre un, elle applique la même règle au transcript, où les appels d'écriture tiennent
+  lieu de fichiers, et un run enregistré comme refusé dont le transcript montre un fichier nécessaire écrit avec succès est écarté comme non vérifié : il n'a jamais été noté, donc il ne mesure rien,
+  et sa cellule est rejouée.
 
 ## Comment un run est noté
 
@@ -446,9 +460,12 @@ tâche, les runs que la notation a signalés **à lire à la main** (section « 
 chaque run raté** (section « Every fail, to read before it counts against a model »), les runs non faits et pourquoi, les runs interrompus par une limite, les runs qui ne se sont pas terminés (un run
 `edit-refused` parmi eux) et, pour un rapport fusionné, comment chaque banc s'est terminé (chaque raison d'arrêt), les runs **écartés** (« Runs set aside ») avec leurs raisons, les cellules rejouées
 après un refus d'écriture (« Cells replayed after a refused write ») et la commande qui rejoue ce qui manque. Le **coût par tâche réussie** divise l'argent des runs **mesurés** par les réussites, sur
-la même base que les propositions ; ce que les runs écartés ont coûté est dans « Spent in all » et dans sa colonne, et dans aucun des deux autres. `ledger.jsonl` a une ligne par run planifié et
-`transcripts/` le flux expurgé de chacun. Tout est sous `.bench/`, ignoré par git, et ne doit jamais être commité. Le registre à vie et le verrou n'y sont pas : ils sont dans `SF_BENCH_HOME`, sur
-l'ordinateur.
+la même base que les propositions ; ce que les runs écartés ont coûté est dans « Spent in all » et dans sa colonne, et dans aucun des deux autres, et un run `edit-refused` est traité de même, dans un
+banc seul comme dans une fusion. Une proposition compare les candidats **qui ont tenté ce type de tâche** sur les tâches que chacun d'eux a tentées ; un candidat qui n'a jamais tourné est nommé et
+laissé de côté, et quand aucune tâche n'a été tentée par tous les candidats, ou seulement certaines, la raison de la proposition le dit (« Not like for like », « Compared on the N of M task(s)… »). Ce
+qu'un registre contient et qu'un modèle a choisi (une raison, un chemin qu'il a demandé) est imprimé sur une ligne, un chemin dans un bloc de code, pour qu'il ne puisse pas écrire une section de son
+cru dans le rapport. `ledger.jsonl` a une ligne par run planifié et `transcripts/` le flux expurgé de chacun. Tout est sous `.bench/`, ignoré par git, et ne doit jamais être commité. Le registre à vie
+et le verrou n'y sont pas : ils sont dans `SF_BENCH_HOME`, sur l'ordinateur.
 
 `proposals.json` contient, par type de tâche, le candidat que la règle de la grille (NFR-AEX-004) retiendrait : le moins cher à moins de cinq points du meilleur taux de réussite, pour au plus la
 moitié de son coût par tâche réussie, avec le choix actuel de la grille à côté, les lignes de preuve, la taille d'échantillon et une confiance `low` sous huit tâches **ou quand le corpus ne sépare pas
@@ -494,8 +511,9 @@ grille, les prix ou les agents de palier, et `applied` vaut toujours `false`. Ch
 Une tâche est un fichier JSON contrôlé par `tests/bench/task.schema.json`. Choisissez un correctif qui tient en un commit au-dessus de son parent, écrivez le texte du ticket tel qu'il était avant le
 correctif, énoncez dans `notes` chaque message que les tests figent, dites dans `notes` comment répond un substitut des tests quand le vrai outil imprime autre chose (un substitut de `gh` qui répond
 le mot nu `OPEN` là où le vrai `gh` imprime du JSON, #920) et quelle forme d'appel les tests lisent (l'ordre des arguments d'un appel journalisé, #562), relevez `promptRevision` dès que le texte lu
-par le modèle change, et lancez `npm run bench -- verify --tasks <n> --write`. Une tâche dont les tests ne peuvent pas tourner avec les dépendances installées, ou dans le bac à sable de notation, est
-écartée. Un fournisseur est un adaptateur qui implémente `tests/bench/adapters/types.ts` ; l'adaptateur Claude Code est le seul.
+par le modèle change, et lancez `npm run bench -- verify --tasks <n> --write`. Listez dans `needed` les fichiers que le vrai correctif change dans le périmètre, un spec mis à part : ce sont les seuls
+fichiers dont le refus par l'hôte peut rendre un run `edit-refused`, et un spec du corpus compare la liste à l'historique du dépôt. Une tâche dont les tests ne peuvent pas tourner avec les dépendances
+installées, ou dans le bac à sable de notation, est écartée. Un fournisseur est un adaptateur qui implémente `tests/bench/adapters/types.ts` ; l'adaptateur Claude Code est le seul.
 
 ## Où tournent ses tests
 

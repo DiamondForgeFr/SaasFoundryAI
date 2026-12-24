@@ -21,6 +21,8 @@ interface Input {
   cost?: string
   promptDigest?: string
   refusedEdits?: string[]
+  /** The verdict a runner writes since #1544 was reviewed: absent in the ledgers written before. */
+  refusal?: { refused: string[]; changed?: string[] }
   transcript?: string | null
   startedAt?: string
 }
@@ -67,7 +69,8 @@ const record = (input: Input): LedgerRecord => {
     transcript: input.transcript === undefined ? null : input.transcript,
     notes: [],
     ...(input.promptDigest ? { promptDigest: input.promptDigest } : {}),
-    ...(input.refusedEdits ? { refusedEdits: input.refusedEdits } : {})
+    ...(input.refusedEdits ? { refusedEdits: input.refusedEdits } : {}),
+    ...(input.refusal ? { refusal: input.refusal } : {})
   }
 }
 
@@ -254,7 +257,8 @@ describe('merging the benches of a ticket', () => {
 
     const two = await mergeBenches([replay, calibration], corpus)
     expect(verdicts(two.records)).toEqual(['cal-913:measured', 'cal-562:aside', 'cal-838:aside', 'cal-920:aside', 'replay-838:measured', 'replay-562:aside', 'replay-920:aside'])
-    expect(replayCommand(two.records, { budgetUsd: '40', shell: 'none' })).toBe('npm run bench -- run --budget 40 --shell none --tasks 562,920')
+    // The candidates are always named: the default ones are not necessarily the ones that ran.
+    expect(replayCommand(two.records, { budgetUsd: '40', shell: 'none' })).toBe('npm run bench -- run --budget 40 --shell none --tasks 562,920 --candidates claude-opus-5-6@medium:2.50')
 
     const three = await mergeBenches([next, replay, calibration], corpus)
     expect(verdicts(three.records)).toEqual([
@@ -322,6 +326,80 @@ describe('merging the benches of a ticket', () => {
     expect(merged.records[0].setAside).toContain('the host refused an edit of src/prompts/workflow.prompts.ts')
   })
 
+  // MEDIUM 3 of the review of #1544: the runner read the files of its workspace, and a transcript cannot show what it saw (a link that leads out of the workspace, a
+  // shell edit). A ledger that carries the runner's verdict is believed, and no transcript is read to overturn it.
+  describe('a ledger that carries the verdict of its runner', () => {
+    const needed = 'src/prompts/workflow.prompts.ts'
+    const path = `${WORKSPACE}/${needed}`
+
+    it('keeps a graded run as graded whatever its transcript shows: the runner confined the path (a link out of the workspace) and saw no refusal of a file of the task', async () => {
+      const graded = record({ ticket: 913, transcript: 'transcripts/001.jsonl', passed: false, refusal: { refused: [] } })
+      const merged = await mergeBenches([bench('new', [graded], { 'transcripts/001.jsonl': stream({ denied: [path] }) })], corpus)
+      expect(merged.setAside).toEqual([])
+      expect(merged.records[0].grade?.passed).toBe(false)
+    })
+
+    it('keeps a run the runner called refused as refused, even when its transcript shows a write call of the file: the file did not change', async () => {
+      const lost = record({
+        ticket: 913,
+        status: 'edit-refused',
+        refusedEdits: [needed],
+        refusal: { refused: [needed], changed: [] },
+        transcript: 'transcripts/001.jsonl'
+      })
+      const merged = await mergeBenches([bench('new', [lost], { 'transcripts/001.jsonl': stream({ written: [path], denied: [path] }) })], corpus)
+      expect(merged.setAside[0].setAsideKind).toBe('refused-edit')
+      expect(merged.setAside[0].setAside).toContain(`the host refused an edit of ${needed} (the verdict the runner recorded, read from the files of the workspace)`)
+    })
+
+    it('keeps a graded run the runner graded after a refusal, and shows the refusal', async () => {
+      const graded = record({ ticket: 913, passed: false, refusal: { refused: [needed], changed: [needed] }, refusedEdits: [needed], transcript: 'transcripts/001.jsonl' })
+      const merged = await mergeBenches([bench('new', [graded], { 'transcripts/001.jsonl': stream({ denied: [path] }) })], corpus)
+      expect(merged.setAside).toEqual([])
+      expect(merged.records[0].refusalSeen).toEqual([needed])
+    })
+
+    it('still reads the transcript of a ledger written before the runner recorded its verdict', async () => {
+      const old = record({ ticket: 913, transcript: 'transcripts/001.jsonl' })
+      const merged = await mergeBenches([bench('old', [old], { 'transcripts/001.jsonl': stream({ denied: [path] }) })], corpus)
+      expect(merged.setAside[0].setAsideKind).toBe('refused-edit')
+    })
+  })
+
+  // LOW 7: the replay of a cell is the run that measured it AFTER, never a run that came before, and a run set aside as a second run was not set aside for a refusal.
+  it('names as the replay of a cell only a run that measured it later, and not for a second run of a cell: a run is never its own predecessor`s replay', async () => {
+    const mirror = `${WORKSPACE}/.claude/skills/sf-workflow/workflow-cli.sh`
+    const own = `${WORKSPACE}/scaffolds/skills-templates/workflow/workflow-cli.sh`
+    const merged = await mergeBenches(
+      [
+        bench('one', [record({ ticket: 838, runId: 'first', passed: false, promptDigest: current(838), startedAt: '2026-12-24T01:00:00Z' })], {}, { shell: 'none' }),
+        bench(
+          'two',
+          [record({ ticket: 838, runId: 'later', passed: true, promptDigest: current(838), transcript: 't', startedAt: '2026-12-24T02:00:00Z' })],
+          { t: stream({ denied: [mirror], written: [own] }) },
+          { shell: 'none' }
+        )
+      ],
+      corpus
+    )
+    expect(verdicts(merged.records)).toEqual(['first:measured', 'later:aside'])
+    expect(merged.records[1].setAsideKind).toBe('duplicate')
+    expect(merged.records.map((entry) => entry.replayedBy)).toEqual([undefined, undefined])
+  })
+
+  // LOW 10: a cell is one task on one candidate, however many benches skipped it.
+  it('counts the cells that were not run, not the runs: two benches that skipped the same cell leave one cell to run', async () => {
+    const merged = await mergeBenches(
+      [
+        bench('one', [record({ ticket: 890, status: 'skipped-budget', startedAt: '2026-12-24T01:00:00Z' })], {}, { shell: 'none' }),
+        bench('two', [record({ ticket: 890, status: 'skipped-budget', startedAt: '2026-12-24T02:00:00Z' })], {}, { shell: 'none' })
+      ],
+      corpus
+    )
+    expect(merged.records).toHaveLength(2)
+    expect(merged.notRun).toBe(1)
+  })
+
   // M3: a run no bench made is not a cell that is measured.
   it('keeps the runs a bench did not make: the task and the candidate are still in the merge, and the cell is still to replay', async () => {
     const measured = record({ ticket: 913 })
@@ -330,7 +408,7 @@ describe('merging the benches of a ticket', () => {
     expect(merged.records.map((entry) => entry.runId)).toEqual([measured.runId, 'skipped'])
     expect(merged.notRun).toBe(1)
     expect(missingCells(merged.records)).toEqual([{ ticket: 562, candidate: skipped.candidate.id }])
-    expect(replayCommand(merged.records, { budgetUsd: '40', shell: 'none' })).toBe('npm run bench -- run --budget 40 --shell none --tasks 562')
+    expect(replayCommand(merged.records, { budgetUsd: '40', shell: 'none' })).toBe('npm run bench -- run --budget 40 --shell none --tasks 562 --candidates claude-opus-5-6@medium:2.50')
   })
 
   it('builds the replay of a task and a candidate that only exist as runs nobody made', async () => {
@@ -409,12 +487,20 @@ describe('the command that replays what no valid run measures', () => {
 
   it('names the tasks that lack a valid run, with the budget and the shell of the bench', () => {
     const rows = [measured(913, 'claude-opus-5-6'), aside(562, 'claude-opus-5-6'), aside(914, 'claude-opus-5-6')]
-    expect(replayCommand(rows, { budgetUsd: '40', shell: 'none' })).toBe('npm run bench -- run --budget 40 --shell none --tasks 562,914')
+    expect(replayCommand(rows, { budgetUsd: '40', shell: 'none' })).toBe('npm run bench -- run --budget 40 --shell none --tasks 562,914 --candidates claude-opus-5-6@medium:2.50')
   })
 
   it('names the candidates concerned when they are not all of them', () => {
     const rows = [measured(913, 'claude-opus-5-6'), measured(913, 'claude-haiku-5-5'), measured(562, 'claude-opus-5-6'), aside(562, 'claude-haiku-5-5')]
     expect(replayCommand(rows, { budgetUsd: '12' })).toBe('npm run bench -- run --budget 12 --tasks 562 --candidates claude-haiku-5-5@medium:2.50')
+  })
+
+  // MEDIUM 5 of the review of #1544: a command with no `--candidates` replays the DEFAULT candidates, and the ones that ran may be other models or other efforts.
+  it('names the candidates even when all of them lack a valid run, with their own effort and cap: a replay of the default candidates would measure other models', () => {
+    const other = record({ ticket: 562, model: 'claude-fable-9', status: 'skipped-budget' })
+    const candidate = { ...other.candidate, effort: 'low', capUsd: '1.25', id: 'claude-code/claude-fable-9/low' }
+    const rows: LedgerRecord[] = [{ ...other, candidate }, aside(562, 'claude-haiku-5-5')]
+    expect(replayCommand(rows, { budgetUsd: '40', shell: 'none' })).toBe('npm run bench -- run --budget 40 --shell none --tasks 562 --candidates claude-fable-9@low:1.25,claude-haiku-5-5@medium:2.50')
   })
 
   it('has no command when every cell has a valid run', () => {
@@ -423,14 +509,14 @@ describe('the command that replays what no valid run measures', () => {
 
   it('counts a run that was refused an edit as a cell to replay, not as a measure', () => {
     const lost = record({ ticket: 562, status: 'edit-refused', refusedEdits: ['x'] })
-    expect(replayCommand([lost], { budgetUsd: '40' })).toBe('npm run bench -- run --budget 40 --tasks 562')
+    expect(replayCommand([lost], { budgetUsd: '40' })).toBe('npm run bench -- run --budget 40 --tasks 562 --candidates claude-opus-5-6@medium:2.50')
   })
 
   // L4
   it('has no command for a task that left the corpus: it cannot be replayed, and the command would be refused', () => {
     const rows = [aside(562, 'claude-opus-5-6'), aside(99999, 'claude-opus-5-6')]
-    expect(replayCommand(rows, { budgetUsd: '40' })).toBe('npm run bench -- run --budget 40 --tasks 562,99999')
-    expect(replayCommand(rows, { budgetUsd: '40', known: new Set([562, 913]) })).toBe('npm run bench -- run --budget 40 --tasks 562')
+    expect(replayCommand(rows, { budgetUsd: '40' })).toBe('npm run bench -- run --budget 40 --tasks 562,99999 --candidates claude-opus-5-6@medium:2.50')
+    expect(replayCommand(rows, { budgetUsd: '40', known: new Set([562, 913]) })).toBe('npm run bench -- run --budget 40 --tasks 562 --candidates claude-opus-5-6@medium:2.50')
     expect(replayCommand([aside(99999, 'claude-opus-5-6')], { budgetUsd: '40', known: new Set([562]) })).toBeNull()
     // The cell is still lost: the report says so, it is only not offered for a replay.
     expect(missingCells([aside(99999, 'claude-opus-5-6')])).toEqual([{ ticket: 99999, candidate: aside(99999, 'claude-opus-5-6').candidate.id }])

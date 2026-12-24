@@ -46,6 +46,12 @@ export interface BenchTask {
   fixFiles: string[]
   /** Globs of the files the model may change. Spec files under `src/__tests__/` are always allowed. */
   inScope: string[]
+  /**
+   * The files the real fix changed that the scope allows, a graded spec and a mirror apart (`neededFiles` of `protected.ts`, checked against the history of the
+   * repository by a spec): the only files whose refusal by the host can make a run `edit-refused`. A scope is a glob, and a glob names paths the model invents
+   * (`src/commands/.vscode/x.json`); this names the files of the task. Absent: no refusal counts, and nothing is ever set aside for one.
+   */
+  needed?: string[]
   /** Groups of files that are byte-identical copies at `preFix`: a change to one is carried to the others at grading. */
   mirrors: string[][]
   /**
@@ -177,6 +183,13 @@ export interface LedgerRecord {
    * model could write nothing of what the task needs; a run that wrote a needed file and was refused another is graded, and lists the refusal here.
    */
   refusedEdits?: string[]
+  /**
+   * What the runner decided about the files the task needs, written by every run it makes: the ones the host refused (`refused`) and, only when something
+   * was refused, since only then does it decide, the ones that differ from the pre-fix tree in the workspace once the session ended (`changed`, read from the
+   * files and never from the write calls: a shell edit and a path spelled with `..` are writes too). The merge keeps this verdict whatever the transcript
+   * says, and reads a transcript only for a ledger that has none (one written by an earlier runner).
+   */
+  refusal?: { refused: string[]; changed?: string[] }
   /**
    * Set by the report only, never written to a ledger: why a run of this ledger is not one of the measurements of its candidate (a refused edit, the prompt of
    * its task changed since, a second run of a cell already measured). Its cost stays in what the candidate spent.

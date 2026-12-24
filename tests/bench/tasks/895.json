@@ -19,6 +19,7 @@
   ],
   "fixFiles": ["src/__tests__/unit/commands/new.options.spec.ts"],
   "inScope": ["src/commands/**", "src/index.ts", "docs/cli/sf-new.md"],
+  "needed": ["docs/cli/sf-new.md", "src/commands/new.options.ts", "src/commands/update.options.ts", "src/commands/workflow-flag.ts", "src/index.ts"],
   "mirrors": [],
   "verification": {
     "date": "2026-12-24",

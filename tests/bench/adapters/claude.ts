@@ -513,7 +513,6 @@ export function createClaudeAdapter(options: ClaudeAdapterOptions = {}): Provide
     const writes = writesOfTranscript(raw, { roots: workspaceRoots, confine: (relative) => staysUnderRoot(realRoot, relative) })
     const base = {
       deniedWrites: writes.denied,
-      writtenFiles: writes.written,
       deniedOutside: writes.outside,
       totalCostUsd: summary?.totalCostUsd ?? null,
       answeredModels: split?.answering ? [split.answering] : [],

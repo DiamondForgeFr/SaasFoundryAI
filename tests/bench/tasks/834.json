@@ -25,6 +25,7 @@
   ],
   "fixFiles": ["src/__tests__/e2e/srs-command.spec.ts", "src/__tests__/unit/srs/bin/spawn.spec.ts"],
   "inScope": ["src/index.ts", "src/commands/**"],
+  "needed": ["src/index.ts"],
   "mirrors": [],
   "verification": {
     "date": "2026-12-24",

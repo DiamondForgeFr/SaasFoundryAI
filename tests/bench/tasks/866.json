@@ -19,6 +19,7 @@
   ],
   "fixFiles": ["src/__tests__/unit/skill/read-project.spec.ts"],
   "inScope": ["scaffolds/skills-templates/tool-saasfoundry/scripts/read-project.js"],
+  "needed": ["scaffolds/skills-templates/tool-saasfoundry/scripts/read-project.js"],
   "mirrors": [],
   "verification": {
     "date": "2026-12-24",
