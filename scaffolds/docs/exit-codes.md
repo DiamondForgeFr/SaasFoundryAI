@@ -116,9 +116,10 @@ cut, a memory cap under 64 MiB), a `ci` block changed since the preview, or a wr
 `sf ci machine verify` (#1423) reads, read-only and over SSH, what the service of a Linux runner really has, and compares it with the limits of the commitment. It exits `0` when the limits are in
 effect, when the commitment holds no cap and no priority (nothing to verify: nothing is contacted), for a `--dry-run` and for a "no" at the prompt. It exits `2` when it says no on purpose: the limits
 are NOT in effect (the exact difference and the steps that put them in effect are printed first), no consent to the commands it prints (no `--yes`, and no terminal or `--json`, which never asks), a
-machine that no entry records, a Mac or a Windows machine (no service of a runner), or a machine that is not recorded as a self-hosted runner. It exits `1` when it cannot be done as given: a label, an
-alias or an option that does not hold, no alias known for the machine, a memory cap under 64 MiB, a machine that cannot be reached, answers as another system than Linux or ends its session before it
-has answered everything (a machine that cannot be read is never "in effect" and never a difference), or a store that does not hold. It changes nothing on the machine and keeps nothing in the clone.
+machine that no entry records, a Mac or a Windows machine (no service of a runner), a machine that is not recorded as a self-hosted runner, or a push remote that is not a repository on github.com (the
+service is named after it, so nothing is contacted: `--dry-run` included). It exits `1` when it cannot be done as given: a label, an alias or an option that does not hold, no alias known for the
+machine, a runner service whose name the runner would cut, a memory cap under 64 MiB, a machine that cannot be reached, answers as another system than Linux or ends its session before it has answered
+everything (a machine that cannot be read is never "in effect" and never a difference), or a store that does not hold. It changes nothing on the machine and keeps nothing in the clone.
 
 ## Rules for new CLIs
 

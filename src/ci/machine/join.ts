@@ -15,7 +15,7 @@ import { runnerVisibilityRefusal } from '../workflow-plan'
 import { checkMachineLabel } from './command-support'
 import { machineChangeJson, machineChangePreview, movesLines, type MachineChange } from './change-preview'
 import { KIT_TOKEN_VARIABLE, KitError, renderRunnerKit, type RunnerKit } from './join-kit'
-import { DROP_IN_FILE, LimitsError, UNIT_FOLDER, limitsLines, renderLimitsScript, runnerServiceName, systemLimitsOf, type SystemLimit } from './limits'
+import { DROP_IN_FILE, LimitsError, SERVICE_STEPS_CHAIN, UNIT_FOLDER, limitsLines, renderLimitsScript, runnerServiceName, systemLimitsOf, type SystemLimit } from './limits'
 
 /**
  * `sf ci machine join <label> --as runner|executor` (#1420, FR-CIP-006): the last step of lending a machine, and the one with a consent of its own. A machine
@@ -163,7 +163,7 @@ function leftRunnerNotes(label: string): string[] {
   return [
     `${label} was recorded as a self-hosted runner. Recording it as a machine an executor drives does not remove it: a runner that the kit registered stays registered with the repository and keeps taking the jobs that name the label ${label} until it is removed.`,
     `To remove it, on the machine, in the folder actions-runner-${label} of the home folder of the user who ran the kit:`,
-    `  - if its service was installed: sudo ./svc.sh stop, then sudo ./svc.sh uninstall. If you ran the limits script, also remove its folder, the unit's name followed by .d, in ${UNIT_FOLDER} (the name is in the file .service of the runner folder);`,
+    `  - if its service was installed: sudo ./svc.sh stop, then sudo ./svc.sh uninstall. If you ran the limits script, also remove its one file, ${UNIT_FOLDER}/actions.runner.<owner>-<repository>.${label}.service.d/${DROP_IN_FILE} (not the folder around it, which may hold other drop-ins), then run sudo systemctl daemon-reload;`,
     '  - then ./config.sh remove: it asks for a removal token, which you paste there and never put on a command line. GitHub gives it under Settings, Actions, Runners, the runner, Remove (it expires);',
     '  - the same page has Force remove this runner for a machine that cannot be reached.',
     'This command removes nothing, asks for no removal token and connects to nothing.',
@@ -196,6 +196,7 @@ function limitsText(label: string, limits: JoinLimits | undefined): string[] {
     '  a. sudo ./svc.sh install   (installs the service and enables it; it does not start it)',
     `  b. sudo sh <the limits script>   (writes a systemd drop-in for that service: ${UNIT_FOLDER}/<the service>.d/${DROP_IN_FILE}; no token, nothing from the network)`,
     '  c. sudo ./svc.sh start   (the service starts with the limits in place)',
+    `In one line, so that c never runs when b failed (typed one by one, a failure of b does not stop c): ${SERVICE_STEPS_CHAIN}`,
     `What b writes for ${label}:`,
     ...limitsLines(limits.directives),
     `If b is never run, the service is not limited: it takes jobs without the caps whenever somebody starts it, and at the next boot of the machine, because step a enabled it. sf ci machine verify ${label} reads what the service really has and says the difference.`,
@@ -443,6 +444,8 @@ export async function runMachineJoin(params: { root: string; label: string; opti
                         dropIn: `${UNIT_FOLDER}/${limits.unit}.d/${DROP_IN_FILE}`,
                         directives: limits.directives,
                         order: ['sudo ./svc.sh install', 'sudo sh <the limits script>', 'sudo ./svc.sh start'],
+                        // the same three, chained: `start` runs only when the script before it succeeded
+                        chained: SERVICE_STEPS_CHAIN,
                         script: limits.script
                       }
               }),

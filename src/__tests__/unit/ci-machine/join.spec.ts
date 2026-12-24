@@ -419,7 +419,8 @@ describe('runMachineJoin (#1420)', () => {
       expect(kitEnd).toBeGreaterThan(0)
       expect(limitsStart).toBeGreaterThan(kitEnd)
       expect(result.out).toContain('-----8<----- end of the limits script')
-      for (const line of ['CPUQuota=200%', 'MemoryMax=4096M', 'MemorySwapMax=0', 'TasksMax=4096', 'Nice=19', 'CPUWeight=1', 'IOSchedulingClass=idle']) expect(result.out).toContain(line)
+      for (const line of ['CPUQuota=200%', 'MemoryMax=4096M', 'MemorySwapMax=0', 'OOMPolicy=continue', 'TasksMax=4096', 'Nice=19', 'CPUWeight=1', 'IOSchedulingClass=idle'])
+        expect(result.out).toContain(line)
       // the steps go in this order, and what happens when the second is skipped is said
       const a = result.out.indexOf('a. sudo ./svc.sh install')
       const b = result.out.indexOf('b. sudo sh <the limits script>')
@@ -444,6 +445,7 @@ describe('runMachineJoin (#1420)', () => {
         { key: 'CPUQuota', value: '100%' },
         { key: 'MemoryMax', value: '512M' },
         { key: 'MemorySwapMax', value: '0' },
+        { key: 'OOMPolicy', value: 'continue' },
         { key: 'TasksMax', value: '4096' }
       ])
       expect(json.limits.order).toEqual(['sudo ./svc.sh install', 'sudo sh <the limits script>', 'sudo ./svc.sh start'])

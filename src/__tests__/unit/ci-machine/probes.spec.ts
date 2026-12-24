@@ -149,7 +149,7 @@ describe('the catalogue of the verification (#1423)', () => {
     const ids = every.map((probe) => probe.id)
     expect(new Set(ids).size).toBe(ids.length)
     expect(ids).not.toContain('sample')
-    expect(ids).toEqual(['identify', 'cgroup2', 'systemd', 'units', 'drop-ins', 'show', 'cgroup'])
+    expect(ids).toEqual(['identify', 'cgroup2', 'systemd', 'units', 'drop-ins', 'show', 'cgroup', 'listener'])
   })
 
   it('holds the whole session as one script that the read-only check accepts, in the order of the catalogue', () => {
@@ -180,11 +180,24 @@ describe('the catalogue of the verification (#1423)', () => {
     expect(commands.find((command) => command.includes('/sys/fs/cgroup/system.slice'))).toContain('cpu.max')
   })
 
+  it('reads the runner processes by name only, with a number, a niceness and a cgroup, never an argument and never another process', () => {
+    const command = plannedVerifyCommands().find((one) => one.startsWith('ps '))
+    expect(command).toBe('ps -ww -C Runner.Listener -o pid=,ni=,cgroup=')
+    expect(command).not.toMatch(/args|cmd|command|-e\b|aux|-f\b/)
+  })
+
   it('refuses a variant of any of its commands: another property, another path, another verb, another flag', () => {
     const variants = [
+      'ps -ww -o pid=,ni=,cgroup=',
+      'ps -ww -C Runner.Listener -o pid=,args=',
+      'ps -ww -C Runner.Listener -o pid=,ni=,cgroup=,args=',
+      'ps -ww -C sshd -o pid=,ni=,cgroup=',
+      'ps -eo pid=,ni=,cgroup=',
+      'ps -ww -C Runner.Listener -o pid=,ni=,cgroup= -e',
+      'pgrep -a Runner.Listener',
       'systemctl show --no-pager --property=Id "actions.runner.*.service"',
       'systemctl show --no-pager "actions.runner.*.service"',
-      'systemctl show --no-pager --property=Id,LoadState,ActiveState,SubState,NeedDaemonReload,DropInPaths,CPUQuotaPerSecUSec,MemoryMax,MemorySwapMax,TasksMax,Nice,CPUWeight,IOSchedulingClass "*"',
+      'systemctl show --no-pager --property=Id,LoadState,ActiveState,SubState,Result,NeedDaemonReload,DropInPaths,CPUQuotaPerSecUSec,MemoryMax,MemorySwapMax,OOMPolicy,TasksMax,Nice,CPUWeight,IOSchedulingClass "*"',
       'systemctl status "actions.runner.*.service"',
       'systemctl cat actions.runner.*.service',
       'systemctl restart actions.runner.*.service',

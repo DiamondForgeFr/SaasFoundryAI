@@ -56,8 +56,8 @@ const PAGES = [
 
 const USAGE = 'sf ci machine join <label> --as runner|executor [--yes] [--dry-run] [--json]'
 const VERIFY_USAGE = 'sf ci machine verify <label> [--ssh <alias>] [--yes] [--dry-run] [--json]'
-const PLACEHOLDER = '(the script, about 130 lines, is printed here)'
-const LIMITS_PLACEHOLDER = '(the limits script, about 90 lines, is printed here)'
+const PLACEHOLDER = '(the script, about 140 lines, is printed here)'
+const LIMITS_PLACEHOLDER = '(the limits script, about 110 lines, is printed here)'
 
 /** The section of a page that starts at a heading and ends at the next `##`. */
 function sectionOf(page: string, heading: string): string {
@@ -82,7 +82,7 @@ const CGROUP = (values: Record<string, string>) =>
   Object.entries(values)
     .map(([file, value]) => `/sys/fs/cgroup/system.slice/${UNIT}/${file}:${value}`)
     .join('\n')
-const SHOW = (lines: string[]) => [`Id=${UNIT}`, 'LoadState=loaded', 'ActiveState=active', 'SubState=running', 'NeedDaemonReload=no', ...lines].join('\n')
+const SHOW = (lines: string[]) => [`Id=${UNIT}`, 'LoadState=loaded', 'ActiveState=active', 'SubState=running', 'Result=success', 'NeedDaemonReload=no', ...lines].join('\n')
 const DROP_IN = `/etc/systemd/system/${UNIT}.d/saasfoundry-limits.conf`
 const VERIFY_ANSWERS: Record<'in-effect' | 'differs', Record<string, string>> = {
   'in-effect': {
@@ -90,11 +90,12 @@ const VERIFY_ANSWERS: Record<'in-effect' | 'differs', Record<string, string>> = 
     cgroup2: '',
     systemd: 'systemd 255 (255.4-1ubuntu8)',
     units: `/etc/systemd/system/${UNIT}`,
-    'drop-ins': ['[Service]', 'CPUQuota=200%', 'MemoryMax=4096M', 'MemorySwapMax=0', 'TasksMax=4096', 'Nice=19', 'CPUWeight=1', 'IOSchedulingClass=idle']
+    'drop-ins': ['[Service]', 'CPUQuota=200%', 'MemoryMax=4096M', 'MemorySwapMax=0', 'OOMPolicy=continue', 'TasksMax=4096', 'Nice=19', 'CPUWeight=1', 'IOSchedulingClass=idle']
       .map((line) => `${DROP_IN}:${line}`)
       .join('\n'),
-    show: SHOW([`DropInPaths=${DROP_IN}`, 'CPUQuotaPerSecUSec=2s', 'MemoryMax=4294967296', 'MemorySwapMax=0', 'TasksMax=4096', 'Nice=19', 'CPUWeight=1', 'IOSchedulingClass=3']),
-    cgroup: CGROUP({ 'cpu.max': '200000 100000', 'memory.max': '4294967296', 'memory.swap.max': '0', 'pids.max': '4096', 'cpu.weight': '1' })
+    show: SHOW([`DropInPaths=${DROP_IN}`, 'CPUQuotaPerSecUSec=2s', 'MemoryMax=4294967296', 'MemorySwapMax=0', 'OOMPolicy=continue', 'TasksMax=4096', 'Nice=19', 'CPUWeight=1', 'IOSchedulingClass=3']),
+    cgroup: CGROUP({ 'cpu.max': '200000 100000', 'memory.max': '4294967296', 'memory.swap.max': '0', 'pids.max': '4096', 'cpu.weight': '1' }),
+    listener: `   4242  19 0::/system.slice/${UNIT}`
   },
   differs: {
     identify: 'Linux 6.8.0-45-generic x86_64',
@@ -102,8 +103,19 @@ const VERIFY_ANSWERS: Record<'in-effect' | 'differs', Record<string, string>> = 
     systemd: 'systemd 255 (255.4-1ubuntu8)',
     units: `/etc/systemd/system/${UNIT}`,
     'drop-ins': '',
-    show: SHOW(['DropInPaths=', 'CPUQuotaPerSecUSec=infinity', 'MemoryMax=infinity', 'MemorySwapMax=infinity', 'TasksMax=4915', 'Nice=0', 'CPUWeight=[not set]', 'IOSchedulingClass=0']),
-    cgroup: CGROUP({ 'cpu.max': 'max 100000', 'memory.max': 'max', 'memory.swap.max': 'max', 'pids.max': '4915', 'cpu.weight': '100' })
+    show: SHOW([
+      'DropInPaths=',
+      'CPUQuotaPerSecUSec=infinity',
+      'MemoryMax=infinity',
+      'MemorySwapMax=infinity',
+      'OOMPolicy=stop',
+      'TasksMax=4915',
+      'Nice=0',
+      'CPUWeight=[not set]',
+      'IOSchedulingClass=0'
+    ]),
+    cgroup: CGROUP({ 'cpu.max': 'max 100000', 'memory.max': 'max', 'memory.swap.max': 'max', 'pids.max': '4915', 'cpu.weight': '100' }),
+    listener: `   4242   0 0::/system.slice/${UNIT}`
   }
 }
 
@@ -123,7 +135,7 @@ describe('sf ci machine join in the documentation (#1420)', () => {
   /**
    * What `sf ci machine join build-box --as runner --dry-run` prints for a Linux machine (the analysis of the `linux-vps` fixture, then the commitment it proposes,
    * recorded the way the commit example of the page records one), the kit it rendered and the limits script. Both scripts are replaced by a line in the page (the kit
-   * is about 130 lines and the limits script about 90, each specified by its own spec), so the page holds what comes before, between and after them.
+   * is about 140 lines and the limits script about 110, each specified by its own spec), so the page holds what comes before, between and after them.
    */
   async function joinOutput(): Promise<{ page: string; kit: string; limits: string }> {
     const sandbox = reportSandbox(undefined)
@@ -195,6 +207,7 @@ describe('sf ci machine join in the documentation (#1420)', () => {
           interactive: false,
           confirm: async () => false,
           out: (text) => out.push(text),
+          readRepository: async () => ({ host: 'github.com', owner: 'example', repo: 'project' }),
           nonce: () => NONCE,
           runner: () => ({
             async run(script) {
@@ -232,11 +245,11 @@ describe('sf ci machine join in the documentation (#1420)', () => {
     it('says the size of the two scripts it elides as the code has them', async () => {
       const { kit, limits } = await joinOutput()
       const count = kit.split('\n').length
-      expect(count).toBeGreaterThan(120)
+      expect(count).toBeGreaterThan(130)
       expect(count).toBeLessThan(150)
       const small = limits.split('\n').length
-      expect(small).toBeGreaterThan(80)
-      expect(small).toBeLessThan(100)
+      expect(small).toBeGreaterThan(100)
+      expect(small).toBeLessThan(120)
     })
 
     // #1423 (D2, D10): the limits are enforced on Linux by systemd, and a Mac or a Windows machine joins through an executor only

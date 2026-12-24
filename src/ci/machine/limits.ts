@@ -13,11 +13,12 @@ import { isGithubRunnerLabel, isMachineLabel, isReservedResourceId } from '../re
  * | Commitment | Directive | Documented in |
  * | --- | --- | --- |
  * | `maxCores` | `CPUQuota=<cores x 100>%` | systemd.resource-control(5): "use values > 100% for allotting CPU time on more than one CPU" |
- * | `maxMemoryGb` | `MemoryMax=<MiB>M` and `MemorySwapMax=0` | "If memory usage cannot be contained under the limit, out-of-memory killer is invoked inside the unit" |
+ * | `maxMemoryGb` | `MemoryMax=<MiB>M`, `MemorySwapMax=0` and `OOMPolicy=continue` | "If memory usage cannot be contained under the limit, out-of-memory killer is invoked inside the unit" |
  * | a cap | `TasksMax=` (below) | "the maximum number of tasks that may be created in the unit" (the `pids` controller) |
  * | `lowPriority` | `Nice=19`, `CPUWeight=1`, `IOSchedulingClass=idle` | systemd.exec(5): `Nice=` takes -20 to 19; `IOSchedulingClass=` takes `realtime`, `best-effort` or `idle` |
  *
- * `https://www.freedesktop.org/software/systemd/man/latest/systemd.resource-control.html` and `.../systemd.exec.html` (read on 2026-12-23). Three choices that the
+ * `https://www.freedesktop.org/software/systemd/man/latest/systemd.resource-control.html`, `.../systemd.exec.html` (read on 2026-12-23) and `.../systemd.service.html`
+ * (read on 2026-12-24). Four choices that the
  * pages leave to this file:
  *
  * - **`CPUWeight=1`, not `idle`.** The page documents `idle` for `CPUWeight=` without saying since which version of systemd, and a line a version does not know is
@@ -27,6 +28,16 @@ import { isGithubRunnerLabel, isMachineLabel, isReservedResourceId } from '../re
  *   others (a fork bomb of a job). It is derived: 1024 tasks per committed core (threads count as tasks), at least 4096.
  * - **`MemoryMax=` in whole MiB**, from the gigabytes of the commitment (the suffix `M` is documented, base 1024): a fraction of a gigabyte never reaches systemd as
  *   a decimal. A cap under 64 MiB is refused: no runner starts inside it.
+ * - **`OOMPolicy=continue`**, with every memory cap. A job that passes `MemoryMax=` has a process killed by the kernel (the step fails with exit code 137, "Killed"), and
+ *   systemd.service(5) says what the unit then does: `continue` logs it and the unit keeps running, `stop` (the default, `DefaultOOMPolicy=`) terminates the unit's
+ *   processes and "the service ultimately ends up in the oom-kill failed state", `kill` kills every process of the unit. Left at the default, one greedy job would take
+ *   the whole service out of the CI until somebody started it again by hand (measured on a real machine, systemd 255: `Result=oom-kill`, `ActiveState=failed`, no
+ *   restart). The directive is documented "Added in version 243": an older systemd ignores it, and `verify` says so (it reads `OOMPolicy` and `Result`). What the
+ *   kernel kills is its choice, by the score of each process: the runner starts every process of a job's steps with `oom_score_adj` 500, a value its job can change
+ *   with the variable `PIPELINE_JOB_OOMSCOREADJ`, so that "the agent" is protected by extension (`src/Runner.Sdk/ProcessInvoker.cs`, `DecreaseProcessPriority`, at the
+ *   tag the kit pins), while `Runner.Listener` (measured at 0 on a real machine) and `Runner.Worker`, which the listener starts as a "high priority" process
+ *   (`JobDispatcher.cs`), are not lowered. A job made of many small processes could in theory still cost the listener, which the kernel may take if it is the largest
+ *   process of the unit; nothing here changes that, and the docs say it.
  *
  * **The unit.** The service the runner installs is `actions.runner.<owner>-<repository>.<runner name>.service` in `/etc/systemd/system`: the name is
  * `actions.runner.{0}.{1}.service` (`src/Runner.Listener/Configuration/SystemdControlManager.cs`), with every character of the repository outside
@@ -40,13 +51,20 @@ import { isGithubRunnerLabel, isMachineLabel, isReservedResourceId } from '../re
  * **The drop-in.** `/etc/systemd/system/<unit>.d/saasfoundry-limits.conf`: systemd.unit(5) says that "along with a unit file `foo.service`, a drop-in directory
  * `foo.service.d/` may exist", that "all files with the suffix .conf" in it are merged, and that those in `/etc/` win over the other directories. The page does not
  * say what a drop-in does when its unit file does not exist, so the script runs **after** `./svc.sh install`, never before it. It changes nothing in the unit file
- * that `svc.sh` wrote and it is removed with one command.
+ * that `svc.sh` wrote, and it is taken off by removing that one file and reloading systemd (`limitsRemovalSteps`): the folder around it is not removed, because it
+ * may hold drop-ins that are not this script's.
+ *
+ * **A later drop-in wins.** systemd reads the drop-ins of a unit in the order of their file names, and a value set by a later one overrides an earlier one (and a
+ * file of `/etc` overrides a file of the same name in another folder). A file that sorts after `saasfoundry-limits.conf` and sets the same directive therefore wins
+ * over this one, and the script cannot see every such file. It does not try: `sf ci machine verify` reads what systemd holds for the service, and a value that another
+ * drop-in changed shows there as a difference. The script says so, and `verify` is the proof.
  *
  * **The order of the steps, and what happens when one is not run.** `./svc.sh install` first (the unit exists, is enabled and is not running), then this script,
  * then `./svc.sh start`: the service starts capped, and a job never runs before the limits are in place. The weak point is stated, not hidden: `install` enables
  * the unit, so a machine that reboots between `install` and this script starts the runner without limits, and a limits script that is never run leaves the runner
  * uncapped whenever somebody starts it. Nothing here can stop that (systemd has no "start only with a drop-in"), so `sf ci machine verify` reads what the service
- * really has and says the difference, and the printed steps put the script right after the `install`, in one block.
+ * really has and says the difference, and the printed steps put the script right after the `install`, in one block, chained with `&&` (`SERVICE_STEPS_CHAIN`) so that
+ * `start` does not run when the script failed.
  *
  * **What the limits do not cover** (the docs say it too): a container that a job starts runs under the Docker daemon, not under the service, so it escapes the cgroup
  * of the runner. The workflow holds its PostgreSQL service container to half of the caps (`--cpus`, `--memory`); any other container is outside the limits.
@@ -62,7 +80,7 @@ export const MIN_MEMORY_MAX_MIB = 64
 export const TASKS_PER_CORE = 1024
 export const TASKS_FLOOR = 4096
 
-export const LIMIT_KEYS = ['CPUQuota', 'MemoryMax', 'MemorySwapMax', 'TasksMax', 'Nice', 'CPUWeight', 'IOSchedulingClass'] as const
+export const LIMIT_KEYS = ['CPUQuota', 'MemoryMax', 'MemorySwapMax', 'OOMPolicy', 'TasksMax', 'Nice', 'CPUWeight', 'IOSchedulingClass'] as const
 export type LimitKey = (typeof LIMIT_KEYS)[number]
 
 /** One directive of the drop-in, as written: the key and its value. */
@@ -79,6 +97,7 @@ const VALUE_PATTERNS: Readonly<Record<LimitKey, RegExp>> = {
   CPUQuota: /^[1-9][0-9]{0,6}%$/,
   MemoryMax: /^[1-9][0-9]{0,9}M$/,
   MemorySwapMax: /^0$/,
+  OOMPolicy: /^continue$/,
   TasksMax: /^[1-9][0-9]{0,8}$/,
   Nice: /^19$/,
   CPUWeight: /^1$/,
@@ -95,7 +114,8 @@ export function systemLimitsOf(commitment: CiCommitment | undefined): SystemLimi
   if (commitment.maxMemoryGb !== undefined) {
     const mib = Math.floor(commitment.maxMemoryGb * 1024)
     if (!Number.isFinite(mib) || mib < MIN_MEMORY_MAX_MIB) throw new LimitsError(`the memory cap is under ${MIN_MEMORY_MAX_MIB} MiB: no runner starts inside it.`)
-    limits.push({ key: 'MemoryMax', value: `${mib}M` }, { key: 'MemorySwapMax', value: '0' })
+    // OOMPolicy=continue goes with every memory cap: without it systemd stops the whole service when the kernel kills a process of a job that passed the cap
+    limits.push({ key: 'MemoryMax', value: `${mib}M` }, { key: 'MemorySwapMax', value: '0' }, { key: 'OOMPolicy', value: 'continue' })
   }
   if (cores !== undefined || commitment.maxMemoryGb !== undefined) limits.push({ key: 'TasksMax', value: String(Math.max(TASKS_FLOOR, TASKS_PER_CORE * Math.ceil(cores ?? 0))) })
   if (commitment.lowPriority === true) limits.push({ key: 'Nice', value: '19' }, { key: 'CPUWeight', value: '1' }, { key: 'IOSchedulingClass', value: 'idle' })
@@ -108,6 +128,7 @@ const MEANING: Readonly<Record<LimitKey, string>> = {
   CPUQuota: 'at most this much CPU time, 100% being one core',
   MemoryMax: 'the processes of the service are killed by the kernel past this memory',
   MemorySwapMax: 'no swap',
+  OOMPolicy: 'a job past the memory cap is killed alone, with exit code 137; the service stays up and takes the next job',
   TasksMax: 'at most this many processes and threads',
   Nice: 'lowest scheduling priority',
   CPUWeight: 'the lowest share of the CPU when the machine is busy (the default is 100)',
@@ -127,6 +148,18 @@ export function dropInBody(limits: readonly SystemLimit[]): string {
 /** Where the drop-in lives, relative to the folder of the unit files of the system. */
 export const DROP_IN_FILE = 'saasfoundry-limits.conf'
 export const UNIT_FOLDER = '/etc/systemd/system'
+
+/**
+ * How the limits are taken off again: the one file this script wrote, then a reload (the service is restarted after). The folder `<service>.d` is left alone: it may
+ * hold drop-ins that are not this script's. `service` is the name in the file `.service` of the runner folder.
+ */
+export const limitsRemovalSteps = (service = '<service>'): string[] => [`sudo rm ${UNIT_FOLDER}/${service}.d/${DROP_IN_FILE}`, 'sudo systemctl daemon-reload']
+
+/**
+ * The three steps of a runner whose commitment has limits, in one line. Each one runs only when the one before it succeeded, so that the service is never started
+ * after a limits script that failed (typed one by one, a failure of the second does not stop the third).
+ */
+export const SERVICE_STEPS_CHAIN = 'sudo ./svc.sh install && sudo sh <the limits script> && sudo ./svc.sh start'
 
 const QUOTABLE = /^[A-Za-z0-9_.-]+$/
 const OWNER = /^[A-Za-z0-9][A-Za-z0-9_-]{0,38}$/
@@ -181,18 +214,28 @@ export function renderLimitsScript(input: LimitsInput): string {
     '# What it does:',
     '#   1. stops unless it runs as root (sudo), on a Linux system with systemd and the unified cgroup hierarchy (cgroup v2), where systemd applies these limits;',
     '#   2. reads the name of the service in the file .service of the folder it runs in (./svc.sh install wrote it there), and stops unless it is the name below, the unit',
-    '#      file is installed and runs from this folder, and the service is NOT running;',
+    '#      file is installed and runs from this folder, the folder has no line break in its name, and the service is not running, starting or stopping;',
     `#   3. writes ONE file, ${UNIT_FOLDER}/<service>.d/${DROP_IN_FILE} (a systemd drop-in: it changes nothing in the unit file that svc.sh wrote), then`,
-    '#      runs systemctl daemon-reload so that systemd reads it.',
+    '#      runs systemctl daemon-reload so that systemd reads it (if that fails it says what was written and what to do, and the service must not be started).',
     '# What it does not do: start, stop, enable or disable a service, take a token, read or write anything on the network, or touch any other file.',
     '#',
     '# The limits, from the commitment recorded in the manifest of the project (never an address, a user or a credential):',
     ...limitsLines(limits).map((line) => `# ${line}`),
+    ...(limits.some(({ key }) => key === 'OOMPolicy')
+      ? [
+          '#',
+          '# OOMPolicy=continue goes with the memory cap: a job that passes MemoryMax has a process killed by the kernel (its step fails with exit code 137, "Killed" in the log).',
+          "# With systemd's default, OOMPolicy=stop, the whole service is stopped after that and takes no more job until somebody starts it again by hand; with continue only that",
+          '# job is lost, and the service takes the next one. systemd documents it, since version 243, in systemd.service(5): https://www.freedesktop.org/software/systemd/man/latest/systemd.service.html'
+        ]
+      : []),
     '#',
     '# The order matters. ./svc.sh install enables the service and does not start it; run this script right after it, then ./svc.sh start: the service starts with the',
-    '# limits. If this script is never run, the service is not capped, and it starts at the next boot of the machine, because install enabled it. sf ci machine verify',
-    '# says what the service has.',
-    `# To take the limits off again: sudo rm -r ${UNIT_FOLDER}/<service>.d, then sudo systemctl daemon-reload (and restart the service).`,
+    '# limits. Chain them so that start does not run when this script failed: sudo ./svc.sh install && sudo sh <this script> && sudo ./svc.sh start.',
+    '# If this script is never run, the service is not capped, and it starts at the next boot of the machine, because install enabled it.',
+    '# systemd reads the drop-ins of a service in the order of their file names, and a later one wins: a file that sorts after the one written here and sets the same',
+    '# directive overrides it, and this script cannot see every such file. sf ci machine verify reads what systemd holds for the service, and is the proof.',
+    `# To take the limits off again, remove this one file (not the folder: it may hold other drop-ins), then reload: ${limitsRemovalSteps().join(', then ')} (and restart the service).`,
     '# Not covered: a container that a job starts runs under the Docker daemon, outside the cgroup of this service, so these limits do not hold it.',
     '#',
     '# systemd documents the directives at https://www.freedesktop.org/software/systemd/man/latest/systemd.resource-control.html and',
@@ -223,10 +266,19 @@ export function renderLimitsScript(input: LimitsInput): string {
     `sf_file="${UNIT_FOLDER}/$SF_UNIT"`,
     '[ -f "$sf_file" ] || sf_stop "$SF_UNIT is not installed: run sudo ./svc.sh install first."',
     'sf_here=$(pwd -P)',
+    "sf_nl='",
+    "'",
+    '# a line break in the name of the folder would turn the one name compared below into several (grep -F reads a pattern per line)',
+    'case "$PWD$sf_here" in',
+    '  *"$sf_nl"*) sf_stop "the folder of the runner has a line break in its name: nothing was written. Move the runner to a folder whose name has none, or register it again there." ;;',
+    'esac',
     'grep -Fxq "WorkingDirectory=$PWD" "$sf_file" || grep -Fxq "WorkingDirectory=$sf_here" "$sf_file" || sf_stop "$SF_UNIT does not run from this folder: run this script in the folder of the runner it was installed from."',
-    'if systemctl is-active --quiet "$SF_UNIT"; then',
-    '  sf_stop "$SF_UNIT is running, so it already took jobs without these limits: stop it (sudo ./svc.sh stop), run this script again, then start it (sudo ./svc.sh start)."',
-    'fi',
+    '# any state but inactive, failed or unknown is a service that runs, starts or stops: activating and deactivating count (is-active --quiet answers for active only)',
+    'sf_state=$(systemctl is-active "$SF_UNIT" || true)',
+    'case "$sf_state" in',
+    '  inactive | failed | unknown) ;;',
+    '  *) sf_stop "$SF_UNIT is $sf_state, so it takes jobs, or is about to, without these limits: stop it (sudo ./svc.sh stop), wait until it is inactive, run this script again, then start it (sudo ./svc.sh start)." ;;',
+    'esac',
     '',
     '# 3. the drop-in, and the reload that makes systemd read it',
     'sf_dir="$sf_file.d"',
@@ -236,7 +288,9 @@ export function renderLimitsScript(input: LimitsInput): string {
     dropInBody(limits),
     HEREDOC_END,
     'chmod 644 "$sf_conf"',
-    'systemctl daemon-reload',
+    'if ! systemctl daemon-reload; then',
+    `  sf_stop "the limits file $sf_conf was written, but systemctl daemon-reload failed, so systemd has not read it and the service is not limited. Do not start the service. Run sudo systemctl daemon-reload yourself and read what it says; or take the file off again with sudo rm $sf_conf, then sudo systemctl daemon-reload."`,
+    'fi',
     '',
     'sf_say "Limits written for $SF_UNIT in $sf_conf:"',
     ...limits.map(({ key, value }) => `sf_say '  ${key}=${value}'`),

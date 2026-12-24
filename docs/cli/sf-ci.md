@@ -469,7 +469,9 @@ machine; the first time, it is passed once, and the clone remembers it for that 
 - **It only reads.** A first login runs `uname -srm` to know the system. A second session runs the fixed catalogue of read-only commands of that system (the cores, the memory, the disks, what runs and
   listens, the signs of shared hosting, the Docker images) and reads the load for a window of 1 to 60 minutes (10 by default), once every 30 seconds, in that same session: one login, not one per
   sample. Nothing is installed, written or started on the machine; the machine records the SSH login in its own logs. It asks for no password (it uses the login your SSH agent and configuration
-  already give), and a host key it does not know ends the session instead of being accepted: connect once by hand first.
+  already give), and a host key it does not know ends the session instead of being accepted: connect once by hand first. The cores and the memory are what `nproc` and `/proc/meminfo` show the session,
+  which on a machine that is itself a container or a virtual machine can be those of its host: a machine whose container is limited to 3 cores and 4 GB was read as having 10 cores and 15.66 GB. The
+  limits of the container (its cgroup) are not read, so lower the proposed caps yourself (`--max-cores`, `--max-memory-gb`) to what the machine is really given.
 - **What the machine answers is data.** Control and bidirectional characters are removed before anything is printed, and the text is never run, never followed, and never decides a consent or a limit.
 - **The alias and the result stay on your computer.** They are kept in `saasfoundry/ci-machines/machines.json` of the Git directory of the clone, outside version control, readable only by you (mode
   `0600`, in a folder of their own created `0700`: the `saasfoundry` folder above it is shared with other features, and its mode is left as it is), shared by the worktrees of the clone, and the file
@@ -669,32 +671,47 @@ sf ci machine join <label> --as runner|executor [--yes] [--dry-run] [--json]
   be reached. The kit prints these steps at its end, the preview of `--as runner` repeats the warning, and `--as executor` prints the steps for a machine recorded as a runner. This command removes
   nothing and never asks for a removal token either.
 - **The caps are a second script, which you read and run with `sudo`.** When the commitment holds a cap on the cores or the memory, or a low priority, `join` prints a second script, after the kit,
-  that you read and run with `sudo` on the machine (about 90 lines, most of them comments): the kit runs as an ordinary user, and a systemd drop-in lives under `/etc/systemd/system`, which only root
-  writes. The script takes no token, reads nothing and writes nothing on the network, and does one thing: it writes the file `/etc/systemd/system/<service>.d/saasfoundry-limits.conf` for the service
-  of the runner and runs `systemctl daemon-reload`. It **never starts, stops, enables or disables a service**, and it changes nothing in the unit file that `svc.sh` wrote. It stops, and writes
-  nothing, unless it runs as root on Linux with systemd and the unified cgroup hierarchy (cgroup v2), from the folder of the runner, where `svc.sh install` left the file `.service` that names the
-  unit: the name must be the one it was rendered for, the unit file must be installed and run from that folder, and the service must not be running (a service that runs already took jobs without the
-  limits). This is the safest shape for a CLI that holds no administrator rights: nothing here runs on its own, and nothing in it was run for you. The directives come from the commitment, and nothing
-  else is written:
+  that you read and run with `sudo` on the machine (about 110 lines, which open with a long comment that says what it does and what it does not): the kit runs as an ordinary user, and a systemd
+  drop-in lives under `/etc/systemd/system`, which only root writes. The script takes no token, reads nothing and writes nothing on the network, and does one thing: it writes the file
+  `/etc/systemd/system/<service>.d/saasfoundry-limits.conf` for the service of the runner and runs `systemctl daemon-reload`. It **never starts, stops, enables or disables a service**, and it changes
+  nothing in the unit file that `svc.sh` wrote. It stops, and writes nothing, unless it runs as root on Linux with systemd and the unified cgroup hierarchy (cgroup v2), from the folder of the runner,
+  where `svc.sh install` left the file `.service` that names the unit: the name must be the one it was rendered for, the unit file must be installed and run from that folder, that folder must have no
+  line break in its name, and the service must be neither running, nor starting, nor stopping (a service in one of those states takes jobs, or is about to, without the limits; only `inactive`,
+  `failed` and `unknown` let it write). If `systemctl daemon-reload` fails once the file is written, it says what was written and what to do (run the reload yourself, or remove the file), and the
+  service must not be started. This is the safest shape for a CLI that holds no administrator rights: nothing here runs on its own, and nothing in it was run for you. The directives come from the
+  commitment, and nothing else is written:
 
-  | The commitment                   | The drop-in                                                                                                                                  |
-  | -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
-  | `--max-cores 2`                  | `CPUQuota=200%` (100% is one core)                                                                                                           |
-  | `--max-memory-gb 4`              | `MemoryMax=4096M` and `MemorySwapMax=0`, so that the cap is not escaped through swap. A cap under 64 MiB is refused: no runner starts        |
-  | a cap on the cores or the memory | `TasksMax=`, 1024 tasks per committed core and at least 4096, so that a job cannot exhaust the process table of a machine that serves others |
-  | `--low-priority`                 | `Nice=19`, `CPUWeight=1` (the lowest share when the machine is busy; the default is 100) and `IOSchedulingClass=idle`                        |
+  | The commitment                   | The drop-in                                                                                                                                                              |
+  | -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+  | `--max-cores 2`                  | `CPUQuota=200%` (100% is one core)                                                                                                                                       |
+  | `--max-memory-gb 4`              | `MemoryMax=4096M`, `MemorySwapMax=0` (so that the cap is not escaped through swap) and `OOMPolicy=continue` (see below). A cap under 64 MiB is refused: no runner starts |
+  | a cap on the cores or the memory | `TasksMax=`, 1024 tasks per committed core and at least 4096, so that a job cannot exhaust the process table of a machine that serves others                             |
+  | `--low-priority`                 | `Nice=19`, `CPUWeight=1` (the lowest share when the machine is busy; the default is 100) and `IOSchedulingClass=idle`                                                    |
 
-  The directives are documented by systemd in [systemd.resource-control](https://www.freedesktop.org/software/systemd/man/latest/systemd.resource-control.html) and
-  [systemd.exec](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html), and the drop-in directory in
-  [systemd.unit](https://www.freedesktop.org/software/systemd/man/latest/systemd.unit.html). GitHub documents the service of the runner, `svc.sh` and its `.service` file in
+  The directives are documented by systemd in [systemd.resource-control](https://www.freedesktop.org/software/systemd/man/latest/systemd.resource-control.html),
+  [systemd.exec](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html) and [systemd.service](https://www.freedesktop.org/software/systemd/man/latest/systemd.service.html)
+  (`OOMPolicy=`, available since systemd 243), and the drop-in directory in [systemd.unit](https://www.freedesktop.org/software/systemd/man/latest/systemd.unit.html). GitHub documents the service of
+  the runner, `svc.sh` and its `.service` file in
   [Configuring the self-hosted runner application as a service](https://docs.github.com/en/actions/how-tos/manage-runners/self-hosted-runners/configure-the-application). The windows, the load and the
   disk are not limits of a service: the workflow checks them when a job starts ([the commitment of a lent machine](#the-commitment-of-a-lent-machine)).
 
+- **What a job that passes the memory cap sees.** The kernel kills a process of the cgroup of the service, chosen by its score (mostly the memory it uses): the step of the job fails with **exit code
+  137** and `Killed` in its log. The unit would then stop altogether under systemd's default, `OOMPolicy=stop`: its state becomes `failed` with `Result=oom-kill`, it is not restarted, and the runner
+  takes no job until somebody starts it again by hand (this was measured on a real machine, with systemd 255). `OOMPolicy=continue`, written with every memory cap, keeps the service up: only that job
+  is lost, and the next one runs. What it does not do is choose the process the kernel kills. The runner writes an `oom_score_adj` of 500 for the processes it starts to run the steps of a job, so that
+  they are taken before the runner is (a job can change it through the variable `PIPELINE_JOB_OOMSCOREADJ`; this is in `ProcessInvoker.cs` of the runner, release 2.339.1), and it starts its worker as
+  a high-priority process, which keeps what it inherits. `Runner.Listener` itself was measured at 0 on a real machine, and nothing in the runner or in this CLI protects it more than that: a job made
+  of many small processes could, in theory, still cost the listener. `verify` reads `OOMPolicy` and says when it is not `continue`; for a service that stopped after a job passed the cap, it says so
+  and how to start it again.
 - **The order matters, and it is printed in one block.** `sudo ./svc.sh install` enables the unit and does not start it: run it first, then `sudo sh <the limits script>` from the same folder, then
-  `sudo ./svc.sh start`. The service starts capped, and no job runs before the limits are in place. If the second step is never run, the service is not capped: it starts whenever somebody starts it,
-  and at the next boot of the machine, because the first step enabled it. A machine that reboots between the first step and the second does the same. Nothing can stop that (systemd has no "start only
-  with a drop-in"), so [`sf ci machine verify`](#verifying-the-limits-of-a-runner) reads what the service really has and says the difference. To take the limits off again:
-  `sudo rm -r /etc/systemd/system/<service>.d`, then `sudo systemctl daemon-reload` and a restart of the service.
+  `sudo ./svc.sh start`. The service starts capped, and no job runs before the limits are in place. **Chain the three steps with `&&`**
+  (`sudo ./svc.sh install && sudo sh <the limits script> && sudo ./svc.sh start`): typed one by one, a failure of the second does not stop the third, and the service would start with no limit. `join`
+  prints the chain, and the kit prints it too. If the second step is never run, the service is not capped: it starts whenever somebody starts it, and at the next boot of the machine, because the first
+  step enabled it. A machine that reboots between the first step and the second does the same. Nothing can stop that (systemd has no "start only with a drop-in"), so
+  [`sf ci machine verify`](#verifying-the-limits-of-a-runner) reads what the service really has and says the difference.
+- **To take the limits off again,** remove the one file the script wrote and reload systemd: `sudo rm /etc/systemd/system/<service>.d/saasfoundry-limits.conf`, then `sudo systemctl daemon-reload`, and
+  restart the service. The folder `<service>.d` stays: it may hold drop-ins that are not this script's. Those drop-ins are read in the order of their file names, and a later one wins over this one: a
+  file that sorts after `saasfoundry-limits.conf` and sets the same directive overrides it, and the script cannot see every such file. `verify` reads what systemd really holds, and is the proof.
 - **What the limits do not hold.** The service is a cgroup: the processes the runner starts are inside it. A container that a job starts (`docker run`, `docker compose`, a container action) runs under
   the Docker daemon, **outside the cgroup of the service**, so these limits do not hold it: the workflow holds its own PostgreSQL service container to half of the caps (`--cpus`, `--memory`), and any
   other container is outside the commitment. Anyone who can change the workflow of the repository can run code on that machine as the user who runs the runner, and a pull request edits the workflow it
@@ -710,10 +727,10 @@ sf ci machine join <label> --as runner|executor [--yes] [--dry-run] [--json]
   else, through the same locked, read-back write as `commit`, and it does not touch `ci.policy` or `ci.placement`. A machine already recorded as shown exits `0`, writes nothing and prints the kit
   again.
 - **The output as data.** `--json` prints `joinVersion`, `label`, `as`, `driven`, `change`, `gate`, `commitment` (`appliedToTheMachine` is `false`: the CLI applies nothing, the second script does),
-  the `kit` for a runner (`format`, `runnerVersion`, `tokenVariable` and the `script`), the `limits` (`unit`, `dropIn`, the `directives`, the `order` of the three commands and the `script`; only an
-  empty `directives` when the commitment holds no cap and no priority, and then there is no script) or the `declaration` for an executor, the `notes` (to remove a runner before the repository goes
-  public, and the steps to remove one that stays registered), and `written`. A refusal prints `refused` and its `reason` (`reserved-label` for a label of GitHub's, `unsupported-platform` for a Mac or
-  a Windows machine). To keep the two scripts in files: `sf ci machine join build-box --as runner --dry-run --json | jq -r .kit.script > kit.sh` and
+  the `kit` for a runner (`format`, `runnerVersion`, `tokenVariable` and the `script`), the `limits` (`unit`, `dropIn`, the `directives`, the `order` of the three commands, `chained` (the same three
+  in one line) and the `script`; only an empty `directives` when the commitment holds no cap and no priority, and then there is no script) or the `declaration` for an executor, the `notes` (to remove
+  a runner before the repository goes public, and the steps to remove one that stays registered), and `written`. A refusal prints `refused` and its `reason` (`reserved-label` for a label of GitHub's,
+  `unsupported-platform` for a Mac or a Windows machine). To keep the two scripts in files: `sf ci machine join build-box --as runner --dry-run --json | jq -r .kit.script > kit.sh` and
   `sf ci machine join build-box --as runner --dry-run --json | jq -r .limits.script > limits.sh`.
 - **A delegated agent never runs it for real.** The guard hook refuses `join` to a delegated agent, and `--dry-run` and `--help` stay allowed: it is how the agent shows you what you would run.
 
@@ -740,10 +757,12 @@ The caps and the priority of the commitment are applied to the service of the ru
   a. sudo ./svc.sh install   (installs the service and enables it; it does not start it)
   b. sudo sh <the limits script>   (writes a systemd drop-in for that service: /etc/systemd/system/<the service>.d/saasfoundry-limits.conf; no token, nothing from the network)
   c. sudo ./svc.sh start   (the service starts with the limits in place)
+In one line, so that c never runs when b failed (typed one by one, a failure of b does not stop c): sudo ./svc.sh install && sudo sh <the limits script> && sudo ./svc.sh start
 What b writes for build-box:
   CPUQuota=200%  (at most this much CPU time, 100% being one core)
   MemoryMax=2560M  (the processes of the service are killed by the kernel past this memory)
   MemorySwapMax=0  (no swap)
+  OOMPolicy=continue  (a job past the memory cap is killed alone, with exit code 137; the service stays up and takes the next job)
   TasksMax=4096  (at most this many processes and threads)
   Nice=19  (lowest scheduling priority)
   CPUWeight=1  (the lowest share of the CPU when the machine is busy (the default is 100))
@@ -754,11 +773,11 @@ Nothing is registered by this command: until the kit has run, a job placed on bu
 Remove this runner BEFORE you make the repository public: a runner left registered on a public repository runs the code of the pull requests of any fork. The kit ends with the steps to remove it (./config.sh remove, with a removal token that GitHub gives).
 
 -----8<----- the kit
-(the script, about 130 lines, is printed here)
+(the script, about 140 lines, is printed here)
 -----8<----- end of the kit
 
 -----8<----- the limits script (a second file: read it, then run it with sudo between ./svc.sh install and ./svc.sh start)
-(the limits script, about 90 lines, is printed here)
+(the limits script, about 110 lines, is printed here)
 -----8<----- end of the limits script
 
 Writes via: runner for this machine in ci.resources.machines of .saasfoundry.json, and nothing else of it.
@@ -780,23 +799,38 @@ gives ([Joining a machine](#joining-a-machine)), and says **in effect**, or the 
 alias, not the result.
 
 - **What it reads.** Whether the machine uses the unified cgroup hierarchy (`test -e /sys/fs/cgroup/cgroup.controllers`), the version of systemd, the runner services (`ls -d` on
-  `/etc/systemd/system/actions.runner.*.service`), the drop-ins that this CLI writes, what systemd holds for those services (`systemctl show`, with the properties of the limits only) and, for a
-  service that runs, the files the kernel applies them through (`cpu.max`, `memory.max`, `memory.swap.max`, `pids.max` and `cpu.weight` of its cgroup). It shows every command before it runs any of
+  `/etc/systemd/system/actions.runner.*.service`), the drop-ins that this CLI writes, what systemd holds for those services (`systemctl show`, with the properties of the limits, `OOMPolicy` and
+  `Result` only), for a service that runs, the files the kernel applies them through (`cpu.max`, `memory.max`, `memory.swap.max`, `pids.max` and `cpu.weight` of its cgroup) and the processes named
+  `Runner.Listener` (`ps -ww -C Runner.Listener -o pid=,ni=,cgroup=`: a number, a niceness and a cgroup, never an argument and never another process). It shows every command before it runs any of
   them.
+- **Which service.** The one whose name is exactly the name the runner gives its service: `actions.runner.<owner>-<repository>.<label>.service`, built from the push remote of this clone (which must be
+  a github.com repository: any other is refused with exit `2`, and so is a name the runner would cut, with exit `1`). A runner of the same label for **another** repository (the same label, another
+  `<owner>-<repository>`) is a homonym: it is listed as information, never verified and never counted as the answer, in either direction.
 - **What it compares.** The directives of the commitment, each in the unit (systemd) and, for the ones that are cgroup limits, in the kernel. **A value it did not read, or did not understand, is never
-  in effect**: it is a difference. A service that is installed and never started is reported as not loaded, with what its drop-in file holds; `Nice` and the I/O class are read from the unit, since
-  systemd applies them when the service starts. The service is the one whose runner name is the label: a machine that holds several runners is read for the right one.
+  in effect**: it is a difference. A service that is installed and never started is reported as not loaded, with what its drop-in file holds. `Nice` is read from the running `Runner.Listener` of the
+  service, not from the unit: systemd applies `Nice` and the I/O class when the service starts, so a service that was started and then only reloaded still shows the new value in its unit and runs with
+  the old one. A listener that carries another niceness, or that cannot be found, is a difference that asks for a restart. The I/O class has no reading that names no process (the kernel has no file
+  for it): it is written by the same limits file at the same moment as `Nice`, so it is taken as in effect when the niceness is, and the report says so. `OOMPolicy` is read from systemd and must be
+  `continue`. A service that failed with `Result=oom-kill` is reported as one that stopped because a job passed the memory cap, with the start to run again (and the limits first when the policy is not
+  `continue`).
 - **What it does not read.** The containers a job starts run outside the cgroup of the service, and the limits do not hold them: they are not read, and the report says it. The windows, the load and
-  the disk are checked by the workflow when a job starts, not by the machine.
+  the disk are checked by the workflow when a job starts, not by the machine. A runner started by hand (`./run.sh`) is held by none of these limits: when `ps` sees a `Runner.Listener` that is in the
+  cgroup of no runner service, it is a difference (and the limits script does not put it right: stop it and run the runner as a service). `ps` sees only what the session sees: a runner under another
+  process name, or in a container or another namespace, is not seen, and this is not a check that none runs.
 - **Your consent comes first, and it is given to the command.** Without `--yes` it prints the exact commands it would run, connects to nothing and exits `2`; at a terminal it asks instead. `--json`
   never asks. `--dry-run` prints the commands and connects to nothing, whatever else is passed, and needs no alias. The alias is the one you pass with `--ssh`, or the one `analyze` kept in the clone
   for that label, and it is never printed. A coding agent shows you the commands and passes `--yes` only on your answer; the guard hook refuses a real run to a delegated agent (`ci-machine-verify`),
   and `--dry-run` and `--help` stay allowed.
-- **It says no before it connects** for what has nothing to verify: a Mac or a Windows machine, a machine an executor drives, a machine nobody recorded (exit `2`), and a commitment that holds no cap
-  and no priority (exit `0`: no limit is applied to the service, so nothing is in effect and nothing is missing).
+- **It says no before it connects** for what has nothing to verify: a Mac or a Windows machine, a machine an executor drives, a machine nobody recorded, and a push remote that is not a github.com
+  repository (exit `2`, with `--dry-run` too, since the service cannot be named), and a commitment that holds no cap and no priority (exit `0`: the commitment asks for no limit on the service, so
+  there is nothing to verify and nothing was contacted; a limits file written earlier, under a commitment that had a cap or a priority, may still limit the service, and the report says how to take it
+  off: remove `/etc/systemd/system/<service>.d/saasfoundry-limits.conf`, then `sudo systemctl daemon-reload`, and restart the service).
 - **Exit codes.** `0` when the limits are in effect, when there is nothing to verify, for a dry run and for a "no" at the prompt; `2` when they are not in effect (the difference is printed first),
-  when no consent was given and when the machine cannot be verified by design; `1` when it cannot be done as given (an alias or an option that does not hold, a machine that could not be reached or
-  read, a session that ended early).
+  when no consent was given and when the machine cannot be verified by design; `1` when it cannot be done as given (an alias or an option that does not hold, a runner service whose name the runner
+  would cut, a machine that could not be reached or read, a session that ended early).
+- **The output as data.** `--json` prints `verifyVersion`, `label`, `unit` (the service it verified), `status`, `systemd`, the `expected` directives, the `units` with their state, the `homonyms` (the
+  services of the same label for another repository), the `differences` (each with its `id`, `unit`, `expected` and `found`) and the `steps`: the commands that put the limits in effect, in the order
+  they run, and none when they are in effect or when what differs is not put right by the limits script (a runner started by hand).
 
 ```bash
 sf ci machine verify build-box --ssh builder --yes
@@ -810,11 +844,12 @@ The limits of the commitment of build-box are in effect on its runner service (s
   CPUQuota=200%  (at most this much CPU time, 100% being one core)
   MemoryMax=4096M  (the processes of the service are killed by the kernel past this memory)
   MemorySwapMax=0  (no swap)
+  OOMPolicy=continue  (a job past the memory cap is killed alone, with exit code 137; the service stays up and takes the next job)
   TasksMax=4096  (at most this many processes and threads)
   Nice=19  (lowest scheduling priority)
   CPUWeight=1  (the lowest share of the CPU when the machine is busy (the default is 100))
   IOSchedulingClass=idle  (disk access only when nothing else asks for it)
-Nice and the I/O class are read from the unit: systemd applies them when the service starts, so restart the service after any change to them.
+The niceness is read from the running Runner.Listener of the service, because systemd applies Nice and the I/O class when the service starts and the unit alone cannot say what runs. The I/O class has no reading that names no process: it is set by the same limits file at the same moment, so it holds when the niceness does. Restart the service after any change to the limits.
 Not covered, and not read: a container that a job starts runs under the Docker daemon, outside the cgroup of this service, so these limits do not hold it. The windows, the load and the disk are checked by the workflow, when a job starts.
 Nothing was changed on the machine, and nothing was kept in this clone.
 ```
@@ -826,6 +861,7 @@ The limits of the commitment of build-box are NOT in effect on its runner servic
   - cpu of actions.runner.example-project.build-box.service: the commitment says 200% (2 cores); found no limit (systemd)
   - memory of actions.runner.example-project.build-box.service: the commitment says 4096 MiB; found no limit (systemd)
   - swap of actions.runner.example-project.build-box.service: the commitment says no swap (0); found no limit (systemd)
+  - oom of actions.runner.example-project.build-box.service: the commitment says continue (a job past the memory cap is killed alone, and the service stays up); found stop (systemd): a job past the memory cap would stop the whole service until somebody starts it again by hand
   - tasks of actions.runner.example-project.build-box.service: the commitment says 4096; found 4915 (systemd)
   - nice of actions.runner.example-project.build-box.service: the commitment says 19; found 0 (systemd)
   - weight of actions.runner.example-project.build-box.service: the commitment says 1; found no limit (systemd)
@@ -834,18 +870,20 @@ The limits of the commitment of build-box are NOT in effect on its runner servic
   - memory-kernel of actions.runner.example-project.build-box.service: the commitment says 4096 MiB; found no limit (kernel)
   - swap-kernel of actions.runner.example-project.build-box.service: the commitment says no swap (0); found no limit (kernel)
   - tasks-kernel of actions.runner.example-project.build-box.service: the commitment says 4096; found 4915 (kernel)
+  - nice-kernel of actions.runner.example-project.build-box.service: the commitment says 19; found 0 (kernel: the running Runner.Listener of the service, which started before the limits were written): restart the service
   - weight-kernel of actions.runner.example-project.build-box.service: the commitment says 1; found 100 (kernel)
 
-To put them in effect, on the machine, from the folder of the runner (sf ci machine join build-box --as runner --dry-run prints the limits script again):
-  sudo ./svc.sh stop       (only if the service runs: the script refuses to write under a service that already took jobs)
-  sudo sh <the limits script>
-  sudo ./svc.sh start
+To put them in effect, on the machine, from the folder of the runner (sf ci machine join build-box --as runner --dry-run prints the limits script again), in this order:
+  sudo ./svc.sh stop       (the script refuses to write under a service that runs, starts or stops: it already took jobs)
+  sudo sh <the limits script> && sudo ./svc.sh start       (&& so that start never runs after a script that failed)
 then run sf ci machine verify build-box again.
 Nothing was changed on the machine, and nothing was kept in this clone.
 ```
 
-Fix it with the steps it prints: `sudo ./svc.sh stop`, `sudo sh <the limits script>`, `sudo ./svc.sh start`, then run `verify` again. `sf ci machine join build-box --as runner --dry-run` prints the
-script again.
+Fix it with the steps it prints, in that order: `sudo ./svc.sh stop`, then `sudo sh <the limits script> && sudo ./svc.sh start`, then run `verify` again.
+`sf ci machine join build-box --as runner --dry-run` prints the script again. When the service is stopped and holds no limit, the limits come **before** the start: `verify` says so and gives the
+script first, never the start alone. When it is stopped and its limits are in place (after a job passed the memory cap, for one: `failed (failed)` with `Result=oom-kill`), the start alone is what it
+prints.
 
 ## Usage report
 
@@ -1032,12 +1070,12 @@ documented with [the workflow system](../guide/workflow-system.md); the queue do
 
 ## Exit codes
 
-| Code | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `N`  | The command's own exit code, passed through by `queue run`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| `75` | No slot came in time (`--wait`), or none was free under `--no-wait`: the holders are named, and a retry keeps the place                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| `2`  | `policy set` said no on purpose: a resource that is not declared, a mode that is not `fixed`, a `ci` block that does not hold, a kind that no resource can take, or a placement that nobody validated (no `--yes`, and no terminal or `--json`); `generate` refused: the placement does not hold, so nothing was written; `machine analyze` refused: nobody consented to the commands (no `--yes`, and no terminal or `--json`), so nothing connected; `machine commit` refused: a machine that nobody validated, a `ci` block that does not hold, or a machine that looks like shared hosting without `--terms-allow-ci` (said first, before any preview), so nothing was written; `machine join` refused: a machine with no recorded commitment, a runner for a repository that is public or whose visibility could not be read, a Mac or a Windows machine as a runner (it joins through an executor only), or a push remote that is not on github.com, or a join that nobody validated, so nothing was written; `machine verify` said no: the limits are not in effect (the difference is printed first), nobody consented to the commands, a Mac or a Windows machine, a machine that an executor drives, or a machine nobody recorded |
-| `1`  | The command cannot be used: not a Git checkout, no `.saasfoundry.json` or not JSON, an unwritable queue directory, a bad argument, no command after `--`, or a `ci` block changed since the preview; for `machine`: a label, an alias, an option or a value that does not hold, a word nobody asked for after the label, a cap above what the machine has, an analysis that was interrupted or of another platform, a store of the clone that is a link, readable by others, not valid, locked for too long or locked by something that is not a lock file (checked before anything connects), a machine that cannot be reached (the report says why), or a write that failed (for `analyze`, after the report was printed); for `machine join`: an `--as` that is missing or is not `runner` or `executor`, a registration token passed as an option (it is not read), or a value that the kit cannot hold; for `machine verify`: a label, an alias or an option that does not hold, no alias known for the machine, a machine that cannot be reached or that ends its session before it has answered everything (a machine that cannot be read is never "in effect")                                                                      |
+| Code | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `N`  | The command's own exit code, passed through by `queue run`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `75` | No slot came in time (`--wait`), or none was free under `--no-wait`: the holders are named, and a retry keeps the place                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `2`  | `policy set` said no on purpose: a resource that is not declared, a mode that is not `fixed`, a `ci` block that does not hold, a kind that no resource can take, or a placement that nobody validated (no `--yes`, and no terminal or `--json`); `generate` refused: the placement does not hold, so nothing was written; `machine analyze` refused: nobody consented to the commands (no `--yes`, and no terminal or `--json`), so nothing connected; `machine commit` refused: a machine that nobody validated, a `ci` block that does not hold, or a machine that looks like shared hosting without `--terms-allow-ci` (said first, before any preview), so nothing was written; `machine join` refused: a machine with no recorded commitment, a runner for a repository that is public or whose visibility could not be read, a Mac or a Windows machine as a runner (it joins through an executor only), or a push remote that is not on github.com, or a join that nobody validated, so nothing was written; `machine verify` said no: the limits are not in effect (the difference is printed first), nobody consented to the commands, a Mac or a Windows machine, a machine that an executor drives, a machine nobody recorded, or a push remote that is not on github.com |
+| `1`  | The command cannot be used: not a Git checkout, no `.saasfoundry.json` or not JSON, an unwritable queue directory, a bad argument, no command after `--`, or a `ci` block changed since the preview; for `machine`: a label, an alias, an option or a value that does not hold, a word nobody asked for after the label, a cap above what the machine has, an analysis that was interrupted or of another platform, a store of the clone that is a link, readable by others, not valid, locked for too long or locked by something that is not a lock file (checked before anything connects), a machine that cannot be reached (the report says why), or a write that failed (for `analyze`, after the report was printed); for `machine join`: an `--as` that is missing or is not `runner` or `executor`, a registration token passed as an option (it is not read), or a value that the kit cannot hold; for `machine verify`: a label, an alias or an option that does not hold, no alias known for the machine, a runner service whose name the runner would cut, a machine that cannot be reached or that ends its session before it has answered everything (a machine that cannot be read is never "in effect")                                                             |
 
 `sf ci placement` and `sf ci resources list` exit `0` even when the block has issues: the default is read and the issues are shown. `machine analyze`, `machine commit`, `machine join` and
 `machine verify` exit `0` for a report, a `--dry-run`, a machine that is already recorded as shown, and a "no" typed at the prompt; `machine verify` also exits `0` when the limits are in effect, and

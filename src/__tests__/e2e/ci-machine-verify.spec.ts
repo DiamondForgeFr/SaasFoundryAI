@@ -10,6 +10,7 @@ import { sandboxGitEnv } from '../helpers/pushed-git-sandbox'
 
 const CLI = resolve(__dirname, '../../../bin/sf.js')
 const ALIAS = 'lent-box-alias'
+const ORIGIN = 'https://github.com/example/project.git'
 const UNIT = 'actions.runner.example-project.build-box.service'
 const POSIX = process.platform !== 'win32'
 /** A control character, an escape, or a character that reorders text: none of them reaches a terminal from a machine. */
@@ -41,7 +42,7 @@ describeOnPosix('sf ci machine verify through the compiled CLI (#1423)', () => {
     cgroup2: '',
     systemd: 'systemd 255 (255.4-1ubuntu8)',
     units: `/etc/systemd/system/${UNIT}`,
-    'drop-ins': ['[Service]', 'CPUQuota=200%', 'MemoryMax=4096M', 'MemorySwapMax=0', 'TasksMax=4096', 'Nice=19', 'CPUWeight=1', 'IOSchedulingClass=idle']
+    'drop-ins': ['[Service]', 'CPUQuota=200%', 'MemoryMax=4096M', 'MemorySwapMax=0', 'OOMPolicy=continue', 'TasksMax=4096', 'Nice=19', 'CPUWeight=1', 'IOSchedulingClass=idle']
       .map((line) => `/etc/systemd/system/${UNIT}.d/saasfoundry-limits.conf:${line}`)
       .join('\n'),
     show: [
@@ -49,11 +50,13 @@ describeOnPosix('sf ci machine verify through the compiled CLI (#1423)', () => {
       'LoadState=loaded',
       'ActiveState=active',
       'SubState=running',
+      'Result=success',
       'NeedDaemonReload=no',
       `DropInPaths=/etc/systemd/system/${UNIT}.d/saasfoundry-limits.conf`,
       'CPUQuotaPerSecUSec=2s',
       'MemoryMax=4294967296',
       'MemorySwapMax=0',
+      'OOMPolicy=continue',
       'TasksMax=4096',
       'Nice=19',
       'CPUWeight=1',
@@ -61,7 +64,9 @@ describeOnPosix('sf ci machine verify through the compiled CLI (#1423)', () => {
     ].join('\n'),
     cgroup: Object.entries({ 'cpu.max': '200000 100000', 'memory.max': '4294967296', 'memory.swap.max': '0', 'pids.max': '4096', 'cpu.weight': '1' })
       .map(([file, value]) => `/sys/fs/cgroup/system.slice/${UNIT}/${file}:${value}`)
-      .join('\n')
+      .join('\n'),
+    // the Runner.Listener of the service: it carries the niceness the unit says, so the service started after the limits were written
+    listener: `   4242  19 0::/system.slice/${UNIT}`
   }
 
   function writeManifest(machines: unknown[]) {
@@ -95,6 +100,8 @@ describeOnPosix('sf ci machine verify through the compiled CLI (#1423)', () => {
     project = join(dir, 'project')
     mkdirSync(project)
     spawnSync('git', ['init', '-q'], { cwd: project, env: sandboxGitEnv() })
+    // the service of a runner is named after the push remote: example/project gives the unit of UNIT
+    spawnSync('git', ['remote', 'add', 'origin', ORIGIN], { cwd: project, env: sandboxGitEnv() })
     writeManifest([MACHINE])
     machine()
   })
@@ -165,6 +172,71 @@ describeOnPosix('sf ci machine verify through the compiled CLI (#1423)', () => {
     expect(report).toMatchObject({ verifyVersion: 1, label: 'build-box', status: 'differs', readOnly: true, contacted: true, kept: [] })
     expect(report.differences).toEqual([{ id: 'swap', unit: UNIT, expected: 'no swap (0)', found: 'no limit (systemd)' }])
     expect(run.stdout).not.toContain(ALIAS)
+  })
+
+  it('says that a job passed the memory cap, and how to start the service again, when it stopped in the oom-kill state; exits 2', () => {
+    machine({
+      show: IN_EFFECT.show.replace('ActiveState=active', 'ActiveState=failed').replace('SubState=running', 'SubState=failed').replace('Result=success', 'Result=oom-kill'),
+      cgroup: '',
+      listener: ''
+    })
+    const run = sf('build-box', '--ssh', ALIAS, '--yes')
+
+    expect(run.status).toBe(2)
+    expect(run.stdout).toContain('a job passed the memory cap and the kernel killed it (Result=oom-kill)')
+    expect(run.stdout).toContain('start it again with sudo ./svc.sh start')
+  })
+
+  it('says the policy toward a job killed for lack of memory, as JSON, when the unit does not continue', () => {
+    machine({ show: IN_EFFECT.show.replace('OOMPolicy=continue', 'OOMPolicy=stop') })
+    const run = sf('build-box', '--ssh', ALIAS, '--yes', '--json')
+
+    expect(run.status).toBe(2)
+    expect(JSON.parse(run.stdout).differences).toEqual([
+      {
+        id: 'oom',
+        unit: UNIT,
+        expected: 'continue (a job past the memory cap is killed alone, and the service stays up)',
+        found: 'stop (systemd): a job past the memory cap would stop the whole service until somebody starts it again by hand'
+      }
+    ])
+  })
+
+  it('does not take a service of another repository for the one of this runner: it is a homonym, said as information, and the exact name is verified', () => {
+    // the machine holds, in effect, the runner of the same label of another repository, and none of this one
+    const other = 'actions.runner.example-other.build-box.service'
+    machine(Object.fromEntries(Object.entries(IN_EFFECT).map(([id, text]) => [id, text.split(UNIT).join(other)])))
+    const run = sf('build-box', '--ssh', ALIAS, '--yes')
+
+    expect(run.status).toBe(2)
+    expect(run.stdout).toContain('are NOT in effect')
+    expect(run.stdout).toContain(`the service ${UNIT}, installed and running; found none installed (1 other runner service found)`)
+    expect(run.stdout).toContain(`For information, not a difference: ${other} carries the runner name build-box too, for another repository`)
+  })
+
+  it('says that a runner started by hand is held by none of the limits, although the service is in effect', () => {
+    machine({ listener: `   4242  19 0::/system.slice/${UNIT}\n   4300   0 0::/user.slice/user-1000.slice/session-3.scope` })
+    const run = sf('build-box', '--ssh', ALIAS, '--yes')
+
+    expect(run.status).toBe(2)
+    expect(run.stdout).toContain('outside every runner service')
+  })
+
+  it('says that the Runner.Listener started before the limits were written, when it carries the niceness it had before', () => {
+    machine({ listener: `   4242   0 0::/system.slice/${UNIT}` })
+    const run = sf('build-box', '--ssh', ALIAS, '--yes')
+
+    expect(run.status).toBe(2)
+    expect(run.stdout).toContain('restart the service')
+  })
+
+  it('refuses (exit 2), before it asks the machine anything, when the push remote is not a github.com repository', () => {
+    spawnSync('git', ['remote', 'set-url', 'origin', 'https://git.example.com/example/project.git'], { cwd: project, env: sandboxGitEnv() })
+    const run = sf('build-box', '--ssh', ALIAS, '--yes')
+
+    expect(run.status).toBe(2)
+    expect(everythingSaid(run)).toMatch(/github\.com/)
+    expect(fake.calls()).toEqual([])
   })
 
   it('prints the commands and refuses (exit 2) without the consent: no terminal, no --yes, and ssh is never started', () => {

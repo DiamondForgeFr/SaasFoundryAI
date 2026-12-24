@@ -6,7 +6,8 @@ import { blockingIssues } from '../policy-set'
 import type { CiMachine } from '../../types'
 import { ALIAS_SENTENCE, type AliasFrom } from './analyze-run'
 import { checkMachineLabel, checkSshAlias, openMachineStore } from './command-support'
-import { LimitsError, limitsLines, systemLimitsOf, type SystemLimit } from './limits'
+import type { GithubRepository } from '../../lines/protection'
+import { LimitsError, limitsLines, limitsRemovalSteps, runnerServiceName, SERVICE_STEPS_CHAIN, systemLimitsOf, type SystemLimit } from './limits'
 import { plannedVerifyCommands } from './probes'
 import type { RemoteRunner } from './remote'
 import { machineLocalOf } from './store'
@@ -23,9 +24,13 @@ import { verifyMachine, type Difference, type VerifiedUnit, type VerifyFailure, 
  * script writes (`limits.ts`). A Mac or a Windows machine has none to verify (it joins through an executor), a machine an executor drives has no service of a
  * runner, and a commitment that holds only windows, a load limit or sites to protect has nothing a service holds: each is said before anything connects.
  *
+ * **Which service.** The one whose name is exactly `actions.runner.<owner>-<repository>.<label>.service` for the push remote of this checkout (the name the limits
+ * script was rendered for): a runner of the same label for another repository is a homonym, reported as information and never verified. The push remote is read
+ * once, locally, before anything is contacted; a remote that is not a github.com repository is a refusal.
+ *
  * Exit codes: `0` when the limits are in effect (and when the commitment has no limit to verify, and for `--dry-run` and a "no" at the prompt), `2` when it says no
  * on purpose (the limits are NOT in effect, with the difference printed; no consent; a machine that no entry records, that has no service to verify or that an
- * executor drives), `1` when it cannot be done as given (a label, an alias or an option that does not hold, a machine that cannot be reached, a session that ended
+ * executor drives; a push remote that names no github.com repository), `1` when it cannot be done as given (a label, an alias or an option that does not hold, a machine that cannot be reached, a session that ended
  * early, a system that is not the one recorded, a store that does not hold).
  */
 
@@ -42,6 +47,11 @@ export interface MachineVerifyDeps {
   interactive: boolean
   confirm(message: string): Promise<boolean>
   out(text: string): void
+  /**
+   * The GitHub repository the project pushes to, or `null` when its push remote is not one: the service of a runner is named after it
+   * (`actions.runner.<owner>-<repository>.<label>.service`), and it is that one service that is verified. Read once, before anything is contacted.
+   */
+  readRepository(): Promise<GithubRepository | null>
   /** Builds the transport for an alias. It is called after the consent and not before. */
   runner(alias: string): RemoteRunner
   nonce?(): string
@@ -52,7 +62,7 @@ export type MachineVerifyOutcome = 'in-effect' | 'nothing-to-verify' | 'previewe
 export const VERIFY_VERSION = 1
 
 /** What is shown before the consent: every command that would run, what it is compared with, what stays unchanged. */
-export function verifyConsentLines(label: string, expected: readonly SystemLimit[], aliasFrom: AliasFrom = 'passed', dryRun = false): string[] {
+export function verifyConsentLines(label: string, unit: string, expected: readonly SystemLimit[], aliasFrom: AliasFrom = 'passed', dryRun = false): string[] {
   const lines = [
     `Verification of the limits of the machine ${label} over SSH (read-only)`,
     '',
@@ -60,7 +70,7 @@ export function verifyConsentLines(label: string, expected: readonly SystemLimit
     '',
     ...plannedVerifyCommands().map((command) => `  ${command}`),
     '',
-    `It compares what they print with the limits the commitment of ${label} gives the service of its runner:`,
+    `It compares what they print with the limits the commitment of ${label} gives the service of its runner, ${unit} (the one service whose name is exactly that: a runner of the same label for another repository is not verified):`,
     ...limitsLines(expected),
     'It installs, writes, starts and stops nothing on the machine, asks for no password (it uses the login your SSH agent and configuration already give) and never accepts a host key on its own. The machine records the SSH login in its own logs.',
     'What the machine answers is read as data, never run and never followed.',
@@ -71,11 +81,12 @@ export function verifyConsentLines(label: string, expected: readonly SystemLimit
 }
 
 /** The same facts as the text of the consent, for `--json`: the commands and the limits, with no alias. Nothing ran, so nothing was contacted. */
-export function verifyConsentJson(label: string, expected: readonly SystemLimit[], status: 'dry-run' | 'no-consent', aliasFrom: AliasFrom = 'passed'): Record<string, unknown> {
+export function verifyConsentJson(label: string, unit: string, expected: readonly SystemLimit[], status: 'dry-run' | 'no-consent', aliasFrom: AliasFrom = 'passed'): Record<string, unknown> {
   return {
     verifyVersion: VERIFY_VERSION,
     status,
     label,
+    unit,
     commands: plannedVerifyCommands(),
     expected: expected.map(({ key, value }) => ({ key, value })),
     aliasFrom,
@@ -106,26 +117,62 @@ function differenceLines(report: VerifyReport): string[] {
   return report.differences.map(line)
 }
 
-/** What puts the limits in effect, in order: the steps of the join, from the folder of the runner. */
-function remedyLines(label: string): string[] {
+const START_STEP = 'sudo ./svc.sh start'
+
+/**
+ * What puts the limits in effect, in the order they must run, as commands. A service that does not exist yet starts with the install (the three steps of the join, in
+ * one line); one that exists is stopped first when it is not inactive (the script refuses to write under a service that runs, starts or stops), and the limits come
+ * **before** the start, which is chained to them so that it never runs after a script that failed. The same list is the text and the `steps` of the JSON.
+ */
+export function remedySteps(report: VerifyReport): string[] {
+  // a runner started by hand, and a machine without cgroup v2, are not put right by the limits script: what the difference says is what to do
+  if (report.differences.every((difference) => difference.id === 'listener' || difference.id === 'cgroup2')) return []
+  const unit = report.units[0]
+  if (unit === undefined) return [SERVICE_STEPS_CHAIN]
+  // the only thing that differs is that the service does not run (it stopped, failed, or was never started: after a job passed the memory cap, for one): its limits are in
+  // place, so the start is all that is left, and the script is not run again
+  if (report.differences.every((difference) => difference.id === 'service' || difference.id === 'listener')) return [START_STEP]
+  const idle = unit.state !== null && (unit.state.active === 'inactive' || unit.state.active === 'failed')
+  return [...(unit.state === null || idle ? [] : ['sudo ./svc.sh stop']), 'sudo sh <the limits script> && sudo ./svc.sh start']
+}
+
+function remedyLines(report: VerifyReport): string[] {
+  const steps = remedySteps(report)
+  if (steps.length === 0) return [`The limits script does not put that right: what is said above is what to do. Then run sf ci machine verify ${report.label} again.`]
   return [
-    'To put them in effect, on the machine, from the folder of the runner (sf ci machine join ' + label + ' --as runner --dry-run prints the limits script again):',
-    '  sudo ./svc.sh stop       (only if the service runs: the script refuses to write under a service that already took jobs)',
-    '  sudo sh <the limits script>',
-    '  sudo ./svc.sh start',
-    `then run sf ci machine verify ${label} again.`
+    `To put them in effect, on the machine, from the folder of the runner (sf ci machine join ${report.label} --as runner --dry-run prints the limits script again), in this order:`,
+    ...steps.map((step) =>
+      step === 'sudo ./svc.sh stop'
+        ? `  ${step}       (the script refuses to write under a service that runs, starts or stops: it already took jobs)`
+        : step === START_STEP
+          ? `  ${step}       (its limits are in place)`
+          : step === SERVICE_STEPS_CHAIN
+            ? `  ${step}       (the runner is registered by the kit that sf ci machine join prints; && so that start never runs after a script that failed)`
+            : `  ${step}       (&& so that start never runs after a script that failed)`
+    ),
+    `then run sf ci machine verify ${report.label} again.`
   ]
 }
 
 const COVERAGE =
   'Not covered, and not read: a container that a job starts runs under the Docker daemon, outside the cgroup of this service, so these limits do not hold it. The windows, the load and the disk are checked by the workflow, when a job starts.'
 
+/** A runner of the same label for another repository: information, never a difference and never a pass. */
+function homonymLines(report: VerifyReport): string[] {
+  return report.homonyms.length === 0
+    ? []
+    : [
+        `For information, not a difference: ${report.homonyms.join(', ')} ${report.homonyms.length === 1 ? 'carries' : 'carry'} the runner name ${report.label} too, for another repository. ${report.homonyms.length === 1 ? 'It was' : 'They were'} not verified, and nothing is said of ${report.homonyms.length === 1 ? 'its' : 'their'} limits.`
+      ]
+}
+
 function inEffectLines(report: VerifyReport): string[] {
   return [
     `The limits of the commitment of ${report.label} are in effect on its runner service${report.systemd === null ? '' : ` (systemd ${report.systemd})`}.`,
     ...report.units.map((unit) => `  ${unit.unit}: ${MEANING_OF_STATE(unit)}. The service holds these (systemd, and the kernel for the ones that are cgroup limits):`),
     ...limitsLines(report.expected),
-    'Nice and the I/O class are read from the unit: systemd applies them when the service starts, so restart the service after any change to them.',
+    'The niceness is read from the running Runner.Listener of the service, because systemd applies Nice and the I/O class when the service starts and the unit alone cannot say what runs. The I/O class has no reading that names no process: it is set by the same limits file at the same moment, so it holds when the niceness does. Restart the service after any change to the limits.',
+    ...homonymLines(report),
     COVERAGE,
     'Nothing was changed on the machine, and nothing was kept in this clone.'
   ]
@@ -135,8 +182,9 @@ function differsLines(report: VerifyReport): string[] {
   return [
     `The limits of the commitment of ${report.label} are NOT in effect on its runner service. What differs:`,
     ...differenceLines(report),
+    ...homonymLines(report),
     '',
-    ...remedyLines(report.label),
+    ...remedyLines(report),
     'Nothing was changed on the machine, and nothing was kept in this clone.'
   ]
 }
@@ -146,6 +194,7 @@ export function verifyJson(outcome: Extract<VerifyOutcome, { report: VerifyRepor
   return {
     verifyVersion: VERIFY_VERSION,
     label: report.label,
+    unit: report.unit,
     status: outcome.status,
     readOnly: true,
     contacted: true,
@@ -153,7 +202,10 @@ export function verifyJson(outcome: Extract<VerifyOutcome, { report: VerifyRepor
     systemd: report.systemd,
     expected: report.expected.map(({ key, value }) => ({ key, value })),
     units: report.units.map((unit) => ({ unit: unit.unit, state: unit.state, dropIn: unit.dropIn, differences: unit.differences })),
-    differences: report.differences
+    homonyms: report.homonyms,
+    differences: report.differences,
+    // the commands that put it right, in the order they run (the limits before the start): none when it is in effect
+    steps: outcome.status === 'differs' ? remedySteps(report) : []
   }
 }
 
@@ -231,16 +283,49 @@ export async function runMachineVerify(params: { root: string; label: string; op
     if (json) show(JSON.stringify({ verifyVersion: VERIFY_VERSION, label: machine.label, status: 'nothing-to-verify', contacted: false, kept: [] }, null, 2))
     else {
       show(
-        `The commitment of ${machine.label} holds no cap and no priority, so no limit is applied to the service of its runner and there is nothing to verify. Nothing was contacted.\nThe windows, the load limit and the disk are checked by the workflow when a job starts, not by the machine.`
+        [
+          `The commitment of ${machine.label} holds no cap and no priority, so it asks for no limit on the service of its runner and there is nothing to verify. Nothing was contacted, so what the machine holds is not known.`,
+          `A limits file written earlier, under a commitment that had a cap or a priority, may still limit the service. To take it off, on the machine: ${limitsRemovalSteps().join(', then ')}, and restart the service (the folder of the service is not removed: it may hold other drop-ins).`,
+          'The windows, the load limit and the disk are checked by the workflow when a job starts, not by the machine.'
+        ].join('\n')
       )
     }
     return 'nothing-to-verify'
   }
 
+  // the service of a runner is named after the repository: it is the one whose name is exactly that which is verified, so the push remote is read here, once, before
+  // anything is contacted (a local read: it is the same one the join reads)
+  let repository: GithubRepository | null
+  try {
+    repository = await deps.readRepository()
+  } catch {
+    repository = null
+  }
+  if (repository === null || repository.host !== 'github.com') {
+    return refuse(
+      'the push remote of this checkout is not a repository on github.com, so the name of the service of the runner is not known and nothing can be verified.',
+      'The kit registers a runner with a github.com repository, and its service is named after it. Run the command from a checkout whose push remote is that repository.',
+      'unsupported-repository',
+      machine.label
+    )
+  }
+  let unit: string
+  try {
+    unit = runnerServiceName(repository.owner, repository.repo, machine.label)
+  } catch (error) {
+    if (error instanceof LimitsError)
+      throw new CiPlacementError(
+        `the service of the runner cannot be named: ${error.message}`,
+        1,
+        'Nothing was contacted. A value of the manifest or of the remote does not hold: fix it, then run the command again.'
+      )
+    throw error
+  }
+
   // a dry run connects to nothing and reads no store, so it needs no alias
   if (options.dryRun) {
     const aliasFrom: AliasFrom = passed === undefined ? 'passed-or-remembered' : 'passed'
-    show(json ? JSON.stringify(verifyConsentJson(machine.label, expected, 'dry-run', aliasFrom), null, 2) : verifyConsentLines(machine.label, expected, aliasFrom, true).join('\n'))
+    show(json ? JSON.stringify(verifyConsentJson(machine.label, unit, expected, 'dry-run', aliasFrom), null, 2) : verifyConsentLines(machine.label, unit, expected, aliasFrom, true).join('\n'))
     return 'previewed'
   }
 
@@ -257,9 +342,9 @@ export async function runMachineVerify(params: { root: string; label: string; op
   const aliasFrom: AliasFrom = passed === undefined ? 'remembered' : 'passed'
 
   if (options.yes !== true) {
-    if (!json) show(verifyConsentLines(machine.label, expected, aliasFrom).join('\n'))
+    if (!json) show(verifyConsentLines(machine.label, unit, expected, aliasFrom).join('\n'))
     if (!deps.interactive || json) {
-      if (json) show(JSON.stringify({ ...verifyConsentJson(machine.label, expected, 'no-consent', aliasFrom), reason: 'the developer consents to the commands above' }, null, 2))
+      if (json) show(JSON.stringify({ ...verifyConsentJson(machine.label, unit, expected, 'no-consent', aliasFrom), reason: 'the developer consents to the commands above' }, null, 2))
       throw new CiPlacementError(
         json && deps.interactive ? 'no verification ran: --json does not ask for a consent, so nobody gave it.' : 'no verification ran: the developer consents to the commands above.',
         2,
@@ -277,6 +362,7 @@ export async function runMachineVerify(params: { root: string; label: string; op
   try {
     outcome = await verifyMachine({
       label: machine.label,
+      unit,
       expected,
       consent: { given: true, by: options.yes === true ? 'flag' : 'prompt' },
       runner: () => deps.runner(alias),

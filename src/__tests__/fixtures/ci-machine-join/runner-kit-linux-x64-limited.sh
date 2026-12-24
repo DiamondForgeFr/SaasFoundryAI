@@ -89,6 +89,12 @@ kit_sha256_of() {
   fi
 }
 [ -n "${HOME:-}" ] && [ -d "$HOME" ] || kit_stop 'HOME is not set to a folder: the runner is unpacked in your home folder.'
+kit_nl='
+'
+# a line break in the name of the home folder gives the runner folder one, and the unit file of its service cannot name such a folder
+case "$HOME" in
+  *"$kit_nl"*) kit_stop 'the name of your home folder has a line break in it: the runner is unpacked there, and its service could not be installed. Nothing was done.' ;;
+esac
 kit_dir="$HOME/actions-runner-$KIT_LABEL"
 if [ -e "$kit_dir" ] || [ -L "$kit_dir" ]; then
   kit_stop "a folder named actions-runner-$KIT_LABEL is already there in your home folder: this kit never reuses or replaces one. See what it is, remove it yourself if it is an earlier attempt, and run the kit again."
@@ -120,6 +126,8 @@ kit_say "The runner is registered as $KIT_LABEL, but it is not running yet. The 
 kit_say '  1. sudo ./svc.sh install "$(id -un)"   (installs and enables the service; it does not start it)'
 kit_say '  2. sudo sh <the limits script>         (the second script that sf ci machine join printed: save it on this machine, read it, run it from this folder)'
 kit_say '  3. sudo ./svc.sh start'
+kit_say '  In one line, so that 3 never runs when 2 failed (typed one by one, a failure of 2 does not stop 3):'
+kit_say '  sudo ./svc.sh install "$(id -un)" && sudo sh <the limits script> && sudo ./svc.sh start'
 kit_say "Do not start the service before step 2: it would take jobs without the limits. Step 1 enables the service, so a machine that restarts before step 2 starts the runner uncapped, and so does a step 2 that is never run. From the computer that holds the project, sf ci machine verify $KIT_LABEL says what the service has."
 kit_say 'The runner registers under the label of the machine, beside the labels GitHub gives every self-hosted runner: a workflow written by sf ci generate asks for [self-hosted, <label>].'
 kit_say 'Anyone who can change the workflow of the repository can run code on this machine as this user: keep that user without administrator rights and without access to what you do not lend.'

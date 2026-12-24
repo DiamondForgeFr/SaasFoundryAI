@@ -16,18 +16,25 @@ import type { AnalysisConsent } from './analysis'
  * both must say what the commitment says. A service that is not running is a difference too: it takes no job, so it breaks nothing, but nothing is in effect on it.
  *
  * **What the machine says is data.** The command that finds the service is a pattern, so no name ever enters a command; the services named in the answer are the
- * ones whose name has the shape of a runner's service (`actions.runner.<repository>.<runner name>.service`, a closed charset), and the one of the label is chosen by
- * its last segment, which is the name the runner registered under. Every value is parsed to a number or to a word of a small vocabulary; free text is never kept.
+ * ones whose name has the shape of a runner's service (`actions.runner.<repository>.<runner name>.service`, a closed charset). **The service that is verified is the
+ * one whose name is exactly the one this repository gives the runner of the label** (`runnerServiceName`, the name the limits script was rendered for): a runner of
+ * the same label that belongs to another repository has another name, is never verified and never makes a pass; it is reported as information (`homonyms`). Every
+ * value is parsed to a number or to a word of a small vocabulary; free text is never kept.
  *
- * **What it cannot tell.** `Nice=` and `IOSchedulingClass=` are applied by systemd when the service starts: the engine reads them from the unit and cannot tell a
- * service that started before they were written from one that started after (it reads no process). A change to the limits is followed by a restart of the service.
+ * **What it cannot tell, and what it reads instead.** `Nice=` and `IOSchedulingClass=` are applied by systemd when the service **starts**, so a service started
+ * before they were written and then reloaded holds them in its unit and not in its process. The niceness is therefore read from the process too: the
+ * `Runner.Listener` of the service (a descendant of its main process, so it inherits what systemd applied), found by its name and its cgroup; one that carries
+ * another niceness, or none that can be found, is a difference that asks for a restart. The I/O class has no reading that names no process (`ionice` takes a
+ * process number, which would have to enter a command), so it is inferred from the niceness, which the same drop-in sets at the same moment: the docs say so.
+ * A runner started by hand (`./run.sh`) is outside every service and so outside every limit: a `Runner.Listener` that is in the cgroup of no runner service is a
+ * difference of its own. The processes are the ones the account of the SSH session can see (a machine that hides the processes of others hides them from it).
  */
 
 export type VerifyFailure = RemoteFailure | 'timeout' | 'no-answer'
 
 /** One thing the commitment says and the machine does not, as a person reads it: what is read, what is expected, what was found. Built from typed values only. */
 export interface Difference {
-  /** A stable name of what differs, for a script: `cgroup2`, `service`, `reload`, `cpu`, `memory`, `swap`, `tasks`, `nice`, `weight`, `io`, with a `-kernel` suffix for what the kernel applies. */
+  /** A stable name of what differs, for a script: `cgroup2`, `service`, `listener`, `reload`, `cpu`, `memory`, `swap`, `tasks`, `nice`, `weight`, `io`, with a `-kernel` suffix for what the kernel applies. */
   id: string
   /** The unit it is about, absent for what concerns the machine (no cgroup v2, no runner service). */
   unit?: string
@@ -46,10 +53,15 @@ export interface VerifiedUnit {
 
 export interface VerifyReport {
   label: string
+  /** The exact name of the service that was looked for: `actions.runner.<owner>-<repository>.<label>.service`. */
+  unit: string
   /** The limits the commitment gives, which is what was looked for. */
   expected: SystemLimit[]
   systemd: number | null
+  /** The service verified, when the machine has it (at most one). */
   units: VerifiedUnit[]
+  /** Information, never a difference: services of a runner of the same label that belong to another repository. They are not verified, and nothing is said of their limits. */
+  homonyms: string[]
   /** Every difference, the machine's and the units', in the order they are read. Empty: in effect. */
   differences: Difference[]
 }
@@ -63,6 +75,8 @@ export type VerifyOutcome =
 
 export interface VerifyOptions {
   label: string
+  /** The exact name of the service of this runner for this repository (`runnerServiceName`): the one service that is verified. */
+  unit: string
   /** What the commitment asks of the service: never empty (a commitment with no limit has nothing to verify, and the command says so before it connects). */
   expected: readonly SystemLimit[]
   consent: AnalysisConsent
@@ -152,10 +166,14 @@ export interface ShownUnit {
   active: string | undefined
   sub: string | undefined
   needDaemonReload: boolean | undefined
+  /** How the last run of the service ended, as systemd says it (`success`, `oom-kill`, `exit-code`...). */
+  result: string | undefined
   dropIns: number
   cpuQuota: Quantity | undefined
   memoryMax: Quantity | undefined
   memorySwapMax: Quantity | undefined
+  /** What systemd does with the unit when the kernel kills one of its processes for lack of memory. */
+  oomPolicy: 'continue' | 'stop' | 'kill' | undefined
   tasksMax: Quantity | undefined
   nice: number | undefined
   cpuWeight: Quantity | undefined
@@ -198,6 +216,7 @@ export function parseShow(frame: Frame | undefined): ShownUnit[] | null {
       return value !== undefined && STATE_WORD.test(value) ? value : undefined
     }
     const reload = properties.get('NeedDaemonReload')?.trim()
+    const policy = properties.get('OOMPolicy')?.trim()
     const nice = properties.get('Nice')?.trim()
     const io = properties.get('IOSchedulingClass')?.trim()
     shown.push({
@@ -206,6 +225,8 @@ export function parseShow(frame: Frame | undefined): ShownUnit[] | null {
       active: word('ActiveState'),
       sub: word('SubState'),
       needDaemonReload: reload === 'yes' ? true : reload === 'no' ? false : undefined,
+      result: word('Result'),
+      oomPolicy: policy === 'continue' || policy === 'stop' || policy === 'kill' ? policy : undefined,
       dropIns: (properties.get('DropInPaths') ?? '').split(/\s+/).filter((path) => /^\/[A-Za-z0-9_./-]{1,300}$/.test(path)).length,
       cpuQuota: properties.has('CPUQuotaPerSecUSec') ? timespanOf(properties.get('CPUQuotaPerSecUSec')) : undefined,
       memoryMax: properties.has('MemoryMax') ? quantityOf(properties.get('MemoryMax')) : undefined,
@@ -276,17 +297,61 @@ export function parseDropIns(frame: Frame | undefined): Map<string, Map<string, 
     if (match === null || runnerNameOf(match[1]) === null) continue
     const entry = dropIns.get(match[1]) ?? new Map<string, string>()
     dropIns.set(match[1], entry)
-    const directive = /^(CPUQuota|MemoryMax|MemorySwapMax|TasksMax|Nice|CPUWeight|IOSchedulingClass)=([A-Za-z0-9%]{1,24})$/.exec(match[2].trim())
+    const directive = /^(CPUQuota|MemoryMax|MemorySwapMax|OOMPolicy|TasksMax|Nice|CPUWeight|IOSchedulingClass)=([A-Za-z0-9%]{1,24})$/.exec(match[2].trim())
     if (directive !== null) entry.set(directive[1], directive[2])
   }
   return dropIns
+}
+
+/** One `Runner.Listener` process: its number, its niceness, and the service of a runner whose cgroup it is in (`null`: it is in the cgroup of none). */
+export interface ListenerProcess {
+  pid: number
+  /** `null`: the niceness was not printed. */
+  nice: number | null
+  unit: string | null
+}
+
+const MAX_LISTENERS = 64
+const LISTENER_LINE = /^\s*([0-9]{1,10})\s+(-?[0-9]{1,2}|-)\s+(\S{1,512})$/
+/** The cgroup of a service of the unified hierarchy, as `ps` prints it: `0::/system.slice/<unit>`, possibly with a sub-group. */
+const SERVICE_CGROUP = /^0::\/system\.slice\/(actions\.runner\.[A-Za-z0-9._-]{1,120}\.service)(?:\/\S*)?$/
+
+/**
+ * The `Runner.Listener` processes the machine runs: `pid, niceness, cgroup` per line. `ps` selects by name, so a process that is not one is never in the answer, and
+ * it exits `1` with nothing printed when there is none, which is an answer. A line that is not in that shape is no answer at all (`null`): a format this release does
+ * not know is never read as another.
+ */
+export function parseListeners(frame: Frame | undefined): ListenerProcess[] | null {
+  if (frame === undefined) return null
+  const state = stateOf(frame)
+  if (state === 'interrupted' || state === 'absent') return null
+  if (state === 'failed' && (frame.exit !== 1 || frame.text !== '')) return null
+  const found: ListenerProcess[] = []
+  for (const line of lineList(frame)) {
+    if (line.trim() === '') continue
+    const match = LISTENER_LINE.exec(line)
+    if (match === null) return null
+    const unit = SERVICE_CGROUP.exec(match[3])?.[1]
+    found.push({ pid: Number(match[1]), nice: match[2] === '-' ? null : Number(match[2]), unit: unit !== undefined && runnerNameOf(unit) !== null ? unit : null })
+    if (found.length >= MAX_LISTENERS) break
+  }
+  return found
 }
 
 // ── the comparison ─────────────────────────────────────────────────────────
 
 const MIB = 1024 * 1024
 
-const KEY_ID: Readonly<Record<LimitKey, string>> = { CPUQuota: 'cpu', MemoryMax: 'memory', MemorySwapMax: 'swap', TasksMax: 'tasks', Nice: 'nice', CPUWeight: 'weight', IOSchedulingClass: 'io' }
+const KEY_ID: Readonly<Record<LimitKey, string>> = {
+  CPUQuota: 'cpu',
+  MemoryMax: 'memory',
+  MemorySwapMax: 'swap',
+  OOMPolicy: 'oom',
+  TasksMax: 'tasks',
+  Nice: 'nice',
+  CPUWeight: 'weight',
+  IOSchedulingClass: 'io'
+}
 
 /** What the commitment says for a directive, as a person reads it. */
 function expectedText(limit: SystemLimit): string {
@@ -297,6 +362,8 @@ function expectedText(limit: SystemLimit): string {
       return `${limit.value.replace(/M$/, '')} MiB`
     case 'MemorySwapMax':
       return 'no swap (0)'
+    case 'OOMPolicy':
+      return 'continue (a job past the memory cap is killed alone, and the service stays up)'
     case 'IOSchedulingClass':
       return 'idle'
     default:
@@ -342,6 +409,14 @@ function compareShown(limit: SystemLimit, shown: ShownUnit): Difference | undefi
       return quantityMeets(directiveNumber(limit) * MIB, shown.memoryMax) ? undefined : miss(shown.memoryMax)
     case 'MemorySwapMax':
       return quantityMeets(0, shown.memorySwapMax) ? undefined : miss(shown.memorySwapMax)
+    case 'OOMPolicy':
+      // systemd shows the default (stop) for a unit that sets none; a systemd older than 243 prints no such property, which is "not read"
+      return shown.oomPolicy === 'continue'
+        ? undefined
+        : {
+            ...base,
+            found: `${shown.oomPolicy ?? NOT_READ} (systemd)${shown.oomPolicy === undefined ? '' : ': a job past the memory cap would stop the whole service until somebody starts it again by hand'}`
+          }
     case 'TasksMax':
       return quantityMeets(directiveNumber(limit), shown.tasksMax) ? undefined : miss(shown.tasksMax)
     case 'Nice':
@@ -377,6 +452,24 @@ function compareKernel(limit: SystemLimit, kernel: KernelUnit | undefined, unit:
   }
 }
 
+/**
+ * The niceness of the running service, read from its `Runner.Listener` (`Nice=` is applied when the service starts, so the unit says what a restart would give, not
+ * what runs). Every listener of the service must carry it; none that can be found, or an answer that was not read, is a difference too, because nothing proves it.
+ * The I/O class is not read: it is set by the same drop-in at the same moment as the niceness, and has no reading that names no process.
+ */
+function compareNiceProcess(limit: SystemLimit, unit: string, listeners: readonly ListenerProcess[] | null): Difference | undefined {
+  const base = { id: 'nice-kernel', unit, expected: expectedText(limit) }
+  if (listeners === null) return { ...base, found: `${NOT_READ} (kernel: the processes were not read), so nothing proves it: restart the service` }
+  const own = listeners.filter((process) => process.unit === unit)
+  if (own.length === 0) return { ...base, found: `${NOT_READ} (kernel: no Runner.Listener of this service was found), so nothing proves it: restart the service` }
+  const wrong = own.find((process) => process.nice !== directiveNumber(limit))
+  if (wrong === undefined) return undefined
+  return {
+    ...base,
+    found: `${wrong.nice === null ? NOT_READ : wrong.nice} (kernel: the running Runner.Listener of the service, which started before the limits were written): restart the service`
+  }
+}
+
 /** Whether the drop-in a machine holds says what the commitment says: every directive present, with its value. */
 function dropInState(expected: readonly SystemLimit[], held: Map<string, string> | undefined): VerifiedUnit['dropIn'] {
   if (held === undefined || held.size === 0) return 'absent'
@@ -391,6 +484,8 @@ export interface Observed {
   shown: ShownUnit[] | null
   kernel: KernelUnit[] | null
   dropIns: Map<string, Map<string, string>>
+  /** The `Runner.Listener` processes (`null`: not read). */
+  listeners: ListenerProcess[] | null
 }
 
 /** What the session said, as typed values. */
@@ -403,15 +498,17 @@ export function observe(frames: readonly Frame[]): Observed {
     installed: parseUnits(frameOf(frames, 'units')),
     shown: parseShow(frameOf(frames, 'show')),
     kernel: parseCgroup(frameOf(frames, 'cgroup')),
-    dropIns: parseDropIns(frameOf(frames, 'drop-ins'))
+    dropIns: parseDropIns(frameOf(frames, 'drop-ins')),
+    listeners: parseListeners(frameOf(frames, 'listener'))
   }
 }
 
 /**
- * The comparison: pure, so that a spec drives every case with typed readings. The services of the label are the ones whose runner name is the label, from the unit
- * files and from what systemd has loaded; each must be in effect for the machine to be. No service of the label is a difference, never a pass.
+ * The comparison: pure, so that a spec drives every case with typed readings. The one service that is verified is `unit`, by its exact name, from the unit files and
+ * from what systemd has loaded; it must be in effect for the machine to be. A machine that does not have it is a difference, never a pass, whatever other runner
+ * services it has: one of the same label that belongs to another repository is listed as information (`homonyms`), and nothing is said of its limits.
  */
-export function compareLimits(label: string, expected: readonly SystemLimit[], seen: Observed): VerifyReport {
+export function compareLimits(label: string, unit: string, expected: readonly SystemLimit[], seen: Observed): VerifyReport {
   const differences: Difference[] = []
   if (seen.cgroup2 !== true) {
     differences.push({
@@ -420,18 +517,30 @@ export function compareLimits(label: string, expected: readonly SystemLimit[], s
       found: seen.cgroup2 === false ? 'it is not used on this machine' : NOT_READ
     })
   }
-  const names = new Set<string>()
-  for (const name of [...(seen.installed ?? []), ...(seen.shown ?? []).map((entry) => entry.unit)]) if (runnerNameOf(name) === label) names.add(name)
-  if (names.size === 0) {
-    const others = new Set([...(seen.installed ?? []), ...(seen.shown ?? []).map((entry) => entry.unit)]).size
+  const known = new Set([...(seen.installed ?? []), ...(seen.shown ?? []).map((entry) => entry.unit)])
+  const present = known.has(unit)
+  const homonyms = [...known].filter((name) => name !== unit && runnerNameOf(name) === label).sort()
+  if (!present) {
     differences.push({
       id: 'service',
-      expected: `a service of a runner named ${label}, installed and running`,
-      found: seen.installed === null && seen.shown === null ? NOT_READ : `none installed (${others} other runner service${others === 1 ? '' : 's'} found)`
+      expected: `the service ${unit}, installed and running`,
+      found: seen.installed === null && seen.shown === null ? NOT_READ : `none installed (${known.size} other runner service${known.size === 1 ? '' : 's'} found)`
+    })
+  }
+  // a runner started by hand is in the cgroup of no service, so no limit of a service holds it
+  const outside = seen.listeners?.filter((process) => process.unit === null) ?? []
+  if (seen.listeners === null || outside.length > 0) {
+    differences.push({
+      id: 'listener',
+      expected: 'every runner process runs inside the service of a runner, which is what the limits hold',
+      found:
+        seen.listeners === null
+          ? NOT_READ
+          : `${outside.length} Runner.Listener process${outside.length === 1 ? '' : 'es'} outside every runner service (process ${outside.map((process) => process.pid).join(', ')}): a runner started by hand is held by none of these limits, so stop it and run the runner only as a service`
     })
   }
   const units: VerifiedUnit[] = []
-  for (const unit of [...names].sort()) {
+  if (present) {
     const shown = seen.shown?.find((entry) => entry.unit === unit)
     const kernel = seen.kernel?.find((entry) => entry.unit === unit)
     const dropIn = dropInState(expected, seen.dropIns.get(unit))
@@ -444,17 +553,10 @@ export function compareLimits(label: string, expected: readonly SystemLimit[], s
         found: `not loaded: it has not been started since the machine booted, or systemd does not know it (the limits file on the machine is ${dropIn === 'matches' ? 'as the commitment says' : dropIn === 'differs' ? 'not what the commitment says' : 'absent'})`
       })
     } else {
-      if (shown.load !== 'loaded') found.push({ id: 'service', unit, expected: 'loaded', found: shown.load === undefined ? NOT_READ : shown.load })
-      if (shown.active !== 'active' || shown.sub !== 'running') {
-        found.push({
-          id: 'service',
-          unit,
-          expected: 'running, because limits are applied to a service that runs',
-          found: `${shown.active ?? NOT_READ}${shown.sub === undefined ? '' : ` (${shown.sub})`}, so it takes no job: start it with sudo ./svc.sh start`
-        })
-      }
+      // what systemd holds is read first: a service that does not run and holds no limit must not be told to start before the limits are in place
+      const gap: Difference[] = []
       if (shown.needDaemonReload !== false) {
-        found.push({
+        gap.push({
           id: 'reload',
           unit,
           expected: 'what systemd holds is what is written on the machine',
@@ -463,12 +565,31 @@ export function compareLimits(label: string, expected: readonly SystemLimit[], s
       }
       for (const limit of expected) {
         const difference = compareShown(limit, shown)
-        if (difference !== undefined) found.push(difference)
+        if (difference !== undefined) gap.push(difference)
       }
-      // the kernel's own files exist for a running service only
+      if (shown.load !== 'loaded') found.push({ id: 'service', unit, expected: 'loaded', found: shown.load === undefined ? NOT_READ : shown.load })
+      if (shown.active !== 'active' || shown.sub !== 'running') {
+        // a service that ended in the oom-kill state says what happened: a job passed the memory cap, the kernel killed a process of it, and systemd (OOMPolicy=stop, the
+        // default) stopped the whole service, which takes no job until it is started again
+        const killed = shown.result === 'oom-kill' ? 'a job passed the memory cap and the kernel killed it (Result=oom-kill), and the service stopped with it; ' : ''
+        found.push({
+          id: 'service',
+          unit,
+          expected: 'running, because limits are applied to a service that runs',
+          found: `${shown.active ?? NOT_READ}${shown.sub === undefined ? '' : ` (${shown.sub})`}, so it takes no job: ${killed}${
+            gap.length > 0
+              ? 'it is not limited yet, so put the limits in place first (the steps below), and start it after them, never before'
+              : shown.result === 'oom-kill'
+                ? 'start it again with sudo ./svc.sh start'
+                : 'start it with sudo ./svc.sh start'
+          }`
+        })
+      }
+      found.push(...gap)
+      // the kernel's own files exist for a running service only; the niceness is read from its process, because systemd applies it when the service starts
       if (shown.active === 'active') {
         for (const limit of expected) {
-          const difference = compareKernel(limit, kernel, unit)
+          const difference = limit.key === 'Nice' ? compareNiceProcess(limit, unit, seen.listeners) : compareKernel(limit, kernel, unit)
           if (difference !== undefined) found.push(difference)
         }
       }
@@ -480,7 +601,7 @@ export function compareLimits(label: string, expected: readonly SystemLimit[], s
       differences: found
     })
   }
-  return { label, expected: [...expected], systemd: seen.systemd, units, differences: [...differences, ...units.flatMap((unit) => unit.differences)] }
+  return { label, unit, expected: [...expected], systemd: seen.systemd, units, homonyms, differences: [...differences, ...units.flatMap((entry) => entry.differences)] }
 }
 
 /**
@@ -498,6 +619,6 @@ export async function verifyMachine(options: VerifyOptions): Promise<VerifyOutco
   if (identity === null) return { status: 'unreachable', failure: failureOf(result) }
   if (identity.system !== 'linux') return { status: 'unsupported', system: identity.system }
   if (result.timedOut || result.truncated || frames.some((frame) => !frame.complete) || frames.length < 2) return { status: 'interrupted' }
-  const report = compareLimits(options.label, options.expected, observe(frames))
+  const report = compareLimits(options.label, options.unit, options.expected, observe(frames))
   return { status: report.differences.length === 0 ? 'in-effect' : 'differs', report }
 }
