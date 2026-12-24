@@ -334,7 +334,8 @@ qui lui manque, et un ticket n'est créé que si aucun ne les liste.
 | `--dry-run`     | Dit ce qui serait créé ou modifié, et n'écrit rien                                                 | -                 |
 | `--json`        | Affiche la réponse versionnée en un seul document JSON                                             | -                 |
 
-Elle écrit des tickets : le harness ne l'autorise donc pas sans demander, comme il le fait pour les commandes qui ne font que lire.
+Elle écrit des tickets : le harness ne l'autorise donc pas sans demander, comme il le fait pour les commandes qui ne font que lire. `sf security classify` en est une : elle lit le rapport d'un
+lancement et le diff de la pull request, n'écrit ni ticket, ni fichier, ni commentaire, et le harness l'autorise comme `sf security status`.
 
 ### Ce qu'elle fait
 
@@ -342,20 +343,29 @@ Elle écrit des tickets : le harness ne l'autorise donc pas sans demander, comme
    plus loin : pour tout autre verdict la réponse est `not-shared`, et l'outil de tickets n'est interrogé sur rien.
 2. Elle demande à l'adaptateur de l'outil de tickets du projet ce qu'il implémente (`capabilities --json`, qui est local). Un outil qui ne déclare pas toutes les commandes dont le flux a besoin ne
    crée rien : la réponse est `unsupported`, elle nomme les commandes qui manquent et liste les avis, pour qu'ils soient déposés à la main.
-3. Elle cherche, par l'adaptateur, les tickets dont le corps contient la ligne de marqueur de l'un des avis. L'adaptateur lit lui-même la liste des issues, des plus récentes aux plus anciennes et dans
-   tous les états, et non l'index de recherche : l'index a quelques secondes de retard sur une création, et deux lancements ne verraient chacun rien. La liste est lue jusqu'au bout, ou la commande
-   s'arrête (`search-incomplete`) : le ticket cherché pourrait être dans le reste.
-4. Quand un ticket **ouvert** liste l'un des avis, ce ticket est le bon. S'il y en a plusieurs, c'est le plus ancien, et les autres sont laissés tels quels. Ce qui lui manque est ajouté : les avis
-   (une ligne du tableau et une ligne de marqueur chacun) et la pull request, dans la liste des pull requests bloquées. Un ticket auquel il ne manque rien n'est pas écrit du tout. Le ticket est relu
-   après l'écriture, et réécrit par-dessus une modification concurrente qui a pris sa place.
-5. Quand aucun ne les liste, elle crée **un bug** : par `workflow-cli.sh create-ticket`, donc les règles de création des tickets s'appliquent comme à tout ticket, avec `--complexity bug` (la règle par
-   défaut du projet dispense un bug de page SRS, donc aucune échappatoire n'est utilisée, et aucune de celles que l'environnement pourrait porter n'atteint les scripts), dans le jalon en préparation
-   (le jalon actif de la ligne de travail ; le ticket n'en a pas quand le projet n'en a pas, et la réponse le dit). Un ticket **fermé** qui listait un avis n'est jamais rouvert : le nouveau ticket le
-   lie, sous « Earlier tickets ».
+3. Elle cherche, par l'adaptateur, les tickets **ouverts** dont le corps contient la ligne de marqueur de l'un des avis. L'adaptateur lit lui-même la liste des issues, des plus récentes aux plus
+   anciennes, et non l'index de recherche : l'index a quelques secondes de retard sur une création, et deux lancements ne verraient chacun rien. La liste est lue jusqu'au bout, ou la commande s'arrête
+   (`search-incomplete`) : le ticket cherché pourrait être dans le reste. Les tickets fermés ne sont pas lus ici, et ne le sont jamais quand un ticket ouvert est trouvé.
+4. Quand un ticket **ouvert** liste l'un des avis, ce ticket est le bon. S'il y en a plusieurs, c'est le plus ancien, et les autres sont laissés tels quels (une exception, à l'étape 6). Le ticket est
+   relu juste avant chaque écriture, et ce qui lui manque est fusionné dans **ce** corps, et non dans la copie que la recherche a renvoyée minutes plus tôt : ce qu'une personne a tapé entre-temps
+   reste. Ce qui lui manque est ajouté : les avis (une ligne du tableau et une ligne de marqueur chacun) et la pull request, dans la liste des pull requests bloquées. Un ticket auquel il ne manque
+   rien n'est pas écrit du tout. Avant d'écrire, la commande vérifie de nouveau que le ticket est toujours ouvert, toujours cru et liste toujours un avis ; sinon elle cherche encore une fois, et un
+   ticket qui a de nouveau disparu est un échec (`write-failed`). Après l'écriture le ticket est relu, puis une fois de plus deux secondes après, et réécrit par-dessus une modification concurrente qui
+   a pris sa place ; un avertissement dit quand un texte d'une personne n'y est plus.
+5. Quand aucun ne les liste, elle lit les tickets **fermés** qui listaient un avis : un ticket fermé n'est jamais rouvert, et le nouveau ticket le lie, sous « Earlier tickets » (quand ils ne peuvent
+   pas être lus jusqu'au bout, le ticket est créé sans ses liens, et un avertissement le dit). Elle lit le jalon en préparation : un jalon qui ne peut pas être lu n'est pas un projet qui n'en a pas,
+   et la commande refuse (`milestone-unreadable`) au lieu de créer un ticket qui n'atterrit dans aucun. Puis elle crée **un bug** : par `workflow-cli.sh create-ticket`, donc les règles de création des
+   tickets s'appliquent comme à tout ticket, avec `--complexity bug` (la règle par défaut du projet dispense un bug de page SRS, donc aucune échappatoire n'est utilisée, et aucune de celles que
+   l'environnement pourrait porter n'atteint les scripts), dans ce jalon (le jalon actif de la ligne de travail ; le ticket n'en a pas quand le projet n'en a pas, et la réponse le dit). Un projet dont
+   la porte des tickets ne dispense pas un bug est refusé (`ticket-gate`) : la réponse nomme `sf srs ticket-gate status`, la porte est celle du développeur, et relancer la commande ne change rien.
+   Quand la création a été coupée avant de dire si l'issue existe, la commande cherche le ticket de son propre compte avant de répondre, et dit que le ticket peut exister quand la recherche ne le
+   renvoie pas.
 6. Un lancement qui a créé un ticket cherche de nouveau, jusqu'à ce que la recherche renvoie le ticket qu'il a créé (toutes les 2 secondes, 30 secondes au plus). Un lancement concurrent a pu en créer
-   un autre : parmi les tickets ouverts qui listent les avis, le plus ancien reste (par date de création, puis par numéro). Quand ce n'est pas le ticket de ce lancement, il ajoute son contenu au plus
-   ancien, puis ferme **son propre** ticket comme doublon de celui-ci, avec un commentaire. Un ticket que ce lancement n'a pas créé n'est jamais fermé. Quand le ticket n'est pas renvoyé en 30
-   secondes, la réponse le dit et le ticket reste : rien n'est deviné.
+   un autre : parmi les tickets ouverts qui listent les avis, le plus ancien reste (par date de création, puis par numéro). Quand ce n'est pas le ticket de ce lancement, il relit son propre ticket,
+   ajoute tout ce qu'il contient (ce qu'un lancement concurrent y a ajouté entre-temps aussi) au plus ancien, puis ferme **son propre** ticket comme doublon de celui-ci, avec un commentaire. Un `gh`
+   qui n'a pas `--duplicate-of` le ferme avec le commentaire et comme non planifié, et un avertissement le dit. Quand la fermeture échoue, la réponse est le ticket plus ancien, `others` nomme celui
+   qui reste ouvert et un avertissement dit qu'il n'a pas pu être fermé ; le lancement suivant termine le travail pour un ticket que **cette commande** a créé (un ticket du compte qu'elle utilise,
+   avec un seul bloc généré) et ne ferme jamais un autre ticket. Quand le ticket n'est pas renvoyé en 30 secondes, la réponse le dit et le ticket reste : rien n'est deviné.
 
 ### Le ticket
 
@@ -372,12 +382,24 @@ réécrit. Le texte généré est en anglais, comme tout ticket de ce projet (`B
 Un avis est reconnu par son identifiant, exactement : `GHSA-1` n'est pas `GHSA-12`. Un ticket contient 200 avis au plus ; au-delà, ou avec un corps plus grand que GitHub n'en accepte, la réponse est
 `refused` et rien n'est écrit.
 
+Le bloc est celui qu'une personne laisse. Un marqueur de fin ferme le marqueur de début le plus proche avant lui, jamais un marqueur de début situé de l'autre côté d'un autre : un marqueur de début
+dont une personne a retiré la fin est du texte simple, et le texte qui le suit n'est jamais réécrit ; un marqueur dans un bloc de code délimité est une citation, et n'ouvre, ne ferme ni ne liste rien.
+Un corps qui contient plus d'un bloc est refusé (`ambiguous-block`) : on ne peut pas dire lequel est celui du ticket, donc rien n'est écrit. Quand un bloc est écrit après un corps qui se termine dans
+un bloc de code, ce bloc de code est fermé d'abord.
+
 ### Quels tickets comptent
 
-Une ligne de marqueur est du texte que n'importe qui peut taper dans une issue d'un dépôt public. Un ticket ne compte comme le ticket d'un blocage que si son auteur peut écrire dans le dépôt (`OWNER`,
-`MEMBER` ou `COLLABORATOR`). Les tickets de tout autre qui portent un marqueur de l'un des avis sont listés dans `ignored` et ne servent à rien : ils ne sont pas réutilisés, n'empêchent pas la
-création d'un ticket, ne sont pas liés, et ne sont jamais le ticket précédent qui ferme celui de ce lancement. Un ticket créé par un compte d'automatisation, que GitHub ne déclare pas comme
-collaborateur, n'est pas cru non plus : le côté sûr.
+Une ligne de marqueur est du texte que n'importe qui peut taper dans une issue d'un dépôt public : deux choses doivent donc être vraies. D'abord, le marqueur ne compte que **dans un bloc généré** :
+une ligne de marqueur collée dans un ticket qui parle d'autre chose (un exemple de documentation, une citation) n'en fait pas le ticket d'un blocage, et ce ticket n'est jamais réécrit. Ensuite, son
+auteur doit pouvoir écrire dans le dépôt : `OWNER`, `MEMBER` ou `COLLABORATOR`. Une association ne prouve pas l'accès en écriture, puisqu'un membre d'une organisation ou un collaborateur peut n'avoir
+que la lecture. Quand l'adaptateur a pu lire la permission de l'auteur, c'est donc elle qui décide (`admin`, `maintain` et `write` comptent, `triage`, `read` et `none` non, et elle ne peut jamais
+faire d'un inconnu un mainteneur) ; quand il n'a pas pu, l'association est ce qu'on sait, et elle reste la règle.
+
+L'adaptateur écarte les tickets de tout autre avant qu'aucune limite ne s'applique : ils sont comptés et listés par numéro et par auteur, jamais transportés, pour que quelques centaines d'issues
+écrites par des inconnus ne cachent pas le ticket cherché, ni n'arrêtent la commande. Ils sont listés dans `ignored` et ne servent à rien : ils ne sont pas réutilisés, n'empêchent pas la création d'un
+ticket, ne sont pas liés, et ne sont jamais le ticket précédent qui ferme celui de ce lancement. L'unique exception est un ticket du compte que la commande utilise, qui est gardé entier : quand le
+dépôt ne croit pas ce compte (un compte d'automatisation que GitHub ne déclare pas comme collaborateur), le ticket qu'il a créé ne serait jamais retrouvé, et chaque pull request en créerait un de
+plus. La commande avertit après une création que le lancement suivant ne retrouvera pas le ticket, et refuse avant d'en créer un autre (`untrusted-account`).
 
 Ce que dit un rapport n'est pas fiable non plus. L'identifiant d'un avis doit être celui d'un avis (lettres, chiffres, `.`, `_`, `:` et `-`, 64 caractères au plus, sans `--`), sinon le lancement
 entier est refusé (`invalid-advisory`) et rien n'est créé. C'est le seul texte du rapport qui atteint un titre ou un marqueur. Un paquet, une version, une surface et un emplacement sont nettoyés comme
@@ -394,31 +416,39 @@ d'un rapport n'agit dans le ticket.
 | `would-reuse`  | `0`    | `--dry-run` : ce que ferait `reused`                                                                                                             |
 | `not-shared`   | `0`    | Le check n'est pas un blocage partagé (`own`, `not-scan`, `not-classified`) : il n'y a rien à déposer, et `reason` dit pourquoi                  |
 | `unsupported`  | `2`    | L'outil de tickets ne peut pas le faire : rien n'a été créé, `missing` dit quelles commandes, `advisories` liste ce qu'il faut déposer à la main |
-| `refused`      | `2`    | Une règle de la commande dit non : rien n'a été créé ni modifié                                                                                  |
-| `failed`       | `1`    | Un appel à l'outil de tickets a échoué : ce qui a été fait avant est dans la réponse                                                             |
+| `refused`      | `2`    | Une règle de la commande dit non : rien n'a été créé, et le message dit quand un ticket a été écrit avant que la règle s'applique                |
+| `failed`       | `1`    | Un appel à l'outil de tickets a échoué : le message dit quel ticket a été créé ou écrit avant                                                    |
 
-| `reason`                | Résultat      | Pourquoi                                                                                                                                   |
-| ----------------------- | ------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
-| `no-ticket-tool`        | `unsupported` | Le projet n'a pas d'outil de tickets (`workflow.tool`), ou `none`                                                                          |
-| `adapter-not-installed` | `unsupported` | L'adaptateur de l'outil de tickets, ou le script de workflow qui applique les règles de création, n'est pas installé : lancez `sf update`  |
-| `no-contract`           | `unsupported` | L'adaptateur ne déclare aucun contrat : il n'a pas de commande `capabilities`                                                              |
-| `adapter-unreadable`    | `unsupported` | L'adaptateur déclare un contrat que cette commande ne sait pas lire                                                                        |
-| `missing-capability`    | `unsupported` | L'adaptateur ne déclare pas `find-or-create`, ou une commande de tickets que le flux envoie                                                |
-| `search-incomplete`     | `refused`     | L'outil de tickets liste plus de tickets que la commande n'en lit (quarante pages de cent) : le ticket cherché pourrait être dans le reste |
-| `invalid-advisory`      | `refused`     | Un avis du rapport a un identifiant qui n'est pas celui d'un avis                                                                          |
-| `too-many-advisories`   | `refused`     | Plus d'avis qu'un ticket n'en contient (200), ou un corps qui serait trop grand                                                            |
-| `ticket-full`           | `refused`     | Le ticket à réutiliser ne peut pas contenir ce que ce lancement y ajouterait                                                               |
-| `search-failed`         | `failed`      | L'outil de tickets n'a pas pu être interrogé                                                                                               |
-| `create-failed`         | `failed`      | Le ticket n'a pas pu être créé : les règles de création ou l'outil l'ont refusé                                                            |
-| `write-failed`          | `failed`      | Un ticket n'a pas pu être mis à jour ou fermé, ou ne contenait pas ce qui a été écrit après trois essais                                   |
+| `reason`                | Résultat      | Pourquoi                                                                                                                                                  |
+| ----------------------- | ------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `no-ticket-tool`        | `unsupported` | Le projet n'a pas d'outil de tickets (`workflow.tool`), ou `none`                                                                                         |
+| `adapter-not-installed` | `unsupported` | L'adaptateur de l'outil de tickets, ou le script de workflow qui applique les règles de création, n'est pas installé : lancez `sf update`                 |
+| `no-contract`           | `unsupported` | L'adaptateur ne déclare aucun contrat : il n'a pas de commande `capabilities`                                                                             |
+| `adapter-unreadable`    | `unsupported` | L'adaptateur déclare un contrat que cette commande ne sait pas lire                                                                                       |
+| `missing-capability`    | `unsupported` | L'adaptateur ne déclare pas `find-or-create`, ou une commande de tickets que le flux envoie                                                               |
+| `search-incomplete`     | `refused`     | L'outil de tickets liste plus de tickets ouverts que la commande n'en lit (quarante pages de cent) : le ticket cherché pourrait être dans le reste        |
+| `invalid-advisory`      | `refused`     | Un avis du rapport a un identifiant qui n'est pas celui d'un avis                                                                                         |
+| `too-many-advisories`   | `refused`     | Plus d'avis qu'un ticket n'en contient (200), ou un corps qui serait trop grand                                                                           |
+| `ticket-full`           | `refused`     | Le ticket à réutiliser ne peut pas contenir ce que ce lancement y ajouterait                                                                              |
+| `ambiguous-block`       | `refused`     | Le ticket à réutiliser contient plus d'un bloc généré : on ne peut pas dire lequel est celui du ticket                                                    |
+| `untrusted-account`     | `refused`     | Un ticket que le compte de la commande a créé pour ces avis existe, et le dépôt ne croit pas son auteur                                                   |
+| `ticket-gate`           | `refused`     | Les règles de création ont refusé le bug (la porte des tickets SRS) : le développeur décide, et relancer ne change rien                                   |
+| `milestone-unreadable`  | `refused`     | Le jalon en préparation n'a pas pu être lu : ce n'est pas un projet qui n'en a pas, donc aucun ticket n'est créé                                          |
+| `search-failed`         | `failed`      | L'outil de tickets n'a pas pu être interrogé, ou un ticket n'a pas pu être lu                                                                             |
+| `create-failed`         | `failed`      | Le ticket n'a pas pu être créé, ou sa création n'a pas répondu et la recherche ne le renvoie pas : il peut exister (le message le dit)                    |
+| `write-failed`          | `failed`      | Un ticket n'a pas pu être mis à jour ou fermé, ne contenait pas ce qui a été écrit après trois essais, ou a été fermé pendant que ce lancement y écrivait |
 
 Pour `not-shared`, `reason` est celle de `sf security classify`, ou `own`.
 
 ### L'outil de tickets
 
 La recherche et le marqueur passent par l'adaptateur de l'outil de tickets, comme une capacité optionnelle que `capabilities --json` déclare : `find-or-create`, avec deux commandes, `find-tickets`
-(les tickets dont le corps contient un texte, ou un ticket lu à neuf) et `close-duplicate`. La commande a aussi besoin des commandes de la capacité `ticket` : `create-ticket`, `edit-ticket` et
-`comment`.
+(les tickets dont le corps contient un texte, dans l'état demandé : `--state open`, `closed` ou `all`, ou un ticket lu à neuf) et `close-duplicate`. La commande a aussi besoin des commandes de la
+capacité `ticket` : `create-ticket`, `edit-ticket` et `comment`.
+
+`find-tickets` répond le compte qu'il utilise, les tickets des auteurs que le dépôt croit (avec l'auteur, l'association et la permission de chacun) et, pour les autres, seulement un compte et une
+courte liste de numéros et d'auteurs. Rien d'une issue n'est jamais passé à une commande comme argument : un corps de n'importe quelle taille, ou des centaines d'issues, ne peuvent donc pas l'arrêter.
+`close-duplicate` ferme un ticket comme doublon d'un autre ; un `gh` plus ancien que `--duplicate-of` reçoit un commentaire et une fermeture comme non planifié, et dit de quelle façon il a fermé.
 
 | Outil de tickets     | Ce qu'il fait                                                                                                                                     |
 | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -444,8 +474,8 @@ toujours là, dans cet ordre. La sortie lisible est les mêmes faits sur quelque
 | `milestone`             | Le jalon dans lequel un ticket créé a été mis ; `null` quand il n'a pas été créé, ou que le projet n'en prépare aucun                            |
 | `added`                 | `{ advisories, pullRequest }` : les identifiants que ce lancement a ajoutés au ticket, et s'il a ajouté la pull request à sa liste               |
 | `linked`                | Les tickets fermés que le ticket créé lie, du plus récent au plus ancien, aucun rouvert                                                          |
-| `duplicate`             | `{ closed, of }` quand ce lancement a fermé son propre ticket comme doublon d'un plus ancien, sinon `null`                                       |
-| `others`                | Les autres tickets ouverts d'un mainteneur qui listent l'un des avis : non touchés                                                               |
+| `duplicate`             | `{ closed, of }` quand ce lancement a fermé un ticket à lui comme doublon d'un plus ancien, sinon `null`                                         |
+| `others`                | Les autres tickets ouverts d'un mainteneur qui listent l'un des avis : non touchés, mais un doublon que cette commande n'a pas pu fermer         |
 | `ignored`               | `{ ticket, reason }` des tickets qui portent un marqueur et dont l'auteur ne peut pas écrire dans le dépôt (`author-not-maintainer`)             |
 | `advisories`            | Les avis partagés : `id`, `package`, `version`, `fixedVersion`, `surface` et `location` de chacun                                                |
 | `missing`               | Les commandes qui manquent à l'outil de tickets, pour `unsupported`                                                                              |
@@ -493,7 +523,7 @@ Chaque mot venu du rapport, du diff ou du check arrive dans la sortie avec chaqu
 | ---- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `0`  | Une réponse a été donnée : un ticket a été créé ou réutilisé (ou le serait, avec `--dry-run`), ou le check n'est pas un blocage partagé                                                                    |
 | `1`  | La commande est inutilisable (pas de `.saasfoundry.json`, un `--pr` qui n'est pas le numéro d'une pull request, un `--check` vide ou de plus de 500 caractères), ou un appel à l'outil de tickets a échoué |
-| `2`  | L'outil de tickets ne peut pas le faire, ou une règle dit non : `unsupported` et `refused`. Rien n'a été créé ni modifié                                                                                   |
+| `2`  | L'outil de tickets ne peut pas le faire, ou une règle dit non : `unsupported` et `refused`. Rien n'a été créé ; le message dit quand un ticket a été écrit avant que la règle s'applique                   |
 
 Avec `--json`, une commande inutilisable affiche une ligne, `{ "securityTicketVersion": 1, "error": "<ce qui ne va pas>" }`, et sort avec 1 ; un lecteur la distingue d'une réponse par la clé `error`.
 Sans `--json`, elle affiche `Error: <ce qui ne va pas>` sur la sortie d'erreur.

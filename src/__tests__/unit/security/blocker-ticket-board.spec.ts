@@ -68,7 +68,10 @@ case "$1 $2" in
     case "$*" in *"--body-file -"*) cat > '${dir}/edit-stdin.md' ;; esac
     [ -n "$EDIT_FAILS" ] && exit 1
     exit 0 ;;
-  "issue close") [ -n "$CLOSE_FAILS" ] && exit 1; exit 0 ;;
+  "issue close")
+    case "$*" in *--duplicate-of*) [ -n "$OLD_GH" ] && { echo "unknown flag: --duplicate-of" >&2; exit 1; } ;; esac
+    [ -n "$CLOSE_FAILS" ] && exit 1
+    exit 0 ;;
   "api graphql") echo '{"data":{"repository":{"issue":{"title":"T","state":"OPEN","projectItems":{"nodes":[]}}}}}' ;;
   "api repos/FakeOrg/FakeRepo/milestones?state=all&per_page=100") if [ -n "$NO_MILESTONE" ]; then echo '[]'; else echo '[{"number":3,"title":"v1.6.0"}]'; fi ;;
   "api repos/FakeOrg/FakeRepo/issues/12")
@@ -76,8 +79,12 @@ case "$1 $2" in
       *PATCH*) echo "12 3" ;;
       *) cat '${dir}/fixtures/issue-12.json' 2>/dev/null || { echo "gh: Not Found (HTTP 404)" >&2; exit 1; } ;;
     esac ;;
-  "api repos/FakeOrg/FakeRepo/issues?state=all&sort=created&direction=desc&per_page=100&page=1") cat '${dir}/fixtures/page-1.json' 2>/dev/null || echo '[]' ;;
-  "api repos/FakeOrg/FakeRepo/issues?state=all&sort=created&direction=desc&per_page=100&since="*) cat '${dir}/fixtures/page-1.json' 2>/dev/null || echo '[]' ;;
+  "api repos/FakeOrg/FakeRepo/issues?"*)
+    # filtered by the state asked for, as the forge does it
+    state=all
+    [[ "$2" =~ state=([a-z]+) ]] && state=\${BASH_REMATCH[1]}
+    if [ -f '${dir}/fixtures/page-1.json' ]; then jq -c --arg state "$state" '[ .[] | select($state == "all" or .state == $state) ]' '${dir}/fixtures/page-1.json'; else echo '[]'; fi ;;
+  "api user") if [ -f '${dir}/fixtures/user.json' ]; then cat '${dir}/fixtures/user.json'; else echo '{"login":"dev-account"}'; fi ;;
   *)
     case "$2" in
       "repos/FakeOrg/FakeRepo/issues/"*) echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;;
@@ -194,12 +201,27 @@ describe('the ticket tool of a project, through its scripts (#1523)', () => {
       )
       const found = await box.board().find({ contains: 'sf-security-advisory:' })
       expect(found.complete).toBe(true)
-      expect(found.tickets.map((ticket) => [ticket.number, ticket.open, ticket.association])).toEqual([
-        [14, true, 'NONE'],
-        [12, false, 'MEMBER']
-      ])
-      expect(found.tickets[1].stateReason).toBe('completed')
+      // the adapter drops the ticket of an author the repository does not believe, and says only that it did
+      expect(found.tickets.map((ticket) => [ticket.number, ticket.open, ticket.association])).toEqual([[12, false, 'MEMBER']])
+      expect(found.ignored).toEqual([{ number: 14, author: null }])
+      expect(found.ignoredTotal).toBe(1)
+      expect(found.viewer).toBe('dev-account')
+      expect(found.tickets[0].stateReason).toBe('completed')
       expect(found.tickets[0].createdAt).toBe(Date.parse('2026-12-23T05:17:00Z'))
+    })
+
+    it('asks for the open tickets alone, or the closed ones alone, when it is told to', async () => {
+      writeFileSync(path.join(box.dir, 'fixtures', 'page-1.json'), JSON.stringify([restIssue(14, MARKER), restIssue(12, MARKER, { state: 'closed', state_reason: 'completed' })]))
+      expect((await box.board().find({ contains: 'sf-security-advisory:', state: 'open' })).tickets.map((ticket) => ticket.number)).toEqual([14])
+      expect((await box.board().find({ contains: 'sf-security-advisory:', state: 'closed' })).tickets.map((ticket) => ticket.number)).toEqual([12])
+      expect(box.calls().some((call) => call.includes('issues?state=open&'))).toBe(true)
+      expect(box.calls().some((call) => call.includes('issues?state=closed&'))).toBe(true)
+    })
+
+    it('carries the author and the permission of each ticket it keeps', async () => {
+      writeFileSync(path.join(box.dir, 'fixtures', 'page-1.json'), JSON.stringify([restIssue(14, MARKER, { user: { login: 'maintainer' } })]))
+      const found = await box.board().find({ contains: 'sf-security-advisory:' })
+      expect(found.tickets[0]).toMatchObject({ number: 14, author: 'maintainer', permission: null })
     })
 
     it('asks only for what was updated since a time when it is given one', async () => {
@@ -266,15 +288,34 @@ describe('the ticket tool of a project, through its scripts (#1523)', () => {
 
     it('fails when the issue cannot be created, and says no ticket exists', async () => {
       box.setEnv({ CREATE_FAILS: '1' })
-      await expect(box.board().create({ title: 'T', body: MARKER, milestone: null })).rejects.toMatchObject({ kind: 'create' })
+      await expect(box.board().create({ title: 'T', body: MARKER, milestone: null })).rejects.toMatchObject({ kind: 'create', detail: { uncertain: false } })
     })
 
     it('fails, creating nothing, when the project does not exempt a bug from the SRS page: the rule is the project, and no hatch is used', async () => {
       box.cleanup()
       box = sandbox({ tools: { srs: { enabled: true, backend: 'notion', ticketGate: { exempt: [] } } } })
-      await expect(box.board().create({ title: 'T', body: MARKER, milestone: null })).rejects.toMatchObject({ kind: 'create' })
+      // exit 2 of the creation rules is the project saying no: the error says so, and that running it again changes nothing
+      await expect(box.board().create({ title: 'T', body: MARKER, milestone: null })).rejects.toMatchObject({ kind: 'create', detail: { rules: true } })
       expect(box.calls().some((call) => call.startsWith('issue create'))).toBe(false)
       expect(box.calls().join('\n')).not.toContain('bypass')
+    })
+
+    describe('what the error of a creation says about the ticket (M3)', () => {
+      const workflowScript = (dir: string): string => path.join(dir, '.claude', 'skills', 'sf-workflow', 'workflow-cli.sh')
+
+      it.each([
+        ['a script cut by a signal, which never said whether the issue exists', 'kill -9 $$', { uncertain: true }],
+        ['a script that exits with a refusal and no number', 'echo refused >&2; exit 1', { uncertain: false }],
+        ['a script that exits with the code of the creation rules', 'exit 2', { rules: true }]
+      ])('says, for %s, what it is', async (_what, script, detail) => {
+        writeFileSync(workflowScript(box.dir), `#!/bin/bash\n${script}\n`)
+        await expect(box.board().create({ title: 'T', body: MARKER, milestone: null })).rejects.toMatchObject({ kind: 'create', detail })
+      })
+
+      it('takes a script that created the ticket and then failed for a ticket that exists', async () => {
+        writeFileSync(workflowScript(box.dir), '#!/bin/bash\necho "Ticket #12 created"\nexit 1\n')
+        expect(await box.board().create({ title: 'T', body: MARKER, milestone: null })).toEqual({ ticket: 12, complete: false })
+      })
     })
   })
 
@@ -291,9 +332,16 @@ describe('the ticket tool of a project, through its scripts (#1523)', () => {
       await expect(box.board().edit(12, MARKER)).rejects.toMatchObject({ kind: 'write' })
     })
 
-    it('closes a ticket as a duplicate of another, with its comment', async () => {
-      await box.board().closeDuplicate(13, 12, 'Closed as a duplicate of #12.')
+    it('closes a ticket as a duplicate of another, with its comment, and says it did', async () => {
+      expect(await box.board().closeDuplicate(13, 12, 'Closed as a duplicate of #12.')).toBe('duplicate')
       expect(box.calls()).toContain('issue close 13 --duplicate-of 12 --comment Closed as a duplicate of #12.')
+    })
+
+    it('says it closed the ticket as not planned, with a comment, when the gh has no --duplicate-of (M1)', async () => {
+      box.setEnv({ OLD_GH: '1' })
+      expect(await box.board().closeDuplicate(13, 12, 'Closed as a duplicate of #12.')).toBe('not-planned')
+      expect(box.calls()).toContain('issue comment 13 --body Closed as a duplicate of #12.')
+      expect(box.calls()).toContain('issue close 13 --reason not planned')
     })
 
     it('fails when the close is refused', async () => {

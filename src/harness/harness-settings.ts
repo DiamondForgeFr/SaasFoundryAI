@@ -91,6 +91,11 @@ export const HARNESS_ALLOWED_COMMANDS: readonly string[] = [
   'Bash(sf security status *)',
   'Bash(sf security scan status)',
   'Bash(sf security scan status *)',
+  // Classifying the blockers of a pull request reads (the report of a run, the diff of the pull request) and writes no ticket, no file and no comment (#1523):
+  // it is allowed like `sf security status`. `sf security ticket` is not: it files and edits tickets, so it asks (it is in no list, and a permission pattern
+  // for it is never added).
+  'Bash(sf security classify)',
+  'Bash(sf security classify *)',
   'Bash(gh project item-list *)',
   'Bash(gh project view *)',
   'Bash(gh project field-list *)'
