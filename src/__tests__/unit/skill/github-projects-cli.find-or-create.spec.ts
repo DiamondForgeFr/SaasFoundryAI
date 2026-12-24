@@ -36,6 +36,23 @@ const issue = (number: number, extra: Record<string, unknown> = {}): Record<stri
   ...extra
 })
 
+/** An issue as GraphQL answers it: the open issues are read by cursor. */
+const node = (number: number, extra: Record<string, unknown> = {}): Record<string, unknown> => ({
+  number,
+  state: 'OPEN',
+  stateReason: null,
+  title: `Issue ${number}`,
+  body: '',
+  author: { login: 'maintainer', __typename: 'User' },
+  authorAssociation: 'OWNER',
+  createdAt: '2026-12-23T05:17:00Z',
+  updatedAt: '2026-12-23T06:00:00Z',
+  ...extra
+})
+
+/** A page of the open issues, and the cursor of the page that follows it (`null` for the last). */
+const openPage = (nodes: unknown[], next: string | null) => ({ data: { repository: { issues: { pageInfo: { hasNextPage: next !== null, endCursor: next }, nodes } } } })
+
 const MARKER = '<!-- sf-security-advisory: GHSA-aaaa-bbbb-cccc -->'
 
 function sandbox(): Sandbox {
@@ -76,8 +93,22 @@ if [ "$1" = api ]; then
       else echo '[]'; fi
       exit 0 ;;
     graphql)
-      # the history of the saves of a body, as GraphQL answers it (the query is not read: one ticket per spec)
       [ -n "$GRAPHQL_FAILS" ] && { echo "HTTP 502" >&2; exit 1; }
+      case "$*" in
+        *"states: OPEN"*)
+          # a page of the open issues, by cursor: the page that follows the cursor given (the first one has none), updated since the time given
+          after=first
+          re='after=([^ ]+)'
+          [[ "$*" =~ $re ]] && after=\${BASH_REMATCH[1]}
+          since=""
+          re='since=([^ ]+)'
+          [[ "$*" =~ $re ]] && since=\${BASH_REMATCH[1]}
+          if [ -f "${fixtures}/open-$after.json" ]; then
+            jq -c --arg since "$since" '.data.repository.issues.nodes |= map(select($since == "" or .updatedAt >= $since))' "${fixtures}/open-$after.json"
+          else echo '{"data":{"repository":{"issues":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[]}}}}'; fi
+          exit 0 ;;
+      esac
+      # the history of the saves of a body, as GraphQL answers it (one ticket per spec)
       if [ -f "${fixtures}/edits.json" ]; then cat "${fixtures}/edits.json"; exit 0; fi
       echo '{"data":{"repository":{"issue":null}}}'; exit 0 ;;
     repos/FakeOrg/FakeRepo/issues/*)
@@ -518,16 +549,137 @@ describe('github-projects-cli.sh find-tickets and close-duplicate, the capabilit
     })
   })
 
-  describe('find-tickets reads the open tickets, or the closed ones, when asked (#1523, M4)', () => {
+  describe('find-tickets reads the open tickets by cursor, and the closed ones, or all, by page (#1523, M4, round 4)', () => {
     it.each([
-      ['open', 'state=open&sort=created'],
       ['closed', 'state=closed&sort=created'],
       ['all', 'state=all&sort=created']
-    ])('asks the forge for the %s tickets only', async (state, query) => {
+    ])('asks the forge for the %s tickets only, by page of the list', async (state, query) => {
       box.fixture('page-1.json', [issue(3, { body: MARKER, state: 'closed' }), issue(2, { body: MARKER })])
       const answer = JSON.parse((await box.run(['find-tickets', '--contains', 'sf-security-advisory:', '--state', state])).stdout)
       expect(box.calls().some((call) => call.includes(query))).toBe(true)
-      expect(answer.tickets.map((ticket: { number: number }) => ticket.number)).toEqual(state === 'open' ? [2] : state === 'closed' ? [3] : [3, 2])
+      expect(answer.tickets.map((ticket: { number: number }) => ticket.number)).toEqual(state === 'closed' ? [3] : [3, 2])
+    })
+
+    describe('the open tickets, by cursor: an issue that closes while the pages are read moves no page, and a pull request is no issue', () => {
+      const opens = (calls: string[]): string[] => calls.filter((call) => call.includes('states: OPEN'))
+
+      it('asks for the open issues of the repository, newest first, and never for a page of the REST list', async () => {
+        box.fixture('open-first.json', openPage([node(3, { body: MARKER }), node(2, { body: 'x' })], null))
+        const result = await box.run(['find-tickets', '--contains', 'sf-security-advisory:', '--state', 'open'])
+        expect(result.code).toBe(0)
+        const answer = JSON.parse(result.stdout)
+        expect(answer.complete).toBe(true)
+        expect(answer.tickets).toEqual([
+          {
+            number: 3,
+            state: 'open',
+            stateReason: null,
+            title: 'Issue 3',
+            body: MARKER,
+            authorAssociation: 'OWNER',
+            author: 'maintainer',
+            authorPermission: null,
+            createdAt: '2026-12-23T05:17:00Z',
+            updatedAt: '2026-12-23T06:00:00Z'
+          }
+        ])
+        const calls = box.calls()
+        expect(opens(calls)).toHaveLength(1)
+        expect(opens(calls)[0]).toContain('orderBy: {field: CREATED_AT, direction: DESC}')
+        expect(opens(calls)[0]).toContain('-f owner=FakeOrg -f name=FakeRepo')
+        expect(opens(calls)[0]).not.toContain('-f after=')
+        expect(calls.some((call) => call.includes('issues?'))).toBe(false)
+      })
+
+      it('follows the cursor of each page to the page that has no next one, and says the list is complete', async () => {
+        box.fixture('open-first.json', openPage([node(9, { body: 'x' }), node(8, { body: MARKER })], 'Y3Vyc29yOjE='))
+        box.fixture('open-Y3Vyc29yOjE=.json', openPage([node(3, { body: MARKER })], 'Y3Vyc29yOjI='))
+        box.fixture('open-Y3Vyc29yOjI=.json', openPage([node(1, { body: 'x' })], null))
+        const answer = JSON.parse((await box.run(['find-tickets', '--contains', 'sf-security-advisory:', '--state', 'open'])).stdout)
+        expect(answer.complete).toBe(true)
+        expect(answer.tickets.map((ticket: { number: number }) => ticket.number)).toEqual([8, 3])
+        const asked = opens(box.calls())
+        expect(asked).toHaveLength(3)
+        expect(asked[1]).toContain('-f after=Y3Vyc29yOjE=')
+        expect(asked[2]).toContain('-f after=Y3Vyc29yOjI=')
+        // a page number is what an issue that closes moves: none is asked for
+        expect(box.calls().join('\n')).not.toContain('page=')
+      })
+
+      it('stops after forty pages and says the list was not read to its end', async () => {
+        for (let page = 1; page <= 45; page++) {
+          const nodes = Array.from({ length: 100 }, (_, index) => node(10_000 - page * 100 - index, { body: page === 40 && index === 0 ? MARKER : 'x' }))
+          box.fixture(page === 1 ? 'open-first.json' : `open-C${page - 1}.json`, openPage(nodes, `C${page}`))
+        }
+        const result = await box.run(['find-tickets', '--contains', 'sf-security-advisory:', '--state', 'open'])
+        expect(result.code).toBe(0)
+        const answer = JSON.parse(result.stdout)
+        expect(answer.complete).toBe(false)
+        expect(answer.tickets).toHaveLength(1)
+        expect(opens(box.calls())).toHaveLength(40)
+      })
+
+      it('fails, and never ends the list, when a next page comes with no usable cursor', async () => {
+        for (const cursor of ['', '$(touch pwned)', 'a b', 'x'.repeat(201)]) {
+          box.fixture('open-first.json', { data: { repository: { issues: { pageInfo: { hasNextPage: true, endCursor: cursor }, nodes: [node(3, { body: MARKER })] } } } })
+          const result = await box.run(['find-tickets', '--contains', 'sf-security-advisory:', '--state', 'open'])
+          expect([cursor.slice(0, 20), result.code, result.stdout]).toEqual([cursor.slice(0, 20), 1, ''])
+        }
+        box.fixture('open-first.json', { data: { repository: { issues: { pageInfo: { hasNextPage: true, endCursor: null }, nodes: [] } } } })
+        expect((await box.run(['find-tickets', '--contains', 'x', '--state', 'open'])).code).toBe(1)
+        expect(existsSync(path.join(box.dir, 'pwned'))).toBe(false)
+      })
+
+      it.each([
+        ['an answer that holds no issues', { data: { repository: null } }],
+        ['an answer that is an error', { errors: [{ message: 'Resource not accessible' }] }]
+      ])('fails when the forge gives %s', async (_what, answer) => {
+        box.fixture('open-first.json', answer)
+        const result = await box.run(['find-tickets', '--contains', 'x', '--state', 'open'])
+        expect(result.code).toBe(1)
+        expect(result.stdout).toBe('')
+        expect(result.stderr).toContain('invalid issue list response')
+      })
+
+      it('fails, with no answer on its standard output, when the forge does not answer', async () => {
+        const result = await box.run(['find-tickets', '--contains', 'x', '--state', 'open'], { GRAPHQL_FAILS: '1' })
+        expect(result.code).toBe(1)
+        expect(result.stdout).toBe('')
+        expect(result.stderr).toContain('could not list the issues')
+      })
+
+      it('limits the issues to what was updated since a time', async () => {
+        box.fixture('open-first.json', openPage([node(4, { body: MARKER, updatedAt: '2026-12-23T06:00:00Z' }), node(3, { body: MARKER, updatedAt: '2026-12-23T04:00:00Z' })], null))
+        const answer = JSON.parse((await box.run(['find-tickets', '--contains', 'sf-security-advisory:', '--state', 'open', '--since', '2026-12-23T05:00:00Z'])).stdout)
+        expect(opens(box.calls())[0]).toContain('-f since=2026-12-23T05:00:00Z')
+        expect(answer.tickets.map((ticket: { number: number }) => ticket.number)).toEqual([4])
+      })
+
+      it('judges the author before any bound, as it does for the list: a stranger is only counted, the account it runs as is kept, a bot has its suffix', async () => {
+        box.fixture(
+          'open-first.json',
+          openPage(
+            [
+              node(7, { body: MARKER, author: { login: 'stranger', __typename: 'User' }, authorAssociation: 'NONE' }),
+              node(6, { body: MARKER, author: { login: 'dev-account', __typename: 'User' }, authorAssociation: 'NONE' }),
+              node(5, { body: MARKER, author: { login: 'release-bot', __typename: 'Bot' }, authorAssociation: 'COLLABORATOR' }),
+              node(4, { body: MARKER, author: null, authorAssociation: 'NONE' })
+            ],
+            null
+          )
+        )
+        const answer = JSON.parse((await box.run(['find-tickets', '--contains', 'sf-security-advisory:', '--state', 'open'])).stdout)
+        expect(answer.viewer).toBe('dev-account')
+        expect(answer.tickets.map((ticket: { number: number; author: string | null }) => [ticket.number, ticket.author])).toEqual([
+          [6, 'dev-account'],
+          [5, 'release-bot[bot]']
+        ])
+        expect(answer.ignored).toEqual([
+          { number: 7, author: 'stranger' },
+          { number: 4, author: null }
+        ])
+        expect(answer.ignoredTotal).toBe(2)
+      })
     })
 
     it.each(['', 'opened', 'OPEN', 'open&per_page=1'])('refuses --state %j', async (state) => {
@@ -540,7 +692,7 @@ describe('github-projects-cli.sh find-tickets and close-duplicate, the capabilit
       expect((await box.run(['find-tickets', '--ticket', '7', '--state', 'open'])).code).toBe(1)
     })
 
-    it('walks every state in the order of creation, which an issue closed meanwhile does not shift', async () => {
+    it('reads the list of every state, when it is asked for, in the order of creation', async () => {
       box.fixture('page-1.json', [issue(3, { body: MARKER, state: 'closed' }), issue(2, { body: MARKER })])
       await box.run(['find-tickets', '--contains', 'sf-security-advisory:', '--state', 'all'])
       expect(box.calls().filter((call) => call.includes('issues?'))).toEqual(['api repos/FakeOrg/FakeRepo/issues?state=all&sort=created&direction=desc&per_page=100&page=1'])
@@ -550,25 +702,32 @@ describe('github-projects-cli.sh find-tickets and close-duplicate, the capabilit
   describe('find-tickets --ticket --with-edits: what the forge recorded of the saves of the body (#1523, P3)', () => {
     const EDITS = (nodes: unknown[]) => ({ data: { repository: { issue: { userContentEdits: { nodes } } } } })
 
-    it('answers the history of the saves, newest first, after the ticket', async () => {
+    it('answers the time and the whole body of each save, after the ticket, and no account', async () => {
       box.fixture('issue-7.json', issue(7, { body: MARKER }))
+      // as GitHub records them: the first save of an issue is recorded twice, with the same `createdAt`, the second entry holding the body it replaced, with its own `editedAt`
       box.fixture(
         'edits.json',
         EDITS([
-          { createdAt: '2026-12-23T06:10:00Z', editor: { login: 'zoe' }, diff: 'a rollout plan' },
-          { createdAt: '2026-12-23T06:00:00Z', editor: null, diff: null }
+          { createdAt: '2026-12-23T06:10:00Z', editedAt: '2026-12-23T06:10:00Z', editor: { login: 'zoe' }, diff: 'a rollout plan' },
+          { createdAt: '2026-12-23T06:10:00Z', editedAt: '2026-12-23T05:17:00Z', editor: { login: 'maintainer' }, diff: 'the body of the issue when it was opened' },
+          { createdAt: '2026-12-23T06:00:00Z', editedAt: null, editor: null, diff: null }
         ])
       )
       const result = await box.run(['find-tickets', '--ticket', '7', '--with-edits'])
       expect(result.code).toBe(0)
       const answer = JSON.parse(result.stdout)
       expect(answer.tickets[0]).toMatchObject({ number: 7, author: 'maintainer' })
+      // `editedAt` is the time of the save: the two entries of the first save have the same `createdAt` and two times; with no `editedAt`, the time is `createdAt`
       expect(answer.tickets[0].edits).toEqual([
-        { at: '2026-12-23T06:10:00Z', editor: 'zoe', diff: 'a rollout plan' },
-        { at: '2026-12-23T06:00:00Z', editor: null, diff: '' }
+        { at: '2026-12-23T06:10:00Z', diff: 'a rollout plan' },
+        { at: '2026-12-23T05:17:00Z', diff: 'the body of the issue when it was opened' },
+        { at: '2026-12-23T06:00:00Z', diff: '' }
       ])
       const calls = box.calls()
       expect(calls.findIndex((call) => call.includes('issues/7'))).toBeLessThan(calls.findIndex((call) => call.startsWith('api graphql')))
+      // the account is not asked for
+      expect(calls.find((call) => call.startsWith('api graphql'))).toContain('nodes { createdAt editedAt diff }')
+      expect(calls.find((call) => call.startsWith('api graphql'))).not.toContain('editor')
     })
 
     it.each([
@@ -585,12 +744,12 @@ describe('github-projects-cli.sh find-tickets and close-duplicate, the capabilit
       expect(answer.tickets[0].edits).toBeNull()
     })
 
-    it('cuts what the forge recorded of a save, and takes the editor for nobody when it is no login', async () => {
+    it('keeps the whole body of a save, whatever its size: it is what the body this run wrote is compared with', async () => {
       box.fixture('issue-7.json', issue(7, { body: MARKER }))
-      box.fixture('edits.json', EDITS([{ createdAt: '2026-12-23T06:10:00Z', editor: { login: 'a/../../b' }, diff: 'x'.repeat(5000) }]))
+      const body = `${'a line of a ticket\n'.repeat(3000)}end`
+      box.fixture('edits.json', EDITS([{ createdAt: '2026-12-23T06:10:00Z', editedAt: '2026-12-23T06:10:00Z', diff: body }]))
       const answer = JSON.parse((await box.run(['find-tickets', '--ticket', '7', '--with-edits'])).stdout)
-      expect(answer.tickets[0].edits[0].editor).toBeNull()
-      expect(answer.tickets[0].edits[0].diff).toHaveLength(2000)
+      expect(answer.tickets[0].edits[0].diff).toBe(body)
     })
 
     it('asks for the history only when it is asked for: a read before a write is not made longer by it', async () => {

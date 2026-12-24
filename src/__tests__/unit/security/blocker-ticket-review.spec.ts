@@ -412,12 +412,49 @@ describe('M5, M1: a fold that cannot be finished leaves our ticket open, says wh
     })
     const { result } = await run(board)
     expect(result).toMatchObject({ outcome: 'reused', ticket: 30, duplicate: null })
-    expect(text(result.warnings)).toContain('#1, which this run created, was closed by another run as a duplicate of #30')
+    // it says only what it knows: the ticket was closed meanwhile, not by whom or as what
+    expect(result.warnings).toEqual(['Ticket #1, which this run created, was closed meanwhile.'])
     expect(parseBody(board.tickets.get(30)?.body ?? '').pullRequests).toEqual([3, 12])
     expect(board.calls.some((call) => call.startsWith('close'))).toBe(false)
   })
 
-  describe('a ticket this run created is closed only when it holds nothing but what this run generated (second review, items 1 and 5)', () => {
+  describe('a ticket this run created is closed only when it holds exactly the body this run rendered (second review, items 1 and 5, round 4)', () => {
+    it('keeps it open, writes nothing to the earlier ticket and says why, when a person typed a line inside the generated block', async () => {
+      const board = memoryBoard({
+        afterCreate: (ticket, memory) => {
+          earlierTicket()(ticket, memory)
+          ticket.body = ticket.body.replace('### Blocked pull requests', 'Zoe: the vendor answers on Friday, do not bump.\n\n### Blocked pull requests')
+        }
+      })
+      const { result } = await run(board)
+      expect(board.tickets.get(1)?.body).toContain('the vendor answers on Friday')
+      // it is still one block, and nothing is outside it: the rule is the whole body, not what is around the block
+      expect(parseBody(board.tickets.get(1)?.body ?? '').blocks).toHaveLength(1)
+      expect(result).toMatchObject({ outcome: 'created', ticket: 1, others: [30], duplicate: null })
+      expect(text(result.warnings)).toContain('#1 holds more than this run wrote')
+      expect(board.tickets.get(1)?.open).toBe(true)
+      expect(board.calls.some((call) => call.startsWith('close') || call === 'edit 30')).toBe(false)
+    })
+
+    it('keeps it open when a row of the table was edited, and when the line endings differ only: the second is the same text', async () => {
+      const edited = memoryBoard({
+        afterCreate: (ticket, memory) => {
+          earlierTicket()(ticket, memory)
+          ticket.body = ticket.body.replace('lodash', 'lodash-es')
+        }
+      })
+      expect((await run(edited)).result).toMatchObject({ outcome: 'created', duplicate: null })
+      expect(edited.tickets.get(1)?.open).toBe(true)
+      const stored = memoryBoard({
+        afterCreate: (ticket, memory) => {
+          earlierTicket()(ticket, memory)
+          // a forge may store the body with other line endings and no final newline
+          ticket.body = ticket.body.replace(/\n/g, '\r\n').trimEnd()
+        }
+      })
+      expect((await run(stored)).result).toMatchObject({ outcome: 'reused', ticket: 30, duplicate: { closed: 1, of: 30 } })
+    })
+
     it('keeps it open, writes nothing to the earlier ticket and says why, when a person typed a note in it', async () => {
       const board = memoryBoard({
         afterCreate: (ticket, memory) => {
@@ -649,73 +686,94 @@ describe('M3: an answer never says that nothing was created when a ticket exists
   })
 })
 
-describe('M4, A1: the open tickets are read first, and a ticket is created only after a walk that a close does not shift confirms that none exists', () => {
-  it('stops at the open tickets when one lists the advisory, and walks nothing else', async () => {
+describe('M4, A1, round 4: the absence of an open ticket is read from the open issues by cursor, and the closed tickets are best effort', () => {
+  it('stops at the open tickets when one lists the advisory, and reads no closed ticket', async () => {
     const board = memoryBoard()
     board.seed({ number: 7, body: bodyOf([ID]) })
     board.seed({ number: 3, open: false, body: bodyOf([ID]) })
     await run(board)
     expect(board.calls).toContain('find open')
+    expect(board.calls).not.toContain('find closed')
     expect(board.calls).not.toContain('find all')
   })
 
-  it('walks every state after the open ones and before the creation, and links the closed tickets that walk returns (once, not twice)', async () => {
+  it('reads the open tickets once, and no list of every state, before the creation: a repository with thousands of issues and pull requests files its ticket', async () => {
+    const board = memoryBoard()
+    const { result } = await run(board)
+    expect(result).toMatchObject({ outcome: 'created', ticket: 1 })
+    expect(board.calls.filter((call) => call === 'find open')).toHaveLength(1)
+    // the walk of every state is gone: what remains of "all" is the search that waits for the ticket this run created, narrowed to what changed since the run began
+    expect(board.calls.filter((call) => call === 'find all')).toEqual([])
+    expect(board.calls).toContain('find all since')
+    expect(board.calls.indexOf('find open')).toBeLessThan(board.calls.indexOf('create'))
+  })
+
+  it('links the closed tickets, read after the open ones and before the creation, never reopened', async () => {
     const board = memoryBoard()
     board.seed({ number: 3, open: false, body: bodyOf([ID]) })
     const { result } = await run(board)
     expect(result).toMatchObject({ outcome: 'created', linked: [3] })
     const calls = board.calls
-    expect(calls.indexOf('find open')).toBeLessThan(calls.indexOf('find all'))
-    expect(calls.indexOf('find all')).toBeLessThan(calls.indexOf('create'))
-    expect(calls.filter((call) => call === 'find all')).toHaveLength(1)
+    expect(calls.indexOf('find open')).toBeLessThan(calls.indexOf('find closed'))
+    expect(calls.indexOf('find closed')).toBeLessThan(calls.indexOf('create'))
     expect(parseBody(board.creations[0].body).earlier).toEqual([3])
-  })
-
-  it('reuses an open ticket that the list of the open tickets skipped, though it said it reached its end (A1)', async () => {
-    // an issue of an earlier page closed while the pages were read: the next page moved up by one, and a ticket fell between the two
-    const board = memoryBoard({ openSkips: [7] })
-    board.seed({ number: 7, body: bodyOf([ID]) })
-    const { result } = await run(board)
-    expect(result).toMatchObject({ outcome: 'reused', ticket: 7 })
-    expect(board.creations).toEqual([])
-    expect(parseBody(board.tickets.get(7)?.body ?? '').pullRequests).toEqual([3, 12])
-  })
-
-  it('names the ticket the list of the open tickets skipped when it holds a damaged listing, and creates nothing', async () => {
-    const board = memoryBoard({ openSkips: [7] })
-    board.seed({ number: 7, body: `\`\`\`\n${bodyOf([ID])}` })
-    expect((await run(board)).result).toMatchObject({ outcome: 'refused', reason: 'ambiguous-block', ticket: 7 })
-    expect(board.creations).toEqual([])
+    expect(board.tickets.get(3)?.open).toBe(false)
   })
 
   it.each([
-    ['does not reach the end', { incompleteAll: true }, 'search-incomplete', 'refused'],
-    ['fails', { fail: { findAll: true as const } }, 'search-failed', 'failed']
-  ] as const)('creates nothing when the walk that confirms the absence %s', async (_what, options, reason, outcome) => {
+    ['does not reach the end', { incompleteClosed: true }, 'The closed tickets could not be read to the end'],
+    ['cannot be read', { fail: { findClosed: true as const } }, 'The closed tickets could not be read, so']
+  ] as const)('creates the ticket, with no link and a warning, when the list of the closed tickets %s', async (_what, options, warning) => {
     const board = memoryBoard(options)
     board.seed({ number: 3, open: false, body: bodyOf([ID]) })
     const { result } = await run(board)
-    expect(result).toMatchObject({ outcome, reason })
-    expect(board.creations).toEqual([])
-    expect(result.message).toContain('Nothing was created')
+    expect(result).toMatchObject({ outcome: 'created', ticket: 4, linked: [] })
+    expect(text(result.warnings)).toContain(warning)
+    expect(text(result.warnings)).toContain('not linked in the new ticket')
+    expect(parseBody(board.creations[0].body).earlier).toEqual([])
   })
 
-  it('still creates nothing when the search of the open tickets does not reach the end, and does not walk the rest', async () => {
+  it('says the same in a dry run: it would create, and the earlier tickets would not be linked', async () => {
+    const board = memoryBoard({ incompleteClosed: true })
+    board.seed({ number: 3, open: false, body: bodyOf([ID]) })
+    const { result } = await run(board, { dryRun: true })
+    expect(result).toMatchObject({ outcome: 'would-create', linked: [], dryRun: true })
+    expect(text(result.warnings)).toContain('could not be read to the end')
+    expect(board.creations).toEqual([])
+  })
+
+  it('names the open ticket that holds a damaged listing, and creates nothing, before it reads a closed ticket', async () => {
+    const board = memoryBoard()
+    board.seed({ number: 7, body: `\`\`\`\n${bodyOf([ID])}` })
+    expect((await run(board)).result).toMatchObject({ outcome: 'refused', reason: 'ambiguous-block', ticket: 7 })
+    expect(board.creations).toEqual([])
+    expect(board.calls).not.toContain('find closed')
+  })
+
+  it('creates nothing when the search of the open tickets does not reach the end, and reads nothing else', async () => {
     const board = memoryBoard({ incomplete: true })
     const { result } = await run(board)
     expect(result).toMatchObject({ outcome: 'refused', reason: 'search-incomplete' })
-    expect(board.calls).not.toContain('find all')
+    expect(board.calls).not.toContain('find closed')
     expect(board.creations).toEqual([])
   })
 
-  it('says, in a dry run too, that it would not create when the walk does not reach the end', async () => {
-    const board = memoryBoard({ incompleteAll: true })
+  it('says, in a dry run too, that it would not create when the open tickets cannot be read to their end', async () => {
+    const board = memoryBoard({ incomplete: true })
     expect((await run(board, { dryRun: true })).result).toMatchObject({ outcome: 'refused', reason: 'search-incomplete', dryRun: true })
   })
 })
 
 describe('M5: a duplicate is closed after what it holds is in the earlier ticket', () => {
-  it('reads its own ticket again before it closes it, and folds into the earlier one what others added to it meanwhile', async () => {
+  it('reads its own ticket again before it closes it', async () => {
+    const board = memoryBoard({ afterCreate: earlierTicket() })
+    const { result } = await run(board)
+    expect(result).toMatchObject({ outcome: 'reused', ticket: 30, duplicate: { closed: 1, of: 30 } })
+    expect(board.calls.lastIndexOf('read 1')).toBeLessThan(board.calls.indexOf('close 1 of 30'))
+    expect(board.calls.indexOf('edit 30')).toBeLessThan(board.calls.indexOf('close 1 of 30'))
+  })
+
+  it('keeps it open, and says so, when another run added to it meanwhile: it holds more than this run wrote, so it is not closed on a guess', async () => {
     const board = memoryBoard({
       afterCreate: (ticket, memory) => {
         earlierTicket()(ticket, memory)
@@ -725,12 +783,11 @@ describe('M5: a duplicate is closed after what it holds is in the earlier ticket
       }
     })
     const { result } = await run(board)
-    expect(result).toMatchObject({ outcome: 'reused', ticket: 30, duplicate: { closed: 1, of: 30 } })
-    const earlier = parseBody(board.tickets.get(30)?.body ?? '')
-    expect(earlier.advisories).toEqual([ID, 'GHSA-two', 'GHSA-three'])
-    expect(earlier.pullRequests).toEqual([3, 12, 77])
-    expect(board.calls.lastIndexOf('read 1')).toBeLessThan(board.calls.indexOf('close 1 of 30'))
-    expect(board.calls.indexOf('edit 30')).toBeLessThan(board.calls.indexOf('close 1 of 30'))
+    expect(result).toMatchObject({ outcome: 'created', ticket: 1, duplicate: null, others: [30] })
+    expect(text(result.warnings)).toContain('#1 holds more than this run wrote')
+    expect(board.tickets.get(1)?.open).toBe(true)
+    expect(parseBody(board.tickets.get(1)?.body ?? '').advisories).toEqual([ID, 'GHSA-two', 'GHSA-three'])
+    expect(board.calls.some((call) => call.startsWith('close') || call === 'edit 30')).toBe(false)
   })
 
   it('waits for the search and one more reading of what it wrote, as before', async () => {
@@ -830,35 +887,113 @@ describe('L3: an association is no proof of write access: the permission of the 
     })
   })
 
-  describe('P3: a text saved between the read and the write is named, with where to restore it from', () => {
-    /** A person saves the ticket right after the run read it: the run then writes a body made from the one it read. */
-    const savedAfterTheRead = (editor: string | null, extra: MemoryOptions = {}): MemoryBoard =>
+  describe('P3: a text saved between the read and the write is said to be replaced, with the ticket and the time, and where to look', () => {
+    /** Someone saves the ticket right after the run read it: the run then writes a body made from the one it read. */
+    const savedAfterTheRead = (editor: string | null, extra: MemoryOptions = {}, note = 'PERSON NOTE: the rollout plan'): MemoryBoard =>
       memoryBoard({
         afterRead: (number, reads, memory) => {
           const ticket = memory.tickets.get(7)
-          if (number === 7 && reads === 1 && ticket !== undefined) memory.save(7, `${ticket.body}\nPERSON NOTE: the rollout plan\n`, editor)
+          if (number === 7 && reads === 1 && ticket !== undefined) memory.save(7, `${ticket.body}\n${note}\n`, editor)
         },
         ...extra
       })
+    const lostWarnings = (warnings: string[]): string[] => warnings.filter((line) => line.includes('edit history'))
 
-    it('names the account, the time and what the forge recorded, and says where the text can be restored from', async () => {
+    // the history is the one GitHub records, read on real issues: `diff` is the whole body of the save, and the first save of a ticket is recorded twice
+    it('says it once, with the ticket and the time of the save, and where to look: the edit history of the ticket', async () => {
       const board = savedAfterTheRead('zoe')
       board.seed({ number: 7, body: bodyOf([ID]) })
       const { result } = await run(board)
       expect(result).toMatchObject({ outcome: 'reused', ticket: 7 })
       // the note is gone from the ticket: the write was made from the body read before it
       expect(board.tickets.get(7)?.body).not.toContain('PERSON NOTE')
-      const warning = result.warnings.find((line) => line.includes('zoe'))
-      expect(warning).toContain('#7')
-      expect(warning).toContain('2026-12-23T12:00:01.000Z')
-      expect(warning).toContain('restore it from the edit history')
-      expect(warning).toContain('edited by zoe')
+      expect(lostWarnings(result.warnings)).toEqual([
+        'A text saved in #7 at 2026-12-23T12:00:01.000Z, after this run read the ticket and before it wrote, was replaced by this write: look at the edit history of the ticket to restore it.'
+      ])
     })
 
-    it('names an account that is gone', async () => {
-      const board = savedAfterTheRead(null)
+    it.each([
+      ['another account', 'zoe'],
+      ['the account this run writes as (a developer and their agent share one login)', 'dev'],
+      ['an account that is gone', null]
+    ])('says it whoever saved: %s', async (_who, editor) => {
+      const board = savedAfterTheRead(editor)
       board.seed({ number: 7, body: bodyOf([ID]) })
-      expect(text((await run(board)).result.warnings)).toContain('an account that is gone')
+      expect(lostWarnings((await run(board)).result.warnings)).toHaveLength(1)
+    })
+
+    it('says it when it does not know which account it runs as: the account tells nothing', async () => {
+      const board = savedAfterTheRead('zoe', { viewerUnknown: true })
+      board.seed({ number: 7, body: bodyOf([ID]) })
+      expect(lostWarnings((await run(board)).result.warnings)).toHaveLength(1)
+    })
+
+    it('prints no account and no text of the save: what the forge recorded is untrusted, and a person can type anything in it', async () => {
+      const hostile = 'mail zoe@example.com @someone ![x](https://evil.invalid/p.png) \u001b[31m'
+      const board = memoryBoard({
+        afterRead: (number, reads, memory) => {
+          const ticket = memory.tickets.get(7)
+          // at the top of the body, where a summary of the save would start
+          if (number === 7 && reads === 1 && ticket !== undefined) memory.save(7, `${hostile}\n${ticket.body}`, 'zoe')
+        }
+      })
+      board.seed({ number: 7, body: bodyOf([ID]) })
+      const { result } = await run(board)
+      const said = text(result.warnings)
+      expect(lostWarnings(result.warnings)).toHaveLength(1)
+      for (const part of ['zoe', 'example.com', '@someone', 'evil.invalid', 'mail', '\u001b']) expect([part, said.includes(part)]).toEqual([part, false])
+    })
+
+    it('says it once for several saves, with the time of the first', async () => {
+      const board = memoryBoard({
+        afterRead: (number, reads, memory) => {
+          const ticket = memory.tickets.get(7)
+          if (number !== 7 || reads !== 1 || ticket === undefined) return
+          memory.save(7, `${ticket.body}\nFIRST NOTE\n`, 'zoe')
+          memory.save(7, `${memory.tickets.get(7)?.body}\nSECOND NOTE\n`, 'amir')
+        }
+      })
+      board.seed({ number: 7, body: bodyOf([ID]) })
+      const warnings = lostWarnings((await run(board)).result.warnings)
+      expect(warnings).toHaveLength(1)
+      expect(warnings[0]).toContain('2026-12-23T12:00:01.000Z')
+    })
+
+    it('counts a save made in the same second as the last change it read: the times of the forge are whole seconds', async () => {
+      const board = memoryBoard({
+        afterRead: (number, reads, memory) => {
+          const ticket = memory.tickets.get(7)
+          if (number !== 7 || reads !== 1 || ticket === undefined) return
+          // saved at the very time of the change the run read, after the run read it: the forge's `updatedAt` does not move
+          ticket.body += '\nSAME SECOND NOTE\n'
+          ticket.history.unshift({ at: ticket.updatedAt, editor: 'zoe', diff: ticket.body })
+        }
+      })
+      board.seed({ number: 7, body: bodyOf([ID]) })
+      expect(lostWarnings((await run(board)).result.warnings)).toHaveLength(1)
+    })
+
+    it('says nothing of its own first write on a ticket another maintainer opened: the forge records the body it replaced, with the time the ticket was created', async () => {
+      const board = memoryBoard()
+      board.seed({ number: 7, author: 'zoe', body: `Notes of zoe.\n\n${bodyOf([ID])}` })
+      const { result } = await run(board)
+      expect(result.outcome).toBe('reused')
+      expect(board.tickets.get(7)?.history).toHaveLength(2)
+      expect(result.warnings).toEqual([])
+    })
+
+    it('says nothing when the text that was saved is in the ticket after the write: a person typed it again', async () => {
+      const board = memoryBoard({
+        afterRead: (number, reads, memory) => {
+          const ticket = memory.tickets.get(7)
+          if (number === 7 && reads === 1 && ticket !== undefined) memory.save(7, `${ticket.body}\nPERSON NOTE: typed twice\n`, 'zoe')
+        },
+        afterEdit: (ticket, _edits, memory) => memory.save(ticket.number, `${ticket.body}\nPERSON NOTE: typed twice\n`, 'zoe')
+      })
+      board.seed({ number: 7, body: bodyOf([ID]) })
+      const { result } = await run(board)
+      expect(board.tickets.get(7)?.body).toContain('PERSON NOTE: typed twice')
+      expect(lostWarnings(result.warnings)).toEqual([])
     })
 
     it('says nothing of a save made before the run read the ticket, nor of its own', async () => {
@@ -873,12 +1008,6 @@ describe('L3: an association is no proof of write access: the permission of the 
 
     it('says nothing when the forge gives no history, and does not claim a window that is closed', async () => {
       const board = savedAfterTheRead('zoe', { noHistory: true })
-      board.seed({ number: 7, body: bodyOf([ID]) })
-      expect((await run(board)).result.warnings).toEqual([])
-    })
-
-    it('says nothing when it does not know which account it runs as: its own save cannot be told from another', async () => {
-      const board = savedAfterTheRead('zoe', { viewerUnknown: true })
       board.seed({ number: 7, body: bodyOf([ID]) })
       expect((await run(board)).result.warnings).toEqual([])
     })

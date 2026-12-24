@@ -37,7 +37,11 @@ const PAGES = [
       closesOnlyItsOwn: /closes no ticket but the one it created itself/,
       finishesNoJob: /a later run does not finish the job/,
       windowStaysOpen: /that window stays open/,
-      walksEveryState: /in every state and in the order of creation/,
+      readsByCursor: /by cursor, which an issue that closes while the pages are read does not shift/,
+      closedBestEffort: /reads the \*\*closed\*\* tickets that listed an advisory, best effort/,
+      wholeBody: /the \*\*whole body\*\* it wrote/,
+      noAccount: /prints no account and no text of the save/,
+      exactBody: /holds \*\*exactly the body the run wrote\*\*/,
       unknownAccount: /when it cannot tell which account it runs as/
     }
   },
@@ -53,7 +57,11 @@ const PAGES = [
       closesOnlyItsOwn: /ne ferme aucun ticket, hormis celui qu'elle a elle-même créé/,
       finishesNoJob: /un lancement suivant ne termine pas le travail/,
       windowStaysOpen: /cette fenêtre reste ouverte/,
-      walksEveryState: /dans tous les états et dans l'ordre de création/,
+      readsByCursor: /par curseur, qu'une issue qui se ferme pendant la lecture des pages ne décale pas/,
+      closedBestEffort: /lit les tickets \*\*fermés\*\* qui listaient un avis, au mieux/,
+      wholeBody: /le \*\*corps entier\*\* qu'il a écrit/,
+      noAccount: /n'imprime ni compte ni texte de l'enregistrement/,
+      exactBody: /contient \*\*exactement le corps que ce lancement a écrit\*\*/,
       unknownAccount: /quand elle ne peut pas dire quel compte elle utilise/
     }
   }
@@ -173,13 +181,17 @@ describe('sf security ticket in the documentation (#1523)', () => {
       expect(flat).toMatch(says.finishesNoJob)
     })
 
-    it('says that a text saved between the read and the write is replaced, how it is found out, and that the window stays open', () => {
+    it('says that a text saved between the read and the write is replaced, how it is found out (the whole body of each save, no account printed), and that the window stays open', () => {
       expect(flat).toContain('`--with-edits`')
+      expect(flat).toMatch(says.wholeBody)
+      expect(flat).toMatch(says.noAccount)
       expect(flat).toMatch(says.windowStaysOpen)
     })
 
-    it('says that a ticket is created only after a walk of every state, and that an account that cannot be told creates nothing', () => {
-      expect(flat).toMatch(says.walksEveryState)
+    it('says that the open tickets are read by cursor and the closed ones best effort, that only a ticket that holds exactly what the run wrote is closed, and that an account that cannot be told creates nothing', () => {
+      expect(flat).toMatch(says.readsByCursor)
+      expect(flat).toMatch(says.closedBestEffort)
+      expect(flat).toMatch(says.exactBody)
       expect(flat).toMatch(says.unknownAccount)
     })
 

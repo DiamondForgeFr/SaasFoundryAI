@@ -2,20 +2,7 @@ import { plural } from '../../../ci/usage-core'
 import type { ClassifiedAdvisory, ClassifyAnswer } from '../contract'
 import { clean } from '../text'
 import { BoardError, type CloseMode, type TicketBoard } from './board'
-import {
-  additionOfBody,
-  holdsAddition,
-  holdsDamagedListing,
-  MARKER_NEEDLE,
-  MAX_ADVISORIES,
-  MAX_EARLIER,
-  MAX_ROWS,
-  mergeBody,
-  parseBody,
-  validAdvisoryId,
-  type BodyAddition,
-  type BodyAdded
-} from './body'
+import { holdsAddition, holdsDamagedListing, MARKER_NEEDLE, MAX_ADVISORIES, MAX_EARLIER, MAX_ROWS, mergeBody, parseBody, validAdvisoryId, type BodyAddition, type BodyAdded } from './body'
 import {
   CREATE_UNCERTAIN_SENTENCE,
   REASON_SENTENCES,
@@ -39,8 +26,9 @@ import { canWriteTicket, isMaintainerTicket, type FindResult, type FoundTicket }
  *
  * 1. the ticket tool must declare the capability (`find-or-create`, and the ticket commands the flow sends): a tool that does not creates nothing and
  *    says which command it lacks (AC-6);
- * 2. the **open** tickets that list one of the advisories are looked for through the tool first, strictly: a search that is not complete (the tool stopped
- *    reading before the end of its list) creates nothing, because the ticket looked for could be in the rest;
+ * 2. the **open** tickets that list one of the advisories are looked for through the tool, strictly: the tool reads the open issues (no pull request) by
+ *    cursor, which a close does not shift, and a search that is not complete (it stopped reading before the end of its list) creates nothing, because the
+ *    ticket looked for could be in the rest;
  * 3. only the tickets of someone who can write to the repository count (`isMaintainerTicket`), and a ticket lists an advisory only through a marker line
  *    inside one generated block. A marker line is plain text anyone can type into an issue of a public repository, so a ticket of anyone else is reported
  *    (`ignored`) and used for nothing;
@@ -49,16 +37,15 @@ import { canWriteTicket, isMaintainerTicket, type FindResult, type FoundTicket }
  *    (AC-2). A ticket that is no longer the ticket by then (closed, rewritten, its author no longer believed) is not written to: the search is made once more.
  *    The earliest is the one; any other open ticket that lists the advisories stays as it is, and is named (`others`). Nothing but the ticket this run itself
  *    creates is ever closed;
- * 5. with none, the whole list of issues is read once more, in a walk that a close does not shift (every state, in the order of creation): an open ticket
- *    that the first walk missed because an issue closed between its pages is found there, and the closed tickets that listed an advisory are linked in the new
- *    ticket and never reopened (AC-4). A list that does not reach its end creates nothing. A believed open ticket that holds the marker of an advisory and
- *    no generated block it can read is no ticket this run can write to, and no ticket to create beside: that is a refusal that names it. So is an account
+ * 5. with none, the closed tickets that listed an advisory are read, best effort, to be linked in the new ticket and never reopened (AC-4): a list that cannot
+ *    be read to its end only means that the earlier tickets are not linked, and a warning says so. A believed open ticket that holds the marker of an advisory
+ *    and no generated block it can read is no ticket this run can write to, and no ticket to create beside: that is a refusal that names it. So is an account
  *    that cannot be told, or whose tickets nobody believes. Then one bug is created through the creation rules of the project, in the milestone being
  *    prepared, and no SRS page is asked for (AC-3);
  * 6. a run that created a ticket looks again, until the ticket it created is itself in the answer of the search: a ticket of a concurrent run is
  *    then in it too, and of the two the earlier one stays. The later one is closed as a duplicate of the earlier (AC-5) only when this run saw its creation
- *    answer with the number (a ticket found after a creation that said nothing may be another run's), it holds one generated block and nothing a person
- *    wrote, and everything it holds is in the earlier ticket, read back. Otherwise both stay open, and the answer says so.
+ *    answer with the number (a ticket found after a creation that said nothing may be another run's), it holds exactly the body this run wrote, and everything
+ *    it holds is in the earlier ticket, read back. Otherwise both stay open, and the answer says so.
  *
  * The answer never says that nothing was created when a ticket exists: every message about a stop ends with what was done before it (`stop`).
  */
@@ -150,7 +137,6 @@ class Noted extends Error {
 const AGAIN = Symbol('search again')
 
 const byAge = (a: FoundTicket, b: FoundTicket): number => a.createdAt - b.createdAt || a.number - b.number
-const unique = <T>(list: T[]): T[] => [...new Set(list)]
 
 function advisoryOf(advisory: ClassifiedAdvisory): TicketAdvisory {
   const text = (value: string | null, max: number): string | null => (value === null ? null : clean(value, max))
@@ -194,6 +180,11 @@ function personsLines(body: string): string[] {
   const parsed = parseBody(body)
   return parsed.lines.filter((line, index) => line.trim() !== '' && !parsed.blocks.some((block) => index >= block.begin && index <= block.end))
 }
+
+const linesOf = (body: string): Set<string> => new Set(body.split('\n').map((line) => line.replace(/\r$/, '')))
+
+/** Two bodies are the same text when they differ by nothing but the line endings and the white space at the end: a forge may store a body that way. */
+const sameBody = (a: string, b: string): boolean => a.replace(/\r\n/g, '\n').trimEnd() === b.replace(/\r\n/g, '\n').trimEnd()
 
 /** What a run does, from the verdict to the ticket. Never throws for what the ticket tool does: that is an outcome. */
 export async function fileBlocker(input: TicketInput, deps: TicketDeps): Promise<TicketAnswer> {
@@ -280,9 +271,6 @@ export async function fileBlocker(input: TicketInput, deps: TicketDeps): Promise
     for (const ticket of untrusted) note(ticket.number)
   }
 
-  /** The account the ticket tool runs as, as its last search said; `null` when it could not tell. */
-  let viewer: string | null = null
-
   try {
     for (let round = 1; ; round++) {
       const result = await attempt(round)
@@ -305,23 +293,15 @@ export async function fileBlocker(input: TicketInput, deps: TicketDeps): Promise
   async function attempt(round: number): Promise<TicketAnswer | typeof AGAIN> {
     resetRound()
     const searchStart = deps.now()
-    // the open tickets first, and nothing else when one of them is the ticket
+    // The open tickets, and nothing else when one of them is the ticket. The tool reads them by cursor (open issues only, no pull request): an issue closed
+    // while the pages are read does not move the next page, so a list that says it reached its end holds every open ticket there was, and a list that does not
+    // reach its end creates nothing.
     const open = await board.find({ contains: MARKER_NEEDLE, state: 'open' })
     if (!open.complete) return stop('search-incomplete')
-    viewer = open.viewer
     const reused = await pick(open, round)
     if (reused !== null) return reused
 
-    // No open ticket. The list of the open tickets is read page by page, and an issue closed meanwhile moves the next page up by one: it can skip a ticket and
-    // still say it reached the end. Before a ticket is created, the absence is confirmed with a walk that a close does not shift (every state, in the order of
-    // creation), and a list that does not reach its end creates nothing.
-    const all = await board.find({ contains: MARKER_NEEDLE, state: 'all' })
-    if (!all.complete) return stop('search-incomplete')
-    viewer = all.viewer
-    const found = await pick(all, round)
-    if (found !== null) return found
-
-    const openTickets = all.tickets.filter((ticket) => ticket.open)
+    const openTickets = open.tickets.filter((ticket) => ticket.open)
     // a ticket that holds the marker of an advisory and no block this command can read: it is not nothing, so no ticket is created beside it, and it is not
     // written to either. Only the tickets of someone who is believed count: a stranger's is in `ignored`, and never stops a run.
     const damaged = openTickets.filter((ticket) => isMaintainerTicket(ticket) && holdsDamagedListing(ticket.body, wanted)).sort(byAge)
@@ -332,14 +312,14 @@ export async function fileBlocker(input: TicketInput, deps: TicketDeps): Promise
 
     // A creation needs to know whose tickets it will look for next time. An account that cannot be told (a token of an app has none, or reading it failed) is
     // not "no account": it would create one more ticket for every pull request.
-    if (all.viewer === null) return stop('untrusted-account')
+    if (open.viewer === null) return stop('untrusted-account')
     // a ticket this account created for these advisories that the repository does not believe: it would create one more for every pull request
-    const own = openTickets.filter((ticket) => ticket.author === all.viewer && listedBy(ticket).length > 0).sort(byAge)
+    const own = openTickets.filter((ticket) => ticket.author === open.viewer && listedBy(ticket).length > 0).sort(byAge)
     if (own.length > 0) {
       state.ticket = own[0].number
       return stop('untrusted-account')
     }
-    return await create(all, searchStart)
+    return await create(open, searchStart)
   }
 
   /** The earliest open ticket of a maintainer that lists an advisory of this run is the one, and it gets what it lacks. `null` when there is none. */
@@ -416,7 +396,7 @@ export async function fileBlocker(input: TicketInput, deps: TicketDeps): Promise
       let back = await board.read(number, { edits: true })
       if (back === null) throw new BoardError('write')
       if (!back.open) throw new Gone(number)
-      warnLostEdits(number, current, back)
+      warnLostEdits(number, current, back, merged.body)
       if (!holdsAddition(back.body, adding)) continue
       // a concurrent edit that read the old body saves after ours: read once more after a moment
       await deps.sleep(SETTLE_MS)
@@ -424,7 +404,7 @@ export async function fileBlocker(input: TicketInput, deps: TicketDeps): Promise
       if (back === null) throw new BoardError('write')
       if (!back.open) throw new Gone(number)
       if (!holdsAddition(back.body, adding)) continue
-      const lines = new Set(back.body.split('\n').map((line) => line.replace(/\r$/, '')))
+      const lines = linesOf(back.body)
       if (personsLines(current.body).some((line) => !lines.has(line.replace(/\r$/, '')))) {
         state.warnings.push(`Text that was in #${number} when this run read it is no longer in it: another edit saved over this one. Check the ticket.`)
       }
@@ -435,31 +415,25 @@ export async function fileBlocker(input: TicketInput, deps: TicketDeps): Promise
 
   /**
    * A write replaces the whole body with one made from the body read just before it, so a text saved by someone else after that read and before the write is
-   * gone. The forge keeps the history of the saves: an edit by another account, saved after the forge's own time of the last change this run read and no later
-   * than this run's own save, is named, with what the forge recorded of it, so that it can be restored. Nothing is said when the history cannot be read, or
-   * when the account this run writes as is not known (its own save cannot be told from another's).
+   * gone. The forge keeps the history of the saves, each with the time of the save and the whole body it wrote. This run's own save is the one that wrote the
+   * body it wrote; any other save made from the time of the last change this run read (the forge's times are whole seconds, so the same second counts), whoever
+   * made it (a developer and their agent share one account, so the account says nothing), that wrote a line which is neither in the body this run read nor in
+   * the ticket now, is found out with one warning: the ticket and the time of the save, and where to look. No account and no text of it is printed. The
+   * first save of a ticket is recorded twice by the forge, the second entry holding the body it replaced with the time the ticket was created: that body is the
+   * one this run read, so it holds no line of someone else's. Nothing is said when the forge gives no history.
    */
-  function warnLostEdits(number: number, read: FoundTicket, back: FoundTicket): void {
-    if (viewer === null || back.edits === null) return
-    const ours = back.edits.find((edit) => edit.editor === viewer)
-    if (ours === undefined) return
-    for (const edit of back.edits) {
-      if (edit.editor === viewer || edit.at <= read.updatedAt || edit.at > ours.at) continue
-      const recorded = clean(edit.diff, 200)
-      state.warnings.push(
-        `A text saved in #${number} by ${edit.editor ?? 'an account that is gone'} at ${new Date(edit.at).toISOString()}, after this run read the ticket and before it wrote, was replaced by this write: restore it from the edit history of the ticket${recorded === '' ? '' : ` (the forge recorded: ${recorded})`}.`
-      )
-    }
-  }
-
-  /** What the ticket `mine` holds, to be added to another ticket: its generated block, and what this run adds. */
-  function foldOf(block: BodyAddition, base: BodyAddition): BodyAddition {
-    return {
-      advisories: base.advisories,
-      rows: block.rows,
-      pullRequests: unique([...base.pullRequests, ...block.pullRequests]),
-      earlier: unique([...base.earlier, ...block.earlier])
-    }
+  function warnLostEdits(number: number, read: FoundTicket, back: FoundTicket, written: string): void {
+    if (back.edits === null) return
+    const before = linesOf(read.body)
+    const after = linesOf(back.body)
+    const lost = back.edits
+      .filter((edit) => edit.at >= read.updatedAt && !sameBody(edit.diff, written))
+      .filter((edit) => [...linesOf(edit.diff)].some((line) => line.trim() !== '' && !before.has(line) && !after.has(line)))
+      .sort((a, b) => a.at - b.at)[0]
+    if (lost === undefined) return
+    state.warnings.push(
+      `A text saved in #${number} at ${new Date(lost.at).toISOString()}, after this run read the ticket and before it wrote, was replaced by this write: look at the edit history of the ticket to restore it.`
+    )
   }
 
   async function readOurs(number: number): Promise<FoundTicket> {
@@ -471,16 +445,17 @@ export async function fileBlocker(input: TicketInput, deps: TicketDeps): Promise
 
   /**
    * Close `mine`, the ticket this run created, as a duplicate of `target`, the earlier ticket of a concurrent run: the only close this command ever makes. It is
-   * made only when `mine` holds one generated block and nothing a person wrote (a note typed on it means it is not closed), and when everything it holds is in
-   * `target`, which is written and read back. `mine` is read again before the close: if it changed meanwhile, it stays open, and says so.
+   * made only when `mine` holds exactly the body this run rendered for it (a line typed anywhere in it, inside the generated block too, or an advisory another
+   * run added, means it is not closed), and then what this run listed in it, which is all it holds, is written into `target` and read back. `mine` is read
+   * again before the close: if it changed meanwhile, it stays open, and says so.
    */
   async function foldAndClose(mine: number, target: number, base: BodyAddition): Promise<{ added: BodyAdded; wrote: boolean; mode: CloseMode | null }> {
     // never itself: a ticket is not the duplicate of itself
     if (mine === target) throw new Unstable(mine)
     const own = await readOurs(mine)
-    const block = additionOfBody(own.body)
-    if (block === null || personsLines(own.body).length > 0) throw new Noted(mine)
-    const written = await writeInto(target, foldOf(block, base))
+    const rendered = mergeBody(null, base)
+    if (!rendered.ok || !sameBody(own.body, rendered.body)) throw new Noted(mine)
+    const written = await writeInto(target, base)
     if ((await readOurs(mine)).body !== own.body) throw new Unstable(mine)
     try {
       const mode = await board.closeDuplicate(
@@ -522,25 +497,36 @@ export async function fileBlocker(input: TicketInput, deps: TicketDeps): Promise
         : `Ticket #${target} is full, so what #${mine} lists was not added to it: #${mine} was kept open.`
     }
     if (error instanceof Noted) {
-      return `Ticket #${mine} holds more than this run wrote (a note, or a generated block that was edited): it was kept open, and not closed as a duplicate of #${target}. Move what is not generated, then close it by hand.`
+      return `Ticket #${mine} holds more than this run wrote (a note, an edited block, or what another run added): it was kept open, and not closed as a duplicate of #${target}. Move what is not generated, then close it by hand.`
     }
     if (error instanceof Unstable) return `Ticket #${mine} changed while this run added it to #${target}: it was kept open, and #${target} lists what it held when it was last read.`
     return null
   }
 
   /** No open ticket lists these advisories (and none of this account's is unbelieved): link the closed ones, and create the ticket. */
-  async function create(all: FindResult, searchStart: number): Promise<TicketAnswer> {
-    // the walk that confirmed that no open ticket lists them also holds the closed ones: they are linked, never reopened
-    const closed = all.tickets.filter((ticket) => !ticket.open && listedBy(ticket).length > 0)
-    noteIgnored(
-      all,
-      closed.filter((ticket) => !isMaintainerTicket(ticket))
-    )
-    state.linked = closed
-      .filter(isMaintainerTicket)
-      .sort((a, b) => b.number - a.number)
-      .slice(0, MAX_EARLIER)
-      .map((ticket) => ticket.number)
+  async function create(open: FindResult, searchStart: number): Promise<TicketAnswer> {
+    // The closed tickets are linked, never reopened, and that is all they are for: a list of them that cannot be read to its end (a repository that holds more
+    // closed issues and pull requests than the tool reads) only means that the earlier tickets are not linked, and a warning says so. It stops nothing.
+    try {
+      const closed = await board.find({ contains: MARKER_NEEDLE, state: 'closed' })
+      if (closed.complete) {
+        const listing = closed.tickets.filter((ticket) => !ticket.open && listedBy(ticket).length > 0)
+        noteIgnored(
+          closed,
+          listing.filter((ticket) => !isMaintainerTicket(ticket))
+        )
+        state.linked = listing
+          .filter(isMaintainerTicket)
+          .sort((a, b) => b.number - a.number)
+          .slice(0, MAX_EARLIER)
+          .map((ticket) => ticket.number)
+      } else {
+        state.warnings.push('The closed tickets could not be read to the end, so the earlier tickets of these advisories are not linked in the new ticket.')
+      }
+    } catch (error) {
+      if (!(error instanceof BoardError)) throw error
+      state.warnings.push('The closed tickets could not be read, so the earlier tickets of these advisories are not linked in the new ticket.')
+    }
 
     try {
       state.milestone = await deps.milestone()
@@ -566,7 +552,7 @@ export async function fileBlocker(input: TicketInput, deps: TicketDeps): Promise
       // the creation rules of the project said no: running it again changes nothing, and the gate is the developer's
       if (error.detail.rules === true) return stop('ticket-gate')
       // any other end says nothing about the issue (cut, or an exit that printed no number): look for it before saying anything
-      const known = new Set([...all.tickets.map((ticket) => ticket.number), ...all.ignored.map((entry) => entry.number)])
+      const known = new Set([...open.tickets.map((ticket) => ticket.number), ...open.ignored.map((entry) => entry.number)])
       const recovered = await recover(known, since)
       if (recovered === null) return answer('failed', 'create-failed', CREATE_UNCERTAIN_SENTENCE)
       state.warnings.push(`The creation of the ticket did not answer, but #${recovered}, created by this account for these advisories, was found: it was kept, and no other was created.`)
@@ -668,8 +654,8 @@ export async function fileBlocker(input: TicketInput, deps: TicketDeps): Promise
       return answer('reused', null, `A concurrent run created #${earliest.number} first: #${mine} was closed as its duplicate, and #${earliest.number} lists everything.`)
     } catch (error) {
       if (error instanceof Gone && error.ticket === mine) {
-        // another run closed ours as a duplicate while this one waited: the earlier ticket is the ticket, and this run's pull request is put in it if it is not
-        state.warnings.push(`Ticket #${mine}, which this run created, was closed by another run as a duplicate of #${earliest.number}.`)
+        // ours was closed while this one waited: by another run, or by a person. The earlier ticket is the ticket, and this run's pull request is put in it if it is not
+        state.warnings.push(`Ticket #${mine}, which this run created, was closed meanwhile.`)
         return await reuse([earliest, ...rivals.filter((ticket) => ticket.number !== earliest.number)])
       }
       const warning = foldStop(error, mine, earliest.number)

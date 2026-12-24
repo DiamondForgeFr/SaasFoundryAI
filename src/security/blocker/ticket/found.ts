@@ -18,16 +18,19 @@
  * `authorPermission` is the permission the repository gives the author (`admin`, `maintain`, `write`, `triage`, `read`, `none`), `null` when the tool could
  * not read it, or did not look (the author is an `OWNER`, who needs no proof).
  *
- * A ticket asked for alone (`--ticket`) with its edit history (`--with-edits`) carries `edits`: what the forge recorded of the saves of its body, newest first
- * (`at`, `editor`, `diff`), or `null` when the forge gives none. A list carries none.
+ * A ticket asked for alone (`--ticket`) with its edit history (`--with-edits`) carries `edits`: what the forge recorded of the saves of its body (`at`, `diff`), or
+ * `null` when the forge gives none. A list carries none.
  *
  * A list can name the same ticket twice (an issue opened while its pages are read moves the next page by one): the first is kept.
  */
 
-/** One save of the body of a ticket, as the forge recorded it. `diff` is the forge's own summary of what the save changed, untrusted text. */
+/**
+ * One save of the body of a ticket, as the forge records it: the time of the save (`editedAt`) and the whole body that save wrote (`diff`), untrusted text.
+ * The first save of a ticket is recorded twice, the second entry holding the body it replaced, with the time the ticket was created. The account that saved is
+ * not carried: this command names no account.
+ */
 export interface TicketEdit {
   at: number
-  editor: string | null
   diff: string
 }
 
@@ -45,7 +48,7 @@ export interface FoundTicket {
   permission: string | null
   createdAt: number
   updatedAt: number
-  /** The saves of the body, newest first, when the ticket was read with its history and the forge gave it; `null` otherwise. */
+  /** The saves of the body, when the ticket was read with its history and the forge gave it; `null` otherwise. */
   edits: TicketEdit[] | null
 }
 
@@ -129,10 +132,9 @@ function editsOf(value: unknown): TicketEdit[] | null | undefined {
   for (const entry of value) {
     if (!isRecord(entry)) return undefined
     const at = timeOf(entry.at)
-    const editor = loginOf(entry.editor)
     const diff = entry.diff === null || entry.diff === undefined ? '' : entry.diff
-    if (at === undefined || editor === undefined || typeof diff !== 'string' || diff.length > 4000) return undefined
-    edits.push({ at, editor, diff })
+    if (at === undefined || typeof diff !== 'string' || diff.length > FOUND_BODY_MAX) return undefined
+    edits.push({ at, diff })
   }
   return edits
 }

@@ -343,9 +343,11 @@ lancement et le diff de la pull request, n'écrit ni ticket, ni fichier, ni comm
    plus loin : pour tout autre verdict la réponse est `not-shared`, et l'outil de tickets n'est interrogé sur rien.
 2. Elle demande à l'adaptateur de l'outil de tickets du projet ce qu'il implémente (`capabilities --json`, qui est local). Un outil qui ne déclare pas toutes les commandes dont le flux a besoin ne
    crée rien : la réponse est `unsupported`, elle nomme les commandes qui manquent et liste les avis, pour qu'ils soient déposés à la main.
-3. Elle cherche, par l'adaptateur, les tickets **ouverts** dont le corps contient la ligne de marqueur de l'un des avis. L'adaptateur lit lui-même la liste des issues, des plus récentes aux plus
-   anciennes, et non l'index de recherche : l'index a quelques secondes de retard sur une création, et deux lancements ne verraient chacun rien. La liste est lue jusqu'au bout, ou la commande s'arrête
-   (`search-incomplete`) : le ticket cherché pourrait être dans le reste.
+3. Elle cherche, par l'adaptateur, les tickets **ouverts** dont le corps contient la ligne de marqueur de l'un des avis. L'adaptateur lit lui-même les issues ouvertes, des plus récentes aux plus
+   anciennes, et non l'index de recherche : l'index a quelques secondes de retard sur une création, et deux lancements ne verraient chacun rien. Il les lit par curseur, qu'une issue qui se ferme
+   pendant la lecture des pages ne décale pas (un numéro de page bougerait, et un ticket pourrait tomber entre deux pages alors que la liste dit être allée au bout), et les pull requests du dépôt,
+   qu'une page de la liste REST compte, ne sont pas des issues et ne sont pas lues. La liste est lue jusqu'au bout, ou la commande s'arrête (`search-incomplete`) : le ticket cherché pourrait être dans
+   le reste.
 4. Quand un ticket **ouvert** liste l'un des avis, ce ticket est le bon. S'il y en a plusieurs, c'est le plus ancien, et les autres sont **laissés ouverts, tels quels**, et nommés dans un
    avertissement et sous `others` : cette commande ne ferme aucun ticket, hormis celui qu'elle a elle-même créé dans le même lancement (étape 6). Le ticket est relu juste avant chaque écriture, et ce
    qui lui manque est fusionné dans **ce** corps, et non dans la copie que la recherche a renvoyée minutes plus tôt : ce qu'une personne a tapé entre-temps reste. Ce qui lui manque est ajouté : les
@@ -355,31 +357,34 @@ lancement et le diff de la pull request, n'écrit ni ticket, ni fichier, ni comm
    (`search-failed`) avant toute écriture. Après l'écriture le ticket est relu, puis une fois de plus deux secondes après, et réécrit par-dessus une modification concurrente qui a pris sa place ; un
    avertissement dit quand un texte d'une personne n'y est plus. L'écriture remplace le corps entier, et aucun outil de tickets n'écrit à la condition que le corps soit toujours celui qui a été lu :
    un texte enregistré par quelqu'un d'autre dans les quelques secondes entre la lecture et l'écriture est remplacé, et la commande ne peut pas l'empêcher. Elle le découvre après coup là où la forge
-   garde l'historique des modifications d'un corps : un avertissement nomme le compte, l'heure et ce que la forge a enregistré de cet enregistrement, pour que le texte puisse être restauré depuis
-   l'historique des modifications du ticket. Quand la forge ne donne aucun historique, ou quand le compte qu'utilise la commande n'est pas connu, rien n'est dit, et rien n'est affirmé : cette fenêtre
-   reste ouverte.
-5. Quand aucun ne les liste, elle parcourt une fois de plus toute la liste des issues, dans tous les états et dans l'ordre de création, qu'une issue qui se ferme entre-temps ne décale pas : la liste
-   des tickets ouverts est lue page par page, et un ticket peut tomber entre deux pages quand une issue d'une page précédente se ferme pendant la lecture, alors que la liste dit être allée au bout. Un
-   ticket que ce parcours trouve ouvert est le bon (étape 4), et un parcours qui n'arrive pas au bout ne crée rien (`search-incomplete`). Les tickets **fermés** qui listaient un avis sortent du même
-   parcours : un ticket fermé n'est jamais rouvert, et le nouveau ticket le lie, sous « Earlier tickets ». La commande refuse (`ambiguous-block`) quand un ticket ouvert d'un mainteneur contient la
-   ligne de marqueur d'un avis et aucun bloc généré qu'elle sache lire (un marqueur de fin qu'une personne a retiré, un bloc de code resté ouvert qui avale le bloc) : ce ticket ne peut pas être écrit,
-   et ce n'est pas rien, donc aucun ticket n'est créé à côté ; la réponse le nomme, et le ticket de quelqu'un qui ne peut pas écrire n'en est jamais la cause. Elle refuse (`untrusted-account`) quand
-   elle ne peut pas dire quel compte elle utilise (un jeton d'application n'en a pas, ou sa lecture a échoué), parce que le lancement suivant ne retrouverait pas ce qu'elle crée : rien n'est créé tant
-   qu'elle ne le peut pas. Elle lit le jalon en préparation : un jalon qui ne peut pas être lu n'est pas un projet qui n'en a pas, et la commande refuse (`milestone-unreadable`) au lieu de créer un
-   ticket qui n'atterrit dans aucun. Puis elle crée **un bug** : par `workflow-cli.sh create-ticket`, donc les règles de création des tickets s'appliquent comme à tout ticket, avec `--complexity bug`
-   (la règle par défaut du projet dispense un bug de page SRS, donc aucune échappatoire n'est utilisée, et aucune de celles que l'environnement pourrait porter n'atteint les scripts), dans ce jalon
-   (le jalon actif de la ligne de travail ; le ticket n'en a pas quand le projet n'en a pas, et la réponse le dit). Un projet dont la porte des tickets ne dispense pas un bug est refusé
-   (`ticket-gate`) : la réponse nomme `sf srs ticket-gate status`, la porte est celle du développeur, et relancer la commande ne change rien. Toute autre fin de la création qui n'a pas donné le numéro
-   du ticket n'est pas « rien n'a été créé » : la commande cherche le ticket de son propre compte et, quand elle le trouve, y écrit ce que ce lancement ajoute, ou ne l'affirme pas ; quand la recherche
-   ne le renvoie pas, la réponse dit que le ticket peut exister.
+   garde l'historique des modifications d'un corps. Cet historique contient, pour chaque enregistrement, l'heure de l'enregistrement et le **corps entier** qu'il a écrit, et il enregistre deux fois le
+   premier enregistrement d'un ticket, la seconde entrée contenant le corps qu'il a remplacé, avec l'heure de création du ticket. L'enregistrement de la commande est celui qui a écrit le corps que la
+   commande a écrit ; tout autre enregistrement fait après la dernière modification que la commande a lue, quel que soit le compte (un développeur et son agent en partagent d'ordinaire un), dont le
+   texte n'est plus dans le ticket donne **un seul** avertissement : le numéro du ticket et l'heure de l'enregistrement, et où regarder, l'historique des modifications du ticket. L'avertissement
+   n'imprime ni compte ni texte de l'enregistrement : l'historique est écrit par quiconque peut modifier le ticket. Quand la forge ne donne aucun historique, rien n'est dit, et rien n'est affirmé :
+   cette fenêtre reste ouverte. Une seconde course reste ouverte aussi : un enregistrement qui a lu l'ancien corps et arrive après la seconde relecture du ticket, plus de deux secondes après
+   l'écriture, remplace ce que ce lancement a ajouté, et rien ne regarde de nouveau, si bien qu'une pull request que ce lancement a listée peut manquer au ticket ; elle est listée de nouveau quand la
+   commande est relancée pour cette pull request.
+5. Quand aucun ne les liste, elle lit les tickets **fermés** qui listaient un avis, au mieux : un ticket fermé n'est jamais rouvert, et le nouveau ticket le lie, sous « Earlier tickets ». Une liste
+   des tickets fermés qui ne peut pas être lue, ou pas jusqu'au bout (un dépôt contient plus d'issues et de pull requests fermées que la commande n'en lit), n'arrête rien : le nouveau ticket n'en lie
+   aucun, et un avertissement le dit. La commande refuse (`ambiguous-block`) quand un ticket ouvert d'un mainteneur contient la ligne de marqueur d'un avis et aucun bloc généré qu'elle sache lire (un
+   marqueur de fin qu'une personne a retiré, un bloc de code resté ouvert qui avale le bloc) : ce ticket ne peut pas être écrit, et ce n'est pas rien, donc aucun ticket n'est créé à côté ; la réponse
+   le nomme, et le ticket de quelqu'un qui ne peut pas écrire n'en est jamais la cause. Elle refuse (`untrusted-account`) quand elle ne peut pas dire quel compte elle utilise (un jeton d'application
+   n'en a pas, ou sa lecture a échoué), parce que le lancement suivant ne retrouverait pas ce qu'elle crée : rien n'est créé tant qu'elle ne le peut pas. Elle lit le jalon en préparation : un jalon
+   qui ne peut pas être lu n'est pas un projet qui n'en a pas, et la commande refuse (`milestone-unreadable`) au lieu de créer un ticket qui n'atterrit dans aucun. Puis elle crée **un bug** : par
+   `workflow-cli.sh create-ticket`, donc les règles de création des tickets s'appliquent comme à tout ticket, avec `--complexity bug` (la règle par défaut du projet dispense un bug de page SRS, donc
+   aucune échappatoire n'est utilisée, et aucune de celles que l'environnement pourrait porter n'atteint les scripts), dans ce jalon (le jalon actif de la ligne de travail ; le ticket n'en a pas quand
+   le projet n'en a pas, et la réponse le dit). Un projet dont la porte des tickets ne dispense pas un bug est refusé (`ticket-gate`) : la réponse nomme `sf srs ticket-gate status`, la porte est celle
+   du développeur, et relancer la commande ne change rien. Toute autre fin de la création qui n'a pas donné le numéro du ticket n'est pas « rien n'a été créé » : la commande cherche le ticket de son
+   propre compte et, quand elle le trouve, y écrit ce que ce lancement ajoute, ou ne l'affirme pas ; quand la recherche ne le renvoie pas, la réponse dit que le ticket peut exister.
 6. Un lancement qui a créé un ticket cherche de nouveau, jusqu'à ce que la recherche renvoie le ticket qu'il a créé (toutes les 2 secondes, 30 secondes au plus). Un lancement concurrent a pu en créer
    un autre : parmi les tickets ouverts qui listent les avis, le plus ancien reste (par date de création, puis par numéro). Quand ce n'est pas le ticket de ce lancement, il ferme son **propre** ticket
-   comme doublon du plus ancien, avec un commentaire, et seulement alors : quand il a vu sa création répondre avec le numéro, quand le ticket contient un seul bloc généré et rien qu'une personne ait
-   écrit (une note tapée dedans le fait rester), et quand tout ce qu'il contient, ce qu'un lancement concurrent y a ajouté entre-temps aussi, est dans le ticket plus ancien, qui est écrit puis relu.
-   Il relit son ticket une fois, juste avant la fermeture, et un ticket qui a changé entre-temps reste ouvert. Un `gh` qui n'a pas `--duplicate-of` le ferme avec le commentaire, dans le même appel,
-   comme non planifié, et un avertissement le dit. Quand la fermeture échoue, ou que l'une de ces conditions n'est pas remplie, les deux tickets restent ouverts : la réponse nomme celui qui reste
-   ouvert et dit pourquoi, et un lancement suivant ne termine pas le travail. Quand un autre lancement a fermé le ticket de celui-ci entre-temps, la réponse est le ticket plus ancien. Quand le ticket
-   n'est pas renvoyé en 30 secondes, la réponse le dit et le ticket reste : rien n'est deviné.
+   comme doublon du plus ancien, avec un commentaire, et seulement alors : quand il a vu sa création répondre avec le numéro, quand le ticket contient **exactement le corps que ce lancement a écrit**
+   (une ligne tapée n'importe où dedans, dans le bloc généré aussi, ou un avis qu'un autre lancement y a ajouté, le fait rester), et quand ce que ce lancement y a listé est dans le ticket plus ancien,
+   qui est écrit puis relu. Il relit son ticket une fois, juste avant la fermeture, et un ticket qui a changé entre-temps reste ouvert. Un `gh` qui n'a pas `--duplicate-of` le ferme avec le
+   commentaire, dans le même appel, comme non planifié, et un avertissement le dit. Quand la fermeture échoue, ou que l'une de ces conditions n'est pas remplie, les deux tickets restent ouverts : la
+   réponse nomme celui qui reste ouvert et dit pourquoi, et un lancement suivant ne termine pas le travail. Quand le ticket de ce lancement a été fermé entre-temps, l'avertissement dit seulement cela,
+   et la réponse est le ticket plus ancien. Quand le ticket n'est pas renvoyé en 30 secondes, la réponse le dit et le ticket reste : rien n'est deviné.
 
 ### Le ticket
 
@@ -442,7 +447,7 @@ d'un rapport n'agit dans le ticket.
 | `no-contract`           | `unsupported` | L'adaptateur ne déclare aucun contrat : il n'a pas de commande `capabilities`                                                                             |
 | `adapter-unreadable`    | `unsupported` | L'adaptateur déclare un contrat que cette commande ne sait pas lire                                                                                       |
 | `missing-capability`    | `unsupported` | L'adaptateur ne déclare pas `find-or-create`, ou une commande de tickets que le flux envoie                                                               |
-| `search-incomplete`     | `refused`     | L'outil de tickets liste plus d'issues que la commande n'en lit (quarante pages de cent) : le ticket cherché pourrait être dans le reste                  |
+| `search-incomplete`     | `refused`     | L'outil de tickets liste plus d'issues ouvertes que la commande n'en lit (quarante pages de cent) : le ticket cherché pourrait être dans le reste         |
 | `invalid-advisory`      | `refused`     | Un avis du rapport a un identifiant qui n'est pas celui d'un avis                                                                                         |
 | `too-many-advisories`   | `refused`     | Plus d'avis qu'un ticket n'en contient (200), ou un corps qui serait trop grand                                                                           |
 | `ticket-full`           | `refused`     | Le ticket à réutiliser ne peut pas contenir ce que ce lancement y ajouterait                                                                              |
@@ -459,14 +464,15 @@ Pour `not-shared`, `reason` est celle de `sf security classify`, ou `own`.
 ### L'outil de tickets
 
 La recherche et le marqueur passent par l'adaptateur de l'outil de tickets, comme une capacité optionnelle que `capabilities --json` déclare : `find-or-create`, avec deux commandes, `find-tickets`
-(les tickets dont le corps contient un texte, dans l'état demandé : `--state open`, `closed` ou `all`, ou un ticket lu à neuf) et `close-duplicate`. La commande a aussi besoin des commandes de la
-capacité `ticket` : `create-ticket`, `edit-ticket` et `comment`.
+(les tickets dont le corps contient un texte, dans l'état demandé : `--state open`, lu par curseur, `closed` ou `all`, lus par page de la liste, ou un ticket lu à neuf) et `close-duplicate`. La
+commande a aussi besoin des commandes de la capacité `ticket` : `create-ticket`, `edit-ticket` et `comment`.
 
 `find-tickets` répond le compte qu'il utilise, les tickets des auteurs que le dépôt croit (avec l'auteur, l'association et la permission de chacun) et, pour les autres, seulement un compte et une
 courte liste de numéros et d'auteurs. Il lit la permission d'un auteur une fois, jamais pour un propriétaire, et pour vingt auteurs au plus. Rien d'une issue n'est jamais passé à une commande comme
 argument : un corps de n'importe quelle taille, ou des centaines d'issues, ne peuvent donc pas l'arrêter. Lu pour un seul ticket avec `--with-edits`, il répond aussi l'historique des enregistrements
-de son corps que la forge garde (le compte, l'heure et un résumé de chacun), ou `null` quand la forge n'en donne aucun. `close-duplicate` ferme un ticket comme doublon d'un autre, et refuse un ticket
-comme son propre doublon ; un `gh` plus ancien que `--duplicate-of` reçoit une seule fermeture comme non planifié, avec le commentaire dans le même appel, et dit de quelle façon il a fermé.
+de son corps que la forge garde (l'heure et le corps entier de chacun, et aucun compte), ou `null` quand la forge n'en donne aucun. `close-duplicate` ferme un ticket comme doublon d'un autre, et
+refuse un ticket comme son propre doublon ; un `gh` plus ancien que `--duplicate-of` reçoit une seule fermeture comme non planifié, avec le commentaire dans le même appel, et dit de quelle façon il a
+fermé.
 
 | Outil de tickets     | Ce qu'il fait                                                                                                                                     |
 | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |

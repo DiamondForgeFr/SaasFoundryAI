@@ -62,33 +62,34 @@ describe('parseFound names a ticket once (A2, P4)', () => {
 })
 
 describe('parseFound reads the history of the saves of a body, or none', () => {
-  it('answers null for a ticket that carries none, and the saves, newest first, for one that does', () => {
+  it('answers null for a ticket that carries none, and the time and the whole body of each save for one that does, whoever made it', () => {
     expect(parseFound(answer([raw(7)]))?.tickets[0].edits).toBeNull()
     expect(parseFound(answer([raw(7, { edits: null })]))?.tickets[0].edits).toBeNull()
+    const body = 'a body of the size of a ticket\n'.repeat(2000)
     const found = parseFound(
       answer([
         raw(7, {
           edits: [
-            { at: '2026-12-23T06:10:00Z', editor: 'zoe', diff: 'a plan' },
-            { at: '2026-12-23T06:00:00Z', editor: null, diff: null }
+            { at: '2026-12-23T06:10:00Z', editor: 'zoe', diff: body },
+            { at: '2026-12-23T06:00:00Z', diff: null }
           ]
         })
       ])
     )
+    // no account is carried: the command names none
     expect(found?.tickets[0].edits).toEqual([
-      { at: Date.parse('2026-12-23T06:10:00Z'), editor: 'zoe', diff: 'a plan' },
-      { at: Date.parse('2026-12-23T06:00:00Z'), editor: null, diff: '' }
+      { at: Date.parse('2026-12-23T06:10:00Z'), diff: body },
+      { at: Date.parse('2026-12-23T06:00:00Z'), diff: '' }
     ])
   })
 
   it.each([
     ['a history that is not a list', { edits: 'zoe' }],
-    ['a save with no time', { edits: [{ editor: 'zoe', diff: '' }] }],
-    ['a save with a time that is none', { edits: [{ at: 'yesterday', editor: 'zoe', diff: '' }] }],
-    ['a save whose editor is no login', { edits: [{ at: '2026-12-23T06:10:00Z', editor: 'a/../b', diff: '' }] }],
-    ['a save whose summary is not text', { edits: [{ at: '2026-12-23T06:10:00Z', editor: 'zoe', diff: 7 }] }],
-    ['a summary of more than 4000 characters', { edits: [{ at: '2026-12-23T06:10:00Z', editor: 'zoe', diff: 'x'.repeat(4001) }] }],
-    ['more than fifty saves', { edits: Array.from({ length: 51 }, () => ({ at: '2026-12-23T06:10:00Z', editor: 'zoe', diff: '' })) }]
+    ['a save with no time', { edits: [{ diff: '' }] }],
+    ['a save with a time that is none', { edits: [{ at: 'yesterday', diff: '' }] }],
+    ['a save whose body is not text', { edits: [{ at: '2026-12-23T06:10:00Z', diff: 7 }] }],
+    ['a body larger than an answer holds', { edits: [{ at: '2026-12-23T06:10:00Z', diff: 'x'.repeat(262_145) }] }],
+    ['more than fifty saves', { edits: Array.from({ length: 51 }, () => ({ at: '2026-12-23T06:10:00Z', diff: '' })) }]
   ])('refuses the whole answer for %s', (_what, extra) => {
     expect(parseFound(answer([raw(7, extra)]))).toBeUndefined()
   })

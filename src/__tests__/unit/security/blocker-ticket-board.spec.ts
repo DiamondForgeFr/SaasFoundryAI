@@ -73,8 +73,16 @@ case "$1 $2" in
     [ -n "$CLOSE_FAILS" ] && exit 1
     exit 0 ;;
   "api graphql")
-    # the history of the saves of a body when a spec gives one, else the answer of the other graphql calls of the workflow script (no history in it)
-    if [ -f '${dir}/fixtures/edits.json' ]; then cat '${dir}/fixtures/edits.json'; else echo '{"data":{"repository":{"issue":{"title":"T","state":"OPEN","projectItems":{"nodes":[]}}}}}'; fi ;;
+    case "$*" in
+      *"states: OPEN"*)
+        # the open issues, by cursor: the issues of the list fixture that are open, as GraphQL answers them, on one page
+        if [ -f '${dir}/fixtures/page-1.json' ]; then
+          jq -c '{ data: { repository: { issues: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [ .[] | select(.state == "open") | { number: .number, state: "OPEN", stateReason: .state_reason, title: .title, body: .body, authorAssociation: .author_association, author: { login: .user.login, __typename: "User" }, createdAt: .created_at, updatedAt: .updated_at } ] } } } }' '${dir}/fixtures/page-1.json'
+        else echo '{"data":{"repository":{"issues":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[]}}}}'; fi ;;
+      *)
+        # the history of the saves of a body when a spec gives one, else the answer of the other graphql calls of the workflow script (no history in it)
+        if [ -f '${dir}/fixtures/edits.json' ]; then cat '${dir}/fixtures/edits.json'; else echo '{"data":{"repository":{"issue":{"title":"T","state":"OPEN","projectItems":{"nodes":[]}}}}}'; fi ;;
+    esac ;;
   "api repos/FakeOrg/FakeRepo/milestones?state=all&per_page=100") if [ -n "$NO_MILESTONE" ]; then echo '[]'; else echo '[{"number":3,"title":"v1.6.0"}]'; fi ;;
   "api repos/FakeOrg/FakeRepo/issues/12")
     case "$*" in
@@ -216,7 +224,9 @@ describe('the ticket tool of a project, through its scripts (#1523)', () => {
       writeFileSync(path.join(box.dir, 'fixtures', 'page-1.json'), JSON.stringify([restIssue(14, MARKER), restIssue(12, MARKER, { state: 'closed', state_reason: 'completed' })]))
       expect((await box.board().find({ contains: 'sf-security-advisory:', state: 'open' })).tickets.map((ticket) => ticket.number)).toEqual([14])
       expect((await box.board().find({ contains: 'sf-security-advisory:', state: 'closed' })).tickets.map((ticket) => ticket.number)).toEqual([12])
-      expect(box.calls().some((call) => call.includes('issues?state=open&'))).toBe(true)
+      // the open issues are read by cursor, the closed ones by page of the list
+      expect(box.calls().some((call) => call.includes('states: OPEN'))).toBe(true)
+      expect(box.calls().some((call) => call.includes('issues?state=open&'))).toBe(false)
       expect(box.calls().some((call) => call.includes('issues?state=closed&'))).toBe(true)
     })
 
@@ -251,13 +261,16 @@ describe('the ticket tool of a project, through its scripts (#1523)', () => {
       writeFileSync(path.join(box.dir, 'fixtures', 'issue-12.json'), JSON.stringify(restIssue(12, MARKER)))
       writeFileSync(
         path.join(box.dir, 'fixtures', 'edits.json'),
-        JSON.stringify({ data: { repository: { issue: { userContentEdits: { nodes: [{ createdAt: '2026-12-23T06:10:00Z', editor: { login: 'zoe' }, diff: 'a plan' }] } } } } })
+        // the time of a save is `editedAt`, not `createdAt`, and the body is whole
+        JSON.stringify({
+          data: { repository: { issue: { userContentEdits: { nodes: [{ createdAt: '2026-12-23T06:00:00Z', editedAt: '2026-12-23T06:10:00Z', editor: { login: 'zoe' }, diff: 'a plan' }] } } } }
+        })
       )
       const plain = await box.board().read(12)
       expect(plain?.edits).toBeNull()
       expect(box.calls().some((call) => call.startsWith('api graphql'))).toBe(false)
       const withHistory = await box.board().read(12, { edits: true })
-      expect(withHistory?.edits).toEqual([{ at: Date.parse('2026-12-23T06:10:00Z'), editor: 'zoe', diff: 'a plan' }])
+      expect(withHistory?.edits).toEqual([{ at: Date.parse('2026-12-23T06:10:00Z'), diff: 'a plan' }])
     })
 
     it('says the forge gave no history (null) when the adapter cannot read it', async () => {
