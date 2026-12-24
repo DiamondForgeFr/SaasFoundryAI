@@ -138,18 +138,22 @@
       "Bash(sf ci machine commit*)",
       "Bash(sf ci machine join*)",
       "Bash(sf ci machine verify*)",
+      "Bash(sf ci machine remove*)",
       "Bash(saasfoundryai ci machine analyze*)",
       "Bash(saasfoundryai ci machine commit*)",
       "Bash(saasfoundryai ci machine join*)",
       "Bash(saasfoundryai ci machine verify*)",
+      "Bash(saasfoundryai ci machine remove*)",
       "Bash(npx saasfoundryai ci machine analyze*)",
       "Bash(npx saasfoundryai ci machine commit*)",
       "Bash(npx saasfoundryai ci machine join*)",
       "Bash(npx saasfoundryai ci machine verify*)",
+      "Bash(npx saasfoundryai ci machine remove*)",
       "Bash(node bin/sf.js ci machine analyze*)",
       "Bash(node bin/sf.js ci machine commit*)",
       "Bash(node bin/sf.js ci machine join*)",
-      "Bash(node bin/sf.js ci machine verify*)"
+      "Bash(node bin/sf.js ci machine verify*)",
+      "Bash(node bin/sf.js ci machine remove*)"
     ]
   }
 }

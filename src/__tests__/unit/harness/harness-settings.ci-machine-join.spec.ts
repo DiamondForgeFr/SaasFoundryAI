@@ -57,6 +57,16 @@ describe('the permission rules of sf ci machine join (#1420)', () => {
     }
   })
 
+  // #1421: `sf ci machine remove` takes a machine out of the manifest and moves the work that ran on it, so it asks on the same terms, by every way a project runs its CLI,
+  // whatever its flags, and is never pre-approved: the guard hook refuses a real run to a delegated agent and lets `--dry-run` through
+  it.each(ENTRIES)('asks for the removal through %s, never allowed, whatever the flags', (entry) => {
+    expect(HARNESS_ASK_COMMANDS).toContain(`Bash(${entry} ci machine remove*)`)
+    for (const flags of ['', ' --yes', ' --dry-run', ' --move nightly=local --yes --json']) {
+      expect(asks(`${entry} ci machine remove build-box${flags}`)).toBe(true)
+      expect(allowed(`${entry} ci machine remove build-box${flags}`)).toBe(false)
+    }
+  })
+
   it('is what the settings of this repository and of the scaffold templates carry, entry for entry', () => {
     const files = [
       '.claude/settings.json',
@@ -64,7 +74,7 @@ describe('the permission rules of sf ci machine join (#1420)', () => {
       'scaffolds/blueprints/web/.claude/settings.json',
       'scaffolds/overlays/monorepo/root/.claude/settings.json'
     ]
-    const expected = ENTRIES.flatMap((entry) => [`Bash(${entry} ci machine join*)`, `Bash(${entry} ci machine verify*)`])
+    const expected = ENTRIES.flatMap((entry) => [`Bash(${entry} ci machine join*)`, `Bash(${entry} ci machine verify*)`, `Bash(${entry} ci machine remove*)`])
     for (const file of files) {
       const settings = JSON.parse(readFileSync(join(__dirname, '../../../..', file), 'utf8')) as { permissions?: { allow?: string[]; ask?: string[] } }
       expect(settings.permissions?.ask).toEqual(expect.arrayContaining(expected))

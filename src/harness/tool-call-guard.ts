@@ -37,6 +37,7 @@ export type GuardRule =
   | 'ci-machine-commit'
   | 'ci-machine-join'
   | 'ci-machine-verify'
+  | 'ci-machine-remove'
   | 'queue-limit'
   | 'full-test-run'
   | 'ready-pr'
@@ -717,12 +718,17 @@ function ciGenerate(command: SimpleCommand): Finding | undefined {
  * `sf ci machine verify` (#1423) is the fourth, and like `analyze` it logs in to the machine over SSH: it reads the service of the runner (what systemd holds and
  * what the kernel applies) to say whether the limits of the commitment are in effect. It changes nothing there, but the login is the developer's to consent to,
  * and what it reads describes a machine that may serve other people. `--dry-run` prints the commands and connects to nothing, so it stays allowed.
+ *
+ * `sf ci machine remove` (#1421) is the fifth: it takes a machine out of the manifest and moves the kinds of work that ran on it, which changes what the
+ * pull-request-ready gate and the workflows read as much as adding one does. It is the developer's decision, and a delegated agent never takes it. `--dry-run`
+ * prints the change and writes nothing, so it stays allowed: it is how an agent shows the developer what would be removed and what would have nowhere to run.
  */
 const CI_MACHINE_RULES = new Map<string, HatchRule>([
   ['analyze', 'ci-machine-analyze'],
   ['commit', 'ci-machine-commit'],
   ['join', 'ci-machine-join'],
-  ['verify', 'ci-machine-verify']
+  ['verify', 'ci-machine-verify'],
+  ['remove', 'ci-machine-remove']
 ])
 
 function ciMachine(command: SimpleCommand): Finding | undefined {
@@ -1026,6 +1032,8 @@ function reasonFor(finding: Finding, host: GuardHost): string {
       return `${HEAD} a delegated agent never joins a machine to the CI: sf ci machine join records how a machine the developer lends takes part (as a GitHub self-hosted runner, or driven by an executor), which decides what runs on it and what the pull-request-ready gate reads, and for a runner it renders the kit that registers the machine with GitHub, which is run on that machine by the developer and never by the agent. A registration token is never an argument of it and an agent never sees one. Stop, show the change and the kit (sf ci machine join <label> --as runner --dry-run prints them and records nothing) to the developer and ask. If they decide, ${developerPath(host)}.`
     case 'ci-machine-verify':
       return `${HEAD} a delegated agent never connects to a machine the developer lends: sf ci machine verify logs in over SSH to read the service of its runner (what systemd holds, what the kernel applies), which needs the developer's own consent to the exact commands it runs, and what it reads describes a machine that may serve other people. Stop, show the commands (sf ci machine verify <label> --dry-run prints the commands and connects to nothing) to the developer and ask. If they consent, ${developerPath(host)}.`
+    case 'ci-machine-remove':
+      return `${HEAD} a delegated agent never removes a machine the developer lends: sf ci machine remove takes it out of the manifest and moves the kinds of work that ran on it, which changes what the pull-request-ready gate reads and what the workflows run on. Which resource a kind of work moves to when its machine leaves is the developer's choice. Stop, show the removal (sf ci machine remove <label> --dry-run prints it, names the kinds of work that would have nowhere to run, and writes nothing) to the developer and ask. If they decide, ${developerPath(host)}.`
     case 'queue-limit':
       return `${HEAD} a delegated agent never changes the limit of full test runs at once (sf ci queue limit): how many the computer takes is the developer's to say, and the queue holds the agent to it. Stop, and if the runs wait too long, report it (sf ci queue status shows who holds the slots) and ask the developer. If they decide, ${developerPath(host)}.`
     case 'full-test-run': {

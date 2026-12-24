@@ -388,6 +388,13 @@ describe('the filter of the hook line lets through every call the guard refuses 
       'npx saasfoundryai ci machine verify build-box --yes',
       'node bin/sf.js ci machine verify build-box --yes'
     ],
+    'ci-machine-remove': [
+      'sf ci machine remove build-box --move nightly=local --yes',
+      'sf ci -- machine remove build-box --yes',
+      'sf ci machine -- remove build-box --yes',
+      'npx saasfoundryai ci machine remove build-box --yes',
+      'node bin/sf.js ci machine remove build-box --yes'
+    ],
     'queue-limit': ['sf ci queue limit 9', 'sf ci -- queue limit default', 'sf ci queue -- limit 4', 'npx saasfoundryai ci queue limit 4', 'node bin/sf.js ci queue limit 4'],
     'full-test-run': [
       'npm test',
@@ -608,7 +615,8 @@ describe('the filter of the hook line lets through every call the guard refuses 
       ['sf ci machine analyze mac-mini --ssh builder --yes', 'ci-machine-analyze'],
       ['sf ci machine commit mac-mini --platform linux --yes', 'ci-machine-commit'],
       ['node bin/sf.js ci machine analyze mac-mini --yes', 'ci-machine-analyze'],
-      ['sf ci machine verify build-box --ssh builder --yes', 'ci-machine-verify']
+      ['sf ci machine verify build-box --ssh builder --yes', 'ci-machine-verify'],
+      ['sf ci machine remove build-box --move nightly=local --yes', 'ci-machine-remove']
     ]
     for (const [command, rule] of refused) expect({ command, reached: reachesTheGuard(command), rule: guard(command)?.rule }).toEqual({ command, reached: true, rule })
   })
@@ -619,7 +627,8 @@ describe('the filter of the hook line lets through every call the guard refuses 
       'git push --dry-run --force origin HEAD:milestone/1.7.0',
       'sf ci machine analyze mac-mini --dry-run',
       'sf ci machine commit mac-mini --dry-run',
-      'sf ci machine verify build-box --dry-run'
+      'sf ci machine verify build-box --dry-run',
+      'sf ci machine remove build-box --dry-run'
     ]) {
       expect({ command, reached: reachesTheGuard(command), rule: guard(command)?.rule }).toEqual({ command, reached: true, rule: undefined })
     }

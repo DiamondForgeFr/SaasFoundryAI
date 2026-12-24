@@ -1200,6 +1200,11 @@ its commitment are in effect on the service of its runner. It changes nothing th
 so a delegated agent never runs it for real. The refusal names the form that connects to nothing (`sf ci machine verify <label> --dry-run` prints the commands). `--dry-run` and `--help` stay allowed,
 and it asks for permission in `.claude/settings.json` too (`Bash(sf ci machine verify*)`, for each way a project runs its CLI), never allowed.
 
+[`sf ci machine remove`](/cli/sf-ci#removing-a-machine) is the fifth (`ci-machine-remove`): it takes a machine out of `ci.resources.machines` and moves the kinds of work that ran on it, which changes
+what the pull-request-ready gate reads and what the workflows run on as much as adding one does, and where a kind goes when its machine leaves is the developer's choice. A delegated agent never runs
+it for real. The refusal names the form that writes nothing (`sf ci machine remove <label> --dry-run` prints the removal and names the kinds of work that would have nowhere to run). `--dry-run` and
+`--help` stay allowed, and it asks for permission in `.claude/settings.json` too (`Bash(sf ci machine remove*)`, for each way a project runs its CLI), never allowed.
+
 ### The primary checkout
 
 Agents of several hosts and the developer may work in one folder, like several developers on one repository: each ticket is built in a worktree of its own, and the primary checkout stays on
