@@ -1,7 +1,8 @@
 import { execFileSync } from './bounded-child'
-import { chmodSync, copyFileSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
+import { dirname, join, resolve } from 'node:path'
 
+import { seatbeltRunner, UNSANDBOXED_FOR_SPECS_ONLY, type ToolRunner } from '../../../tests/bench/tool'
 import type { BenchTask } from '../../../tests/bench/types'
 
 /**
@@ -19,6 +20,8 @@ export interface StubCall {
   cwd: string
   ticket?: string
   model?: string
+  /** The process id of the stub, for a spec that checks it is gone. */
+  pid?: number
   /** Output of the commands the scenario's `probes` ran inside the workspace. */
   probes: Record<string, { status: number | null; stdout: string; stderr: string }>
 }
@@ -34,7 +37,9 @@ export function makeStub(directory: string, scenario: Record<string, unknown> = 
   const bin = join(directory, 'claude')
   copyFileSync(STUB_SOURCE, bin)
   chmodSync(bin, 0o755)
-  writeFileSync(join(directory, 'scenario.json'), JSON.stringify({ help: RECORDED_HELP, ...scenario }, null, 2))
+  // The stub prices its tokens at the shipped catalogue, so that a cost it reports matches the tokens it reports.
+  const catalogue = JSON.parse(readFileSync(resolve(__dirname, '..', '..', 'harness', 'model-prices.json'), 'utf8')) as { models: Record<string, unknown> }
+  writeFileSync(join(directory, 'scenario.json'), JSON.stringify({ help: RECORDED_HELP, prices: catalogue.models, ...scenario }, null, 2))
   return {
     bin,
     calls: () => {
@@ -76,6 +81,7 @@ export function makeMiniRepository(root: string): MiniRepository {
   git(root, 'config', 'user.name', 'fixture')
   git(root, 'config', 'user.email', 'fixture@localhost')
   git(root, 'config', 'commit.gpgsign', 'false')
+  write('.gitignore', 'dist/\nnode_modules/\n')
   write('package.json', '{ "name": "mini", "version": "1.0.0" }\n')
   write('jest.config.js', "module.exports = { projects: [{ displayName: 'unit', rootDir: __dirname, testMatch: ['<rootDir>/src/__tests__/unit/**/*.spec.ts'], transform: {} }] }\n")
   write('src/greet.js', "module.exports = (name) => 'helo ' + name\n")
@@ -147,5 +153,36 @@ export function makeMiniRepository(root: string): MiniRepository {
   return { root, commits: { bug, greet, lib }, tasks, patches }
 }
 
-/** The jest of this checkout, which the grader runs against a workspace that has no `node_modules` of its own. */
-export const REAL_JEST = resolve(__dirname, '..', '..', '..', 'node_modules', 'jest', 'bin', 'jest.js')
+/**
+ * The jest of this checkout, which the grader runs against a workspace that has no `node_modules` of its own. It is the REAL path: the
+ * snapshot the commit hook validates in links each package of `node_modules` to the checkout's, and Seatbelt matches the path a file
+ * really has, so the profile must name that one.
+ */
+export const REAL_JEST = realpathSync(resolve(__dirname, '..', '..', '..', 'node_modules', 'jest', 'bin', 'jest.js'))
+
+/** The `node_modules` the real jest lives in: a sandboxed spec re-opens it for reading. */
+export const CHECKOUT_NODE_MODULES = resolve(dirname(REAL_JEST), '..', '..')
+
+/** Whether this machine can run the sandbox the grader insists on (macOS with `sandbox-exec`). The sandbox specs skip elsewhere. */
+export const SANDBOX_AVAILABLE = process.platform === 'darwin' && existsSync('/usr/bin/sandbox-exec')
+
+/** `describe` for what only a machine with the OS sandbox can prove. */
+export const describeSandboxed: jest.Describe = SANDBOX_AVAILABLE ? describe : describe.skip
+
+/**
+ * The runner a spec of the grading LOGIC uses: the real Seatbelt profile where this machine has one, so the logic is
+ * tested as it runs, and the loud, specs-only runner elsewhere. The sandbox itself is proven by `sandbox.spec.ts`, on macOS.
+ */
+export function specToolRunner(): ToolRunner {
+  return SANDBOX_AVAILABLE ? seatbeltRunner({ readPaths: [CHECKOUT_NODE_MODULES] }) : UNSANDBOXED_FOR_SPECS_ONLY
+}
+
+/**
+ * A `node_modules/jest` in a repository, that hands over to the real jest: what a clone of a real checkout's `node_modules`
+ * gives a grading folder. The grader's own toolchain path is relative to it, as in a real run.
+ */
+export function plantJestShim(root: string): void {
+  const file = join(root, 'node_modules', 'jest', 'bin', 'jest.js')
+  mkdirSync(join(file, '..'), { recursive: true })
+  writeFileSync(file, `require(${JSON.stringify(REAL_JEST)})\n`)
+}

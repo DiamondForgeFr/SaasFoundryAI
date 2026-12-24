@@ -10,6 +10,12 @@ import { add, compare, display, positiveDifference, scale, text, usd, zero, type
 
 export const DEFAULT_RESERVE = '0.25'
 
+/**
+ * The most the bench may ever spend on this computer for this ticket, in USD. It is written here, in the code: `--budget` can
+ * lower it and never raise it. Raising it is an edit of this line, reviewed like any other.
+ */
+export const HARD_CEILING_USD = '40'
+
 export interface BudgetDecision {
   ok: boolean
   /** What the run needs free: its cap plus the reserve. */
@@ -19,15 +25,35 @@ export interface BudgetDecision {
 }
 
 export class BudgetGate {
-  private spentUsd: Usd = zero()
+  private spentUsd: Usd
   private readonly ceiling: Usd
+  private readonly before: Usd
 
+  /**
+   * `alreadySpent` is the lifetime total of the bench on this computer, pilots included: the budget is a ceiling on
+   * everything ever spent, not on this run alone.
+   */
   constructor(
     budget: string,
-    private readonly reserve: string = DEFAULT_RESERVE
+    private readonly reserve: string = DEFAULT_RESERVE,
+    alreadySpent: string = '0'
   ) {
     this.ceiling = usd(budget)
+    this.before = usd(alreadySpent)
+    this.spentUsd = this.before
     if (compare(this.ceiling, zero()) <= 0) throw new Error('The budget must be above zero.')
+    if (compare(this.ceiling, usd(HARD_CEILING_USD)) > 0)
+      throw new Error(`The budget ${display(this.ceiling)} is above the hard ceiling of ${display(usd(HARD_CEILING_USD))} written in tests/bench/budget.ts: --budget can lower it, never raise it.`)
+  }
+
+  /** What the bench had spent on this computer before this gate: the lifetime total it started from. */
+  get startedFrom(): string {
+    return text(this.before)
+  }
+
+  /** What this gate has counted since it started, the lifetime total excluded. */
+  get spentSinceStart(): string {
+    return text(positiveDifference(this.spentUsd, this.before))
   }
 
   get budgetUsd(): string {

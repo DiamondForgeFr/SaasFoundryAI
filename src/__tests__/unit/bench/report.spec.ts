@@ -35,6 +35,7 @@ const record = (input: RecordInput): LedgerRecord => {
     candidate: { ...candidate, id: candidateId(candidate) },
     status,
     answeredModels: [input.model],
+    helperModels: [],
     cost: cost === null ? null : { estimateUsd: cost, priceBasis: ['list'], capUsd: '2.00', overshootUsd: '0' },
     wallClockMs: input.wallClockMs ?? 60_000,
     apiDurationMs: 50_000,
@@ -52,6 +53,8 @@ const record = (input: RecordInput): LedgerRecord => {
             failedTests: 0,
             changedFiles: [],
             outOfScope: [],
+            rejected: [],
+            notCarried: [],
             notes: []
           }
         : null,
@@ -121,6 +124,20 @@ describe('the statistics of a candidate', () => {
     expect(text(stats.costPerPassed as Usd)).toBe('0.7')
   })
 
+  it('counts a run cut off by a deadline or a cap as a failed attempt, with its cost, and a run lost to the infrastructure as neither', () => {
+    const rows = [
+      record({ ticket: 1, model: 'm', passed: true, cost: '0.10' }),
+      record({ ticket: 2, model: 'm', status: 'cut-off', cost: '0.40' }),
+      record({ ticket: 3, model: 'm', status: 'error', cost: '0.20' }),
+      record({ ticket: 4, model: 'm', status: 'interrupted', cost: '0.40' })
+    ]
+    const stats = statsOf(id('m'), rows)
+    // Two attempts (one passed, one cut off): the pass rate is one in two, not one in one.
+    expect(stats).toMatchObject({ planned: 4, graded: 1, cutOff: 1, attempts: 2, passed: 1, passRate: 0.5, errors: 2 })
+    expect(text(stats.spent)).toBe('1.1')
+    expect(text(stats.costPerPassed as Usd)).toBe('1.1')
+  })
+
   it('gives a Wilson interval that is wide on a small sample', () => {
     const stats = statsOf(id('m'), field('m', 1, 2, '0.10'))
     expect(stats.interval?.[0]).toBeCloseTo(0.095, 2)
@@ -185,7 +202,20 @@ describe('the proposals of a bench', () => {
     ]
     const [proposal] = buildProposals('bench-1', rows, GRID).proposals
     expect(proposal).toMatchObject({ completeTasks: true, sampleSize: 1 })
-    expect(proposal.evidence.find((row) => row.candidate === id('opus'))).toMatchObject({ graded: 1, passed: 1 })
+    expect(proposal.evidence.find((row) => row.candidate === id('opus'))).toMatchObject({ attempts: 1, passed: 1 })
+  })
+
+  it('counts a cut-off run as a task the candidate had its attempt at, so stopping on a cap does not hide a weak candidate', () => {
+    const rows = [
+      record({ ticket: 1, model: 'strong', cost: '0.40', passed: true }),
+      record({ ticket: 1, model: 'weak', cost: '0.05', status: 'cut-off' }),
+      record({ ticket: 2, model: 'strong', cost: '0.40', passed: true }),
+      record({ ticket: 2, model: 'weak', cost: '0.05', passed: true })
+    ]
+    const [proposal] = buildProposals('bench-1', rows, GRID).proposals
+    expect(proposal).toMatchObject({ completeTasks: true, sampleSize: 2 })
+    const weak = proposal.evidence.find((row) => row.candidate === id('weak'))
+    expect(weak).toMatchObject({ attempts: 2, passed: 1, passRate: 0.5 })
   })
 
   it('writes one proposal per kind, marked as applied by nothing, with the grid it would replace', () => {
@@ -232,6 +262,27 @@ describe('the report', () => {
     expect(markdown).toContain('Small sample')
     expect(markdown).toContain('may be known to the models')
     expect(markdown).toContain('**Nothing applies them.**')
+  })
+
+  it('states plainly what it cannot conclude: one trial per cell, no build tasks, no effort effect', () => {
+    const { markdown } = report()
+    expect(markdown).toContain('one trial per task and candidate')
+    expect(markdown).toContain('Build tasks')
+    expect(markdown).toContain('not measured')
+    expect(markdown).toContain('effort')
+    expect(markdown).not.toMatch(/\bone run per (cell|task)\b/)
+  })
+
+  it('names the cut-off runs and the runs lost to the infrastructure apart, and counts only the first against a candidate', () => {
+    const all = [
+      record({ ticket: 1, model: 'opus', cost: '0.40' }),
+      record({ ticket: 2, model: 'opus', cost: '0.40', status: 'cut-off' }),
+      record({ ticket: 3, model: 'opus', cost: '0.20', status: 'error' })
+    ]
+    const { markdown } = buildReport({ benchId: 'bench-1', records: all, budgetUsd: '40', spentUsd: '1.0', spentThisBenchUsd: '1.0', stoppedReason: null, grid: GRID })
+    expect(markdown).toContain('1 cut off (a failed attempt, cost counted)')
+    expect(markdown).toContain('1 lost to an infrastructure error (left out of the rates, cost counted)')
+    expect(markdown).toContain('## Cut-off runs')
   })
 
   it('has a row per task with the verdict of every candidate', () => {

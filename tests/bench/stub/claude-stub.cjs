@@ -48,7 +48,7 @@ function run() {
     const probed = spawnSync(argv[0], argv.slice(1), { cwd, encoding: 'utf8' })
     probes[name] = { status: probed.status, stdout: probed.stdout, stderr: probed.stderr }
   }
-  fs.writeFileSync(path.join(callsDirectory, `${call}.json`), JSON.stringify({ args, env: process.env, prompt, cwd, ticket, model, probes }, null, 2))
+  fs.writeFileSync(path.join(callsDirectory, `${call}.json`), JSON.stringify({ args, env: process.env, prompt, cwd, ticket, model, probes, pid: process.pid }, null, 2))
 
   const emit = (value) => process.stdout.write(`${JSON.stringify(value)}\n`)
   const perModel = (scenario.byModel && scenario.byModel[model]) || {}
@@ -72,6 +72,8 @@ function run() {
   }
   emit(init)
   if (settings.emitHook) emit({ type: 'system', subtype: 'hook_started', hook_name: 'SessionStart' })
+  // Something the model "said": the specs plant a token-shaped string here to see the transcript redacted.
+  if (settings.say) emit({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: settings.say }] } })
   if (settings.hang) setInterval(() => undefined, 1000)
   else {
     if (settings.sleepMs) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, settings.sleepMs)
@@ -91,30 +93,39 @@ function run() {
     if (!settings.noResult) {
       const cost = settings.cost ?? 0.1
       const models = settings.answeredBy ?? [model]
-      const modelUsage = Object.fromEntries(
-        models.map((name) => [
-          name,
-          {
-            inputTokens: 1000,
-            outputTokens: 500,
-            cacheReadInputTokens: 20000,
-            cacheCreationInputTokens: 3000,
-            costUSD: cost / models.length,
-            costBasis: settings.costBasis ?? 'list',
-            contextWindow: 200000,
-            maxOutputTokens: 32000,
-            webSearchRequests: 0
-          }
-        ])
-      )
+      // The tokens that make a model's list price equal its cost: output tokens at the output rate of the catalogue the spec passes in
+      // `prices`. A scenario may state `tokens` itself (a cost that does not match them is a case to test).
+      const tokensFor = (name, usd) => {
+        if (settings.tokens) return settings.tokens
+        const rate = Number(scenario.prices?.[name]?.output ?? 10)
+        return { input: 0, output: Math.round((usd / rate) * 1e6), cacheRead: 0, cacheWrite: 0 }
+      }
+      const row = (name, usd) => {
+        const tokens = tokensFor(name, usd)
+        return {
+          inputTokens: tokens.input,
+          outputTokens: tokens.output,
+          cacheReadInputTokens: tokens.cacheRead,
+          cacheCreationInputTokens: tokens.cacheWrite,
+          costUSD: usd,
+          costBasis: settings.costBasis ?? 'list',
+          contextWindow: 200000,
+          maxOutputTokens: 32000,
+          webSearchRequests: 0
+        }
+      }
+      // Claude Code's own small requests: another model, its cost in the total.
+      const helpers = settings.helpers ?? []
+      const modelUsage = Object.fromEntries([...models.map((name) => [name, row(name, cost / models.length)]), ...helpers.map((helper) => [helper.model, row(helper.model, helper.cost)])])
+      const total = cost + helpers.reduce((sum, helper) => sum + helper.cost, 0)
       emit({
         type: 'result',
         subtype: settings.subtype ?? 'success',
-        is_error: false,
+        is_error: settings.isError === true,
         num_turns: settings.turns ?? 5,
         duration_ms: settings.durationMs ?? 1200,
         duration_api_ms: 900,
-        total_cost_usd: settings.omitCost ? undefined : cost,
+        total_cost_usd: settings.omitCost ? undefined : (settings.reportedCost ?? total),
         usage: { input_tokens: 1000, output_tokens: 500 },
         modelUsage,
         permission_denials: [],

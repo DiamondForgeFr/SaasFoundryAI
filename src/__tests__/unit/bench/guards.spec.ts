@@ -2,7 +2,12 @@ import { mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync 
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 
-import { main, parseCandidates, type CliIo } from '../../../../tests/bench/cli'
+import { KEPT_FROM_HOST, NEUTRALISING_ENVIRONMENT } from '../../../../tests/bench/adapters/claude'
+import { DEFAULT_CANDIDATES, main, parseCandidates, type CliIo } from '../../../../tests/bench/cli'
+import { toolEnvironment } from '../../../../tests/bench/tool'
+import { Lifetime } from '../../../../tests/bench/lifetime'
+import { unpricedModels } from '../../../../tests/bench/pricing'
+import { candidateId } from '../../../../tests/bench/types'
 import { makeStub } from '../../helpers/bench-fixtures'
 
 // #934 — the bench is a maintainer tool: never in the package, never run by accident, never able to change the routing.
@@ -17,10 +22,15 @@ const sourcesOf = (directory: string): string[] =>
     return /\.(ts|cjs)$/.test(name) ? [path] : []
   })
 
-const capture = (): { io: CliIo; out: string[]; err: string[] } => {
+/** A command line whose lifetime ledger is a scratch folder and whose free safety checks answer yes: `plan` then touches nothing of this machine. */
+const capture = (home: string = join(tmpdir(), 'sf-bench-guards-no-lifetime')): { io: CliIo; out: string[]; err: string[] } => {
   const out: string[] = []
   const err: string[] = []
-  return { io: { out: (line) => out.push(line), err: (line) => err.push(line), cwd: ROOT, env: { PATH: process.env.PATH } }, out, err }
+  return {
+    io: { out: (line) => out.push(line), err: (line) => err.push(line), cwd: ROOT, env: { PATH: process.env.PATH, SF_BENCH_HOME: home }, safetyChecks: async () => true },
+    out,
+    err
+  }
 }
 
 describe('the bench stays a maintainer tool', () => {
@@ -55,9 +65,83 @@ describe('the bench stays a maintainer tool', () => {
   it('refuses an `apply` command and prints a usage that does not mention one', async () => {
     const { io, out, err } = capture()
     expect(await main(['apply'], io)).toBe(2)
-    expect(out.join('\n')).toContain('Usage: npm run bench -- <list | verify | plan | run | report>')
+    expect(out.join('\n')).toContain('Usage: npm run bench -- <list | selftest | verify | plan | run | report>')
     expect(out.join('\n')).not.toMatch(/apply/)
     expect(err).toEqual([])
+  })
+})
+
+describe('the bench never runs or grades unsandboxed, and never lets a flag or a hook skip a check', () => {
+  const source = (name: string): string => readFileSync(join(BENCH, name), 'utf8')
+
+  it('names the unsandboxed runner nowhere but in the tool module that defines it and in the specs', () => {
+    for (const file of sourcesOf(BENCH)) {
+      if (file.endsWith('tool.ts')) continue
+      expect(readFileSync(file, 'utf8')).not.toContain('UNSANDBOXED_FOR_SPECS_ONLY')
+    }
+  })
+
+  it('starts every graded command through the Seatbelt runner unless a spec passes another', () => {
+    expect(source('grade.ts')).toMatch(/runner \?\? seatbeltRunner\(/)
+    expect(source('verify.ts')).toMatch(/options\.runner \?\? seatbeltRunner\(/)
+    expect(source('tool.ts')).toContain('throw new SandboxUnavailableError')
+  })
+
+  it('does not hand the run command a runner, a sandbox check, a leak check or a signal switch of its own', () => {
+    const cli = source('cli.ts')
+    const call = /runBench\(\{([^}]*)\}\)/.exec(cli)?.[1] ?? ''
+    expect(call).toContain('repoRoot')
+    for (const override of ['toolRunner', 'sandboxCheck', 'leakCheck', 'handleSignals', 'signal', 'lifetimeDirectory', 'toolchain']) expect(call).not.toContain(override)
+  })
+
+  it('has no flag that skips the sandbox, the leak scan, the lock or the ceiling', () => {
+    const flags = /const FLAGS_WITH_VALUE = \[([^\]]*)\]/.exec(source('cli.ts'))?.[1] ?? ''
+    const switches = /const BOOLEAN_FLAGS = \[([^\]]*)\]/.exec(source('cli.ts'))?.[1] ?? ''
+    expect(`${flags} ${switches}`).not.toMatch(/sandbox|leak|lock|ceiling|unsafe|force|skip/i)
+  })
+
+  it('starts the model through the supervised process of the lifecycle runner, which ends its whole group', () => {
+    expect(source('adapters/claude.ts')).toContain("from '../../docker/lifecycle/process'")
+    expect(source('adapters/claude.ts')).toContain('signal: request.signal')
+  })
+})
+
+describe('the documentation of the bench states what it does, in both languages', () => {
+  const pages = { en: readFileSync(join(ROOT, 'docs', 'contributing', 'model-bench.md'), 'utf8'), fr: readFileSync(join(ROOT, 'docs', 'fr', 'contributing', 'model-bench.md'), 'utf8') }
+  const grading = toolEnvironment({ root: '/x', dir: '/x/work', tmp: '/x/tmp' } as Parameters<typeof toolEnvironment>[0], '/usr/bin')
+  const variables = [
+    ...KEPT_FROM_HOST,
+    ...Object.keys(NEUTRALISING_ENVIRONMENT),
+    ...Object.keys(grading),
+    'SF_BENCH_HOME',
+    'SF_BENCH_REAL_CORPUS',
+    'CLAUDE_CODE_OAUTH_TOKEN',
+    'CLAUDE_CONFIG_DIR',
+    'PATH'
+  ]
+
+  it.each(Object.entries(pages))('lists in %s every environment variable a run or a grading gets, and the ones the bench reads', (_language, page) => {
+    for (const name of variables) expect(page).toContain(`\`${name}`)
+  })
+
+  it.each(Object.entries(pages))('names in %s the four candidates of the first calibration and the hard ceiling of 40', (_language, page) => {
+    for (const candidate of DEFAULT_CANDIDATES.split(',').map((spec) => spec.split(':')[0])) expect(page).toContain(candidate)
+    expect(page).toMatch(/\$40|40 \$/)
+    expect(page).toContain('SF_BENCH_HOME')
+    expect(page).toContain('selftest')
+    expect(page).toContain('sandbox-exec')
+  })
+
+  it('says one trial per cell, and that build tasks and the effort are not measured, in both languages', () => {
+    expect(pages.en).toContain('one trial per cell')
+    expect(pages.en).toMatch(/Build tasks[^.]*not measured/)
+    expect(pages.fr).toContain('un essai par cellule')
+    expect(pages.fr).toMatch(/tâches de construction[^.]*ne sont pas mesurées/i)
+  })
+
+  it('does not claim a cost per run it has not measured', () => {
+    for (const page of Object.values(pages)) expect(page).not.toMatch(/(?:\$|\u00a0)\s?0[.,]\d+ (?:sur|on|per)/)
+    expect(pages.en).toContain('The cost of a run is unknown until a pilot has measured it')
   })
 })
 
@@ -81,13 +165,22 @@ describe('the command line of the bench', () => {
     expect(err.join('\n')).toContain('--budget <usd> is required')
   })
 
-  it('refuses a run without a candidate, an unknown option, and an unknown auth mode', async () => {
+  it('refuses a budget above the hard ceiling of 40: the flag can lower it, never raise it', async () => {
     const { io, err } = capture()
-    expect(await main(['run', '--budget', '10'], io)).toBe(1)
+    expect(await main(['run', '--budget', '40.01', '--candidates', 'claude-sonnet-5-6@high'], io)).toBe(1)
+    expect(err.join('\n')).toContain('above the hard ceiling of 40')
+    expect(await main(['plan', '--budget', '1000'], io)).toBe(1)
+  })
+
+  it('refuses an empty candidate list, an unknown option, an unknown auth mode and a model the price catalogue does not know', async () => {
+    const { io, err } = capture()
+    expect(await main(['run', '--budget', '10', '--candidates', ' , '], io)).toBe(1)
     expect(err.join('\n')).toContain('--candidates names no candidate')
     expect(await main(['run', '--budget', '10', '--nothing'], io)).toBe(2)
     expect(await main(['run', '--budget', '10', '--candidates', 'claude-sonnet-5-6@high', '--auth', 'key'], io)).toBe(1)
     expect(err.join('\n')).toContain('--auth is login or token')
+    expect(await main(['plan', '--budget', '10', '--candidates', 'claude-imaginary-9@high'], io)).toBe(1)
+    expect(err.join('\n')).toContain('No price in the catalogue')
   })
 
   it('refuses another provider than the one it has an adapter for', async () => {
@@ -98,24 +191,82 @@ describe('the command line of the bench', () => {
 
   it('plans without calling a model: it lists the runs in order and what they can cost', async () => {
     const stub = makeStub(join(scratch, 'stub'), {})
-    const { io, out } = capture()
+    const { io, out } = capture(join(scratch, 'home'))
     await main(['plan', '--tasks', '890,903', '--candidates', 'claude-haiku-5-5@high:0.75,claude-sonnet-5-6@high:1.50', '--budget', '40', '--claude', stub.bin], io)
     const text = out.join('\n')
-    expect(text).toContain('Plan: 2 task(s) x 2 candidate(s) = 4 run(s)')
+    expect(text).toContain('Plan: 2 task(s) x 2 candidate(s) = 4 run(s), one trial per task and candidate')
     expect(text.indexOf('#890 (scoped-edit)  claude-haiku-5-5')).toBeLessThan(text.indexOf('#890 (scoped-edit)  claude-sonnet-5-6'))
     expect(text.indexOf('#890 (scoped-edit)  claude-sonnet-5-6')).toBeLessThan(text.indexOf('#903 (scoped-edit)  claude-haiku-5-5'))
-    expect(text).toContain('Budget ceiling: $40.00. Every cap added: $4.50')
-    expect(text).toContain('Every run fits in the budget.')
+    expect(text).toContain('Budget: $40.00 is a ceiling on everything the bench ever spent on this computer for this ticket (hard ceiling 40); $0.0000 is already spent, $40.00 is left.')
+    expect(text).toContain('Every cap added: $4.50')
+    expect(text).toContain('Every run fits in what is left of the budget.')
     expect(text).toContain('estimate at list price')
     expect(text).toContain('Nothing was run: `plan` calls no model.')
     expect(stub.calls()).toEqual([])
   })
 
-  it('says when the caps added exceed the budget, which is where the bench will stop', async () => {
+  it('says when the caps added exceed what is left of the budget, which is where the bench will stop, on a complete row', async () => {
     const stub = makeStub(join(scratch, 'stub'), {})
-    const { io, out } = capture()
+    const { io, out } = capture(join(scratch, 'home'))
     await main(['plan', '--tasks', '890', '--candidates', 'claude-opus-5-6@high:3', '--budget', '2', '--claude', stub.bin], io)
-    expect(out.join('\n')).toContain('The caps added exceed the budget')
+    expect(out.join('\n')).toContain('The caps added exceed what is left of the budget')
+    expect(out.join('\n')).toContain('a set of complete rows')
+  })
+
+  describe('the first calibration', () => {
+    it('defaults to the present fix tier as the reference, its successor and two cheaper models, one effort each', () => {
+      expect(parseCandidates(DEFAULT_CANDIDATES, '2.00').map((candidate) => `${candidate.model}@${candidate.effort}:${candidate.capUsd}`)).toEqual([
+        'claude-opus-5-5@medium:2.50',
+        'claude-opus-5-6@medium:2.50',
+        'claude-sonnet-5-6@high:1.50',
+        'claude-haiku-5-5@high:0.75'
+      ])
+      expect(unpricedModels(parseCandidates(DEFAULT_CANDIDATES, '2').map((candidate) => candidate.model))).toEqual([])
+    })
+
+    it('plans every task of the corpus on every default candidate, one task on all of them before the next, with no real cost to quote yet', async () => {
+      const stub = makeStub(join(scratch, 'stub'), {})
+      const { io, out } = capture(join(scratch, 'home'))
+      await main(['plan', '--budget', '40', '--claude', stub.bin], io)
+      const text = out.join('\n')
+      expect(text).toContain('Plan: 12 task(s) x 4 candidate(s) = 48 run(s)')
+      expect(text).toContain('Candidates: the default calibration set')
+      expect(text).toContain('Every cap added: $87.00')
+      expect(text).toContain('The caps added exceed what is left of the budget')
+      expect(text).toContain('No real cost is known yet: no estimate is given')
+      expect(text).not.toMatch(/per run|per task of about/)
+    })
+
+    it('quotes an estimate from the real costs recorded by a pilot, once there is one', async () => {
+      const stub = makeStub(join(scratch, 'stub'), {})
+      const home = join(scratch, 'home')
+      const lifetime = new Lifetime(home)
+      for (const candidate of parseCandidates(DEFAULT_CANDIDATES, '2')) {
+        const id = candidateId(candidate)
+        for (const run of ['a', 'b']) {
+          const runId = `${id}-${run}`
+          await lifetime.append({
+            event: 'start',
+            runId,
+            benchId: 'pilot',
+            ticket: 890,
+            candidate: id,
+            capUsd: candidate.capUsd,
+            pid: process.pid,
+            workspaceRoot: join(scratch, runId),
+            at: '2026-12-24T10:00:00.000Z'
+          })
+          await lifetime.append({ event: 'end', runId, costUsd: '0.50', basis: 'reported', status: 'completed', at: '2026-12-24T10:05:00.000Z' })
+        }
+      }
+      const { io, out } = capture(home)
+      await main(['plan', '--budget', '40', '--claude', stub.bin], io)
+      const text = out.join('\n')
+      expect(text).toContain('$4.00 is already spent, $36.00 is left')
+      expect(text).toContain('claude-code/claude-opus-5-5/medium: mean $0.50 over 2 real run(s) x 12 planned = about $6.00')
+      expect(text).toContain('Expected total of the plan from real costs: about $24.00')
+      expect(text).not.toContain('No real cost is known yet')
+    })
   })
 
   describe('candidates', () => {

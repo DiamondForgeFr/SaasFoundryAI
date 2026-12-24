@@ -29,7 +29,12 @@ export interface CandidateStats {
   effort: string
   planned: number
   graded: number
+  /** Runs cut off by a deadline, a cost cap or a turn limit: failed attempts, with their cost. */
+  cutOff: number
+  /** Graded runs and cut-off runs: the denominator of the pass rate. An infrastructure error is not an attempt of the candidate. */
+  attempts: number
   passed: number
+  /** Infrastructure errors (no session, no result, a crash, a grading that failed): left out of the rates, counted here. */
   errors: number
   invalid: number
   skipped: number
@@ -56,7 +61,7 @@ export interface Proposal {
   sampleSize: number
   confidence: 'low' | 'ok'
   completeTasks: boolean
-  evidence: { candidate: string; passRate: number | null; costPerPassedUsd: string | null; wallClockPerPassedMs: number | null; graded: number; passed: number }[]
+  evidence: { candidate: string; passRate: number | null; costPerPassedUsd: string | null; wallClockPerPassedMs: number | null; attempts: number; passed: number }[]
   reason: string
 }
 
@@ -92,6 +97,8 @@ export function statsOf(candidate: string, records: LedgerRecord[]): CandidateSt
   const rows = records.filter((record) => record.candidate.id === candidate)
   const first = rows[0]
   const graded = rows.filter((record) => record.status === 'graded')
+  const cutOff = rows.filter((record) => record.status === 'cut-off')
+  const attempts = graded.length + cutOff.length
   const passed = graded.filter((record) => record.grade?.passed).length
   const spent = rows.reduce((sum, record) => (record.cost ? add(sum, usd(record.cost.estimateUsd)) : sum), zero())
   const ran = rows.filter(isRun).length
@@ -103,12 +110,14 @@ export function statsOf(candidate: string, records: LedgerRecord[]): CandidateSt
     effort: first?.candidate.effort ?? '',
     planned: rows.length,
     graded: graded.length,
+    cutOff: cutOff.length,
+    attempts,
     passed,
-    errors: rows.filter((record) => record.status === 'error' || record.status === 'isolation-failed').length,
+    errors: rows.filter((record) => record.status === 'error' || record.status === 'isolation-failed' || record.status === 'interrupted').length,
     invalid: rows.filter((record) => record.status === 'invalid-model').length,
     skipped: rows.filter((record) => record.status === 'skipped-budget' || record.status === 'skipped-stopped').length,
-    passRate: graded.length ? passed / graded.length : null,
-    interval: wilson(passed, graded.length),
+    passRate: attempts ? passed / attempts : null,
+    interval: wilson(passed, attempts),
     spent,
     costPerPassed: passed > 0 ? spent.divide(BigInt(passed)) : null,
     costPerAttempt: ran > 0 ? spent.divide(BigInt(ran)) : null,
@@ -121,12 +130,12 @@ export function statsOf(candidate: string, records: LedgerRecord[]): CandidateSt
 
 const candidatesOf = (records: LedgerRecord[]): string[] => [...new Set(records.map((record) => record.candidate.id))]
 
-/** The tasks of a kind on which every candidate has a graded row: the only ones a comparison between candidates is fair on. */
+/** The tasks of a kind on which every candidate has an attempt (graded or cut off): the only ones a comparison between candidates is fair on. */
 function completeTasks(records: LedgerRecord[], kind: TaskKind): { rows: LedgerRecord[]; tasks: number } {
   const inKind = records.filter((record) => record.kind === kind)
   const candidates = candidatesOf(records)
   const tickets = [...new Set(inKind.map((record) => record.ticket))].filter((ticket) =>
-    candidates.every((candidate) => inKind.some((record) => record.ticket === ticket && record.candidate.id === candidate && record.status === 'graded'))
+    candidates.every((candidate) => inKind.some((record) => record.ticket === ticket && record.candidate.id === candidate && (record.status === 'graded' || record.status === 'cut-off')))
   )
   return { rows: inKind.filter((record) => tickets.includes(record.ticket)), tasks: tickets.length }
 }
@@ -139,7 +148,7 @@ function propose(kind: TaskKind, records: LedgerRecord[], grid: GridSnapshot | n
   if (rows.length === 0) return null
   const stats = candidatesOf(rows)
     .map((candidate) => statsOf(candidate, rows))
-    .filter((stat) => stat.graded > 0)
+    .filter((stat) => stat.attempts > 0)
   if (stats.length === 0) return null
   const tier = grid?.kinds[kind]?.tier
   const gridRow = tier ? grid?.tiers[tier]?.['claude-code'] : undefined
@@ -150,7 +159,7 @@ function propose(kind: TaskKind, records: LedgerRecord[], grid: GridSnapshot | n
     passRate: stat.passRate,
     costPerPassedUsd: stat.costPerPassed ? text(stat.costPerPassed) : null,
     wallClockPerPassedMs: stat.wallClockPerPassedMs,
-    graded: stat.graded,
+    attempts: stat.attempts,
     passed: stat.passed
   }))
   const scored = stats.filter((stat) => stat.passRate !== null && stat.passed > 0)
@@ -195,7 +204,10 @@ export interface ReportInput {
   benchId: string
   records: LedgerRecord[]
   budgetUsd: string
+  /** Everything spent on this computer for this ticket, this bench included: what the budget is checked against. */
   spentUsd: string
+  /** What this bench spent. */
+  spentThisBenchUsd?: string
   stoppedReason: string | null
   grid: GridSnapshot | null
   generatedAt?: string
@@ -209,10 +221,12 @@ export function buildReport(input: ReportInput): { markdown: string; proposals: 
   const lines: string[] = []
   lines.push(`# Replay bench ${input.benchId}`, '')
   lines.push(
-    `- Spent: **${display(usd(input.spentUsd))}** of a ${display(usd(input.budgetUsd))} budget. These amounts are \`total_cost_usd\` of Claude Code, an **estimate at list price**, not a bill: the runs use the subscription login.`
+    `- Spent: **${display(usd(input.spentThisBenchUsd ?? input.spentUsd))}** in this bench; **${display(usd(input.spentUsd))}** in all on this computer for this ticket (pilots included), against a ${display(usd(input.budgetUsd))} lifetime budget. These amounts are \`total_cost_usd\` of Claude Code, an **estimate at list price**, not a bill: the runs use the subscription login. A run that reported no credible cost is counted at its cap.`
   )
+  const count = (status: string): number => records.filter((record) => record.status === status).length
+  const infrastructure = records.filter((record) => record.status === 'error' || record.status === 'isolation-failed' || record.status === 'interrupted').length
   lines.push(
-    `- Runs: ${records.length} planned, ${records.filter((record) => record.status === 'graded').length} graded, ${records.filter((record) => record.status === 'skipped-budget' || record.status === 'skipped-stopped').length} not run.`
+    `- Runs: ${records.length} planned, ${count('graded')} graded, ${count('cut-off')} cut off (a failed attempt, cost counted), ${infrastructure} lost to an infrastructure error (left out of the rates, cost counted), ${records.filter((record) => record.status === 'skipped-budget' || record.status === 'skipped-stopped').length} not run.`
   )
   if (input.stoppedReason) lines.push(`- **Stopped early**: ${input.stoppedReason}`)
   const versions = [...new Set(records.map((record) => record.cliVersion).filter(Boolean))]
@@ -223,22 +237,24 @@ export function buildReport(input: ReportInput): { markdown: string; proposals: 
     ''
   )
   lines.push('## Candidates', '')
-  lines.push('| Candidate | Answered by | Graded | Passed | Pass rate (95% interval) | Spent (estimate) | Cost per passed task | Per attempt | Wall-clock per passed | Median run |')
+  lines.push(
+    '| Candidate | Answered by | Attempts (graded + cut off) | Passed | Pass rate (95% interval) | Spent (estimate) | Cost per passed task | Per attempt | Wall-clock per passed | Median run |'
+  )
   lines.push('| --- | --- | ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: |')
   for (const stat of stats) {
     const interval = stat.interval ? ` (${percent(stat.interval[0])} to ${percent(stat.interval[1])})` : ''
     lines.push(
-      `| ${stat.candidate} | ${stat.answeredModels.join(', ') || 'n/a'} | ${stat.graded} | ${stat.passed} | ${percent(stat.passRate)}${interval} | ${display(stat.spent)} | ${stat.costPerPassed ? display(stat.costPerPassed) : 'no pass'} | ${stat.costPerAttempt ? display(stat.costPerAttempt) : 'n/a'} | ${seconds(stat.wallClockPerPassedMs)} | ${seconds(stat.medianWallClockMs)} |`
+      `| ${stat.candidate} | ${stat.answeredModels.join(', ') || 'n/a'} | ${stat.attempts}${stat.cutOff ? ` (${stat.cutOff} cut off)` : ''} | ${stat.passed} | ${percent(stat.passRate)}${interval} | ${display(stat.spent)} | ${stat.costPerPassed ? display(stat.costPerPassed) : 'no pass'} | ${stat.costPerAttempt ? display(stat.costPerAttempt) : 'n/a'} | ${seconds(stat.wallClockPerPassedMs)} | ${seconds(stat.medianWallClockMs)} |`
     )
   }
   const kinds = [...new Set(records.map((record) => record.kind))].sort()
   for (const kind of kinds) {
     const inKind = records.filter((record) => record.kind === kind)
-    lines.push('', `### ${kind}`, '', '| Candidate | Graded | Passed | Pass rate | Cost per passed task | Wall-clock per passed |', '| --- | ---: | ---: | ---: | ---: | ---: |')
+    lines.push('', `### ${kind}`, '', '| Candidate | Attempts | Passed | Pass rate | Cost per passed task | Wall-clock per passed |', '| --- | ---: | ---: | ---: | ---: | ---: |')
     for (const candidate of candidates) {
       const stat = statsOf(candidate, inKind)
       lines.push(
-        `| ${candidate} | ${stat.graded} | ${stat.passed} | ${percent(stat.passRate)} | ${stat.costPerPassed ? display(stat.costPerPassed) : 'no pass'} | ${seconds(stat.wallClockPerPassedMs)} |`
+        `| ${candidate} | ${stat.attempts} | ${stat.passed} | ${percent(stat.passRate)} | ${stat.costPerPassed ? display(stat.costPerPassed) : 'no pass'} | ${seconds(stat.wallClockPerPassedMs)} |`
       )
     }
   }
@@ -249,6 +265,7 @@ export function buildReport(input: ReportInput): { markdown: string; proposals: 
       const row = records.find((record) => record.ticket === ticket && record.candidate.id === candidate)
       if (!row) return 'n/a'
       if (row.status === 'graded') return `${row.grade?.passed ? 'pass' : 'FAIL'}${row.cost ? ` ${display(usd(row.cost.estimateUsd))}` : ''}`
+      if (row.status === 'cut-off') return `cut off (FAIL)${row.cost ? ` ${display(usd(row.cost.estimateUsd))}` : ''}`
       return row.status
     })
     lines.push(`| #${ticket} | ${cells.join(' | ')} |`)
@@ -259,9 +276,14 @@ export function buildReport(input: ReportInput): { markdown: string; proposals: 
     for (const record of unrun.slice(0, 40)) lines.push(`- #${record.ticket} on ${record.candidate.id}: ${record.reason ?? record.status}`)
     if (unrun.length > 40) lines.push(`- and ${unrun.length - 40} more, all in the ledger`)
   }
-  const troubles = records.filter((record) => ['error', 'isolation-failed', 'invalid-model'].includes(record.status))
+  const cutOffRuns = records.filter((record) => record.status === 'cut-off')
+  if (cutOffRuns.length) {
+    lines.push('', '## Cut-off runs (failed attempts, counted against the candidate)', '')
+    for (const record of cutOffRuns) lines.push(`- #${record.ticket} on ${record.candidate.id}: ${record.reason ?? 'cut off'}`)
+  }
+  const troubles = records.filter((record) => ['error', 'isolation-failed', 'invalid-model', 'interrupted'].includes(record.status))
   if (troubles.length) {
-    lines.push('', '## Runs that did not complete', '')
+    lines.push('', '## Runs lost to an infrastructure error or an interruption (left out of the rates, cost counted)', '')
     for (const record of troubles) lines.push(`- #${record.ticket} on ${record.candidate.id}: ${record.status}: ${record.reason ?? ''}`)
   }
   lines.push('', '## Proposals', '', 'Written to `proposals.json`. **Nothing applies them.**', '')
@@ -276,10 +298,11 @@ export function buildReport(input: ReportInput): { markdown: string; proposals: 
     '',
     '## Limits',
     '',
-    `- **Small sample.** The corpus holds ${tickets.length} task(s) in this run, one trial each. Differences of a few points are noise; the intervals above show how wide it is.`,
+    `- **Small sample.** The corpus holds ${tickets.length} task(s) in this run, with one trial per task and candidate (one cell per task and model). A cell is one draw of a model that does not answer the same way twice: differences of a few points are noise; the intervals above show how wide it is.`,
     '- **Tickets this repository fixed may be known to the models.** A model that has seen the fix scores above its real skill on them.',
-    '- **Estimates, not bills.** `total_cost_usd` is computed by the client at list price. A subscription is not billed per token, and the estimate can drift from the price lists.',
-    '- **One repository, two kinds.** The corpus has scoped edits and bug fixes of one project. It says nothing about planning, review, long features or other codebases.',
+    '- **Estimates, not bills.** `total_cost_usd` is computed by the client at list price. A subscription is not billed per token, and the estimate can drift from the price lists. A run whose reported cost does not match its tokens is counted at its cap.',
+    '- **Two kinds, one effort per candidate.** The corpus has scoped edits and bug fixes of one project. **Build tasks (multi-file features, tests) are not measured, and neither is the effect of the effort setting**: each candidate runs at one effort. The report says nothing about planning, review, long features or other codebases, and nothing about which effort a model should use.',
+    '- **Cut-off runs count as failures.** A run that reached its deadline, its cost cap or its turn limit is a failed attempt with its cost; only an infrastructure error is left out of the rates.',
     '- **A proposal is not a decision.** It compares candidates inside this bench only, with the rule of the grid; a person weighs it against the grid before any change.',
     ''
   )

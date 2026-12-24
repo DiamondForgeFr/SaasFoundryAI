@@ -21,8 +21,9 @@
   "inScope": ["scaffolds/skills-templates/tool-saasfoundry/scripts/read-project.js"],
   "mirrors": [],
   "verification": {
-    "date": "2026-12-23",
+    "date": "2026-12-24",
     "node": "v22.15.0",
+    "sandboxed": true,
     "before": {
       "executed": 17,
       "failed": 3

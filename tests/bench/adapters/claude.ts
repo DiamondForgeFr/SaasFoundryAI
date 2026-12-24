@@ -1,13 +1,15 @@
 import { execFile } from 'node:child_process'
+import { existsSync, realpathSync } from 'node:fs'
 import { access, mkdir } from 'node:fs/promises'
+import { homedir } from 'node:os'
 import { delimiter, dirname, join } from 'node:path'
 import { promisify } from 'node:util'
 
-import { redactText } from '../../docker/lifecycle/redaction'
 import { startSupervisedProcess } from '../../docker/lifecycle/process'
 import { LifecycleRuntimeError } from '../../docker/lifecycle/types'
+import { redactTranscript } from '../redact'
 import type { ModelUsageRow, PreflightReport, ProviderAdapter, ProviderRunOutcome, ProviderRunRequest } from './types'
-import { checkInit, compareVersions, isHookEvent, isInit, isResult, StreamReader, summariseResult, type InitExpectation, type StreamMessage } from './claude-stream'
+import { checkInit, compareVersions, isHookEvent, isInit, isResult, splitModels, StreamReader, summariseResult, type InitExpectation, type StreamMessage } from './claude-stream'
 
 const execFileAsync = promisify(execFile)
 
@@ -28,14 +30,14 @@ export const CLAUDE_MINIMUM_VERSION = '2.1.285'
 export const BUILT_IN_TOOLS = ['Bash', 'Edit', 'Glob', 'Grep', 'Read', 'Write'] as const
 
 /** Hosts, in the order of the documentation of the settings, that the run's sandbox never reaches: the allow list is empty. */
-const DENIED_COMMANDS = ['git push', 'git remote', 'git fetch', 'git clone', 'git pull', 'gh', 'curl', 'wget', 'ssh', 'scp', 'rsync', 'nc', 'npm publish']
+const DENIED_COMMANDS = ['git push', 'git remote', 'git fetch', 'git clone', 'git pull', 'gh', 'curl', 'wget', 'ssh', 'scp', 'rsync', 'nc', 'npm publish', 'security']
 
 /**
  * The variables of the host process that a run keeps. Nothing else is inherited: no GitHub token, no SSH agent, no
  * `ANTHROPIC_*` or `CLAUDE_CODE_*` variable of the developer's shell (`CLAUDE_CODE_EFFORT_LEVEL` overrides `--effort`,
  * `ANTHROPIC_API_KEY` replaces the subscription login in `-p` mode: both in https://code.claude.com/docs/en/env-vars).
  */
-const KEPT_FROM_HOST = ['HOME', 'USER', 'LOGNAME', 'LANG', 'LC_ALL', 'LC_CTYPE'] as const
+export const KEPT_FROM_HOST = ['HOME', 'USER', 'LOGNAME', 'LANG', 'LC_ALL', 'LC_CTYPE'] as const
 
 /** What turns the customisations off, by variable (https://code.claude.com/docs/en/env-vars). */
 export const NEUTRALISING_ENVIRONMENT: Readonly<Record<string, string>> = {
@@ -55,6 +57,9 @@ export const NEUTRALISING_ENVIRONMENT: Readonly<Record<string, string>> = {
   /** Strips credentials from the environment of the commands the model runs. */
   CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: '1',
   DISABLE_AUTOUPDATER: '1',
+  /** `git` in the model's shell reads no global configuration: it can hold a token, and the sandbox hides the file anyway. */
+  GIT_CONFIG_GLOBAL: '/dev/null',
+  GIT_CONFIG_NOSYSTEM: '1',
   /** The tools of the replay are bash scripts: a known shell, not the developer's. */
   SHELL: '/bin/bash'
 }
@@ -72,6 +77,8 @@ export interface ClaudeAdapterOptions {
   ambient?: Readonly<NodeJS.ProcessEnv>
   platform?: NodeJS.Platform
   nodeExecPath?: string
+  /** The developer's real home, whose credential files are denied by name. Defaults to `HOME` of the ambient environment. */
+  home?: string
   /** Where an administrator's file-based policy would be. The specs point it at a temporary folder. */
   managedSettingsDirectories?: string[]
 }
@@ -140,11 +147,37 @@ export const HIDDEN_FROM_HELP: readonly string[] = ['--max-turns']
 /** `//absolute/path/**` is the absolute-path syntax of a permission rule (https://code.claude.com/docs/en/permissions). */
 const absoluteRule = (path: string): string => `//${path.replace(/^\/+/, '')}/**`
 
+/**
+ * Where a developer keeps credentials, relative to the home. The read block of the sandbox already hides the home, and these
+ * are named anyway: a `denyRead` entry wins over every re-opening (the git configuration files the block re-opens for `git` hold
+ * tokens as easily as the others), so a future change to what the block re-opens cannot expose them.
+ */
+export const CREDENTIAL_PATHS = [
+  '.ssh',
+  '.aws',
+  '.gnupg',
+  '.netrc',
+  '.npmrc',
+  '.git-credentials',
+  '.gitconfig',
+  '.config/gh',
+  '.config/git',
+  '.docker',
+  '.claude.json',
+  '.claude/.credentials.json',
+  'Library/Keychains'
+]
+
 export interface SettingsInput {
   /** The folders of the repository the model must not read: its checkout, its `.git`, the checkout every worktree hangs from. */
   protectedPaths: string[]
-  /** The folder holding the `node` that runs the tests: a sandboxed command can read it although the block covers the home. */
-  nodePrefix: string
+  /**
+   * The `node` binary, as a real path, and nothing around it. A sandboxed command re-opens ONLY this file: the folder that holds
+   * it also holds `lib/node_modules`, where a global install of this very CLI carries the fixes of the corpus.
+   */
+  nodeBinary: string
+  /** The developer's home: the credential files below it are denied by name. */
+  home: string
 }
 
 /**
@@ -180,7 +213,7 @@ export function buildClaudeSettings(input: SettingsInput): Record<string, unknow
       allowUnsandboxedCommands: false,
       autoAllowBashIfSandboxed: true,
       network: { allowedDomains: [] },
-      filesystem: { denyRead: input.protectedPaths, allowRead: [input.nodePrefix] }
+      filesystem: { denyRead: [...input.protectedPaths, ...CREDENTIAL_PATHS.map((path) => join(input.home, path))], allowRead: [input.nodeBinary] }
     },
     disableAllHooks: true,
     enableArtifact: false,
@@ -231,8 +264,10 @@ export function createClaudeAdapter(options: ClaudeAdapterOptions = {}): Provide
   const auth = options.auth ?? 'login'
   const ambient = options.ambient ?? process.env
   const platform = options.platform ?? process.platform
-  const nodePrefix = dirname(dirname(options.nodeExecPath ?? process.execPath))
-  const sampleSettings = JSON.stringify(buildClaudeSettings({ protectedPaths: [], nodePrefix }))
+  const nodeExecPath = options.nodeExecPath ?? process.execPath
+  const nodeBinary = existsSync(nodeExecPath) ? realpathSync(nodeExecPath) : nodeExecPath
+  const home = options.home ?? ambient.HOME ?? homedir()
+  const sampleSettings = JSON.stringify(buildClaudeSettings({ protectedPaths: [], nodeBinary, home }))
   const sampleFlags = flagsOf(buildClaudeArguments({ model: 'm', effort: 'high', capUsd: '1', maxTurns: 1, settings: sampleSettings })).filter((flag) => !HIDDEN_FROM_HELP.includes(flag))
 
   const buildEnvironment = (runDirectory: string, tmp: string): Record<string, string> => buildClaudeEnvironment(ambient, { runDirectory, auth, tmp })
@@ -290,7 +325,7 @@ export function createClaudeAdapter(options: ClaudeAdapterOptions = {}): Provide
     if (auth === 'token') await mkdir(join(runDirectory, 'home', '.claude'), { recursive: true })
     const environment = buildEnvironment(runDirectory, request.tmp)
     const secrets = secretsOf(environment)
-    const settings = JSON.stringify(buildClaudeSettings({ protectedPaths: request.protectedPaths, nodePrefix }))
+    const settings = JSON.stringify(buildClaudeSettings({ protectedPaths: request.protectedPaths, nodeBinary, home }))
     const args = buildClaudeArguments({ model: request.candidate.model, effort: request.candidate.effort, capUsd: request.candidate.capUsd, maxTurns: request.maxTurns, settings })
     const expectation: InitExpectation = { cwd: request.cwd, model: request.candidate.model, tools: BUILT_IN_TOOLS, minimumVersion: CLAUDE_MINIMUM_VERSION }
 
@@ -300,6 +335,7 @@ export function createClaudeAdapter(options: ClaudeAdapterOptions = {}): Provide
     let init: StreamMessage | undefined
     let result: StreamMessage | undefined
     let isolation: string[] = []
+    let hookRan = false
     let handle: Awaited<ReturnType<typeof startSupervisedProcess>> | undefined
     const stopForIsolation = (problems: string[]): void => {
       if (isolation.length > 0) return
@@ -307,8 +343,11 @@ export function createClaudeAdapter(options: ClaudeAdapterOptions = {}): Provide
       if (handle) void handle.stop(new LifecycleRuntimeError('aborted', `isolation could not be proven: ${problems.join('; ')}`)).catch(() => undefined)
     }
     const onMessage = (message: StreamMessage): void => {
-      if (isHookEvent(message)) stopForIsolation(['a hook ran: the tree or the user configuration loaded'])
-      else if (isInit(message) && !init) {
+      if (isHookEvent(message)) {
+        // A hook is code of the tree or of the user's configuration that ran before the isolation could be proven: nothing says what it did.
+        hookRan = true
+        stopForIsolation(['a hook ran: the tree or the user configuration loaded'])
+      } else if (isInit(message) && !init) {
         init = message
         const problems = checkInit(message, expectation)
         if (problems.length > 0) stopForIsolation(problems)
@@ -327,8 +366,10 @@ export function createClaudeAdapter(options: ClaudeAdapterOptions = {}): Provide
         stdin: request.prompt,
         deadline: request.deadline,
         maxOutputBytes: 128 * 1024 * 1024,
-        secrets
+        secrets,
+        signal: request.signal
       })
+      if (handle.child.pid !== undefined) request.onSpawn?.(handle.child.pid)
       handle.child.stdout.on('data', (chunk: Buffer) => {
         if (raw.length < 64 * 1024 * 1024) raw += chunk.toString('utf8')
         for (const message of reader.push(chunk)) onMessage(message)
@@ -339,14 +380,17 @@ export function createClaudeAdapter(options: ClaudeAdapterOptions = {}): Provide
     }
     for (const message of reader.end()) onMessage(message)
     const wallClockMs = Date.now() - startedAt
-    const transcript = raw
-      .split('\n')
-      .map((line) => redactText(line, secrets))
-      .join('\n')
+    const redacted = redactTranscript(raw, secrets)
+    if (redacted.findings.length > 0) notes.push(`the transcript held token-shaped strings, now redacted: ${redacted.findings.map((finding) => `${finding.shape} x${finding.count}`).join(', ')}`)
+    // A shape that survives the redaction means the redaction is wrong: nothing of this transcript is written.
+    const transcript = redacted.clean ? redacted.text : '[the transcript was not kept: a token-shaped string survived the redaction]'
+    if (!redacted.clean) notes.push('the transcript was not written: a token-shaped string survived the redaction')
     const summary = result ? summariseResult(result) : undefined
+    const split = summary ? splitModels(summary.usage, request.candidate.model) : undefined
     const base = {
       totalCostUsd: summary?.totalCostUsd ?? null,
-      answeredModels: summary?.answeredModels ?? [],
+      answeredModels: split?.answering ? [split.answering] : [],
+      helperModels: split?.helpers ?? [],
       usage: summary?.usage ?? ({} as Record<string, ModelUsageRow>),
       wallClockMs,
       apiDurationMs: summary?.apiDurationMs ?? null,
@@ -360,12 +404,18 @@ export function createClaudeAdapter(options: ClaudeAdapterOptions = {}): Provide
     }
     if (reader.malformedLines > 0) notes.push(`${reader.malformedLines} line(s) of the stream were not JSON`)
     if (summary && summary.permissionDenials > 0) notes.push(`${summary.permissionDenials} tool call(s) were denied by the permission rules`)
-    if (isolation.length > 0) return { ...base, status: 'isolation-failed', reason: isolation.join('; ') }
+    if (request.signal?.aborted) return { ...base, status: 'error', reason: 'the bench was interrupted while this run was live', aborted: true, chargeAtCap: true }
+    if (isolation.length > 0) return { ...base, status: 'isolation-failed', reason: isolation.join('; '), chargeAtCap: hookRan }
+    const deadline = failure instanceof LifecycleRuntimeError && failure.code === 'deadline'
+    // The deadline ended the process, so no result carries a cost: the run may have spent up to its cap.
+    if (deadline && !result) return { ...base, status: 'cut-off', reason: `the run reached its ${Math.round((request.deadline - startedAt) / 60000)}-minute deadline`, chargeAtCap: true }
     if (!init) return { ...base, status: 'error', reason: `no system/init event${failure ? `: ${(failure as Error).message}` : ''}` }
     if (!result) return { ...base, status: 'error', reason: failure ? (failure as Error).message : 'the stream ended without a result' }
     if (failure instanceof LifecycleRuntimeError && failure.code !== 'process-exit') return { ...base, status: 'error', reason: failure.message }
-    const wrong = summary!.answeredModels.filter((model) => model.replace(/\[[^\]]*\]$/, '') !== request.candidate.model)
-    if (wrong.length > 0) return { ...base, status: 'invalid-model', reason: `answered by ${summary!.answeredModels.join(', ')}, not only ${request.candidate.model}` }
+    if (!split?.matches) return { ...base, status: 'invalid-model', reason: `the main turns were answered by ${split?.answering ?? 'no model'}, not ${request.candidate.model}` }
+    if (summary!.subtype === 'error_max_budget_usd' || summary!.subtype === 'error_max_turns') return { ...base, status: 'cut-off', reason: `the run stopped on ${summary!.subtype}` }
+    if (summary!.isError || (summary!.subtype !== null && summary!.subtype !== 'success'))
+      return { ...base, status: 'error', reason: `the host ended the session in error (${summary!.subtype ?? 'is_error'})` }
     return { ...base, status: 'completed' }
   }
 

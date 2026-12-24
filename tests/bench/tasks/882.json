@@ -22,8 +22,9 @@
   "inScope": ["src/commands/update.ts", "docs/guide/updating-projects.md", "docs/fr/guide/updating-projects.md"],
   "mirrors": [],
   "verification": {
-    "date": "2026-12-23",
+    "date": "2026-12-24",
     "node": "v22.15.0",
+    "sandboxed": true,
     "before": {
       "executed": 6,
       "failed": 2

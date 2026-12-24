@@ -13,59 +13,93 @@ shipped with, which the model never saw. A task is **passed** when:
 - the mirrored copies of a file (a skill script exists three times in this repository) agree;
 - it introduced no type error in a file it changed. Lint is recorded and never required.
 
-The number to read is the **cost per passed task**: what a candidate spent on all its runs, failures and errors included, divided by the tasks it passed, with the **wall-clock time per passed task**
-beside it. The cost of one attempt is shown only to read the first against: a model that costs a fifth per attempt and passes a quarter as often is not cheaper.
+The number to read is the **cost per passed task**: what a candidate spent on all its runs, failures, cut-off runs and errors included, divided by the tasks it passed, with the **wall-clock time per
+passed task** beside it. The cost of one attempt is shown only to read the first against: a model that costs a fifth per attempt and passes a quarter as often is not cheaper.
 
 A candidate is a model at an effort: `claude-sonnet-5-6@high`. The exact model id that answered is recorded for every run, and a run answered by another model than the one asked for (a fallback) is
-kept in the ledger and never counted.
+kept in the ledger and never counted. Claude Code also calls a small helper model of its own inside a run: that model is recorded as a helper and its cost is counted, and it never makes the run
+invalid.
+
+There is **one trial per cell**: one run per task and per candidate. A run that reaches its deadline, its cost cap or its turn limit is a failed attempt of the candidate, with its cost. Only a run
+lost to the infrastructure (an error of the host, not of the model) is left out of the pass rate, counted and listed, and its cost still counts.
 
 ## The corpus
 
 Twelve tickets, four scoped edits and eight bug fixes, in `tests/bench/tasks/<ticket>.json`: #562, #834, #838, #839, #866, #882, #890, #895, #903, #913, #914 and #920. Each file holds the ticket text,
 the messages its tests pin (stated in the prompt, so a model is not graded on a wording it could not know), the tests that grade it, the files the model may change and the commit before and after the
-fix. For each one, `npm run bench -- verify` checks that the graded tests **fail** at the commit before the fix and **pass** at the fix, and records it in the file.
+fix. For each one, `npm run bench -- verify` checks, **inside the grading sandbox** (below), that the graded tests **fail** at the commit before the fix and **pass** at the fix, and records both the
+result and that it was proven in the sandbox (`sandboxed: true`) in the file. A ticket whose tests cannot run inside the sandbox leaves the corpus, with the reason.
 
 `verify` needs the history of those commits, so it runs on a full clone. A shallow clone, like the one the CI makes, has none of it, and the specs that read it skip themselves.
 
 ## Running it
 
-You need macOS or Linux, Claude Code 2.1.285 or newer logged in with your **subscription** (the runs use it, not an API key), and `npm ci`. Nothing is called until you type `run`.
+You need **macOS**, Claude Code 2.1.285 or newer logged in with your **subscription** (the runs use it, not an API key), and `npm ci`. The bench grades a model's code and refuses to run, grade or
+verify without `/usr/bin/sandbox-exec` (the macOS Seatbelt sandbox): there is no unsandboxed mode and no flag for one. Nothing is called until you type `run`.
 
 ```bash
 npm run bench -- list                       # the corpus
-npm run bench -- verify                     # free: the tests fail before each fix and pass after it
-npm run bench -- plan --candidates <spec> --budget 40   # free: preflight, the runs in order, what they can cost
-npm run bench -- run  --candidates <spec> --budget 40   # spends your subscription
+npm run bench -- selftest                   # free: proves the grading sandbox on this machine
+npm run bench -- verify                     # free: inside the sandbox, the tests fail before each fix and pass after it
+npm run bench -- plan --budget 40           # free: safety checks, the runs in order, the caps, what it can say about cost
+npm run bench -- run  --budget 40           # spends your subscription
 npm run bench -- report .bench/<run id>     # rebuild the report from a ledger
 ```
 
-`--candidates` is a comma list of `model@effort` or `model@effort:cap`, where the cap is the most one run may spend (`--run-cap`, 2.00 by default, applies to a candidate that has none). The other
-options: `--tasks 890,903` (default: the whole corpus), `--max-turns` (40), `--timeout-min` (20, a wall-clock limit that ends the whole process group), `--auth login|token` (below), `--claude <path>`
-(the executable) and `--out <directory>` (default `.bench/<run id>/`).
+`--budget` is required. `--candidates` is a comma list of `model@effort` or `model@effort:cap`, where the cap is the most one run may spend (`--run-cap`, 2.00 by default, applies to a candidate that
+has none); without it the default plan below is used. The other options: `--tasks 890,903` (default: the whole corpus), `--max-turns` (40), `--timeout-min` (20, a wall-clock limit that ends the whole
+process group), `--auth login|token` (below), `--claude <path>` (the executable) and `--out <directory>` (default `.bench/<run id>/`).
 
-The first calibration compares the three current Claude models and the two reference models of the grid:
+### The first calibration
 
-```bash
-npm run bench -- run --candidates claude-haiku-5-5@high:0.75,claude-sonnet-5-6@high:1.50,claude-opus-5-6@high:2.50,claude-sonnet-5-5@high:1.50,claude-opus-5-5@high:2.50 --budget 40
-```
+The default plan is four candidates, one effort each, on all twelve tickets (eight bug fixes and four scoped edits), **one trial per cell**:
 
-Do a pilot first, on two tasks (`--tasks 890,903 --budget 10`): it shows the real cost per run, which this page can only estimate, and proves the isolation on your machine for a few dollars.
+| Candidate                | Role                            | Cap per run |
+| ------------------------ | ------------------------------- | ----------- |
+| `claude-opus-5-5@medium` | the reference: today's fix tier | $2.50       |
+| `claude-opus-5-6@medium` | its successor                   | $2.50       |
+| `claude-sonnet-5-6@high` | the current build model         | $1.50       |
+| `claude-haiku-5-5@high`  | the cheapest                    | $0.75       |
 
-**Estimate, not measurement.** At the list prices of the catalogue, a run of about 25 turns costs roughly $0.05 on Haiku, $0.50 on Sonnet and $0.90 on Opus: about $3 for one task on the five
-candidates, so $30 to $45 for the twelve, and three to six hours since the runs are sequential. The budget stops it at $40 whatever the real figure is: the reserve means a run of the last tasks may be
-refused while $3 or less is left, and those runs are then recorded as not run.
+That is 48 runs, and the page does not quote a cost per run: it has none to quote. **The cost of a run is unknown until a pilot has measured it**, and the whole plan very likely costs more than the
+$40 ceiling (the caps alone add up to $87). So the order is one task on every candidate before the next task: when the budget ends the bench, the rows that exist are complete and compare.
+
+1. Run a pilot of two tasks: `npm run bench -- run --tasks 890,903 --budget 10`. It measures the real cost of a run of each candidate and proves the isolation on your machine.
+2. Run `npm run bench -- plan --budget 40` again. It reads the real costs the pilot recorded, and prints, per candidate, the mean cost of a run, the cost of the planned runs at that mean and the
+   expected total. Before any real run it prints no estimate at all.
+3. Run the rest with the same budget. The pilot counts in it (the next section).
+
+**What this calibration cannot conclude.** It measures scoped edits and bug fixes of one repository, once per cell. Build tasks (multi-file features, tests) are **not measured**, and neither is the
+effect of the effort setting: each candidate runs at a single effort, so a result says nothing about which effort to pick. A few points of difference between two candidates are noise.
 
 ## The budget
 
-`--budget` is a hard ceiling, required, checked before **each** run against that run's own cap. Claude Code compares its spend with `--max-budget-usd` after a response arrives, so a run can pass its
-cap by the cost of one response ("Budget headroom" in the Claude Code documentation). The bench therefore holds a reserve of 25 % of the cap: a run starts only if the money already spent, its cap and
-that reserve fit in the budget. The first run that does not fit ends the bench, and **every run not made is a line of the ledger** (`skipped-budget`, with its reason). Nothing is retried: a failed run
-is a failed row and its cost counts.
+`--budget` is a ceiling on **everything the bench ever spent on this computer for this ticket**, not on one bench. Every run is written to a lifetime ledger
+(`~/.saasfoundryai/bench/ticket-934/lifetime.jsonl`, or the folder of `SF_BENCH_HOME`) before the model starts and again when it ends, and `--budget` is compared with the total of that ledger, pilot
+included. The ceiling is also **in the code: $40**. `--budget` can lower it and never raise it; a larger value is refused. The check is made before **each** run, against that run's own cap.
 
-The order is one task on every candidate before the next task, so a bench that stops early still holds rows that compare. The proposals use only the tasks every candidate ran.
+Claude Code compares its spend with `--max-budget-usd` after a response arrives, so a run can pass its cap by the cost of one response ("Budget headroom" in the Claude Code documentation). The bench
+therefore holds a reserve of 25 % of the cap: a run starts only if the money already spent, its cap and that reserve fit in the budget. The first run that does not fit ends the bench, and **every run
+not made is a line of the ledger** (`skipped-budget`, with its reason). Nothing is retried: a failed run is a failed row and its cost counts.
+
+Two benches cannot run at once: a lock file (`lock.json`) in the lifetime folder refuses a second one, and a lock whose process is gone is taken over.
+
+A run is charged at its **cap**, not at what it reported, whenever what it reported cannot be believed or is missing:
+
+- the run was interrupted (below), or reached its deadline with no result;
+- it reported an error with a cost of 0, or no cost, or a cost its tokens cannot explain (the bench prices the tokens it was told of at the catalogue rates, with a margin for the long-prompt rates and
+  the cache, and compares them with the reported cost and with the sum of the per-model costs);
+- an event of a hook appeared in its stream, which isolation forbids and which says nothing of what the hook did.
 
 The amounts are `total_cost_usd` of Claude Code: an **estimate at list price**, not a bill. A subscription is not billed per token. The bench stops if the host reports no cost for a run that ended
-normally, or prices a model with anything but its list price, because the budget could not be enforced. A run that is cut off without a result is counted at its cap.
+normally, or prices a model with anything but its list price, or reports a cost it cannot check against the tokens, because the budget could not be enforced. A model with no price in
+`src/harness/model-prices.json` is refused before anything starts.
+
+### If the bench is stopped
+
+`SIGINT`, `SIGTERM`, `SIGHUP`, an uncaught error or an unhandled rejection ends the whole process group of the run that is live, charges that run at its cap in the lifetime ledger, removes its
+workspace and skips the remaining runs (`interrupted`, with the signal). The ledger is written before the model starts, so even a kill that nothing can catch (`SIGKILL`, a power cut) leaves a run
+**started and never closed**: the next bench finds it, charges it at its cap, ends its process group if it is still alive and says so, before it counts anything else.
 
 ## How a run is isolated
 
@@ -75,27 +109,72 @@ A run must not read the repository, the history of the fix, your configuration o
   makes a repository of it with one commit, no remote and no alternates. A linked worktree shares the object store, so the fix commit would be one `git log --all` away; here it is not in the workspace
   at all. The folder is removed when the run ends. Agent configuration files (`.claude/settings.json`, `CLAUDE.md`, `AGENTS.md`, `.mcp.json`, rules, agents, commands) are not exported, and the git
   hooks are off. `node_modules` is copied (copy-on-write where the file system allows it), never linked.
-- **The graded tests are not in the workspace.** They are copied from the fix commit after the run. The test tooling (`jest.config.js`, `package.json`, `tsconfig.json`, the global setups) is restored
-  from the baseline before grading if the model changed it.
-- **The environment is an allowlist.** A run gets `HOME`, `USER`, `LANG` and the variables that neutralise customisation, and nothing else: no `GH_TOKEN`, `GITHUB_TOKEN`, `SSH_AUTH_SOCK`,
-  `ANTHROPIC_API_KEY` (it would replace the subscription) or `CLAUDE_CODE_EFFORT_LEVEL` (it would override `--effort`). The preflight lists those your shell has and says they are not passed.
+- **The graded tests are not in the workspace.** They are copied from the fix commit after the run, into another folder (below).
+- **The environment is an allowlist.** The variables a run gets are listed under "Environment variables" below. No `GH_TOKEN`, `GITHUB_TOKEN`, `SSH_AUTH_SOCK`, `ANTHROPIC_API_KEY` (it would replace
+  the subscription) or `CLAUDE_CODE_EFFORT_LEVEL` (it would override `--effort`) reaches it. The preflight lists those your shell has and says they are not passed.
 - **Claude Code is started with** `--safe-mode`, `--setting-sources project` (your user settings are not read), `--strict-mcp-config --mcp-config '{"mcpServers":{}}'`, `--disable-slash-commands`,
   `--no-session-persistence`, `--permission-mode dontAsk --permission-prompts none`, six built-in tools (`Bash`, `Edit`, `Glob`, `Grep`, `Read`, `Write`) and a `--settings` file that turns the OS
-  sandbox on with no network host allowed, refuses reads and writes outside the workspace, hides the checkout of the repository and its `.git`, and denies `git push`, `gh`, `curl` and the like.
-  `--bare` is not used: it reads only `ANTHROPIC_API_KEY`. Each flag, setting and variable is cited in `tests/bench/adapters/claude.ts` with the page of the Claude Code documentation it comes from,
-  and the preflight checks every flag against `claude --help`. `--max-turns` is documented and absent from `--help`; it is the one exception.
+  sandbox on with no network host allowed, refuses reads and writes outside the workspace, hides the checkout of the repository and its `.git`, and denies `git push`, `gh`, `curl`, `security` and the
+  like. `--bare` is not used: it reads only `ANTHROPIC_API_KEY`. Each flag, setting and variable is cited in `tests/bench/adapters/claude.ts` with the page of the Claude Code documentation it comes
+  from, and the preflight checks every flag against `claude --help`. `--max-turns` is documented and absent from `--help`; it is the one exception.
 - **The session reports what it loaded, before its first request.** The `system/init` event must show: the workspace as working directory, `dontAsk`, no MCP server, no plugin, no skill, no tool beyond
   the six, the model asked for, a credential source that is not an API key, and a version of at least 2.1.285. Any hook event, or any deviation, ends the process group before it spends anything,
   records the run as `isolation-failed` and **stops the bench**: an isolation that cannot be proven stops the run instead of going on.
+- **The fixes are not readable, and that is checked before the first run.** The fixes are public history of the repository, and a copy of one can sit on a path the model can read: a global install of
+  this very CLI (`/usr/local/lib/node_modules/saasfoundryai-cli`), a folder in `/tmp`, the `node_modules` its workspace is cloned from. The settings re-open **only the `node` binary** that a sandboxed
+  command needs to start, never its `lib/node_modules`. Then, for each task, `plan` and `run` take the two longest lines the fix adds (a **marker**, 28 characters or more, absent from the pre-fix
+  file) and search the readable places for them: the installed copy of this CLI (`saasfoundryai-cli`) in the global package folders, in the checkout's `node_modules` (the folder the workspace is
+  cloned from, so its copy is readable by the model even though the checkout is under your home) and in the folder of the `node` install; and every text file of `/private/tmp` and `/private/var/tmp`,
+  except what is in a `node_modules` or a `.git` folder there (searching those does not finish in time on a busy machine). A hit on a path the model can read **stops the bench before anything is
+  spent** and names the file. A hit on a path its sandbox hides (your home) is reported and does not stop it. A search that could not finish in 300 seconds also stops it.
+- **The credentials are not on the machine it sees.** In the default `login` mode, Claude Code itself keeps your `HOME` to read the subscription login, and the commands the model runs are inside
+  Claude Code's sandbox with `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.netrc`, `~/.npmrc`, `~/.git-credentials`, `~/.gitconfig`, `~/.config/gh`, `~/.config/git`, `~/.docker`, `~/.claude.json`,
+  `~/.claude/.credentials.json` and `~/Library/Keychains` denied by name, the `security` command denied, and `git` told to read no global configuration. **What remains** in this mode: the Claude Code
+  process itself can read your login, and the bench cannot prove from outside what Claude Code's own sandbox profile lets a shell ask the Keychain service. `--auth token` removes that: with
+  `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`, a subscription token) the run gets a private `HOME` and `CLAUDE_CONFIG_DIR`, so your global configuration, memory, shell files and login are not
+  on the machine it sees. It is the mode to use when the Keychain matters more to you than the convenience.
+- **The transcript is searched for secrets before it is written.** The stream is redacted for the secrets the run holds and for the shapes of the common tokens (GitHub, Anthropic, OpenAI, Slack, AWS,
+  Google, npm, private keys, bearer headers, JWT). The report says how many it found, and a transcript in which a shape survives is not written.
 
-`--auth token` is the strongest mode: with `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`, a subscription token) the run gets a private `HOME` and `CLAUDE_CONFIG_DIR`, so your global
-configuration, memory and shell files are not on the machine it sees. The default, `login`, keeps your `HOME` for the subscription login.
+## How a run is graded
+
+A model's code runs when it is graded, so the grading is where isolation matters most. It never runs in the workspace the model worked in.
+
+1. **A fresh export.** The pre-fix commit is exported again, with a fresh clone of `node_modules`. Nothing the model planted in its own workspace (a `node_modules/jest`, a `jest.config.js`, a hook, a
+   `.git` full of configuration) is in it.
+2. **Only regular files are carried over.** The changes are computed by comparing the two trees, without trusting the workspace's `.git`: a file added, changed or deleted, by content and mode. A file
+   is carried into the fresh export only if it is a regular file (no symlink, no special file, at most 5 MiB), inside the files the ticket concerns or the mirrors of them, not tooling, not a test, and
+   not ignored by the repository. **Everything else is listed** in the ledger and in the report: `rejected` (a link, a path outside, an oversized file) and `notCarried` (configuration, tooling, tests,
+   ignored files). `node_modules` and `.git` are never compared, and a model that changed jest, `tsc` or ESLint inside its own `node_modules` is noted.
+3. **The graded tests are copied from the fix commit**, then jest, `tsc` and ESLint run **under `sandbox-exec`**.
+
+The profile of that sandbox: no network at all (loopback only, and only for a task that says `needsLoopback` and is named in its file); no read of `/Users`, `/Volumes`, `/private/tmp`,
+`/private/var/tmp`, `/private/var/folders`, the Keychain files, the directory service database or `/private/etc/ssh`, except the grading folder, the `node` binary and the dependency folder it names;
+writes only in the grading folder, `/tmp` of that folder and the `/dev` devices; no lookup of the Keychain and credential services; an allowlisted environment (below) and a `PATH` of the few tools the
+graded commands need.
+
+**The self-test** runs before every `verify`, `plan` and `run` (and alone with `npm run bench -- selftest`). It starts probes inside the profile and requires each to be refused: a canary file in the
+home, beside the grading folder and in `/private/tmp` cannot be read, the home cannot be listed, `node`'s own `lib` and `node_modules` cannot be listed, a write outside the grading folder and in the
+home is refused, a connection to a listening loopback port fails, and a Keychain lookup is refused; and that what must work still works (writes in the grading folder, a system tool starts). The bench
+does not start if one probe is not as expected.
+
+## Environment variables
+
+A run of the model, and a graded command, get an allowlist and nothing else. Nothing is inherited from your shell beyond what is listed.
+
+| Where                     | Variables                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A run of the model        | from your shell: `HOME`, `USER`, `LOGNAME`, `LANG`, `LC_ALL`, `LC_CTYPE`, and `PATH` for the supervisor; set by the bench: `TMPDIR` (the run's own), `SHELL=/bin/bash`, `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1`, and the variables that turn the customisations off (`CLAUDE_CODE_SAFE_MODE`, `CLAUDE_CODE_DISABLE_AUTO_MEMORY`, `CLAUDE_CODE_DISABLE_CLAUDE_MDS`, `ENABLE_CLAUDEAI_MCP_SERVERS=false`, `CLAUDE_CODE_DISABLE_ARTIFACT`, `CLAUDE_CODE_SKIP_PROMPT_HISTORY`, `CLAUDE_CODE_DISABLE_MODEL_ACCESS_FALLBACK`, `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB`, `DISABLE_AUTOUPDATER`) |
+| A run with `--auth token` | the above, with a private `HOME` and `CLAUDE_CONFIG_DIR`, plus `CLAUDE_CODE_OAUTH_TOKEN`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| A graded command          | `HOME` (a private folder), `TMPDIR` (the grading folder's own), `PATH` (a hermetic list), `LANG=C.UTF-8`, `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1`, `GIT_TERMINAL_PROMPT=0`, `SF_BENCH_GRADING=1`, and what the process supervisor keeps (`TMP`, `TEMP`)                                                                                                                                                                                                                                                                                                                            |
+| The bench itself          | `SF_BENCH_HOME` (the lifetime folder; `~/.saasfoundryai/bench/ticket-934` by default), `SF_BENCH_REAL_CORPUS=1` (only to run the real-corpus spec) and `CLAUDE_CODE_OAUTH_TOKEN` (only for `--auth token`)                                                                                                                                                                                                                                                                                                                                                                                        |
 
 ## Reading the report
 
-`.bench/<run id>/report.md` has a table per candidate (graded, passed, pass rate with its 95 % Wilson interval, estimate spent, **cost per passed task**, cost per attempt, wall-clock per passed task
-and median run), the same per kind of task, a row per task, the runs not made and why, and the runs that did not complete. `ledger.jsonl` has one line per planned run and `transcripts/` the redacted
-stream of each. All of it is under `.bench/`, ignored by git, and never to be committed.
+`.bench/<run id>/report.md` has a table per candidate (attempts, passed, pass rate with its 95 % Wilson interval, estimate spent, **cost per passed task**, cost per attempt, wall-clock per passed task
+and median run), the same per kind of task, a row per task, the runs not made and why, the runs cut off, and the runs that did not complete. `ledger.jsonl` has one line per planned run and
+`transcripts/` the redacted stream of each. All of it is under `.bench/`, ignored by git, and never to be committed. The lifetime ledger and the lock are not there: they are in `SF_BENCH_HOME`, on the
+computer.
 
 `proposals.json` holds, per kind of task, the candidate the rule of the grid (NFR-AEX-004) would pick: the cheapest within five points of the best pass rate at no more than half its cost per passed
 task, with the grid's current choice beside it, the evidence rows, the sample size and a `low` confidence under eight tasks. **Nothing applies a proposal.** There is no `apply` command, the bench
@@ -103,25 +182,30 @@ never writes to the grid, the prices or the tier agents, and `applied` is always
 
 ## Limits
 
-- **A small sample.** Twelve tasks, one trial each, split in two kinds. A few points of difference are noise; read the intervals, not the ranks.
+- **A small sample, one trial per cell.** Twelve tasks, one run per task and candidate, split in two kinds. A few points of difference are noise; read the intervals, not the ranks.
+- **Build tasks and the effect of effort are not measured.** The corpus has scoped edits and bug fixes; each candidate has one effort. It says nothing about planning, review, long features, other
+  repositories or which effort a model should use.
 - **The models may know these tickets.** The fixes are public history of this repository. A model that has seen one scores above its skill on it.
 - **Estimates at list price.** A subscription is not billed per token, and list prices drift.
-- **Grading runs the model's code without the OS sandbox,** with the same environment allowlist, in the disposable workspace. A model that plants code that runs in the tests runs it as you.
+- **macOS only.** The sandbox is Seatbelt. Seatbelt's `sandbox-exec` is deprecated by Apple and could be removed; the self-test would then fail and the bench would refuse to run.
+- **The Keychain, in `login` mode.** See "How a run is isolated": the bench cannot prove what Claude Code's own sandbox lets a shell ask the Keychain. `--auth token` is the way out.
+- **A fix can sit where the scan does not look.** The scan covers the places listed above. A copy on an external volume, on a share, inside a `node_modules` or a `.git` folder of `/tmp`, or in a place
+  you made up is not searched, and a marker is a few lines of the fix: a copy that was reformatted may not hold it.
 - **A Claude Code that changes** can break an assumption of the isolation. The preflight and the session report catch what they cover; an MDM profile cannot be read from here, and the session report
   is its only proof. After an upgrade, record `claude --help` again in `tests/bench/fixtures/` and read the diff.
-- **One repository and two kinds of task.** It says nothing about planning, review or long features.
 
 ## Adding a task, or a provider
 
 A task is a JSON file checked by `tests/bench/task.schema.json`. Pick a fix that is one commit on top of its parent, write the ticket text as it was before the fix, state in `notes` every message the
-tests pin, and run `npm run bench -- verify --tasks <n> --write`. A task whose tests cannot run with the installed dependencies is left out. A provider is an adapter implementing
-`tests/bench/adapters/types.ts`; the Claude Code adapter is the only one.
+tests pin, and run `npm run bench -- verify --tasks <n> --write`. A task whose tests cannot run with the installed dependencies, or inside the grading sandbox, is left out. A provider is an adapter
+implementing `tests/bench/adapters/types.ts`; the Claude Code adapter is the only one.
 
 ## Where its tests run
 
 The specs are in `src/__tests__/unit/bench/` and spend nothing: `claude` is a stub binary (`tests/bench/stub/claude-stub.cjs`) that prints a recorded result and applies the real fix or nothing. They
-run with the unit suite. One spec replays a real task of the corpus (#890) through the real export and the real jest: it takes 25 seconds to a minute and a half depending on the load of the machine,
-so it is out of the default run and runs on demand, on a clone that has the history:
+run with the unit suite, in folders of their own that they remove. The specs that need the sandbox run it for real on macOS and skip themselves elsewhere. One spec replays a real task of the corpus
+(#890) through the real export, the real jest and the real sandbox: it takes 25 seconds to several minutes depending on the load of the machine, so it is out of the default run and runs on demand, on
+a macOS clone that has the history:
 
 ```bash
 SF_BENCH_REAL_CORPUS=1 npx jest --selectProjects unit --testPathPattern unit/bench/replay.real-corpus

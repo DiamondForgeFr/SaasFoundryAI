@@ -13,64 +13,102 @@ tests que le vrai correctif a livrés, que le modèle n'a jamais vus. Une tâche
 - les copies miroirs d'un fichier (un script de skill existe en trois exemplaires dans ce dépôt) concordent ;
 - il n'a introduit aucune erreur de type dans un fichier qu'il a modifié. Le lint est enregistré et jamais exigé.
 
-Le chiffre à lire est le **coût par tâche réussie** : ce qu'un candidat a dépensé sur tous ses runs, échecs et erreurs compris, divisé par le nombre de tâches réussies, avec le **temps réel par tâche
-réussie** à côté. Le coût d'une tentative n'est montré que pour mettre le premier en perspective : un modèle cinq fois moins cher par tentative qui réussit quatre fois moins souvent n'est pas moins
-cher.
+Le chiffre à lire est le **coût par tâche réussie** : ce qu'un candidat a dépensé sur tous ses runs, échecs, runs interrompus par une limite et erreurs compris, divisé par le nombre de tâches
+réussies, avec le **temps réel par tâche réussie** à côté. Le coût d'une tentative n'est montré que pour mettre le premier en perspective : un modèle cinq fois moins cher par tentative qui réussit
+quatre fois moins souvent n'est pas moins cher.
 
 Un candidat est un modèle à un niveau d'effort : `claude-sonnet-5-6@high`. L'identifiant exact du modèle qui a répondu est enregistré pour chaque run, et un run servi par un autre modèle que celui
-demandé (un repli) reste dans le registre et n'est jamais compté.
+demandé (un repli) reste dans le registre et n'est jamais compté. Claude Code appelle aussi un petit modèle auxiliaire à lui dans un run : ce modèle est enregistré comme auxiliaire, son coût est
+compté, et il n'invalide jamais le run.
+
+Il y a **un essai par cellule** : un run par tâche et par candidat. Un run qui atteint sa limite de temps, son plafond de coût ou sa limite de tours est une tentative échouée du candidat, avec son
+coût. Seul un run perdu par l'infrastructure (une erreur de l'hôte, pas du modèle) est écarté du taux de réussite, compté et listé, et son coût compte quand même.
 
 ## Le corpus
 
 Douze tickets, quatre modifications ciblées et huit corrections de bug, dans `tests/bench/tasks/<ticket>.json` : #562, #834, #838, #839, #866, #882, #890, #895, #903, #913, #914 et #920. Chaque
 fichier contient le texte du ticket, les messages que ses tests figent (énoncés dans le prompt, pour qu'un modèle ne soit pas noté sur une formulation qu'il ne pouvait pas connaître), les tests qui le
-notent, les fichiers que le modèle peut changer et les commits avant et après le correctif. Pour chacun, `npm run bench -- verify` contrôle que les tests notés **échouent** au commit précédant le
-correctif et **passent** au correctif, et l'enregistre dans le fichier.
+notent, les fichiers que le modèle peut changer et les commits avant et après le correctif. Pour chacun, `npm run bench -- verify` contrôle, **dans le bac à sable de notation** (plus bas), que les
+tests notés **échouent** au commit précédant le correctif et **passent** au correctif, et enregistre dans le fichier le résultat et le fait qu'il a été prouvé dans le bac à sable (`sandboxed: true`).
+Un ticket dont les tests ne peuvent pas tourner dans le bac à sable sort du corpus, avec sa raison.
 
 `verify` a besoin de l'historique de ces commits : il tourne sur un clone complet. Un clone superficiel, comme celui de la CI, n'en contient rien, et les specs qui lisent cet historique se sautent
 d'elles-mêmes.
 
 ## Le lancer
 
-Il faut macOS ou Linux, Claude Code 2.1.285 ou plus récent connecté avec votre **abonnement** (les runs l'utilisent, pas une clé d'API) et `npm ci`. Rien n'est appelé avant que vous ne tapiez `run`.
+Il faut **macOS**, Claude Code 2.1.285 ou plus récent connecté avec votre **abonnement** (les runs l'utilisent, pas une clé d'API) et `npm ci`. Le banc exécute le code d'un modèle pour le noter et
+refuse de lancer, de noter ou de vérifier sans `/usr/bin/sandbox-exec` (le bac à sable Seatbelt de macOS) : il n'y a aucun mode sans bac à sable, ni option pour en avoir un. Rien n'est appelé avant
+que vous ne tapiez `run`.
 
 ```bash
 npm run bench -- list                       # le corpus
-npm run bench -- verify                     # gratuit : les tests échouent avant chaque correctif et passent après
-npm run bench -- plan --candidates <spec> --budget 40   # gratuit : prévol, les runs dans l'ordre, ce qu'ils peuvent coûter
-npm run bench -- run  --candidates <spec> --budget 40   # consomme votre abonnement
+npm run bench -- selftest                   # gratuit : prouve le bac à sable de notation sur cette machine
+npm run bench -- verify                     # gratuit : dans le bac à sable, les tests échouent avant chaque correctif et passent après
+npm run bench -- plan --budget 40           # gratuit : contrôles de sécurité, les runs dans l'ordre, les plafonds, ce qu'il peut dire du coût
+npm run bench -- run  --budget 40           # consomme votre abonnement
 npm run bench -- report .bench/<id du run>  # reconstruit le rapport depuis un registre
 ```
 
-`--candidates` est une liste séparée par des virgules de `model@effort` ou `model@effort:plafond`, où le plafond est le maximum qu'un run peut dépenser (`--run-cap`, 2,00 par défaut, s'applique à un
-candidat qui n'en a pas). Les autres options : `--tasks 890,903` (par défaut : tout le corpus), `--max-turns` (40), `--timeout-min` (20, une limite de temps réel qui termine tout le groupe de
-processus), `--auth login|token` (voir plus bas), `--claude <chemin>` (l'exécutable) et `--out <dossier>` (par défaut `.bench/<id du run>/`).
+`--budget` est obligatoire. `--candidates` est une liste séparée par des virgules de `model@effort` ou `model@effort:plafond`, où le plafond est le maximum qu'un run peut dépenser (`--run-cap`, 2,00
+par défaut, s'applique à un candidat qui n'en a pas) ; sans elle, le plan par défaut ci-dessous est utilisé. Les autres options : `--tasks 890,903` (par défaut : tout le corpus), `--max-turns` (40),
+`--timeout-min` (20, une limite de temps réel qui termine tout le groupe de processus), `--auth login|token` (voir plus bas), `--claude <chemin>` (l'exécutable) et `--out <dossier>` (par défaut
+`.bench/<id du run>/`).
 
-La première calibration compare les trois modèles Claude actuels et les deux modèles de référence de la grille :
+### La première calibration
 
-```bash
-npm run bench -- run --candidates claude-haiku-5-5@high:0.75,claude-sonnet-5-6@high:1.50,claude-opus-5-6@high:2.50,claude-sonnet-5-5@high:1.50,claude-opus-5-5@high:2.50 --budget 40
-```
+Le plan par défaut compte quatre candidats, un seul niveau d'effort chacun, sur les douze tickets (huit corrections de bug et quatre modifications ciblées), **un essai par cellule** :
 
-Faites d'abord un pilote sur deux tâches (`--tasks 890,903 --budget 10`) : il montre le coût réel d'un run, que cette page ne peut qu'estimer, et prouve l'isolation sur votre machine pour quelques
-dollars.
+| Candidat                 | Rôle                                | Plafond par run |
+| ------------------------ | ----------------------------------- | --------------- |
+| `claude-opus-5-5@medium` | la référence : le palier fix actuel | 2,50 $          |
+| `claude-opus-5-6@medium` | son successeur                      | 2,50 $          |
+| `claude-sonnet-5-6@high` | le modèle de build actuel           | 1,50 $          |
+| `claude-haiku-5-5@high`  | le moins cher                       | 0,75 $          |
 
-**Estimation, pas mesure.** Aux prix catalogue, un run d'environ 25 tours coûte à peu près 0,05 $ sur Haiku, 0,50 $ sur Sonnet et 0,90 $ sur Opus : environ 3 $ pour une tâche sur les cinq candidats,
-donc 30 à 45 $ pour les douze, et trois à six heures puisque les runs sont séquentiels. Le budget arrête le tout à 40 $ quel que soit le chiffre réel : avec la réserve, un run des dernières tâches
-peut être refusé alors qu'il reste 3 $ ou moins, et ces runs sont alors enregistrés comme non faits.
+Cela fait 48 runs, et cette page ne donne pas de coût par run : elle n'en a aucun à donner. **Le coût d'un run est inconnu tant qu'un pilote ne l'a pas mesuré**, et le plan entier coûte très
+probablement plus que le plafond de 40 $ (les plafonds seuls font 87 $). L'ordre est donc une tâche sur chaque candidat avant la tâche suivante : quand le budget arrête le banc, les lignes qui
+existent sont complètes et se comparent.
+
+1. Faites un pilote de deux tâches : `npm run bench -- run --tasks 890,903 --budget 10`. Il mesure le coût réel d'un run de chaque candidat et prouve l'isolation sur votre machine.
+2. Relancez `npm run bench -- plan --budget 40`. Il lit les coûts réels que le pilote a enregistrés et affiche, par candidat, le coût moyen d'un run, le coût des runs prévus à cette moyenne et le
+   total attendu. Avant tout run réel, il n'affiche aucune estimation.
+3. Lancez le reste avec le même budget. Le pilote y est compté (section suivante).
+
+**Ce que cette calibration ne peut pas conclure.** Elle mesure des modifications ciblées et des corrections de bug d'un seul dépôt, une fois par cellule. Les tâches de construction (fonctionnalités
+sur plusieurs fichiers, tests) **ne sont pas mesurées**, et l'effet du réglage d'effort non plus : chaque candidat tourne à un seul niveau d'effort, donc un résultat ne dit rien du niveau à choisir.
+Quelques points d'écart entre deux candidats sont du bruit.
 
 ## Le budget
 
-`--budget` est un plafond strict, obligatoire, contrôlé avant **chaque** run contre le plafond propre à ce run. Claude Code compare sa dépense à `--max-budget-usd` après l'arrivée d'une réponse : un
-run peut donc dépasser son plafond du coût d'une réponse (« Budget headroom » dans la documentation de Claude Code). Le banc garde donc une réserve de 25 % du plafond : un run ne démarre que si
-l'argent déjà dépensé, son plafond et cette réserve tiennent dans le budget. Le premier run qui n'y tient pas termine le banc, et **chaque run non fait est une ligne du registre** (`skipped-budget`,
-avec sa raison). Rien n'est rejoué : un run échoué est une ligne échouée et son coût compte.
+`--budget` est un plafond sur **tout ce que le banc a jamais dépensé sur cet ordinateur pour ce ticket**, pas sur un seul banc. Chaque run est écrit dans un registre à vie
+(`~/.saasfoundryai/bench/ticket-934/lifetime.jsonl`, ou le dossier de `SF_BENCH_HOME`) avant que le modèle ne démarre, puis de nouveau quand il se termine, et `--budget` est comparé au total de ce
+registre, pilote compris. Le plafond est aussi **dans le code : 40 $**. `--budget` peut l'abaisser, jamais le relever ; une valeur plus grande est refusée. Le contrôle est fait avant **chaque** run,
+contre le plafond propre à ce run.
 
-L'ordre est une tâche sur chaque candidat avant la tâche suivante : un banc interrompu tôt garde donc des lignes comparables. Les propositions n'utilisent que les tâches que tous les candidats ont
-passées.
+Claude Code compare sa dépense à `--max-budget-usd` après l'arrivée d'une réponse : un run peut donc dépasser son plafond du coût d'une réponse (« Budget headroom » dans la documentation de Claude
+Code). Le banc garde donc une réserve de 25 % du plafond : un run ne démarre que si l'argent déjà dépensé, son plafond et cette réserve tiennent dans le budget. Le premier run qui n'y tient pas
+termine le banc, et **chaque run non fait est une ligne du registre** (`skipped-budget`, avec sa raison). Rien n'est rejoué : un run échoué est une ligne échouée et son coût compte.
+
+Deux bancs ne peuvent pas tourner en même temps : un fichier de verrou (`lock.json`) dans le dossier du registre à vie refuse le second, et un verrou dont le processus a disparu est repris.
+
+Un run est facturé à son **plafond**, et non à ce qu'il a rapporté, chaque fois que ce qu'il a rapporté ne peut pas être cru ou manque :
+
+- le run a été interrompu (voir plus bas), ou a atteint sa limite de temps sans résultat ;
+- il a rapporté une erreur avec un coût de 0, ou aucun coût, ou un coût que ses jetons ne peuvent pas expliquer (le banc chiffre les jetons annoncés aux tarifs du catalogue, avec une marge pour les
+  tarifs de long prompt et le cache, et les compare au coût rapporté et à la somme des coûts par modèle) ;
+- un événement de hook est apparu dans son flux, ce que l'isolation interdit et qui ne dit rien de ce que le hook a fait.
 
 Les montants sont le `total_cost_usd` de Claude Code : une **estimation au prix catalogue**, pas une facture. Un abonnement n'est pas facturé au jeton. Le banc s'arrête si l'hôte ne rapporte aucun
-coût pour un run terminé normalement, ou facture un modèle autrement qu'au prix catalogue, car le budget ne pourrait plus être tenu. Un run interrompu sans résultat est compté à son plafond.
+coût pour un run terminé normalement, ou facture un modèle autrement qu'au prix catalogue, ou rapporte un coût qu'il ne peut pas contrôler contre les jetons, car le budget ne pourrait plus être tenu.
+Un modèle sans prix dans `src/harness/model-prices.json` est refusé avant que rien ne démarre.
+
+### Si le banc est arrêté
+
+`SIGINT`, `SIGTERM`, `SIGHUP`, une erreur non rattrapée ou un rejet de promesse non géré termine tout le groupe de processus du run en cours, facture ce run à son plafond dans le registre à vie,
+supprime son espace de travail et saute les runs restants (`interrupted`, avec le signal). Le registre est écrit avant que le modèle ne démarre : même un arrêt que rien ne peut attraper (`SIGKILL`,
+une coupure de courant) laisse donc un run **commencé et jamais clos** ; le banc suivant le trouve, le facture à son plafond, termine son groupe de processus s'il vit encore et le dit, avant de
+compter quoi que ce soit d'autre.
 
 ## Comment un run est isolé
 
@@ -80,30 +118,78 @@ Un run ne doit lire ni le dépôt, ni l'historique du correctif, ni votre config
   en fait un dépôt à un seul commit, sans remote ni alternates. Un worktree lié partage la base d'objets : le commit du correctif serait à un `git log --all` ; ici il n'est pas dans l'espace de
   travail du tout. Le dossier est supprimé à la fin du run. Les fichiers de configuration d'agent (`.claude/settings.json`, `CLAUDE.md`, `AGENTS.md`, `.mcp.json`, règles, agents, commandes) ne sont
   pas exportés, et les hooks git sont désactivés. `node_modules` est copié (en copie sur écriture quand le système de fichiers le permet), jamais lié.
-- **Les tests notés ne sont pas dans l'espace de travail.** Ils sont copiés depuis le commit du correctif après le run. L'outillage de test (`jest.config.js`, `package.json`, `tsconfig.json`, les
-  global setups) est restauré depuis la base avant la notation si le modèle l'a modifié.
-- **L'environnement est une liste blanche.** Un run reçoit `HOME`, `USER`, `LANG` et les variables qui neutralisent la personnalisation, et rien d'autre : ni `GH_TOKEN`, `GITHUB_TOKEN`,
-  `SSH_AUTH_SOCK`, `ANTHROPIC_API_KEY` (elle remplacerait l'abonnement), ni `CLAUDE_CODE_EFFORT_LEVEL` (il écraserait `--effort`). Le prévol liste celles que votre shell possède et dit qu'elles ne
-  sont pas transmises.
+- **Les tests notés ne sont pas dans l'espace de travail.** Ils sont copiés depuis le commit du correctif après le run, dans un autre dossier (plus bas).
+- **L'environnement est une liste blanche.** Les variables qu'un run reçoit sont listées sous « Variables d'environnement » plus bas. Ni `GH_TOKEN`, `GITHUB_TOKEN`, `SSH_AUTH_SOCK`,
+  `ANTHROPIC_API_KEY` (elle remplacerait l'abonnement), ni `CLAUDE_CODE_EFFORT_LEVEL` (il écraserait `--effort`) ne lui parvient. Le prévol liste celles que votre shell possède et dit qu'elles ne sont
+  pas transmises.
 - **Claude Code est lancé avec** `--safe-mode`, `--setting-sources project` (vos réglages utilisateur ne sont pas lus), `--strict-mcp-config --mcp-config '{"mcpServers":{}}'`,
   `--disable-slash-commands`, `--no-session-persistence`, `--permission-mode dontAsk --permission-prompts none`, six outils natifs (`Bash`, `Edit`, `Glob`, `Grep`, `Read`, `Write`) et un fichier
   `--settings` qui active le bac à sable de l'OS sans aucun hôte réseau autorisé, refuse les lectures et écritures hors de l'espace de travail, masque le checkout du dépôt et son `.git`, et refuse
-  `git push`, `gh`, `curl` et leurs semblables. `--bare` n'est pas utilisé : il ne lit que `ANTHROPIC_API_KEY`. Chaque option, réglage et variable est citée dans `tests/bench/adapters/claude.ts` avec
-  la page de la documentation de Claude Code dont elle provient, et le prévol contrôle chaque option contre `claude --help`. `--max-turns` est documentée et absente de `--help` ; c'est la seule
-  exception.
+  `git push`, `gh`, `curl`, `security` et leurs semblables. `--bare` n'est pas utilisé : il ne lit que `ANTHROPIC_API_KEY`. Chaque option, réglage et variable est citée dans
+  `tests/bench/adapters/claude.ts` avec la page de la documentation de Claude Code dont elle provient, et le prévol contrôle chaque option contre `claude --help`. `--max-turns` est documentée et
+  absente de `--help` ; c'est la seule exception.
 - **La session rapporte ce qu'elle a chargé, avant sa première requête.** L'événement `system/init` doit montrer : l'espace de travail comme dossier courant, `dontAsk`, aucun serveur MCP, aucun
   plugin, aucun skill, aucun outil au-delà des six, le modèle demandé, une source d'identifiants qui n'est pas une clé d'API, et une version d'au moins 2.1.285. Tout événement de hook, ou tout écart,
   termine le groupe de processus avant qu'il ne dépense quoi que ce soit, enregistre le run comme `isolation-failed` et **arrête le banc** : une isolation qui ne peut pas être prouvée arrête le run au
   lieu de continuer.
+- **Les correctifs ne sont pas lisibles, et c'est contrôlé avant le premier run.** Les correctifs sont de l'historique public du dépôt, et une copie de l'un d'eux peut se trouver sur un chemin que le
+  modèle peut lire : une installation globale de ce CLI (`/usr/local/lib/node_modules/saasfoundryai-cli`), un dossier dans `/tmp`, le `node_modules` dont son espace de travail est cloné. Les réglages
+  ne rouvrent que **le binaire `node`** dont une commande sous bac à sable a besoin pour démarrer, jamais son `lib/node_modules`. Ensuite, pour chaque tâche, `plan` et `run` prennent les deux lignes
+  les plus longues que le correctif ajoute (un **marqueur**, 28 caractères ou plus, absent du fichier précédant le correctif) et les cherchent dans les endroits lisibles : la copie installée de ce CLI
+  (`saasfoundryai-cli`) dans les dossiers de paquets globaux, dans le `node_modules` du checkout (le dossier dont l'espace de travail est cloné : sa copie est donc lisible par le modèle bien que le
+  checkout soit sous votre dossier personnel) et dans le dossier de l'installation de `node` ; et chaque fichier texte de `/private/tmp` et `/private/var/tmp`, sauf ce qui est dans un dossier
+  `node_modules` ou `.git` (les chercher ne finit pas à temps sur une machine chargée). Une occurrence sur un chemin que le modèle peut lire **arrête le banc avant que rien ne soit dépensé** et nomme
+  le fichier. Une occurrence sur un chemin que son bac à sable masque (votre dossier personnel) est signalée et n'arrête pas. Une recherche qui n'a pas pu aboutir en 300 secondes arrête aussi le banc.
+- **Les identifiants ne sont pas sur la machine qu'il voit.** Dans le mode `login` par défaut, Claude Code garde votre `HOME` pour lire la connexion à l'abonnement, et les commandes que le modèle
+  exécute sont dans le bac à sable de Claude Code, avec `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.netrc`, `~/.npmrc`, `~/.git-credentials`, `~/.gitconfig`, `~/.config/gh`, `~/.config/git`, `~/.docker`,
+  `~/.claude.json`, `~/.claude/.credentials.json` et `~/Library/Keychains` refusés par leur nom, la commande `security` refusée et `git` sommé de ne lire aucune configuration globale. **Ce qui reste**
+  dans ce mode : le processus Claude Code lui-même peut lire votre connexion, et le banc ne peut pas prouver de l'extérieur ce que le profil du bac à sable de Claude Code laisse un shell demander au
+  service du trousseau. `--auth token` l'enlève : avec `CLAUDE_CODE_OAUTH_TOKEN` (issu de `claude setup-token`, un jeton d'abonnement), le run reçoit un `HOME` et un `CLAUDE_CONFIG_DIR` privés ; votre
+  configuration globale, votre mémoire, vos fichiers de shell et votre connexion ne sont pas sur la machine qu'il voit. C'est le mode à utiliser quand le trousseau compte plus pour vous que la
+  commodité.
+- **Le transcript est fouillé à la recherche de secrets avant d'être écrit.** Le flux est expurgé des secrets que le run détient et des formes des jetons courants (GitHub, Anthropic, OpenAI, Slack,
+  AWS, Google, npm, clés privées, en-têtes bearer, JWT). Le rapport dit combien il en a trouvé, et un transcript dans lequel une forme survit n'est pas écrit.
 
-`--auth token` est le mode le plus strict : avec `CLAUDE_CODE_OAUTH_TOKEN` (issu de `claude setup-token`, un jeton d'abonnement), le run reçoit un `HOME` et un `CLAUDE_CONFIG_DIR` privés ; votre
-configuration globale, votre mémoire et vos fichiers de shell ne sont pas sur la machine qu'il voit. Le mode par défaut, `login`, garde votre `HOME` pour la connexion à l'abonnement.
+## Comment un run est noté
+
+Le code d'un modèle s'exécute au moment de la notation : c'est là que l'isolation compte le plus. Elle ne tourne jamais dans l'espace de travail où le modèle a travaillé.
+
+1. **Un export neuf.** Le commit précédant le correctif est exporté de nouveau, avec un clone neuf de `node_modules`. Rien de ce que le modèle a planté dans son propre espace de travail (un
+   `node_modules/jest`, un `jest.config.js`, un hook, un `.git` plein de configuration) n'y est.
+2. **Seuls les fichiers ordinaires sont reportés.** Les changements sont calculés en comparant les deux arbres, sans faire confiance au `.git` de l'espace de travail : un fichier ajouté, modifié ou
+   supprimé, par contenu et par mode. Un fichier n'est reporté dans l'export neuf que s'il est un fichier ordinaire (ni lien symbolique, ni fichier spécial, 5 Mio au plus), dans les fichiers que
+   concerne le ticket ou leurs miroirs, ni outillage, ni test, et non ignoré par le dépôt. **Tout le reste est listé** dans le registre et dans le rapport : `rejected` (un lien, un chemin extérieur,
+   un fichier trop gros) et `notCarried` (configuration, outillage, tests, fichiers ignorés). `node_modules` et `.git` ne sont jamais comparés, et un modèle qui a modifié jest, `tsc` ou ESLint dans
+   son propre `node_modules` est signalé.
+3. **Les tests notés sont copiés depuis le commit du correctif**, puis jest, `tsc` et ESLint tournent **sous `sandbox-exec`**.
+
+Le profil de ce bac à sable : aucun réseau (le bouclage local seulement, et seulement pour une tâche qui déclare `needsLoopback` et est nommée dans son fichier) ; aucune lecture de `/Users`,
+`/Volumes`, `/private/tmp`, `/private/var/tmp`, `/private/var/folders`, des fichiers du trousseau, de la base du service d'annuaire ni de `/private/etc/ssh`, sauf le dossier de notation, le binaire
+`node` et le dossier de dépendances qu'il nomme ; des écritures seulement dans le dossier de notation, son `/tmp` et les périphériques `/dev` ; aucune interrogation des services du trousseau et des
+identifiants ; un environnement en liste blanche (plus bas) et un `PATH` des quelques outils dont les commandes notées ont besoin.
+
+**L'auto-test** tourne avant chaque `verify`, `plan` et `run` (et seul avec `npm run bench -- selftest`). Il lance des sondes dans le profil et exige que chacune soit refusée : un fichier témoin dans
+le dossier personnel, à côté du dossier de notation et dans `/private/tmp` ne peut pas être lu, le dossier personnel ne peut pas être listé, `lib` et `node_modules` de `node` ne peuvent pas être
+listés, une écriture hors du dossier de notation et dans le dossier personnel est refusée, une connexion à un port de bouclage en écoute échoue, et une interrogation du trousseau est refusée ; et que
+ce qui doit marcher marche (écrire dans le dossier de notation, lancer un outil système). Le banc ne démarre pas si une sonde n'est pas conforme.
+
+## Variables d'environnement
+
+Un run du modèle, et une commande notée, reçoivent une liste blanche et rien d'autre. Rien n'est hérité de votre shell au-delà de ce qui est listé.
+
+| Où                         | Variables                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Un run du modèle           | depuis votre shell : `HOME`, `USER`, `LOGNAME`, `LANG`, `LC_ALL`, `LC_CTYPE`, et `PATH` pour le superviseur ; fixées par le banc : `TMPDIR` (celui du run), `SHELL=/bin/bash`, `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1`, et les variables qui désactivent les personnalisations (`CLAUDE_CODE_SAFE_MODE`, `CLAUDE_CODE_DISABLE_AUTO_MEMORY`, `CLAUDE_CODE_DISABLE_CLAUDE_MDS`, `ENABLE_CLAUDEAI_MCP_SERVERS=false`, `CLAUDE_CODE_DISABLE_ARTIFACT`, `CLAUDE_CODE_SKIP_PROMPT_HISTORY`, `CLAUDE_CODE_DISABLE_MODEL_ACCESS_FALLBACK`, `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB`, `DISABLE_AUTOUPDATER`) |
+| Un run avec `--auth token` | les précédentes, avec un `HOME` et un `CLAUDE_CONFIG_DIR` privés, plus `CLAUDE_CODE_OAUTH_TOKEN`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| Une commande notée         | `HOME` (un dossier privé), `TMPDIR` (celui du dossier de notation), `PATH` (une liste hermétique), `LANG=C.UTF-8`, `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1`, `GIT_TERMINAL_PROMPT=0`, `SF_BENCH_GRADING=1`, et ce que le superviseur de processus garde (`TMP`, `TEMP`)                                                                                                                                                                                                                                                                                                                        |
+| Le banc lui-même           | `SF_BENCH_HOME` (le dossier du registre à vie ; `~/.saasfoundryai/bench/ticket-934` par défaut), `SF_BENCH_REAL_CORPUS=1` (seulement pour lancer le spec du corpus réel) et `CLAUDE_CODE_OAUTH_TOKEN` (seulement pour `--auth token`)                                                                                                                                                                                                                                                                                                                                                                        |
 
 ## Lire le rapport
 
-`.bench/<id du run>/report.md` contient un tableau par candidat (notés, réussis, taux de réussite avec son intervalle de Wilson à 95 %, estimation dépensée, **coût par tâche réussie**, coût par
-tentative, temps réel par tâche réussie et run médian), le même par type de tâche, une ligne par tâche, les runs non faits et pourquoi, et les runs qui ne se sont pas terminés. `ledger.jsonl` a une
-ligne par run planifié et `transcripts/` le flux expurgé de chacun. Tout est sous `.bench/`, ignoré par git, et ne doit jamais être commité.
+`.bench/<id du run>/report.md` contient un tableau par candidat (tentatives, réussis, taux de réussite avec son intervalle de Wilson à 95 %, estimation dépensée, **coût par tâche réussie**, coût par
+tentative, temps réel par tâche réussie et run médian), le même par type de tâche, une ligne par tâche, les runs non faits et pourquoi, les runs interrompus par une limite, et les runs qui ne se sont
+pas terminés. `ledger.jsonl` a une ligne par run planifié et `transcripts/` le flux expurgé de chacun. Tout est sous `.bench/`, ignoré par git, et ne doit jamais être commité. Le registre à vie et le
+verrou n'y sont pas : ils sont dans `SF_BENCH_HOME`, sur l'ordinateur.
 
 `proposals.json` contient, par type de tâche, le candidat que la règle de la grille (NFR-AEX-004) retiendrait : le moins cher à moins de cinq points du meilleur taux de réussite, pour au plus la
 moitié de son coût par tâche réussie, avec le choix actuel de la grille à côté, les lignes de preuve, la taille d'échantillon et une confiance `low` sous huit tâches. **Rien n'applique une
@@ -112,26 +198,31 @@ avec ce fichier pour preuve.
 
 ## Limites
 
-- **Un petit échantillon.** Douze tâches, un essai chacune, réparties en deux types. Quelques points d'écart sont du bruit : lisez les intervalles, pas les rangs.
+- **Un petit échantillon, un essai par cellule.** Douze tâches, un run par tâche et par candidat, réparties en deux types. Quelques points d'écart sont du bruit : lisez les intervalles, pas les rangs.
+- **Les tâches de construction et l'effet de l'effort ne sont pas mesurés.** Le corpus contient des modifications ciblées et des corrections de bug ; chaque candidat a un seul niveau d'effort. Il ne
+  dit rien de la planification, de la revue, des longues fonctionnalités, d'autres dépôts, ni du niveau d'effort à choisir pour un modèle.
 - **Les modèles connaissent peut-être ces tickets.** Les correctifs sont de l'historique public de ce dépôt. Un modèle qui les a vus score au-dessus de son niveau réel sur eux.
 - **Des estimations au prix catalogue.** Un abonnement n'est pas facturé au jeton, et les prix catalogue évoluent.
-- **La notation exécute le code du modèle sans le bac à sable de l'OS,** avec la même liste blanche d'environnement, dans l'espace de travail jetable. Un modèle qui glisse du code exécuté par les
-  tests l'exécute comme vous.
+- **macOS seulement.** Le bac à sable est Seatbelt. `sandbox-exec` de Seatbelt est déprécié par Apple et pourrait disparaître ; l'auto-test échouerait alors et le banc refuserait de tourner.
+- **Le trousseau, en mode `login`.** Voir « Comment un run est isolé » : le banc ne peut pas prouver ce que le bac à sable de Claude Code laisse un shell demander au trousseau. `--auth token` est la
+  sortie.
+- **Un correctif peut se trouver là où le contrôle ne regarde pas.** Le contrôle couvre les endroits listés plus haut. Une copie sur un volume externe, sur un partage, dans un dossier `node_modules`
+  ou `.git` de `/tmp`, ou dans un endroit que vous avez inventé n'est pas cherchée, et un marqueur n'est que quelques lignes du correctif : une copie reformatée peut ne pas le contenir.
 - **Un Claude Code qui change** peut casser une hypothèse de l'isolation. Le prévol et le rapport de session attrapent ce qu'ils couvrent ; un profil MDM ne peut pas être lu d'ici, et le rapport de
   session en est la seule preuve. Après une mise à jour, enregistrez de nouveau `claude --help` dans `tests/bench/fixtures/` et lisez la différence.
-- **Un seul dépôt et deux types de tâche.** Il ne dit rien de la planification, de la revue ou des longues fonctionnalités.
 
 ## Ajouter une tâche, ou un fournisseur
 
 Une tâche est un fichier JSON contrôlé par `tests/bench/task.schema.json`. Choisissez un correctif qui tient en un commit au-dessus de son parent, écrivez le texte du ticket tel qu'il était avant le
 correctif, énoncez dans `notes` chaque message que les tests figent, et lancez `npm run bench -- verify --tasks <n> --write`. Une tâche dont les tests ne peuvent pas tourner avec les dépendances
-installées est écartée. Un fournisseur est un adaptateur qui implémente `tests/bench/adapters/types.ts` ; l'adaptateur Claude Code est le seul.
+installées, ou dans le bac à sable de notation, est écartée. Un fournisseur est un adaptateur qui implémente `tests/bench/adapters/types.ts` ; l'adaptateur Claude Code est le seul.
 
 ## Où tournent ses tests
 
 Les specs sont dans `src/__tests__/unit/bench/` et ne dépensent rien : `claude` est un binaire factice (`tests/bench/stub/claude-stub.cjs`) qui imprime un résultat enregistré et applique le vrai
-correctif ou rien. Elles tournent avec la suite unitaire. Un spec rejoue une vraie tâche du corpus (#890) avec le vrai export et le vrai jest : il prend de 25 secondes à une minute et demie selon la
-charge de la machine, donc il est hors de l'exécution par défaut et se lance à la demande, sur un clone qui a l'historique :
+correctif ou rien. Elles tournent avec la suite unitaire, dans des dossiers à elles qu'elles suppriment. Les specs qui ont besoin du bac à sable le font tourner pour de vrai sur macOS et se sautent
+ailleurs. Un spec rejoue une vraie tâche du corpus (#890) avec le vrai export, le vrai jest et le vrai bac à sable : il prend de 25 secondes à plusieurs minutes selon la charge de la machine, donc il
+est hors de l'exécution par défaut et se lance à la demande, sur un clone macOS qui a l'historique :
 
 ```bash
 SF_BENCH_REAL_CORPUS=1 npx jest --selectProjects unit --testPathPattern unit/bench/replay.real-corpus
