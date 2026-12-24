@@ -123,6 +123,27 @@ function run() {
       const helpers = settings.helpers ?? []
       const modelUsage = Object.fromEntries([...models.map((name) => [name, row(name, cost / models.length)]), ...helpers.map((helper) => [helper.model, row(helper.model, helper.cost)])])
       const total = cost + helpers.reduce((sum, helper) => sum + helper.cost, 0)
+      // The writes the model asked for, as the real stream shows them: a `tool_use` of a write tool and the `tool_result` that answers it, an error when the host
+      // refused it. `writes` are carried out, `denials` are refused. A path is relative to the workspace unless it is absolute or `raw` (kept as written, `..`
+      // included); `{cwd}` stands for the workspace as the host reports it, so a spec can name a path under the real root.
+      const askedPath = (entry) => {
+        const named = String(entry.path).split('{cwd}').join(cwd)
+        return entry.raw === true || path.isAbsolute(named) ? named : path.join(cwd, named)
+      }
+      const writeCall = (id, tool, file, isError) => {
+        emit({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id, name: tool, input: { file_path: file } }] } })
+        emit({
+          type: 'user',
+          message: {
+            role: 'user',
+            content: [
+              { type: 'tool_result', tool_use_id: id, content: isError ? 'Permission to use this tool has been denied.' : 'The file has been updated.', ...(isError ? { is_error: true } : {}) }
+            ]
+          }
+        })
+      }
+      ;(settings.writes ?? []).forEach((write, index) => writeCall(`wrote-${index + 1}`, write.tool ?? 'Edit', askedPath(write), false))
+      ;(settings.denials ?? []).forEach((denial, index) => writeCall(`denied-${index + 1}`, denial.tool ?? 'Edit', askedPath(denial), true))
       emit({
         type: 'result',
         subtype: settings.subtype ?? 'success',
@@ -138,7 +159,7 @@ function run() {
         permission_denials: (settings.denials ?? []).map((denial, index) => ({
           tool_name: denial.tool ?? 'Edit',
           tool_use_id: `denied-${index + 1}`,
-          tool_input: { file_path: path.isAbsolute(denial.path) ? denial.path : path.join(cwd, denial.path) }
+          tool_input: { file_path: askedPath(denial) }
         })),
         result: 'done'
       })
@@ -156,7 +177,8 @@ function run() {
    * this machine), `leak` (the secret comes back), `daemon` (the Keychain daemon answers without the secret). A route not named is `refused`, and the
    * `keychain` folder alone makes the direct route a leak. With no `Bash` in `--tools` (`--shell none`) it plays a model with the file tools only.
    * The files a fix changes (`WRITE <folder> <path>` lines) are created, unless `refuseWrites` names a folder (the host then answers as the real one does
-   * in `dontAsk`) or `skipWrites` plays a model that never makes those calls. A task session lists refused edits in its result with `denials: [{ tool, path }]`.
+   * in `dontAsk`) or `skipWrites` plays a model that never makes those calls. A task session lists refused edits in its result with `denials: [{ tool, path }]` and the writes it carried out with `writes: [{ tool, path }]` (a path is relative to
+   * the workspace, or absolute, or `raw` to be kept as written, `..` included; `{cwd}` is the workspace as the host reports it).
    */
   function probeSession(behaviour) {
     if (behaviour.refuses) return

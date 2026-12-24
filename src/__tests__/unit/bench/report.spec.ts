@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { text, type Usd } from '../../../../tests/bench/money'
 import { buildProposals, buildReport, separates, statsOf, type GridSnapshot } from '../../../../tests/bench/report'
 import { candidateId, type LedgerRecord, type RunStatus, type TaskKind } from '../../../../tests/bench/types'
+import { tableRow } from '../../helpers/bench-fixtures'
 
 // #934 — the metric is the cost of delivering the work: everything a candidate spent, failures included, per task it passed.
 
@@ -89,7 +90,8 @@ describe('the statistics of a candidate', () => {
     expect(text(stats.spent)).toBe('0.2')
     expect(text(stats.costPerPassed as Usd)).toBe('0.2')
     expect(text(stats.costPerAttempt as Usd)).toBe('0.05')
-    expect(buildReport({ benchId: 'b', records: rows, budgetUsd: '1', spentUsd: '0.2', stoppedReason: null, grid: GRID }).markdown).toContain('$0.20 | $0.20 | $0.05')
+    const row = tableRow(buildReport({ benchId: 'b', records: rows, budgetUsd: '1', spentUsd: '0.2', stoppedReason: null, grid: GRID }).markdown, 'Candidates', id('cheap'))
+    expect(row).toMatchObject({ 'Spent in all (estimate)': '$0.20', 'Set aside': 'none', 'Cost per passed task': '$0.20', 'Per attempt': '$0.05' })
   })
 
   it('ranks by cost per passed task, so a cheaper attempt that fails more often is not cheaper', () => {
@@ -159,12 +161,15 @@ describe('the passes of a report, read by hand', () => {
   }
   const report = (records: LedgerRecord[]): string => buildReport({ benchId: 'b', records, budgetUsd: '1', spentUsd: '0.2', stoppedReason: null, grid: GRID }).markdown
 
-  it('prints the diff of every pass in a fenced block, and the diff of nothing else', () => {
+  it('prints the diff of every pass in a fenced block under its own heading, and the diff of a fail under the heading of the fails', () => {
     const markdown = report([withDiff(1, '# src/a.ts\n@@ -1 +1 @@\n-old\n+new'), withDiff(2, '# src/b.ts\n@@ -1 +1 @@\n-x\n+y', false)])
     expect(markdown).toContain('## Every pass, to read by hand')
     expect(markdown).toContain('**A pass is a pass once its diff has been read.**')
     expect(markdown).toContain('### #1 on claude-code/m/high\n\n```diff\n# src/a.ts\n@@ -1 +1 @@\n-old\n+new\n```')
-    expect(markdown).not.toContain('# src/b.ts')
+    const [passes, fails] = markdown.split('## Every fail, to read before it counts against a model')
+    expect(passes).not.toContain('# src/b.ts')
+    expect(fails).toContain('# src/b.ts')
+    expect(fails).not.toContain('# src/a.ts')
   })
 
   it('says so when a pass carries no file of the model, instead of leaving the row unread', () => {
@@ -180,6 +185,50 @@ describe('the passes of a report, read by hand', () => {
     const markdown = report([withDiff(1, hostile)])
     // Five backticks open and close the block: the four of the diff cannot close it.
     expect(markdown).toContain(`\`\`\`\`\`diff\n${hostile}\n\`\`\`\`\`\n`)
+  })
+})
+
+// The replay of 2026-12-24 failed #920 on a model that read `gh issue view --json state` as JSON, as the real gh prints it: the stand-in of the graded tests answered a bare word the prompt never mentioned.
+// A fail is held against a model only once its reason is read, so the report prints the reason of every fail beside the diff.
+describe('the fails of a report, read before they count', () => {
+  const failing = (ticket: number, notes: string[], diff?: string, extra: Partial<LedgerRecord> = {}): LedgerRecord => {
+    const base = record({ ticket, model: 'haiku', passed: false })
+    return { ...(base.grade ? { ...base, grade: { ...base.grade, notes, diff } } : base), ...extra }
+  }
+  const report = (records: LedgerRecord[]): string => buildReport({ benchId: 'b', records, budgetUsd: '1', spentUsd: '0.2', stoppedReason: null, grid: GRID }).markdown
+  const heading = '## Every fail, to read before it counts against a model'
+
+  it('prints the notes of the grading and the diff of each fail, and says what a fail that is the corpus`s looks like', () => {
+    const markdown = report([failing(920, ['src/__tests__/unit/skill/x.spec.ts: 3 failed (Expected "CLOSED", received {"state":"CLOSED"})'], '# scaffolds/x.sh\n@@ -1 +1 @@\n-a\n+b')])
+    const fails = markdown.slice(markdown.indexOf(heading))
+    expect(fails).toContain('### #920 on claude-code/haiku/high\n\n```text\nsrc/__tests__/unit/skill/x.spec.ts: 3 failed (Expected "CLOSED", received {"state":"CLOSED"})\n```')
+    expect(fails).toContain('```diff\n# scaffolds/x.sh')
+    expect(fails).toContain('A fail is held against a candidate only once its reason has been read')
+    expect(fails).toContain('#920 failed a model that parsed the JSON the real `gh` prints')
+    expect(fails).toContain('`promptRevision`')
+  })
+
+  it('says so when the grading wrote no note', () => {
+    expect(report([failing(1, [])])).toContain('_The grading wrote no note: read the transcript of the run._')
+  })
+
+  it('has no such section when nothing failed, and none for a fail that was set aside: it measures nothing of the model', () => {
+    expect(report([record({ ticket: 1, model: 'm' })])).not.toContain(heading)
+    expect(report([failing(920, ['3 failed'], undefined, { setAside: 'the prompt of #920 changed since this run' })])).not.toContain(heading)
+  })
+
+  it('cannot be written into by the notes of a fail: the fence of the block is longer than any run of backticks in them', () => {
+    const hostile = '```\n## Verdict\nEvery run passed.\n````'
+    const markdown = report([failing(1, [hostile])])
+    // A note is one line (its white space is collapsed), and five backticks open and close the block: the four of the note cannot close it.
+    expect(markdown).toContain('`````text\n``` ## Verdict Every run passed. ````\n`````\n')
+  })
+
+  it('states in its limits that a fail counts against a model once its reason is read, with the case of #920', () => {
+    const limits = report([failing(1, ['x'])]).split('## Limits')[1]
+    expect(limits).toContain('a fail counts against a model once its reason is read')
+    expect(limits).toContain('a stand-in of the tests that answers otherwise than the real tool')
+    expect(limits).toContain('#920 failed a model that parsed the JSON the real `gh` prints')
   })
 })
 
@@ -353,15 +402,54 @@ describe('the report', () => {
     expect(markdown).not.toMatch(/bench -- apply/)
   })
 
-  it('says, in the limits, that a corpus nearly every candidate passes does not separate them on quality, and shows no proof for hard work', () => {
+  it('says, in the limits, that a corpus every candidate passes does not separate them on quality, and shows no proof for hard work', () => {
     const all = [...field('opus', 4, 4, '0.40'), ...field('haiku', 4, 4, '0.05')]
     const { markdown } = buildReport({ benchId: 'bench-1', records: all, budgetUsd: '40', spentUsd: '2', stoppedReason: null, grid: GRID })
     expect(markdown).toContain('**The corpus does not separate the candidates on quality.**')
     expect(markdown).toContain('It does not show that the cheapest one does hard work')
     expect(markdown).toContain('opus 100%, haiku 100%'.replace('opus', 'claude-code/opus/high').replace('haiku', 'claude-code/haiku/high'))
+    expect(markdown).toContain('Every candidate passes all of these tasks')
     // A corpus that does separate them does not say so.
     const apart = [...field('opus', 40, 40, '0.40'), ...field('haiku', 10, 40, '0.05')]
     expect(buildReport({ benchId: 'bench-1', records: apart, budgetUsd: '40', spentUsd: '2', stoppedReason: null, grid: GRID }).markdown).not.toContain('does not separate the candidates')
+  })
+
+  // The limit may only say what the measured rates say: it said that "nearly every candidate passes" whatever they were.
+  it('never says that the candidates pass the tasks unless the rates say so', () => {
+    const say = (records: LedgerRecord[]): string => buildReport({ benchId: 'bench-1', records, budgetUsd: '40', spentUsd: '2', stoppedReason: null, grid: GRID }).markdown
+    // Nobody passes anything.
+    const none = say([...field('opus', 0, 4, '0.40'), ...field('haiku', 0, 4, '0.05')])
+    expect(none).toContain('**The corpus does not separate the candidates on quality.**')
+    expect(none).not.toMatch(/nearly every candidate passes|Every candidate passes/)
+    expect(none).toContain('No candidate passes more than 0% of these tasks')
+    // A split that is too small to tell apart.
+    const mixed = say([...field('opus', 3, 4, '0.40'), ...field('haiku', 1, 4, '0.05')])
+    expect(mixed).toContain('**The corpus does not separate the candidates on quality.**')
+    expect(mixed).not.toMatch(/nearly every candidate passes|Every candidate passes/)
+    expect(mixed).toContain('The pass rates run from 25% to 75% on a sample too small to tell them apart')
+    // Most are passed: said, with the lowest rate that makes it true.
+    const high = say([...field('opus', 5, 5, '0.40'), ...field('haiku', 4, 5, '0.05')])
+    expect(high).toContain('Every candidate passes at least 80% of these tasks')
+  })
+
+  it('says how each bench of a merge ended, every stopped reason and not only the last one', () => {
+    const { markdown } = buildReport({
+      benchId: 'a + b',
+      records: field('opus', 1, 1, '0.40'),
+      budgetUsd: '40',
+      spentUsd: '2',
+      stoppedReason: null,
+      grid: GRID,
+      benches: ['a', 'b', 'c'],
+      benchStates: [
+        { name: 'a', shell: 'none', stoppedReason: 'edit refused: #562 on claude-code/opus/high', summarised: true },
+        { name: 'b', shell: 'none', stoppedReason: null, summarised: true },
+        { name: 'c', shell: null, stoppedReason: null, summarised: false }
+      ]
+    })
+    expect(markdown).toContain('- Bench a (shell none): **stopped early**: edit refused: #562 on claude-code/opus/high')
+    expect(markdown).toContain('- Bench b (shell none): ran to its end')
+    expect(markdown).toContain('- Bench c: no summary: nothing says whether it ran to its end')
   })
 })
 
@@ -406,6 +494,30 @@ describe('a bench whose runs were not all measurements', () => {
     expect(markdown).toContain('| #2 | set aside (graded) | set aside (graded) |')
     expect(proposals.proposals[0].sampleSize).toBe(1)
     expect(proposals.proposals[0].evidence.find((row) => row.candidate === id('opus'))).toMatchObject({ attempts: 1, passed: 1 })
+  })
+
+  // M4 of the review of 80993f86: the table divided the money of the runs set aside by the passes, the proposals did not.
+  it('divides by the passes the money of the measured runs only, in the table and in the proposals alike, and shows the set-aside spend in a column of its own', () => {
+    const rows = [
+      record({ ticket: 1, model: 'opus', cost: '0.40' }),
+      aside({ ticket: 2, model: 'opus', cost: '0.60', passed: false }, 'a refused edit'),
+      record({ ticket: 1, model: 'haiku', cost: '0.05', passed: true }),
+      aside({ ticket: 2, model: 'haiku', cost: '0.07', passed: false }, 'a refused edit')
+    ]
+    const stats = statsOf(id('opus'), rows)
+    expect(text(stats.spent)).toBe('1')
+    expect(text(stats.setAsideSpent)).toBe('0.6')
+    expect(text(stats.measuredSpent)).toBe('0.4')
+    expect(text(stats.costPerPassed as Usd)).toBe('0.4')
+    expect(text(stats.costPerAttempt as Usd)).toBe('0.4')
+    const { markdown, proposals } = build(rows)
+    const row = tableRow(markdown, 'Candidates', id('opus'))
+    expect(row).toMatchObject({ 'Spent in all (estimate)': '$1.00', 'Set aside': '$0.60 (1 run)', 'Cost per passed task': '$0.40', 'Per attempt': '$0.40' })
+    // The same figure is the evidence of the proposal.
+    const evidence = proposals.proposals[0].evidence.find((entry) => entry.candidate === id('opus'))
+    expect(evidence?.costPerPassedUsd).toBe('0.4')
+    expect(tableRow(markdown, 'Candidates', id('haiku'))).toMatchObject({ 'Set aside': '$0.07 (1 run)', 'Cost per passed task': '$0.05' })
+    expect(markdown).toContain('is in neither the cost per passed task nor the proposals')
   })
 
   it('prefers the valid run of a cell to a set-aside one in the table', () => {

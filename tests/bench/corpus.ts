@@ -63,8 +63,11 @@ export function selectTasks(corpus: BenchTask[], tickets?: number[]): BenchTask[
 /** A digest of a prompt: what the ledger records, so that two runs are merged only when they were asked the same thing. */
 export const promptDigestOf = (prompt: string): string => createHash('sha256').update(prompt).digest('hex').slice(0, 16)
 
-/** The digests of the prompts a task gets today, with a shell and without one. */
-export const currentPromptDigests = (task: BenchTask): string[] => [...new Set((['sandboxed', 'none'] as const).map((shell) => promptDigestOf(renderPrompt(task, shell))))]
+/** The digest of the prompt a task gets today in one shell mode: the only digest a run of a bench with that mode can carry and still be a run of the current prompt. */
+export const promptDigestFor = (task: BenchTask, shell: ShellMode): string => promptDigestOf(renderPrompt(task, shell))
+
+/** The digests of the prompts a task gets today, with a shell and without one. Only for what has to tell them from another prompt; a bench knows its own mode. */
+export const currentPromptDigests = (task: BenchTask): string[] => [...new Set((['sandboxed', 'none'] as const).map((shell) => promptDigestFor(task, shell)))]
 
 /** What the model is asked, byte for byte the same for every candidate. */
 export function renderPrompt(task: BenchTask, shell: ShellMode = 'sandboxed'): string {

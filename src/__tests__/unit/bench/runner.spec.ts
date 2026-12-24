@@ -13,7 +13,7 @@ import { NO_PROBE_FOR_SPECS_ONLY } from '../../../../tests/bench/probe'
 import { planRuns, runBench, type BenchPlan, type BenchResult, type RunnerOptions } from '../../../../tests/bench/runner'
 import { SandboxUnavailableError } from '../../../../tests/bench/sandbox'
 import { seatbeltRunner, type ToolRunner } from '../../../../tests/bench/tool'
-import { CHECKOUT_NODE_MODULES, makeMiniRepository, makeStub, REAL_JEST, specToolRunner, type MiniRepository, type Stub } from '../../helpers/bench-fixtures'
+import { CHECKOUT_NODE_MODULES, makeMiniRepository, makeStub, REAL_JEST, specToolRunner, tableRow, type MiniRepository, type Stub } from '../../helpers/bench-fixtures'
 
 // #934 — the whole run, against a stub `claude` that applies a recorded fix or nothing: no model, no money.
 
@@ -495,7 +495,8 @@ describe('a bench run against a stub binary', () => {
   // The calibration of 2026-12-24 lost 16 runs (#562, #838, #839, #920) to a scope under `.claude`, which the host refuses to write: every model "failed" without
   // a file changed, and the report counted it against the models. A run in which an edit of a file the task needs was refused measures the session, not the model.
   describe('an edit the host refused', () => {
-    const refusing = (path: string, tool = 'Edit'): Record<string, unknown> => scenario({ byModel: { [HAIKU]: { cost: 0.05, applyFor: [], denials: [{ tool, path }] }, [SONNET]: { cost: 0.3 } } })
+    const refusing = (path: string, tool = 'Edit', extra: Record<string, unknown> = {}): Record<string, unknown> =>
+      scenario({ byModel: { [HAIKU]: { cost: 0.05, applyFor: [], denials: [{ tool, path }], ...extra }, [SONNET]: { cost: 0.3 } } })
 
     it('is an infrastructure error, not a failed attempt: not graded, cost counted, named with its file, and the bench stops at the first one', async () => {
       const { result, stub, lifetime } = await bench(`${HAIKU}@high:0.10,${SONNET}@high:0.40`, { budget: '5', scenario: refusing('src/greet.js') })
@@ -518,16 +519,56 @@ describe('a bench run against a stub binary', () => {
       expect(result.spentThisBenchUsd).toBe('0.05')
     })
 
-    it('counts the edit of a file the task needs, by the Write tool or a path of the workspace as the host spells it', async () => {
-      const absolute = join(scratch, 'workspaces', 'sf-bench-whatever', 'work', 'src', 'greet.js')
+    it('counts the edit of a file the task needs, by the Write tool or by a path under the REAL root of the workspace as the host spells it', async () => {
+      // `{cwd}` is the workspace the host reports: the folder the bench made for this very run, not a path that merely looks like one.
       for (const [tool, path] of [
         ['Write', 'src/greet.js'],
         ['MultiEdit', 'src/greet.js'],
-        ['Edit', absolute]
+        ['Edit', '{cwd}/src/greet.js']
       ]) {
         const { result } = await bench(`${HAIKU}@high:0.10`, { budget: '5', scenario: refusing(path, tool), tasks: [1] })
-        expect({ tool, status: result.records[0].status }).toEqual({ tool, status: 'edit-refused' })
+        expect({ tool, path, status: result.records[0].status }).toEqual({ tool, path, status: 'edit-refused' })
+        expect(result.records[0].refusedEdits).toEqual(['src/greet.js'])
       }
+    })
+
+    // M2 of the review of 80993f86: a model chooses the paths it asks for. A path into another bench's `sf-bench-*/work/`, or one with `..`, is no file of this
+    // workspace, so a run of it that fails stays a failure instead of becoming a refused edit that the merge then replays.
+    it('does not count a refused write of a path that is not under the real root of the workspace: another bench`s folder, a `..`, a link out', async () => {
+      const outside = ['/somewhere/else/sf-bench-other/work/src/greet.js', 'src/greet.js/../../../../../etc/x', '{cwd}/src/../../../x/src/greet.js', '{cwd}/../sf-bench-other/work/src/greet.js']
+      for (const path of outside) {
+        const { result } = await bench(`${HAIKU}@high:0.10`, { budget: '5', scenario: refusing(path, 'Edit', { denials: [{ tool: 'Edit', path, raw: true }] }), tasks: [1] })
+        expect({ path, status: result.records[0].status }).toEqual({ path, status: 'graded' })
+        expect(result.records[0].grade?.passed).toBe(false)
+        expect(result.records[0].refusedEdits).toBeUndefined()
+        expect(result.records[0].notes.join('\n')).toContain('the host refused a write outside this workspace')
+        expect(result.stoppedReason).toBeNull()
+      }
+    })
+
+    // The safe rule: an infrastructure error is never a way out of a failure. A run that wrote a file the task needs with success could write what the task needs,
+    // so it is graded as any other run, whatever the host refused before or after.
+    it('grades a run that wrote the file the task needs and was refused another write: a refusal is not a way out of a failure', async () => {
+      const wrote = refusing('src/greet.js', 'Edit', { writes: [{ tool: 'Edit', path: 'src/greet.js' }] })
+      const { result, stub } = await bench(`${HAIKU}@high:0.10,${SONNET}@high:0.40`, { budget: '5', scenario: wrote, tasks: [1] })
+      const [first] = result.records
+      expect(first.status).toBe('graded')
+      expect(first.grade?.passed).toBe(false)
+      expect(first.refusedEdits).toEqual(['src/greet.js'])
+      expect(first.notes.join('\n')).toContain('the host refused a write of src/greet.js, but the model wrote src/greet.js in the same session')
+      expect(result.stoppedReason).toBeNull()
+      expect(stub.calls()).toHaveLength(2)
+    })
+
+    it('still stops at a refusal when the model wrote only files the task does not need', async () => {
+      const wrote = refusing('src/greet.js', 'Edit', {
+        writes: [
+          { tool: 'Write', path: 'docs/notes.md' },
+          { tool: 'Write', path: 'src/__tests__/unit/mine.spec.ts' }
+        ]
+      })
+      const { result } = await bench(`${HAIKU}@high:0.10`, { budget: '5', scenario: wrote, tasks: [1] })
+      expect(result.records[0].status).toBe('edit-refused')
     })
 
     it('does not count a refused write of a file the task does not need: the protected copy of a mirror, a spec, a file out of the scope', async () => {
@@ -546,8 +587,13 @@ describe('a bench run against a stub binary', () => {
       expect(report.markdown).toContain('1 lost to an infrastructure error (left out of the rates, cost counted)')
       expect(report.markdown).toMatch(/- #1 on claude-code\/claude-haiku-5-5\/high: edit-refused: the host refused an edit of src\/greet\.js/)
       expect(report.markdown).toContain('**Stopped early**: edit refused: #1')
-      // Not a failure of the model: no attempt, no pass rate.
-      expect(report.markdown).not.toMatch(/claude-haiku-5-5\/high \| .* \| 0% /)
+      // Not a failure of the model: no attempt, no pass rate. The row is read by the name of its columns, so a table whose format changes fails here instead of
+      // passing for want of a row to match.
+      const row = tableRow(report.markdown, 'Candidates', `claude-code/${HAIKU}/high`)
+      expect(row['Attempts (graded + cut off)']).toBe('0')
+      expect(row['Passed']).toBe('0')
+      expect(row['Pass rate (95% interval)']).toBe('n/a')
+      expect(row['Cost per passed task']).toBe('no pass')
     })
 
     it('stops a bench whose scope the host refuses BEFORE any money is spent, when the free check finds it: no session starts, nothing is charged', async () => {

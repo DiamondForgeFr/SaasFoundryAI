@@ -287,11 +287,28 @@ describe('the documentation of the bench states what it does, in both languages'
       '`separates: false`',
       '--tasks 562,838,839,914,920',
       '#562, #838, #839 ',
-      'old mode 100755'
+      'old mode 100755',
+      // The merge of the benches, as the review of 80993f86 asked it to be stated: what counts as a refused edit, the safe rule, and what the merge refuses.
+      'Cells replayed after a refused write',
+      'Spent in all',
+      '`startedAt`',
+      '`runId`',
+      '`refusedEdits`',
+      '`..`',
+      '`summary.json`',
+      // The failure that the corpus caused: a fail counts against a model once its reason is read, and the next replay is of the two tasks whose prompt was revised again.
+      'Every fail, to read before it counts against a model',
+      '`gh issue view --json state`',
+      '--tasks 562,920',
+      '.bench/merged2'
     ])
       expect(page).toContain(needle)
+    expect(page).toMatch(/counts against a model once its reason is read|ne compte contre un modèle qu'une fois sa raison lue/)
     expect(page).toMatch(/does not separate the candidates on quality|ne sépare pas les candidats sur la qualité/)
     expect(page).toMatch(/first valid run|premier run valide/)
+    // The safe rule: a refusal is never a way out of a failure.
+    expect(page).toMatch(/graded as any other run|noté comme n'importe quel autre run/)
+    expect(page).toMatch(/`--out` must not exist|`--out` ne doit pas exister/)
   })
 
   it('does not claim a cost per run it has not measured', () => {

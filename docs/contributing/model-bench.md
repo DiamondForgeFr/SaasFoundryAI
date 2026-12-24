@@ -95,15 +95,42 @@ npm run bench -- run --shell none --budget 40 --tasks 562,838,839,914,920
 npm run bench -- report .bench/<first bench> .bench/<replay> --out .bench/merged
 ```
 
+That replay (20 runs) passed 19 of them. The 20th, #920 on one candidate, was the corpus's fault: the stand-in of the graded tests answers `gh issue view --json state` with the bare word `OPEN`, the
+real `gh` prints JSON, and the prompt never said which. #562 had the same kind of gap (its tests read the beginning of the logged `gh api` call, so the order of its arguments matters). Both prompts
+were revised (`promptRevision` 3), so the merge sets every older run of these two tasks aside, and the next replay is these two only:
+
+```bash
+npm run bench -- run --shell none --budget 40 --tasks 562,920
+npm run bench -- report .bench/<first bench> .bench/<first replay> .bench/<second replay> --out .bench/merged2
+```
+
+The merge of the three takes the first calibration for its valid runs, the first replay for #838, #839 and #914, and the second replay for #562 and #920.
+
 `run --tasks` takes the tasks it is named and nothing else. `report` with several benches (and `--out`, which must be a new folder: the ledgers and reports of a bench are never overwritten) merges
 them: each **cell** (a task on a candidate) is measured **once, by its first valid run**; a run that is not a measurement is listed in the report under "Runs set aside" with its reason, and **its cost
 still counts**. A run is set aside when
 
-- the host refused an edit of a file the task needs (a ledger written since records it; an older one is read from its transcript, where the host lists every refused write);
+- the host refused an edit of a file the task needs **and the model wrote none of them** (a ledger written since records it; an older one is read from its transcript, where the host lists every
+  refused write and every write it carried out). Only a path under the workspace that transcript reports counts: the folder of another bench, a path with `..` and a path that leaves the workspace by a
+  link are no file of the task. A refused write of a file the task does not need (a spec, a settings file, a file of another task) sets nothing aside;
 - the prompt of its task changed since (`promptRevision` in the task file, and the digest of the prompt each new record carries): a run made with another prompt is never merged with a run made with
-  the new one, because they answered different questions;
+  the new one, because they answered different questions. A digest is checked against the prompt of **the shell mode of its own bench** (the `shell` of its `summary.json`), since a prompt with a shell
+  and one without are two questions; a digest whose bench does not say its shell mode is set aside as not verified, and benches of two shell modes are not merged into one table;
 - it is a second run of a cell that a valid run already measured (a replay is not a second draw to keep the better of);
 - its task is no longer in the corpus.
+
+The merge itself is strict about what it reads:
+
+- **The benches are read in the order they were started** (the earliest `startedAt` of each), whatever the order of the arguments, so that "the first valid run" never depends on the command line.
+- **A run that is in two ledgers is refused** (the same bench named twice, or two ledgers that share a `runId`): it would count a cell twice and double the spend. Nothing is merged and nothing is
+  written.
+- **`--out` must not exist.** Any folder that exists is refused, whatever it holds, so that no report, bench or earlier merge is ever overwritten.
+- **The runs a bench never made stay in the merge** (a stop, the budget): a task or a candidate that only exists there is still named, the cell counts as unmeasured, and the report never says that
+  every cell is measured while one lacks a valid run. A never-made run is left out only when another bench measured its cell.
+- **Every bench says how it ended**: the report and the command print the stopped reason of each, not only the last one's.
+- **A cell whose first run was set aside after the host refused a write, and that a replay measured since, is shown with both runs** ("Cells replayed after a refused write"): the first run, what it
+  ended as, what it cost, the refused files, and the run that replaced it. A refusal is never a way to exchange a failed run for a second draw without it being visible.
+- **No replay command is given for a task that left the corpus**: the report names the task and says it cannot be replayed.
 
 The report ends with the command that replays the cells no valid run measures, and says nothing of them otherwise. Merging reads the benches and writes only to `--out`.
 
@@ -274,8 +301,16 @@ no protected path is opened to writing, and the probe still tries a write to `.c
 - **A step of the probe, for what the list does not name.** The probe that starts every `run` also asks the model to **create a file with the Write tool in each folder** where the fixes of the plan
   change files. The file on disk is the proof; a refusal that left none stops the bench before any task (`NOT WRITABLE` in the report of the probe).
 - **A refused edit during a run is an infrastructure error, not a failed attempt.** The result of a session lists the writes the host refused. When one is a file the task needs (not a spec, not a
-  protected copy of a mirror), the run is `edit-refused`: not graded, left out of the rates, **its cost counted**, named in the report, and **the bench stops at the first one**, since the next run of
-  the task would be refused the same way.
+  protected copy of a mirror) and the model wrote **none** of the files the task needs, the run is `edit-refused`: not graded, left out of the rates, **its cost counted**, named in the report, and
+  **the bench stops at the first one**, since the next run of the task would be refused the same way.
+- **A path counts only when it resolves under the real root of the workspace.** A model chooses the paths it asks for, so the bench takes a refused write for a file of the task only when the path is,
+  character for character, relative to the workspace or below one of its roots (the folder it made and its real path), with no `..` in it and no link on the way that leaves the real root. A path into
+  the folder of another bench (`.../sf-bench-<other>/work/...`), a path that climbs out and back in, or a link out is named in the notes of the run (`the host refused a write outside this workspace`)
+  and is **never** a file of the task: it cannot turn a failed run into a refused edit that a replay would then redo. There is no match by the name of the bench's folder.
+- **A refusal is never a way out of a failure.** A model that wrote a file the task needs with success (a write tool call whose result is not an error) and was refused another write, or a second write
+  of the same file, could write what the task needs: the run is graded as any other run, passed or failed, and the refusal stays in its notes and in `refusedEdits` for the reader. Only a session that
+  could write **nothing** of what the task needs is an infrastructure error. The merge applies the same rule to the transcript of an older ledger, and a run recorded as refused whose transcript shows
+  a needed file written with success is set aside as not verified: it was never graded, so it measures nothing, and its cell is replayed.
 
 ## How a run is graded
 
@@ -374,11 +409,13 @@ A run of the model, and a graded command, get an allowlist and nothing else. Not
 
 ## Reading the report
 
-`.bench/<run id>/report.md` has a table per candidate (attempts, passed, pass rate with its 95 % Wilson interval, estimate spent, **cost per passed task**, cost per attempt, wall-clock per passed task
-and median run), the same per kind of task, a row per task, the runs the grading flagged **to read by hand**, **the diff of every passing run** ("Every pass, to read by hand"), the runs not made and
-why, the runs cut off, the runs that did not complete (an `edit-refused` run among them), and, for a merged report, the runs **set aside** with their reasons and the command to replay what is missing.
-`ledger.jsonl` has one line per planned run and `transcripts/` the redacted stream of each. All of it is under `.bench/`, ignored by git, and never to be committed. The lifetime ledger and the lock
-are not there: they are in `SF_BENCH_HOME`, on the computer.
+`.bench/<run id>/report.md` has a table per candidate (attempts, passed, pass rate with its 95 % Wilson interval, estimate spent in all, the spend of the runs **set aside** in a column of its own,
+**cost per passed task**, cost per attempt, wall-clock per passed task and median run), the same per kind of task, a row per task, the runs the grading flagged **to read by hand**, **the diff of every
+passing run** ("Every pass, to read by hand"), **the notes and the diff of every failing run** ("Every fail, to read before it counts against a model"), the runs not made and why, the runs cut off,
+the runs that did not complete (an `edit-refused` run among them), and, for a merged report, how each bench ended (every stopped reason), the runs **set aside** with their reasons, the cells replayed
+after a refused write ("Cells replayed after a refused write") and the command to replay what is missing. The **cost per passed task** divides the money of the **measured** runs by the passes, the
+same basis as the proposals; what the runs set aside cost is in "Spent in all" and in its own column, and in neither of the two. `ledger.jsonl` has one line per planned run and `transcripts/` the
+redacted stream of each. All of it is under `.bench/`, ignored by git, and never to be committed. The lifetime ledger and the lock are not there: they are in `SF_BENCH_HOME`, on the computer.
 
 `proposals.json` holds, per kind of task, the candidate the rule of the grid (NFR-AEX-004) would pick: the cheapest within five points of the best pass rate at no more than half its cost per passed
 task, with the grid's current choice beside it, the evidence rows, the sample size and a `low` confidence under eight tasks **or when the corpus does not separate the candidates** (`separates: false`:
@@ -389,11 +426,16 @@ own, with this file as evidence.
 ## Limits
 
 - **A small sample, one trial per cell.** Twelve tasks, one run per task and candidate, split in two kinds. A few points of difference are noise; read the intervals, not the ranks.
-- **The corpus does not separate the candidates on quality.** On the tasks measured validly in the first calibration nearly every candidate passes: small, localised fixes with their tests are within
-  reach of all four, so the report ranks the candidates by **what they cost on easy work**. It does not show that the cheapest does hard work (a feature across many files, a design, a review, another
-  codebase) as well as the dearest, and a proposal that picks the cheapest is a low-confidence one that says so. Telling the candidates apart on quality needs harder tasks, not more runs of these.
-- **A fail is a fail once its reason is read.** A limit the prompt never states is the corpus's fault, not the model's: #914 failed a candidate on a file the prompt never said was out of scope, and
-  its task now states the limit (and its older runs are set aside). Read the notes of a failed run before holding it against a model.
+- **The corpus does not separate the candidates on quality.** When every pass rate lies within the interval of the best one, the report says so and prints the rates it measured. What it adds follows
+  from those rates and from nothing else: that every candidate passes at least a given share of the tasks only when the lowest rate is 80 % or more, that no candidate passes more than a given share
+  when the highest is 20 % or less, and otherwise only that the sample is too small to tell them apart. It does not show that the cheapest does hard work (a feature across many files, a design, a
+  review, another codebase) as well as the dearest, and a proposal that picks the cheapest is a low-confidence one that says so. Telling the candidates apart on quality needs harder tasks, not more
+  runs of these.
+- **A fail counts against a model once its reason is read.** The report prints each fail with the notes of its grading and its diff ("Every fail, to read before it counts against a model"): read them
+  before holding a fail against a model. A limit the prompt never states, a stand-in of the tests that answers otherwise than the real tool, or an expectation the prompt never gives, fails a correct
+  solution and says nothing of the model. #914 failed a candidate on a file the prompt never said was out of scope. #920 failed a candidate that parsed the JSON the real `gh` prints for
+  `gh issue view --json state`, because the stand-in of its tests answers the bare word `OPEN` or `CLOSED` and the prompt never said so. Such a cell does not measure the model: the prompt of the task
+  is revised (`promptRevision`), the merge sets the older runs of that task aside, and the cell is replayed.
 - **Build tasks and the effect of effort are not measured.** The corpus has scoped edits and bug fixes; each candidate has one effort. It says nothing about planning, review, long features, other
   repositories or which effort a model should use.
 - **The models may know these tickets.** The fixes are public history of this repository. A model that has seen one scores above its skill on it.
@@ -415,8 +457,10 @@ own, with this file as evidence.
 ## Adding a task, or a provider
 
 A task is a JSON file checked by `tests/bench/task.schema.json`. Pick a fix that is one commit on top of its parent, write the ticket text as it was before the fix, state in `notes` every message the
-tests pin, and run `npm run bench -- verify --tasks <n> --write`. A task whose tests cannot run with the installed dependencies, or inside the grading sandbox, is left out. A provider is an adapter
-implementing `tests/bench/adapters/types.ts`; the Claude Code adapter is the only one.
+tests pin, say in `notes` how a stand-in of the tests answers when the real tool prints something else (a `gh` stand-in that answers the bare word `OPEN` where the real `gh` prints JSON, #920) and
+which shape of call the tests read (the order of the arguments of a logged call, #562), raise `promptRevision` whenever the text the model reads changes, and run
+`npm run bench -- verify --tasks <n> --write`. A task whose tests cannot run with the installed dependencies, or inside the grading sandbox, is left out. A provider is an adapter implementing
+`tests/bench/adapters/types.ts`; the Claude Code adapter is the only one.
 
 ## Where its tests run
 

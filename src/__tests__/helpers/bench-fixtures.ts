@@ -188,3 +188,28 @@ export function plantJestShim(root: string): void {
   mkdirSync(join(file, '..'), { recursive: true })
   writeFileSync(file, `require(${JSON.stringify(REAL_JEST)})\n`)
 }
+
+/**
+ * The row of a table of a bench report, read by the name of its columns: the section is the `## <heading>` that holds the table, the row is the one whose
+ * first cell is `first`. It throws when the section, the table or the row is not there, or when the row has not as many cells as the header has columns: a
+ * spec that reads a table must fail when the table changes shape, never pass because nothing matched.
+ */
+export function tableRow(markdown: string, heading: string, first: string): Record<string, string> {
+  const lines = markdown.split('\n')
+  const start = lines.indexOf(`## ${heading}`)
+  if (start === -1) throw new Error(`the report has no "${heading}" section`)
+  const cells = (line: string): string[] =>
+    line
+      .replace(/^\|/, '')
+      .replace(/\|$/, '')
+      .split('|')
+      .map((cell) => cell.trim())
+  const header = lines.slice(start + 1).find((line) => line.startsWith('|'))
+  if (!header) throw new Error(`the "${heading}" section has no table`)
+  const names = cells(header)
+  const row = lines.slice(start + 1).find((line) => line.startsWith(`| ${first} |`))
+  if (!row) throw new Error(`the "${heading}" table has no row that starts with ${first}`)
+  const values = cells(row)
+  if (values.length !== names.length) throw new Error(`the row of ${first} has ${values.length} cells under ${names.length} columns`)
+  return Object.fromEntries(names.map((name, index) => [name, values[index]]))
+}

@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto'
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, stat, writeFile } from 'node:fs/promises'
 import { basename, join, resolve } from 'node:path'
 
 import { createClaudeAdapter } from './adapters/claude'
@@ -12,7 +12,7 @@ import { readLedger } from './ledger'
 import { describeInit } from './adapters/claude-stream'
 import { readInitReport } from './initreport'
 import { benchHome, Lifetime } from './lifetime'
-import { mergeBenches, replayCommand, type LedgerOfBench } from './merge'
+import { inStartOrder, mergeBenches, missingCells, replayCommand, type LedgerOfBench } from './merge'
 import { add, compare, display, positiveDifference, scale, text, usd, zero } from './money'
 import { unpricedModels } from './pricing'
 import { PROBE_CAP_USD, PROBE_MODEL } from './probe'
@@ -34,8 +34,9 @@ import { verifyTask } from './verify'
  *   run    <run flags>        spends the subscription: runs the plan, writes the ledger, the report and the proposals
  *   report <directory>        rebuilds the report and the proposals from a ledger
  *   report <dir> <dir>... --out <folder>
- *                             merges several benches of the ticket into one report in <folder>: each cell measured once, the runs that are not
- *                             measurements set aside with their reason, the benches themselves never written (also with one <dir>)
+ *                             merges several benches of the ticket into one report in <folder>, which must not exist yet: each cell measured once,
+ *                             the runs that are not measurements set aside with their reason, the benches themselves never written (also with
+ *                             one <dir>); the benches are read in the order they were started, and a run that is in two ledgers is refused
  *
  * There is no `apply`: the bench writes proposals to a file and nothing applies them.
  */
@@ -220,48 +221,88 @@ const readSummary = (directory: string): Promise<Summary | null> =>
  * their reason, the command that replays what is missing. The folders of the benches are only read.
  */
 async function mergedReport(directories: string[], out: string, io: CliIo): Promise<number> {
-  if (directories.includes(out)) throw new Error(`--out is one of the benches: the ledgers and reports of a bench are never overwritten. Name another folder.`)
-  const benches: LedgerOfBench[] = []
-  const summaries: (Summary | null)[] = []
+  // A folder that exists is never written into: a report left from an earlier merge, a bench, or anything else would be mixed with this one. Nothing is created
+  // before every bench has been read and merged, so a refusal leaves no folder behind.
+  if (await exists(out))
+    throw new Error(`--out ${out} exists: a merged report goes to a folder that does not exist yet, so that no ledger, report or earlier merge is ever overwritten. Name another folder.`)
+  const entries: { bench: LedgerOfBench; summary: Summary | null }[] = []
   for (const directory of directories) {
-    benches.push({
-      name: basename(directory),
-      records: await readLedger(directory),
-      transcriptOf: (record) =>
-        record.transcript
-          ? readFile(join(directory, record.transcript), 'utf8').then(
-              (content) => content,
-              () => null
-            )
-          : Promise.resolve(null)
+    const summary = await readSummary(directory)
+    entries.push({
+      summary,
+      bench: {
+        name: basename(directory),
+        records: await readLedger(directory),
+        transcriptOf: (record) =>
+          record.transcript
+            ? readFile(join(directory, record.transcript), 'utf8').then(
+                (content) => content,
+                () => null
+              )
+            : Promise.resolve(null),
+        shell: summary?.shell === 'sandboxed' || summary?.shell === 'none' ? summary.shell : null,
+        ...(summary ? { stoppedReason: summary.stoppedReason ?? null } : {})
+      }
     })
-    summaries.push(await readSummary(directory))
   }
-  const merged = await mergeBenches(benches, loadCorpus())
+  // In the order the benches were started, whatever the order of the arguments: the latest bench says the budget and what is spent in all.
+  const ordered = inStartOrder(entries.map((entry) => ({ ...entry, name: entry.bench.name, records: entry.bench.records })))
+  const corpus = loadCorpus()
+  const merged = await mergeBenches(
+    entries.map((entry) => entry.bench),
+    corpus
+  )
   const spent = text(merged.records.reduce((sum, record) => (record.cost ? add(sum, usd(record.cost.estimateUsd)) : sum), zero()))
-  const latest = [...summaries].reverse().find((summary) => summary !== null) ?? null
+  const latest = [...ordered].reverse().find((entry) => entry.summary !== null)?.summary ?? null
   const budgetUsd = latest?.budgetUsd ?? spent
-  const shell = [...summaries].reverse().find((summary) => summary?.shell)?.shell
+  const shell = merged.shell ?? undefined
+  const known = new Set(corpus.map((task) => task.ticket))
+  const replay = replayCommand(merged.records, { budgetUsd, shell, known })
   const report = buildReport({
-    benchId: directories.map((directory) => basename(directory)).join(' + '),
+    benchId: merged.benches.map((bench) => bench.name).join(' + '),
     records: merged.records,
     budgetUsd,
     spentUsd: latest?.spentUsd ?? spent,
     spentThisBenchUsd: spent,
-    stoppedReason: latest?.stoppedReason ?? null,
+    stoppedReason: null,
     grid: await readGrid(),
-    benches: directories.map((directory) => basename(directory)),
-    replay: replayCommand(merged.records, { budgetUsd, shell })
+    benches: merged.benches.map((bench) => bench.name),
+    benchStates: merged.benches,
+    replay
   })
   await mkdir(out, { recursive: true })
   await writeFile(join(out, 'report.md'), report.markdown, 'utf8')
   await writeFile(join(out, 'proposals.json'), `${JSON.stringify(report.proposals, null, 2)}\n`, 'utf8')
-  io.out(`Merged ${merged.records.length} run(s) of ${directories.length} bench(es), ${merged.setAside.length} set aside, ${merged.notRun} not run: ${join(out, 'report.md')} and proposals.json`)
+  io.out(
+    `Merged ${merged.records.length} run(s) of ${directories.length} bench(es), ${merged.setAside.length} set aside, ${merged.notRun} not run${merged.superseded > 0 ? ` (${merged.superseded} more left out: a bench measured their cell)` : ''}: ${join(out, 'report.md')} and proposals.json`
+  )
+  for (const bench of merged.benches)
+    io.out(
+      `  bench ${bench.name}${bench.shell ? ` (shell ${bench.shell})` : ''}: ${bench.stoppedReason ? `stopped early: ${bench.stoppedReason}` : bench.summarised ? 'ran to its end' : 'no summary'}`
+    )
   for (const record of merged.setAside) io.out(`  set aside: #${record.ticket} on ${record.candidate.id} (${record.runId}): ${record.setAside}`)
-  const replay = replayCommand(merged.records, { budgetUsd, shell })
-  io.out(replay ? `To replay what is missing:\n  ${replay}` : 'Every cell is measured by a valid run.')
+  for (const record of merged.records.filter((entry) => entry.replayedBy !== undefined))
+    io.out(
+      `  replayed after a refused write: #${record.ticket} on ${record.candidate.id}: first run ${record.runId}${record.fromBench ? ` of ${record.fromBench}` : ''}, replayed by ${record.replayedBy}`
+    )
+  const lost = missingCells(merged.records)
+  const gone = lost.filter((cell) => !known.has(cell.ticket))
+  if (gone.length > 0) io.out(`  no replay for ${[...new Set(gone.map((cell) => `#${cell.ticket}`))].join(', ')}: the task left the corpus`)
+  io.out(
+    replay
+      ? `To replay what is missing:\n  ${replay}`
+      : lost.length === 0
+        ? 'Every cell is measured by a valid run.'
+        : 'Nothing that can still be replayed: the cells that lack a valid run are of tasks that left the corpus.'
+  )
   return 0
 }
+
+const exists = (path: string): Promise<boolean> =>
+  stat(path).then(
+    () => true,
+    () => false
+  )
 
 /** Free checks that a run repeats before it spends anything: the sandbox self-test, then the search for fixes a model could read. */
 async function printSafetyChecks(plan: BenchPlan, io: CliIo, denied: readonly string[]): Promise<boolean> {
