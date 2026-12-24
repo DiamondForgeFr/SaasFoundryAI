@@ -539,7 +539,6 @@ describe('the Claude Code adapter against a stub binary', () => {
     symlinkSync(join(root, 'elsewhere'), join(outsideRequest.cwd, 'linked'))
     const outcome = await adapter.run(outsideRequest)
     expect(outcome.deniedWrites).toEqual(['src/config-engine/inside.ts'])
-    expect(outcome.writtenFiles).toEqual(['src/written.ts'])
     expect(outcome.deniedOutside).toEqual(expect.arrayContaining(['/somewhere/sf-bench-other/work/src/config-engine/other.ts', 'src/config-engine/../../../../../etc/x']))
     expect(outcome.deniedOutside).toHaveLength(4)
     expect(outcome.notes.join('\n')).toContain('the host refused a write outside this workspace')

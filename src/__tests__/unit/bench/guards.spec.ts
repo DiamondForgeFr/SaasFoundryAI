@@ -300,7 +300,13 @@ describe('the documentation of the bench states what it does, in both languages'
       'Every fail, to read before it counts against a model',
       '`gh issue view --json state`',
       '--tasks 562,920',
-      '.bench/merged2'
+      '.bench/merged2',
+      // The review of #1544: the files of a task are data (`needed`), the runner's verdict is kept by the merge (`refusal`), the replay names its candidates, and a
+      // proposal says when it is not like for like.
+      '`needed`',
+      '`refusal`',
+      '--candidates',
+      'Not like for like'
     ])
       expect(page).toContain(needle)
     expect(page).toMatch(/counts against a model once its reason is read|ne compte contre un modèle qu'une fois sa raison lue/)

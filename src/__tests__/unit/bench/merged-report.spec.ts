@@ -134,7 +134,7 @@ describe('the merged report of several benches', () => {
     const markdown = readFileSync(join(scratch, 'merged', 'report.md'), 'utf8')
     expect(markdown).toContain('## Cells replayed after a refused write')
     expect(markdown).toMatch(
-      /- #562 on claude-code\/claude-opus-5-6\/medium: first run first-run of first, graded as passed, \$0\.20, the host refused \.claude\/skills\/sf-workflow\/workflow-cli\.sh; replayed by replay-run of second, graded as passed, \$0\.20\./
+      /- #562 on claude-code\/claude-opus-5-6\/medium: first run first-run of first, graded as passed, \$0\.20, the host refused `\.claude\/skills\/sf-workflow\/workflow-cli\.sh`; replayed by replay-run of second, graded as passed, \$0\.20\./
     )
     expect(out.join('\n')).toContain('replayed after a refused write: #562')
   })
@@ -219,6 +219,30 @@ describe('the merged report of several benches', () => {
     expect(await main(['report', shelled, '--out', join(scratch, 'merged-2')], io())).toBe(0)
     expect(out.join('\n')).toContain('npm run bench -- run --budget 40 --tasks 562')
     expect(out.join('\n')).not.toContain('--shell')
+  })
+
+  // LOW 8 of the review of #1544: the probe that starts a bench is paid for too, and no ledger carries it.
+  it('counts the probes of the benches in what they spent, and says so', async () => {
+    const first = await makeBench('first', [run(913, 'claude-opus-5-6')], {}, { shell: 'none', probe: { verdict: null, costUsd: '0.30' } })
+    const second = await makeBench('second', [run(914, 'claude-opus-5-6', { startedAt: '2026-12-24T12:00:00.000Z' })], {}, { shell: 'none', probe: { verdict: null, costUsd: '0.15' } })
+    expect(await main(['report', first, second, '--out', join(scratch, 'merged')], io())).toBe(0)
+    const markdown = readFileSync(join(scratch, 'merged', 'report.md'), 'utf8')
+    // Two runs of $0.20 and two probes of $0.30 and $0.15.
+    expect(markdown).toContain('**$0.85** in these benches (the runs set aside and the probes included)')
+  })
+
+  // LOW 10: the report counts cells, as the command does.
+  it('counts the cells that no bench ran, not the runs: two benches that skipped one cell leave one to run', async () => {
+    const skipped = (startedAt: string): LedgerRecord => run(914, 'claude-opus-5-6', { status: 'skipped-budget', cost: null, grade: null, startedAt, reason: 'the budget did not leave room' })
+    const first = await makeBench('first', [run(913, 'claude-opus-5-6'), skipped('2026-12-24T10:00:00.000Z')])
+    const second = await makeBench('second', [skipped('2026-12-24T12:00:00.000Z')])
+    expect(await main(['report', first, second, '--out', join(scratch, 'merged')], io())).toBe(0)
+    const markdown = readFileSync(join(scratch, 'merged', 'report.md'), 'utf8')
+    expect(markdown).toContain('1 not run (cells that no bench ran, and that no run measures)')
+    expect(markdown).toContain('1 made')
+    expect(out.join('\n')).toContain('1 not run')
+    // One line for the cell, with both benches named.
+    expect(markdown.split('\n').filter((line) => line.startsWith('- #914 on'))).toEqual([expect.stringContaining('(first, second)')])
   })
 
   it('never writes a bench it reads', async () => {

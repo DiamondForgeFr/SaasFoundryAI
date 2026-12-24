@@ -25,6 +25,7 @@
   ],
   "fixFiles": ["src/__tests__/unit/commands/new.options.spec.ts", "src/__tests__/unit/config-engine/tools.step.spec.ts"],
   "inScope": ["src/commands/new.options.ts", "src/config-engine/**"],
+  "needed": ["src/commands/new.options.ts", "src/config-engine/steps/tools.step.ts"],
   "mirrors": [],
   "promptRevision": 2,
   "verification": {

@@ -135,6 +135,7 @@ export function makeMiniRepository(root: string): MiniRepository {
       tests: [{ project: 'unit', file: 'src/__tests__/unit/greet.spec.ts', minExecuted: 2 }],
       fixFiles: ['src/__tests__/unit/greet.spec.ts'],
       inScope: ['src/greet.js'],
+      needed: ['src/greet.js'],
       mirrors: []
     },
     {
@@ -149,6 +150,7 @@ export function makeMiniRepository(root: string): MiniRepository {
       tests: [{ project: 'unit', file: 'src/__tests__/unit/lib.spec.ts', minExecuted: 1 }],
       fixFiles: ['src/__tests__/unit/lib.spec.ts'],
       inScope: ['src/lib.js'],
+      needed: ['src/lib.js'],
       mirrors: [['src/lib.js', 'mirror/lib.js']]
     }
   ]

@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 
 import { loadCorpus, renderPrompt, selectTasks, taskIssues } from '../../../../tests/bench/corpus'
+import { neededFiles } from '../../../../tests/bench/protected'
 import type { BenchTask } from '../../../../tests/bench/types'
 
 // #934 — the corpus is twelve tickets this repository fixed, each with the test that grades it. Nothing here calls a model.
@@ -112,6 +113,14 @@ describe('the replay corpus', () => {
 
   withHistory('has, for every task, a fix that is a single commit on top of its pre-fix commit', () => {
     for (const task of corpus) expect(git('rev-parse', `${task.fix}^`)).toBe(task.preFix)
+  })
+
+  // `needed` is data, because a scope is a glob and a glob names the paths a model invents: it must be what the real fix changed inside the scope.
+  withHistory('lists as `needed`, for every task, the files its real fix changes inside its scope, a spec and a graded file apart', () => {
+    for (const task of corpus) {
+      const changed = git('diff', '--name-only', '--no-renames', task.preFix, task.fix).split('\n').filter(Boolean)
+      expect({ ticket: task.ticket, needed: task.needed }).toEqual({ ticket: task.ticket, needed: neededFiles(task, changed) })
+    }
   })
 
   withHistory('has pinned messages that are in the tests of the fix, not invented by the task file', () => {

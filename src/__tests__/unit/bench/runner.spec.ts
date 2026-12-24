@@ -61,6 +61,8 @@ describe('a bench run against a stub binary', () => {
     /** The probe that starts a real bench. The specs of the other behaviours run without it; its own specs are in probe.spec.ts. */
     probe?: RunnerOptions['probe']
     workspaceParent?: string
+    /** A scope (globs) to give every task of the plan instead of its own: what a glob of the real corpus (`src/commands/**`) lets a model name. */
+    scope?: string[]
     /** The free check of the files a fix changes (protected.ts); the real one, read from the history of the mini repository, by default. */
     neededFolders?: RunnerOptions['neededFolders']
   }
@@ -71,7 +73,7 @@ describe('a bench run against a stub binary', () => {
     const stub = makeStub(join(scratch, `stub-${output}`), options.scenario ?? scenario())
     const lifetimeDirectory = options.lifetime ?? join(scratch, `lifetime-${output}`)
     const plan: BenchPlan = {
-      tasks: mini.tasks.filter((task) => !options.tasks || options.tasks.includes(task.ticket)),
+      tasks: mini.tasks.filter((task) => !options.tasks || options.tasks.includes(task.ticket)).map((task) => (options.scope ? { ...task, inScope: options.scope } : task)),
       candidates: parseCandidates(spec, '0.50'),
       budget: options.budget,
       maxTurns: 10,
@@ -546,22 +548,52 @@ describe('a bench run against a stub binary', () => {
       }
     })
 
-    // The safe rule: an infrastructure error is never a way out of a failure. A run that wrote a file the task needs with success could write what the task needs,
-    // so it is graded as any other run, whatever the host refused before or after.
-    it('grades a run that wrote the file the task needs and was refused another write: a refusal is not a way out of a failure', async () => {
-      const wrote = refusing('src/greet.js', 'Edit', { writes: [{ tool: 'Edit', path: 'src/greet.js' }] })
+    // The safe rule: an infrastructure error is never a way out of a failure. A run whose workspace holds a changed file the task needs could write what the task
+    // needs, so it is graded as any other run, whatever the host refused before or after. What changed is read from the files, not from the write calls of the
+    // transcript: a shell edit and a path spelled with `..` are writes that no call shows (probes A and B of the review of #1544).
+    const EDITED = "module.exports = (name) => 'still helo ' + name\n"
+    it('grades a run whose workspace holds a changed file the task needs, and was refused another write: a refusal is not a way out of a failure', async () => {
+      const wrote = refusing('src/greet.js', 'Edit', { writeFiles: { 'src/greet.js': EDITED }, writes: [{ tool: 'Edit', path: 'src/greet.js' }] })
       const { result, stub } = await bench(`${HAIKU}@high:0.10,${SONNET}@high:0.40`, { budget: '5', scenario: wrote, tasks: [1] })
       const [first] = result.records
       expect(first.status).toBe('graded')
       expect(first.grade?.passed).toBe(false)
       expect(first.refusedEdits).toEqual(['src/greet.js'])
-      expect(first.notes.join('\n')).toContain('the host refused a write of src/greet.js, but the model wrote src/greet.js in the same session')
+      expect(first.refusal).toEqual({ refused: ['src/greet.js'], changed: ['src/greet.js'] })
+      expect(first.notes.join('\n')).toContain('the host refused a write of src/greet.js, but the workspace holds a changed src/greet.js once the session ended')
       expect(result.stoppedReason).toBeNull()
       expect(stub.calls()).toHaveLength(2)
     })
 
-    it('still stops at a refusal when the model wrote only files the task does not need', async () => {
+    it('decides from the files of the workspace and not from the write calls: a shell edit, and a write spelled with `..`, count', async () => {
+      for (const [label, extra] of [
+        ['a file changed by something that is no write call (a shell)', { writeFiles: { 'src/greet.js': EDITED } }],
+        ['a write carried out with a path spelled with `..`', { writeFiles: { 'src/greet.js': EDITED }, writes: [{ tool: 'Edit', path: '{cwd}/src/../src/greet.js', raw: true }] }]
+      ] as [string, Record<string, unknown>][]) {
+        const { result } = await bench(`${HAIKU}@high:0.10`, { budget: '5', scenario: refusing('src/greet.js', 'Edit', extra), tasks: [1] })
+        expect({ label, status: result.records[0].status }).toEqual({ label, status: 'graded' })
+        expect(result.records[0].refusal).toEqual({ refused: ['src/greet.js'], changed: ['src/greet.js'] })
+        expect(result.stoppedReason).toBeNull()
+      }
+    })
+
+    it('stops at a refusal when a write call of the transcript changed nothing: the call is not the evidence, the file is', async () => {
+      const claimed = refusing('src/greet.js', 'Edit', { writes: [{ tool: 'Edit', path: 'src/greet.js' }] })
+      const { result } = await bench(`${HAIKU}@high:0.10`, { budget: '5', scenario: claimed, tasks: [1] })
+      expect(result.records[0].status).toBe('edit-refused')
+      expect(result.records[0].refusal).toEqual({ refused: ['src/greet.js'], changed: [] })
+    })
+
+    it('writes a verdict on every run, so that a merge never has to read a transcript again to overturn it', async () => {
+      const { result } = await bench(`${SONNET}@high:0.40`, { budget: '5', scenario: scenario(), tasks: [1] })
+      expect(result.records[0].status).toBe('graded')
+      expect(result.records[0].refusal).toEqual({ refused: [] })
+      expect(result.records[0].refusedEdits).toBeUndefined()
+    })
+
+    it('still stops at a refusal when the model changed only files the task does not need', async () => {
       const wrote = refusing('src/greet.js', 'Edit', {
+        writeFiles: { 'docs/notes.md': 'notes\n', 'src/__tests__/unit/mine.spec.ts': 'x\n' },
         writes: [
           { tool: 'Write', path: 'docs/notes.md' },
           { tool: 'Write', path: 'src/__tests__/unit/mine.spec.ts' }
@@ -569,6 +601,18 @@ describe('a bench run against a stub binary', () => {
       })
       const { result } = await bench(`${HAIKU}@high:0.10`, { budget: '5', scenario: wrote, tasks: [1] })
       expect(result.records[0].status).toBe('edit-refused')
+    })
+
+    // BLOCKING 1 of the review of #1544: a scope is a glob, and a glob names the paths a model invents. A refused write of `src/commands/.vscode/x.json` is the
+    // host's protected path and no file of the task: the failed run stays a failure and the bench goes on.
+    it('does not stop the bench for a refused write of a path the model made up inside the scope, or of a path the host always refuses', async () => {
+      for (const path of ['src/.vscode/x.json', 'src/.npmrc', 'src/.claude/x.ts', 'src/brand-new.js']) {
+        const { result } = await bench(`${HAIKU}@high:0.10`, { budget: '5', scenario: refusing(path, 'Write'), tasks: [1], scope: ['src/**'] })
+        expect({ path, status: result.records[0].status }).toEqual({ path, status: 'graded' })
+        expect(result.records[0].refusedEdits).toBeUndefined()
+        expect(result.records[0].refusal).toEqual({ refused: [] })
+        expect(result.stoppedReason).toBeNull()
+      }
     })
 
     it('does not count a refused write of a file the task does not need: the protected copy of a mirror, a spec, a file out of the scope', async () => {

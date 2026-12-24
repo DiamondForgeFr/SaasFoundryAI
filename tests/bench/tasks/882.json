@@ -20,6 +20,7 @@
   ],
   "fixFiles": ["src/__tests__/integration/commands/update.template-refresh.spec.ts"],
   "inScope": ["src/commands/update.ts", "docs/guide/updating-projects.md", "docs/fr/guide/updating-projects.md"],
+  "needed": ["docs/fr/guide/updating-projects.md", "docs/guide/updating-projects.md", "src/commands/update.ts"],
   "mirrors": [],
   "verification": {
     "date": "2026-12-24",

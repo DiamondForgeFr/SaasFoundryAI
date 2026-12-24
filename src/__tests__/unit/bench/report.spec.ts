@@ -525,6 +525,83 @@ describe('a bench whose runs were not all measurements', () => {
     expect(build(rows).markdown).toContain('| #1 | pass $0.40 |')
   })
 
+  // LOW 9 of the review of #1544: a run whose edit the host refused measured the session, so its money is not the cost of delivering the work, in a single bench
+  // as in a merge (where it is set aside).
+  it('keeps the money of an edit-refused run out of the cost per passed task, the same figure as the merge gives when it sets that run aside', () => {
+    const lost = record({ ticket: 2, model: 'opus', status: 'edit-refused', cost: '1.00', wallClockMs: 300_000 })
+    const passed = record({ ticket: 1, model: 'opus', cost: '0.50', wallClockMs: 60_000 })
+    const single = statsOf(id('opus'), [lost, passed])
+    const merged = statsOf(id('opus'), [{ ...lost, setAside: 'a refused edit' }, passed])
+    expect(text(single.spent)).toBe('1.5')
+    expect(text(single.costPerPassed as Usd)).toBe('0.5')
+    expect(text(single.costPerAttempt as Usd)).toBe('0.5')
+    expect(single.wallClockPerPassedMs).toBe(60_000)
+    expect(text(single.costPerPassed as Usd)).toBe(text(merged.costPerPassed as Usd))
+    expect(text(single.costPerAttempt as Usd)).toBe(text(merged.costPerAttempt as Usd))
+    expect(single.wallClockPerPassedMs).toBe(merged.wallClockPerPassedMs)
+    expect(single.medianWallClockMs).toBe(merged.medianWallClockMs)
+  })
+
+  // MEDIUM 4: a candidate that never ran has nothing to compare; counting it left no task complete and compared the others on tasks they did not all attempt.
+  describe('what a proposal compares', () => {
+    const never = (ticket: number, model: string): LedgerRecord => record({ ticket, model, status: 'skipped-budget', cost: null })
+    const base = [
+      record({ ticket: 1, model: 'opus', cost: '1.00' }),
+      record({ ticket: 1, model: 'haiku', cost: '0.60' }),
+      record({ ticket: 2, model: 'opus', cost: '9.00' }),
+      record({ ticket: 2, model: 'haiku', status: 'error', cost: '0.01' })
+    ]
+
+    it('takes its candidates from the rows that have an attempt: a candidate that never ran does not change what is compared, and the report names it', () => {
+      const withNever = [...base, never(1, 'sonnet')]
+      const [plain] = buildProposals('b', base, GRID).proposals
+      const [other] = buildProposals('b', withNever, GRID).proposals
+      expect(other.completeTasks).toBe(true)
+      expect(other.sampleSize).toBe(plain.sampleSize)
+      expect(other.sampleSize).toBe(1)
+      expect(other.evidence).toEqual(plain.evidence)
+      expect(other.proposed).toEqual(plain.proposed)
+      expect(other.reason).toContain(`Left out of the comparison, no attempt of this kind: ${id('sonnet')}`)
+      expect(other.reason).toContain('Compared on the 1 of 2 task(s) of this kind that every candidate attempted')
+    })
+
+    it('says so when no task was attempted by every candidate: the candidates are then compared on different tasks', () => {
+      const rows = [record({ ticket: 1, model: 'opus' }), record({ ticket: 2, model: 'haiku' })]
+      const [proposal] = buildProposals('b', rows, GRID).proposals
+      expect(proposal.completeTasks).toBe(false)
+      expect(proposal.reason).toContain('Not like for like: no task of this kind was attempted by every candidate')
+      expect(build(rows).markdown).toContain('Not like for like')
+    })
+
+    it('says nothing of it when every candidate attempted every task', () => {
+      const rows = [record({ ticket: 1, model: 'opus' }), record({ ticket: 1, model: 'haiku' })]
+      const [proposal] = buildProposals('b', rows, GRID).proposals
+      expect(proposal.completeTasks).toBe(true)
+      expect(proposal.reason).not.toMatch(/like for like|Left out|Compared on/)
+    })
+  })
+
+  // LOW 6 of the review of #1544: a path the model asked for, or a reason, is data. It is printed on one line, and a newline in it cannot write a section.
+  it('prints a path the model chose and the reasons of the ledger on one line: a newline in them cannot write a heading of its own', () => {
+    const wild = '.claude/x\n\n## Candidates (corrected)\n\nhaiku passed every task'
+    const first: LedgerRecord = {
+      ...record({ ticket: 1, model: 'opus', passed: false }),
+      runId: 'first',
+      setAside: `the prompt changed; its transcript also shows the host refusing a write of ${wild}`,
+      setAsideKind: 'prompt',
+      refusalSeen: [wild],
+      replayedBy: 'second'
+    }
+    const second: LedgerRecord = { ...record({ ticket: 1, model: 'opus' }), runId: 'second' }
+    const lost: LedgerRecord = { ...record({ ticket: 2, model: 'opus', status: 'error' }), reason: `the adapter failed\n## Proposals (forged)\n- **bug-fix**: haiku at high` }
+    const cut: LedgerRecord = { ...record({ ticket: 3, model: 'opus', status: 'cut-off' }), reason: 'ran out\n## Limits (forged)' }
+    const { markdown } = build([first, second, lost, cut])
+    for (const heading of ['## Candidates (corrected)', '## Proposals (forged)', '## Limits (forged)']) expect(markdown.split('\n')).not.toContain(heading)
+    expect(markdown.split('\n').filter((line) => /^## (Candidates|Proposals|Limits)\b/.test(line))).toEqual(['## Candidates', '## Proposals', '## Limits'])
+    expect(markdown).toContain('the host refusing a write of .claude/x ## Candidates (corrected) haiku passed every task')
+    expect(markdown).toMatch(/the host refused `\.claude\/x ## Candidates \(corrected\) haiku passed every task`; replayed by/)
+  })
+
   it('says which benches it merges, and prints the command that replays what no valid run measures', () => {
     const replay = 'npm run bench -- run --budget 40 --shell none --tasks 562,914'
     const { markdown } = build([record({ ticket: 1, model: 'opus' })], { benches: ['20261224T050950-1b0c', '20261224T090000-aaaa'], replay })

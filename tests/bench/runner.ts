@@ -26,7 +26,7 @@ import {
   type ProbeSetup,
   type ProbeVerdict
 } from './probe'
-import { neededFoldersOf, refusalVerdict } from './protected'
+import { neededFilesChanged, neededFoldersOf, refusalVerdict } from './protected'
 import { assertSandbox, describeSelfTest, SandboxUnavailableError } from './sandbox'
 import type { ToolRunner } from './tool'
 import { candidateId, type BenchTask, type Candidate, type LedgerRecord, type RunStatus } from './types'
@@ -45,10 +45,12 @@ import { createWorkspace, repositoryRoots } from './workspace'
  * - Isolation that cannot be proven, a model that is not the one asked for, a sandbox that does not hold, a cost the host
  *   cannot price at list price: each ends the whole bench, because every later run would repeat it.
  * - A file the fix of a task changes must be one the session can write: the documented list of protected paths is checked before anything is spent, the probe
- *   writes a file in every folder the fixes change, and a run in which the host refused an edit of a file of the task's scope AND the model wrote none of the
- *   files the task needs is an `edit-refused` run (an infrastructure error, its cost counted, out of the rates, never graded) that ends the bench, since the
- *   next run of the task would be refused alike. A path counts only when it is under the real root of the workspace, with no `..` and no link out. A model
- *   that wrote a needed file and was refused another is graded as any run, the refusal in its notes: an infrastructure error is never a way out of a failure.
+ *   writes a file in every folder the fixes change, and a run in which the host refused an edit of a file the task needs (`needed`: the files the real fix
+ *   changed, never a glob of the scope, never a path the host always refuses) AND the workspace holds none of those files changed is an `edit-refused` run (an
+ *   infrastructure error, its cost counted, out of the rates, never graded) that ends the bench, since the next run of the task would be refused alike. A path
+ *   counts only when it is under the real root of the workspace, with no `..` and no link out; "changed" is read from the files of the workspace and never from
+ *   the write calls. A model that changed a needed file and was refused another is graded as any run, the refusal in its notes: an infrastructure error is never
+ *   a way out of a failure.
  * - An interruption (SIGINT, SIGTERM, SIGHUP, an uncaught error) ends the model's whole process group, charges the live run at
  *   its cap and removes its workspace. A run started and never closed (a SIGKILL, a power cut) is charged at its cap by the
  *   next bench, which also ends any process of it that is still alive.
@@ -570,8 +572,14 @@ export async function runBench(options: RunnerOptions): Promise<BenchResult> {
           livePid = null
         }
 
-        const refusal = refusalVerdict(run.task, { denied: outcome.deniedWrites ?? [], written: outcome.writtenFiles ?? [] })
+        // Whether the model changed a file the task needs is read from the files of its workspace, once the host has refused one of them: a shell edit, and a
+        // path spelled with `..`, are writes that the write calls of the transcript do not show, so the calls decide nothing.
+        const asked = refusalVerdict(run.task, { denied: outcome.deniedWrites ?? [], changed: [] })
+        const changed = asked.refused.length > 0 ? await neededFilesChanged(options.repoRoot, run.task, workspace.dir) : []
+        const refusal = refusalVerdict(run.task, { denied: outcome.deniedWrites ?? [], changed })
         const refusedEdits = refusal.lost ? refusal.refused : []
+        // The verdict, for the merge, on every run: its absence is what tells a ledger of an older runner, whose transcript has to be read.
+        entry.refusal = refusal.refused.length > 0 ? { refused: refusal.refused, changed: refusal.edited } : { refused: [] }
         if (refusal.refused.length > 0) entry.refusedEdits = refusal.refused
         entry.answeredModels = outcome.answeredModels
         entry.helperModels = outcome.helperModels
@@ -584,7 +592,7 @@ export async function runBench(options: RunnerOptions): Promise<BenchResult> {
         entry.notes = [...outcome.notes]
         if (refusal.refused.length > 0 && !refusal.lost)
           entry.notes.push(
-            `the host refused a write of ${refusal.refused.join(', ')}, but the model wrote ${refusal.edited.join(', ')} in the same session: the session could write what the task needs, so the run is graded as any other (a refusal is never a way out of a failure)`
+            `the host refused a write of ${refusal.refused.join(', ')}, but the workspace holds a changed ${refusal.edited.join(', ')} once the session ended: the session could write what the task needs, so the run is graded as any other (a refusal is never a way out of a failure)`
           )
         entry.usage = Object.fromEntries(Object.entries(outcome.usage).map(([model, row]) => [model, { input: row.input, output: row.output, cacheRead: row.cacheRead, cacheWrite: row.cacheWrite }]))
         if (outcome.transcript)

@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process'
-import { dirname } from 'node:path'
+import { lstat, readFile } from 'node:fs/promises'
+import { dirname, join } from 'node:path'
 import { promisify } from 'node:util'
 
 import { globToRegExp } from './grade'
@@ -75,13 +76,21 @@ export const globBase = (glob: string): string => {
 }
 
 /** What a task's scope asks the host to write that the host refuses, one line each. Free, from the documented list. */
-export function scopeProblems(task: Pick<BenchTask, 'inScope'>): string[] {
+export function scopeProblems(task: Pick<BenchTask, 'inScope'> & { needed?: readonly string[] }): string[] {
   const problems: string[] = []
   for (const glob of task.inScope) {
     const base = globBase(glob)
     // A folder of the scope is probed with a name below it: `docs/**` could hold anything, a protected folder is what the base names.
     const reason = protectedReason(base === glob ? glob : `${base}/x`)
     if (reason) problems.push(`the scope ${JSON.stringify(glob)} asks the model for a write the host refuses: ${reason}`)
+  }
+  // The files of the task (`needed`) are plain names inside the scope, never a spec and never a path the host always refuses.
+  const matchers = task.inScope.map((glob) => globToRegExp(glob))
+  for (const path of task.needed ?? []) {
+    if (!isPlainRelative(path) || isSpec(path)) problems.push(`needed ${JSON.stringify(path)} is not a file of the repository outside src/__tests__/`)
+    else if (!matchers.some((matcher) => matcher.test(path))) problems.push(`needed ${JSON.stringify(path)} is not inside the scope of the task`)
+    const reason = protectedReason(path)
+    if (reason) problems.push(`needed ${JSON.stringify(path)} is a path the host refuses to write: ${reason}`)
   }
   return problems
 }
@@ -98,30 +107,56 @@ const isSpec = (path: string): boolean => path.startsWith('src/__tests__/')
 const isPlainRelative = (path: string): boolean => path !== '' && !path.startsWith('/') && !path.split('/').includes('..') && !path.includes('\0')
 
 /**
- * Whether a refused write is one the task needs: a file of its scope that is not a spec of the model's own, and a plain relative path of the workspace (no
- * `..`, nothing absolute: the callers resolve a path against the real root first, and what does not resolve there is never a file of the task). A mirror is
- * not one: the grading writes the mirrors, so a model that asks for a protected copy and is refused has lost nothing as long as it edits the file of the scope.
+ * Whether a refused write is one the task needs: one of the files the real fix changed (`task.needed`, which holds no spec and no mirror), and not a path the host
+ * always refuses. It is an exact match with the name of a file, never a glob of the scope: a scope such as `src/commands/**` names `src/commands/.vscode/x.json`
+ * too, and a model chooses the paths it asks for, so a refusal of a path it invented, or of a protected one, is never the loss of a file the task needs. The
+ * grading writes the mirrors, so a model that asks for a protected copy and is refused has lost nothing as long as it edits the file of the scope.
  */
-export const needsPath = (task: Pick<BenchTask, 'inScope'>, path: string): boolean => isPlainRelative(path) && !isSpec(path) && task.inScope.some((glob) => globToRegExp(glob).test(path))
+export const needsPath = (task: Pick<BenchTask, 'needed'>, path: string): boolean => isPlainRelative(path) && (task.needed ?? []).includes(path) && protectedReason(path) === null
+
+/** The files the task needs among these paths, once each, sorted. */
+export const neededAmong = (task: Pick<BenchTask, 'needed'>, paths: readonly string[]): string[] => [...new Set(paths.filter((path) => needsPath(task, path)))].sort()
 
 export interface RefusalVerdict {
   /** The files the task needs whose write the host refused. */
   refused: string[]
-  /** The files the task needs that the session wrote with success. */
+  /** The files the task needs that the session changed: read from the files of the workspace by the runner, from the write calls of the transcript for an old ledger. */
   edited: string[]
   /**
-   * The run measured the session and not the model: the host refused a file the task needs and the model wrote none of them. The safe rule for the other case,
-   * a model that wrote a needed file and was refused another, is that it is graded as any run: the session could write what the task needs, so the run cannot be
-   * told from a failed attempt that asks the host for something, and an infrastructure error must never be a way out of a failure. The refusal stays in the
-   * notes and the ledger, for the reader.
+   * The run measured the session and not the model: the host refused a file the task needs and the model changed none of them. The safe rule for the other
+   * case, a model that changed a needed file and was refused another, is that it is graded as any run: the session could write what the task needs, so the run
+   * cannot be told from a failed attempt that asks the host for something, and an infrastructure error must never be a way out of a failure. The refusal stays in
+   * the notes and the ledger, for the reader.
    */
   lost: boolean
 }
 
-export function refusalVerdict(task: Pick<BenchTask, 'inScope'>, session: { denied: readonly string[]; written: readonly string[] }): RefusalVerdict {
-  const refused = [...new Set(session.denied.filter((path) => needsPath(task, path)))].sort()
-  const edited = [...new Set(session.written.filter((path) => needsPath(task, path)))].sort()
+export function refusalVerdict(task: Pick<BenchTask, 'needed'>, session: { denied: readonly string[]; changed: readonly string[] }): RefusalVerdict {
+  const refused = neededAmong(task, session.denied)
+  const edited = neededAmong(task, session.changed)
   return { refused, edited, lost: refused.length > 0 && edited.length === 0 }
+}
+
+/**
+ * The files the task needs that differ from the pre-fix tree in the workspace once the session ended: read from the files and from the history, never from the
+ * write calls of the session, since a shell edit and a path spelled with `..` are writes the calls do not show. A file that differs, that was deleted, or that
+ * is not a regular file (a link, a folder) is changed, and so is one that is there when the pre-fix tree cannot show it: the run is then graded, never set aside
+ * for a guess.
+ */
+export async function neededFilesChanged(repoRoot: string, task: Pick<BenchTask, 'needed' | 'preFix'>, workspaceDir: string): Promise<string[]> {
+  const changed: string[] = []
+  for (const path of task.needed ?? []) {
+    const before = await execFileAsync('git', ['show', `${task.preFix}:${path}`], { cwd: repoRoot, encoding: 'buffer', maxBuffer: 64 * 1024 * 1024 }).then(
+      (result) => result.stdout,
+      () => null
+    )
+    const now = await lstat(join(workspaceDir, path)).then(
+      async (stats) => (stats.isFile() ? await readFile(join(workspaceDir, path)) : ('other' as const)),
+      () => null
+    )
+    if (now === 'other' || (before === null) !== (now === null) || (before !== null && now !== null && !before.equals(now))) changed.push(path)
+  }
+  return changed.sort()
 }
 
 /**
