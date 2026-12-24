@@ -30,6 +30,11 @@ export interface ProviderRunRequest {
   signal?: AbortSignal
   /** Called with the pid of the model's process as soon as it exists, so the lifetime ledger can end it if the bench itself dies. */
   onSpawn?: (pid: number) => void
+  /**
+   * Read the session report and end the process there, before any model request (`init-report`): the outcome is `init-read` and carries
+   * the report. It is how the bench looks at what a real session loads without asking it anything.
+   */
+  stopAtInit?: boolean
 }
 
 export interface ModelUsageRow {
@@ -43,11 +48,15 @@ export interface ModelUsageRow {
 }
 
 /** `cut-off`: the run reached its deadline, its cost cap or its turn limit. A failed attempt, not an error of the host. */
-export type ProviderRunStatus = 'completed' | 'cut-off' | 'isolation-failed' | 'invalid-model' | 'error'
+export type ProviderRunStatus = 'completed' | 'cut-off' | 'isolation-failed' | 'invalid-model' | 'error' | 'init-read'
 
 export interface ProviderRunOutcome {
   status: ProviderRunStatus
   reason?: string
+  /** `init-read` only: the session report the host printed before any request. */
+  init?: Record<string, unknown>
+  /** `init-read` only: what `checkInit` finds wrong in it (empty when the session is as the bench needs it). */
+  initProblems?: string[]
   /** The host's own estimate for the run (`total_cost_usd`), null when it reported none. */
   totalCostUsd: number | null
   /** The model that answered the main turns. A helper model never appears here. */

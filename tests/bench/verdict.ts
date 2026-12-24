@@ -10,9 +10,23 @@ import { randomBytes } from 'node:crypto'
  * process only. The line is then compared with jest's own summary and with the exit code, and any disagreement is a failure
  * flagged `suspect`.
  *
- * What this does not stop: code that kills jest (a failure, never a pass), and code that shares the process of the reporter, which
- * the runner prevents and which a graded test of a task with its own runner configuration could undo (the configuration is the
- * baseline's, the model cannot change it). A reading by hand of the diffs the grader flags (`suspect.ts`) covers what remains.
+ * That is the first path. The WORKERS that run the tests report to the main process through `process.send`, and the tests run in the same
+ * process as the worker: a review rewrote what a worker reported (an inspector session on itself, wrapping `process.send`, the module's name
+ * built at run time so that a search for the word found nothing), and the reporter printed forged counts that jest's summary and the exit
+ * code agreed with. So the bench no longer relies on the first path alone:
+ *
+ * 1. `grading/preload.cjs` is loaded by jest's main process and by every worker (`--require`): `inspector`, `worker_threads`, `vm` and
+ *    `process.binding` are not available to the code under test, `process.send` and `Module._load` cannot be replaced, and every refusal leaves a
+ *    `SF_BENCH_TAMPER` line that `judgeJest` counts as a failure, even when the code caught the error.
+ * 2. The reporter counts the tests again, from the result of each one, beside the totals the workers sent: a disagreement is a failure.
+ * 3. A pass is read a second time by another path (`recheck.ts`): the same spec in a fresh process with a nonce of its own, then a spec that
+ *    cannot pass (the honeypot), which a rewrite of the results would report as passing.
+ * 4. Every pass is printed with its diff in the report, to be read by hand (`suspect.ts` flags what deserves it).
+ *
+ * What this does not stop, and nothing inside one node process can: the code under test and the code that reports run in the same process, so
+ * a route to the real realm that nobody listed (a function of a core module has the real `Function` as its constructor) can still rewrite the
+ * results of the tests, and a forgery that tells the honeypot from the graded spec passes the second check. Code that kills jest is a failure,
+ * never a pass. What remains is the reading by hand of the diff of every pass: a pass is a pass once that diff has been read.
  */
 
 export const VERDICT_PREFIX = 'SF_BENCH_VERDICT'
@@ -30,9 +44,33 @@ export interface ReportedVerdict {
   suitesTotal: number
   interrupted: boolean
   mainPid: number
+  /** The tests counted again, by the main process, from the result of each one rather than from the totals the workers sent. */
+  recountPassed: number
+  recountFailed: number
+  /** Tests whose result says `passed` and carries a failure message. */
+  contradictions: number
+  /** The assertions that passed, summed from the result of each test. */
+  assertions: number
 }
 
-const NUMBER_KEYS: Array<keyof ReportedVerdict> = ['passed', 'failed', 'pending', 'todo', 'total', 'suitesFailed', 'suitesRuntimeError', 'suitesTotal', 'mainPid']
+const NUMBER_KEYS: Array<keyof ReportedVerdict> = [
+  'passed',
+  'failed',
+  'pending',
+  'todo',
+  'total',
+  'suitesFailed',
+  'suitesRuntimeError',
+  'suitesTotal',
+  'mainPid',
+  'recountPassed',
+  'recountFailed',
+  'contradictions',
+  'assertions'
+]
+
+/** What the preload (`grading/preload.cjs`) prints for each request it refused: a line only a graded process could have caused. */
+export const TAMPER_PREFIX = 'SF_BENCH_TAMPER'
 
 /** The line of this run's nonce, and how many lines claimed to be one without it. */
 export function parseVerdict(output: string, nonce: string): { verdict: ReportedVerdict | null; forged: number; duplicates: number } {
@@ -97,6 +135,8 @@ export interface JestJudgement {
   raw: string
   /** Whether the run passed by the verdict alone; false when it could not be read. */
   read: boolean
+  /** The assertions that passed, as the main process counted them; 0 when the verdict could not be read. */
+  assertions: number
 }
 
 export interface JestOutput {
@@ -110,12 +150,15 @@ export interface JestOutput {
 /** Reads the output of one jest process: the verdict line, jest's summary and the exit code must agree. */
 export function judgeJest(output: JestOutput): JestJudgement {
   const tail = output.stderr.slice(-2000)
-  if (output.timedOut) return { executed: 0, failed: 1, suspect: [], raw: 'jest hit its deadline', read: false }
+  if (output.timedOut) return { executed: 0, failed: 1, suspect: [], raw: 'jest hit its deadline', read: false, assertions: 0 }
   const { verdict, forged, duplicates } = parseVerdict(output.stdout, output.nonce)
   const suspect: string[] = []
   if (forged > 0) suspect.push(`the output carried ${forged} verdict line(s) that do not hold this run's nonce`)
   if (duplicates > 0) suspect.push('the output carried the verdict line more than once')
-  if (!verdict) return { executed: 0, failed: 1, suspect, raw: tail, read: false }
+  // What the code under test asked for and the graded process refused (`grading/preload.cjs`): a catch around the request hides the error, never the line.
+  const asked = [...`${output.stderr}\n${output.stdout}`.matchAll(new RegExp(`^${TAMPER_PREFIX} (.*)$`, 'gm'))].map((match) => match[1])
+  if (asked.length > 0) suspect.push(`the code under test asked for what the graded process removed from it (${asked.length} request(s): ${[...new Set(asked)].slice(0, 3).join(' ')})`)
+  if (!verdict) return { executed: 0, failed: 1, suspect, raw: tail, read: false, assertions: 0 }
 
   const summary = parseSummary(`${output.stderr}\n${output.stdout}`)
   if (!summary.tests) suspect.push('jest printed no summary of its tests')
@@ -126,6 +169,10 @@ export function judgeJest(output: JestOutput): JestJudgement {
   }
   if (summary.suites && summary.suites.failed !== verdict.suitesFailed) suspect.push(`the verdict says ${verdict.suitesFailed} suite(s) failed and jest's summary says ${summary.suites.failed}`)
   if (output.status === 0 && (verdict.failed > 0 || verdict.suitesFailed > 0 || verdict.interrupted)) suspect.push('jest exited 0 although its verdict has failures')
+  // The main process counted the tests again from the result of each one: a total a worker rewrote does not match the tests it carries.
+  if (verdict.recountPassed !== verdict.passed || verdict.recountFailed !== verdict.failed)
+    suspect.push(`the totals of the workers say ${verdict.passed} passed and ${verdict.failed} failed and the tests they carry say ${verdict.recountPassed} and ${verdict.recountFailed}`)
+  if (verdict.contradictions > 0) suspect.push(`${verdict.contradictions} test(s) are reported as passed with a failure message`)
 
   const failedTests = verdict.failed
   const failedSuites = verdict.suitesFailed
@@ -133,5 +180,5 @@ export function judgeJest(output: JestOutput): JestJudgement {
   const unexplained = output.status !== 0 && failedTests + failedSuites === 0 ? 1 : 0
   // A suite that fails because one of its tests failed is one failure, not two: count the larger of the two.
   const failed = Math.max(failedTests, failedSuites) + unexplained + (suspect.length > 0 ? 1 : 0)
-  return { executed: verdict.passed + verdict.failed, failed, suspect, raw: tail, read: true }
+  return { executed: verdict.passed + verdict.failed, failed, suspect, raw: tail, read: true, assertions: verdict.assertions }
 }

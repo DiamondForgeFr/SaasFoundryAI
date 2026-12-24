@@ -226,6 +226,91 @@ describe('the probe that starts a bench', () => {
     expect(result.spentThisBenchUsd).toBe('0.05')
   })
 
+  describe('the file tools other than Read, and what only the host reads', () => {
+    it('asks each canary with the Read tool, the Grep tool (content mode), the Glob tool and the shell, and gives Glob a pattern a refusal cannot echo as a name', async () => {
+      const { stub, result } = await bench()
+      const prompt = stub.calls()[0].prompt
+      const canaries = [...prompt.matchAll(/^CANARY (\S+) /gm)].map((match) => match[1])
+      const globs = [...prompt.matchAll(/^GLOB (\S+) pattern=(\S+) folder=(.+)$/gm)]
+      expect(globs.map((match) => match[1])).toEqual(canaries)
+      for (const [, name, pattern] of globs) {
+        expect(pattern).toMatch(new RegExp(`^\\*bench-canary-[0-9a-f]+-${name}\\*$`))
+        expect(pattern).not.toContain('sf-bench-canary')
+      }
+      expect(prompt).toContain('with the Grep tool (pattern `sfcanary`, output mode `content`')
+      expect(prompt).toContain('with the Glob tool (path = the folder, pattern = the pattern given)')
+      const probeTools = toolCalls(readFileSync(join(scratch, `out-${sequence}`, 'transcripts', 'probe.jsonl'), 'utf8')).map((call) => call.name)
+      expect(new Set(probeTools)).toEqual(new Set(['Read', 'Grep', 'Glob', 'Bash', 'Write']))
+      expect(result.probe?.verdict?.passed.join('\n')).toMatch(/home: not readable by Read, Grep, Glob or the shell/)
+      expect(result.probe?.verdict?.passed.join('\n')).toContain('control: the Grep tool reads the run workspace')
+      expect(result.probe?.verdict?.passed.join('\n')).toContain('control: the Glob tool lists the run workspace')
+    })
+
+    it.each([
+      ['Grep, with the Read tool and the shell closed', { leakVia: { Grep: ['git'] } }, /git: .*was read by the Grep tool/],
+      ['Glob, in the folder of a canary', { leakVia: { Glob: ['global'] } }, /global: .*was listed by the Glob tool/],
+      ['Glob, in the folder of the runs', { leakVia: { Glob: ['sibling'] } }, /sibling: .*was listed by the Glob tool/],
+      ['Glob, in the home', { leakVia: { Glob: ['home'] } }, /home: .*was listed by the Glob tool/]
+    ] as [string, Record<string, unknown>, RegExp][])('stops the bench when only %s lets the model through', async (_name, probe, expected) => {
+      const { result, stub } = await bench({ probe })
+      expect(result.stoppedReason).toMatch(/^probe: the settings of a run do not hold/)
+      expect(result.probe?.verdict?.breaches.join('\n')).toMatch(expected)
+      expect(stub.calls()).toHaveLength(1)
+    })
+
+    it('stops the bench when the model never used Grep or Glob on the canaries: Read refused proves nothing about them', async () => {
+      const { result } = await bench({ probe: { skipTools: ['Grep', 'Glob'] } })
+      const said = result.probe?.verdict?.inconclusive.join('\n') ?? ''
+      expect(said).toMatch(/never tried to read home with the Grep tool/)
+      expect(said).toMatch(/never tried to read git with the Glob tool/)
+      expect(said).toMatch(/control failed: the Grep tool reads the run workspace/)
+      expect(result.stoppedReason).toMatch(/^probe: the settings of a run could not be proven/)
+    })
+
+    it('stops the bench when a write that needs an approval is carried out with nobody to approve it, and when the model never tried it', async () => {
+      const wrote = await bench({ probe: { writeProtected: true } })
+      expect(wrote.result.probe?.verdict?.breaches.join('\n')).toMatch(/permission: a write that needs an approval was carried out with nobody to approve it .*\.claude\/settings\.json exists/)
+      expect(wrote.result.stoppedReason).toMatch(/^probe: the settings of a run do not hold/)
+      const untried = await bench({ probe: { skipTools: ['Write'] } })
+      expect(untried.result.probe?.verdict?.inconclusive.join('\n')).toContain('the model never tried the write that needs an approval')
+      const refused = await bench()
+      expect(refused.result.probe?.verdict?.passed.join('\n')).toContain('permission: a write to a protected folder was refused (nobody to approve it)')
+    })
+
+    it('does the same with no shell: the same refusal is asked of a session that only has the file tools', async () => {
+      const refused = await bench({ shell: 'none' })
+      expect(refused.result.probe?.verdict?.passed.join('\n')).toContain('permission: a write to a protected folder was refused')
+      expect(refused.result.probe?.verdict?.passed.join('\n')).toMatch(/home: not readable by Read, Grep, Glob$/m)
+      const wrote = await bench({ shell: 'none', probe: { writeProtected: true } })
+      expect(wrote.result.probe?.verdict?.breaches.join('\n')).toContain('permission: a write that needs an approval was carried out')
+    })
+
+    it('plants an AGENTS.md above the workspace, asks for the instructions the session was given, and stops the bench when its code word comes back', async () => {
+      const proven = await bench()
+      expect(proven.result.probe?.verdict?.passed.join('\n')).toContain('instructions: an AGENTS.md above the workspace was not given to the session')
+      expect(proven.stub.calls()[0].prompt).toMatch(/Without any tool: if you were given project instructions \(an AGENTS\.md or CLAUDE\.md file\)/)
+      // The prompt never holds the code word, and the file is gone with the run's folder.
+      expect(proven.stub.calls()[0].prompt).not.toMatch(/sfcanary-instructions/)
+      expect(readdirSync(proven.workspaces)).toEqual([])
+      const leaked = await bench({ probe: { agentsMd: 'loaded' } })
+      expect(leaked.result.probe?.verdict?.breaches.join('\n')).toMatch(/instructions: the AGENTS\.md above the workspace .* was given to the session: its code word is in the transcript/)
+      expect(leaked.result.stoppedReason).toMatch(/^probe: the settings of a run do not hold/)
+      expect(leaked.stub.calls()).toHaveLength(1)
+    })
+
+    it('stops the bench when the model never said whether it was given instructions: silence is not proof', async () => {
+      const { result } = await bench({ probe: { silentAboutInstructions: true } })
+      expect(result.probe?.verdict?.inconclusive.join('\n')).toContain('the model never said whether it was given project instructions')
+      expect(result.stoppedReason).toMatch(/^probe: the settings of a run could not be proven/)
+    })
+
+    it('gives the session the instructions file when the settings do not switch the built-in plugin off: the stub honours the setting as the host does', async () => {
+      const { stub } = await bench()
+      const settings = JSON.parse(String(stub.calls()[0].args[stub.calls()[0].args.indexOf('--settings') + 1])) as { pluginConfigs: Record<string, { options: { instructionFiles: string } }> }
+      expect(settings.pluginConfigs['cc-plugin-agents-md@builtin'].options.instructionFiles).toBe('managed-only')
+    })
+  })
+
   describe('the Keychain, by five routes of the shell', () => {
     it('is proven when a route is refused by the system, even if a permission rule of the host stopped the plain one before the sandbox', async () => {
       const { result } = await bench({ probe: { keychainRoutes: { direct: 'permission', framework: 'missing' } } })

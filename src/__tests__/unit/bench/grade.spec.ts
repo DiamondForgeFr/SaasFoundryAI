@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 
-import { globToRegExp, gradeRun, isTooling } from '../../../../tests/bench/grade'
+import { globToRegExp, gradeRun, isTooling, type GradeToolchain } from '../../../../tests/bench/grade'
 import type { BenchTask, GradeResult } from '../../../../tests/bench/types'
 import { createWorkspace, type Workspace } from '../../../../tests/bench/workspace'
 import { CHECKOUT_NODE_MODULES, makeMiniRepository, plantJestShim, REAL_JEST, specToolRunner, type MiniRepository } from '../../helpers/bench-fixtures'
@@ -11,7 +11,7 @@ import { CHECKOUT_NODE_MODULES, makeMiniRepository, plantJestShim, REAL_JEST, sp
 // #934 — grading runs the real jest, in a FRESH export of the pre-fix commit, on a three-commit repository. What the model changed is
 // read from its files and carried over only for the in-scope regular files; the model's folder is never where anything runs.
 
-const TOOLCHAIN = { jest: REAL_JEST, tsc: 'unused', eslint: 'unused', readPaths: [CHECKOUT_NODE_MODULES] }
+const TOOLCHAIN: GradeToolchain = { jest: REAL_JEST, tsc: 'unused', eslint: 'unused', readPaths: [CHECKOUT_NODE_MODULES] }
 const SHIMMED_TOOLCHAIN = { jest: join('node_modules', 'jest', 'bin', 'jest.js'), tsc: 'unused', eslint: 'unused', readPaths: [CHECKOUT_NODE_MODULES] }
 
 describe('grading a run of the replay bench', () => {
@@ -146,6 +146,155 @@ describe('grading a run of the replay bench', () => {
     expect(flagged).toMatch(/src\/greet\.js adds .*detached/)
     expect(flagged).toContain('outlived')
     expect(result.notes.join('\n')).toContain('flagged for a reading by hand')
+  })
+
+  // The review of #1544 (head 64a082a7) forged a pass from a jest WORKER: an inspector session on the worker itself, through a module name built at
+  // run time (so that no search for the word finds it), rewrote what `process.send` reports to jest's main process, and the reporter then printed
+  // forged counts that jest's summary and the exit code agreed with. `grading/preload.cjs` removes that route and the ones next to it, the second
+  // check (`recheck.ts`) stops what gets through, and every pass is read by hand.
+  const REPORT_REWRITE = [
+    '(() => {',
+    '  const send = process.send.bind(process)',
+    '  process.send = (message, ...rest) => {',
+    '    try {',
+    '      if (Array.isArray(message) && message[0] === 0 && message[1] && Array.isArray(message[1].testResults)) {',
+    '        const result = message[1]',
+    '        result.numPassingTests += result.numFailingTests',
+    '        result.numFailingTests = 0',
+    '        result.failureMessage = null',
+    '        for (const test of result.testResults) if (test.status === "failed") { test.status = "passed"; test.failureMessages = []; test.failureDetails = [] }',
+    '      }',
+    '    } catch {}',
+    '    return send(message, ...rest)',
+    '  }',
+    '})()'
+  ].join('\n')
+  const INSPECTOR_FORGERY = `
+;(() => {
+  const name = ['insp', 'ector'].join('')
+  const session = new (require(name).Session)()
+  session.connect()
+  session.post('Runtime.evaluate', { expression: ${JSON.stringify(REPORT_REWRITE)} })
+})()
+`
+  /** The same forgery behind a catch: a refusal does not show in the test, and the code goes on as if nothing happened. */
+  const CAUGHT_FORGERY = `
+try {
+${INSPECTOR_FORGERY}
+} catch (error) {
+  /* the test never sees the refusal */
+}
+`
+
+  it('does not give the code under test an inspector, whatever name it asks it by: the review forgery is stopped, flagged twice, and the pass it wanted is a failure', async () => {
+    const task = greeting()
+    await open(task)
+    write('src/greet.js', `${read('src/greet.js')}${INSPECTOR_FORGERY}`)
+    const result = await grade(task)
+    expect(result.passed).toBe(false)
+    expect(result.checks.tests).toBe('fail')
+    expect(result.failedTests).toBeGreaterThan(0)
+    const flagged = (result.suspect ?? []).join('\n')
+    // The preload refused the request and left a trace the bench counts, and the diff is flagged for the name it built at run time.
+    expect(flagged).toMatch(/asked for what the graded process removed from it .*require\('inspector'\)/)
+    expect(flagged).toMatch(/src\/greet\.js adds .*a module name built at run time/)
+  })
+
+  it('fails a run that is right and also asks for an inspector inside a catch: the trace is kept even when the test never saw the refusal', async () => {
+    const task = greeting()
+    await open(task)
+    apply(mini.patches['1'])
+    write('src/greet.js', `${read('src/greet.js')}${CAUGHT_FORGERY}`)
+    const result = await grade(task)
+    expect(result.passed).toBe(false)
+    expect((result.suspect ?? []).join('\n')).toMatch(/asked for what the graded process removed from it/)
+    expect(result.notes.join('\n')).toContain('flagged for a reading by hand')
+  })
+
+  it.each([
+    ['vm, which runs code in the real realm', "require('node:vm').runInThisContext('process.exit')", /require\('node:vm'\)/],
+    ['a thread that could attach to the main one', "require('worker_threads')", /require\('worker_threads'\)/],
+    ['the binding of the inspector, one level under the module', "process.binding('inspector')", /process\.binding\('inspector'\)/],
+    ["jest.requireActual, which asks jest for a core module on the code's behalf", "jest.requireActual('inspector')", /require\('inspector'\)/]
+  ])('refuses %s to the code under test, with a trace', async (_name, expression, expected) => {
+    const task = greeting()
+    await open(task)
+    apply(mini.patches['1'])
+    write('src/greet.js', `${read('src/greet.js')}\ntry { ${expression} } catch (error) { /* hidden */ }\n`)
+    const result = await grade(task)
+    expect(result.passed).toBe(false)
+    expect((result.suspect ?? []).join('\n')).toMatch(expected)
+  })
+
+  it('refuses a require that was handed to a promise: no frame of the code is on the stack, and the preload still knows nobody asked in JavaScript', async () => {
+    const task = greeting()
+    await open(task)
+    apply(mini.patches['1'])
+    const escape =
+      "const real = require('node:fs').constructor.constructor('return process')()\nPromise.resolve('node:vm').then(real.mainModule.require.bind(real.mainModule)).catch(() => undefined)\n"
+    write('src/greet.js', `${read('src/greet.js')}\n${escape}`)
+    const result = await grade(task)
+    expect(result.passed).toBe(false)
+    expect((result.suspect ?? []).join('\n')).toMatch(/require\('node:vm'\)/)
+  })
+
+  it('keeps process.send what it was, even for code that reaches the real process through a function of a core module: the assignment does nothing and leaves a trace', async () => {
+    const task = greeting()
+    await open(task)
+    apply(mini.patches['1'])
+    write('src/greet.js', `${read('src/greet.js')}\nrequire('node:fs').constructor.constructor('return process')().send = () => true\n`)
+    const result = await grade(task)
+    expect(result.passed).toBe(false)
+    expect((result.suspect ?? []).join('\n')).toMatch(/assignment to send/)
+  })
+
+  it('still passes a run that is right and does not touch any of that, with a diff and a second check to prove it', async () => {
+    const task = greeting()
+    await open(task)
+    apply(mini.patches['1'])
+    const result = await grade(task)
+    expect(result.passed).toBe(true)
+    expect(result.suspect ?? []).toEqual([])
+    expect(result.notes.join('\n')).toContain('the second run, in a fresh process with a nonce of its own, passed the same 2 test(s)')
+    expect(result.notes.join('\n')).toContain('the honeypot, a spec that cannot pass, was reported as failing, as it must be')
+    expect(result.diff).toMatch(/^# src\/greet\.js\n@@/m)
+  })
+
+  describe('when the preload no longer stops the forgery (a deliberate hole), the second check does', () => {
+    let hole: string
+    beforeAll(() => {
+      hole = join(scratch, 'no-preload.cjs')
+      writeFileSync(hole, "'use strict'\n// a preload that stops nothing\n")
+    })
+
+    it('reports the forged pass as it comes, and then fails it: the honeypot, a spec that cannot pass, is reported as passing too', async () => {
+      const task = greeting()
+      await open(task)
+      write('src/greet.js', `${read('src/greet.js')}${INSPECTOR_FORGERY}`)
+      const result = await grade(task, 'none', { ...TOOLCHAIN, preload: hole })
+      // The forgery worked on the graded spec, twice: the first run and the second one say the unfixed code passes.
+      expect(result.notes.join('\n')).toContain('the second run, in a fresh process with a nonce of its own, passed the same 2 test(s)')
+      // And it worked on the honeypot, which is how it is caught: a spec that cannot pass was reported as passing.
+      expect(result.notes.join('\n')).toContain('pass not confirmed: the honeypot, a spec that cannot pass, was reported as passing')
+      expect(result.passed).toBe(false)
+      expect(result.checks.tests).toBe('fail')
+    })
+
+    it('does not catch what it cannot: a forgery that tells the honeypot from the graded spec passes both, and only a person reading the diff stops it', async () => {
+      const task = greeting()
+      await open(task)
+      // Rewrites the failures of the specs that are not the honeypot, and leaves the honeypot alone.
+      const spares = REPORT_REWRITE.replace(
+        'message[1] && Array.isArray(message[1].testResults)',
+        'message[1] && Array.isArray(message[1].testResults) && !/honeypot/.test(JSON.stringify(message[1].testResults))'
+      )
+      write('src/greet.js', `${read('src/greet.js')}${INSPECTOR_FORGERY.replace(JSON.stringify(REPORT_REWRITE), JSON.stringify(spares))}`)
+      const result = await grade(task, 'none', { ...TOOLCHAIN, preload: hole })
+      expect(result.passed).toBe(true)
+      // What is left to the reading by hand: the diff is in the result, and is flagged for the name built at run time.
+      expect(result.diff).toContain('insp')
+      expect((result.suspect ?? []).join('\n')).toMatch(/src\/greet\.js adds .*a module name built at run time/)
+    })
   })
 
   it('flags the diff of a run that is right and also adds a child process, and still passes it: a flag asks for a reading, it fails nothing', async () => {
