@@ -190,7 +190,7 @@
     ".agents/skills/sf-srs/reference/freshness-eval.md": "c110e189690da6aed8b50d951d627f4739d3b206cc2078538f41461dfa9b1415",
     ".agents/skills/sf-srs/reference/spawning.md": "0cd63a78b7829441735a7c74433d33d7ce167847cbbe359a9be565c4f3aa5acf",
     ".agents/skills/sf-srs/reference/writing.md": "ac890c9cad6ed69394b3b414d6b24b64511ec59bdbca09ce921bd15eba415fe8",
-    ".agents/skills/sf-workflow/reference/delegation.md": "9045ceeab8a4001ec4c717a20825852b4343b7c44a9a5eb73281de404daf6770",
+    ".agents/skills/sf-workflow/reference/delegation.md": "302d821d980bf023c99b98c09f28b75a24703876cd4af2130bb545065fab496f",
     ".agents/skills/sf-workflow/reference/pull-requests.md": "e919ee0f21f912dbd3cad446ce4ad5e7ea0e290001ec0db9f386cf4269747ae7",
     ".agents/skills/sf-workflow/reference/ui-gate.md": "168e8bda9d280b905d8aed365f68945acdf36bbfa1a64dbfdef0432b68eca4ea",
     "scripts/saasfoundry/dependency-scan.cjs": "84c21f4bf02e2f57ed3dfa5a53766f84ecaf32a5e6e6930dbfc0a95e6d9b0b6a",
@@ -199,7 +199,7 @@
     ".github/workflows/dependency-security.yml": "d898163cdbe1d045fef53d69f8f92558f7340e889502cee03f750a3f22add207",
     ".agents/skills/sf-workflow/github-pr-cli.sh": "c1be6bdb65ed8c1092a629dceae7d5fdb23ce63e2dc643531a3321ad9ef30e11",
     ".agents/skills/sf-workflow/ticket-rules.sh": "82c59cdd4368befe3f4e7f847b9a4b220ca94f30ec3f3265cb244cfe97fe03ba",
-    ".agents/skills/sf-workflow/reference/shared-blocker.md": "18177e246bbde0698b6e388aaf319bc00cea24668c146fc02fc12ba8fa63b246"
+    ".agents/skills/sf-workflow/reference/shared-blocker.md": "25425c02556e5f78ba85c4adf7e05883b5470245208b3864090ee3e4c5748b8b"
   },
   "manifestVersion": 5,
   "security": {

@@ -158,7 +158,8 @@ placer compte comme exécution : le contrôle ne cache jamais un constat qu'il n
 
 Un constat qui bloque n'est pas toujours le fait de la pull request : un avis publié pendant la nuit fait passer le contrôle au rouge sur chaque pull request ouverte. `sf security classify` lit le
 rapport du run en échec et le diff de la pull request, et dit quels avis bloquants la pull request apporte et lesquels sont un blocage partagé (voir
-[`sf security classify`](/fr/cli/sf-security#sf-security-classify)).
+[`sf security classify`](/fr/cli/sf-security#sf-security-classify)). Un blocage partagé est déposé une fois ([`sf security ticket`](/fr/cli/sf-security#sf-security-ticket)) et corrigé dans une seule
+pull request, et [`sf security unblock`](/fr/cli/sf-security#sf-security-unblock) dit quelles pull requests son merge débloque, puis vérifie chacune avec un run qui contient le correctif.
 
 ## Codes de sortie et statuts
 

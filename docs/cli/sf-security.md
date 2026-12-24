@@ -12,7 +12,7 @@ A project has one dependency scan. When it already runs its own, `sf security sc
 [A project that already has a scan](/guide/dependency-security#a-project-that-already-has-a-scan)).
 
 When the scan fails a pull request, `sf security classify` says whether the pull request owns the advisories that block it or shares them with every other pull request. For a shared blocker,
-`sf security ticket` files it once, in the ticket tool.
+`sf security ticket` files it once, in the ticket tool. Once the fix is ready, `sf security unblock` says which pull requests its merge unblocks, and checks it afterwards.
 
 ## Usage
 
@@ -25,6 +25,8 @@ sf security scan status [--json]
 sf security scan clear [--json]
 sf security classify --pr <number> --check <name> [--json]
 sf security ticket --pr <number> --check <name> [--dry-run] [--json]
+sf security unblock list --ticket <number> --fix <number> [--json]
+sf security unblock verify --ticket <number> --fix <number> [--dry-run] [--json]
 ```
 
 Run it from the project root, the directory holding `.saasfoundry.json`.
@@ -566,6 +568,211 @@ Every word that came from the report, the diff or the check reaches the output w
 
 With `--json`, a command that cannot be used prints one line, `{ "securityTicketVersion": 1, "error": "<what is wrong>" }`, and exits 1; a reader tells it from an answer by the `error` key. Without
 `--json` it prints `Error: <what is wrong>` on the error output.
+
+## `sf security unblock`
+
+Once the pull request that fixes a shared blocker is ready, the session tells the developer what merging it unblocks, and after the merge it finds out whether that happened. `list` is the reading
+before the merge, `verify` the one after. Neither of them merges, pushes, re-runs, closes or reopens anything: the merge is the developer's.
+
+| Flag                | Description                                                        | Default  |
+| ------------------- | ------------------------------------------------------------------ | -------- |
+| `--ticket <number>` | The ticket of the shared blocker, as `sf security ticket` wrote it | required |
+| `--fix <number>`    | The pull request that fixes it                                     | required |
+| `--dry-run`         | `verify` only: say what would be recorded, and write nothing       | -        |
+| `--json`            | Print the versioned answer as one JSON document                    | -        |
+
+Both read the ticket and the pull requests it lists. The ticket is used only when its author can write to the repository, and `--fix` only when its branch or a closing keyword names the ticket and it
+does not come from a fork. `verify` writes the ticket. Neither command is among those the harness allows without asking.
+
+### Before the merge
+
+`list` answers `ready` only when the fix is open, out of draft and mergeable, its scan check passes on its head, the check `ready-pr` applies is green on that head (`local-ci-gate`, which changes
+nothing), and the head is still the same when the reading ends. Otherwise the answer is `not-ready`, with why.
+
+When it is ready, `message` is what the session tells the developer: `merge #20, it unblocks #12, #14.`, the pull requests being those the ticket lists. A pull request whose latest report cannot be
+read stays in the message, with a note that another blocker of its own is not ruled out. The message is a forecast: only `verify` shows that a pull request is unblocked.
+
+| State            | In the message | Meaning                                                                      |
+| ---------------- | -------------- | ---------------------------------------------------------------------------- |
+| `will-unblock`   | yes            | Its scan fails on advisories of the ticket only, or has given no verdict yet |
+| `other-base`     | no             | It goes into another branch than the fix: that branch needs the fix too      |
+| `conflicting`    | no             | It conflicts with its base: GitHub runs no `pull_request` workflow on it     |
+| `own-advisories` | no             | It is also blocked by an advisory the ticket does not list                   |
+| `already-green`  | no             | Its latest scan passes already                                               |
+| `closed`         | no             | Closed without a merge since                                                 |
+| `merged`         | no             | Merged since                                                                 |
+| `unknown`        | no             | It could not be read (a rate limit, no network): run the command again       |
+
+A release pull request, whose head branch is the base of the fix, is reached by the merge and is not `other-base`.
+
+### After the merge
+
+A green run proves nothing by itself. GitHub runs a `pull_request` workflow on the merge commit of the pull request into its base, both as they were at the event, and re-running a run uses the same
+commit: a re-run never brings the fix. So a run counts only when it is proven to hold the fix, in one of two ways:
+
+- the head of the pull request holds the merge of the fix: then every run on that head does, a `workflow_dispatch` run on the branch included (how a project runs its checks while a pull request is a
+  draft);
+- the log of a `pull_request` run names the merge commit it checked out (`+<sha>:refs/remotes/pull/<n>/merge`), and that commit is the merge of the current head into a base that holds the fix.
+
+Anything else counts for nothing, a green run included. A pull request with no such run is `needs-new-run`: its branch takes the base in (`gh pr update-branch <n>`), which starts a new run. `verify`
+does not do it: a branch the session does not deliver is someone else's, so the developer is asked first, and a fork is updated by its author.
+
+| State           | Unblocked | Meaning                                                                                |
+| --------------- | --------- | -------------------------------------------------------------------------------------- |
+| `green`         | yes       | A run that holds the fix passes                                                        |
+| `blocked`       | no        | A run that holds the fix fails on an advisory, which is named                          |
+| `red`           | no        | A run that holds the fix fails for another reason, or its report cannot be read        |
+| `pending`       | no        | The run is still running                                                               |
+| `no-verdict`    | no        | The run was cancelled or skipped                                                       |
+| `needs-new-run` | no        | No run that is proven to hold the fix                                                  |
+| `conflicting`   | no        | It conflicts with its base: GitHub makes no merge commit, so there is no run           |
+| `other-base`    | no        | Its base does not hold the fix                                                         |
+| `closed`        | no        | Closed without a merge since                                                           |
+| `merged`        | no        | Merged since                                                                           |
+| `unknown`       | no        | A read failed, or the log that would prove the run is gone: never counted as unblocked |
+
+With several scan checks, a pull request is `green` when all of them are. Two limits: `verify` reads what the scan said and does not look at whether the pull request changed the scan itself, which its
+review is for; and GitHub keeps the logs and the report of a run for a limited time, after which a new run is needed.
+
+### The record in the ticket
+
+`verify` writes a second generated block in the ticket, one row for each pull request the ticket lists. The text around it is never touched. A second run of the same facts changes nothing (no time is
+written); a row that turned `green` stays unless an advisory blocks the pull request again, and a pull request that cannot be read takes no row back. The record is written whether the ticket is still
+open or was closed by the merge, with the readings and retries of `sf security ticket`, and only when the author of the ticket is known to be able to write.
+
+```markdown
+<!-- sf-security-unblock:begin -->
+
+## After the fix
+
+Fix: #20, merged into `develop`. Written by `sf security unblock verify`: write your own text outside the two markers, what is between them is rewritten.
+
+| Pull request | State         | Scan run | Still blocking |
+| ------------ | ------------- | -------- | -------------- |
+| #12          | green         | 1201     | -              |
+| #14          | needs-new-run | -        | -              |
+
+<!-- sf-security-unblock:end -->
+```
+
+### The outcomes
+
+| `outcome`     | Exit | Step     | What happened                                               |
+| ------------- | ---- | -------- | ----------------------------------------------------------- |
+| `ready`       | `0`  | `list`   | The fix is green: `message` is what to tell the developer   |
+| `not-ready`   | `0`  | `list`   | Do not ask for the merge yet: `reason` says why             |
+| `merged`      | `0`  | `list`   | The fix is merged already: run `verify`                     |
+| `evaluated`   | `0`  | `verify` | Each pull request was read, and the ticket holds the record |
+| `not-merged`  | `0`  | `verify` | The fix is not merged yet                                   |
+| `refused`     | `2`  | both     | A rule says no, and nothing was written                     |
+| `unsupported` | `2`  | both     | The forge or the ticket tool cannot do it                   |
+| `failed`      | `1`  | both     | A call failed                                               |
+
+| `reason`                | Outcome       | Why                                                                                 |
+| ----------------------- | ------------- | ----------------------------------------------------------------------------------- |
+| `fix-closed`            | `not-ready`   | The fix is closed without a merge                                                   |
+| `fix-draft`             | `not-ready`   | The fix is still a draft: `ready-pr` comes first                                    |
+| `fix-conflicting`       | `not-ready`   | The fix conflicts with its base                                                     |
+| `mergeability-unknown`  | `not-ready`   | GitHub has not computed yet whether it can be merged: run the command again         |
+| `scan-not-run`          | `not-ready`   | No run of the scan gives a verdict on its head                                      |
+| `scan-pending`          | `not-ready`   | The scan is still running on its head                                               |
+| `scan-red`              | `not-ready`   | The scan fails on its head                                                          |
+| `gate-red`              | `not-ready`   | The check `ready-pr` applies is not green: `workflow-cli.sh local-ci-gate` says why |
+| `gate-unavailable`      | `not-ready`   | That check cannot run here (a delegated worktree, no workflow script)               |
+| `head-moved`            | `not-ready`   | The fix was pushed while it was read                                                |
+| `no-scan-declared`      | `refused`     | The project declares no dependency scan                                             |
+| `declaration-invalid`   | `refused`     | The declaration of the scan is not usable                                           |
+| `no-report-declared`    | `refused`     | It names no report, so nothing can say what blocks a pull request                   |
+| `not-a-blocker-ticket`  | `refused`     | The ticket holds no block of a shared blocker                                       |
+| `ticket-not-believed`   | `refused`     | Its author cannot write to the repository                                           |
+| `ambiguous-block`       | `refused`     | It holds two generated blocks of the same kind                                      |
+| `not-the-fix`           | `refused`     | Neither the branch of `--fix` nor a closing keyword of it names the ticket          |
+| `fix-from-fork`         | `refused`     | `--fix` comes from a fork                                                           |
+| `record-too-large`      | `refused`     | The record does not fit in the body of the ticket                                   |
+| `unsupported-forge`     | `unsupported` | The `origin` remote names no GitHub repository                                      |
+| `no-ticket-tool`        | `unsupported` | The project has no ticket tool                                                      |
+| `adapter-not-installed` | `unsupported` | The adapter of the ticket tool is not installed: run `sf update`                    |
+| `no-contract`           | `unsupported` | The adapter declares no contract (Jira, Linear and Notion today)                    |
+| `adapter-unreadable`    | `unsupported` | The adapter declares a contract this command cannot read                            |
+| `missing-capability`    | `unsupported` | The adapter lacks a command the flow sends, the same ones as `sf security ticket`   |
+| `gh-missing`            | `failed`      | The GitHub CLI (`gh`) is not installed                                              |
+| `no-access`             | `failed`      | GitHub refused a read, or the pull request is not there                             |
+| `rate-limited`          | `failed`      | GitHub rate limit reached                                                           |
+| `no-network`            | `failed`      | GitHub could not be reached                                                         |
+| `forge-error`           | `failed`      | GitHub answered something that could not be read                                    |
+| `ticket-read-failed`    | `failed`      | The ticket could not be read                                                        |
+| `ticket-write-failed`   | `failed`      | The record could not be written; the answer still holds what was read               |
+
+A pull request that cannot be read does not stop the step: it is `unknown`, with the same reason.
+
+### The answer
+
+`--json` prints this document. Inside `securityUnblockVersion` 1 a key is never renamed or given another meaning, and an outcome, a reason or a state is never removed. The keys are always there, in
+this order.
+
+| Key                      | Value                                                                                   |
+| ------------------------ | --------------------------------------------------------------------------------------- |
+| `securityUnblockVersion` | `1`                                                                                     |
+| `step`                   | `list` or `verify`                                                                      |
+| `ticket`                 | The ticket of the shared blocker                                                        |
+| `fix`                    | The pull request that fixes it                                                          |
+| `dryRun`                 | `true` for `verify --dry-run`                                                           |
+| `outcome`                | One of the outcomes above                                                               |
+| `reason`                 | Why, for `not-ready`, `refused`, `unsupported` and `failed`; `null` for the others      |
+| `message`                | What to tell the developer, or what to do, in words the command wrote                   |
+| `base`                   | The branch the fix goes into                                                            |
+| `head`                   | The head of the fix the answer is about                                                 |
+| `fixCommit`              | The commit the merge of the fix made (`verify`)                                         |
+| `unblocks`               | The pull requests the merge unblocks (`list`), or that a run shows unblocked (`verify`) |
+| `pullRequests`           | Each pull request the ticket lists, the fix apart, with the keys below                  |
+| `record`                 | `written`, `unchanged` or `would-write` for `verify`; `null` when there is none         |
+| `warnings`               | What is not as it should be and the outcome does not say                                |
+
+Each entry of `pullRequests` holds `pullRequest`, `state`, `base`, `delivers` (the tickets it delivers, which says whose branch it is), `run` (the scan run the state rests on), `advisories` (those
+that still block it), `reason` (why it is `unknown` or `red`) and `needs` (what it still needs, in words).
+
+```json
+{
+  "securityUnblockVersion": 1,
+  "step": "list",
+  "ticket": 41,
+  "fix": 20,
+  "dryRun": false,
+  "outcome": "ready",
+  "reason": null,
+  "message": "merge #20, it unblocks #12.",
+  "base": "develop",
+  "head": "ffffffffffffffffffffffffffffffffffffffff",
+  "fixCommit": null,
+  "unblocks": [12],
+  "pullRequests": [
+    { "pullRequest": 12, "state": "will-unblock", "base": "develop", "delivers": [12], "run": 1200, "advisories": [], "reason": null, "needs": null },
+    {
+      "pullRequest": 13,
+      "state": "other-base",
+      "base": "stream/billing",
+      "delivers": [13],
+      "run": null,
+      "advisories": [],
+      "reason": null,
+      "needs": "Not unblocked by this merge: it goes into stream/billing, which needs the fix too (a sync from develop, or a fix of its own), then a new scan run."
+    }
+  ],
+  "record": null,
+  "warnings": []
+}
+```
+
+### Exit codes
+
+| Code | Meaning                                                                                                               |
+| ---- | --------------------------------------------------------------------------------------------------------------------- |
+| `0`  | An answer was given, whatever it says of the pull requests                                                            |
+| `1`  | The command cannot be used (no `.saasfoundry.json`, a `--ticket` or a `--fix` that is not a number), or a call failed |
+| `2`  | A rule says no (`refused`), or the forge or the ticket tool cannot do it (`unsupported`)                              |
+
+With `--json`, a command that cannot be used prints one line, `{ "securityUnblockVersion": 1, "error": "<what is wrong>" }`, and exits 1. Without `--json` it prints `Error: <what is wrong>` on the
+error output.
 
 ## The declaration
 

@@ -12,7 +12,7 @@ Un projet a un seul contrôle de dépendances. Quand il lance déjà le sien, `s
 [Un projet qui a déjà un contrôle](/fr/guide/dependency-security#un-projet-qui-a-deja-un-controle)).
 
 Quand le contrôle fait échouer une pull request, `sf security classify` dit si la pull request est responsable des avis qui la bloquent ou si elle les partage avec toutes les autres. Pour un blocage
-partagé, `sf security ticket` le dépose une fois, dans l'outil de tickets.
+partagé, `sf security ticket` le dépose une fois, dans l'outil de tickets. Quand le correctif est prêt, `sf security unblock` dit quelles pull requests son merge débloque, puis le vérifie.
 
 ## Utilisation
 
@@ -25,6 +25,8 @@ sf security scan status [--json]
 sf security scan clear [--json]
 sf security classify --pr <numéro> --check <nom> [--json]
 sf security ticket --pr <numéro> --check <nom> [--dry-run] [--json]
+sf security unblock list --ticket <numéro> --fix <numéro> [--json]
+sf security unblock verify --ticket <numéro> --fix <numéro> [--dry-run] [--json]
 ```
 
 Exécutez la commande depuis la racine du projet, c'est-à-dire le dossier qui contient `.saasfoundry.json`.
@@ -583,6 +585,215 @@ Chaque mot venu du rapport, du diff ou du check arrive dans la sortie avec chaqu
 
 Avec `--json`, une commande inutilisable affiche une ligne, `{ "securityTicketVersion": 1, "error": "<ce qui ne va pas>" }`, et sort avec 1 ; un lecteur la distingue d'une réponse par la clé `error`.
 Sans `--json`, elle affiche `Error: <ce qui ne va pas>` sur la sortie d'erreur.
+
+## `sf security unblock`
+
+Une fois prête la pull request qui corrige un blocage partagé, la session dit au développeur ce que son merge débloque, et après le merge elle vérifie que c'est arrivé. `list` est la lecture avant le
+merge, `verify` celle d'après. Aucune des deux ne merge, ne pousse, ne relance, ne ferme ni ne rouvre quoi que ce soit : le merge revient au développeur.
+
+| Option              | Description                                                          | Défaut      |
+| ------------------- | -------------------------------------------------------------------- | ----------- |
+| `--ticket <numéro>` | Le ticket du blocage partagé, tel que `sf security ticket` l'a écrit | obligatoire |
+| `--fix <numéro>`    | La pull request qui le corrige                                       | obligatoire |
+| `--dry-run`         | `verify` seulement : dire ce qui serait consigné, sans rien écrire   | -           |
+| `--json`            | Imprimer la réponse versionnée comme un seul document JSON           | -           |
+
+Les deux lisent le ticket et les pull requests qu'il liste. Le ticket ne sert que si son auteur peut écrire dans le dépôt, et `--fix` que si sa branche ou un mot-clé de fermeture nomme le ticket et
+qu'elle ne vient pas d'un fork. `verify` écrit dans le ticket. Aucune des deux commandes ne fait partie de celles que le harness autorise sans demander.
+
+### Avant le merge
+
+`list` ne répond `ready` que lorsque le correctif est ouvert, sorti du brouillon et fusionnable, que son contrôle passe sur sa tête, que la vérification qu'applique `ready-pr` est verte sur cette tête
+(`local-ci-gate`, qui ne change rien) et que la tête est toujours la même à la fin de la lecture. Sinon la réponse est `not-ready`, avec la raison.
+
+Quand il est prêt, `message` est ce que la session dit au développeur : `merge #20, it unblocks #12, #14.`, les pull requests étant celles que le ticket liste. Une pull request dont le dernier rapport
+ne peut pas être lu reste dans le message, avec une note disant qu'un autre blocage qui lui serait propre n'est pas écarté. Le message est une prévision : seul `verify` montre qu'une pull request est
+débloquée.
+
+| État             | Dans le message | Signification                                                                                 |
+| ---------------- | --------------- | --------------------------------------------------------------------------------------------- |
+| `will-unblock`   | oui             | Son contrôle échoue sur les seuls avis du ticket, ou n'a pas encore rendu de verdict          |
+| `other-base`     | non             | Elle vise une autre branche que le correctif : cette branche a elle aussi besoin du correctif |
+| `conflicting`    | non             | Elle est en conflit avec sa base : GitHub n'y lance aucun workflow `pull_request`             |
+| `own-advisories` | non             | Un avis que le ticket ne liste pas la bloque aussi                                            |
+| `already-green`  | non             | Son dernier contrôle passe déjà                                                               |
+| `closed`         | non             | Fermée sans merge depuis                                                                      |
+| `merged`         | non             | Mergée depuis                                                                                 |
+| `unknown`        | non             | Elle n'a pas pu être lue (limite de débit, pas de réseau) : relancez la commande              |
+
+Une pull request de release, dont la branche de tête est la base du correctif, est atteinte par le merge et n'est pas `other-base`.
+
+### Après le merge
+
+Un run vert ne prouve rien à lui seul. GitHub exécute un workflow `pull_request` sur le commit de merge de la pull request dans sa base, l'une et l'autre telles qu'elles étaient à l'événement, et
+relancer un run reprend le même commit : une relance n'apporte jamais le correctif. Un run ne compte donc que lorsqu'il est prouvé qu'il contient le correctif, de l'une de ces deux façons :
+
+- la tête de la pull request contient le merge du correctif : alors tout run sur cette tête le contient, y compris un run `workflow_dispatch` sur la branche (la façon dont un projet lance ses checks
+  tant qu'une pull request est en brouillon) ;
+- le journal d'un run `pull_request` nomme le commit de merge qu'il a extrait (`+<sha>:refs/remotes/pull/<n>/merge`), et ce commit est le merge de la tête actuelle dans une base qui contient le
+  correctif.
+
+Tout le reste ne compte pour rien, un run vert compris. Une pull request sans un tel run est `needs-new-run` : sa branche reprend la base (`gh pr update-branch <n>`), ce qui démarre un nouveau run.
+`verify` ne le fait pas : une branche que la session ne livre pas est celle de quelqu'un d'autre, on demande donc d'abord au développeur, et un fork est mis à jour par son auteur.
+
+| État            | Débloquée | Signification                                                                                  |
+| --------------- | --------- | ---------------------------------------------------------------------------------------------- |
+| `green`         | oui       | Un run qui contient le correctif passe                                                         |
+| `blocked`       | non       | Un run qui contient le correctif échoue sur un avis, qui est nommé                             |
+| `red`           | non       | Un run qui contient le correctif échoue pour une autre raison, ou son rapport ne peut être lu  |
+| `pending`       | non       | Le run est encore en cours                                                                     |
+| `no-verdict`    | non       | Le run a été annulé ou sauté                                                                   |
+| `needs-new-run` | non       | Aucun run dont il soit prouvé qu'il contient le correctif                                      |
+| `conflicting`   | non       | Elle est en conflit avec sa base : GitHub ne fait pas de commit de merge, donc aucun run       |
+| `other-base`    | non       | Sa base ne contient pas le correctif                                                           |
+| `closed`        | non       | Fermée sans merge depuis                                                                       |
+| `merged`        | non       | Mergée depuis                                                                                  |
+| `unknown`       | non       | Une lecture a échoué, ou le journal qui prouverait le run a disparu : jamais comptée débloquée |
+
+Avec plusieurs checks de contrôle, une pull request est `green` quand tous le sont. Deux limites : `verify` lit ce que le contrôle a dit et ne regarde pas si la pull request a modifié le contrôle
+lui-même, ce dont sa relecture est chargée ; et GitHub ne garde les journaux et le rapport d'un run qu'un temps limité, après quoi un nouveau run est nécessaire.
+
+### La trace dans le ticket
+
+`verify` écrit dans le ticket un second bloc généré, une ligne par pull request que le ticket liste. Le texte autour n'est jamais touché. Un second lancement sur les mêmes faits ne change rien (aucune
+date n'est écrite) ; une ligne devenue `green` le reste sauf si un avis bloque de nouveau la pull request, et une pull request illisible ne retire aucune ligne. La trace est écrite que le ticket soit
+encore ouvert ou que le merge l'ait fermé, avec les lectures et les reprises de `sf security ticket`, et seulement quand on sait que l'auteur du ticket peut écrire.
+
+```markdown
+<!-- sf-security-unblock:begin -->
+
+## After the fix
+
+Fix: #20, merged into `develop`. Written by `sf security unblock verify`: write your own text outside the two markers, what is between them is rewritten.
+
+| Pull request | State         | Scan run | Still blocking |
+| ------------ | ------------- | -------- | -------------- |
+| #12          | green         | 1201     | -              |
+| #14          | needs-new-run | -        | -              |
+
+<!-- sf-security-unblock:end -->
+```
+
+### Les résultats
+
+| `outcome`     | Sortie | Étape    | Ce qui s'est passé                                                      |
+| ------------- | ------ | -------- | ----------------------------------------------------------------------- |
+| `ready`       | `0`    | `list`   | Le correctif est vert : `message` est ce qu'il faut dire au développeur |
+| `not-ready`   | `0`    | `list`   | Ne pas demander le merge pour l'instant : `reason` dit pourquoi         |
+| `merged`      | `0`    | `list`   | Le correctif est déjà mergé : lancer `verify`                           |
+| `evaluated`   | `0`    | `verify` | Chaque pull request a été lue, et le ticket porte la trace              |
+| `not-merged`  | `0`    | `verify` | Le correctif n'est pas encore mergé                                     |
+| `refused`     | `2`    | les deux | Une règle dit non, et rien n'a été écrit                                |
+| `unsupported` | `2`    | les deux | La forge ou l'outil de tickets ne peut pas le faire                     |
+| `failed`      | `1`    | les deux | Un appel a échoué                                                       |
+
+| `reason`                | Résultat      | Pourquoi                                                                                              |
+| ----------------------- | ------------- | ----------------------------------------------------------------------------------------------------- |
+| `fix-closed`            | `not-ready`   | Le correctif est fermé sans merge                                                                     |
+| `fix-draft`             | `not-ready`   | Le correctif est encore en brouillon : `ready-pr` vient d'abord                                       |
+| `fix-conflicting`       | `not-ready`   | Le correctif est en conflit avec sa base                                                              |
+| `mergeability-unknown`  | `not-ready`   | GitHub n'a pas encore calculé s'il peut être mergé : relancez la commande                             |
+| `scan-not-run`          | `not-ready`   | Aucun run du contrôle ne donne de verdict sur sa tête                                                 |
+| `scan-pending`          | `not-ready`   | Le contrôle tourne encore sur sa tête                                                                 |
+| `scan-red`              | `not-ready`   | Le contrôle échoue sur sa tête                                                                        |
+| `gate-red`              | `not-ready`   | La vérification qu'applique `ready-pr` n'est pas verte : `workflow-cli.sh local-ci-gate` dit pourquoi |
+| `gate-unavailable`      | `not-ready`   | Cette vérification ne peut pas tourner ici (worktree délégué, pas de script de workflow)              |
+| `head-moved`            | `not-ready`   | Le correctif a été poussé pendant sa lecture                                                          |
+| `no-scan-declared`      | `refused`     | Le projet ne déclare aucun contrôle des dépendances                                                   |
+| `declaration-invalid`   | `refused`     | La déclaration du contrôle n'est pas exploitable                                                      |
+| `no-report-declared`    | `refused`     | Elle ne nomme aucun rapport : rien ne peut dire ce qui bloque une pull request                        |
+| `not-a-blocker-ticket`  | `refused`     | Le ticket ne contient aucun bloc de blocage partagé                                                   |
+| `ticket-not-believed`   | `refused`     | Son auteur ne peut pas écrire dans le dépôt                                                           |
+| `ambiguous-block`       | `refused`     | Il contient deux blocs générés du même genre                                                          |
+| `not-the-fix`           | `refused`     | Ni la branche de `--fix` ni un de ses mots-clés de fermeture ne nomme le ticket                       |
+| `fix-from-fork`         | `refused`     | `--fix` vient d'un fork                                                                               |
+| `record-too-large`      | `refused`     | La trace ne tient pas dans le corps du ticket                                                         |
+| `unsupported-forge`     | `unsupported` | Le remote `origin` ne désigne aucun dépôt GitHub                                                      |
+| `no-ticket-tool`        | `unsupported` | Le projet n'a pas d'outil de tickets                                                                  |
+| `adapter-not-installed` | `unsupported` | L'adaptateur de l'outil de tickets n'est pas installé : lancez `sf update`                            |
+| `no-contract`           | `unsupported` | L'adaptateur ne déclare aucun contrat (Jira, Linear et Notion aujourd'hui)                            |
+| `adapter-unreadable`    | `unsupported` | L'adaptateur déclare un contrat que cette commande ne sait pas lire                                   |
+| `missing-capability`    | `unsupported` | Il manque à l'adaptateur une commande que le déroulement envoie, comme pour `sf security ticket`      |
+| `gh-missing`            | `failed`      | La CLI GitHub (`gh`) n'est pas installée                                                              |
+| `no-access`             | `failed`      | GitHub a refusé une lecture, ou la pull request n'y est pas                                           |
+| `rate-limited`          | `failed`      | Limite de débit de GitHub atteinte                                                                    |
+| `no-network`            | `failed`      | GitHub est injoignable                                                                                |
+| `forge-error`           | `failed`      | GitHub a répondu quelque chose d'illisible                                                            |
+| `ticket-read-failed`    | `failed`      | Le ticket n'a pas pu être lu                                                                          |
+| `ticket-write-failed`   | `failed`      | La trace n'a pas pu être écrite ; la réponse contient quand même ce qui a été lu                      |
+
+Une pull request illisible n'arrête pas l'étape : elle est `unknown`, avec la même raison.
+
+### La réponse
+
+`--json` imprime ce document. Au sein de `securityUnblockVersion` 1, une clé n'est jamais renommée ni ne change de sens, et un résultat, une raison ou un état n'est jamais retiré. Les clés sont
+toujours là, dans cet ordre.
+
+| Clé                      | Valeur                                                                                      |
+| ------------------------ | ------------------------------------------------------------------------------------------- |
+| `securityUnblockVersion` | `1`                                                                                         |
+| `step`                   | `list` ou `verify`                                                                          |
+| `ticket`                 | Le ticket du blocage partagé                                                                |
+| `fix`                    | La pull request qui le corrige                                                              |
+| `dryRun`                 | `true` pour `verify --dry-run`                                                              |
+| `outcome`                | Un des résultats ci-dessus                                                                  |
+| `reason`                 | La raison, pour `not-ready`, `refused`, `unsupported` et `failed` ; `null` pour les autres  |
+| `message`                | Ce qu'il faut dire au développeur, ou faire, dans des mots écrits par la commande           |
+| `base`                   | La branche visée par le correctif                                                           |
+| `head`                   | La tête du correctif dont parle la réponse                                                  |
+| `fixCommit`              | Le commit fait par le merge du correctif (`verify`)                                         |
+| `unblocks`               | Les pull requests que le merge débloque (`list`), ou qu'un run montre débloquées (`verify`) |
+| `pullRequests`           | Chaque pull request que le ticket liste, le correctif à part, avec les clés ci-dessous      |
+| `record`                 | `written`, `unchanged` ou `would-write` pour `verify` ; `null` quand il n'y en a pas        |
+| `warnings`               | Ce qui n'est pas comme il faudrait et que le résultat ne dit pas                            |
+
+Chaque élément de `pullRequests` contient `pullRequest`, `state`, `base`, `delivers` (les tickets qu'elle livre, ce qui dit à qui est la branche), `run` (le run sur lequel repose l'état), `advisories`
+(les avis qui la bloquent encore), `reason` (pourquoi elle est `unknown` ou `red`) et `needs` (ce qu'il lui faut encore, en mots).
+
+```json
+{
+  "securityUnblockVersion": 1,
+  "step": "list",
+  "ticket": 41,
+  "fix": 20,
+  "dryRun": false,
+  "outcome": "ready",
+  "reason": null,
+  "message": "merge #20, it unblocks #12.",
+  "base": "develop",
+  "head": "ffffffffffffffffffffffffffffffffffffffff",
+  "fixCommit": null,
+  "unblocks": [12],
+  "pullRequests": [
+    { "pullRequest": 12, "state": "will-unblock", "base": "develop", "delivers": [12], "run": 1200, "advisories": [], "reason": null, "needs": null },
+    {
+      "pullRequest": 13,
+      "state": "other-base",
+      "base": "stream/billing",
+      "delivers": [13],
+      "run": null,
+      "advisories": [],
+      "reason": null,
+      "needs": "Not unblocked by this merge: it goes into stream/billing, which needs the fix too (a sync from develop, or a fix of its own), then a new scan run."
+    }
+  ],
+  "record": null,
+  "warnings": []
+}
+```
+
+Le `message` et `needs` sont écrits en anglais, dans toutes les langues de la documentation : ce sont des textes que lit un agent.
+
+### Codes de sortie
+
+| Code | Signification                                                                                                                        |
+| ---- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| `0`  | Une réponse a été donnée, quoi qu'elle dise des pull requests                                                                        |
+| `1`  | La commande est inutilisable (pas de `.saasfoundry.json`, un `--ticket` ou un `--fix` qui n'est pas un numéro), ou un appel a échoué |
+| `2`  | Une règle dit non (`refused`), ou la forge ou l'outil de tickets ne peut pas le faire (`unsupported`)                                |
+
+Avec `--json`, une commande inutilisable affiche une ligne, `{ "securityUnblockVersion": 1, "error": "<ce qui ne va pas>" }`, et sort avec 1. Sans `--json`, elle affiche `Error: <ce qui ne va pas>`
+sur la sortie d'erreur.
 
 ## La déclaration
 

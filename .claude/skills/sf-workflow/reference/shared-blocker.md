@@ -10,6 +10,8 @@ A check red for advisories a pull request did not bring blocks everybody. What a
    start only if it still reads `false`. With `delegation: allowed`, ask the developer nothing: settle the base of the fix (below), move the ticket to In progress, route it
    (`sf agents route --task bug-fix --provider <current-agent> --ticket <ticket> --record`) and start that agent in a worktree of its own, cut from `origin/<base>`, with that base in its brief.
 4. **`false`, delegation `declined` or no way to delegate:** tell the developer you build the fix yourself and when, and comment the same on the ticket. `not-asked`: ask consent first.
+5. **The fix is green:** the session runs `ready-pr`, then `sf security unblock list --ticket <ticket> --fix <pr>`, and on `ready` tells the developer its `message`; it never merges. After the merge,
+   `verify`, same options, records each pull request in the ticket: do what each `needs` (ask first for a branch you do not deliver), and rerun it.
 
 ## The base of the fix
 

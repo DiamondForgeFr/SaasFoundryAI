@@ -47,6 +47,9 @@ export const MARKER_NEEDLE = 'sf-security-advisory:'
 
 export const BLOCK_BEGIN = '<!-- sf-security-blocker:begin -->'
 export const BLOCK_END = '<!-- sf-security-blocker:end -->'
+/** The second generated block of the ticket: what `sf security unblock verify` records after the fix (#1525, `../unblock/record.ts`). */
+export const UNBLOCK_BEGIN = '<!-- sf-security-unblock:begin -->'
+export const UNBLOCK_END = '<!-- sf-security-unblock:end -->'
 const PULL_REQUESTS_HEADING = '### Blocked pull requests'
 const EARLIER_HEADING = '### Earlier tickets'
 
@@ -74,7 +77,7 @@ const TABLE_HEADER = '| Advisory | Package or module | Version | Fixed version |
 const TABLE_SEPARATOR = '| --- | --- | --- | --- | --- | --- |'
 
 /** One value of the table, from a report: cleaned, with what could leave the code span or the table replaced, cut, and inside a code span. `-` for none. */
-function cell(value: string | null): string {
+export function cell(value: string | null): string {
   if (value === null || value.trim() === '') return '-'
   // `<` and `>` too: no HTML comment, and so no marker line, can be written by what a report says, even inside a code span
   const text = clean(value.trim(), 100).replace(/[`|\\<>]/g, (char) => (char === '`' ? "'" : '?'))
@@ -117,11 +120,8 @@ const stripReturn = (line: string): string => line.replace(/\r$/, '')
 const FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})(.*)$/
 const FENCE_CLOSE = /^ {0,3}(`{3,}|~{3,})[ \t]*$/
 
-/** What a body holds of the generated part. Never throws: a body is what a person may have edited. */
-export function parseBody(body: string): ParsedBody {
-  const lines = body.split('\n')
-
-  // which lines are code: a fence line and what it encloses are quotation, never a marker
+/** Which lines are code, a fence line and what it encloses: quotation, never a marker. And the fence still open at the end. */
+export function codeLines(lines: readonly string[]): { code: boolean[]; openFence: ParsedBody['openFence'] } {
   const code: boolean[] = []
   let fence: { char: string; length: number } | null = null
   for (const raw of lines) {
@@ -139,19 +139,44 @@ export function parseBody(body: string): ParsedBody {
       if (close !== null && close[1][0] === fence.char && close[1].length >= fence.length) fence = null
     }
   }
+  return { code, openFence: fence }
+}
 
-  // an `end` marker closes the nearest `begin` before it, never across another `begin`
+/** Every block between two marker lines, outside code, in order: an `end` marker closes the nearest `begin` before it, never across another `begin`. */
+export function blocksOf(lines: readonly string[], code: readonly boolean[], beginMarker: string, endMarker: string): BodyBlock[] {
   const blocks: BodyBlock[] = []
   let begin: number | null = null
   lines.forEach((raw, index) => {
     if (code[index]) return
     const line = stripReturn(raw)
-    if (line === BLOCK_BEGIN) begin = index
-    else if (line === BLOCK_END && begin !== null) {
+    if (line === beginMarker) begin = index
+    else if (line === endMarker && begin !== null) {
       blocks.push({ begin, end: index })
       begin = null
     }
   })
+  return blocks
+}
+
+/**
+ * `existing` with the lines of a generated block in place of the block it has (`at`), or after it when it has none: the text around stays byte for byte, and a
+ * code fence a person left open is closed first, or the block would be a quotation that the next read would not find.
+ */
+export function withBlock(existing: string | null, at: BodyBlock | null, openFence: ParsedBody['openFence'], block: readonly string[]): string {
+  if (existing === null) return `${block.join('\n')}\n`
+  if (at !== null) {
+    const lines = existing.split('\n')
+    return [...lines.slice(0, at.begin), ...block, ...lines.slice(at.end + 1)].join('\n')
+  }
+  if (openFence !== null) return `${existing.replace(/\s+$/, '')}\n${openFence.char.repeat(openFence.length)}\n\n${block.join('\n')}\n`
+  return `${existing.replace(/\s+$/, '')}${existing.trim() === '' ? '' : '\n\n'}${block.join('\n')}\n`
+}
+
+/** What a body holds of the generated part. Never throws: a body is what a person may have edited. */
+export function parseBody(body: string): ParsedBody {
+  const lines = body.split('\n')
+  const { code, openFence } = codeLines(lines)
+  const blocks = blocksOf(lines, code, BLOCK_BEGIN, BLOCK_END)
 
   const advisories: string[] = []
   for (const block of blocks) {
@@ -185,7 +210,7 @@ export function parseBody(body: string): ParsedBody {
       }
     }
   }
-  return { advisories, rows, pullRequests, earlier, blocks, block: first ?? null, openFence: fence, lines }
+  return { advisories, rows, pullRequests, earlier, blocks, block: first ?? null, openFence, lines }
 }
 
 /** The ids of the advisories a body lists in its generated block, matched exactly: `GHSA-1` is not `GHSA-12`. */
@@ -273,14 +298,7 @@ export function mergeBody(existing: string | null, addition: BodyAddition): Merg
   if (pullRequests.length > MAX_PULL_REQUESTS || earlier.length > MAX_EARLIER) return { ok: false, reason: 'too-large' }
 
   const block = renderBlock(ids, (id) => rows.get(id) ?? [placeholderRow(id)], pullRequests, earlier)
-  let body: string
-  if (existing === null) body = `${block.join('\n')}\n`
-  else if (parsed.block !== null) body = [...parsed.lines.slice(0, parsed.block.begin), ...block, ...parsed.lines.slice(parsed.block.end + 1)].join('\n')
-  else if (parsed.openFence !== null) {
-    // the body ends inside a code fence a person left open: close it first, or the block would be a quotation, and the next read would not find it
-    const { char, length } = parsed.openFence
-    body = `${existing.replace(/\s+$/, '')}\n${char.repeat(length)}\n\n${block.join('\n')}\n`
-  } else body = `${existing.replace(/\s+$/, '')}${existing.trim() === '' ? '' : '\n\n'}${block.join('\n')}\n`
+  const body = withBlock(existing, parsed.block, parsed.openFence, block)
   if (body.length > BODY_MAX) return { ok: false, reason: 'too-large' }
   return { ok: true, body, changed: true, added }
 }

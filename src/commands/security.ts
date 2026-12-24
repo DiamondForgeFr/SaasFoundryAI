@@ -22,6 +22,7 @@ import { dependencyScanSummary } from '../status/render'
 import type { SaaSFoundryManifest } from '../types'
 import { fileExists } from '../utils'
 import { securityTicketCommand, type SecurityTicketOptions } from './security-ticket'
+import { securityUnblockListCommand, securityUnblockVerifyCommand, type SecurityUnblockOptions } from './security-unblock'
 
 const MANIFEST_FILE = '.saasfoundry.json'
 
@@ -445,4 +446,24 @@ export function registerSecurityCommands(security: Command): void {
     .option('--dry-run', 'Say what would be created or changed, write nothing')
     .option('--json', 'Output the versioned answer as JSON (securityTicketVersion)')
     .action((options: SecurityTicketOptions) => securityTicketCommand(options))
+
+  const unblock = security
+    .command('unblock')
+    .description(
+      'Once the fix pull request of a shared blocker is ready: the merge message, then, after the merge, a new reading of each blocked pull request. Neither step merges, pushes or re-runs; each exits 0 with an answer, 2 when the ticket tool cannot or a rule says no'
+    )
+  const unblockOptions = (command: Command): Command =>
+    command
+      .requiredOption('--ticket <number>', 'The ticket of the shared blocker, as sf security ticket wrote it')
+      .requiredOption('--fix <number>', 'The pull request that fixes it')
+      .option('--json', 'Output the versioned answer as JSON (securityUnblockVersion)')
+  unblockOptions(unblock.command('list'))
+    .description(
+      'Before the merge: "merge #F, it unblocks #A, #B", said only when the fix is out of draft and green on its exact head; the other pull requests the ticket lists apart, with what each needs. Writes nothing'
+    )
+    .action((options: SecurityUnblockOptions) => securityUnblockListCommand(options))
+  unblockOptions(unblock.command('verify'))
+    .description('After the merge: read each blocked pull request with the runs proven to hold the fix, and record in the ticket the run that turned green or the advisory still blocking it')
+    .option('--dry-run', 'Say what would be recorded, write nothing')
+    .action((options: SecurityUnblockOptions) => securityUnblockVerifyCommand(options))
 }

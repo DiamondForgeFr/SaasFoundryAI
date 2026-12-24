@@ -17,6 +17,7 @@ import {
   type UnsupportedReason
 } from './contract'
 import { canWriteTicket, isMaintainerTicket, type FindResult, type FoundTicket } from './found'
+import { sameBody, SETTLE_MS, WRITE_ATTEMPTS, writeTicket, type Written } from './write'
 
 /**
  * `sf security ticket` (#1523, FR-WORKFLOW-10, DS-WORKFLOW-02): one ticket per shared blocker, found or created through the ticket tool. The decisions
@@ -53,10 +54,8 @@ import { canWriteTicket, isMaintainerTicket, type FindResult, type FoundTicket }
 /** How long a run waits for the ticket it created to appear in the search, and how often it asks. */
 export const SEEN_TIMEOUT_MS = 30_000
 export const SEEN_POLL_MS = 2_000
-/** A second reading of an edited ticket, after this long, catches a concurrent edit that landed over ours. */
-export const SETTLE_MS = 2_000
-/** How many times a write is retried when a concurrent edit took it. */
-export const WRITE_ATTEMPTS = 3
+/** The delay of the second reading and the number of writes, which `write.ts` applies to every write of the ticket. */
+export { SETTLE_MS, WRITE_ATTEMPTS }
 /** How many times the search is made when the ticket chosen is gone by the time it is written to. */
 export const SEARCH_ROUNDS = 2
 /** The search after a creation reads what was updated since the start of the run, less this much, for a clock that is not the forge's. */
@@ -116,13 +115,6 @@ interface State {
   /** The ticket this run created, and the last it wrote to: what a message about a stop says was done. */
   created: number | null
   written: number | null
-}
-
-interface Written {
-  ticket: FoundTicket
-  /** What this run meant to add, from the first merge. */
-  added: BodyAdded
-  wrote: boolean
 }
 
 /** The ticket a run was about to write to is no longer the ticket it chose: closed, gone, rewritten, or its author is no longer believed. */
@@ -196,17 +188,6 @@ const reasonOutcome = (reason: TicketReason): TicketOutcome => (FAILED.has(reaso
 const refusalOf = (reason: 'too-many-advisories' | 'too-large' | 'ambiguous-block'): RefusedReason => (reason === 'ambiguous-block' ? 'ambiguous-block' : 'ticket-full')
 
 const fromAdded = (added: BodyAdded): TicketAdded => ({ advisories: added.advisories, pullRequest: added.pullRequests.length > 0 })
-
-/** The lines of a body that a person wrote: those outside its generated block. */
-function personsLines(body: string): string[] {
-  const parsed = parseBody(body)
-  return parsed.lines.filter((line, index) => line.trim() !== '' && !parsed.blocks.some((block) => index >= block.begin && index <= block.end))
-}
-
-const linesOf = (body: string): Set<string> => new Set(body.split('\n').map((line) => line.replace(/\r$/, '')))
-
-/** Two bodies are the same text when they differ by nothing but the line endings and the white space at the end: a forge may store a body that way. */
-const sameBody = (a: string, b: string): boolean => a.replace(/\r\n/g, '\n').trimEnd() === b.replace(/\r\n/g, '\n').trimEnd()
 
 /** What a run does, from the verdict to the ticket. Never throws for what the ticket tool does: that is an outcome. */
 export async function fileBlocker(input: TicketInput, deps: TicketDeps): Promise<TicketAnswer> {
@@ -409,70 +390,34 @@ export async function fileBlocker(input: TicketInput, deps: TicketDeps): Promise
   }
 
   /**
-   * Read the ticket as it is now, merge into **that** body what is missing, write it, and read it back. A body is never merged from the copy a search
-   * returned, minutes ago: a person who typed in the meantime would lose it. The ticket is checked again before every write (open, believed, still listing
-   * an advisory of this run), and what is written is checked after it: a concurrent edit that landed over ours is merged again, on top of what the ticket
-   * holds then, and the text a person wrote that is gone after the write is named in a warning.
-   *
-   * What stays open: no ticket tool writes a body on the condition that it is still the one that was read, so a text saved by someone else between the read and
-   * the write is replaced. It is found out afterwards, from the history of the edits when the forge gives it (`warnLostEdits`), and named.
+   * What this run adds, written into the ticket as `write.ts` writes: the ticket is checked again before every write (open, believed, still listing an
+   * advisory of this run), and read back after it.
    */
-  async function writeInto(number: number, adding: BodyAddition): Promise<Written> {
-    let first: BodyAdded | null = null
-    let wrote = false
-    for (let attempt = 0; attempt < WRITE_ATTEMPTS; attempt++) {
-      const current = await board.read(number)
-      if (current === null || !current.open || !isMaintainerTicket(current) || listedBy(current).length === 0) throw new Gone(number)
-      // a member or a collaborator whose permission could not be read is no proof of write access: an association alone writes nothing, and closes nothing
-      if (!canWriteTicket(current)) throw new BoardError('search')
-      const merged = mergeBody(current.body, adding)
-      if (!merged.ok) throw new Refusal(refusalOf(merged.reason), number)
-      first ??= merged.added
-      if (!merged.changed) return { ticket: current, added: first, wrote }
-
-      await board.edit(number, merged.body)
-      wrote = true
-      state.written = number
-      let back = await board.read(number, { edits: true })
-      if (back === null) throw new BoardError('write')
+  function writeInto(number: number, adding: BodyAddition): Promise<Written<BodyAdded>> {
+    const stillThere = (back: FoundTicket): void => {
       if (!back.open) throw new Gone(number)
-      warnLostEdits(number, current, back, merged.body)
-      if (!holdsAddition(back.body, adding)) continue
-      // a concurrent edit that read the old body saves after ours: read once more after a moment
-      await deps.sleep(SETTLE_MS)
-      back = await board.read(number)
-      if (back === null) throw new BoardError('write')
-      if (!back.open) throw new Gone(number)
-      if (!holdsAddition(back.body, adding)) continue
-      const lines = linesOf(back.body)
-      if (personsLines(current.body).some((line) => !lines.has(line.replace(/\r$/, '')))) {
-        state.warnings.push(`Text that was in #${number} when this run read it is no longer in it: another edit saved over this one. Check the ticket.`)
-      }
-      return { ticket: back, added: first, wrote }
     }
-    throw new BoardError('write')
-  }
-
-  /**
-   * A write replaces the whole body with one made from the body read just before it, so a text saved by someone else after that read and before the write is
-   * gone. The forge keeps the history of the saves, each with the time of the save and the whole body it wrote. This run's own save is the one that wrote the
-   * body it wrote; any other save made from the time of the last change this run read (the forge's times are whole seconds, so the same second counts), whoever
-   * made it (a developer and their agent share one account, so the account says nothing), that wrote a line which is neither in the body this run read nor in
-   * the ticket now, is found out with one warning: the ticket and the time of the save, and where to look. No account and no text of it is printed. The
-   * first save of a ticket is recorded twice by the forge, the second entry holding the body it replaced with the time the ticket was created: that body is the
-   * one this run read, so it holds no line of someone else's. Nothing is said when the forge gives no history.
-   */
-  function warnLostEdits(number: number, read: FoundTicket, back: FoundTicket, written: string): void {
-    if (back.edits === null) return
-    const before = linesOf(read.body)
-    const after = linesOf(back.body)
-    const lost = back.edits
-      .filter((edit) => edit.at >= read.updatedAt && !sameBody(edit.diff, written))
-      .filter((edit) => [...linesOf(edit.diff)].some((line) => line.trim() !== '' && !before.has(line) && !after.has(line)))
-      .sort((a, b) => a.at - b.at)[0]
-    if (lost === undefined) return
-    state.warnings.push(
-      `A text saved in #${number} at ${new Date(lost.at).toISOString()}, after this run read the ticket and before it wrote, was replaced by this write: look at the edit history of the ticket to restore it.`
+    return writeTicket(
+      {
+        number,
+        accept(current) {
+          if (current === null || !current.open || !isMaintainerTicket(current) || listedBy(current).length === 0) throw new Gone(number)
+          // a member or a collaborator whose permission could not be read is no proof of write access: an association alone writes nothing, and closes nothing
+          if (!canWriteTicket(current)) throw new BoardError('search')
+          return current
+        },
+        merge(body) {
+          const merged = mergeBody(body, adding)
+          if (!merged.ok) throw new Refusal(refusalOf(merged.reason), number)
+          return { body: merged.body, changed: merged.changed, added: merged.added }
+        },
+        holds: (body) => holdsAddition(body, adding),
+        checkBack: stillThere,
+        saved() {
+          state.written = number
+        }
+      },
+      { board, sleep: deps.sleep, warnings: state.warnings }
     )
   }
 

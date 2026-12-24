@@ -29,9 +29,8 @@ Name a **task kind** from the routing grid, never a model or an agent type:
 
 ## Delegated ticket delivery
 
-The delivery of one ticket to one agent, from In progress to the end of AI Testing, once the `delegation:` line says `allowed` (the states and who records them are in the project instructions). A
-`native` host opens the worktree for its delegate (Claude Code's `isolation: "worktree"`); a `manual` one (`sf agents catalog --json`) opens it with git, as "Parallel implementation and Git worktrees"
-says, and hands the delegate its path; the delegate fills its dependencies there with `sf worktree deps`.
+The delivery of one ticket to one agent, from In progress to the end of AI Testing, once the `delegation:` line says `allowed` (the states and who records them are in the project instructions). The
+worktree is opened, and its dependencies installed, as "Parallel implementation and Git worktrees" says.
 
 The delivery task kind is sized to the work. The complexity profile declares it (`steps.execute.taskKind`):
 
@@ -55,8 +54,7 @@ The delivery task kind is sized to the work. The complexity profile declares it 
    the delegation consent. The session takes it from there: the Examine of a `complex` ticket, then the transition the AI Testing status document names. It runs `ready-pr <ticket>` and
    `draft-pr <ticket>` from the primary checkout, on the working branch, never in the agent's worktree: they find the ticket's one open pull request and check its head on origin (`--pr <number>` picks
    one of several).
-3. **One agent per ticket.** Several tickets may be in flight, each with its own agent and worktree. A request outside the running ticket becomes a ticket of its own, handed to its own agent.
-4. **Hand-backs.** A defect reported in review or testing, or the AI work the validation leaves (non-regression tests, follow-ups), goes back to the same ticket's agent in the same worktree, which
+3. **Hand-backs.** A defect reported in review or testing, or the AI work the validation leaves (non-regression tests, follow-ups), goes back to the same ticket's agent in the same worktree, which
    returns the ticket to AI Testing when the change calls for retesting. A `blocker=<ticket>`: [shared-blocker.md](shared-blocker.md).
 
 ## Measured delegations

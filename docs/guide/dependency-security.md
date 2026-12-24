@@ -150,7 +150,9 @@ development; one only reached from a workspace under a `documentation` directory
 classify.
 
 A finding that blocks is not always the pull request's doing: an advisory published overnight turns the scan red on every open pull request. `sf security classify` reads the report of the failing run
-and the pull request's diff, and says which blocking advisories the pull request brings and which are a shared blocker (see [`sf security classify`](/cli/sf-security#sf-security-classify)).
+and the pull request's diff, and says which blocking advisories the pull request brings and which are a shared blocker (see [`sf security classify`](/cli/sf-security#sf-security-classify)). A shared
+blocker is filed once ([`sf security ticket`](/cli/sf-security#sf-security-ticket)) and fixed in one pull request, and [`sf security unblock`](/cli/sf-security#sf-security-unblock) says which pull
+requests its merge unblocks, then checks each of them with a run that holds the fix.
 
 ## Exit codes and statuses
 
