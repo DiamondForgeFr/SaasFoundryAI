@@ -1,7 +1,8 @@
 # Banc de rejeu des modèles
 
-Un outil de mainteneur qui mesure quel modèle livre le mieux un ticket, sur de vrais tickets que ce dépôt a déjà corrigés. Il apporte des preuves à la grille de routage (ticket #934) ; il ne la
-modifie jamais. Il vit dans `tests/bench/`, se lance avec `npm run bench` et n'est **jamais livré** dans le paquet npm (cette page l'est : c'est de la documentation).
+Un outil de mainteneur qui mesure quel modèle livre le mieux un ticket, sur de vrais tickets que ce dépôt a déjà corrigés (ticket #934). La grille de routage livrée repose sur des benchmarks publics,
+pas sur ce banc (décision du 2026-12-24, #1520) : le banc donne une seconde lecture, sur les tickets de ce dépôt, et ne modifie jamais la grille. Il vit dans `tests/bench/`, se lance avec
+`npm run bench` et n'est **jamais livré** dans le paquet npm (cette page l'est : c'est de la documentation).
 
 ## Ce qu'il mesure
 
@@ -71,13 +72,13 @@ Le plan par défaut compte quatre candidats, un seul niveau d'effort chacun, sur
 | ------------------------ | ----------------------------------- | --------------- |
 | `claude-opus-5-5@medium` | la référence : le palier fix actuel | 2,50 $          |
 | `claude-opus-5-6@medium` | son successeur                      | 2,50 $          |
-| `claude-sonnet-5-6@high` | un successeur du palier build       | 1,50 $          |
+| `claude-sonnet-5-6@high` | la famille des types d'exécution    | 1,50 $          |
 | `claude-haiku-5-5@high`  | le moins cher                       | 0,75 $          |
 
-Le palier build de la grille est aujourd'hui `claude-sonnet-5-5` à `xhigh` (`sf-build`) : `claude-sonnet-5-6@high` est un candidat pour le remplacer, pas le modèle qui construit maintenant. Cela fait
-48 runs, et cette page ne donne pas de coût par run : elle n'en a aucun à donner. **Le coût d'un run est inconnu tant qu'un pilote ne l'a pas mesuré**, et le plan entier coûte très probablement plus
-que le plafond de 40 $ (les plafonds seuls font 87 $). L'ordre est donc une tâche sur chaque candidat avant la tâche suivante : quand le budget arrête le banc, les lignes qui existent sont complètes
-et se comparent.
+Le palier build de la grille est aujourd'hui `opus` en effort low (`sf-build`), que ce plan n'exécute pas ; quand le plan a été tracé, c'était `claude-sonnet-5-5` en `xhigh`. `claude-sonnet-5-6@high`
+lit ce que la famille d'exécution ferait sur les tâches de construction. Cela fait 48 runs, et cette page ne donne pas de coût par run : elle n'en a aucun à donner. **Le coût d'un run est inconnu tant
+qu'un pilote ne l'a pas mesuré**, et le plan entier coûte très probablement plus que le plafond de 40 $ (les plafonds seuls font 87 $). L'ordre est donc une tâche sur chaque candidat avant la tâche
+suivante : quand le budget arrête le banc, les lignes qui existent sont complètes et se comparent.
 
 `plan` dit combien de tâches complètes le budget est **sûr** de payer : il rejoue la barrière du lanceur sur le plan, chaque run (la sonde d'abord) coûtant exactement son plafond, soit le plus qu'un
 run puisse être facturé. Chaque run exige que son plafond plus la réserve de 25 % (la valeur par défaut de `--reserve`) soient libres ; avec `--budget 40` et les plafonds ci-dessus, la réponse est

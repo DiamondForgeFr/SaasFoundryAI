@@ -18,7 +18,7 @@ import { newerListedVersion } from '../harness/model-prices'
 import { readProjectRouting } from '../harness/project-routing'
 import { declaredVersionKey, familyOf, isFamilyAlias } from '../harness/model-versions'
 import { isRoutingProvider, ROUTING_GRID_VERSION, shipsFamilyAliases, type RoutingOverrides } from '../harness/routing-grid'
-import { emptyLocalRouting, listLocalAdjustments, listLocalHolds, readLocalRouting, replacedCandidates } from '../harness/routing-local'
+import { appliedMove, emptyLocalRouting, listLocalAdjustments, listLocalHolds, readLocalRouting } from '../harness/routing-local'
 import { pricingOf } from '../harness/routing-runtime'
 import { estimatedPrices, notEstimatedPrices, versionlessRuns, type EstimatedPrice, type NotEstimatedPrice } from '../harness/routing-versions'
 import { type LocalCiGateResult, resolveLocalCiGate } from '../local-ci-gate'
@@ -562,15 +562,12 @@ async function collectRouting(
       tierAgents: tiers.tierAgents,
       ...(tiers.issue ? { tierAgentsIssue: tiers.issue } : {}),
       adjustment: harness.routing?.adjust?.enabled === false ? 'off' : 'on',
-      adjustments: listLocalAdjustments(local).map(({ kind, provider, adjustment }) => ({
-        kind,
-        provider,
-        tier: adjustment.tier,
-        from: adjustment.from,
-        action: adjustment.action,
-        at: adjustment.at,
-        ...(replacedCandidates(adjustment, provider, harness.routing).length ? { lapsed: true } : {})
-      })),
+      // The move that applies, then the one in force when it lapsed: an earlier move can apply in its place
+      adjustments: listLocalAdjustments(local).flatMap(({ kind, provider, adjustment }) => {
+        const said = (move: typeof adjustment) => ({ kind, provider, tier: move.tier, from: move.from, action: move.action, at: move.at })
+        const applied = appliedMove(local, kind, provider, harness.routing)
+        return [...(applied ? [said(applied)] : []), ...(applied === adjustment ? [] : [{ ...said(adjustment), lapsed: true }])]
+      }),
       holds: listLocalHolds(local).map(({ kind, provider, hold }) => ({ kind, provider, reason: hold.reason, since: hold.since })),
       // The CLI each hook reaches is compared with the version that last updated the project (#1228).
       capture: await Promise.all(harnessAgents(harness.agents).map(async (agent) => ({ agent, ...(await captureStanding(projectRoot, agent, probe, manifest.version)) }))),

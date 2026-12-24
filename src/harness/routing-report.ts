@@ -5,7 +5,17 @@ import { describeEstimate, type PriceEstimate } from './model-prices'
 import type { AdjustPolicy } from './routing-adjust-config'
 import { featureCosts, formatCost, HOLD_TEXT, ladderRungs, nearestRank, windowStats, type HoldReason, type WindowStats } from './routing-adjust'
 import { resolveRoute, resolveTierCandidate, ROUTING_PROVIDERS, TASK_KINDS, tierRank, type RoutingProvider, type TaskKind } from './routing-grid'
-import { autoKindsFor, describeReplaced, listLocalAdjustments, listLocalHolds, replacedCandidates, staleTierAgentPaths, type LocalAdjustment, type ReplacedCandidate } from './routing-local'
+import {
+  appliedMove,
+  autoKindsFor,
+  describeReplaced,
+  listLocalAdjustments,
+  listLocalHolds,
+  replacedCandidates,
+  staleTierAgentPaths,
+  type LocalAdjustment,
+  type ReplacedCandidate
+} from './routing-local'
 import type { RoutingState } from './routing-runtime'
 import { notBefore, runCandidateId, runVersion, versionResolverOf, type Takeover, type VersionResolver } from './routing-versions'
 import { ExactRational } from '../execution/exact-cost'
@@ -204,6 +214,8 @@ export interface RoutingReport {
     estimatedCosts: PriceEstimate[]
     /** The tiers that run other candidates than when the move was made: the move has lapsed and is not applied; absent for a move that holds. */
     lapsed?: ReplacedCandidate[]
+    /** For a lapsed move, the tier of the earlier move of the kind that applies instead; absent when none does. */
+    fallback?: string
   }[]
   /** Kinds the adjustment looked at and left where they are, with the reason, since when. */
   holds: { kind: TaskKind; provider: RoutingProvider; reason: string; text: string; since: string }[]
@@ -540,6 +552,7 @@ export async function buildRoutingReport(state: RoutingState, now: Date = new Da
     tickets: { byComplexity: complexityRows(tickets), perTicket },
     localAdjustments: listLocalAdjustments(state.local).map(({ kind, provider, adjustment }) => {
       const lapsed = replacedCandidates(adjustment, provider, state.project.routing)
+      const fallback = lapsed.length ? appliedMove(state.local, kind, provider, state.project.routing)?.tier : undefined
       return {
         kind,
         provider,
@@ -550,7 +563,8 @@ export async function buildRoutingReport(state: RoutingState, now: Date = new Da
         rule: adjustment.evidence.rule,
         expectedFeatureCost: { from: adjustment.evidence.expectedFeatureCost?.from ?? null, to: adjustment.evidence.expectedFeatureCost?.to ?? null },
         estimatedCosts: adjustment.evidence.estimatedCosts ?? [],
-        ...(lapsed.length ? { lapsed } : {})
+        ...(lapsed.length ? { lapsed } : {}),
+        ...(fallback ? { fallback } : {})
       }
     }),
     holds: listLocalHolds(state.local).map(({ kind, provider, hold }) => ({ kind, provider, reason: hold.reason, text: HOLD_TEXT[hold.reason as HoldReason] ?? hold.reason, since: hold.since })),
@@ -680,7 +694,7 @@ export function renderRoutingReport(report: RoutingReport): string {
     lines.push('Local adjustments, not promoted (sf agents routing promote to share one, sf agents routing reset <kind> to undo it)')
     for (const entry of report.localAdjustments)
       lines.push(
-        `  ${entry.kind} (${entry.provider}): ${entry.from} → ${entry.tier}, ${entry.action} on ${entry.at.slice(0, 10)}. ${entry.rule}.${entry.estimatedCosts.length ? ` Its expected costs stand on an estimated price (${entry.estimatedCosts.map(describeEstimate).join('; ')}).` : ''}${entry.lapsed ? ` Lapsed, not applied: ${describeReplaced(entry.lapsed)}.` : ''}`
+        `  ${entry.kind} (${entry.provider}): ${entry.from} → ${entry.tier}, ${entry.action} on ${entry.at.slice(0, 10)}. ${entry.rule}.${entry.estimatedCosts.length ? ` Its expected costs stand on an estimated price (${entry.estimatedCosts.map(describeEstimate).join('; ')}).` : ''}${entry.lapsed ? ` Lapsed, not applied: ${describeReplaced(entry.lapsed)}${entry.fallback ? `; the earlier move to ${entry.fallback} applies` : ''}.` : ''}`
       )
     if (report.staleTierAgents.length)
       lines.push(

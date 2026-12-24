@@ -337,15 +337,16 @@ candidat sur ce type avec un coût. Certains types excluent aussi les candidats 
 
 Le développeur peut choisir une graine que la règle ci-dessus ne donnerait pas, et la note de son entrée dit pourquoi. La répartition Claude Code livrée aujourd'hui repose sur
 [CursorBench 4.1](https://cursor.com/cursorbench), lu le 2026-12-24, pour les types dont il parle : les fonctionnalités et les tests sur `opus` en effort low, qui fait mieux que Sonnet en xhigh pour
-moins cher, et les petites modifications sur `sonnet` en effort medium, loin devant Haiku, ce qui est le choix du développeur bien qu'il soit à 7,8 points sous le meilleur candidat. CursorBench
-exécute des tâches sur plusieurs fichiers dans le harnais de Cursor, ne donne ni nombre de tâches ni marge d'erreur, et dit que de petits écarts peuvent ne rien signifier. Il ne mesure ni le travail
-au terminal, ni la revue, ni la planification, ni l'exploration, ni la prose.
+moins cher, et les petites modifications sur `sonnet` en effort medium, loin devant Haiku, ce qui est le choix du développeur bien qu'il soit à 7,8 points sous Opus 5.6 en low. CursorBench n'a aucune
+tâche de modification ciblée ni d'écriture de tests : pour ces deux types, le chiffre est celui de tâches de code en général, pris comme une approximation, et la source de l'entrée le dit. La page ne
+donne ni nombre de tâches ni marge d'erreur, et dit que de petits écarts peuvent ne rien signifier. Elle ne mesure ni le travail au terminal, ni la revue, ni la planification, ni l'exploration, ni la
+prose.
 
 Le rôle d'un type de tâche nomme une famille : `opus` pour `planning` et `review`, `sonnet` pour `scoped-edit`, `multi-file-feature` et `tests`. Dans la grille livrée, un type ne quitte la famille de
 son rôle qu'avec une entrée `measured` de ce type sur une version de la famille qu'il exécute (`measuredOn`), comme les fonctionnalités et les tests.
 
 ```text
-scoped-edit → edit (shipped) claude-code: sonnet, effort medium — measured on claude-sonnet-5-6: CursorBench 4.1 (multi-file tasks), score 51.1, $0.92 per task
+scoped-edit → edit (shipped) claude-code: sonnet, effort medium — measured on claude-sonnet-5-6: CursorBench 4.1 (general coding tasks, an approximation), score 51.1, $0.92 per task
 ```
 
 Un projet surcharge la grille dans `.saasfoundry.json` :
@@ -1005,11 +1006,17 @@ fait tourner qu'un candidat, donc le précédent ne peut pas rester routé. Une 
 candidat modifié.
 
 **Un déplacement devient caduc quand ses paliers changent.** Un déplacement enregistre le candidat du palier qu'il a quitté et de celui qu'il a rejoint. Lorsqu'une release ou le projet donne un autre
-candidat à l'un de ces paliers, le déplacement n'est plus appliqué : le type tourne sur le palier que le projet ou la grille lui donne, et ce que ce candidat fait est mesuré à partir de là. Une
-version plus récente de la même famille au même effort est le même candidat. La route le dit
-(`; the move to build of 2026-11-11 lapsed (edit ran claude-haiku-5-5/high then and runs sonnet/medium now; …)`, `lapsed` avec ses paliers `replaced` dans le JSON), le rapport et `sf status` le disent
-aussi, `promote` le laisse de côté, et `sf agents routing reset <kind>` l'efface. La couche locale n'est pas réécrite : un worktree du clone qui a encore les anciens paliers continue d'appliquer le
-déplacement.
+candidat à l'un de ces paliers, le déplacement n'est plus appliqué. Le type revient à son dernier déplacement antérieur dont les paliers exécutent toujours les mêmes candidats (lu dans le journal de
+la couche locale, sans remonter au-delà d'un reset, d'une promotion ou d'un retour au palier livré), et sinon tourne sur le palier que le projet ou la grille lui donne ; ce qui y tourne est mesuré à
+partir de là. Une version plus récente de la même famille au même effort est le même candidat, et une version que le tableau de prix ne liste pas compte pour la famille que son palier nomme, sauf si
+son nom est clairement d'une autre. La route le dit (`; the move to build of 2026-11-11 lapsed (edit ran claude-haiku-5-5/high then and runs sonnet/medium now; …)`, `lapsed` avec ses paliers
+`replaced` dans le JSON), et le rapport (`fallback` nomme le palier du déplacement antérieur qui s'applique) et `sf status` le disent aussi. `promote` ne partage que ce qui s'applique, et quand le
+déplacement d'un agent de code est caduc alors que celui d'un autre tient, il demande `--provider`, car une surcharge partagée vaut pour tous les agents. `sf agents routing reset <kind>` efface les
+déplacements du type ; en effacer un qui ne routait plus rien conserve les preuves réunies depuis. La couche locale n'est pas réécrite quand un déplacement devient caduc : un worktree du clone qui a
+encore les anciens paliers continue de l'appliquer.
+
+Un CLI plus ancien qui partage le clone ignore qu'un déplacement peut devenir caduc : il l'applique par le nom de son palier. À chaque évaluation du routage, il enregistre aussi ses propres candidats
+dans la mémoire de l'échelle : ce CLI voit alors les siens comme nouveaux et peut en essayer d'abord un plus fort, dans la part d'essai.
 
 **La version en service.** Pour un palier qui nomme une famille, la version en service se lit dans le registre seul, pour chaque agent de code, famille et effort. Ce n'est pas la version de la
 dernière exécution, et le nombre d'exécutions qu'il faut pour en changer est une constante du CLI, pas un champ du manifeste : il ne dépend pas de `adjust.window`.
@@ -1076,7 +1083,8 @@ sf agents routing reset multi-file-feature        # annule les déplacements aut
 `promote` écrit le palier dans `modules.harness.routing.kinds` par le même remplacement atomique, qui détecte les modifications, que `sf agents enable`, retire l'entrée locale et la journalise. Une
 surcharge partagée couvre tous les agents : deux déplacements qui diffèrent demandent `--provider`. Un type que le manifeste surcharge déjà est ignoré : le choix du développeur l'emporte. Relisez le
 changement, lancez `sf agents refresh --scope shared` pour régénérer les agents de palier et commitez les deux. `reset` remet le type sur le routage partagé ou sur la grille et rouvre ses preuves,
-pour que les mêmes exécutions ne le déplacent pas de nouveau à la prochaine capture ; une surcharge partagée n'est pas modifiée.
+pour que les mêmes exécutions ne le déplacent pas de nouveau à la prochaine capture (un déplacement caduc qui ne routait plus rien est effacé sans les rouvrir) ; une surcharge partagée n'est pas
+modifiée.
 
 ### Le rapport
 

@@ -1,7 +1,8 @@
 # Model replay bench
 
-A maintainer tool that measures which model delivers a ticket best, on real tickets this repository has already fixed. It feeds the routing grid with evidence (ticket #934); it never changes the grid.
-It lives in `tests/bench/`, runs with `npm run bench` and is **never shipped** in the npm package (this page is: it is documentation).
+A maintainer tool that measures which model delivers a ticket best, on real tickets this repository has already fixed (ticket #934). The shipped routing grid rests on public benchmarks, not on this
+bench (decision of 2026-12-24, #1520): the bench gives a second reading on this repository's own tickets, and never changes the grid. It lives in `tests/bench/`, runs with `npm run bench` and is
+**never shipped** in the npm package (this page is: it is documentation).
 
 ## What it measures
 
@@ -66,12 +67,13 @@ The default plan is four candidates, one effort each, on all twelve tickets (eig
 | ------------------------ | ------------------------------- | ----------- |
 | `claude-opus-5-5@medium` | the reference: today's fix tier | $2.50       |
 | `claude-opus-5-6@medium` | its successor                   | $2.50       |
-| `claude-sonnet-5-6@high` | a successor of the build tier   | $1.50       |
+| `claude-sonnet-5-6@high` | the family of executing kinds   | $1.50       |
 | `claude-haiku-5-5@high`  | the cheapest                    | $0.75       |
 
-The build tier of the grid today is `claude-sonnet-5-5` at `xhigh` (`sf-build`): `claude-sonnet-5-6@high` is a candidate to replace it, not the model that builds now. That is 48 runs, and the page
-does not quote a cost per run: it has none to quote. **The cost of a run is unknown until a pilot has measured it**, and the whole plan very likely costs more than the $40 ceiling (the caps alone add
-up to $87). So the order is one task on every candidate before the next task: when the budget ends the bench, the rows that exist are complete and compare.
+The build tier of the grid today is `opus` at low effort (`sf-build`), which this plan does not run; when the plan was drawn it was `claude-sonnet-5-5` at `xhigh`. `claude-sonnet-5-6@high` reads how
+the executing family would do on build work. That is 48 runs, and the page does not quote a cost per run: it has none to quote. **The cost of a run is unknown until a pilot has measured it**, and the
+whole plan very likely costs more than the $40 ceiling (the caps alone add up to $87). So the order is one task on every candidate before the next task: when the budget ends the bench, the rows that
+exist are complete and compare.
 
 `plan` says how many complete tasks the budget is **sure** to pay: it replays the gate of the runner on the plan with every run (the probe first) costing exactly its cap, which is the most a run is
 charged. Each run needs its cap plus the 25 % reserve free (the default of `--reserve`), so with `--budget 40` and the caps above the answer is **5 complete tasks of 12** (five rows of $7.25 and one

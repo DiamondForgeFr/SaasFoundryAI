@@ -20,7 +20,8 @@ import { routingSummary } from '../../../status/render'
  * #1524 recorded it again on purpose: every tier agent of both hosts gained one instruction line, the one on a shared blocker. Nothing else moved.
  *
  * #1520 recorded it again on purpose: the shipped Claude Code allocation changed (the edit, build and terminal tiers, and the evidence of the
- * kinds they serve), so the Claude Code routes and tier agents moved. The Codex routes and tier agents are the bytes they were.
+ * kinds they serve), so the Claude Code routes and tier agents moved. No Codex candidate and no Codex tier agent moved: in its half of the file
+ * only the wording of one evidence note did (`multi-file-feature`).
  */
 const GOLDEN = join(__dirname, 'fixtures', 'provider-capabilities', 'claude-code-and-codex.json')
 

@@ -75,6 +75,14 @@ describe('the shipped allocation and the role of each kind (FR-AEX-020, #1520)',
     ])
   })
 
+  // The source has no task of these two kinds: their figure is a general one, and every place that shows the source says so
+  it('names a figure an approximation where the source has no task of the kind, and the rule says it', () => {
+    const source = (kind: TaskKind) => resolveRoute(kind, 'claude-code').evidence!.source
+    expect([source('scoped-edit'), source('tests')]).toEqual(Array(2).fill('CursorBench 4.1 (general coding tasks, an approximation)'))
+    expect(source('multi-file-feature')).toBe('CursorBench 4.1 (multi-file tasks)')
+    expect(grid.rule).toContain('the figure is one of general coding tasks, used as an approximation')
+  })
+
   it('lets a measured Claude Code figure speak only for the family its kind runs', () => {
     const measured = TASK_KINDS.filter((kind) => resolveRoute(kind, 'claude-code').evidence!.status === 'measured')
     expect(measured.filter((kind) => !speaksFor(grid as Fixture, kind))).toEqual([])

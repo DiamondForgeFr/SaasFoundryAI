@@ -120,7 +120,12 @@ export async function routingReset(kind: string | undefined, options: RoutingRes
       process.stdout.write(JSON.stringify({ resetVersion: 1, ...result }, null, 2) + '\n')
       return
     }
-    for (const entry of result.reset) process.stdout.write(`Reset ${result.kind} (${entry.provider}): ${entry.from} → ${entry.restoredTo}. The evidence starts over from now.\n`)
+    for (const entry of result.reset)
+      process.stdout.write(
+        entry.lapsed
+          ? `Reset ${result.kind} (${entry.provider}): cleared the lapsed move to ${entry.from}; what was measured since still counts.\n`
+          : `Reset ${result.kind} (${entry.provider}): ${entry.from} → ${entry.restoredTo}. The evidence starts over from now.\n`
+      )
     if (!result.reset.length) process.stdout.write(`There is no automatic move of ${result.kind} to undo.\n`)
     if (result.sharedOverride) process.stdout.write(`modules.harness.routing pins ${result.kind} to ${result.sharedOverride}: that is the developer's choice, a reset never changes it.\n`)
   })

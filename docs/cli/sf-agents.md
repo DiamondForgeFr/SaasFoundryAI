@@ -314,14 +314,15 @@ with a cost. Some kinds also exclude candidates whose scores collapse there, suc
 
 The developer can decide a seed that the rule above would not give, and the note of its entry says why. The Claude Code allocation shipped now rests on
 [CursorBench 4.1](https://cursor.com/cursorbench), read on 2026-12-24, for the kinds it speaks to: features and tests on `opus` at low effort, which scores above Sonnet at xhigh for less, and small
-edits on `sonnet` at medium effort, far above Haiku, which is the developer's choice although it is 7.8 points under the best candidate. CursorBench runs multi-file tasks in Cursor's own harness,
-gives no task count and no margin of error, and says that small differences may not be meaningful. It does not measure terminal work, review, planning, exploration or prose.
+edits on `sonnet` at medium effort, far above Haiku, which is the developer's choice although it is 7.8 points under Opus 5.6 low. CursorBench has no scoped-edit or test-writing task, so for those two
+kinds the figure is one of general coding tasks, used as an approximation, and the source of the entry says so. The page gives no task count and no margin of error, and says that small differences may
+not be meaningful. It does not measure terminal work, review, planning, exploration or prose.
 
 The role of a kind names a family: `opus` for `planning` and `review`, `sonnet` for `scoped-edit`, `multi-file-feature` and `tests`. In the shipped grid a kind leaves the family of its role only with
 a `measured` entry of that kind on a version of the family it runs (`measuredOn`), as features and tests do.
 
 ```text
-scoped-edit → edit (shipped) claude-code: sonnet, effort medium — measured on claude-sonnet-5-6: CursorBench 4.1 (multi-file tasks), score 51.1, $0.92 per task
+scoped-edit → edit (shipped) claude-code: sonnet, effort medium — measured on claude-sonnet-5-6: CursorBench 4.1 (general coding tasks, an approximation), score 51.1, $0.92 per task
 ```
 
 A project overrides the grid in `.saasfoundry.json`:
@@ -934,10 +935,16 @@ expected-cost rule, which then accepts it. A candidate that replaces another **u
 routed. A grid update keeps the measured history of every unchanged candidate and starts a fresh window only for a changed one.
 
 **A move lapses when its tiers change.** A move records the candidate of the tier it left and of the tier it went to. When a release or the project gives one of those tiers another candidate, the move
-is not applied: the kind runs on the tier the project or the grid gives it, and what that candidate does is measured from then on. A later version of the same family at the same effort is the same
-candidate. The route says so (`; the move to build of 2026-11-11 lapsed (edit ran claude-haiku-5-5/high then and runs sonnet/medium now; …)`, `lapsed` with its `replaced` tiers in the JSON), the
-report and `sf status` say it too, `promote` skips it, and `sf agents routing reset <kind>` clears it. The local layer is not rewritten, so a worktree of the clone that still has the former tiers
-keeps applying the move.
+is not applied. The kind falls back to its last earlier move whose tiers still run what they ran (read from the log of the local layer, not past a reset, a promotion or a move back to the shipped
+tier), and otherwise runs on the tier the project or the grid gives it; what runs there is measured from then on. A later version of the same family at the same effort is the same candidate, and a
+version the price table does not list counts as the family its tier names unless its name is plainly of another. The route says so
+(`; the move to build of 2026-11-11 lapsed (edit ran claude-haiku-5-5/high then and runs sonnet/medium now; …)`, `lapsed` with its `replaced` tiers in the JSON), and the report (`fallback` names the
+tier of the earlier move that applies) and `sf status` say it too. `promote` shares only what applies, and when the move of one coding agent lapsed while another's holds it asks for `--provider`,
+because a shared override covers every agent. `sf agents routing reset <kind>` clears the moves of the kind; clearing one that routed nothing keeps the evidence gathered since. The local layer is not
+rewritten when a move lapses, so a worktree of the clone that still has the former tiers keeps applying it.
+
+An older CLI sharing the clone does not know that a move can lapse: it applies it by its tier name. Each time it evaluates the routing it also records its own candidates in the ladder memory, so this
+CLI then sees its candidates as new and may try a stronger one first, within the trial share.
 
 **The version in use.** For a tier that names a family, the version in use is read from the ledger alone, for each coding agent, family and effort. It is not the version of the latest run, and the
 number of runs it takes to change is a constant of the CLI, not a field of the manifest: it does not depend on `adjust.window`.
@@ -995,8 +1002,8 @@ sf agents routing reset multi-file-feature        # undo the automatic moves of 
 
 `promote` writes the tier to `modules.harness.routing.kinds` through the same atomic, edit-detecting replacement as `sf agents enable`, drops the local entry and logs it. A shared override covers
 every agent, so two moves that differ need `--provider`. A kind the manifest already overrides is skipped: the developer's choice wins. Review the change, run `sf agents refresh --scope shared` to
-regenerate the tier agents and commit both. `reset` returns the kind to the shared routing or the grid and restarts its evidence, so the same runs do not move it again at the next capture; a shared
-override is not changed.
+regenerate the tier agents and commit both. `reset` returns the kind to the shared routing or the grid and restarts its evidence, so the same runs do not move it again at the next capture (a lapsed
+move that routed nothing is cleared without restarting it); a shared override is not changed.
 
 ### The report
 

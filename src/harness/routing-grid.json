@@ -1,7 +1,7 @@
 {
   "gridVersion": 1,
   "updated": "2026-12-24",
-  "rule": "A seed is the cheapest candidate within 5 points of the best measured score at no more than half its cost per task (NFR-AEX-004), compared within one source, unless the developer decided otherwise: the note of the entry then says why. A Claude Code candidate names a family alias (opus, sonnet, haiku), which Claude Code resolves to a version of that family (normally the latest one, the session's own version when it is of the same family) and each measured entry says the version it was measured on; Codex and Kimi Code candidates name a model. The role families are opus for planning and review, sonnet for scoped-edit, multi-file-feature and tests (FR-AEX-020): a kind leaves the family of its role only with a measured entry of that kind, on a version of the family it runs.",
+  "rule": "A seed is the cheapest candidate within 5 points of the best measured score at no more than half its cost per task (NFR-AEX-004), compared within one source, unless the developer decided otherwise: the note of the entry then says why. A Claude Code candidate names a family alias (opus, sonnet, haiku), which Claude Code resolves to a version of that family (normally the latest one, the session's own version when it is of the same family) and each measured entry says the version it was measured on; Codex and Kimi Code candidates name a model. The role families are opus for planning and review, sonnet for scoped-edit, multi-file-feature and tests (FR-AEX-020): a kind leaves the family of its role only with a measured entry of that kind, on a version of the family it runs. Where the source of an entry has no task of its kind (scoped-edit and tests on CursorBench), the figure is one of general coding tasks, used as an approximation, and the source says so.",
   "tiers": {
     "light": {
       "claude-code": { "model": "haiku", "effort": "medium" },
@@ -74,12 +74,12 @@
       "evidence": {
         "claude-code": {
           "status": "measured",
-          "source": "CursorBench 4.1 (multi-file tasks)",
+          "source": "CursorBench 4.1 (general coding tasks, an approximation)",
           "url": "https://cursor.com/cursorbench",
           "date": "2026-12-24",
           "score": 51.1,
           "costPerTaskUsd": "0.92",
-          "note": "The developer's decision: far above Haiku 5.5 (high 37.5 at $0.31, xhigh 45.2 at $0.56), and 7.8 points under Opus 5.6 low (58.9, $2.27) for less than half its cost. CursorBench runs multi-file tasks, larger than a scoped edit, in Cursor's own harness; it gives no task count and no margin of error, and says small differences may not be meaningful.",
+          "note": "The developer's decision: far above Haiku 5.5 (high 37.5 at $0.31, xhigh 45.2 at $0.56), and 7.8 points under Opus 5.6 low (58.9, $2.27) for less than half its cost. CursorBench has no scoped-edit task: its multi-file tasks are larger than one. It gives no task count and no margin of error, and says small differences may not be meaningful.",
           "measuredOn": "claude-sonnet-5-6"
         },
         "codex": {
@@ -150,7 +150,7 @@
           "date": "2026-12-24",
           "score": 58.9,
           "costPerTaskUsd": "2.27",
-          "note": "Opus 5.6 at low effort scores above Sonnet 5.6 xhigh (57.0, $2.57) for less. CursorBench runs multi-file tasks from real Cursor sessions, in Cursor's own harness; it gives no task count and no margin of error, and says small differences may not be meaningful.",
+          "note": "Opus 5.6 at low effort scores above Sonnet 5.6 xhigh (57.0, $2.57) for less. CursorBench runs multi-file tasks from real Cursor sessions; it gives no task count and no margin of error, and says small differences may not be meaningful.",
           "measuredOn": "claude-opus-5-6"
         },
         "codex": {
@@ -160,7 +160,7 @@
           "date": "2026-10-09",
           "score": 50.2,
           "costPerTaskUsd": "0.36",
-          "note": "CursorBench has no OpenAI row for these models; FrontierCode is the proxy."
+          "note": "The shipped Codex pin was not changed by the CursorBench reading of 2026-12-24; FrontierCode stays the proxy."
         },
         "kimi": {
           "status": "provisional",
@@ -179,12 +179,12 @@
       "evidence": {
         "claude-code": {
           "status": "measured",
-          "source": "CursorBench 4.1 (multi-file tasks)",
+          "source": "CursorBench 4.1 (general coding tasks, an approximation)",
           "url": "https://cursor.com/cursorbench",
           "date": "2026-12-24",
           "score": 58.9,
           "costPerTaskUsd": "2.27",
-          "note": "CursorBench has no test-writing task of its own: tests follow multi-file features on its multi-file measurement of Opus 5.6 at low effort, above Sonnet 5.6 xhigh (57.0, $2.57) for less. Cursor's own harness, no task count and no margin of error: small differences may not be meaningful.",
+          "note": "CursorBench has no test-writing task: tests follow multi-file features on its measurement of Opus 5.6 at low effort, above Sonnet 5.6 xhigh (57.0, $2.57) for less. It gives no task count and no margin of error: small differences may not be meaningful.",
           "measuredOn": "claude-opus-5-6"
         },
         "codex": {

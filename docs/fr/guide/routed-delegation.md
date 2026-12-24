@@ -34,9 +34,9 @@ d'une version plus récente. Ce que l'alias donne, sur l'API d'Anthropic et chez
 **D'où vient la répartition.** La répartition livrée pour Claude Code repose sur des benchmarks publics, et chaque route dit lequel et sur quelle version, ou que son entrée est `provisional`. Sur
 [CursorBench 4.1](https://cursor.com/cursorbench), lu le 2026-12-24, Opus 5.6 en effort low fait mieux que Sonnet 5.6 en xhigh pour moins cher (58,9 à 2,27 $ la tâche, contre 57,0 à 2,57 $) : les
 fonctionnalités et les tests tournent donc sur `opus` en effort low. Sonnet 5.6 en effort medium (51,1, 0,92 $) est loin devant Haiku 5.5 (37,5 en effort high) : les petites modifications tournent
-dessus, bien qu'il soit à 7,8 points sous le meilleur candidat ; c'est le choix du développeur. CursorBench exécute des tâches sur plusieurs fichiers dans le harnais de Cursor, ne donne ni nombre de
-tâches ni marge d'erreur, et dit que de petits écarts peuvent ne rien signifier. Il ne mesure ni le travail au terminal, ni la revue, ni la planification, ni l'exploration, ni la prose : ces types
-gardent leur propre preuve ou sont provisoires.
+dessus, bien qu'il soit à 7,8 points sous Opus 5.6 en low ; c'est le choix du développeur. CursorBench n'a aucune tâche de modification ciblée ni d'écriture de tests : pour ces deux types, son chiffre
+est celui de tâches de code en général, pris comme une approximation. Il ne donne ni nombre de tâches ni marge d'erreur, et dit que de petits écarts peuvent ne rien signifier. Il ne mesure ni le
+travail au terminal, ni la revue, ni la planification, ni l'exploration, ni la prose : ces types gardent leur propre preuve ou sont provisoires.
 
 Le rôle d'un type de tâche nomme toujours une famille : `opus` pour `planning` et `review`, `sonnet` pour `scoped-edit`, `multi-file-feature` et `tests`. Dans la grille livrée, un type ne quitte la
 famille de son rôle qu'avec une entrée mesurée de ce type, sur une version de la famille qu'il exécute, ce qu'ont les fonctionnalités et les tests.
@@ -236,13 +236,19 @@ La grille est un a priori. Les exécutions du projet la corrigent, dans des born
   souvent en maintien ; le rapport montre les deux versions avec leurs échecs. Et les échecs d'une version antérieurs à son départ ne comptent pas quand elle revient. Un palier qui fixe un modèle
   n'est pas concerné. Passer un palier d'un modèle fixé à sa famille ne change rien : les exécutions déjà enregistrées restent celles de cette version, aucun essai ni aucune adoption n'en résulte.
 
-La répartition ci-dessus est celle de la grille livrée. L'ajustement travaille toujours sur les résultats de ce clone : il peut donc essayer Haiku sur une fonctionnalité, ou Sonnet sur une revue, dans
-la même part et selon les mêmes règles.
+La répartition ci-dessus est celle de la grille livrée. L'ajustement travaille toujours sur les résultats de ce clone : il peut donc essayer Sonnet sur une fonctionnalité, ou Haiku sur une
+modification ciblée, dans la même part et selon les mêmes règles. Sur CursorBench, Opus 5.6 en effort medium ne fait pas mieux qu'en low (58,6 contre 58,9) : la première montée d'une fonctionnalité
+relève l'effort sans gain mesuré.
 
 Un déplacement est un fait sur deux candidats, celui qu'il a quitté et celui qu'il a rejoint. Lorsqu'une release ou le projet donne un autre candidat à l'un de ces paliers, le déplacement **devient
-caduc** : il n'est plus appliqué, le type tourne sur le palier que la grille lui donne, et ce qui y tourne est mesuré à partir de là. Une version plus récente de la même famille au même effort est le
-même candidat. `sf agents route`, le rapport et `sf status` disent quels déplacements sont caducs et pourquoi, `promote` les laisse de côté, et `sf agents routing reset <kind>` les efface. Rien n'est
-réécrit : un worktree du même clone qui a encore les anciens paliers continue d'appliquer le déplacement.
+caduc** : il n'est plus appliqué. Le type revient à son dernier déplacement antérieur dont les paliers exécutent toujours les mêmes candidats, et sinon tourne sur le palier que la grille lui donne ;
+ce qui y tourne est mesuré à partir de là. Une version plus récente de la même famille au même effort est le même candidat, et une version que le tableau de prix ne liste pas encore compte pour la
+famille que son palier nomme. `sf agents route`, le rapport et `sf status` disent quels déplacements sont caducs et pourquoi. `promote` ne partage que ce qui s'applique, et demande `--provider` quand
+le déplacement d'un agent de code est caduc et que celui d'un autre tient. `sf agents routing reset <kind>` les efface ; effacer un déplacement qui ne routait plus rien conserve ce qui a été mesuré
+depuis. Rien n'est réécrit quand un déplacement devient caduc : un worktree du même clone qui a encore les anciens paliers continue de l'appliquer.
+
+Un CLI plus ancien qui partage le clone ignore qu'un déplacement peut devenir caduc et l'applique par le nom de son palier. À chaque évaluation du routage, il enregistre aussi ses propres candidats
+dans la mémoire de l'échelle : ce CLI voit alors les siens comme nouveaux et peut en essayer d'abord un plus fort, dans la part d'essai.
 
 Un déplacement reste local au clone et n'est jamais commité. Deux commandes agissent dessus :
 
