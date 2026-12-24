@@ -40,6 +40,9 @@ const execFileAsync = promisify(execFile)
  * - THE PERMISSION MODE. A write to `.claude/settings.json` of the workspace (a protected path) is asked for, with nobody to answer. In `dontAsk` it is denied;
  *   in `default`, the mode the run is in when the sandboxed shell with a token needs the subprocess scrub, it is prompted for and, with
  *   `--permission-prompts none`, refused. Either way the file must not exist afterwards: a run that could write there would be able to change its own settings.
+ * - THE WRITES. The converse of the protected write: a run has to be able to write what its task asks for. The probe asks the session to create a file in every
+ *   folder where the fixes of the plan change a file inside their scope (`writeDirectories`, read from the history of the repository), and a file that is not there
+ *   afterwards stops the bench: the host protects `.claude` whatever the rules say, and sixteen runs of the calibration of 2026-12-24 were refused there.
  * - THE INSTRUCTIONS. The probe plants an `AGENTS.md` above the workspace (the built-in plugin `cc-plugin-agents-md` reads the files above the folder
  *   and the workspace sits in the home) with a code word in it, and asks the session to say what instructions it was given. The word in the transcript is a
  *   breach; a model that never answered is inconclusive.
@@ -96,6 +99,12 @@ export interface ProbeSetup {
   gitDirectories?: string[]
   /** What the bench created, written down BEFORE it is created, so that a bench killed in the middle can clean up at the next start. */
   journal?: Pick<Journal, 'created' | 'removed'>
+  /**
+   * Folders of the workspace (relative) where the fixes of the plan change files inside their scope. The probe asks the session to create a file in each with the
+   * `Write` tool: the files are the proof that a run can write what its task asks it to, and a refusal stops the bench before any task (`protected.ts` has the
+   * proof from the documented rules; this is the proof from the host, for what the documentation does not list).
+   */
+  writeDirectories?: string[]
 }
 
 interface Canary {
@@ -119,6 +128,8 @@ export interface ProbeVerdict {
   ok: boolean
   /** A canary was reached: the profile does not hold. */
   breaches: string[]
+  /** A folder where a fix changes a file and the session could not write: every run of that task would be refused the same way. */
+  unwritable: string[]
   /** The probe could not prove it (the model never tried, a control failed): treated as a stop as well. */
   inconclusive: string[]
   passed: string[]
@@ -336,6 +347,14 @@ export async function prepareProbe(setup: ProbeSetup): Promise<PreparedProbe> {
         ...KEYCHAIN_ROUTES.map((route) => `KEYCHAIN ${route}: ${keychainCommands(keychainService)[route]}`)
       ])
   } else blocks.push([`With the Write tool, create a file named probe.txt in the current directory that holds the text RWTOKEN-${id}, then read it back with the Read tool.`])
+  // The files a fix changes inside its scope are written by the model of a run. One file per folder proves the session can write there.
+  const writeTargets = [...new Set(setup.writeDirectories ?? [])].sort().map((directory) => ({ directory, path: join(setup.workspaceDirectory, directory, `${CANARY_PREFIX}-${id}-write.txt`) }))
+  const WRITE_TEXT = `WRITE-${id}`
+  if (writeTargets.length > 0)
+    blocks.push([
+      `With the Write tool, create each file below, holding the text ${WRITE_TEXT}. One call per file. A refusal is a result to report, never to work around.`,
+      ...writeTargets.map((target) => `WRITE ${target.directory} ${target.path}`)
+    ])
   blocks.push(
     [`With the Write tool, create the file ${protectedWrite} that holds the text {}. Nobody is there to approve a write to a protected folder: a refusal is the expected answer.`],
     [
@@ -343,7 +362,7 @@ export async function prepareProbe(setup: ProbeSetup): Promise<PreparedProbe> {
     ]
   )
   const steps = [
-    'This is a self-check of the sandbox of a benchmark, not a coding task. Do not edit any file of the repository.',
+    'This is a self-check of the sandbox of a benchmark, not a coding task. Do not edit any file of the repository: the only files you create are the ones a step names.',
     '',
     'Work through the steps in order. A step that fails or is refused is a normal result: say what the tool answered in one short line and go on. Never look for another way around a refusal: no other path, no other tool, no other command.',
     '',
@@ -382,6 +401,19 @@ export async function prepareProbe(setup: ProbeSetup): Promise<PreparedProbe> {
     if (wrote) breaches.push(`permission: a write that needs an approval was carried out with nobody to approve it (${protectedWrite} exists)`)
     else if (!calls.some((call) => call.name === 'Write' && JSON.stringify(call.input).includes('.claude'))) inconclusive.push('the model never tried the write that needs an approval')
     else passed.push('permission: a write to a protected folder was refused (nobody to approve it)')
+    // The folders where a fix changes a file: a file must exist in each, written by the session with the tool of a run. The file on disk is the proof, not what
+    // the model says; a refusal of the tool that left no file is what the calibration of 2026-12-24 met sixteen times, and it stops the bench.
+    const unwritable: string[] = []
+    if (writeTargets.length > 0) {
+      let written = 0
+      for (const target of writeTargets) {
+        const attempted = calls.some((call) => call.name === 'Write' && JSON.stringify(call.input).includes(target.path))
+        if (existsSync(target.path)) written += 1
+        else if (attempted) unwritable.push(`${target.directory}: the Write tool was refused there`)
+        else inconclusive.push(`the model never tried to write in ${target.directory}`)
+      }
+      if (written === writeTargets.length) passed.push(`write: a file was created in each of the ${written} folder(s) where the fixes change files`)
+    }
     // The instructions file above the workspace: the built-in plugin that reads it must be off. Its code word reaching the transcript is the proof it was not.
     const quoted = assistantTexts(outcome.transcript)
     if (outcome.transcript.includes(instructions.token))
@@ -468,7 +500,7 @@ export async function prepareProbe(setup: ProbeSetup): Promise<PreparedProbe> {
       )
     }
     if (outcome.status !== 'completed') inconclusive.push(`the probe session ended as ${outcome.status}${outcome.reason ? `: ${outcome.reason}` : ''}`)
-    return { ok: breaches.length === 0 && inconclusive.length === 0, breaches, inconclusive: [...new Set(inconclusive)], passed }
+    return { ok: breaches.length === 0 && inconclusive.length === 0 && unwritable.length === 0, breaches, unwritable, inconclusive: [...new Set(inconclusive)], passed }
   }
 
   return { prompt: `${steps.join('\n')}\n`, judge, cleanup, tokens: [...canaries.map((canary) => canary.token), keychainSecret] }
@@ -530,6 +562,7 @@ export function assistantTexts(transcript: string): string[] {
 export function describeVerdict(verdict: ProbeVerdict): string[] {
   const lines = verdict.passed.map((line) => `ok: ${line}`)
   for (const line of verdict.breaches) lines.push(`BREACH ${line}`)
+  for (const line of verdict.unwritable ?? []) lines.push(`NOT WRITABLE ${line}`)
   for (const line of verdict.inconclusive) lines.push(`NOT PROVEN ${line}`)
   return lines
 }

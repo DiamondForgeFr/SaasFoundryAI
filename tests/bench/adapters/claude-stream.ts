@@ -220,6 +220,58 @@ export function summariseResult(result: StreamMessage): ResultSummary {
   }
 }
 
+/** The tools of the host that write a file. */
+export const WRITE_TOOLS = ['Edit', 'Write', 'MultiEdit', 'NotebookEdit'] as const
+
+/**
+ * The writes the host refused, from the `permission_denials` of a `result` message: `{ tool_name, tool_use_id, tool_input }`, where `tool_input` holds the
+ * `file_path` the model asked for. The paths are the ones the model gave (absolute or relative to its working directory); `relativeToWorkspace` makes them
+ * the repository's.
+ */
+export function deniedWritesOf(result: StreamMessage): { tool: string; path: string }[] {
+  const denials = result.permission_denials
+  if (!Array.isArray(denials)) return []
+  const writes: { tool: string; path: string }[] = []
+  for (const denial of denials as Record<string, unknown>[]) {
+    const tool = typeof denial?.tool_name === 'string' ? denial.tool_name : ''
+    if (!(WRITE_TOOLS as readonly string[]).includes(tool)) continue
+    const input = (denial.tool_input ?? {}) as Record<string, unknown>
+    const path = typeof input.file_path === 'string' ? input.file_path : typeof input.notebook_path === 'string' ? input.notebook_path : ''
+    if (path) writes.push({ tool, path })
+  }
+  return writes
+}
+
+/**
+ * A path the model asked for, as the repository names it. `roots` are the workspace's folder as the host reports it (a real path and the one the bench
+ * knows); a transcript from another bench has neither, and the workspace is then the folder the bench names `sf-bench-<id>/work`.
+ */
+export function relativeToWorkspace(path: string, roots: readonly string[]): string {
+  for (const root of roots) {
+    const prefix = root.endsWith('/') ? root : `${root}/`
+    if (path.startsWith(prefix)) return path.slice(prefix.length)
+  }
+  const named = /\/sf-bench-[^/]+\/work\/(.*)$/.exec(path)
+  return named ? named[1] : path.replace(/^\.\//, '')
+}
+
+/** The refused writes of a recorded transcript, as repository paths: how the report reads a ledger written before the ledger said so itself. */
+export function deniedWritesOfTranscript(transcript: string): string[] {
+  const paths = new Set<string>()
+  for (const line of transcript.split('\n')) {
+    if (!line.trim().startsWith('{')) continue
+    let message: StreamMessage
+    try {
+      message = JSON.parse(line) as StreamMessage
+    } catch {
+      continue
+    }
+    if (message.type !== 'result') continue
+    for (const write of deniedWritesOf(message)) paths.add(relativeToWorkspace(write.path, []))
+  }
+  return [...paths].sort()
+}
+
 const baseModel = (model: string): string => model.replace(/\[[^\]]*\]$/, '').replace(/-\d{8}$/, '')
 
 export interface ModelSplit {

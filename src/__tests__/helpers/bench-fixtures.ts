@@ -85,6 +85,8 @@ export function makeMiniRepository(root: string): MiniRepository {
   write('package.json', '{ "name": "mini", "version": "1.0.0" }\n')
   write('jest.config.js', "module.exports = { projects: [{ displayName: 'unit', rootDir: __dirname, testMatch: ['<rootDir>/src/__tests__/unit/**/*.spec.ts'], transform: {} }] }\n")
   write('src/greet.js', "module.exports = (name) => 'helo ' + name\n")
+  // Executable, as the shell scripts of the real corpus are: the grading must keep the mode of a file the repository already has (the specs of the mode).
+  chmodSync(join(root, 'src/greet.js'), 0o755)
   write('src/other.js', 'module.exports = 1\n')
   write('src/lib.js', 'module.exports = () => 1\n')
   write('mirror/lib.js', 'module.exports = () => 1\n')

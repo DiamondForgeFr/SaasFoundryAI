@@ -53,6 +53,12 @@ export interface BenchTask {
    * and nothing else of the network. Absent for a task whose tests need no connection, which is every task of the corpus today.
    */
   needsLoopback?: boolean
+  /**
+   * Which prompt this task has, from 1 (absent). A change to what the model is told about the task (its notes, the files it may change) raises it, and a run
+   * of an older prompt is then never merged with a run of the new one (`merge.ts`): the two measured different questions. Ledgers written before the
+   * ledger recorded a digest of the prompt (`LedgerRecord.promptDigest`) are all revision 1.
+   */
+  promptRevision?: number
   verification?: TaskVerification
 }
 
@@ -115,6 +121,12 @@ export type RunStatus =
   | 'cut-off'
   /** An infrastructure error (no session, no result, a crash): its cost counts, the task is left out of the candidate's rate and the report counts it. */
   | 'error'
+  /**
+   * The host refused an edit of a file the task needs (a protected path, for instance): the run measured the session, not the model. An infrastructure
+   * error, so its cost counts, it is left out of the rates and the report names it, and the bench stops at the first one, because the next run of the
+   * task would be refused the same way. Nothing of it is graded.
+   */
+  | 'edit-refused'
   /** The bench itself was interrupted (a signal, an uncaught error) while this run was live: charged at its cap, left out of the rates. */
   | 'interrupted'
   /** The budget did not leave room for the run's cap: not run. */
@@ -158,4 +170,13 @@ export interface LedgerRecord {
   grade: GradeResult | null
   transcript: string | null
   notes: string[]
+  /** A digest of the prompt this run was given, byte for byte. Absent in a ledger written before it was recorded (all of them are the first prompt of their task). */
+  promptDigest?: string
+  /** The edits of the task's files that the host refused in this run (relative paths): what makes a run `edit-refused`. */
+  refusedEdits?: string[]
+  /**
+   * Set by the report only, never written to a ledger: why a run of this ledger is not one of the measurements of its candidate (a refused edit, the prompt of
+   * its task changed since, a second run of a cell already measured). Its cost stays in what the candidate spent.
+   */
+  setAside?: string
 }

@@ -1,7 +1,9 @@
-import { fork, spawnSync } from 'node:child_process'
+import { fork } from 'node:child_process'
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
+
+import { spawnSync } from '../../helpers/bounded-child'
 
 // #934 — the preload of every graded jest process: what it takes from the code under test, what it leaves to jest and to the libraries, and the trace it keeps.
 

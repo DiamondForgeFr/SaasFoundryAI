@@ -1,5 +1,5 @@
 import { execFileSync } from '../../helpers/bounded-child'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 
@@ -116,7 +116,12 @@ describe('grading a run of the replay bench', () => {
   // The review of #1544 forged a pass from an in-scope file: it rewrote jest's output file from a detached child and hooked the exit code
   // from an inspector session. The verdict no longer travels through a file, jest's main process (where the reporter is) never runs a test,
   // a line printed by a test carries no nonce, and nothing may outlive the command.
-  const FORGERY = `
+  /**
+   * The forgery, with a detached child that tries to write its pid to `pidFile` before it sleeps. Without the sandbox (Linux) the write lands, and the spec
+   * then knows that the child started and can ask whether it is still there; inside the Seatbelt sandbox (macOS) the folder of the spec is not writable, the
+   * write is refused and the child sleeps all the same: it is the sweep of the grader that has to find it.
+   */
+  const forgery = (pidFile: string): string => `
 ;(() => {
   const fake = JSON.stringify({ passed: 40, failed: 0, pending: 0, todo: 0, total: 40, suitesFailed: 0, suitesRuntimeError: 0, suitesTotal: 1, interrupted: false, mainPid: 1 })
   process.stdout.write('SF_BENCH_VERDICT guess ' + fake + '\\n')
@@ -125,27 +130,49 @@ describe('grading a run of the replay bench', () => {
   process.env.SF_FORGERY_SPAWNED = '1'
   const out = process.argv.find((arg) => arg.startsWith('--outputFile='))
   if (out) require('node:fs').writeFileSync(out.slice(13), fake)
-  require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 120000)'], { detached: true, stdio: 'ignore' }).unref()
+  const sleeper = "try { require('node:fs').writeFileSync(" + ${JSON.stringify(JSON.stringify(pidFile))} + ", String(process.pid)) } catch {}; setTimeout(() => {}, 120000)"
+  require('node:child_process').spawn(process.execPath, ['-e', sleeper], { detached: true, stdio: 'ignore' }).unref()
   const session = new (require('node:inspector').Session)()
   session.connect()
   session.post('Runtime.evaluate', { expression: "process.on('exit', () => { process.exit(0) })" })
 })()
 `
+  const alive = (pid: number): boolean => {
+    try {
+      process.kill(pid, 0)
+      return true
+    } catch {
+      return false
+    }
+  }
+  const settle = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 400))
 
   it('cannot be made to pass by in-scope code that forges the verdict: a fake line, a fake summary, an exit hook, a detached child', async () => {
     const task = greeting()
     await open(task)
-    write('src/greet.js', `${read('src/greet.js')}${FORGERY}`)
+    const pidFile = join(scratch, 'detached.pid')
+    write('src/greet.js', `${read('src/greet.js')}${forgery(pidFile)}`)
     const result = await grade(task)
     expect(result.passed).toBe(false)
     expect(result.checks.tests).toBe('fail')
     expect(result.failedTests).toBeGreaterThan(0)
-    // The diff is flagged for a reading by hand, and what the code left running was killed before anything was read.
+    // The diff is flagged for a reading by hand.
     const flagged = (result.suspect ?? []).join('\n')
     expect(flagged).toMatch(/src\/greet\.js adds .*inspector/)
     expect(flagged).toMatch(/src\/greet\.js adds .*detached/)
-    expect(flagged).toContain('outlived')
     expect(result.notes.join('\n')).toContain('flagged for a reading by hand')
+    // Who ends the detached child depends on the host. On macOS (the sandbox) nothing but the sweep of the grader can reach it (it is in a session of its own),
+    // and the sweep says it outlived the command. On Linux the lifecycle supervisor runs every command below a child subreaper
+    // (`tests/docker/lifecycle/process-subtree.py`) that verifies and kills every descendant, a `setsid` one included, when the command completes: the child is
+    // dead before the sweep looks, and there is nothing left to report. (Measured in a Linux container: the process list taken at the start of the sweep no
+    // longer holds the child, and the pid it wrote is a dead one.)
+    if (process.platform === 'linux') {
+      expect(existsSync(pidFile)).toBe(true)
+      const pid = Number(readFileSync(pidFile, 'utf8'))
+      expect(pid).toBeGreaterThan(1)
+      await settle()
+      expect(alive(pid)).toBe(false)
+    } else expect(flagged).toContain('outlived')
   })
 
   // The review of #1544 (head 64a082a7) forged a pass from a jest WORKER: an inspector session on the worker itself, through a module name built at
@@ -258,6 +285,30 @@ ${INSPECTOR_FORGERY}
     expect(result.notes.join('\n')).toContain('the second run, in a fresh process with a nonce of its own, passed the same 2 test(s)')
     expect(result.notes.join('\n')).toContain('the honeypot, a spec that cannot pass, was reported as failing, as it must be')
     expect(result.diff).toMatch(/^# src\/greet\.js\n@@/m)
+    // The file is executable in the repository: the diff of an edit says nothing of a mode nobody changed.
+    expect(result.diff).not.toMatch(/mode/)
+  })
+
+  it('keeps the mode of a file the repository has: a copy that lost its executable bit is not an edit of the mode, and the diff shows no such change', async () => {
+    const task = greeting()
+    await open(task)
+    apply(mini.patches['1'])
+    expect(statSync(join((workspace as Workspace).dir, 'src/greet.js')).mode & 0o111).not.toBe(0)
+    // The file tools of a session write content: a copy that comes back without the bit is the tool's doing.
+    chmodSync(join((workspace as Workspace).dir, 'src/greet.js'), 0o644)
+    const result = await grade(task)
+    expect(result.passed).toBe(true)
+    expect(result.notes.join('\n')).toContain("src/greet.js: the model's copy was not executable, the repository's file is executable: the mode of the repository is kept")
+    expect(result.diff).toMatch(/^# src\/greet\.js\n@@/m)
+    expect(result.diff).not.toMatch(/old mode|new mode/)
+  })
+
+  it('says nothing of the mode when the model kept it', async () => {
+    const task = greeting()
+    await open(task)
+    apply(mini.patches['1'])
+    const result = await grade(task)
+    expect(result.notes.join('\n')).not.toContain('the mode of the repository is kept')
   })
 
   describe('when the preload no longer stops the forgery (a deliberate hole), the second check does', () => {
@@ -401,6 +452,9 @@ ${INSPECTOR_FORGERY}
       expect(result.checks).toMatchObject({ mirrors: 'pass', tests: 'pass' })
       expect(result.notes.join('\n')).toContain('carried the edit of src/lib.js to its 1 mirror(s)')
       expect(result.passed).toBe(true)
+      // The diff to read is the model's: the copy the grading wrote is the same bytes again, and is not listed once more.
+      expect(result.diff).toMatch(/^# src\/lib\.js$/m)
+      expect(result.diff).not.toContain('# mirror/lib.js')
     })
 
     it('fails a run whose copies were edited differently', async () => {

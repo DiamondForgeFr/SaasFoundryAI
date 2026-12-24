@@ -7,7 +7,7 @@
   "issue": "`milestone assign` does not validate its `<ticket>` argument. Given several numbers it patches the first and reports success for all of them.\n\nRepro:\n\n```\n$ workflow-cli.sh milestone assign \"482 483 484 ... 522\" \"v1.0.0\"\n✓ #482 483 484 485 ... 522\n  → milestone \"v1.0.0\"\n```\n\nOne ticket assigned. Forty reported.\n\nWhy it passes: `github-projects-cli.sh` interpolates the argument straight into the path:\n\n```bash\ngh api \"repos/${repo}/issues/${ticket}\" -X PATCH -F \"milestone=${number}\" || { ... }\necho -e \"${GREEN}✓ #${ticket} → milestone \\\"${name}\\\"${NC}\"\n```\n\n`repos/OWNER/REPO/issues/482 483 484...` resolves against issue 482, so the call succeeds and the guard never fires. The success line then echoes the raw argument back, which is what makes it look like a bulk operation that worked. The error path is sound (`assign 999999 \"v1.0.0\"` prints `Failed to assign`); only the multi-value case slips through, as a green line.\n\nExpected: `<ticket>` is a single issue number. Anything else is refused before the API call, and the success line prints what was actually patched.\n\nCompletion criteria:\n- `milestone assign` rejects a `<ticket>` that is not a bare number, exit non-zero\n- Unit coverage for the multi-value argument\n- The success line cannot report a ticket the API did not confirm",
   "pinned": ["must be one issue number", "arguments in the wrong order", "✓ #123 → milestone \"v1.0.0\""],
   "notes": [
-    "The script exists in three identical copies: `.claude/skills/sf-tool-github-projects/github-projects-cli.sh` (the one the tests run), `scaffolds/skills-templates/tools/github-projects/github-projects-cli.sh` and `.agents/skills/sf-tool-github-projects/github-projects-cli.sh`. Edit the first one only: the other two are synchronised after your run. Do not edit the skill documentation or `.saasfoundry.json`.",
+    "The script exists in three identical copies: `scaffolds/skills-templates/tools/github-projects/github-projects-cli.sh`, `.claude/skills/sf-tool-github-projects/github-projects-cli.sh` (the one the repository's tests run) and `.agents/skills/sf-tool-github-projects/github-projects-cli.sh`. Edit the first one only, and no other file but your own specs: your session can write that file and cannot write the `.claude` folder, and the grading writes the other two copies from your edit before it runs the tests. A test you run in your session therefore still runs the old script. Do not edit the skill documentation or `.saasfoundry.json`.",
     "Before any API call, `milestone assign <ticket> <milestone>` exits 1, prints nothing on stdout (no check mark) and prints an error on stderr when `<ticket>` is not a bare number: for `\"482 483 484\"` and for `#482` the message contains `must be one issue number`; when the arguments come in the wrong order (`assign v1.0.0 482`, a title first and a number second) the message contains `arguments in the wrong order`.",
     "The PATCH call asks GitHub for what it patched, through `--jq`, as `<issue number> <milestone number>` (for example `12 3`): the ticket-creation flow assigns its milestone through the same code, and the tests' `gh` stub answers in that form. If the answer is not the issue and the milestone that were requested, exit 1 and print no check mark.",
     "On success, `assign 123 v1.0.0` prints `✓ #123 → milestone \"v1.0.0\"` and exits 0."
@@ -25,14 +25,15 @@
     }
   ],
   "fixFiles": ["src/__tests__/unit/skill/github-projects-cli.milestone.spec.ts", "src/__tests__/unit/skill/github-projects-cli.create-ticket.spec.ts"],
-  "inScope": [".claude/skills/sf-tool-github-projects/github-projects-cli.sh"],
+  "inScope": ["scaffolds/skills-templates/tools/github-projects/github-projects-cli.sh"],
   "mirrors": [
     [
-      ".claude/skills/sf-tool-github-projects/github-projects-cli.sh",
       "scaffolds/skills-templates/tools/github-projects/github-projects-cli.sh",
+      ".claude/skills/sf-tool-github-projects/github-projects-cli.sh",
       ".agents/skills/sf-tool-github-projects/github-projects-cli.sh"
     ]
   ],
+  "promptRevision": 2,
   "verification": {
     "date": "2026-12-24",
     "node": "v22.15.0",

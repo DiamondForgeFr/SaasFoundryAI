@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 
 import { runGradedTests, type GradeToolchain } from './grade'
+import { neededFoldersOf } from './protected'
 import { seatbeltRunner, type ToolRunner } from './tool'
 import type { BenchTask, TaskVerification } from './types'
 import { copyFromRevision, createWorkspace, hasCommit } from './workspace'
@@ -49,6 +50,10 @@ export async function verifyTask(repoRoot: string, task: BenchTask, options: Ver
 
   const text = await fixText(repoRoot, task)
   for (const pinned of task.pinned) if (!text.includes(pinned)) problems.push(`${JSON.stringify(pinned)} is listed as pinned but no fix test file contains it`)
+  // The model has to be able to write what the fix changed inside the scope: a scope under a path the host protects, or one that holds no file of the fix, is a task nobody can pass.
+  const writable = await neededFoldersOf(repoRoot, [task])
+  problems.push(...writable.problems)
+  if (writable.problems.length === 0 && writable.directories.length === 0) problems.push('the fix changes no file inside the scope of the task: nothing a model could write would pass it')
 
   const measure = async (rev: string): Promise<{ executed: number; failed: number; verdict: string; notes: string[] }> => {
     const workspace = await createWorkspace({ repoRoot, rev, dependencies: options.dependencies ?? 'clone' })

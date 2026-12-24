@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 import { text, type Usd } from '../../../../tests/bench/money'
-import { buildProposals, buildReport, statsOf, type GridSnapshot } from '../../../../tests/bench/report'
+import { buildProposals, buildReport, separates, statsOf, type GridSnapshot } from '../../../../tests/bench/report'
 import { candidateId, type LedgerRecord, type RunStatus, type TaskKind } from '../../../../tests/bench/types'
 
 // #934 — the metric is the cost of delivering the work: everything a candidate spent, failures included, per task it passed.
@@ -190,10 +190,24 @@ describe('the proposals of a bench', () => {
     const file = buildProposals('bench-1', rows, GRID, '2026-12-24T10:00:00.000Z')
     expect(file.proposals).toHaveLength(1)
     const [proposal] = file.proposals
-    expect(proposal).toMatchObject({ kind: 'bug-fix', proposed: { model: 'haiku', effort: 'high' }, unchanged: false, sampleSize: 20, confidence: 'ok', completeTasks: true })
+    // 95% against 100% on 20 tasks is inside the noise: the corpus does not separate the two, so the proposal is a low-confidence one and says what it is not.
+    expect(proposal).toMatchObject({ kind: 'bug-fix', proposed: { model: 'haiku', effort: 'high' }, unchanged: false, sampleSize: 20, confidence: 'low', separates: false, completeTasks: true })
     expect(proposal.current).toEqual({ tier: 'fix', model: 'claude-opus-5-5', effort: 'medium' })
     expect(proposal.reason).toContain('passes 95% against 100% for claude-code/sonnet/high')
+    expect(proposal.reason).toContain('does not separate these candidates on quality')
+    expect(proposal.reason).toContain('not one shown to do harder work as well')
     expect(proposal.evidence.map((row) => row.candidate).sort()).toEqual([id('haiku'), id('sonnet')])
+  })
+
+  it('is confident only when the corpus separates the candidates: a weak one lies wholly below the best', () => {
+    // Sonnet 40 of 40, Haiku 20 of 40: the interval of Haiku (about 35% to 65%) lies below the lower bound of Sonnet (about 91%).
+    const rows = [...field('sonnet', 40, 40, '0.30'), ...field('haiku', 20, 40, '0.05')]
+    const [proposal] = buildProposals('bench-1', rows, GRID).proposals
+    expect(proposal).toMatchObject({ proposed: { model: 'sonnet' }, separates: true, confidence: 'ok' })
+    expect(proposal.reason).not.toContain('does not separate')
+    expect(separates([statsOf(id('sonnet'), field('sonnet', 40, 40, '0.3')), statsOf(id('haiku'), field('haiku', 20, 40, '0.05'))])).toBe(true)
+    expect(separates([statsOf(id('sonnet'), field('sonnet', 20, 20, '0.3')), statsOf(id('haiku'), field('haiku', 19, 20, '0.1'))])).toBe(false)
+    expect(separates([statsOf(id('only'), field('only', 3, 3, '0.1'))])).toBe(false)
   })
 
   it('keeps the best candidate when the cheaper one is more than five points behind', () => {
@@ -337,5 +351,75 @@ describe('the report', () => {
     const { markdown, proposals } = report()
     expect(proposals.applied).toBe(false)
     expect(markdown).not.toMatch(/bench -- apply/)
+  })
+
+  it('says, in the limits, that a corpus nearly every candidate passes does not separate them on quality, and shows no proof for hard work', () => {
+    const all = [...field('opus', 4, 4, '0.40'), ...field('haiku', 4, 4, '0.05')]
+    const { markdown } = buildReport({ benchId: 'bench-1', records: all, budgetUsd: '40', spentUsd: '2', stoppedReason: null, grid: GRID })
+    expect(markdown).toContain('**The corpus does not separate the candidates on quality.**')
+    expect(markdown).toContain('It does not show that the cheapest one does hard work')
+    expect(markdown).toContain('opus 100%, haiku 100%'.replace('opus', 'claude-code/opus/high').replace('haiku', 'claude-code/haiku/high'))
+    // A corpus that does separate them does not say so.
+    const apart = [...field('opus', 40, 40, '0.40'), ...field('haiku', 10, 40, '0.05')]
+    expect(buildReport({ benchId: 'bench-1', records: apart, budgetUsd: '40', spentUsd: '2', stoppedReason: null, grid: GRID }).markdown).not.toContain('does not separate the candidates')
+  })
+})
+
+describe('a bench whose runs were not all measurements', () => {
+  const refused = (ticket: number, model: string, cost = '0.30'): LedgerRecord => ({
+    ...record({ ticket, model, status: 'edit-refused', cost }),
+    reason: `the host refused every edit of a file the task needs (scaffolds/skills-templates/workflow/workflow-cli.sh)`
+  })
+  const aside = (input: RecordInput, why: string): LedgerRecord => ({ ...record(input), setAside: why })
+  const build = (records: LedgerRecord[], extra: Partial<Parameters<typeof buildReport>[0]> = {}) =>
+    buildReport({ benchId: 'bench-1', records, budgetUsd: '40', spentUsd: '3', stoppedReason: null, grid: GRID, ...extra })
+
+  it('leaves a refused edit out of the rates, counts its cost, and names it among the infrastructure errors', () => {
+    const rows = [record({ ticket: 1, model: 'opus', cost: '0.40' }), refused(2, 'opus'), record({ ticket: 1, model: 'haiku', cost: '0.05', passed: false }), refused(2, 'haiku', '0.10')]
+    const stats = statsOf(id('opus'), rows)
+    // One attempt, one pass: the refused edit is neither a pass nor a failure of the model; its 0.30 is spent.
+    expect(stats).toMatchObject({ planned: 2, attempts: 1, passed: 1, passRate: 1, errors: 1 })
+    expect(text(stats.spent)).toBe('0.7')
+    const { markdown } = build(rows)
+    expect(markdown).toContain('2 lost to an infrastructure error (left out of the rates, cost counted)')
+    expect(markdown).toContain('## Runs lost to an infrastructure error')
+    expect(markdown).toContain('- #2 on claude-code/opus/high: edit-refused: the host refused every edit of a file the task needs')
+    expect(markdown).toMatch(/\| #2 \| edit-refused \| edit-refused \|/)
+  })
+
+  it('leaves a run set aside out of the rates, the tables and the proposals, keeps its cost, and lists it with its reason', () => {
+    const rows = [
+      record({ ticket: 1, model: 'opus', cost: '0.40' }),
+      aside({ ticket: 2, model: 'opus', cost: '0.60', passed: false }, 'its transcript shows a refused edit of .claude/skills/x.sh: the task could not be done'),
+      record({ ticket: 1, model: 'haiku', cost: '0.05', passed: true }),
+      aside({ ticket: 2, model: 'haiku', cost: '0.07', passed: false }, 'a second run of a cell a valid run measured')
+    ]
+    const stats = statsOf(id('opus'), rows)
+    expect(stats).toMatchObject({ planned: 2, attempts: 1, passed: 1, passRate: 1 })
+    // The set-aside run is money spent, and not a failure.
+    expect(text(stats.spent)).toBe('1')
+    const { markdown, proposals } = build(rows)
+    expect(markdown).toContain('2 set aside (not measurements of their candidate, cost counted)')
+    expect(markdown).toContain('## Runs set aside (not measurements of their candidate: out of the rates, cost counted)')
+    expect(markdown).toContain('- #2 on claude-code/opus/high (bench-1-')
+    expect(markdown).toContain('its transcript shows a refused edit of .claude/skills/x.sh: the task could not be done')
+    expect(markdown).toContain('| #2 | set aside (graded) | set aside (graded) |')
+    expect(proposals.proposals[0].sampleSize).toBe(1)
+    expect(proposals.proposals[0].evidence.find((row) => row.candidate === id('opus'))).toMatchObject({ attempts: 1, passed: 1 })
+  })
+
+  it('prefers the valid run of a cell to a set-aside one in the table', () => {
+    const rows = [aside({ ticket: 1, model: 'opus', cost: '0.60', passed: false }, 'an older prompt'), record({ ticket: 1, model: 'opus', cost: '0.40', passed: true })]
+    expect(build(rows).markdown).toContain('| #1 | pass $0.40 |')
+  })
+
+  it('says which benches it merges, and prints the command that replays what no valid run measures', () => {
+    const replay = 'npm run bench -- run --budget 40 --shell none --tasks 562,914'
+    const { markdown } = build([record({ ticket: 1, model: 'opus' })], { benches: ['20261224T050950-1b0c', '20261224T090000-aaaa'], replay })
+    expect(markdown).toContain('**Merged from 2 bench(es)**: 20261224T050950-1b0c, 20261224T090000-aaaa')
+    expect(markdown).toContain('Their ledgers are untouched.')
+    expect(markdown).toContain('## To replay')
+    expect(markdown).toContain(replay)
+    expect(build([record({ ticket: 1, model: 'opus' })]).markdown).not.toContain('## To replay')
   })
 })

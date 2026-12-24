@@ -1,8 +1,10 @@
 import Ajv from 'ajv'
+import { createHash } from 'node:crypto'
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 import type { ShellMode } from './adapters/types'
+import { scopeProblems } from './protected'
 import schema from './task.schema.json'
 import type { BenchTask } from './types'
 
@@ -20,6 +22,8 @@ export function taskIssues(task: unknown): string[] {
   if (!validate(task)) return (validate.errors ?? []).map((error) => `${error.instancePath || '/'} ${error.message ?? 'is invalid'}`)
   const issues: string[] = []
   if (task.preFix === task.fix) issues.push('preFix and fix are the same commit')
+  // A task that asks the model to write where the host refuses every write cannot be passed by any model (the calibration of 2026-12-24 lost 16 runs to it).
+  issues.push(...scopeProblems(task))
   const text = `${task.issue}\n${task.notes.join('\n')}`
   for (const pinned of task.pinned) {
     if (!text.includes(pinned)) issues.push(`the graded tests pin ${JSON.stringify(pinned)} and the prompt does not state it`)
@@ -55,6 +59,12 @@ export function selectTasks(corpus: BenchTask[], tickets?: number[]): BenchTask[
   if (missing.length > 0) throw new Error(`Not in the corpus: ${missing.map((ticket) => `#${ticket}`).join(', ')}`)
   return tickets.map((ticket) => corpus.find((task) => task.ticket === ticket) as BenchTask)
 }
+
+/** A digest of a prompt: what the ledger records, so that two runs are merged only when they were asked the same thing. */
+export const promptDigestOf = (prompt: string): string => createHash('sha256').update(prompt).digest('hex').slice(0, 16)
+
+/** The digests of the prompts a task gets today, with a shell and without one. */
+export const currentPromptDigests = (task: BenchTask): string[] => [...new Set((['sandboxed', 'none'] as const).map((shell) => promptDigestOf(renderPrompt(task, shell))))]
 
 /** What the model is asked, byte for byte the same for every candidate. */
 export function renderPrompt(task: BenchTask, shell: ShellMode = 'sandboxed'): string {

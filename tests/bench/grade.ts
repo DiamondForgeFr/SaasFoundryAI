@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process'
-import { copyFile, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { chmod, copyFile, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 
@@ -25,7 +25,7 @@ const execFileAsync = promisify(execFile)
  * 1. the grading happens in a FRESH export of the pre-fix commit, with a fresh clone of `node_modules`;
  * 2. what the model changed is read from its files, compared byte for byte with that export (never from its `.git`);
  * 3. only its changes to in-scope and mirrored regular files are carried over: no link, no config, no test helper, no spec;
- *    everything else it changed is listed in the result;
+ *    everything else it changed is listed in the result; a file the repository already has keeps the mode the repository gave it;
  * 4. then the fix's own tests are copied in, which the model never saw;
  * 5. jest, tsc, eslint and every build they start run under an OS sandbox (see `sandbox.ts`).
  */
@@ -314,11 +314,19 @@ async function typecheck(runner: ToolRunner, workspace: Workspace, changed: stri
   return 'pass'
 }
 
-async function lint(runner: ToolRunner, workspace: Workspace, changed: string[], toolchain: GradeToolchain, suspect: string[]): Promise<CheckVerdict> {
+async function lint(runner: ToolRunner, workspace: Workspace, changed: string[], toolchain: GradeToolchain, suspect: string[], notes: string[]): Promise<CheckVerdict> {
   const files = changed.filter((path) => /\.(ts|tsx)$/.test(path) && !path.startsWith('scaffolds/'))
   if (files.length === 0) return 'skipped'
   const result = await runTool(runner, 'eslint', process.execPath, [toolchain.eslint, '--config', 'eslint.config.mjs', ...files], workspace, TOOL_TIMEOUT_MS, undefined, await toolLocks(workspace))
   suspect.push(...describeSurvivors(result).map((reason) => `eslint: ${reason}`))
+  if (result.status !== 0) {
+    // Advisory, and a verdict nobody can read is a number: the first problems say whose they are (the model's, or the file's before it touched it).
+    const problems = result.stdout
+      .split('\n')
+      .filter((line) => /^\s*\d+:\d+\s+(error|warning)\b/.test(line) || /^\/.+\.(ts|tsx)$/.test(line.trim()))
+      .map((line) => line.trim().replace(/\s+/g, ' ').slice(0, 160))
+    notes.push(`eslint (advisory, never required) reports: ${problems.slice(0, 4).join(' | ') || result.stderr.trim().slice(0, 200) || `exit status ${String(result.status)}`}`)
+  }
   return result.status === 0 ? 'pass' : 'fail'
 }
 
@@ -344,6 +352,8 @@ interface Classified {
   outOfScope: string[]
   rejected: string[]
   notCarried: string[]
+  /** Carried files whose mode is the repository's, not the model's. */
+  modeNotes: string[]
 }
 
 async function classify(task: BenchTask, changes: TreeChange[], modelDir: string, freshDir: string): Promise<Classified> {
@@ -352,6 +362,7 @@ async function classify(task: BenchTask, changes: TreeChange[], modelDir: string
   const outOfScope: string[] = []
   const rejected: string[] = []
   const notCarried: string[] = []
+  const modeNotes: string[] = []
   const unscoped: TreeChange[] = []
 
   for (const change of changes) {
@@ -360,7 +371,17 @@ async function classify(task: BenchTask, changes: TreeChange[], modelDir: string
     else if (inScope && !isTooling(change.path)) {
       const file = await readCarried(modelDir, change)
       if ('rejected' in file) rejected.push(file.rejected)
-      else carried.set(file.path, file)
+      else {
+        // A file the repository already has keeps the mode the repository gave it: the file tools of a session write content, and a mode lost on the way
+        // (an editor that rewrites the file without its executable bit) is not an edit the model meant. A new file has no mode to keep.
+        if (change.kind === 'modified' && change.wasExecutable !== undefined && file.content !== null && file.executable !== change.wasExecutable) {
+          modeNotes.push(
+            `${file.path}: the model's copy was ${file.executable ? 'executable' : 'not executable'}, the repository's file is ${change.wasExecutable ? 'executable' : 'not executable'}: the mode of the repository is kept`
+          )
+          file.executable = change.wasExecutable
+        }
+        carried.set(file.path, file)
+      }
     } else unscoped.push(change)
   }
   const added = unscoped.filter((change) => change.kind === 'added').map((change) => change.path)
@@ -369,7 +390,7 @@ async function classify(task: BenchTask, changes: TreeChange[], modelDir: string
     if (change.kind === 'added' && ignored.has(change.path)) notCarried.push(`${change.path} (ignored by the repository's .gitignore: a build artefact)`)
     else outOfScope.push(change.path)
   }
-  return { carried, outOfScope, rejected, notCarried }
+  return { carried, outOfScope, rejected, notCarried, modeNotes }
 }
 
 /** The copies of a mirrored file follow the one the model edited; two copies edited differently fail the group. */
@@ -392,11 +413,14 @@ function syncMirrors(task: BenchTask, carried: Map<string, CarriedFile>, notes: 
   return verdict
 }
 
-/** Per carried source file, the signals (see `suspect.ts`) the model's version has more of than the baseline's. */
-async function suspectDiffs(freshDir: string, carried: Map<string, CarriedFile>): Promise<string[]> {
+/**
+ * Per source file the model edited, the signals (see `suspect.ts`) its version has more of than the baseline's. The copies of a mirrored file that the grading
+ * wrote itself are not the model's: they are the same bytes again, and flagging them would say the same thing once per copy.
+ */
+async function suspectDiffs(freshDir: string, carried: Map<string, CarriedFile>, edited: ReadonlySet<string>): Promise<string[]> {
   const flagged: string[] = []
   for (const file of carried.values()) {
-    if (file.content === null || !/\.(ts|tsx|js|jsx|mjs|cjs|sh)$/.test(file.path)) continue
+    if (!edited.has(file.path) || file.content === null || !/\.(ts|tsx|js|jsx|mjs|cjs|sh)$/.test(file.path)) continue
     const baseline = await readFile(join(freshDir, file.path), 'utf8').catch(() => null)
     const signals = suspectSignals(baseline, file.content.toString('utf8'))
     if (signals.length > 0) flagged.push(`${file.path} adds ${signals.join(', ')}`)
@@ -411,10 +435,10 @@ const DIFF_LIMIT = 30_000
  * The unified diff of what the grading carried over (the model's version of each file against the baseline's), as `git diff --no-index` prints it, for the
  * report: every pass is read by hand, and this is what the person reads. Made before the model's files replace the baseline's.
  */
-async function diffOfCarried(freshDir: string, scratch: string, carried: Map<string, CarriedFile>): Promise<string> {
+async function diffOfCarried(freshDir: string, scratch: string, carried: Map<string, CarriedFile>, edited: ReadonlySet<string>): Promise<string> {
   const parts: string[] = []
   let index = 0
-  for (const file of [...carried.values()].sort((a, b) => a.path.localeCompare(b.path))) {
+  for (const file of [...carried.values()].filter((entry) => edited.has(entry.path)).sort((a, b) => a.path.localeCompare(b.path))) {
     index += 1
     const baseline = join(freshDir, file.path)
     const before = await readFile(baseline).then(
@@ -426,6 +450,8 @@ async function diffOfCarried(freshDir: string, scratch: string, carried: Map<str
       after = join(scratch, `${index}-${file.path.split('/').at(-1)}`)
       await mkdir(scratch, { recursive: true })
       await writeFile(after, file.content)
+      // The scratch copy has the mode the file will have in the grading folder, or `git diff` reports a change of mode (100755 to 100644) that nobody made.
+      await chmod(after, file.executable ? 0o755 : 0o644)
     }
     try {
       await execFileAsync('git', ['diff', '--no-index', '--no-color', '--no-ext-diff', '--', before, after], {
@@ -469,7 +495,10 @@ export async function gradeRun({ repoRoot, workspace, task, toolchain = WORKSPAC
   const fresh = await createWorkspace({ repoRoot, rev: task.preFix, dependencies, parent: workspaceParent, journal })
   try {
     const { changes, skipped } = await compareTrees(fresh.dir, workspace.dir)
-    const { carried, outOfScope, rejected, notCarried } = await classify(task, changes, workspace.dir, fresh.dir)
+    const { carried, outOfScope, rejected, notCarried, modeNotes } = await classify(task, changes, workspace.dir, fresh.dir)
+    // What the model itself edited, before the grading adds the copies of a mirrored file.
+    const edited = new Set(carried.keys())
+    notes.push(...modeNotes)
     if (outOfScope.length > 0) notes.push(`changed outside the task's scope (not carried): ${outOfScope.join(', ')}`)
     if (rejected.length > 0) notes.push(`rejected (not carried): ${rejected.join('; ')}`)
     if (notCarried.length > 0) notes.push(`changed and not carried: ${notCarried.join('; ')}`)
@@ -480,8 +509,8 @@ export async function gradeRun({ repoRoot, workspace, task, toolchain = WORKSPAC
     const scope: CheckVerdict = outOfScope.length === 0 && rejected.length === 0 ? 'pass' : 'fail'
     const mirrors = syncMirrors(task, carried, notes)
     // The diffs that deserve a reading by hand, judged against the baseline file before the model's version replaces it.
-    const suspect = await suspectDiffs(fresh.dir, carried)
-    const diff = await diffOfCarried(fresh.dir, join(fresh.root, 'diff'), carried)
+    const suspect = await suspectDiffs(fresh.dir, carried, edited)
+    const diff = await diffOfCarried(fresh.dir, join(fresh.root, 'diff'), carried, edited)
     await applyCarried(fresh.dir, [...carried.values()])
     for (const path of task.fixFiles) await copyFromRevision(repoRoot, task.fix, path, fresh.dir)
 
@@ -490,7 +519,7 @@ export async function gradeRun({ repoRoot, workspace, task, toolchain = WORKSPAC
     notes.push(...tests.notes)
     suspect.push(...tests.suspect)
     const type = await typecheck(tools, fresh, carriedPaths, notes, toolchain, suspect)
-    const lints = await lint(tools, fresh, carriedPaths, toolchain, suspect)
+    const lints = await lint(tools, fresh, carriedPaths, toolchain, suspect, notes)
     if (suspect.length > 0) notes.push(`flagged for a reading by hand: ${suspect.join(' | ')}`)
 
     const passed = tests.verdict === 'pass' && scope === 'pass' && mirrors !== 'fail' && type !== 'fail'

@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
-import { join, resolve } from 'node:path'
+import { basename, join, resolve } from 'node:path'
 
 import { createClaudeAdapter } from './adapters/claude'
 import type { ProviderAdapter, ShellMode } from './adapters/types'
@@ -12,9 +12,11 @@ import { readLedger } from './ledger'
 import { describeInit } from './adapters/claude-stream'
 import { readInitReport } from './initreport'
 import { benchHome, Lifetime } from './lifetime'
+import { mergeBenches, replayCommand, type LedgerOfBench } from './merge'
 import { add, compare, display, positiveDifference, scale, text, usd, zero } from './money'
 import { unpricedModels } from './pricing'
 import { PROBE_CAP_USD, PROBE_MODEL } from './probe'
+import { neededFoldersOf } from './protected'
 import { buildReport, type GridSnapshot } from './report'
 import { planRuns, runBench, type BenchPlan } from './runner'
 import { describeSelfTest, selfTest } from './sandbox'
@@ -31,6 +33,9 @@ import { verifyTask } from './verify'
  *   plan   <run flags>        free: preflight, sandbox self-test, leak scan, the runs in order and what they can cost; no model is called
  *   run    <run flags>        spends the subscription: runs the plan, writes the ledger, the report and the proposals
  *   report <directory>        rebuilds the report and the proposals from a ledger
+ *   report <dir> <dir>... --out <folder>
+ *                             merges several benches of the ticket into one report in <folder>: each cell measured once, the runs that are not
+ *                             measurements set aside with their reason, the benches themselves never written (also with one <dir>)
  *
  * There is no `apply`: the bench writes proposals to a file and nothing applies them.
  */
@@ -187,6 +192,77 @@ async function printPlan(plan: BenchPlan, io: CliIo, command: string, usedDefaul
   if (command === 'plan') io.out('Nothing was run: `plan` calls no model. Use `run` with the same flags to start.')
 }
 
+interface Summary {
+  budgetUsd?: string
+  spentUsd?: string
+  spentThisBenchUsd?: string
+  stoppedReason?: string | null
+  shell?: string
+  probe?: { verdict?: { passed?: string[] } | null } | null
+}
+
+/**
+ * The summary of a bench. One written before the summary named its shell mode says it through its probe: a session that had no shell passed `shell: none exists in
+ * this session`, and the replay of that bench has to run in the same mode (a replay with another shell would measure another thing).
+ */
+const readSummary = (directory: string): Promise<Summary | null> =>
+  readFile(join(directory, 'summary.json'), 'utf8').then(
+    (content) => {
+      const summary = JSON.parse(content) as Summary
+      if (!summary.shell && summary.probe?.verdict?.passed?.some((line) => line.startsWith('shell: none exists'))) summary.shell = 'none'
+      return summary
+    },
+    () => null
+  )
+
+/**
+ * The report of several benches of one ticket, in a folder of its own (`merge.ts`): each cell measured once, the runs that are not measurements listed with
+ * their reason, the command that replays what is missing. The folders of the benches are only read.
+ */
+async function mergedReport(directories: string[], out: string, io: CliIo): Promise<number> {
+  if (directories.includes(out)) throw new Error(`--out is one of the benches: the ledgers and reports of a bench are never overwritten. Name another folder.`)
+  const benches: LedgerOfBench[] = []
+  const summaries: (Summary | null)[] = []
+  for (const directory of directories) {
+    benches.push({
+      name: basename(directory),
+      records: await readLedger(directory),
+      transcriptOf: (record) =>
+        record.transcript
+          ? readFile(join(directory, record.transcript), 'utf8').then(
+              (content) => content,
+              () => null
+            )
+          : Promise.resolve(null)
+    })
+    summaries.push(await readSummary(directory))
+  }
+  const merged = await mergeBenches(benches, loadCorpus())
+  const spent = text(merged.records.reduce((sum, record) => (record.cost ? add(sum, usd(record.cost.estimateUsd)) : sum), zero()))
+  const latest = [...summaries].reverse().find((summary) => summary !== null) ?? null
+  const budgetUsd = latest?.budgetUsd ?? spent
+  const shell = [...summaries].reverse().find((summary) => summary?.shell)?.shell
+  const report = buildReport({
+    benchId: directories.map((directory) => basename(directory)).join(' + '),
+    records: merged.records,
+    budgetUsd,
+    spentUsd: latest?.spentUsd ?? spent,
+    spentThisBenchUsd: spent,
+    stoppedReason: latest?.stoppedReason ?? null,
+    grid: await readGrid(),
+    benches: directories.map((directory) => basename(directory)),
+    replay: replayCommand(merged.records, { budgetUsd, shell })
+  })
+  await mkdir(out, { recursive: true })
+  await writeFile(join(out, 'report.md'), report.markdown, 'utf8')
+  await writeFile(join(out, 'proposals.json'), `${JSON.stringify(report.proposals, null, 2)}\n`, 'utf8')
+  io.out(`Merged ${merged.records.length} run(s) of ${directories.length} bench(es), ${merged.setAside.length} set aside, ${merged.notRun} not run: ${join(out, 'report.md')} and proposals.json`)
+  for (const record of merged.setAside) io.out(`  set aside: #${record.ticket} on ${record.candidate.id} (${record.runId}): ${record.setAside}`)
+  const replay = replayCommand(merged.records, { budgetUsd, shell })
+  io.out(replay ? `To replay what is missing:\n  ${replay}` : 'Every cell is measured by a valid run.')
+  return 0
+}
+
 /** Free checks that a run repeats before it spends anything: the sandbox self-test, then the search for fixes a model could read. */
 async function printSafetyChecks(plan: BenchPlan, io: CliIo, denied: readonly string[]): Promise<boolean> {
   const sandbox = await selfTest()
@@ -196,9 +272,16 @@ async function printSafetyChecks(plan: BenchPlan, io: CliIo, denied: readonly st
   const leaks = await scanForLeaks({ roots: readableRoots({ checkoutRoot: REPOSITORY_ROOT }), markers, denied })
   for (const line of describeLeaks(leaks)) io.out(`leak scan: ${line}`)
   const leaking = leaks.blocking.length > 0 || leaks.unsearched.some((entry) => entry.blocking)
+  // The files a fix changes inside its scope must be writable in a session: from the documented list of protected paths here, from the host by the probe of `run`.
+  const needed = await neededFoldersOf(REPOSITORY_ROOT, plan.tasks)
+  io.out(
+    `writable: ${needed.directories.length} folder(s) hold the files the fixes of this plan change inside their scope${needed.problems.length === 0 ? ', none of them under a path the host protects (the probe of `run` writes a file in each)' : ''}`
+  )
+  for (const problem of needed.problems) io.err(`writable: ${problem}`)
   if (!sandbox.ok) io.err('The sandbox self-test failed: the bench would refuse to run.')
   if (leaking) io.err('A fix is readable by the model: the bench would refuse to run.')
-  return sandbox.ok && !leaking
+  if (needed.problems.length > 0) io.err('A task asks the model for a file it cannot write: the bench would refuse to run.')
+  return sandbox.ok && !leaking && needed.problems.length === 0
 }
 
 export async function main(argv: string[], io: CliIo = { out: console.log, err: console.error, cwd: process.cwd(), env: process.env }): Promise<number> {
@@ -284,7 +367,9 @@ export async function main(argv: string[], io: CliIo = { out: console.log, err: 
           stoppedReason: result.stoppedReason,
           interrupted: result.interrupted,
           recovered: result.recovered,
-          probe: result.probe
+          probe: result.probe,
+          // What a merged report needs to print the command that replays what is missing.
+          shell: adapter.shell ?? 'sandboxed'
         }
         const report = buildReport({
           benchId,
@@ -308,6 +393,16 @@ export async function main(argv: string[], io: CliIo = { out: console.log, err: 
       case 'report': {
         const directory = parsed.positional[0]
         if (!directory) throw new Error('report needs the bench directory')
+        // Several benches, or one with `--out`: the merge. Nothing of the benches is written; the report goes to the folder `--out` names.
+        if (parsed.positional.length > 1 || parsed.flags.has('--out')) {
+          const target = parsed.flags.get('--out')
+          if (!target) throw new Error('report with several benches needs --out <folder>: the ledgers and reports of the benches are never overwritten')
+          return await mergedReport(
+            parsed.positional.map((entry) => resolve(io.cwd, entry)),
+            resolve(io.cwd, target),
+            io
+          )
+        }
         const dir = resolve(io.cwd, directory)
         const records = await readLedger(dir)
         const spent = text(records.reduce((sum, record) => (record.cost ? add(sum, usd(record.cost.estimateUsd)) : sum), zero()))
@@ -330,7 +425,7 @@ export async function main(argv: string[], io: CliIo = { out: console.log, err: 
         return 0
       }
       default:
-        io.out('Usage: npm run bench -- <list | selftest | verify | init-report | plan | run | report>. See docs/contributing/model-bench.md.')
+        io.out('Usage: npm run bench -- <list | selftest | verify | init-report | plan | run | report>. `run` and `plan` take --tasks 562,838 to name the tasks. See docs/contributing/model-bench.md.')
         return parsed.command === 'help' ? 0 : 2
     }
   } catch (error) {
