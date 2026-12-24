@@ -4,10 +4,25 @@ import { isAbsolute } from 'path'
 import { parseList, parseNonNegativeInteger, parsePositiveInteger, runAgentsSubcommand } from './agents.shared'
 import { appendCaptureError, type CaptureErrorStage } from '../harness/capture-errors'
 import { CAPTURE_HOSTS, captureHostEvent, type CaptureResult } from '../harness/delegation-capture'
-import { appendEntry, appendRun, appendSignal, buildRunRecord, buildSignalRecord, buildStatusRecord, readLedger, requireLedgerDir, resolveLedgerDir, type RunInput } from '../harness/delegation-ledger'
+import {
+  appendEntry,
+  appendRun,
+  appendSignal,
+  buildRunRecord,
+  buildSignalRecord,
+  buildStatusRecord,
+  readLedger,
+  readRunCost,
+  requireLedgerDir,
+  resolveLedgerDir,
+  type DelegationRunRecord,
+  type ReadPricing,
+  type RunInput
+} from '../harness/delegation-ledger'
+import { describeEstimate } from '../harness/model-prices'
 import { readProjectRouting } from '../harness/project-routing'
 import { ROUTING_PROVIDERS, TASK_KINDS, parseTaskKind, type TaskKind } from '../harness/routing-grid'
-import { runAdjustment } from '../harness/routing-runtime'
+import { pricingOf, runAdjustment } from '../harness/routing-runtime'
 import { adjustmentPayload, describeAdjustment } from './agents.routing'
 
 export interface OutcomeRecordOptions {
@@ -38,6 +53,20 @@ export interface OutcomeMarkOptions {
 }
 
 /**
+ * What the line says about a run with tokens and no stored cost (#1518). The ledger never stores an estimate, but the report reads the cost again from
+ * the tokens: a version the price table does not list is priced there as the newest listed one of its tier's family, and a line that said "unpriced
+ * model" would contradict the report. The same reading (`readRunCost`) answers here.
+ */
+function unpricedText(record: DelegationRunRecord, pricing: ReadPricing): string {
+  const read = readRunCost(record, pricing)
+  if (read.estimate && read.cost)
+    return `, no cost stored; the report estimates ~$${read.cost.amount}, ${describeEstimate(read.estimate)} (the price table does not list ${read.estimate.model}; the estimate is shown apart)`
+  if (read.refusal)
+    return `, unpriced model (${read.refusal.model} is of the ${read.refusal.ofFamily} family, not the ${read.refusal.family} one its tier names, so the report does not estimate it: declare its price in modules.harness.routing.adjust.prices)`
+  return ', unpriced model'
+}
+
+/**
  * `sf agents outcome record`: for a coding agent whose host has no capture hook, or to record by hand
  * what a hook could not see. The record is the same one the hooks write; anything not said is
  * recorded as unknown, never guessed.
@@ -46,7 +75,8 @@ export async function outcomeRecord(options: OutcomeRecordOptions): Promise<void
   await runAgentsSubcommand(options, async () => {
     const root = process.cwd()
     const dir = await requireLedgerDir(root)
-    const { policy } = await readProjectRouting(root)
+    const project = await readProjectRouting(root)
+    const { policy } = project
     if (options.kind !== undefined) parseTaskKind(options.kind)
     const tokens: NonNullable<RunInput['tokens']> = {}
     const input = parseNonNegativeInteger(options.inputTokens, '--input-tokens')
@@ -82,7 +112,7 @@ export async function outcomeRecord(options: OutcomeRecordOptions): Promise<void
       process.stdout.write(JSON.stringify({ outcomeVersion: 1, ...result, record }, null, 2) + '\n')
       return
     }
-    const cost = record.cost ? `, cost $${record.cost.amount}` : record.tokens ? ', unpriced model' : ''
+    const cost = record.cost ? `, cost $${record.cost.amount}` : record.tokens ? unpricedText(record, pricingOf(project)) : ''
     const verb = result.status === 'appended' ? 'Recorded' : result.status === 'merged' ? 'Completed' : 'Already recorded'
     process.stdout.write(`${verb} delegation ${result.id}: ${record.taskKind ?? 'unknown kind'} on ${record.provider} ${record.tier}, outcome ${record.outcome}${cost}.\n`)
     if (record.outcome === 'outcome-unknown') process.stdout.write('The outcome was not measured: the run is censored and never counts as a success.\n')

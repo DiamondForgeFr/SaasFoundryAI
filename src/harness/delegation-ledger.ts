@@ -5,7 +5,18 @@ import { join } from 'path'
 import { createInterface } from 'readline'
 
 import { agentsWith, type HookProvider } from './agent-registry'
-import { costAtRead, costOfUsage, familyInTable, getModelPriceCatalogue, type ModelPrice, type PriceEstimate, type PricedCost, type PriceTable, type TokenUsage } from './model-prices'
+import {
+  costAtRead,
+  costOfUsage,
+  familyInTable,
+  getModelPriceCatalogue,
+  type ModelPrice,
+  type PriceEstimate,
+  type PriceRefusal,
+  type PricedCost,
+  type PriceTable,
+  type TokenUsage
+} from './model-prices'
 import { isFamilyAlias, mapReportedModel } from './model-versions'
 import { resolveGitCommonDir } from './git-agent-scope'
 import { resolveTierCandidate, ROUTING_PROVIDERS, TASK_KINDS, tierRank, type RoutingOverrides, type RoutingProvider, type TaskKind } from './routing-grid'
@@ -604,6 +615,11 @@ export interface LedgerRun extends DelegationRunRecord {
    * Empty when every segment is priced for its own version, which is the case of a cost the lines recorded.
    */
   estimates: PriceEstimate[]
+  /**
+   * The versions left unpriced on purpose (#1518): not listed, and plainly of another family than the one their tier names, so no estimate was made for
+   * them. Empty when none is, and in a ledger that is only folded.
+   */
+  notEstimated: PriceRefusal[]
   countedDurationMs: number | null
   /** No usable outcome, no route to say what it was, or superseded: kept and reported, never counted as a success or a failure. */
   censored: boolean
@@ -704,6 +720,7 @@ export function foldLedger(entries: readonly LedgerEntry[], skipped = 0): Ledger
     recordedCost: record.cost,
     readCost: record.cost,
     estimates: [],
+    notEstimated: [],
     countedDurationMs: record.durationMs,
     censored: false,
     decisive: false
@@ -830,20 +847,64 @@ export interface ReadPricing {
 const sameEstimate = (left: PriceEstimate, right: PriceEstimate): boolean => left.model === right.model && left.pricedAs === right.pricedAs
 export const distinctEstimates = (estimates: readonly PriceEstimate[]): PriceEstimate[] =>
   estimates.filter((estimate, index) => estimates.findIndex((other) => sameEstimate(other, estimate)) === index)
+export const distinctRefusals = (refusals: readonly PriceRefusal[]): PriceRefusal[] =>
+  refusals.filter((refusal, index) => refusals.findIndex((other) => other.model === refusal.model && other.family === refusal.family) === index)
+
+const noTokens = (tokens: TokenUsage): boolean => tokens.input === 0 && tokens.output === 0 && tokens.cacheRead === 0 && tokens.cacheWrite === 0
+
+/**
+ * Whether a stop's token counts are known to be whole, which is what a cost read from them needs. A recorded cost proves it, and so does a complete
+ * metering. A **missing duration** is no reason to doubt the tokens (#1518): the stop of a host that measured no time still has its counts. A line
+ * keeps no flag for it, but a count that was not given is stored as 0, so a stop whose input and output are both above zero had both given.
+ */
+const tokensKnownComplete = (run: Pick<DelegationRunRecord, 'metering' | 'tokens'>): boolean => run.metering === 'complete' || (run.tokens !== null && run.tokens.input > 0 && run.tokens.output > 0)
+
+/** What a stop is worth when read at the price of today: its cost, and whether that cost is an estimate, or an estimate was refused. */
+export interface RunCostRead {
+  cost: PricedCost | null
+  estimate: PriceEstimate | null
+  refusal: PriceRefusal | null
+}
+
+type ReadableRun = Pick<DelegationRunRecord, 'tokens' | 'candidate' | 'evidenceRefs' | 'cost' | 'metering'>
+
+/**
+ * The cost of one stop read from its tokens (`repriceLedger` applies it to every stop): `family` is the one its tier names, or undefined. Every rule
+ * of the reading is here, so that the report, `sf status` and the line `sf agents outcome record` prints say the same thing about a run.
+ */
+function readRunCostIn(run: ReadableRun, pricing: ReadPricing, table: PriceTable, family: string | undefined): RunCostRead {
+  const recorded = { cost: run.cost, estimate: null, refusal: null }
+  const model = run.candidate.model
+  if (!run.tokens || model === null || reportsNoVersion(run) || mapReportedModel(model) !== model) return recorded
+  if (run.cost === null && !tokensKnownComplete(run)) return recorded
+  const read = costAtRead(model, run.tokens, { overrides: pricing.prices, family, table })
+  if (read.refusal) return run.cost === null ? { ...recorded, refusal: read.refusal } : recorded
+  if (!read.found || read.partial || read.cost === null || (read.estimate && (run.cost !== null || noTokens(run.tokens)))) return recorded
+  return { cost: read.cost, estimate: read.estimate ?? null, refusal: null }
+}
+
+/** The cost one stop is read at, with the family its tier names taken from the routing the pricing carries. */
+export function readRunCost(run: ReadableRun & Pick<DelegationRunRecord, 'tier' | 'provider'>, pricing: ReadPricing = {}): RunCostRead {
+  const table = pricing.table ?? getModelPriceCatalogue().models
+  return readRunCostIn(run, pricing, table, familyInTable(table, resolveTierCandidate(run.tier, run.provider, pricing.shared)?.model))
+}
 
 /**
  * The ledger with every cost **read again from its tokens at the price of today** (#1518, DS-AEX-015): a price the table corrects, a version it lists
  * later, a price the project declares, all reach the lines already written, which are never edited (`recordedCost` keeps what they say, for audit).
  *
  * A line is priced again only when its tokens are known to be complete (a recorded cost proves it, and so does a complete metering with none, which
- * says the model had no price then) and it names the version it ran. Then, for each stop:
+ * says the model had no price then; a stop that measured no duration is no less complete, see `tokensKnownComplete`) and it names the version it
+ * ran. Then, for each stop:
  *
  * - **a price exists for the exact version** (the project's, then the table's): the cost is the tokens at that price. For the lines the table has not
  *   changed this is the very amount they recorded;
  * - **none does, and the line recorded a cost**: that cost stands. A price the project declared and later removed does not turn a priced run unpriced,
  *   and an estimate never replaces a cost that was recorded;
  * - **none does, and the line has none**: the version is an **estimate** when the family of its tier, or the table's, lists a version
- *   (`readPrice`): the newest listed one of the family. Without a family it stays unpriced, as it always was;
+ *   (`readPrice`): the newest listed one of the family. Without a family it stays unpriced, as it always was; so it does when its name is plainly
+ *   of another family the table lists (`notEstimated`: an Opus a Sonnet tier ran is no Sonnet) and when the stop has no token at all (an estimate
+ *   is no priced run at 0.00);
  * - **the price has a long-prompt rate**: it needs the usage of each call, which the ledger does not keep, so the recorded cost, if any, stands.
  *
  * A run with no version (the host reported none, an ARN, a family alias) is never priced from a guess. A resumed agent's cost is the sum over its
@@ -857,22 +918,14 @@ export function repriceLedger(state: LedgerState, pricing: ReadPricing = {}): Le
     if (!tierFamilies.has(key)) tierFamilies.set(key, familyInTable(table, resolveTierCandidate(run.tier, run.provider, pricing.shared)?.model))
     return tierFamilies.get(key)
   }
-  const readOf = (run: LedgerRun): { cost: PricedCost | null; estimate: PriceEstimate | null } => {
-    const recorded = { cost: run.cost, estimate: null }
-    const model = run.candidate.model
-    if (!run.tokens || model === null || reportsNoVersion(run) || mapReportedModel(model) !== model) return recorded
-    if (run.cost === null && run.metering !== 'complete') return recorded
-    const read = costAtRead(model, run.tokens, { overrides: pricing.prices, family: familyOfRun(run), table })
-    if (!read.found || read.partial || read.cost === null || (read.estimate && run.cost !== null)) return recorded
-    return { cost: read.cost, estimate: read.estimate ?? null }
-  }
   const runs = state.runs.map((run) => ({ ...run }))
-  const own = new Map(runs.map((run) => [run.id, readOf(run)]))
+  const own = new Map(runs.map((run) => [run.id, readRunCostIn(run, pricing, table, familyOfRun(run))]))
   for (const run of runs) {
     const read = own.get(run.id)!
     run.countedCost = read.cost
     run.readCost = read.cost
     run.estimates = read.estimate ? [read.estimate] : []
+    run.notEstimated = read.refusal ? [read.refusal] : []
   }
   // The stops of one agent are one piece of work: the last one carries the sum of what every stop cost, and the estimates among them.
   const chains = new Map<string, LedgerRun[]>()
@@ -888,6 +941,7 @@ export function repriceLedger(state: LedgerState, pricing: ReadPricing = {}): Le
     if (!last) continue
     last.countedCost = sumCosts(chain.map((run) => own.get(run.id)!.cost))
     last.estimates = distinctEstimates(chain.flatMap((run) => (own.get(run.id)!.estimate ? [own.get(run.id)!.estimate!] : [])))
+    last.notEstimated = distinctRefusals(chain.flatMap((run) => (own.get(run.id)!.refusal ? [own.get(run.id)!.refusal!] : [])))
   }
   return { ...state, runs }
 }

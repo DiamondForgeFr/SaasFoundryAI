@@ -614,6 +614,31 @@ describe('sf agents routing report (#1035, AC-3)', () => {
       expect(unpriced.costs.estimated).toEqual([])
     })
 
+    // The Agent tool's `model` parameter, or a forced variable, runs another family than the tier's: such a version stays unpriced, and the report says why
+    it('names a version left unpriced because it is of another family than its tier, with its runs, in the text and in the JSON', async () => {
+      const R = { model: 'claude-opus-5-7', family: 'sonnet', ofFamily: 'opus' }
+      const refused = (spec: RunSpec = {}): LedgerRun => ({ ...one({ ...spec, model: R.model, cost: null }), notEstimated: [R] })
+      const { report } = await row(history(runs(2, { cost: '1.00000000' }), [refused(), refused()]))
+      expect(report.costs.notEstimated).toEqual([{ version: R.model, family: 'sonnet', ofFamily: 'opus', runs: 2 }])
+      expect(report.costs.estimated).toEqual([])
+      expect(report.unpricedModels).toEqual([R.model])
+      expect(JSON.parse(JSON.stringify(report)).costs.notEstimated).toEqual(report.costs.notEstimated)
+      const text = renderRoutingReport(report)
+      expect(text).toContain('Not estimated: claude-opus-5-7, 2 runs of a tier that names the sonnet family.')
+      expect(text).toContain('its name is of the opus family, not the sonnet one')
+      expect(text).toContain('it is not priced as the newest sonnet version, so its runs stay unpriced')
+      // Nothing to say when no version was left unpriced for that reason
+      const none = await row(runs(2, { cost: '1.00000000' }))
+      expect(none.report.costs.notEstimated).toEqual([])
+      expect(renderRoutingReport(none.report)).not.toContain('Not estimated')
+    })
+
+    it('names it in the list of the unpriced models even when its stop measured no duration', async () => {
+      const refused = { ...one({ model: 'claude-opus-5-7', cost: null, durationMs: null }), notEstimated: [{ model: 'claude-opus-5-7', family: 'sonnet', ofFamily: 'opus' }] }
+      expect(refused.metering).toBe('partial')
+      expect((await row([refused])).report.unpricedModels).toEqual(['claude-opus-5-7'])
+    })
+
     it('says in the text which version is priced as which, shows the figure apart and marks it with a tilde', async () => {
       const text = renderRoutingReport((await row(takeOver())).report)
       expect(text).toContain('Estimated: claude-sonnet-5-7 priced as claude-sonnet-5-6 (sonnet), 3 runs, ~$12.')

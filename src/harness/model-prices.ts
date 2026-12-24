@@ -1,5 +1,6 @@
 import priceData from './model-prices.json'
 import { ExactRational, exactCostEvidence } from '../execution/exact-cost'
+import { mapReportedModel, plainlyOfFamily } from './model-ids'
 
 /**
  * What a delegated run cost (#1035). The routing grid carries a cost per task from public benchmarks;
@@ -89,6 +90,17 @@ export interface PriceEstimate {
   model: string
   pricedAs: string
   family: string
+}
+
+/**
+ * A version left unpriced on purpose (#1518): the table does not list it and its tier names `family`, but **its name is plainly of another family the
+ * table lists**, `ofFamily` (`claude-opus-5-7` run on a `sonnet` tier, through the Agent tool's `model` parameter or a forced variable). Pricing it as the
+ * newest Sonnet would put a Sonnet's price on an Opus: it stays unpriced, and the output says so.
+ */
+export interface PriceRefusal {
+  model: string
+  family: string
+  ofFamily: string
 }
 
 const POSITIVE_DECIMAL = /^(?:[1-9]\d*(?:\.\d+)?|0\.\d*[1-9]\d*)$/
@@ -324,25 +336,42 @@ export interface ReadPrice {
   estimate?: PriceEstimate
 }
 
-/**
- * The price a version is read with: the project's price of the exact version, then the table's (a dated snapshot is its version), and only then,
- * for a version nobody prices, the newest listed version of its family, as an estimate. Without a family it is `undefined`: the cost stays unknown,
- * as it was before estimates existed.
- */
-export function readPrice(model: string | null | undefined, options: ReadPriceOptions = {}): ReadPrice | undefined {
-  if (!model) return undefined
+/** What a read of a price came to: a price, or the refusal to estimate one, or nothing at all (no family, no listed version of it, no version). */
+interface PriceLookup {
+  read?: ReadPrice
+  refusal?: PriceRefusal
+}
+
+function lookupPrice(model: string | null | undefined, options: ReadPriceOptions): PriceLookup {
+  if (!model) return {}
   const table = options.table ?? catalogue.models
   const version = model.replace(/[-@]\d{8}$/, '')
   for (const key of [model, version]) {
-    if (options.overrides && has(options.overrides, key)) return { price: options.overrides[key] }
-    if (has(table, key)) return { price: table[key] }
+    if (options.overrides && has(options.overrides, key)) return { read: { price: options.overrides[key] } }
+    if (has(table, key)) return { read: { price: table[key] } }
   }
-  if (!options.family) return undefined
+  if (!options.family) return {}
   const pricedAs = newestListedOf(options.family, table)
-  if (!pricedAs) return undefined
+  if (!pricedAs) return {}
+  // Only a version named as the id a host reports is estimated: an ARN, an alias or a cloud id says nothing about the version behind it. And an id
+  // plainly of **another family the table lists** (an Opus on a Sonnet tier) would be given the price of a model it is not: it stays unpriced. The tier's
+  // alias still gives the family of a version whose name says nothing (`claude-nova-1`): the id is never read for a family, only to refuse one.
+  if (mapReportedModel(model) !== model || familyInTable(table, model) === model) return {}
+  const ofFamily = [...new Set(Object.values(table).flatMap((price) => (price.family && price.family !== options.family ? [price.family] : [])))].find((other) => plainlyOfFamily(other, model))
+  if (ofFamily) return { refusal: { model: version, family: options.family, ofFamily } }
   // The price of the version it is estimated from is the price of that version here: the project's own price of it, if it declared one.
   const price = options.overrides && has(options.overrides, pricedAs) ? options.overrides[pricedAs] : table[pricedAs]
-  return { price, estimate: { model: version, pricedAs, family: options.family } }
+  return { read: { price, estimate: { model: version, pricedAs, family: options.family } } }
+}
+
+/**
+ * The price a version is read with: the project's price of the exact version, then the table's (a dated snapshot is its version), and only then,
+ * for a version nobody prices, the newest listed version of its family, as an estimate. Without a family it is `undefined`: the cost stays unknown,
+ * as it was before estimates existed. The same when the id is plainly of **another** family the table lists (`plainlyOfFamily`: an Opus on a Sonnet
+ * tier), and when it is no version at all (an ARN, a cloud decoration, a family alias): **no caller** gets an estimate for those.
+ */
+export function readPrice(model: string | null | undefined, options: ReadPriceOptions = {}): ReadPrice | undefined {
+  return lookupPrice(model, options).read
 }
 
 /** How an estimate is said wherever it is shown: the version nobody lists, and the version whose price stood in for it. */
@@ -356,6 +385,8 @@ export interface ReadCostResult {
   /** The price needs the usage of each call (a long-prompt rate), which a stored run does not keep: it cannot be priced from its totals. */
   partial: boolean
   estimate?: PriceEstimate
+  /** Set when the version is unlisted and its tier's family lists a version, but its name is not plainly of that family: it stays unpriced. */
+  refusal?: PriceRefusal
 }
 
 /**
@@ -364,8 +395,8 @@ export interface ReadCostResult {
  * usage of each call, which the ledger does not keep: such a run is `partial` here, and its stored cost, if any, is what stands.
  */
 export function costAtRead(model: string | null | undefined, tokens: TokenUsage, options: ReadPriceOptions = {}): ReadCostResult {
-  const read = readPrice(model, options)
-  if (!read) return { found: false, cost: null, partial: false }
+  const { read, refusal } = lookupPrice(model, options)
+  if (!read) return { found: false, cost: null, partial: false, ...(refusal ? { refusal } : {}) }
   if (read.price.longPrompt) return { found: true, cost: null, partial: true, ...(read.estimate ? { estimate: read.estimate } : {}) }
   return { found: true, cost: money(usageCost(tokens, read.price)), partial: false, ...(read.estimate ? { estimate: read.estimate } : {}) }
 }

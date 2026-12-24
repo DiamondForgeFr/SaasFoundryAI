@@ -175,6 +175,12 @@ export interface RoutingReport {
    */
   costs: {
     estimated: { version: string; pricedAs: string; family: string; runs: number; cost: string | null }[]
+    /**
+     * The versions the table does not list that were **not** priced as their tier's family (`family`), because their name is plainly of another one
+     * (`ofFamily`): an Opus a `sonnet` tier ran, through the Agent tool's `model` parameter or a forced variable. Their runs stay unpriced: declare the
+     * price of the version.
+     */
+    notEstimated: { version: string; family: string; ofFamily: string; runs: number }[]
     repriced: { runs: number; recorded: string | null; read: string | null }
   }
   capture: { agent: string; state: CaptureState }[]
@@ -446,7 +452,14 @@ function costsOf(runs: readonly LedgerRun[]): RoutingReport['costs'] {
   let recorded = new ExactRational(0n)
   let read = new ExactRational(0n)
   let changed = 0
+  const refused = new Map<string, { version: string; family: string; ofFamily: string; runs: number }>()
   for (const run of runs) {
+    for (const refusal of run.notEstimated ?? []) {
+      const key = `${refusal.model}\u0000${refusal.family}`
+      const entry = refused.get(key) ?? { version: refusal.model, family: refusal.family, ofFamily: refusal.ofFamily, runs: 0 }
+      entry.runs += 1
+      refused.set(key, entry)
+    }
     if (run.countedCost === null) continue
     const amount = ExactRational.decimal(run.countedCost.amount)
     for (const estimate of run.estimates ?? []) {
@@ -473,6 +486,7 @@ function costsOf(runs: readonly LedgerRun[]): RoutingReport['costs'] {
         runs: count,
         cost: amounts.length ? formatCost(amounts.reduce((sum, amount) => sum.add(amount), new ExactRational(0n))) : null
       })),
+    notEstimated: [...refused.values()].sort((left, right) => left.version.localeCompare(right.version) || left.family.localeCompare(right.family)),
     repriced: changed ? { runs: changed, recorded: formatCost(recorded), read: formatCost(read) } : { runs: 0, recorded: null, read: null }
   }
 }
@@ -504,7 +518,11 @@ export async function buildRoutingReport(state: RoutingState, now: Date = new Da
     // estimate is no longer unpriced: it is listed under `costs.estimated`.
     unpricedModels: [
       ...new Set(
-        all.flatMap((run) => (run.tokens !== null && (run.readCost ?? run.cost) === null && run.metering !== 'partial' && run.candidate.model && !reportsNoVersion(run) ? [run.candidate.model] : []))
+        all.flatMap((run) =>
+          run.tokens !== null && (run.readCost ?? run.cost) === null && (run.metering !== 'partial' || (run.notEstimated ?? []).length > 0) && run.candidate.model && !reportsNoVersion(run)
+            ? [run.candidate.model]
+            : []
+        )
       )
     ].sort(),
     costs: costsOf(runs),
@@ -578,6 +596,10 @@ export function renderRoutingReport(report: RoutingReport): string {
   for (const entry of report.costs.estimated)
     lines.push(
       `Estimated: ${describeEstimate({ model: entry.version, pricedAs: entry.pricedAs, family: entry.family })}, ${entry.runs} run${entry.runs === 1 ? '' : 's'}${entry.cost ? `, ${approx(entry.cost)}` : ''}. The price table of this CLI does not list ${entry.version}: its runs are priced as ${entry.pricedAs}, shown apart and marked ~, and a CLI that lists it, or a price declared in modules.harness.routing.adjust.prices, replaces the estimate.`
+    )
+  for (const entry of report.costs.notEstimated)
+    lines.push(
+      `Not estimated: ${entry.version}, ${entry.runs} run${entry.runs === 1 ? '' : 's'} of a tier that names the ${entry.family} family. The price table of this CLI does not list ${entry.version}, and its name is of the ${entry.ofFamily} family, not the ${entry.family} one (the Agent tool's model parameter, or a forced variable, can run another family than the tier's): it is not priced as the newest ${entry.family} version, so its runs stay unpriced. Declare its price in modules.harness.routing.adjust.prices.`
     )
   if (report.costs.repriced.runs)
     lines.push(

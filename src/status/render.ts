@@ -89,7 +89,7 @@ export function routingSummary(routing: StatusRouting): string {
         .join('; ')}; sf agents routing report, promote or reset)`
     : 'shipped grid and shared overrides, no local adjustment'
   const capture = routing.capture.map((entry) => `${entry.agent} ${CAPTURE_TEXT[entry.state](entry)}`).join('; ')
-  return `${gridSummary(routing)}; ${moves}${holdsSummary(routing.holds ?? [])}; ${capture}${guardSummary(routing.guard, routing.shellShape)}${captureErrorsSummary(routing.captureErrors)}${versionlessSummary(routing.versionless)}${estimatedPricesSummary(routing.estimatedPrices)}${routing.adjustment === 'off' ? '; automatic adjustment off' : ''}`
+  return `${gridSummary(routing)}; ${moves}${holdsSummary(routing.holds ?? [])}; ${capture}${guardSummary(routing.guard, routing.shellShape)}${captureErrorsSummary(routing.captureErrors)}${versionlessSummary(routing.versionless)}${estimatedPricesSummary(routing.estimatedPrices)}${notEstimatedPricesSummary(routing.notEstimatedPrices)}${routing.adjustment === 'off' ? '; automatic adjustment off' : ''}`
 }
 
 /**
@@ -101,6 +101,16 @@ export function estimatedPricesSummary(entries: StatusRoutingState['estimatedPri
   if (!entries?.length) return ''
   const named = entries.map((entry) => `${describeEstimate({ model: entry.version, pricedAs: entry.pricedAs, family: entry.family })}, ${entry.runs} run${entry.runs === 1 ? '' : 's'}`)
   return `; estimated prices: ${named.join('; ')} of the last ${CAPTURE_ERROR_WINDOW_DAYS} days (the price table of this CLI does not list ${entries.length === 1 ? 'it' : 'them'}, so their cost is an estimate: sf agents routing report)`
+}
+
+/**
+ * The versions of the last 7 days left unpriced because their name is not of the family their tier names (#1518), said only when there are some:
+ * `; not estimated: claude-opus-5-7, 2 runs of the last 7 days on a tier of the sonnet family (it is of another family, so unpriced: declare its price in modules.harness.routing.adjust.prices; sf agents routing report)`.
+ */
+export function notEstimatedPricesSummary(entries: StatusRoutingState['notEstimatedPrices']): string {
+  if (!entries?.length) return ''
+  const named = entries.map((entry) => `${entry.version}, ${entry.runs} run${entry.runs === 1 ? '' : 's'} of the last ${CAPTURE_ERROR_WINDOW_DAYS} days on a tier of the ${entry.family} family`)
+  return `; not estimated: ${named.join('; ')} (${entries.length === 1 ? 'it is' : 'they are'} of another family, so unpriced: declare ${entries.length === 1 ? 'its price' : 'their prices'} in modules.harness.routing.adjust.prices; sf agents routing report)`
 }
 
 /**

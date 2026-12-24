@@ -654,10 +654,64 @@ describe('the automatic routing in sf status (#1035)', () => {
         expect(await estimated()).toEqual([{ version: 'claude-sonnet-5-7', pricedAs: 'claude-sonnet-5-6', family: 'sonnet', runs: 1 }])
       })
 
+      const commitManifest = async () => {
+        await exec('git', ['add', '.saasfoundry.json'], { cwd: root, env: cleanEnv })
+        await exec('git', ['-c', 'user.name=spec', '-c', 'user.email=spec@example.com', '-c', 'commit.gpgsign=false', 'commit', '-q', '-m', 'manifest'], { cwd: root, env: cleanEnv })
+      }
+      const OWN_PRICE = { adjust: { prices: { 'claude-sonnet-5-7': { input: '1.00', output: '5.00' } } } }
+
       it('says nothing of a version the project declared a price for: it is a price, not an estimate', async () => {
-        await manifest({ version: 4, agents: ['claude-code'], routing: { adjust: { prices: { 'claude-sonnet-5-7': { input: '1.00', output: '5.00' } } } } })
+        await manifest({ version: 4, agents: ['claude-code'], routing: OWN_PRICE })
+        await commitManifest()
         await appendRun(layer(), record(1, 'claude-sonnet-5-7', 2))
         expect(await estimated()).toBeUndefined()
+      })
+
+      // The report reads the prices of the committed working branch; status read the manifest of the worktree, so the two could price one ledger differently
+      it('reads the prices of the committed manifest, as the report does: a price only this worktree declares is not one yet', async () => {
+        await manifest({ version: 4, agents: ['claude-code'] })
+        await commitManifest()
+        await manifest({ version: 4, agents: ['claude-code'], routing: OWN_PRICE })
+        await appendRun(layer(), record(1, 'claude-sonnet-5-7', 2))
+        expect(await estimated()).toEqual([{ version: 'claude-sonnet-5-7', pricedAs: 'claude-sonnet-5-6', family: 'sonnet', runs: 1 }])
+        // Committed, the same price is the one both read
+        await commitManifest()
+        expect(await estimated()).toBeUndefined()
+      })
+
+      it('reads the price a worktree declared and the commit no longer holds as no price: the commit is what a decision stands on', async () => {
+        await manifest({ version: 4, agents: ['claude-code'], routing: OWN_PRICE })
+        await commitManifest()
+        await manifest({ version: 4, agents: ['claude-code'] })
+        await appendRun(layer(), record(1, 'claude-sonnet-5-7', 2))
+        expect(await estimated()).toBeUndefined()
+      })
+
+      // The Agent tool's `model` parameter, or a forced variable, can run another family than the tier's
+      it('names a version left unpriced because it is of another family than its tier, in the line and in the JSON', async () => {
+        await manifest({ version: 4, agents: ['claude-code'] })
+        await appendRun(layer(), record(1, 'claude-opus-5-7', 2))
+        await appendRun(layer(), record(2, 'claude-opus-5-7', 3))
+        await appendRun(layer(), record(3, 'claude-sonnet-5-7', 4))
+        const status = await collect()
+        const routing = status.routing as StatusRoutingState
+        expect(routing.notEstimatedPrices).toEqual([{ version: 'claude-opus-5-7', family: 'sonnet', ofFamily: 'opus', runs: 2 }])
+        // The Sonnet is still estimated, and apart
+        expect(routing.estimatedPrices).toEqual([{ version: 'claude-sonnet-5-7', pricedAs: 'claude-sonnet-5-6', family: 'sonnet', runs: 1 }])
+        expect(routingSummary(routing)).toContain(
+          '; not estimated: claude-opus-5-7, 2 runs of the last 7 days on a tier of the sonnet family (it is of another family, so unpriced: declare its price in modules.harness.routing.adjust.prices; sf agents routing report)'
+        )
+        expect(JSON.parse(renderJson({ report: status, preconditions: evaluatePreconditions(status) })).routing.notEstimatedPrices).toEqual([
+          { version: 'claude-opus-5-7', family: 'sonnet', ofFamily: 'opus', runs: 2 }
+        ])
+      })
+
+      it('says nothing of it when no recent run was left unpriced for that reason', async () => {
+        await manifest({ version: 4, agents: ['claude-code'] })
+        await appendRun(layer(), record(1, 'claude-sonnet-5-7', 2))
+        const routing = (await collect()).routing as StatusRoutingState
+        expect(routing.notEstimatedPrices).toBeUndefined()
+        expect(routingSummary(routing)).not.toContain('not estimated')
       })
 
       it('never fails on a ledger it cannot read', async () => {

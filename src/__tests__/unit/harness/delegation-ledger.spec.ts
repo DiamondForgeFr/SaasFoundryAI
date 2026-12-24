@@ -440,6 +440,14 @@ describe('the delegation ledger (#1035)', () => {
         expect(read.cost).toBeNull()
       })
 
+      // A host that measured no time still has its token counts: a missing duration must not decide the cost
+      it('is priced by estimate when its stop has no duration but its tokens are whole', () => {
+        const [read] = reprice([stop({ model: NEW_VERSION, durationMs: null })]).runs
+        expect(read.metering).toBe('partial')
+        expect(read.countedCost).toEqual(SONNET_COST)
+        expect(read.estimates).toEqual([ESTIMATE])
+      })
+
       it('takes the family from the alias of the tier, not from the shape of the id', () => {
         const odd = stop({ model: 'claude-nova-1' })
         expect(reprice([odd]).runs[0].estimates).toEqual([{ model: 'claude-nova-1', pricedAs: 'claude-sonnet-5-6', family: 'sonnet' }])
@@ -542,7 +550,56 @@ describe('the delegation ledger (#1035)', () => {
 
       it('does not price a run whose tokens are not known to be complete', () => {
         expect(reprice([stop({ model: NEW_VERSION, tokens: null })]).runs[0].countedCost).toBeNull()
-        expect(reprice([stop({ model: NEW_VERSION, durationMs: null })]).runs[0].countedCost).toBeNull()
+        // Only the input, or only the output, was given: the other count is stored as 0, and pricing half a run would understate it
+        expect(reprice([stop({ model: NEW_VERSION, tokens: { input: 100_000 } })]).runs[0].countedCost).toBeNull()
+        expect(reprice([stop({ model: NEW_VERSION, tokens: { output: 20_000 } })]).runs[0].countedCost).toBeNull()
+        expect(reprice([stop({ model: NEW_VERSION, tokens: { input: 100_000 }, durationMs: null })]).runs[0].countedCost).toBeNull()
+      })
+
+      // The Agent tool's `model` parameter, or a forced variable, runs another family than the one the tier names
+      describe('a version plainly of another family than the one its tier names', () => {
+        const OPUS_ON_SONNET = { model: 'claude-opus-5-7' }
+        const REFUSAL = { model: 'claude-opus-5-7', family: 'sonnet', ofFamily: 'opus' }
+
+        it('stays unpriced, and says why: an Opus a Sonnet tier ran is not priced as the newest Sonnet', () => {
+          const [read] = reprice([stop(OPUS_ON_SONNET)]).runs
+          expect({ cost: read.countedCost, readCost: read.readCost, estimates: read.estimates, notEstimated: read.notEstimated }).toEqual({
+            cost: null,
+            readCost: null,
+            estimates: [],
+            notEstimated: [REFUSAL]
+          })
+        })
+
+        it('is the same for a dated snapshot, and for an Opus that a tier naming Opus ran: that one is estimated as usual', () => {
+          expect(reprice([stop({ model: 'claude-opus-5-7-20261224' })]).runs[0].notEstimated).toEqual([REFUSAL])
+          const shared: RoutingOverrides = { tiers: { build: { 'claude-code': { model: 'opus', effort: 'xhigh' } } } }
+          const read = reprice([stop(OPUS_ON_SONNET)], { shared }).runs[0]
+          expect({ estimates: read.estimates, notEstimated: read.notEstimated }).toEqual({ estimates: [{ model: 'claude-opus-5-7', pricedAs: 'claude-opus-5-6', family: 'opus' }], notEstimated: [] })
+        })
+
+        it('says nothing when the line recorded a cost, or when a price exists for the exact version: it is priced', () => {
+          const kept = reprice([priced(stop(OPUS_ON_SONNET), '0.77000000')]).runs[0]
+          expect({ cost: kept.countedCost, notEstimated: kept.notEstimated }).toEqual({ cost: { amount: '0.77000000', currency: 'USD' }, notEstimated: [] })
+          const own = reprice([stop(OPUS_ON_SONNET)], { prices: { 'claude-opus-5-7': { input: '1.00', output: '1.00' } } }).runs[0]
+          expect({ cost: own.countedCost, estimates: own.estimates, notEstimated: own.notEstimated }).toEqual({ cost: { amount: '0.12000000', currency: 'USD' }, estimates: [], notEstimated: [] })
+        })
+
+        it('is carried by the last stop of a resumed agent, with the cost unknown as one stop cannot be priced', () => {
+          const one = stop({ model: 'claude-sonnet-5-5' })
+          const next = buildRunRecord(run({ eventKey: `claude-code:${AGENT}:250`, agentId: AGENT, segment: { from: 100, to: 250 }, continues: one.id, at: at(30), ...OPUS_ON_SONNET }))
+          const [, last] = reprice([one, next]).runs
+          expect({ cost: last.countedCost, notEstimated: last.notEstimated }).toEqual({ cost: null, notEstimated: [REFUSAL] })
+        })
+      })
+
+      // The stop of an agent that did nothing: an estimate of 0.00 would be a priced run that never ran
+      it('is not a priced run at 0.00 when it has no token at all', () => {
+        const zero = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
+        for (const durationMs of [60_000, null]) {
+          const read = reprice([stop({ model: NEW_VERSION, tokens: zero, durationMs })]).runs[0]
+          expect({ durationMs, cost: read.countedCost, estimates: read.estimates }).toEqual({ durationMs, cost: null, estimates: [] })
+        }
       })
 
       it('does not price a version whose price has a long-prompt rate from totals, an estimate included', () => {
