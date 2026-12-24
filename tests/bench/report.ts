@@ -1,6 +1,7 @@
 import { newestListedOf } from '../../src/harness/model-prices'
 import { familyOf, isFamilyAlias, versionKey } from '../../src/harness/model-versions'
 import { add, compare, display, scale, text, usd, zero, type Usd } from './money'
+import { verdictOf } from './regrade'
 import type { LedgerRecord, TaskKind } from './types'
 
 /**
@@ -40,7 +41,14 @@ export interface CandidateStats {
   cutOff: number
   /** Graded runs and cut-off runs: the denominator of the pass rate. An infrastructure error is not an attempt of the candidate. */
   attempts: number
+  /** The tasks passed, as the scope rule counts them (`regrade.ts`): a run that failed only for the documentation or the tests it wrote outside the scope is a pass here. */
   passed: number
+  /** Graded runs the scope rule turned from a fail into a pass: the verdict the ledger holds is a fail, the verdict counted is a pass. */
+  regraded: number
+  /** Graded runs that updated documentation outside the scope of their task: extra work, never carried. */
+  docsUpdated: number
+  /** Graded runs that wrote a spec of their own or changed a test outside the scope of their task: extra work, never carried. */
+  testsWritten: number
   /** Infrastructure errors (no session, no result, a crash, a refused edit, a grading that failed): left out of the rates, counted here. */
   errors: number
   invalid: number
@@ -166,7 +174,8 @@ export function statsOf(candidate: string, records: LedgerRecord[]): CandidateSt
   const graded = measured.filter((record) => record.status === 'graded')
   const cutOff = measured.filter((record) => record.status === 'cut-off')
   const attempts = graded.length + cutOff.length
-  const passed = graded.filter((record) => record.grade?.passed).length
+  const verdicts = graded.map((record) => verdictOf(record.grade))
+  const passed = verdicts.filter((verdict) => verdict?.passed).length
   const moneyOf = (list: LedgerRecord[]): Usd => list.reduce((sum, record) => (record.cost ? add(sum, usd(record.cost.estimateUsd)) : sum), zero())
   const spent = moneyOf(rows)
   const setAsideSpent = moneyOf(rows.filter((record) => !counts(record)))
@@ -186,6 +195,9 @@ export function statsOf(candidate: string, records: LedgerRecord[]): CandidateSt
     cutOff: cutOff.length,
     attempts,
     passed,
+    regraded: verdicts.filter((verdict) => verdict?.regraded).length,
+    docsUpdated: verdicts.filter((verdict) => (verdict?.extra.docs.length ?? 0) > 0).length,
+    testsWritten: verdicts.filter((verdict) => (verdict?.extra.tests.length ?? 0) > 0).length,
     errors: measured.filter((record) => INFRASTRUCTURE_STATUSES.includes(record.status)).length,
     invalid: measured.filter((record) => record.status === 'invalid-model').length,
     skipped: measured.filter((record) => record.status === 'skipped-budget' || record.status === 'skipped-stopped').length,
@@ -446,7 +458,8 @@ export function whatTheEffortsSay(efforts: readonly CandidateStats[]): string {
 
 /** One run in a line of the report: its id, the bench it comes from when the report merges several, how it ended and what it cost. */
 const describeRun = (record: LedgerRecord): string => {
-  const outcome = record.status === 'graded' ? (record.grade?.passed ? 'graded as passed' : 'graded as failed') : record.status
+  const verdict = verdictOf(record.grade)
+  const outcome = record.status === 'graded' ? (verdict?.regraded ? 'graded as failed, counted as passed by the scope rule' : verdict?.passed ? 'graded as passed' : 'graded as failed') : record.status
   return `${record.runId}${record.fromBench ? ` of ${record.fromBench}` : ''}, ${outcome}${record.cost ? `, ${display(usd(record.cost.estimateUsd))}` : ''}`
 }
 
@@ -571,11 +584,41 @@ export function buildReport(input: ReportInput): { markdown: string; proposals: 
       const row = cell.find((record) => counts(record) && (record.status === 'graded' || record.status === 'cut-off')) ?? cell.find(counts) ?? cell[0]
       if (!row) return 'n/a'
       if (!counts(row)) return `set aside (${row.status})`
-      if (row.status === 'graded') return `${row.grade?.passed ? 'pass' : 'FAIL'}${row.cost ? ` ${display(usd(row.cost.estimateUsd))}` : ''}`
+      if (row.status === 'graded') {
+        const verdict = verdictOf(row.grade)
+        return `${verdict?.regraded ? 'pass (regraded; the ledger says FAIL)' : verdict?.passed ? 'pass' : 'FAIL'}${row.cost ? ` ${display(usd(row.cost.estimateUsd))}` : ''}`
+      }
       if (row.status === 'cut-off') return `cut off (FAIL)${row.cost ? ` ${display(usd(row.cost.estimateUsd))}` : ''}`
       return row.status
     })
     lines.push(`| #${ticket} | ${cells.join(' | ')} |`)
+  }
+  // The scope rule (`regrade.ts`): the runs it changed, and the extra work each candidate did, which explains part of what it cost.
+  const changedRuns = measured.filter((record) => record.status === 'graded' && verdictOf(record.grade)?.regraded)
+  lines.push(
+    '',
+    '## Extra work and the scope rule',
+    '',
+    'A change to **documentation** (`docs/**`, Markdown outside agent instructions and skills) or to a **test** (a spec, `tests/**`) outside the files a task concerns is **extra work**: it is never carried into the graded tree and never run, and it does not fail a run. A change to **any other file** outside the scope (source, configuration, an instruction, a skill, a template of `scaffolds/`, a dependency), a link, or a file the grading refused to carry still fails it. The rule is the same for every candidate and every task. It is applied here, to the grade each ledger recorded, and **no ledger is rewritten**: a run whose verdict changed shows both, and a run is regraded to a pass only when every other required check passed (the graded tests, the mirrors, the type check; lint is advisory).',
+    '',
+    '| Candidate | Graded runs | Docs updated | Specs or tests written | Verdicts changed by the rule |',
+    '| --- | ---: | ---: | ---: | ---: |'
+  )
+  for (const stat of stats) lines.push(`| ${stat.candidate} | ${stat.graded} | ${stat.docsUpdated} | ${stat.testsWritten} | ${stat.regraded} |`)
+  lines.push('', 'The columns count runs: a run that updated three docs counts once. The extra work is part of what a candidate spent, and the cost per passed task above includes it.')
+  if (changedRuns.length === 0) lines.push('', 'The rule changed no verdict in this report.')
+  else {
+    lines.push('', `The rule changed ${changedRuns.length} verdict(s), each from a fail to a pass:`, '')
+    for (const record of changedRuns) {
+      const extra = verdictOf(record.grade)?.extra ?? { docs: [], tests: [] }
+      const touched = [
+        ...(extra.docs.length ? [`docs ${extra.docs.map((path) => span(path)).join(', ')}`] : []),
+        ...(extra.tests.length ? [`tests ${extra.tests.map((path) => span(path)).join(', ')}`] : [])
+      ]
+      lines.push(
+        `- #${record.ticket} on ${record.candidate.id} (${record.runId}${record.fromBench ? ` of ${record.fromBench}` : ''}): the ledger holds FAIL on the scope check, counted as a pass; extra work: ${touched.join('; ')}.`
+      )
+    }
   }
   if (notRun > 0) {
     lines.push('', '## Not run', '')
@@ -601,11 +644,15 @@ export function buildReport(input: ReportInput): { markdown: string; proposals: 
       'A flag never changes a pass or a fail by itself: a verdict that contradicts its own summary is already a failure, and a diff that adds an inspector, an exit hook, a child process or a file write is only listed for a person to read before the row is trusted.',
       ''
     )
-    for (const record of flagged)
-      lines.push(`- #${record.ticket} on ${record.candidate.id} (${record.grade?.passed ? 'passed' : 'failed'}): ${(record.grade?.suspect ?? []).map((flag) => prose(flag, 400)).join(' | ')}`)
+    for (const record of flagged) {
+      const verdict = verdictOf(record.grade)
+      lines.push(
+        `- #${record.ticket} on ${record.candidate.id} (${verdict?.regraded ? 'passed by the scope rule, failed in the ledger' : verdict?.passed ? 'passed' : 'failed'}): ${(record.grade?.suspect ?? []).map((flag) => prose(flag, 400)).join(' | ')}`
+      )
+    }
   }
   // Every pass is read by hand: nothing inside one node process proves that the code under test left the results of its own tests alone (see recheck.ts).
-  const passes = measured.filter((record) => record.status === 'graded' && record.grade?.passed)
+  const passes = measured.filter((record) => record.status === 'graded' && verdictOf(record.grade)?.passed)
   if (passes.length) {
     lines.push(
       '',
@@ -615,13 +662,13 @@ export function buildReport(input: ReportInput): { markdown: string; proposals: 
       ''
     )
     for (const record of passes) {
-      lines.push(`### #${record.ticket} on ${record.candidate.id}`, '')
+      lines.push(`### #${record.ticket} on ${record.candidate.id}${verdictOf(record.grade)?.regraded ? ' (regraded: the ledger holds a fail on the scope check)' : ''}`, '')
       lines.push(...diffOf(record))
     }
   }
   // A fail counts against a model once its reason is read, and the corpus can be what failed it: the replay of 2026-12-24 failed #920 on a model that read `gh issue view --json state`
   // as the JSON the real `gh` prints, where the stand-in of the graded tests answered a bare word the prompt never mentioned. Nothing but the reason shows that, so it is printed.
-  const fails = measured.filter((record) => record.status === 'graded' && record.grade !== null && record.grade !== undefined && !record.grade.passed)
+  const fails = measured.filter((record) => record.status === 'graded' && record.grade !== null && record.grade !== undefined && !verdictOf(record.grade)?.passed)
   if (fails.length) {
     lines.push(
       '',
@@ -724,6 +771,7 @@ export function buildReport(input: ReportInput): { markdown: string; proposals: 
     kindsLimit,
     '- **Cut-off runs count as failures.** A run that reached its deadline, its cost cap or its turn limit is a failed attempt with its cost; only an infrastructure error (a refused edit of a file the task needs included) or a run set aside is left out of the rates.',
     "- **A pass is a pass once its diff is read, and a fail counts against a model once its reason is read.** The report prints each pass with its diff, and each fail with the notes of its grading and its diff: read them before holding a fail against a model. A fail can be the corpus's: a stand-in of the tests that answers otherwise than the real tool, or an expectation or a limit the prompt never states, fails a correct solution (#920 failed a model that parsed the JSON the real `gh` prints, where the stand-in answered a bare word the prompt never mentioned; #914 failed one on a file the prompt never said was out of scope). That cell does not measure the model: the task's prompt is revised, the merge sets the run aside, and the cell is replayed.",
+    `- **The scope rule was changed after runs were seen.** The first reading failed a run for any file outside the files its task concerns. Opus 5.6 then failed 4 of its first 5 runs of the hard tasks (#1445 and #1152, bench 20261224T130018-13d5) while its graded tests passed every time: the only failing check was the scope, for the documentation of the command it changed (\`docs/cli/*.md\`, \`docs/fr/cli/*.md\`) and a test script (\`tests/docker/update-previous-release.ts\`). The prompt never excludes them (it says "change only what the ticket needs") and a careful maintainer of this repository updates the docs with the behaviour, so a model that does more of the asked job must not fail for it. Documentation and tests outside the scope are now extra work and do not fail a run; any other file outside it still does. The rule was written after those runs were seen, to fit their failure, and it applies to every candidate and every task, the first calibration's included; it is applied when a report is made and the ledger is never rewritten, so each run it changed is named above with both verdicts. ${changedRuns.length} run(s) of this report changed verdict.`,
     '- **A proposal is not a decision.** It compares candidates inside this bench only, with the rule of the grid; a person weighs it against the grid before any change.',
     ''
   )

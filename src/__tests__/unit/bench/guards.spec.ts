@@ -256,6 +256,20 @@ describe('the documentation of the bench states what it does, in both languages'
     expect(page).toMatch(/byte for byte|à l'octet près/)
   })
 
+  it.each(Object.entries(pages))('says in %s what the scope rule counts as extra work, what still fails, and that no ledger is rewritten', (_language, page) => {
+    for (const needle of ['Extra work and the scope rule', 'regrade.ts', '`docs/cli/*.md`', '`tests/docker/update-previous-release.ts`', '`scaffolds/`', '`docs/.vitepress/`', '20261224T130018-13d5'])
+      expect(page).toContain(needle)
+  })
+
+  it('says in both languages that the rule was changed after runs were seen and applies to every candidate and every task', () => {
+    expect(pages.en).toMatch(/changed after runs were seen/)
+    expect(pages.en).toMatch(/every candidate and every task/)
+    expect(pages.en).toMatch(/never rewrites a ledger|ledger is never rewritten/)
+    expect(pages.fr).toMatch(/changée après avoir vu des runs/)
+    expect(pages.fr).toMatch(/tous les candidats et toutes les tâches/)
+    expect(pages.fr).toMatch(/ne réécrit jamais un registre|registre n'est jamais réécrit/)
+  })
+
   it('names the three kinds of a task and the tier each goes to, in both languages', () => {
     expect(pages.en).toMatch(/`scoped-edit` goes to the edit tier, `bug-fix` to the fix tier, `multi-file-feature` to the build tier/)
     expect(pages.fr).toMatch(/`scoped-edit` va au palier edit, `bug-fix` au palier fix, `multi-file-feature` au palier build/)

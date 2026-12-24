@@ -10,7 +10,8 @@ Each run hands one model a ticket of this repository, in a copy of the code as i
 shipped with, which the model never saw. A task is **passed** when:
 
 - the graded tests pass (and at least as many ran as the fix's run showed: a spec that runs no test proves nothing);
-- the model stayed in the files the ticket concerns;
+- the model stayed in the files the ticket concerns (the documentation and the tests it wrote outside them are **extra work** and never fail it, see
+  [Extra work and the scope rule](#extra-work-and-the-scope-rule));
 - the mirrored copies of a file (a skill script exists three times in this repository) agree;
 - it introduced no type error in a file it changed. Lint is recorded and never required.
 
@@ -395,6 +396,31 @@ still works (writes in the grading folder, a system tool starts). Each probe of 
 skipped and says so, because a refusal that nothing could have contradicted proves nothing. The job that `launchctl submit` would have created is looked for by the file it writes, and removed. The
 bench does not start if one probe is not as expected.
 
+### Extra work and the scope rule
+
+The scope check fails a run that changed a file outside the files its task concerns. Read strictly, it held a careful maintainer's habit against the model: a change of behaviour comes with the
+documentation of the command (`docs/cli/*.md` and its French twin under `docs/fr/cli/`) and sometimes a test script (`tests/docker/update-previous-release.ts`), and the prompt only says "change only
+what the ticket needs". Opus 5.6 failed four of its first five runs of the hard tasks (#1445 and #1152, bench `20261224T130018-13d5`) while its graded tests passed every time, and the only failing
+check was the scope: it had updated the documentation. A model that does more of the asked job must not fail for it. The rule, **the same for every candidate and every task**
+(`tests/bench/regrade.ts`):
+
+- A change to **documentation** (`docs/**`, any Markdown file outside agent instructions and skills) or to a **test** (a spec, anything under `src/__tests__/` or `tests/`, a `*.spec.*` or `*.test.*`
+  file) outside the files the task concerns is **extra work**. It is never carried into the graded tree and never run (the grading never carried anything outside the scope, and the graded specs are
+  the fix's own), and it **does not fail the run**. The report lists it ("Extra work and the scope rule").
+- A change to **any other file** outside the scope still fails the run: source, configuration (`package.json`, `jest.config.*`, `tsconfig*.json`, the ESLint and Prettier files, `.github/`, `.husky/`),
+  an instruction (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `*.instructions.md`), a skill (`SKILL.md`, a `skills/` or `rules/` folder, `.claude/`, `.agents/`, `.codex/`), a dependency, and everything
+  under `scaffolds/`, whose templates every generated project ships (a README or a test of a template is the product too). The configuration of the documentation site (`docs/.vitepress/`) is
+  configuration, not a page. A link, or a file the grading refused to carry, fails it too.
+- A run is turned from a fail into a pass only when the scope was the one thing that failed it: **every other required check passed** (the graded tests, the mirrors, the type check; lint is advisory,
+  as it always was). A pass stays a pass and any other fail stays a fail.
+
+The rule is applied **when a report is made**, to the grade each ledger recorded (`changedFiles`, `outOfScope`, `notCarried` and the checks), and **the ledger is never rewritten**: `report` reads the
+benches and never writes them, and the grading itself is unchanged. The report keeps the verdict of the ledger beside the one it counts: the "Task by task" cell reads
+`pass (regraded; the ledger says FAIL)`, "Extra work and the scope rule" names **each run the rule changed** with its run id, the bench it comes from, its extra work and the original verdict, and the
+Limits say how many runs changed verdict. A per-candidate table counts the runs that updated documentation and the runs that wrote a spec or changed a test, because extra work is part of what a
+candidate spent and explains part of its cost per passed task. A report made from the benches of the first calibration applies the same rule and changes no verdict: of their five benches, one run
+failed the scope (#914, a run the merge sets aside, which changed `src/index.ts`, a source file), and the rule leaves it failed.
+
 ### The verdict cannot be written by the code it tests
 
 The graded tests run the model's code, so that code can try to say "all passed". A verdict read from a file the tested code can write, or from an exit code it can change, would be a claim of the
@@ -455,14 +481,15 @@ A run of the model, and a graded command, get an allowlist and nothing else. Not
 
 `.bench/<run id>/report.md` has a table per candidate (attempts, passed, pass rate with its 95 % Wilson interval, estimate spent in all, the spend of the runs **set aside** in a column of its own,
 **cost per passed task**, cost per attempt, wall-clock per passed task and median run), the same per kind of task, a row per task, the runs the grading flagged **to read by hand**, **the diff of every
-passing run** ("Every pass, to read by hand"), **the notes and the diff of every failing run** ("Every fail, to read before it counts against a model"), the runs not made and why, the runs cut off,
-the runs that did not complete (an `edit-refused` run among them), and, for a merged report, how each bench ended (every stopped reason), the runs **set aside** with their reasons, the cells replayed
-after a refused write ("Cells replayed after a refused write") and the command to replay what is missing. The **cost per passed task** divides the money of the **measured** runs by the passes, the
-same basis as the proposals; what the runs set aside cost is in "Spent in all" and in its own column, and in neither of the two, and an `edit-refused` run is treated alike, in a single bench as in a
-merge. A proposal compares the candidates **that attempted the kind** on the tasks every one of them attempted; a candidate that never ran is named and left out, and when no task was attempted by
-every candidate, or only some were, the reason of the proposal says so ("Not like for like", "Compared on the N of M task(s)…"). What a ledger holds that a model chose (a reason, a path it asked for)
-is printed on one line, a path in a code span, so that it cannot write a section of its own into the report. `ledger.jsonl` has one line per planned run and `transcripts/` the redacted stream of each.
-All of it is under `.bench/`, ignored by git, and never to be committed. The lifetime ledger and the lock are not there: they are in `SF_BENCH_HOME`, on the computer.
+passing run** ("Every pass, to read by hand"), **the notes and the diff of every failing run** ("Every fail, to read before it counts against a model"), the **extra work** of each candidate and the
+runs the scope rule changed ("Extra work and the scope rule"), the runs not made and why, the runs cut off, the runs that did not complete (an `edit-refused` run among them), and, for a merged report,
+how each bench ended (every stopped reason), the runs **set aside** with their reasons, the cells replayed after a refused write ("Cells replayed after a refused write") and the command to replay what
+is missing. The **cost per passed task** divides the money of the **measured** runs by the passes, the same basis as the proposals; what the runs set aside cost is in "Spent in all" and in its own
+column, and in neither of the two, and an `edit-refused` run is treated alike, in a single bench as in a merge. A proposal compares the candidates **that attempted the kind** on the tasks every one of
+them attempted; a candidate that never ran is named and left out, and when no task was attempted by every candidate, or only some were, the reason of the proposal says so ("Not like for like",
+"Compared on the N of M task(s)…"). What a ledger holds that a model chose (a reason, a path it asked for) is printed on one line, a path in a code span, so that it cannot write a section of its own
+into the report. `ledger.jsonl` has one line per planned run and `transcripts/` the redacted stream of each. All of it is under `.bench/`, ignored by git, and never to be committed. The lifetime
+ledger and the lock are not there: they are in `SF_BENCH_HOME`, on the computer.
 
 `proposals.json` holds, per kind of task, the candidate the rule of the grid (NFR-AEX-004) would pick: the cheapest within five points of the best pass rate at no more than half its cost per passed
 task, with the grid's current choice beside it, the evidence rows, the sample size and a `low` confidence under eight tasks **or when the corpus does not separate the candidates** (`separates: false`:
@@ -491,6 +518,10 @@ is the same entry only as the same version.
   solution and says nothing of the model. #914 failed a candidate on a file the prompt never said was out of scope. #920 failed a candidate that parsed the JSON the real `gh` prints for
   `gh issue view --json state`, because the stand-in of its tests answers the bare word `OPEN` or `CLOSED` and the prompt never said so. Such a cell does not measure the model: the prompt of the task
   is revised (`promptRevision`), the merge sets the older runs of that task aside, and the cell is replayed.
+- **The scope rule was changed after runs were seen.** Opus 5.6 failed four of its first five runs of the hard tasks on documentation and a test script the prompt never excluded, and the rule of
+  "Extra work and the scope rule" was written after seeing them, to fit that failure. It applies to **every candidate and every task**, the first calibration's included, and is applied when a report
+  is made: **the ledger is never rewritten**, and the report names each run it changed with both verdicts. A rule written after the runs it judges can be wrong in a direction nobody checked; read the
+  list of changed runs, and the diffs of the passes, before trusting a rate.
 - **Build tasks and the effect of effort are measured by a handful of tasks.** The corpus has scoped edits, bug fixes and two multi-file features; a candidate has one effort unless the plan names the
   same model at several. Tests are not measured. It says nothing about planning, review, long features, other repositories or which effort a model should use: the report sets the efforts of a model
   side by side and leaves the choice to a person.
