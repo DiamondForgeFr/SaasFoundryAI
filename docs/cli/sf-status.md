@@ -212,6 +212,15 @@ one such run among the runs a host hook recorded in the last 7 days (a run recor
 `[{ provider, runs, unversioned }]`, absent when every recent run names its version. A tier that pins a model is not concerned: a run with no model falls back to it. Like the capture errors it only
 reads the ledger, and a ledger it cannot read says nothing.
 
+### Versions priced as another version
+
+A version the price table of this CLI does not list (a release newer than the CLI) is priced, when the ledger is read, as the newest listed version of its family, and that cost is an estimate (see
+[An estimated price](./sf-agents.md#an-estimated-price-for-a-version-the-table-does-not-list)). `sf status` names such a version, in one line and only then: the `routing:` line gains
+`; estimated prices: claude-sonnet-5-7 priced as claude-sonnet-5-6 (sonnet), 2 runs of the last 7 days (the price table of this CLI does not list it, so their cost is an estimate: sf agents routing report)`
+for the versions that have a run recorded in the last 7 days (a run replaced by a later stop of its agent is left out). `--json` carries `routing.estimatedPrices` as
+`[{ version, pricedAs, family, runs }]`, absent when every recent run is priced for its own version. A version the project prices itself in `modules.harness.routing.adjust.prices` is not concerned,
+and neither is a version of a family the table does not list, which stays unpriced. Like the others it only reads the ledger, and a ledger it cannot read says nothing.
+
 ### Tier agents
 
 The delegation agents that [`sf agents refresh`](./sf-agents.md#tier-agents) writes under `.claude/agents/`, `.codex/agents/` and `.kimi-code/agents/` each carry a model and an effort (a Kimi Code

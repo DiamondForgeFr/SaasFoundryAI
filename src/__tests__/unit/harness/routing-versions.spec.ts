@@ -4,6 +4,7 @@ import {
   candidateId,
   currentOf,
   DECLARED_VERSIONS,
+  estimatedPrices,
   lastRunVersion,
   notBefore,
   runCandidateId,
@@ -465,6 +466,35 @@ describe('which version a statistic is about (#1517, FR-AEX-017)', () => {
       const all = [run({ model: 'claude-sonnet-5-6', minute: 1 }), run({ model: null, provider: 'codex', tier: 'build', effort: 'medium', minute: 2 }), run({ model: 'sonnet', minute: 3 })]
       // Codex's tier pins a model, so a run with none falls back to it and is not versionless
       expect(versionlessRuns(all, ALIASES, SINCE)).toEqual([{ provider: 'claude-code', runs: 2, unversioned: 1 }])
+    })
+  })
+
+  describe('the recent runs priced as another version (#1518)', () => {
+    const SINCE = new Date(T0)
+    const E = { model: 'claude-sonnet-5-7', pricedAs: 'claude-sonnet-5-6', family: 'sonnet' }
+    const priced = (minute: number, estimates = [E]): LedgerRun => ({ ...run({ model: E.model, minute }), countedCost: { amount: '0.30000000', currency: 'USD' }, estimates })
+
+    it('counts the runs of a version priced as another one, and names both', () => {
+      expect(estimatedPrices([priced(1), priced(2), run({ model: 'claude-sonnet-5-6', minute: 3 })], SINCE)).toEqual([{ version: E.model, pricedAs: E.pricedAs, family: 'sonnet', runs: 2 }])
+    })
+
+    it('says nothing when no recent run is an estimate, which is every run of a ledger that was only folded', () => {
+      expect(estimatedPrices([run({ model: 'claude-sonnet-5-6', minute: 1 }), run({ model: E.model, minute: 2 })], SINCE)).toEqual([])
+      expect(estimatedPrices([], SINCE)).toEqual([])
+    })
+
+    it('leaves out a run before the window, a run a later stop of its agent replaced and a run with no cost', () => {
+      expect(estimatedPrices([priced(-60)], SINCE)).toEqual([])
+      expect(estimatedPrices([{ ...priced(1), superseded: true }], SINCE)).toEqual([])
+      expect(estimatedPrices([{ ...priced(1), countedCost: null }], SINCE)).toEqual([])
+    })
+
+    it('lists the versions in order, and a version once per version it is priced as', () => {
+      const other = { model: 'claude-opus-5-7', pricedAs: 'claude-opus-5-6', family: 'opus' }
+      expect(estimatedPrices([priced(1, [other]), priced(2), priced(3, [E, other])], SINCE)).toEqual([
+        { version: other.model, pricedAs: other.pricedAs, family: 'opus', runs: 2 },
+        { version: E.model, pricedAs: E.pricedAs, family: 'sonnet', runs: 2 }
+      ])
     })
   })
 })

@@ -10,6 +10,7 @@ import {
   ladderRungs,
   nearestRank,
   nextRung,
+  pricingNote,
   reconcileLadders,
   selectTrial,
   windowStats,
@@ -578,5 +579,82 @@ describe('the whole loop (#1035)', () => {
     expect(movedAt).toBe(80)
     expect(trials).toBe(8)
     expect(local.kinds['multi-file-feature']!['claude-code']).toMatchObject({ tier: 'edit', action: 'deescalate' })
+  })
+})
+
+// FR-AEX-018 (AC-5): nothing moves on an estimated or a corrected price without its log line saying so
+describe('a decision that rests on a cost the table estimated or corrected (#1518)', () => {
+  const ESTIMATE = { model: 'claude-sonnet-5-7', pricedAs: 'claude-sonnet-5-6', family: 'sonnet' }
+  const estimated = (list: LedgerRun[]): LedgerRun[] => list.map((run) => ({ ...run, estimates: [ESTIMATE] }))
+  // The line recorded another cost than the one the price of today gives
+  const corrected = (list: LedgerRun[]): LedgerRun[] => list.map((run) => ({ ...run, recordedCost: { amount: '3.00000000', currency: 'USD' } }))
+  const x = () => runs(10, { tier: 'build', cost: '2.00000000', durationMs: 100_000 })
+  const y = (count: number) => runs(count, { tier: 'edit', trial: true, cost: '0.30000000', durationMs: 80_000 })
+
+  it('says nothing when every cost is a listed price its line recorded: the same decision, the same log line, nothing added', () => {
+    const outcome = adjustRouting(context(history(x(), y(8))))
+    const decision = outcome.decisions[0]
+    expect(decision).toMatchObject({ action: 'deescalate', from: 'build', to: 'edit' })
+    expect(decision.pricing).toBeUndefined()
+    expect(decision.evidence).not.toHaveProperty('estimatedCosts')
+    expect(decision.evidence).not.toHaveProperty('repricedRuns')
+    expect(pricingNote(decision)).toBe('')
+    expect(outcome.local.log[0].note).toBeNull()
+  })
+
+  it('moves down on the same figures, and names the version whose price stood in for the one of the routed tier', () => {
+    const outcome = adjustRouting(context(history(estimated(x()), y(8))))
+    const decision = outcome.decisions[0]
+    expect(decision).toMatchObject({ action: 'deescalate', from: 'build', to: 'edit', pricing: { estimated: [ESTIMATE], repriced: 0, restsOnCost: true } })
+    expect(decision.evidence).toMatchObject({ expectedFeatureCost: { from: '2.000000', to: '0.300000' }, estimatedCosts: [ESTIMATE] })
+    expect(outcome.local.log[0].note).toBe('Rests on an estimated price, not a listed one: claude-sonnet-5-7 priced as claude-sonnet-5-6 (sonnet).')
+    // The entry the kind keeps carries the same evidence
+    expect(outcome.local.kinds['multi-file-feature']!['claude-code']!.evidence?.estimatedCosts).toEqual([ESTIMATE])
+  })
+
+  it('says it too when the estimate is in the cheaper tier it moves to', () => {
+    const decision = adjustRouting(context(history(x(), estimated(y(8))))).decisions[0]
+    expect(decision).toMatchObject({ action: 'deescalate', pricing: { estimated: [ESTIMATE], restsOnCost: true } })
+  })
+
+  it('says it of a kind it leaves where it is because of a cost it estimated', () => {
+    const all = history(estimated(runs(10, { tier: 'build', cost: '0.10000000' })), runs(8, { tier: 'edit', trial: true, cost: '2.00000000' }))
+    const outcome = adjustRouting(context(all))
+    expect(outcome.decisions[0]).toMatchObject({ action: 'hold', hold: 'cheaper-tier-costs-more', pricing: { estimated: [ESTIMATE], restsOnCost: true } })
+    expect(outcome.local.log[0].note).toContain('cheaper-tier-costs-more')
+    expect(outcome.local.log[0].note).toContain('Rests on an estimated price, not a listed one: claude-sonnet-5-7 priced as claude-sonnet-5-6 (sonnet).')
+  })
+
+  it('escalates on the failures whatever the cost, and says its evidence includes an estimate that the move does not depend on', () => {
+    const outcome = adjustRouting(context(estimated(sequence('sssssssfff', { cost: '1.00000000' }))))
+    const decision = outcome.decisions[0]
+    expect(decision).toMatchObject({ action: 'escalate', from: 'build', to: 'fix', pricing: { estimated: [ESTIMATE], restsOnCost: false } })
+    expect(outcome.local.log[0].note).toBe(
+      'The expected costs in its evidence include an estimated price, not a listed one: claude-sonnet-5-7 priced as claude-sonnet-5-6 (sonnet); the escalation itself does not depend on cost.'
+    )
+    // The decision is the one the listed prices give
+    expect(adjustRouting(context(sequence('sssssssfff', { cost: '1.00000000' }))).decisions[0]).toMatchObject({ action: 'escalate', from: 'build', to: 'fix' })
+  })
+
+  it('counts the runs priced again at the price of today, and says how many', () => {
+    const outcome = adjustRouting(context(history(corrected(x()), y(8))))
+    const decision = outcome.decisions[0]
+    expect(decision).toMatchObject({ action: 'deescalate', pricing: { estimated: [], repriced: 10, restsOnCost: true } })
+    expect(decision.evidence).toMatchObject({ repricedRuns: 10 })
+    expect(decision.evidence).not.toHaveProperty('estimatedCosts')
+    expect(outcome.local.log[0].note).toBe("10 runs of the costs it rests on are priced at today's prices, which differ from the cost their lines recorded.")
+  })
+
+  it('says both when a decision rests on an estimate and on corrected prices', () => {
+    const decision = adjustRouting(context(history(corrected(estimated(x())), y(8)))).decisions[0]
+    expect(pricingNote(decision)).toBe(
+      "Rests on an estimated price, not a listed one: claude-sonnet-5-7 priced as claude-sonnet-5-6 (sonnet); 10 runs of the costs it rests on are priced at today's prices, which differ from the cost their lines recorded."
+    )
+  })
+
+  it('does not name an estimate of a tier the decision does not stand on', () => {
+    const unrelated = estimated(runs(5, { tier: 'light', cost: '0.05000000' }))
+    const decision = adjustRouting(context(history(x(), y(8), unrelated))).decisions[0]
+    expect(decision.pricing).toBeUndefined()
   })
 })

@@ -5,6 +5,7 @@ import { describeCliVersion } from '../cli-channel'
 import { agentsWith, capabilityLimitation, findAgentProfile, getAgentProfile } from '../harness/agent-registry'
 import { CAPTURE_ERROR_WINDOW_DAYS } from '../harness/capture-errors'
 import { hookCliText } from '../harness/hook-cli'
+import { describeEstimate } from '../harness/model-prices'
 import { isAllDefaultLanguages, resolveOutputLanguages } from '../language'
 import { localCiGateSummary } from '../local-ci-gate'
 import type { WorkflowConfig, WorkflowStatus } from '../types'
@@ -88,7 +89,18 @@ export function routingSummary(routing: StatusRouting): string {
         .join('; ')}; sf agents routing report, promote or reset)`
     : 'shipped grid and shared overrides, no local adjustment'
   const capture = routing.capture.map((entry) => `${entry.agent} ${CAPTURE_TEXT[entry.state](entry)}`).join('; ')
-  return `${gridSummary(routing)}; ${moves}${holdsSummary(routing.holds ?? [])}; ${capture}${guardSummary(routing.guard, routing.shellShape)}${captureErrorsSummary(routing.captureErrors)}${versionlessSummary(routing.versionless)}${routing.adjustment === 'off' ? '; automatic adjustment off' : ''}`
+  return `${gridSummary(routing)}; ${moves}${holdsSummary(routing.holds ?? [])}; ${capture}${guardSummary(routing.guard, routing.shellShape)}${captureErrorsSummary(routing.captureErrors)}${versionlessSummary(routing.versionless)}${estimatedPricesSummary(routing.estimatedPrices)}${routing.adjustment === 'off' ? '; automatic adjustment off' : ''}`
+}
+
+/**
+ * The versions of the last 7 days that the price table does not list (#1518), said only when there are some, each with the version whose price stood in
+ * for it: their cost is an estimate, shown apart in the report. `; estimated prices: claude-opus-5-7 priced as claude-opus-5-6 (opus), 3 runs of the last 7 days
+ * (the price table of this CLI does not list it; sf agents routing report)`.
+ */
+export function estimatedPricesSummary(entries: StatusRoutingState['estimatedPrices']): string {
+  if (!entries?.length) return ''
+  const named = entries.map((entry) => `${describeEstimate({ model: entry.version, pricedAs: entry.pricedAs, family: entry.family })}, ${entry.runs} run${entry.runs === 1 ? '' : 's'}`)
+  return `; estimated prices: ${named.join('; ')} of the last ${CAPTURE_ERROR_WINDOW_DAYS} days (the price table of this CLI does not list ${entries.length === 1 ? 'it' : 'them'}, so their cost is an estimate: sf agents routing report)`
 }
 
 /**

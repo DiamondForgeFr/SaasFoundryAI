@@ -1,4 +1,5 @@
-import type { LedgerRoute, LedgerRun } from './delegation-ledger'
+import { distinctEstimates, type LedgerRoute, type LedgerRun } from './delegation-ledger'
+import { describeEstimate, type PriceEstimate } from './model-prices'
 import type { AdjustPolicy } from './routing-adjust-config'
 import { autoKindsFor, NEW_CANDIDATE_DAYS, withLogEntry, type AdjustmentAction, type AdjustmentEvidence, type LocalAdjustment, type LocalLadderEntry, type LocalRouting } from './routing-local'
 import {
@@ -36,6 +37,11 @@ import { ExactRational, exactCostEvidence } from '../execution/exact-cost'
  * underestimated and the rule would hold a kind on a failing tier. The expected costs of such a move are
  * still recorded in its evidence.
  *
+ * A cost is what a run's tokens cost at the price of today, read when the ledger is read (#1518): a version the price table does not list is priced as
+ * the newest listed version of its family and the cost is an **estimate**. An estimate takes part in the expected costs like any other cost, and a
+ * decision whose evidence stands on one says so (`pricing`, and in its log line): nothing moves on a guessed price without the log saying it. The same
+ * goes for a run priced at today's prices at an amount other than the cost its line recorded (a price the table corrected).
+ *
  * Statistics are keyed by **candidate** (model and effort), not by tier name, so a grid bump keeps the
  * measured history of a candidate that did not change and starts a fresh window for one that did. A
  * candidate that first appears on a **neighbouring** rung is tried by itself, within the same share as
@@ -67,6 +73,10 @@ export interface WindowStats {
   costP95: ExactRational | null
   durationMedianMs: number | null
   durationP95Ms: number | null
+  /** The versions whose cost in this window is an estimate (#1518): a version the price table does not list, priced as its family's newest listed one. */
+  estimates: PriceEstimate[]
+  /** How many runs of the window are priced at today's prices at an amount other than the cost their lines recorded (a price the table corrected): #1518. */
+  repriced: number
   /** Run ids behind the window, most recent last. */
   runIds: string[]
 }
@@ -97,6 +107,8 @@ export function windowStats(candidate: string, runs: readonly LedgerRun[]): Wind
     costP95: nearestRank(costs, 0.95),
     durationMedianMs: nearestRank(durations, 0.5),
     durationP95Ms: nearestRank(durations, 0.95),
+    estimates: distinctEstimates(runs.flatMap((run) => (run.countedCost ? (run.estimates ?? []) : []))),
+    repriced: runs.filter((run) => run.recordedCost && run.countedCost && run.recordedCost.amount !== run.countedCost.amount).length,
     runIds: runs.map((run) => run.id)
   }
 }
@@ -236,7 +248,31 @@ export interface Decision {
   evidence: AdjustmentEvidence | null
   /** The decision adopts a candidate that was new on the ladder: it is accepted from now on. */
   adopts: boolean
+  /**
+   * What the costs this decision stands on were priced with, when it is not a plain listed price (#1518): the versions whose price is an **estimate**,
+   * and the runs priced at today's prices at an amount other than the one their lines recorded (**repriced**). Both are said in its log line, so that
+   * nothing moves on a guessed or a corrected price without the log saying it. `restsOnCost` tells a decision that compares costs (a descent, an
+   * adoption, a hold on the comparison) from an escalation on failures, which only shows them. Absent when every cost is a listed price the lines recorded.
+   */
+  pricing?: { estimated: PriceEstimate[]; repriced: number; restsOnCost: boolean }
 }
+
+/** The sentence a log line carries when a decision stands on an estimated or a repriced cost: which versions, and how many runs. Empty when none does. */
+export function pricingNote(decision: Pick<Decision, 'pricing'>): string {
+  const pricing = decision.pricing
+  if (!pricing || (!pricing.estimated.length && !pricing.repriced)) return ''
+  const parts: string[] = []
+  if (pricing.estimated.length)
+    parts.push(`${pricing.restsOnCost ? 'Rests on' : 'The expected costs in its evidence include'} an estimated price, not a listed one: ${pricing.estimated.map(describeEstimate).join('; ')}`)
+  if (pricing.repriced)
+    parts.push(
+      `${pricing.repriced} run${pricing.repriced === 1 ? '' : 's'} of the costs ${pricing.restsOnCost ? 'it rests on are' : 'in its evidence are'} priced at today's prices, which differ from the cost their lines recorded`
+    )
+  return `${parts.join('; ')}${pricing.restsOnCost ? '' : '; the escalation itself does not depend on cost'}.`
+}
+
+const withPricing = (basis: { estimated: PriceEstimate[]; repriced: number }, restsOnCost: boolean): Pick<Decision, 'pricing'> =>
+  basis.estimated.length || basis.repriced ? { pricing: { ...basis, restsOnCost } } : {}
 
 export interface AdjustContext {
   /** The overrides decisions rest on: the committed working branch's routing block. */
@@ -293,10 +329,32 @@ const stats = (ctx: AdjustContext, kind: TaskKind, provider: RoutingProvider, ru
   windowStats(rung.id, ratedWindow(ctx, kind, provider, rung, options))
 
 function hold(kind: TaskKind, provider: RoutingProvider, from: string, reason: HoldReason, evidence: AdjustmentEvidence | null = null): Decision {
-  return { kind, provider, action: 'hold', from, to: null, reason: HOLD_TEXT[reason], hold: reason, evidence, adopts: false }
+  // A hold that carries evidence is a verdict of the cost comparison.
+  return {
+    kind,
+    provider,
+    action: 'hold',
+    from,
+    to: null,
+    reason: HOLD_TEXT[reason],
+    hold: reason,
+    evidence,
+    adopts: false,
+    ...withPricing({ estimated: evidence?.estimatedCosts ?? [], repriced: evidence?.repricedRuns ?? 0 }, true)
+  }
 }
 
-function evidenceOf(rule: string, from: Rung, to: Rung, window: WindowStats, ex: ExactRational | null, et: ExactRational | null, fromStats: WindowStats, toStats: WindowStats): AdjustmentEvidence {
+function evidenceOf(
+  rule: string,
+  from: Rung,
+  to: Rung,
+  window: WindowStats,
+  ex: ExactRational | null,
+  et: ExactRational | null,
+  fromStats: WindowStats,
+  toStats: WindowStats,
+  basis: { estimated: readonly PriceEstimate[]; repriced: number } = { estimated: [], repriced: 0 }
+): AdjustmentEvidence {
   return {
     rule,
     from: { tier: from.tier, candidate: from.id },
@@ -304,6 +362,8 @@ function evidenceOf(rule: string, from: Rung, to: Rung, window: WindowStats, ex:
     window: { rated: window.rated, successes: window.successes, failures: window.failures },
     expectedFeatureCost: { from: formatCost(ex), to: formatCost(et), currency: 'USD' },
     durationP95Ms: { from: fromStats.durationP95Ms, to: toStats.durationP95Ms },
+    ...(basis.estimated.length ? { estimatedCosts: [...basis.estimated] } : {}),
+    ...(basis.repriced ? { repricedRuns: basis.repriced } : {}),
     runs: window.runIds.slice(-30)
   }
 }
@@ -348,7 +408,20 @@ export function evaluateKind(kind: TaskKind, provider: RoutingProvider, ctx: Adj
   const rungs = ladderRungs(kind, provider, ctx.shared, versions)
   const hereWindow = stats(ctx, kind, provider, here, { fresh: true })
   // The expected costs of every rung, the routed one over its own window since the evidence started.
-  const costs = featureCosts(rungs, (rung) => (rung.id === here.id ? hereWindow : stats(ctx, kind, provider, rung, { fresh: false })))
+  const windows = new Map<string, WindowStats>()
+  const costs = featureCosts(rungs, (rung) => {
+    const window = rung.id === here.id ? hereWindow : stats(ctx, kind, provider, rung, { fresh: false })
+    windows.set(rung.id, window)
+    return window
+  })
+  // What the expected cost of the routed tier stands on that is not a listed price the lines recorded (#1518): the versions priced by estimate, and the runs
+  // priced again at today's prices. Its own window counts, and every rung above it, where its failures are paid. `extra` is the window of the candidate it is
+  // compared with, when that one is not one of them.
+  const costsBehind = (...extra: WindowStats[]): { estimated: PriceEstimate[]; repriced: number } => {
+    const at = rungs.findIndex((rung) => rung.id === here.id)
+    const behind = [...(at < 0 ? [hereWindow] : rungs.slice(at).map((rung) => windows.get(rung.id)!)), ...extra]
+    return { estimated: distinctEstimates(behind.flatMap((window) => window.estimates)), repriced: behind.reduce((sum, window) => sum + window.repriced, 0) }
+  }
 
   // Escalate: the failures of the candidate the kind runs on since the evidence started. One rung, whatever the cost.
   const recent = stats(ctx, kind, provider, here, { fresh: true, limit: policy.escalateOf })
@@ -358,6 +431,7 @@ export function evaluateKind(kind: TaskKind, provider: RoutingProvider, ctx: Adj
     const upHistory = stats(ctx, kind, provider, up, { fresh: false })
     const slow = policy.maxDurationMs !== null && upHistory.durationP95Ms !== null && upHistory.durationP95Ms > policy.maxDurationMs
     const rule = `${recent.failures} failures in the last ${recent.rated} rated runs (threshold ${policy.escalateFailures} of ${policy.escalateOf})${slow ? `; the stronger tier's p95 duration is over the ${policy.maxDurationMs} ms ceiling, and a failing tier is left anyway` : ''}`
+    const basis = costsBehind(upHistory)
     return {
       kind,
       provider,
@@ -366,8 +440,9 @@ export function evaluateKind(kind: TaskKind, provider: RoutingProvider, ctx: Adj
       to: up.tier,
       reason: rule,
       hold: null,
-      evidence: evidenceOf(rule, here, up, recent, costs.get(here.id) ?? null, costs.get(up.id) ?? null, hereWindow, upHistory),
-      adopts: isNewCandidate(ctx.local, provider, up.tier, ctx.shared, ctx.now)
+      evidence: evidenceOf(rule, here, up, recent, costs.get(here.id) ?? null, costs.get(up.id) ?? null, hereWindow, upHistory, basis),
+      adopts: isNewCandidate(ctx.local, provider, up.tier, ctx.shared, ctx.now),
+      ...withPricing(basis, false)
     }
   }
 
@@ -381,7 +456,8 @@ export function evaluateKind(kind: TaskKind, provider: RoutingProvider, ctx: Adj
       // A failure of the trial is paid at the routed tier, which is where the work would go.
       const ex = costs.get(here.id) ?? null
       const et = expectedFeatureCost(trial, ex)
-      const evidence = evidenceOf('', here, down, trial, ex, et, hereWindow, trial)
+      const basis = costsBehind(trial)
+      const evidence = evidenceOf('', here, down, trial, ex, et, hereWindow, trial, basis)
       const verdict = compare(policy, et, ex, trial, hereWindow)
       if (verdict === 'unknown') return hold(kind, provider, tier, 'unpriced', { ...evidence, rule: 'expected feature cost unknown' })
       if (verdict === 'costs-more') return hold(kind, provider, tier, 'cheaper-tier-costs-more', { ...evidence, rule: 'cheaper tier costs more in expectation' })
@@ -396,7 +472,8 @@ export function evaluateKind(kind: TaskKind, provider: RoutingProvider, ctx: Adj
         reason: rule,
         hold: null,
         evidence: { ...evidence, rule },
-        adopts: isNewCandidate(ctx.local, provider, down.tier, ctx.shared, ctx.now)
+        adopts: isNewCandidate(ctx.local, provider, down.tier, ctx.shared, ctx.now),
+        ...withPricing(basis, true)
       }
     }
   }
@@ -413,7 +490,20 @@ export function evaluateKind(kind: TaskKind, provider: RoutingProvider, ctx: Adj
       const verdict = compare(policy, eu, ex, trial, hereWindow)
       if (verdict === 'cheaper' || verdict === 'tie-faster') {
         const rule = `${trial.successes} trial successes and ${trial.failures} failures of the new stronger candidate; it delivers the work for less in expectation${verdict === 'tie-faster' ? ' (tied within the cost band and faster)' : ''}`
-        return { kind, provider, action: 'escalate', from: tier, to: up.tier, reason: rule, hold: null, evidence: evidenceOf(rule, here, up, trial, ex, eu, hereWindow, trial), adopts: true }
+        const basis = costsBehind(trial)
+        // An adoption is a move that rests on cost, whatever its action says: its note is the one of a descent, not of an escalation that ignores cost.
+        return {
+          kind,
+          provider,
+          action: 'escalate',
+          from: tier,
+          to: up.tier,
+          reason: rule,
+          hold: null,
+          evidence: evidenceOf(rule, here, up, trial, ex, eu, hereWindow, trial, basis),
+          adopts: true,
+          ...withPricing(basis, true)
+        }
       }
     }
   }
@@ -567,7 +657,16 @@ export function adjustRouting(ctx: AdjustContext): AdjustOutcome {
         if (previous?.reason === decision.hold || decision.hold === null) continue
         local = withLogEntry(
           { ...local, holds: { ...local.holds, [kind]: { ...(local.holds[kind] ?? {}), [provider]: { reason: decision.hold!, since: at } } } },
-          { at, action: 'hold', kind, provider, from: decision.from, to: decision.from, evidence: decision.evidence, note: `${decision.hold}: ${decision.reason}` }
+          {
+            at,
+            action: 'hold',
+            kind,
+            provider,
+            from: decision.from,
+            to: decision.from,
+            evidence: decision.evidence,
+            note: `${decision.hold}: ${decision.reason}${pricingNote(decision) ? `. ${pricingNote(decision)}` : ''}`
+          }
         )
         continue
       }
@@ -587,14 +686,23 @@ export function adjustRouting(ctx: AdjustContext): AdjustOutcome {
       if (!Object.keys(holds[kind]!).length) delete holds[kind]
       local = withLogEntry(
         { ...local, kinds, holds, boundaries: { ...local.boundaries, [kind]: { ...(local.boundaries[kind] ?? {}), [provider]: at } } },
-        { at, action: decision.action, kind, provider, from: decision.from, to: decision.to, evidence: decision.evidence, note: null }
+        { at, action: decision.action, kind, provider, from: decision.from, to: decision.to, evidence: decision.evidence, note: pricingNote(decision) || null }
       )
       if (decision.adopts) {
         const entryOf = local.ladders[provider]?.[decision.to]
         if (entryOf?.status === 'new') {
           local = withLogEntry(
             { ...local, ladders: { ...local.ladders, [provider]: { ...local.ladders[provider], [decision.to]: { ...entryOf, status: 'accepted' } } } },
-            { at, action: 'adopt', kind, provider, from: decision.from, to: decision.to, evidence: decision.evidence, note: `the new ${decision.to} candidate (${entryOf.candidate}) is accepted` }
+            {
+              at,
+              action: 'adopt',
+              kind,
+              provider,
+              from: decision.from,
+              to: decision.to,
+              evidence: decision.evidence,
+              note: `the new ${decision.to} candidate (${entryOf.candidate}) is accepted${pricingNote(decision) ? `. ${pricingNote(decision)}` : ''}`
+            }
           )
         }
       }

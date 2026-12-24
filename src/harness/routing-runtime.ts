@@ -1,5 +1,5 @@
 import { getAgentProfile } from './agent-registry'
-import { buildRouteRecord, readLedger, resolveLedgerDir, transact, type Complexity, type LedgerState, type Nature } from './delegation-ledger'
+import { buildRouteRecord, readLedger, repriceLedger, resolveLedgerDir, transact, type Complexity, type LedgerState, type Nature, type ReadPricing } from './delegation-ledger'
 import { readProjectRouting, type ProjectRouting } from './project-routing'
 import { adjustRouting, nextRung, selectTrial, type AdjustContext, type AdjustOutcome, type TrialOffer } from './routing-adjust'
 import {
@@ -34,6 +34,12 @@ export interface RoutingState {
 
 const emptyLedger = (): LedgerState => ({ runs: [], routes: [], statuses: [], skipped: 0, unmatchedSignals: 0 })
 
+/**
+ * What the cost of every run is read with (#1518): the prices and the tier overrides the **committed** working branch declares, as for every other
+ * thing a decision rests on, so a manifest edited in a delegate's own worktree cannot change what a run cost.
+ */
+export const pricingOf = (project: ProjectRouting): ReadPricing => ({ prices: project.decision.policy.prices, shared: project.decision.routing })
+
 export interface LoadOptions {
   project?: ProjectRouting
   /** The clone-private directory when the caller already resolved it (`undefined`: known to be outside a Git checkout). */
@@ -56,7 +62,8 @@ export async function loadRoutingState(root: string, options: LoadOptions = {}):
   const dir = 'dir' in options ? options.dir : await resolveLedgerDir(root)
   if (!dir) return { root, dir, project, ledger: emptyLedger(), local: emptyLocalRouting() }
   try {
-    const ledger = options.ledger ?? (await readLedger(dir))
+    // The cost of every run is read from its tokens at the price of today (#1518), whether the ledger is read here or was just written by the caller.
+    const ledger = options.ledger ? repriceLedger(options.ledger, pricingOf(project)) : await readLedger(dir, pricingOf(project))
     const { local, skipped } = await readLocalRoutingWithSkipped(dir)
     const notice = skippedLocalRoutingNotice(skipped)
     if (notice) options.onSkipped?.(notice)

@@ -1,13 +1,20 @@
 import {
   catalogueFamilies,
+  costAtRead,
   costOfTokens,
   costOfUsage,
+  describeEstimate,
+  familyInTable,
   getModelPriceCatalogue,
   modelPriceIssues,
   newerListedVersion,
+  newestListedOf,
   priceOverrideIssues,
+  readPrice,
   resolveModelPrice,
-  successionIssues
+  successionIssues,
+  type CataloguedModelPrice,
+  type PriceTable
 } from '../../../harness/model-prices'
 import { getRoutingGrid } from '../../../harness/routing-grid'
 
@@ -187,5 +194,134 @@ describe('model prices (#1035)', () => {
     expect(priceOverrideIssues({ ['x'.repeat(200)]: { input: '1', output: '1' } }).join('\n')).toContain('is not a model identifier')
     expect(priceOverrideIssues([])).toEqual(['routing.adjust.prices must be an object keyed by model identifier'])
     expect(priceOverrideIssues(undefined)).toEqual([])
+  })
+
+  // FR-AEX-018 (AC-1, AC-2, AC-3): a version the table does not list is priced as the newest listed version of its family, and says so
+  describe('the price of a version the table does not list (#1518)', () => {
+    const entry = (extra: Partial<CataloguedModelPrice> = {}): CataloguedModelPrice => ({
+      input: '2.00',
+      output: '10.00',
+      source: 'a spec',
+      url: 'https://example.com/prices',
+      date: '2026-12-24',
+      note: 'a spec',
+      ...extra
+    })
+    // Two families: sonnet lists 5-5 then 5-6 (the order is declared), and the gpt family lists two versions that nothing orders
+    const TABLE: PriceTable = {
+      'claude-sonnet-5-5': entry({ family: 'sonnet', cacheRead: '0.10' }),
+      'claude-sonnet-5-6': entry({ family: 'sonnet', succeeds: 'claude-sonnet-5-5', input: '3.00', output: '15.00', cacheRead: '0.30', cacheWrite: '3.75' }),
+      'gpt-6.1-sol': entry({ family: 'gpt', input: '1.00', output: '4.00' }),
+      'gpt-6-luna': entry({ family: 'gpt', input: '0.50', output: '2.00' }),
+      'claude-haiku-5-5': entry({ family: 'haiku', input: '0.10', output: '0.50', longPrompt: { abovePromptTokens: 100_000, input: '0.50', output: '2.50' } })
+    }
+    const tokens = usage(1_000_000, 100_000, 2_000_000, 500_000)
+
+    describe('the family and the newest listed version', () => {
+      it('names the family of an alias as itself, of a listed version as the table says it, and of a version nobody lists as nothing', () => {
+        expect(familyInTable(TABLE, 'sonnet')).toBe('sonnet')
+        expect(familyInTable(TABLE, 'claude-sonnet-5-6')).toBe('sonnet')
+        expect(familyInTable(TABLE, 'claude-sonnet-5-6-20261224')).toBe('sonnet')
+        expect(familyInTable(TABLE, 'claude-sonnet-5-7')).toBeUndefined()
+        expect(familyInTable(TABLE, null)).toBeUndefined()
+      })
+
+      it('takes the version no other one follows, never the one with the biggest numbers', () => {
+        expect(newestListedOf('sonnet', TABLE)).toBe('claude-sonnet-5-6')
+        // The order is the declared one: reversing the declaration reverses the answer, the ids are not looked at
+        const reversed: PriceTable = { ...TABLE, 'claude-sonnet-5-5': entry({ family: 'sonnet', succeeds: 'claude-sonnet-5-6' }), 'claude-sonnet-5-6': entry({ family: 'sonnet' }) }
+        expect(newestListedOf('sonnet', reversed)).toBe('claude-sonnet-5-5')
+        expect(newestListedOf('haiku', TABLE)).toBe('claude-haiku-5-5')
+        expect(newestListedOf('opus', getModelPriceCatalogue().models)).toBe('claude-opus-5-6')
+        expect(newestListedOf('sonnet')).toBe('claude-sonnet-5-6')
+      })
+
+      it('names none when the table lists no version of the family, or several that nothing orders: it does not choose between them', () => {
+        expect(newestListedOf('kimi', TABLE)).toBeUndefined()
+        expect(newestListedOf('gpt', TABLE)).toBeUndefined()
+      })
+    })
+
+    describe('readPrice', () => {
+      it('reads the exact version first: the project price, then the table, a dated snapshot being the version it is of, and none of them is an estimate', () => {
+        const own = { input: '9.00', output: '9.00' }
+        expect(readPrice('claude-sonnet-5-5', { table: TABLE, family: 'sonnet' })).toEqual({ price: TABLE['claude-sonnet-5-5'] })
+        expect(readPrice('claude-sonnet-5-5-20261224', { table: TABLE })).toEqual({ price: TABLE['claude-sonnet-5-5'] })
+        expect(readPrice('claude-sonnet-5-5', { table: TABLE, overrides: { 'claude-sonnet-5-5': own } })).toEqual({ price: own })
+        // A project price for a version the table does not list is the price of that version, not an estimate
+        expect(readPrice('claude-sonnet-5-7', { table: TABLE, family: 'sonnet', overrides: { 'claude-sonnet-5-7': own } })).toEqual({ price: own })
+      })
+
+      it('prices a version nobody lists as the newest listed one of its family, and names both', () => {
+        const read = readPrice('claude-sonnet-5-7', { table: TABLE, family: 'sonnet' })
+        expect(read?.price).toBe(TABLE['claude-sonnet-5-6'])
+        expect(read?.estimate).toEqual({ model: 'claude-sonnet-5-7', pricedAs: 'claude-sonnet-5-6', family: 'sonnet' })
+        expect(describeEstimate(read!.estimate!)).toBe('claude-sonnet-5-7 priced as claude-sonnet-5-6 (sonnet)')
+      })
+
+      it('uses the price the project declared for the version it estimates from, as it would for that version itself', () => {
+        const own = { input: '7.00', output: '7.00' }
+        expect(readPrice('claude-sonnet-5-7', { table: TABLE, family: 'sonnet', overrides: { 'claude-sonnet-5-6': own } })?.price).toBe(own)
+      })
+
+      it('leaves a version unpriced when nothing gives its family: no family, a family the table does not list, a family it cannot order', () => {
+        expect(readPrice('claude-sonnet-5-7', { table: TABLE })).toBeUndefined()
+        expect(readPrice('claude-sonnet-5-7', { table: TABLE, family: 'kimi' })).toBeUndefined()
+        expect(readPrice('gpt-6.2', { table: TABLE, family: 'gpt' })).toBeUndefined()
+        expect(readPrice(null, { table: TABLE, family: 'sonnet' })).toBeUndefined()
+        expect(readPrice('', { table: TABLE, family: 'sonnet' })).toBeUndefined()
+      })
+
+      it('never reads the family from the id: a version that looks like a listed family is unpriced without the family its tier names', () => {
+        expect(readPrice('claude-sonnet-9-9', { table: TABLE })).toBeUndefined()
+        expect(readPrice('sonnet-next', { table: TABLE })).toBeUndefined()
+      })
+
+      it('reads the shipped catalogue unless a table is given', () => {
+        expect(readPrice('claude-opus-5-7', { family: 'opus' })?.estimate).toEqual({ model: 'claude-opus-5-7', pricedAs: 'claude-opus-5-6', family: 'opus' })
+        expect(readPrice('claude-opus-5-6')?.estimate).toBeUndefined()
+      })
+    })
+
+    describe('costAtRead', () => {
+      it('prices every rate of a run, the cache reads and the cache writes included, from the one version the estimate stands on', () => {
+        const read = costAtRead('claude-sonnet-5-7', tokens, { table: TABLE, family: 'sonnet' })
+        // 5-6: 1M x 3.00 + 100K x 15.00 + 2M x 0.30 + 500K x 3.75
+        expect(read).toEqual({
+          found: true,
+          partial: false,
+          cost: { amount: '6.97500000', currency: 'USD' },
+          estimate: { model: 'claude-sonnet-5-7', pricedAs: 'claude-sonnet-5-6', family: 'sonnet' }
+        })
+        // The same tokens at the exact price of 5-6 are the same amount, and no estimate: the real price of a later CLI is this one
+        expect(costAtRead('claude-sonnet-5-6', tokens, { table: TABLE })).toEqual({ found: true, partial: false, cost: { amount: '6.97500000', currency: 'USD' } })
+        // 5-5 has its own cache rates: they are never mixed with the ones of 5-6 (1M x 2.00 + 100K x 10.00 + 2M x 0.10 + 500K x 2.50)
+        expect(costAtRead('claude-sonnet-5-5', tokens, { table: TABLE })).toMatchObject({ cost: { amount: '4.45000000', currency: 'USD' } })
+      })
+
+      it('finds no price for a version nothing prices', () => {
+        expect(costAtRead('claude-sonnet-5-7', tokens, { table: TABLE })).toEqual({ found: false, cost: null, partial: false })
+      })
+
+      it('cannot price from the totals a version whose price has a long-prompt rate, an estimate included, and says so', () => {
+        expect(costAtRead('claude-haiku-5-5', tokens, { table: TABLE })).toEqual({ found: true, cost: null, partial: true })
+        expect(costAtRead('claude-haiku-5-6', tokens, { table: TABLE, family: 'haiku' })).toMatchObject({
+          found: true,
+          cost: null,
+          partial: true,
+          estimate: { model: 'claude-haiku-5-6', pricedAs: 'claude-haiku-5-5' }
+        })
+      })
+
+      it('reads the cost of a Codex or a Kimi version by the same rule, where a family is listed, and leaves it unpriced where there is none', () => {
+        const table: PriceTable = { 'k3.1-pro': entry({ family: 'k3', input: '1.20', output: '4.80' }) }
+        expect(costAtRead('k3.2-pro', usage(1_000_000, 1_000_000), { table, family: 'k3' })).toMatchObject({
+          cost: { amount: '6.00000000', currency: 'USD' },
+          estimate: { model: 'k3.2-pro', pricedAs: 'k3.1-pro', family: 'k3' }
+        })
+        expect(costAtRead('gpt-6.2-sol', usage(1_000_000, 1_000_000), { table, family: 'gpt' })).toEqual({ found: false, cost: null, partial: false })
+        expect(costAtRead('gpt-6.2-sol', usage(1_000_000, 1_000_000), { table })).toEqual({ found: false, cost: null, partial: false })
+      })
+    })
   })
 })

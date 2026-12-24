@@ -97,6 +97,55 @@ describe('compiled sf agents routing and the adjusted route (#1035)', () => {
     expect(route('--no-trial')).toMatchObject({ tier: 'fix', source: 'project', adjustment: null })
   })
 
+  // FR-AEX-018: a version the price table of this CLI does not list is priced as the newest listed one of its family, and everything that shows it says so
+  it('prices a version the table does not list as an estimate, in the report, in the log line of the move and in sf status, without editing the ledger', async () => {
+    const unlisted = 'claude-sonnet-5-7'
+    const recent = Date.now() - 60 * 60_000
+    for (const [index, symbol] of [...'sssssssfff'].entries()) {
+      await appendRun(
+        ledgerDir(),
+        buildRunRecord({
+          host: 'claude-code',
+          provider: 'claude-code',
+          tier: 'build',
+          taskKind: 'multi-file-feature',
+          model: unlisted,
+          effort: 'xhigh',
+          outcome: symbol === 'f' ? 'fail' : 'pass',
+          tokens: { input: 100_000, output: 10_000, cacheRead: 0, cacheWrite: 0 },
+          durationMs: 60_000,
+          checks: ['type-check'],
+          eventKey: `estimated-${index}`,
+          at: new Date(recent + index * 60_000).toISOString()
+        })
+      )
+    }
+    const before = await readFile(join(ledgerDir(), 'delegations.jsonl'), 'utf8')
+    expect(JSON.parse(before.split('\n')[0]).cost).toBeNull()
+
+    const report = JSON.parse(sf(['routing', 'report', '--json']).stdout)
+    expect(report.costs.estimated).toEqual([{ version: unlisted, pricedAs: 'claude-sonnet-5-6', family: 'sonnet', runs: 10, cost: '3.000000' }])
+    expect(report.unpricedModels).toEqual([])
+    expect(report.kinds[0].tiers[0].cost).toMatchObject({
+      priced: 0,
+      p95: null,
+      estimated: { priced: 10, p95: '0.300000', versions: [{ model: unlisted, pricedAs: 'claude-sonnet-5-6', family: 'sonnet' }] }
+    })
+    expect(sf(['routing', 'report']).stdout).toContain(`Estimated: ${unlisted} priced as claude-sonnet-5-6 (sonnet), 10 runs, ~$3.`)
+
+    const adjusted = sf(['routing', 'adjust'])
+    expect(adjusted.status).toBe(0)
+    expect(adjusted.stdout).toContain('Escalated multi-file-feature (claude-code): build → fix.')
+    expect(adjusted.stdout).toContain(`estimated price, not a listed one: ${unlisted} priced as claude-sonnet-5-6 (sonnet)`)
+    expect(JSON.parse(await readFile(layer(), 'utf8')).log[0].note).toContain(`${unlisted} priced as claude-sonnet-5-6 (sonnet)`)
+
+    const statusText = spawnSync(process.execPath, [join(ROOT, 'bin/sf.js'), 'status', '--agent-friendly', '--no-network'], { cwd: project, encoding: 'utf8', env: cleanEnv }).stdout
+    expect(statusText).toContain(`; estimated prices: ${unlisted} priced as claude-sonnet-5-6 (sonnet), 10 runs of the last 7 days`)
+
+    // The line is what the hook wrote: the estimate is read, never stored
+    expect(await readFile(join(ledgerDir(), 'delegations.jsonl'), 'utf8')).toBe(before)
+  })
+
   it('reports per kind and tier and per ticket, undoes a move with reset, and shows it all in sf status', async () => {
     await seed('sssssssfff', { ticket: 1035, complexity: 'complex' })
     sf(['routing', 'adjust'])

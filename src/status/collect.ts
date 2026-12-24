@@ -14,11 +14,11 @@ import { readLedger, resolveLedgerDir } from '../harness/delegation-ledger'
 import { guardStanding, type GuardProbe, type GuardState } from '../harness/guard-hook'
 import { DEFAULT_SHELL_SHAPE, recordedShellShape } from '../harness/shell-guard-mode'
 import type { ShellShapeMode } from '../harness/tool-call-guard'
-import { newerListedVersion } from '../harness/model-prices'
+import { newerListedVersion, priceOverrideIssues } from '../harness/model-prices'
 import { declaredVersionKey, familyOf, isFamilyAlias } from '../harness/model-versions'
 import { isRoutingProvider, ROUTING_GRID_VERSION, shipsFamilyAliases, type RoutingOverrides } from '../harness/routing-grid'
 import { emptyLocalRouting, listLocalAdjustments, listLocalHolds, readLocalRouting } from '../harness/routing-local'
-import { versionlessRuns } from '../harness/routing-versions'
+import { estimatedPrices, versionlessRuns, type EstimatedPrice } from '../harness/routing-versions'
 import { type LocalCiGateResult, resolveLocalCiGate } from '../local-ci-gate'
 import { readMoltenCiJobs } from '../molten-pipeline'
 import { canConnect, DEFAULT_PORTS } from '../ports'
@@ -201,6 +201,12 @@ export interface StatusRoutingState {
    * that builds a report without reading the ledger.
    */
   versionless?: { provider: string; runs: number; unversioned: number }[]
+  /**
+   * The versions of the last 7 days that the price table of this CLI does not list, with the version each was priced as (#1518): their cost is an
+   * estimate, shown apart in the report and said in the log line of a decision that stands on it. Absent when every recent run is priced for its own
+   * version, and for a caller that builds a report without reading the ledger.
+   */
+  estimatedPrices?: { version: string; pricedAs: string; family: string; runs: number }[]
 }
 export type StatusRouting = StatusRoutingState | { error: string }
 
@@ -503,12 +509,22 @@ function routingOverrides(routing: RoutingOverrides | undefined): StatusRoutingO
   return { kinds, tiers }
 }
 
-/** The agents with recent runs that carry no version (#1516). A ledger that cannot be read says nothing here: status never fails on it. */
-async function recentVersionlessRuns(dir: string, routing: RoutingOverrides | undefined, since: Date): Promise<{ provider: string; runs: number; unversioned: number }[]> {
+/**
+ * What the recent runs of the ledger say that status shows: the agents whose runs carry no version (#1516), and the versions priced as another version
+ * of their family because the price table does not list them (#1518). The costs are read with the prices this project declares, as every report reads
+ * them. A ledger that cannot be read says nothing here: status never fails on it.
+ */
+async function recentLedgerFacts(
+  dir: string,
+  routing: RoutingOverrides | undefined,
+  since: Date
+): Promise<{ versionless: { provider: string; runs: number; unversioned: number }[]; estimated: EstimatedPrice[] }> {
   try {
-    return versionlessRuns((await readLedger(dir)).runs, routing, since)
+    const declared = routing?.adjust?.prices
+    const state = await readLedger(dir, { prices: declared && priceOverrideIssues(declared).length === 0 ? declared : undefined, shared: routing })
+    return { versionless: versionlessRuns(state.runs, routing, since), estimated: estimatedPrices(state.runs, since) }
   } catch {
-    return []
+    return { versionless: [], estimated: [] }
   }
 }
 
@@ -527,7 +543,7 @@ async function collectRouting(
     const local = dir ? await readLocalRouting(dir) : emptyLocalRouting()
     const since = captureErrorWindowStart(now())
     const captureErrors = dir ? await readCaptureErrors(dir, { since }) : { count: 0, since: since.toISOString() }
-    const versionless = dir ? await recentVersionlessRuns(dir, harness.routing, since) : []
+    const { versionless, estimated } = dir ? await recentLedgerFacts(dir, harness.routing, since) : { versionless: [], estimated: [] }
     // The effective declaration (shared and local) when the instruction files let it be read, otherwise what the manifest says.
     const tiers = await inspectTierAgents(projectRoot, manifest, declaredAgents ?? harnessAgents(harness.agents))
     return {
@@ -550,7 +566,8 @@ async function collectRouting(
       guard: await Promise.all(harnessAgents(harness.agents).map(async (agent) => ({ agent, ...(await guardStanding(projectRoot, agent, guardProbe, manifest.version)) }))),
       shellShape: recordedShellShape(manifest) ?? DEFAULT_SHELL_SHAPE,
       captureErrors,
-      ...(versionless.length ? { versionless } : {})
+      ...(versionless.length ? { versionless } : {}),
+      ...(estimated.length ? { estimatedPrices: estimated } : {})
     }
   } catch (error) {
     return { error: error instanceof Error ? error.message : String(error) }
