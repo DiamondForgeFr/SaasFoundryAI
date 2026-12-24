@@ -14,7 +14,9 @@ import {
   EXECUTOR_MAX_BYTES,
   EXECUTOR_MAX_LINE_LENGTH,
   EXECUTOR_MAX_LINES,
-  EXECUTOR_WITHHELD
+  EXECUTOR_UNDECLARED_JOB,
+  EXECUTOR_WITHHELD,
+  LineFingerprints
 } from '../../../ci/executor-journal'
 import { CI_KINDS } from '../../../ci/kinds'
 import { readCiPlacement } from '../../../ci/placement'
@@ -45,9 +47,14 @@ const PAGES = [
     // what a person who writes an executor, or who works with an older CLI, has to read
     hostile: [
       '**with its zone**',
-      '**No address goes through a text field.**',
+      '**Nothing a line says is printed as it says it.**',
       '**as the machine lists it in `commitment.protect`**',
       'shown as `(withheld)`',
+      '**a `job` is a name the project declares**, and an executor writes that name',
+      'as `a job this project does not declare` for a `job`',
+      'no job name is printed at all, and the note says why',
+      'no more than one line of text is in memory at a time',
+      'No shape is tested',
       '**A long journal is read from its end.**',
       'the oldest event that was (`older` in the JSON',
       'A line that repeats an earlier line exactly is counted once',
@@ -75,9 +82,14 @@ const PAGES = [
     versions: ['reste en **version 1**', '(`eventsVersion` : 1)'],
     hostile: [
       '**avec sa zone**',
-      '**Aucune adresse ne passe par un champ texte.**',
+      "**Rien de ce qu'une ligne dit n'est affiché tel qu'elle le dit.**",
       '**tel que la machine le liste dans `commitment.protect`**',
       'montré `(withheld)`',
+      '**un `job` est un nom que le projet déclare**, et un exécuteur écrit ce nom',
+      '`a job this project does not declare` pour un `job`',
+      "aucun nom de job n'est affiché, et la note dit pourquoi",
+      "pas plus d'une ligne de texte n'est en mémoire à la fois",
+      "Aucune forme n'est testée",
       '**Un long journal est lu par la fin.**',
       'la date du plus ancien événement lu (`older`',
       'Une ligne qui répète exactement une ligne précédente est comptée une fois',
@@ -210,7 +222,19 @@ describe.each(PAGES)('the contract of an executor in $name', ({ file, executor, 
     for (const sentence of hostile) expect(all).toContain(sentence)
     for (const name of EXECUTOR_COMMITMENTS) expect(all).toContain(`\`${name}\``)
     expect(all).toContain(EXECUTOR_WITHHELD)
+    expect(all).toContain(EXECUTOR_UNDECLARED_JOB)
     expect(all).toContain(`${EXECUTOR_FUTURE_SKEW_MS / 60_000}`)
+  })
+
+  it('says what the lines already read cost in memory: one fingerprint each, in a table of the size that the code holds', () => {
+    // the sentence that was here said that no more than one line is in memory at a time, and a Set of digests of 700000 lines held about 175 MB
+    expect(flat(page)).toContain(`**${new LineFingerprints(EXECUTOR_MAX_LINES).bytes / 1024 / 1024} MiB**`)
+    expect(flat(page)).toContain(`${EXECUTOR_MAX_LINES} ${words.lines}`)
+  })
+
+  it('says which places declare the jobs that sf ci events may print, as the code reads them', () => {
+    const all = flat(page)
+    for (const place of ['.github/workflows/*.yml', '.molten/project.json', '`ci.jobs`', '`local-<', 'workflow.localCi.requiredStatuses', 'sf ci generate']) expect(all).toContain(place)
   })
 
   it('says what a CLI one version behind does with a manifest that records whenBusy, and why it refuses and does not ignore', () => {
@@ -289,6 +313,9 @@ describe('the text that sf ci events prints, as the pages give it', () => {
 
   it('is the example of both pages, for a Mac that sends its job on and a site that crossed its threshold', async () => {
     writeFileSync(join(dir, '.saasfoundry.json'), JSON.stringify(manifest))
+    // the project declares the job that the journal names: a job that it does not declare is shown as such, which is the contract and not the example
+    mkdirSync(join(dir, '.molten'))
+    writeFileSync(join(dir, '.molten', 'project.json'), JSON.stringify({ ci: { jobs: [{ name: 'unit' }] } }))
     mkdirSync(join(dir, 'saasfoundry'))
     const journal = join(dir, 'saasfoundry', EXECUTOR_JOURNAL_FILE)
     writeFileSync(

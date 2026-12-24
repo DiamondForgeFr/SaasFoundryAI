@@ -1,11 +1,14 @@
 import chalk from 'chalk'
 
 import type { CiKind, CiResourceId } from '../types'
+import { readDeclaredJobs } from './declared-jobs'
 import {
+  EXECUTOR_UNDECLARED_JOB,
   executorJournalPath,
   parseInstant,
   protectedSites,
   scanExecutorJournal,
+  type DeclaredJobs,
   type ExecutorEvent,
   type ExecutorEventAction,
   type ExecutorEventType,
@@ -29,6 +32,10 @@ import { plural, printable } from './usage-core'
  * a pipe) says that, and never that nothing was recorded. An empty journal is an executor that watched and recorded none; a journal with lines that gave no event
  * is not. A line that cannot be read, an event of a machine the project does not declare, a last line that is still being written and a journal longer than the
  * limits (its most recent part is read, and the oldest date read is said) are counted and said, and the list is then what was read, not all there is.
+ * **Nothing the journal says is printed as it says it.** The journal is data that anyone who writes in the Git directory can shape, and no filter of the forms
+ * an address can take is complete, so a job is printed only when it is a name the project declares (`declared-jobs.ts`), a place it went to only when it is
+ * `github` or a machine of the project, a site only when the machine lists it: always in the spelling of the project. Anything else is a neutral word, counted
+ * in a note and never printed, in the text and in the JSON.
  *
  * **A reschedule is not a move.** An executor whose machine says `whenBusy: next` may send a job to another resource of `kinds[].allowed`. That is one job
  * going elsewhere once, not a kind of work moving: the placement is unchanged, `sf ci placement` still says where each kind runs, and it never reads the journal
@@ -57,6 +64,8 @@ export interface EventsDeps {
   journal?: string
   /** The clock that tells which events are dated in the future. */
   now?: () => Date
+  /** The jobs the project declares. Defaults to what `readDeclaredJobs` reads of the project: its workflows, `.molten/project.json` and the statuses its gate requires. */
+  jobs?: DeclaredJobs
   out?: (text: string) => void
 }
 
@@ -256,7 +265,8 @@ export async function readEvents(root: string, options: EventsOptions = {}, deps
       kept.push({ event, label, index })
       if (kept.length > limit * 4) kept = kept.sort(newestFirst).slice(0, limit)
     },
-    { sites: protectedSites(machines), now: (deps.now ?? (() => new Date()))().getTime() }
+    // a job is shown by the name the project declares, or as a job it does not declare: the journal's own spelling is never printed
+    { sites: protectedSites(machines), jobs: deps.jobs ?? (await readDeclaredJobs(root, manifest)), now: (deps.now ?? (() => new Date()))().getTime() }
   )
 
   const filters = { machine: wanted ?? null, since: since === undefined ? null : new Date(since).toISOString(), limit }
@@ -280,6 +290,9 @@ export async function readEvents(root: string, options: EventsOptions = {}, deps
 
 const day = (instant: string): string => instant.slice(0, 10)
 const minute = (instant: string): string => `${day(instant)} ${instant.slice(11, 16)}Z`
+
+/** The job of an event, in words: a name the project declares, or the words that stand for one it does not. */
+const jobText = (job: string | null): string => (job === null ? '' : job === EXECUTOR_UNDECLARED_JOB ? `, ${job}` : `, job ${job}`)
 
 /** What an event crossed, in words. */
 function crossedText(view: EventView): string {
@@ -343,7 +356,7 @@ export function eventsLines(report: EventsReport): string[] {
     } else lines.push('No event matches.')
   }
   for (const view of report.events) {
-    lines.push(`${minute(view.at)}  ${view.machine}  ${crossedText(view)}${view.job === null ? '' : `, job ${view.job}`}${view.kind === null ? '' : ` (${CI_KIND_LABELS[view.kind]})`}`)
+    lines.push(`${minute(view.at)}  ${view.machine}  ${crossedText(view)}${jobText(view.job)}${view.kind === null ? '' : ` (${CI_KIND_LABELS[view.kind]})`}`)
     lines.push(`  done:   ${view.done}.`)
     if (view.placementUnchanged) {
       lines.push('  The placement is unchanged: this is one job sent elsewhere, not a move of its kind. sf ci placement still says where each kind of work runs.')

@@ -75,7 +75,7 @@ export interface ExistingScan {
   wholeFile: boolean
 }
 
-interface WorkflowJob {
+export interface WorkflowJob {
   id: string
   name?: string
   lines: string[]
@@ -92,8 +92,8 @@ const unquote = (value: string): string =>
 /** A name as a pull request shows it: an expression (`${{ matrix.node }}`) can be anything, so it reads as `*`. */
 const displayName = (value: string): string => value.replace(/\$\{\{.*?\}\}/g, '*')
 
-/** The jobs of a workflow, and its name; the file's path stands for the name of a workflow that has none, as GitHub shows it. */
-function readWorkflow(text: string, path: string): { name: string; jobs: WorkflowJob[] } {
+/** The jobs of a workflow, and its name; the file's path stands for the name of a workflow that has none, as GitHub shows it. `sf ci events` reads the names of the jobs with it too. */
+export function readWorkflow(text: string, path: string): { name: string; jobs: WorkflowJob[] } {
   const lines = text.split(/\r?\n/)
   const topName = lines.find((line) => /^name\s*:/.test(line))
   const name = topName ? displayName(unquote(topName.replace(/^name\s*:/, ''))) || path : path

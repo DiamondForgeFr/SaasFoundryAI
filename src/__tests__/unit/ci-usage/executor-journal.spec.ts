@@ -11,12 +11,15 @@ import {
   EXECUTOR_JOURNAL_FILE,
   EXECUTOR_MAX_BYTES,
   EXECUTOR_MAX_LINE_LENGTH,
+  EXECUTOR_UNDECLARED_JOB,
   EXECUTOR_WITHHELD,
-  looksLikeAddress,
+  LineFingerprints,
   parseExecutorEvent,
   parseInstant,
   protectedSites,
   scanExecutorJournal,
+  type DeclaredJobs,
+  type EventContext,
   type ExecutorEvent,
   type JournalScanOptions
 } from '../../../ci/executor-journal'
@@ -29,6 +32,14 @@ import { EXECUTOR_MAX_LINES } from '../../../ci/usage-read'
 const event = (extra: Record<string, unknown> = {}) => JSON.stringify({ v: 1, at: '2026-12-03T02:14:00Z', machine: 'mac-mini', type: 'breach', ...extra })
 const LABELS = ['mac-mini', 'builder']
 
+/** What a project declares, as the parser reads it: these jobs, spelled so, and `github` and these machines as places a job can go to. */
+const declares = (jobs: readonly string[], machines: readonly string[] = []): EventContext => ({
+  job: (name) => jobs.find((declared) => declared === name),
+  resource: (name) => (name.toLowerCase() === 'github' ? 'github' : machines.find((machine) => machine.toLowerCase() === name.toLowerCase()))
+})
+/** A project that declares every name a spec writes: most of what is held here is about the lines, and not about which jobs a project declares. */
+const everyJob: DeclaredJobs = { resolve: (name) => name }
+
 describe('the contract of the journal', () => {
   it('stays at version 1, with the closed sets that the docs name', () => {
     expect(EXECUTOR_EVENT_VERSION).toBe(1)
@@ -37,6 +48,7 @@ describe('the contract of the journal', () => {
     expect([...EXECUTOR_EVENT_ACTIONS]).toEqual(['waited', 'suspended', 'resumed', 'rescheduled', 'cancelled', 'notified'])
     expect([...EXECUTOR_COMMITMENTS]).toEqual(['maxCores', 'maxMemoryGb', 'maxDiskGb', 'window', 'windows', 'load', 'maxLoadPerCore'])
     expect(EXECUTOR_WITHHELD).toBe('(withheld)')
+    expect(EXECUTOR_UNDECLARED_JOB).toBe('a job this project does not declare')
   })
 })
 
@@ -47,7 +59,7 @@ describe('parseExecutorEvent', () => {
 
   it('reads the fields that #1423 adds, each optional: the job, what was done, where a job went, and the kind of work', () => {
     const line = event({ commitment: 'maxCores', job: 'unit', action: 'rescheduled', to: 'builder', kind: 'nightly' })
-    expect(parseExecutorEvent(line)?.event).toEqual({
+    expect(parseExecutorEvent(line, declares(['unit'], ['builder']))?.event).toEqual({
       at: Date.parse('2026-12-03T02:14:00Z'),
       machine: 'mac-mini',
       type: 'breach',
@@ -122,8 +134,26 @@ describe('parseExecutorEvent', () => {
       expect(parsed?.event).toMatchObject({ machine: 'mac-mini', type: 'breach' })
     })
 
-    it.each(['github', 'mac-mini', 'a', 'Box_2'])('but takes %s as a place to go to: a place is named', (to) => {
-      expect(parseExecutorEvent(event({ action: 'rescheduled', to }))?.event.to).toBe(to)
+    it.each(['github', 'GitHub'])('but takes %s as a place to go to, with no declaration to read: github is the one place that needs none', (to) => {
+      expect(parseExecutorEvent(event({ action: 'rescheduled', to }))?.event.to).toBe('github')
+    })
+
+    it.each([
+      ['mac-mini', 'mac-mini'],
+      ['MAC-MINI', 'mac-mini'],
+      ['Box_2', 'Box_2'],
+      ['a', 'a'],
+      [' builder ', 'builder']
+    ])('takes %j as the machine of the project that it is, spelled as the project spells it', (to, spelled) => {
+      expect(parseExecutorEvent(event({ action: 'rescheduled', to }), declares([], ['mac-mini', 'builder', 'Box_2', 'a']))?.event.to).toBe(spelled)
+    })
+
+    it.each(['mac-mini', 'builder', 'local', 'other-box', 'ci.example.com', '10.0.0.1'])('does not read %s as a place when the project does not declare it', (to) => {
+      for (const context of [{}, declares([], ['one-box'])]) {
+        const parsed = parseExecutorEvent(event({ action: 'rescheduled', to }), context)
+        expect(parsed?.dropped).toEqual(['to'])
+        expect(parsed?.event).not.toHaveProperty('to')
+      }
     })
   })
 
@@ -175,7 +205,7 @@ describe('parseExecutorEvent', () => {
     })
   })
 
-  describe('no address goes through a text field', () => {
+  describe('nothing a line says is shown as it says it: a name of a closed set, or a name that the project declares', () => {
     describe('commitment: a name of a closed set', () => {
       it.each([...EXECUTOR_COMMITMENTS])('keeps %s', (commitment) => {
         const parsed = parseExecutorEvent(event({ commitment }))
@@ -231,79 +261,75 @@ describe('parseExecutorEvent', () => {
       })
     })
 
-    describe('job: a name that holds no URL, no IP address, no user@host and no path', () => {
-      it.each([
-        'unit',
-        'CI / Impact validation',
-        'CI / Commitment gate',
-        'build (ubuntu-latest, 20.x)',
-        'lifecycle shard 1/3',
-        'nightly 02:00:00',
-        'test: unit v1.2.3',
-        'Run the suite',
-        'lint-and-format',
-        'a / b / c'
-      ])('keeps %p', (job) => {
-        expect(looksLikeAddress(job)).toBe(false)
-        const parsed = parseExecutorEvent(event({ job }))
+    describe('job: a name that the project declares, in the spelling of the project, and no other', () => {
+      // the shape of a name decides nothing: a host, a path and a plain word are all refused, and `lint/unit` and `release 1.0.0.1` are names like any other
+      const project = declares(['unit', 'lint/unit', 'release 1.0.0.1', 'CI / Impact validation', 'build (ubuntu-latest, 20.x)', 'Run the suite'])
+
+      it.each(['unit', 'lint/unit', 'release 1.0.0.1', 'CI / Impact validation', 'build (ubuntu-latest, 20.x)', 'Run the suite'])('keeps %p, which the project declares', (job) => {
+        const parsed = parseExecutorEvent(event({ job }), project)
         expect(parsed?.event.job).toBe(job)
         expect(parsed?.dropped).toEqual([])
       })
 
       it.each([
-        ['a URL', 'https://ci.example.com/run/1'],
-        ['a URL of another scheme', 'ssh://git@ci.example.com:22/x'],
-        ['a URL inside a sentence', 'see https://ci.example.com/run/1 for it'],
-        ['a host that begins with www', 'go to www.example.com'],
-        ['an IPv4 address', '10.0.0.5'],
-        ['an IPv4 address in a name', 'run on 192.168.1.20 now'],
-        ['an IPv4 address with a port', '10.0.0.5:8080'],
-        ['user@host', 'ssh user@10.0.0.5'],
-        ['user@host with a name', 'deploy@ci.example.com'],
-        ['an account and a path', 'scp user@host:/srv/app'],
-        ['an IPv6 address', 'fe80::1ff:fe23:4567:890a'],
-        ['a loopback IPv6 address', '[::1]'],
-        ['a full IPv6 address', '2001:0db8:85a3:0000:0000:8a2e:0370:7334'],
-        ['an absolute path', '/home/someone/work/unit'],
-        ['an absolute path in a name', 'run /usr/local/bin/tests'],
-        ['a path of the home folder', '~/work/unit'],
-        ['a relative path', './scripts/unit.sh'],
-        ['a path above', '../secrets/key'],
-        ['a path with two parts', 'work/unit'],
-        ['a Windows path', 'C:\\Users\\someone\\work'],
-        ['a Windows path with slashes', 'C:/Users/someone'],
-        ['a path with backslashes', 'work\\unit'],
-        ['a path in brackets', '(/var/www/app)']
-      ])('withholds %s', (_name, job) => {
-        expect(looksLikeAddress(job)).toBe(true)
-        const parsed = parseExecutorEvent(event({ job }))
-        expect(parsed?.event.job).toBe(EXECUTOR_WITHHELD)
+        'build.example.com:22',
+        'localhost:8080',
+        'db.internal',
+        '[::1]:22',
+        'fe80::1%en0',
+        '10%2E0%2E0%2E1',
+        '\uff42\uff55\uff49\uff4c\uff44\uff0e\uff45\uff58\uff41\uff4d\uff50\uff4c\uff45\uff0e\uff43\uff4f\uff4d',
+        'https://ci.example.com/run/1',
+        'ssh://git@ci.example.com:22/x',
+        'ssh user@10.0.0.5',
+        'deploy@ci.example.com',
+        '10.0.0.5',
+        '/home/someone/work/unit',
+        '~/work/unit',
+        'C:\\Users\\someone\\work',
+        'lint',
+        'Unit',
+        'unit ok',
+        'ci / impact validation',
+        'any other word'
+      ])('shows %j as a job that the project does not declare, and never as written', (job) => {
+        const parsed = parseExecutorEvent(event({ job }), project)
+        expect(parsed?.event.job).toBe(EXECUTOR_UNDECLARED_JOB)
         expect(parsed?.dropped).toEqual(['job'])
-        expect(JSON.stringify(parsed)).not.toMatch(/example\.com|10\.0\.0\.5|192\.168|someone|user@|\/usr\/|\/var\/|fe80|2001:|Users/)
+        expect(JSON.stringify(parsed)).not.toContain(job)
       })
 
-      it('looks at the whole name, and not only at the 80 characters that are kept', () => {
-        const parsed = parseExecutorEvent(event({ job: `${'a'.repeat(76)} user@host` }))
-        expect(parsed?.event.job).toBe(EXECUTOR_WITHHELD)
+      it('trims a blank around the name, as every text field is', () => {
+        expect(parseExecutorEvent(event({ job: '  unit  ' }), project)?.event.job).toBe('unit')
+      })
+
+      it('shows the spelling of the project, which is the one the resolver gives and never the one of the line', () => {
+        const spelled: EventContext = { job: (name) => (name === 'unit' ? 'Unit tests' : undefined) }
+        expect(parseExecutorEvent(event({ job: 'unit' }), spelled)?.event.job).toBe('Unit tests')
+      })
+
+      it('reads no job at all when it is not told which the project declares, and counts nothing as undeclared', () => {
+        const parsed = parseExecutorEvent(event({ job: 'unit' }))
+        expect(parsed?.event).not.toHaveProperty('job')
+        expect(parsed?.dropped).toEqual([])
       })
     })
   })
 
   describe('prints nothing that a terminal would act on, and cuts what is long', () => {
-    it('turns a control character, an escape sequence and a bidirectional override of a job into a question mark, and withholds a commitment and a site that carry one', () => {
-      const parsed = parseExecutorEvent(event({ commitment: 'max\u001b[2JCores', site: 'blog\u202egpj', job: 'unit\u0007\r\nforged line' }))
+    it('withholds a commitment and a site that carry a control character, an escape sequence or a bidirectional override, and shows a job that carries one as undeclared', () => {
+      const parsed = parseExecutorEvent(event({ commitment: 'max\u001b[2JCores', site: 'blog\u202egpj', job: 'unit\u0007\r\nforged line' }), declares(['unit']))
       const found = parsed?.event as ExecutorEvent
-      expect(found.job).toBe('unit???forged line')
+      expect(found.job).toBe(EXECUTOR_UNDECLARED_JOB)
       expect(found.commitment).toBe(EXECUTOR_WITHHELD)
       expect(found.site).toBe(EXECUTOR_WITHHELD)
-      expect(parsed?.dropped).toEqual(['commitment', 'site'])
+      expect(parsed?.dropped).toEqual(['commitment', 'site', 'job'])
       for (const text of [found.commitment, found.site, found.job]) expect(text).not.toMatch(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/)
     })
 
-    it('cuts a job at 80 characters, and withholds a commitment or a site that is no name of the closed sets, however long', () => {
-      const parsed = parseExecutorEvent(event({ commitment: 'c'.repeat(500), site: 's'.repeat(500), job: 'j'.repeat(500) }))?.event as ExecutorEvent
-      expect((parsed.job as string).length).toBeLessThanOrEqual(80)
-      expect(parsed.job?.startsWith('jjjj')).toBe(true)
+    it('withholds a commitment or a site that is no name of the closed sets, and shows a job that is not declared as such, however long', () => {
+      const parsed = parseExecutorEvent(event({ commitment: 'c'.repeat(500), site: 's'.repeat(500), job: 'j'.repeat(500) }), declares(['unit']))?.event as ExecutorEvent
+      expect(parsed.job).toBe(EXECUTOR_UNDECLARED_JOB)
       expect(parsed.commitment).toBe(EXECUTOR_WITHHELD)
       expect(parsed.site).toBe(EXECUTOR_WITHHELD)
     })
@@ -338,7 +364,7 @@ describe('scanExecutorJournal', () => {
   const write = (...lines: string[]) => writeFile(journal, `${lines.join('\n')}\n`)
   async function scan(options: JournalScanOptions = {}) {
     const seen: Array<{ label: string; event: ExecutorEvent }> = []
-    const result = await scanExecutorJournal(journal, LABELS, (found, label) => seen.push({ label, event: found }), options)
+    const result = await scanExecutorJournal(journal, LABELS, (found, label) => seen.push({ label, event: found }), { jobs: everyJob, ...options })
     return { result, seen }
   }
   const available = (result: Awaited<ReturnType<typeof scan>>['result']) => {
@@ -655,12 +681,88 @@ describe('scanExecutorJournal', () => {
     })
   })
 
+  describe('the lines already read are remembered by a fingerprint each, in a table of a fixed size', () => {
+    it('takes a line for a repeat when it was seen, and for new when it was not', () => {
+      const table = new LineFingerprints(100)
+      expect(table.seen('one')).toBe(false)
+      expect(table.seen('two')).toBe(false)
+      expect(table.seen('one')).toBe(true)
+      expect(table.seen('two')).toBe(true)
+      expect(table.seen('three')).toBe(false)
+      expect(table.seen('')).toBe(false)
+      expect(table.seen('')).toBe(true)
+    })
+
+    it('never takes a line for a repeat for want of room: past what it holds it reads a line as new, and the events are all kept', () => {
+      const table = new LineFingerprints(4)
+      const lines = Array.from({ length: 40 }, (_, index) => `line ${index}`)
+      for (const line of lines) expect(table.seen(line)).toBe(false)
+      // the lines it had room for are repeats; the others are read as new again, never dropped
+      const repeats = lines.filter((line) => table.seen(line))
+      expect(repeats.length).toBeGreaterThan(0)
+      expect(repeats.length).toBeLessThan(lines.length)
+      expect(repeats).toEqual(lines.slice(0, repeats.length))
+    })
+
+    it('holds twice the lines the limit allows in 8 MiB, whatever the journal is', () => {
+      const table = new LineFingerprints(EXECUTOR_MAX_LINES)
+      expect(table.bytes).toBe(8 * 1024 * 1024)
+    })
+
+    it('finds a repeat among a hundred thousand different lines, and no repeat that is not one', () => {
+      const table = new LineFingerprints(100_000)
+      for (let index = 0; index < 100_000; index += 1) expect(table.seen(`{"line":${index}}`)).toBe(false)
+      expect(table.seen('{"line":0}')).toBe(true)
+      expect(table.seen('{"line":99999}')).toBe(true)
+      expect(table.seen('{"line":100000}')).toBe(false)
+    })
+  })
+
+  describe('the jobs the project declares, and what is said when they are not known', () => {
+    it('shows a job by the name the project gives it, and as undeclared when it does not declare it, counting those', async () => {
+      await write(event({ job: 'unit' }), event({ job: 'db.internal' }), event({ job: 'localhost:8080', machine: 'builder' }), event({ job: 'lifecycle' }))
+      const { result, seen } = await scan({ jobs: { resolve: (name) => (name === 'unit' ? 'unit' : name === 'lifecycle' ? 'Lifecycle' : undefined) } })
+      expect(seen.map(({ event: found }) => found.job)).toEqual(['unit', EXECUTOR_UNDECLARED_JOB, EXECUTOR_UNDECLARED_JOB, 'Lifecycle'])
+      expect(available(result).notes).toEqual([`2 event(s) carry a job that this project does not declare: it is shown as "${EXECUTOR_UNDECLARED_JOB}"`])
+      expect(available(result).partial).toBe(false)
+      expect(JSON.stringify(seen)).not.toMatch(/db\.internal|localhost/)
+    })
+
+    it('says why, beside the count, when no job name can be shown', async () => {
+      await write(event({ job: 'unit' }))
+      const why = 'no job name is shown: this project declares none'
+      const { result, seen } = await scan({ jobs: { resolve: () => undefined, why } })
+      expect(seen[0].event.job).toBe(EXECUTOR_UNDECLARED_JOB)
+      expect(available(result).notes).toEqual([`1 event(s) carry a job that this project does not declare: it is shown as "${EXECUTOR_UNDECLARED_JOB}" (${why})`])
+    })
+
+    it('reads no job, and counts none as undeclared, when the caller shows none (sf ci report)', async () => {
+      await write(event({ job: 'unit' }), event({ job: 'db.internal' }))
+      const seen: ExecutorEvent[] = []
+      const result = await scanExecutorJournal(journal, LABELS, (found) => seen.push(found))
+      expect(seen.every((found) => !('job' in found))).toBe(true)
+      expect(available(result).notes).toEqual([])
+    })
+
+    it('reads a place that a job went to as github or a machine of the project, in the spelling of the project', async () => {
+      await write(
+        event({ action: 'rescheduled', to: 'GITHUB' }),
+        event({ action: 'rescheduled', to: 'BUILDER' }),
+        event({ action: 'rescheduled', to: 'other-box' }),
+        event({ action: 'rescheduled', to: 'local' })
+      )
+      const { result, seen } = await scan()
+      expect(seen.map(({ event: found }) => found.to)).toEqual(['github', 'builder', undefined, undefined])
+      expect(available(result).notes).toEqual(['2 event(s) carry a target that is neither github nor a machine of the project: it is shown as not stated'])
+    })
+  })
+
   describe('an event dated in the future is flagged, and is still handed over', () => {
     it('flags what is dated more than five minutes after now, and not what is dated within the skew', async () => {
       const now = Date.parse('2026-12-10T00:00:00Z')
       await write(event({ job: 'past', at: '2026-12-09T00:00:00Z' }), event({ job: 'skew', at: '2026-12-10T00:05:00Z' }), event({ job: 'ahead', at: '2026-12-10T00:05:01Z' }))
       const seen: ExecutorEvent[] = []
-      const result = await scanExecutorJournal(journal, LABELS, (found) => seen.push(found), { now })
+      const result = await scanExecutorJournal(journal, LABELS, (found) => seen.push(found), { now, jobs: everyJob })
       expect(seen.map((found) => [found.job, found.future])).toEqual([
         ['past', undefined],
         ['skew', undefined],
@@ -691,7 +793,10 @@ describe('scanExecutorJournal', () => {
       expect(available(result)).toMatchObject({
         problems: [],
         partial: false,
-        notes: ['2 event(s) carry an action that this version does not read: it is shown as not stated', '1 event(s) carry a target that this version does not read: it is shown as not stated']
+        notes: [
+          '2 event(s) carry an action that this version does not read: it is shown as not stated',
+          '1 event(s) carry a target that is neither github nor a machine of the project: it is shown as not stated'
+        ]
       })
       expect(seen).toHaveLength(3)
       expect(seen.map(({ event: found }) => found.action)).toEqual([undefined, 'rescheduled', undefined])

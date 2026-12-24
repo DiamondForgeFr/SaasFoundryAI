@@ -174,6 +174,35 @@ describe('sf ci report through the compiled CLI (#1424)', () => {
     }
   })
 
+  it('shows no text of the journal as it wrote it: a canary in every field appears nowhere, in the text and in the JSON (M2)', () => {
+    protectBlog()
+    journalOf([
+      {
+        v: 1,
+        at: '2026-12-05T02:14:00Z',
+        machine: 'builder',
+        type: 'incident',
+        site: 'CANARY-7f3a91',
+        commitment: 'CANARY-7f3a91',
+        job: 'CANARY-7f3a91',
+        action: 'CANARY-7f3a91',
+        to: 'CANARY-7f3a91'
+      },
+      { v: 1, at: '2026-12-05T03:14:00Z', machine: 'mac-mini', type: 'breach', commitment: 'CANARY-7f3a91', note: 'CANARY-7f3a91' },
+      { v: 1, at: '2026-12-05T04:14:00Z', machine: 'CANARY-7f3a91', type: 'breach' }
+    ])
+
+    for (const args of [
+      ['--month', '2026-12'],
+      ['--month', '2026-12', '--json']
+    ]) {
+      const run = report(...args)
+      expect(run.status).toBe(0)
+      expect(run.stdout).not.toContain('CANARY-7f3a91')
+      expect(run.stderr).not.toContain('CANARY-7f3a91')
+    }
+  })
+
   it('exits 1 and gives no hours when GitHub cannot be read, and the JSON says available false and not zero', () => {
     forge = installFakeGh(scratch, { fail: 'gh: Bad credentials (HTTP 401)' })
 

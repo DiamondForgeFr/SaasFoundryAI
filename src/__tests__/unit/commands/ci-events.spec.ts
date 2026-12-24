@@ -1,11 +1,13 @@
 import chalk from 'chalk'
 import { execFileSync } from 'node:child_process'
-import { chmodSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 import { EVENTS_LIMIT_DEFAULT, EVENTS_LIMIT_MAX, EVENTS_VERSION, eventsCommand, eventsJson, eventsLines, readEvents, type EventsReport } from '../../../ci/events'
-import { EXECUTOR_EVENT_ACTIONS, EXECUTOR_JOURNAL_FILE } from '../../../ci/executor-journal'
+import { EXECUTOR_EVENT_ACTIONS, EXECUTOR_JOURNAL_FILE, EXECUTOR_UNDECLARED_JOB, EXECUTOR_WITHHELD, type DeclaredJobs } from '../../../ci/executor-journal'
 import { CiPlacementError } from '../../../ci/placement-record'
+import { printable } from '../../../ci/usage-core'
+import { CANARY, canaryJournal } from '../../helpers/executor-canary'
 import { reportSandbox, withoutGitEnv, type ReportSandbox } from '../../helpers/report-sandbox'
 
 // #1423 (FR-CIP-008, AC-2) — `sf ci events`: what an executor recorded about the machines the project lends, one event at a time, with what it did and what is
@@ -56,7 +58,10 @@ describe('sf ci events', () => {
     mkdirSync(join(sandbox.gitDir, 'saasfoundry'), { recursive: true })
     writeFileSync(join(sandbox.gitDir, 'saasfoundry', EXECUTOR_JOURNAL_FILE), text)
   }
-  const read = (options: Parameters<typeof readEvents>[1] = {}) => readEvents(sandbox.root, options)
+  // most of what is held here is about the events, and not about which jobs the project declares: it declares the name of every job that these specs write. The
+  // describe "a job is shown only by a name the project declares" reads the declarations of the project for real.
+  const everyJob: DeclaredJobs = { resolve: (name) => printable(name, 80) }
+  const read = (options: Parameters<typeof readEvents>[1] = {}, deps: Parameters<typeof readEvents>[2] = {}) => readEvents(sandbox.root, options, { jobs: everyJob, ...deps })
   const text = async (options: Parameters<typeof readEvents>[1] = {}) => eventsLines(await read(options)).join('\n')
   const failure = async (options: Parameters<typeof readEvents>[1]): Promise<CiPlacementError> => {
     try {
@@ -220,13 +225,26 @@ describe('sf ci events', () => {
       expect(report.events[1]).toMatchObject({ to: 'builder', outsideAllowed: false })
     })
 
-    it('warns when a job went to a resource the constraints do not accept for its kind, and this computer is never one of them', async () => {
+    it('warns when a job went to a machine of the project that the constraints do not accept for its kind (a Windows runner takes no work)', async () => {
+      journal(event({ action: 'rescheduled', to: 'winbox', kind: 'prReady' }), event({ action: 'rescheduled', to: 'WINBOX', kind: 'release', at: '2026-12-04T00:00:00Z' }))
+      const report = await read()
+      expect(report.events.map((one) => [one.to, one.outsideAllowed])).toEqual([
+        ['winbox', true],
+        ['winbox', true]
+      ])
+      const said = await text()
+      expect(said).toContain('WARNING: winbox is not one the constraints accept for the pull-request-ready check')
+      expect(said).toContain('an executor goes no further than kinds[].allowed of sf ci placement --json')
+    })
+
+    it('does not name this computer, nor a place the project does not declare, as where a job went: a place is github or a machine of the project', async () => {
       journal(event({ action: 'rescheduled', to: 'local', kind: 'prReady' }), event({ action: 'rescheduled', to: 'elsewhere', kind: 'release', at: '2026-12-04T00:00:00Z' }))
       const report = await read()
-      expect(report.events.map((one) => one.outsideAllowed)).toEqual([true, true])
-      const said = await text()
-      expect(said).toContain('WARNING: local is not one the constraints accept for the pull-request-ready check')
-      expect(said).toContain('an executor goes no further than kinds[].allowed of sf ci placement --json')
+      expect(report.events.map((one) => [one.to, one.outsideAllowed])).toEqual([
+        [null, null],
+        [null, null]
+      ])
+      expect(await text()).toContain('the executor rescheduled the job, and did not say where')
     })
 
     it('warns when the machine says wait, which is the default, and the executor rescheduled all the same', async () => {
@@ -552,42 +570,128 @@ describe('sf ci events', () => {
     }, 120_000)
   })
 
-  describe('what the journal says is a name that holds no address', () => {
+  describe('what the journal says is shown only when it is a name the project declares', () => {
     const address = /example\.com|10\.0\.0\.5|someone|user@10|\/home\/|C:\\|www\./i
 
-    it('withholds a site the machine does not list, a commitment that is not one, and a job named after an address or a path, and counts each', async () => {
+    it('withholds a site the machine does not list and a commitment that is not one, and counts each', async () => {
       journal(
         event({ type: 'incident', site: 'https://blog.example.com/health', at: '2026-12-01T00:00:00Z' }),
         event({ type: 'incident', site: 'shop', at: '2026-12-01T00:01:00Z' }),
         event({ type: 'incident', site: 'blog', at: '2026-12-01T00:02:00Z' }),
         event({ commitment: '10.0.0.5:22', at: '2026-12-01T00:03:00Z' }),
-        event({ job: 'ssh user@10.0.0.5', at: '2026-12-01T00:04:00Z' }),
-        event({ job: 'https://ci.example.com/run/1', at: '2026-12-01T00:05:00Z' }),
-        event({ job: '/home/someone/work/unit', at: '2026-12-01T00:06:00Z' }),
-        event({ job: 'CI / Impact validation', commitment: 'window', at: '2026-12-01T00:07:00Z' })
+        event({ commitment: 'window', at: '2026-12-01T00:07:00Z' })
       )
       const report = await read()
       const shown = JSON.stringify(report) + (await text())
 
       expect(shown).not.toMatch(address)
-      expect(report.events.map((view) => [view.crossed, view.job])).toEqual([
-        ['(withheld)', null],
-        ['(withheld)', null],
-        ['blog', null],
-        ['(withheld)', null],
-        [null, '(withheld)'],
-        [null, '(withheld)'],
-        [null, '(withheld)'],
-        ['window', 'CI / Impact validation']
-      ])
+      expect(report.events.map((view) => view.crossed)).toEqual([EXECUTOR_WITHHELD, EXECUTOR_WITHHELD, 'blog', EXECUTOR_WITHHELD, 'window'])
       expect(report.journal.partial).toBe(false)
       expect(report.journal.notes).toEqual([
         '1 event(s) carry a commitment that is none of maxCores, maxMemoryGb, maxDiskGb, window, windows, load, maxLoadPerCore: it is shown as (withheld)',
-        '2 event(s) carry a site that the machine does not list in commitment.protect: it is shown as (withheld)',
-        '3 event(s) carry a job name that holds a URL, an address, user@host or a path: it is shown as (withheld)'
+        '2 event(s) carry a site that the machine does not list in commitment.protect: it is shown as (withheld)'
       ])
       expect(await text()).toContain('protected site (withheld) crossed its threshold')
-      expect(await text()).toContain('2026-12-01 00:07Z  mac-mini  breach of window, job CI / Impact validation')
+    })
+
+    describe('a job', () => {
+      // the project declares: the jobs of the workflow that sf ci generate writes (always), of a workflow of its own, of .molten/project.json and of its gate
+      const declare = (): void => {
+        mkdirSync(join(sandbox.root, '.molten'), { recursive: true })
+        writeFileSync(join(sandbox.root, '.molten', 'project.json'), JSON.stringify({ ci: { statuses: 'github', jobs: [{ name: 'unit', title: 'Unit tests' }, { name: 'lint' }] } }))
+        mkdirSync(join(sandbox.root, '.github', 'workflows'), { recursive: true })
+        writeFileSync(
+          join(sandbox.root, '.github', 'workflows', 'site.yml'),
+          'name: Site\n\njobs:\n  build:\n    name: Build the site\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo ok\n  deploy:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo ok\n'
+        )
+        const manifest = JSON.parse(readFileSync(join(sandbox.root, '.saasfoundry.json'), 'utf8'))
+        writeFileSync(join(sandbox.root, '.saasfoundry.json'), JSON.stringify({ ...manifest, workflow: { localCi: { requiredStatuses: ['AI testing / Local CI'] } } }))
+      }
+      const real = (options: Parameters<typeof readEvents>[1] = {}) => readEvents(sandbox.root, options)
+
+      it.each([
+        ['a job of the workflow that sf ci generate writes', 'CI / Impact validation'],
+        ['a job of .molten/project.json', 'unit'],
+        ['the title of a job of .molten/project.json', 'Unit tests'],
+        ['the commit status that a job of .molten/project.json publishes', 'local-lint'],
+        ['a job of a workflow of the project, by its name', 'Build the site'],
+        ['a job of a workflow of the project, by its id when it has no name', 'deploy'],
+        ['a job of a workflow of the project, as a pull request shows it', 'Site / Build the site'],
+        ['a status that the gate of the project requires', 'AI testing / Local CI']
+      ])('is shown, in the spelling of the project, when it is %s', async (_name, job) => {
+        declare()
+        journal(event({ job }))
+        const report = await real()
+        expect(report.events.map((view) => view.job)).toEqual([job])
+        expect(report.journal.notes).toEqual([])
+      })
+
+      it.each([
+        'build.example.com:22',
+        'localhost:8080',
+        'db.internal',
+        '[::1]:22',
+        'fe80::1%en0',
+        '10%2E0%2E0%2E1',
+        '\uff42\uff55\uff49\uff4c\uff44\uff0e\uff45\uff58\uff41\uff4d\uff50\uff4c\uff45\uff0e\uff43\uff4f\uff4d',
+        'https://ci.example.com/run/1',
+        'ssh user@10.0.0.5',
+        '/home/someone/work/unit',
+        'lint/unit',
+        'release 1.0.0.1',
+        'a-job-nobody-declared'
+      ])('is shown as a job the project does not declare, and never as written, when it is %j', async (job) => {
+        declare()
+        journal(event({ job }))
+        const report = await real()
+        const shown = JSON.stringify(report) + eventsLines(report).join('\n')
+        expect(report.events[0].job).toBe(EXECUTOR_UNDECLARED_JOB)
+        expect(shown).not.toContain(job)
+        expect(shown).not.toMatch(address)
+        expect(report.journal.notes).toEqual([`1 event(s) carry a job that this project does not declare: it is shown as "${EXECUTOR_UNDECLARED_JOB}"`])
+        expect(report.journal.partial).toBe(false)
+      })
+
+      it('says it in the text without a job label that would name nothing, and counts each job left out', async () => {
+        declare()
+        journal(event({ job: 'ssh://10.0.0.5', at: '2026-12-01T00:00:00Z' }), event({ job: 'unit', at: '2026-12-01T00:01:00Z' }), event({ job: 'db.internal', at: '2026-12-01T00:02:00Z' }))
+        const report = await real()
+        const said = eventsLines(report).join('\n')
+        expect(said).toContain('2026-12-01 00:00Z  mac-mini  breach of a commitment, a job this project does not declare')
+        expect(said).toContain('2026-12-01 00:01Z  mac-mini  breach of a commitment, job unit')
+        expect(report.journal.notes).toEqual([`2 event(s) carry a job that this project does not declare: it is shown as "${EXECUTOR_UNDECLARED_JOB}"`])
+        expect(said).toContain(`2 event(s) carry a job that this project does not declare`)
+        expect(said).not.toMatch(address)
+      })
+
+      it('matches a name exactly: the case, the dots and the slashes of a declared name are its own', async () => {
+        declare()
+        journal(event({ job: 'UNIT' }), event({ job: 'CI/Impact validation' }), event({ job: 'ci / impact validation' }))
+        expect((await real()).events.map((view) => view.job)).toEqual([EXECUTOR_UNDECLARED_JOB, EXECUTOR_UNDECLARED_JOB, EXECUTOR_UNDECLARED_JOB])
+      })
+
+      it('shows no job name at all when none of the places that declare them could be read, and says why', async () => {
+        journal(event({ job: 'unit' }), event({ job: 'CI / Impact validation' }))
+        const none: DeclaredJobs = {
+          resolve: () => undefined,
+          why: 'no job name is shown: the places that declare the jobs of this project gave none, and .molten/project.json (it is not valid JSON) could not be read'
+        }
+        const report = await read({}, { jobs: none })
+        expect(report.events.map((view) => view.job)).toEqual([EXECUTOR_UNDECLARED_JOB, EXECUTOR_UNDECLARED_JOB])
+        expect(report.journal.notes).toEqual([`2 event(s) carry a job that this project does not declare: it is shown as "${EXECUTOR_UNDECLARED_JOB}" (${none.why})`])
+        expect(JSON.stringify(report)).not.toContain('"unit"')
+      })
+
+      it('says that a place could not be read, when a job is left out and a place that declares jobs was unreadable', async () => {
+        mkdirSync(join(sandbox.root, '.molten'), { recursive: true })
+        writeFileSync(join(sandbox.root, '.molten', 'project.json'), '{ not json')
+        journal(event({ job: 'unit' }))
+        const report = await real()
+        expect(report.events[0].job).toBe(EXECUTOR_UNDECLARED_JOB)
+        expect(report.journal.notes).toHaveLength(1)
+        expect(report.journal.notes[0]).toContain('.molten/project.json (it is not valid JSON) could not be read, so a job that it declares may be shown as undeclared')
+        expect(report.journal.notes[0]).not.toContain('{ not json')
+      })
     })
 
     it('takes the label of a site with the spelling the machine lists it with', async () => {
@@ -634,7 +738,7 @@ describe('sf ci events', () => {
         event({ at: '2026-12-10T00:10:00Z', job: 'ahead' }),
         event({ at: '2999-01-01T00:00:00Z', job: 'forged' })
       )
-      const report = await readEvents(sandbox.root, {}, { now })
+      const report = await read({}, { now })
       expect(report.events.map((view) => [view.job, view.future])).toEqual([
         ['past', false],
         ['skew', false],
@@ -665,13 +769,46 @@ describe('sf ci events', () => {
   describe('it reads, and writes nothing', () => {
     it('leaves the manifest and the journal as they were', async () => {
       journal(event({ action: 'rescheduled', to: 'github' }))
-      const { readFileSync } = await import('node:fs')
       const manifestBefore = readFileSync(join(sandbox.root, '.saasfoundry.json'), 'utf8')
       const journalBefore = readFileSync(join(sandbox.gitDir, 'saasfoundry', EXECUTOR_JOURNAL_FILE), 'utf8')
       await read()
       await eventsCommand(sandbox.root, { json: true }, { out: () => undefined })
       expect(readFileSync(join(sandbox.root, '.saasfoundry.json'), 'utf8')).toBe(manifestBefore)
       expect(readFileSync(join(sandbox.gitDir, 'saasfoundry', EXECUTOR_JOURNAL_FILE), 'utf8')).toBe(journalBefore)
+    })
+
+    it('prints nothing of what the journal says as it says it: a canary in every field of every line appears nowhere, in the text or in the JSON (M2)', async () => {
+      raw(canaryJournal())
+      for (const options of [{}, { json: true }, { machine: 'MAC-MINI' }, { machine: 'mac-mini', json: true }]) {
+        printed = []
+        // the declarations of the project are read for real: the workflow it generates, its Molten pipeline, its gate
+        await eventsCommand(sandbox.root, { limit: '500', ...options }, { out: (line) => printed.push(line) })
+        expect(printed).toHaveLength(1)
+        expect(printed[0]).not.toContain(CANARY)
+      }
+      // the three valid events are there, each with what the project declares and nothing else
+      const report = await readEvents(sandbox.root, { limit: '500' })
+      expect(report.total).toBe(3)
+      expect(report.events.map((view) => [view.type, view.crossed, view.job, view.action, view.to, view.kind])).toEqual([
+        ['breach', EXECUTOR_WITHHELD, EXECUTOR_UNDECLARED_JOB, null, null, null],
+        ['incident', EXECUTOR_WITHHELD, EXECUTOR_UNDECLARED_JOB, null, null, null],
+        ['suspension', EXECUTOR_WITHHELD, EXECUTOR_UNDECLARED_JOB, 'rescheduled', null, null]
+      ])
+      expect(JSON.stringify(report.journal)).not.toContain(CANARY)
+    })
+
+    it('shows a place that a job went to only when it is github or a machine of the project, as the project spells it', async () => {
+      journal(
+        event({ action: 'rescheduled', to: 'GITHUB', at: '2026-12-01T00:00:00Z' }),
+        event({ action: 'rescheduled', to: 'BUILDER', at: '2026-12-01T00:01:00Z' }),
+        event({ action: 'rescheduled', to: 'local', at: '2026-12-01T00:02:00Z' }),
+        event({ action: 'rescheduled', to: 'some-other-box', at: '2026-12-01T00:03:00Z' }),
+        event({ action: 'rescheduled', to: 'ci.example.com', at: '2026-12-01T00:04:00Z' })
+      )
+      const report = await read()
+      expect(report.events.map((view) => view.to)).toEqual(['github', 'builder', null, null, null])
+      expect(report.journal.notes).toEqual(['3 event(s) carry a target that is neither github nor a machine of the project: it is shown as not stated'])
+      expect(JSON.stringify(report) + eventsLines(report).join('\n')).not.toMatch(/local|some-other-box|example\.com/)
     })
 
     it('says nothing of an address, an account or a path of a machine, whatever the journal holds', async () => {
