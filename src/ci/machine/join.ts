@@ -509,7 +509,7 @@ export async function runMachineJoin(params: { root: string; label: string; opti
       [
         `Recorded in .saasfoundry.json: ${next.label} is driven as ${as === 'runner' ? 'a self-hosted runner' : 'a machine an executor drives'}.`,
         as === 'runner'
-          ? `Run the kit on the machine to register the runner${limits === undefined ? '' : `, then the limits script with sudo between ./svc.sh install and ./svc.sh start, and read what the service has with sf ci machine verify ${next.label}`}. sf ci generate writes the workflow that sends the validation to it (it shows what changes before it writes).`
+          ? `Run the kit on the machine to register the runner${limits === undefined ? '' : `, then the limits script with sudo between ./svc.sh install and ./svc.sh start, and read what the service has with sf ci machine verify ${next.label}`}. sf ci generate writes the workflow that sends the validation to it (sf ci generate --dry-run shows what changes first).`
           : 'Declare the machine in your executor, under the same label.',
         ...(as === 'runner' ? [runnerPublicNote()] : []),
         ...(leftRunner ? [`The runner of ${next.label} is not removed: remove it before you make the repository public (the steps are above).`] : []),

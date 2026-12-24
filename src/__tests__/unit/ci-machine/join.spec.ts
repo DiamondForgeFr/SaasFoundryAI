@@ -144,6 +144,9 @@ describe('runMachineJoin (#1420)', () => {
       expect(result.out).toContain('Recorded in .saasfoundry.json: build-box is driven as a self-hosted runner.')
       expect(result.out).toContain('-----8<----- the kit')
       expect(result.out).toContain('Recording it registers nothing')
+      // `sf ci generate` writes at once; only `--dry-run` shows the changes first: the message never says otherwise (#1421)
+      expect(result.out).toContain('sf ci generate writes the workflow that sends the validation to it (sf ci generate --dry-run shows what changes first).')
+      expect(result.out).not.toContain('before it writes')
     })
 
     it('asks once at a prompt, writes on a yes and nothing on a no', async () => {

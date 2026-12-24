@@ -30,7 +30,7 @@ import { printable } from './usage-core'
 /** The longest name kept, the most names, the most workflow files of a folder, the longest file read: a project that is not what it says must not hold a command. */
 const MAX_NAME_LENGTH = 200
 const MAX_NAMES = 5000
-const MAX_WORKFLOW_FILES = 100
+export const MAX_WORKFLOW_FILES = 100
 const MAX_FILE_BYTES = 1024 * 1024
 /** A name is shown cut at this length, and with no character a terminal would act on. */
 const SHOWN_LENGTH = 80
@@ -41,7 +41,7 @@ export interface DeclaredJobsDeps {
 }
 
 /** The workflow folders of a project: the root's, and those of each repository of a multirepo. */
-function workflowFolders(manifest: unknown): string[] {
+export function workflowFolders(manifest: unknown): string[] {
   const folders = ['.github/workflows']
   if (isObject(manifest) && manifest.structure === 'multirepo' && typeof manifest.projectName === 'string' && /^[\w.-]+$/.test(manifest.projectName) && !manifest.projectName.includes('..')) {
     folders.push(`apps/${manifest.projectName}-api/.github/workflows`, `apps/${manifest.projectName}-web/.github/workflows`)
@@ -49,10 +49,10 @@ function workflowFolders(manifest: unknown): string[] {
   return folders
 }
 
-type FileRead = { read: 'text'; text: string } | { read: 'absent' } | { read: 'unread'; because: string }
+export type FileRead = { read: 'text'; text: string } | { read: 'absent' } | { read: 'unread'; because: string }
 
 /** A small regular file of the project, read as text: a link, a folder or a big file is not read, and says so (never what it holds). */
-async function readSmallFile(path: string): Promise<FileRead> {
+export async function readSmallFile(path: string): Promise<FileRead> {
   try {
     const found = await lstat(path)
     if (!found.isFile()) return { read: 'unread', because: 'it is not a regular file' }

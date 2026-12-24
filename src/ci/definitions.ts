@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs'
-import { lstat, readFile, realpath, writeFile } from 'node:fs/promises'
+import { lstat, readdir, readFile, realpath, writeFile } from 'node:fs/promises'
 import { join, sep } from 'node:path'
 
 import { readValidationWorkflowTemplate, renderValidationWorkflow, type ImpactValidationProfile } from '../builders/impact-validation'
@@ -10,10 +10,12 @@ import type { SaaSFoundryManifest } from '../types'
 import { hashFileContent } from '../utils'
 import { isObject } from './config-issue'
 import type { PlacementContext } from './constraints'
+import { MAX_WORKFLOW_FILES, readSmallFile, workflowFolders } from './declared-jobs'
 import { CI_KIND_LABELS } from './kinds'
 import { readCiPlacement, type CiPlacementReading } from './placement'
-import { CiPlacementError } from './placement-record'
+import { CiPlacementError, writeFailureCause } from './placement-record'
 import { contextOf, localPlatformOf, readRepositoryFacts, type RepositoryFacts } from './repo-context'
+import { printable } from './usage-core'
 import { isGithubOnly, planCiWorkflow, placeText, WORKFLOW_KINDS, type CiWorkflowPlan, type WorkflowPlanResult, type WorkflowRefusal } from './workflow-plan'
 
 /**
@@ -194,25 +196,75 @@ async function workflowCode(root: string, manifest: Record<string, unknown>): Pr
     if (!existsSync(full)) continue
     const real = await realpath(full)
     if (!real.startsWith(rootReal + sep)) continue
-    const code = (await readFile(full, 'utf8'))
-      .split('\n')
-      .filter((line) => !/^\s*#/.test(line))
-      .join('\n')
-    files.push({ path: target.path, code })
+    files.push({ path: target.path, code: withoutComments(await readFile(full, 'utf8')) })
   }
   return files
 }
 
-/** Whether a word stands in the code on its own: `mac-mini` is named by `["self-hosted","mac-mini"]`, and not by `mac-mini-2` or `old-mac-mini`. */
-const namesWord = (code: string, word: string): boolean => new RegExp(`(?<![\\w-])${word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w-])`).test(code)
+/**
+ * Whether a word stands in the code on its own: `mac-mini` is named by `["self-hosted","mac-mini"]`, and not by `mac-mini-2` or `old-mac-mini`. Without regard to
+ * case: GitHub matches the labels of a runner that way, so `Mac-Mini` asks for the same runner.
+ */
+const namesWord = (code: string, word: string): boolean => new RegExp(`(?<![\\w-])${word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w-])`, 'i').test(code)
+
+/** The lines of a workflow that are not comments: a word in a comment sends nothing anywhere. */
+const withoutComments = (text: string): string =>
+  text
+    .split('\n')
+    .filter((line) => !/^\s*#/.test(line))
+    .join('\n')
+
+/** What a search of the workflows of a project for a label found, and what it could not look at. */
+export interface WorkflowNaming {
+  /** The workflow files that name the label, as paths of the project. */
+  paths: string[]
+  /** What could not be read, and why: never what it holds. A file that was not read may name the label. */
+  unread: Array<{ path: string; because: string }>
+  /** The limits that were passed (a folder with more workflow files than are read): the list of paths may not be complete. */
+  incomplete: string[]
+}
 
 /**
  * The workflow files of the project that still name a label (#1421): once a machine is removed, a job that asks for its label waits for ever for a runner that is
- * not there, until `sf ci generate` renders the placement again. Read without writing; the paths are the project's own, never a value of the file.
+ * not there, until `sf ci generate` renders the placement again. **Every `.yml` and `.yaml` of the workflow folders is read** (the folder of the project, and those of
+ * each repository of a multirepo: the folders `declared-jobs.ts` reads), not only the file `sf ci generate` writes, because a workflow of the developer's own sends work
+ * to a runner as well. The reading is the one of `declared-jobs.ts`: bounded (a hundred files of a folder, a mebibyte a file), it never follows a link and never reads a
+ * file that is not a regular one, and says what it could not read, never what is in it. Comment lines are not code, and the label is matched without regard to case.
+ * Read without writing; the paths are the project's own.
  */
-export async function workflowsNaming(root: string, manifest: unknown, label: string): Promise<string[]> {
-  if (!isObject(manifest)) return []
-  return (await workflowCode(root, manifest)).filter(({ code }) => namesWord(code, label)).map(({ path }) => path)
+export async function workflowsNaming(root: string, manifest: unknown, label: string): Promise<WorkflowNaming> {
+  const found: WorkflowNaming = { paths: [], unread: [], incomplete: [] }
+  if (!isObject(manifest)) return found
+  let rootReal: string
+  try {
+    rootReal = await realpath(root)
+  } catch {
+    return { ...found, unread: [{ path: '.', because: 'the project folder cannot be read' }] }
+  }
+  for (const folder of workflowFolders(manifest)) {
+    let entries: string[]
+    try {
+      const real = await realpath(join(root, folder))
+      if (real !== rootReal && !real.startsWith(rootReal + sep)) {
+        found.unread.push({ path: printable(folder, 100), because: 'it resolves outside the project (a link)' })
+        continue
+      }
+      entries = await readdir(join(root, folder))
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') found.unread.push({ path: printable(folder, 100), because: `the system refuses it (${printable(String(code ?? 'unknown error'), 20)})` })
+      continue
+    }
+    const workflows = entries.filter((candidate) => /\.ya?ml$/i.test(candidate)).sort()
+    if (workflows.length > MAX_WORKFLOW_FILES) found.incomplete.push(`more than ${MAX_WORKFLOW_FILES} workflow files in ${printable(folder, 100)}`)
+    for (const entry of workflows.slice(0, MAX_WORKFLOW_FILES)) {
+      const path = printable(`${folder}/${entry}`, 200)
+      const file = await readSmallFile(join(root, folder, entry))
+      if (file.read === 'unread') found.unread.push({ path, because: file.because })
+      else if (file.read === 'text' && namesWord(withoutComments(file.text), label)) found.paths.push(path)
+    }
+  }
+  return found
 }
 
 /** What the files that are there reach, as the lines `sf ci generate` adds to a refusal. */
@@ -230,7 +282,7 @@ async function recordHash(root: string, path: string, hash: string): Promise<voi
     await mutateProjectManifestSafe(root, (manifest) => ({ ...manifest, fileHashes: { ...manifest.fileHashes, [path]: hash } }))
   } catch (error) {
     throw new CiPlacementError(
-      `${path} was written, but .saasfoundry.json could not record its hash (${(error as Error).message}).`,
+      `${path} was written, but .saasfoundry.json could not record its hash (${writeFailureCause(error)}).`,
       1,
       'Run sf update to see the file as a template update, or restore the manifest and run sf ci generate again.'
     )

@@ -4,9 +4,10 @@ import { isDeepStrictEqual } from 'node:util'
 
 import { mutateProjectManifestSafe } from '../manifest-file'
 import type { CiKind, SaaSFoundryManifest } from '../types'
-import { isObject } from './config-issue'
+import { isObject, type CiConfigIssue } from './config-issue'
+import type { PlacementContext } from './constraints'
 import { CI_KINDS } from './kinds'
-import { defaultCiBlock, readCiPlacement } from './placement'
+import { defaultCiBlock, readCiPlacement, type CiPlacementReading } from './placement'
 import { readCiResources } from './resources'
 
 /** A run that is an error for the placement commands: the caller prints the message and the remediation, then exits with `exitCode` (1: cannot be used, 2: the CLI said no on purpose). */
@@ -41,6 +42,22 @@ export async function readProjectManifest(root: string): Promise<unknown> {
 }
 
 /**
+ * What a failed write says of its cause. The system's own errors carry the path of the file in their message, and a path is the developer's own business (a home
+ * folder, a user name): the refusal says the **code** (`EACCES`) and never the message. The writer's own refusals (a manifest that changed while it was written, a
+ * transition that must be recovered first) are fixed sentences that name no path, and are said as they are; anything else is an unknown error. A message that holds a
+ * path separator, a quote or a brace is never said: a parser quotes the piece of the file it stumbled on.
+ */
+export function writeFailureCause(error: unknown): string {
+  const code = (error as NodeJS.ErrnoException | undefined)?.code
+  if (typeof code === 'string' && /^[A-Z][A-Z0-9_]{1,30}$/.test(code)) return code
+  const message = error instanceof Error ? error.message : ''
+  return /^[A-Z][^/\\\r\n"'`{}[\]]{5,200}$/.test(message) ? message.replace(/\.$/, '') : 'unknown error'
+}
+
+const writeFailure = (error: unknown): CiPlacementError =>
+  new CiPlacementError(`.saasfoundry.json was not written (${writeFailureCause(error)}).`, 1, 'Nothing was changed. Run the command again once the cause is gone.')
+
+/**
  * Write the `ci` block of the manifest, and nothing else of it: through the atomic, edit-detecting, locked manifest replacement the other
  * writers use (a technical transition in progress refuses it). Inside the lock the block must still be the one that was previewed: if someone
  * changed it since, nothing is written. Every key outside `ci` is kept as it is. A project is never written with a value the reader refuses: the
@@ -56,7 +73,7 @@ export async function recordCiPolicy(params: { root: string; expected: unknown; 
     })
   } catch (error) {
     if (error instanceof CiPlacementError) throw error
-    throw new CiPlacementError(`.saasfoundry.json was not written: ${(error as Error).message}`, 1, 'Nothing was changed. Run the command again once the cause is gone.')
+    throw writeFailure(error)
   }
 }
 
@@ -120,7 +137,7 @@ export async function recordMachine(params: { root: string; label: string; expec
     })
   } catch (error) {
     if (error instanceof CiPlacementError) throw error
-    throw new CiPlacementError(`.saasfoundry.json was not written: ${(error as Error).message}`, 1, 'Nothing was changed. Run the command again once the cause is gone.')
+    throw writeFailure(error)
   }
 }
 
@@ -137,6 +154,18 @@ export function referencesTo(ci: unknown, label: string): string[] {
   if (isObject(ci.placement)) for (const kind of CI_KINDS) if (namesLabel(ci.placement[kind], label)) found.push(`ci.placement.${kind}`)
   if (isObject(ci.overflow) && namesLabel(ci.overflow.to, label)) found.push('ci.overflow.to')
   return found
+}
+
+/**
+ * What a reading of a block carries that the reading before it did not (#1421): the issues a change adds. A value that does not hold is added when its path and its
+ * words are new. **Where the placement stands against the constraints is added when its path is new** (`state`: a kind that no resource can take, a recorded value
+ * that is no longer what the policy gives): it is what `sf ci generate` and `sf ci policy set` refuse, and a removal must not leave a project in a state that
+ * neither accepts. A kind that had no place before the change keeps its issue (the same path), which the change did not cause and is not hidden by it.
+ */
+export function addedIssues(before: Pick<CiPlacementReading, 'issues'>, after: Pick<CiPlacementReading, 'issues'>): CiConfigIssue[] {
+  const known = new Set(before.issues.filter((issue) => issue.kind !== 'state').map((issue) => `${issue.path}\n${issue.issue}`))
+  const stood = new Set(before.issues.filter((issue) => issue.kind === 'state').map((issue) => issue.path))
+  return after.issues.filter((issue) => (issue.kind === 'state' ? !stood.has(issue.path) : !known.has(`${issue.path}\n${issue.issue}`)))
 }
 
 /**
@@ -192,7 +221,7 @@ export function ciBlockWithoutMachine(current: unknown, label: string, placement
  * What is written is checked inside the lock, before it is: the machine is no longer read, no other machine changed, nothing names the machine any more, and the
  * block carries no issue it did not carry before. The refusal names where, and never a value.
  */
-export async function recordMachineRemoval(params: { root: string; label: string; expected: unknown; next: Record<string, unknown> }): Promise<void> {
+export async function recordMachineRemoval(params: { root: string; label: string; expected: unknown; next: Record<string, unknown>; context?: PlacementContext }): Promise<void> {
   try {
     await mutateProjectManifestSafe(params.root, (manifest: SaaSFoundryManifest) => {
       if (JSON.stringify(manifest.ci) !== JSON.stringify(params.expected)) {
@@ -202,10 +231,9 @@ export async function recordMachineRemoval(params: { root: string; label: string
           'Run the command again to see the machine and the placement as they are now.'
         )
       }
-      const before = readCiPlacement(manifest)
-      const held = readCiPlacement({ ...manifest, ci: params.next })
-      const known = new Set(before.issues.map((issue) => `${issue.path}\n${issue.issue}`))
-      const added = held.issues.filter((issue) => !known.has(`${issue.path}\n${issue.issue}`) && issue.kind !== 'state')
+      const before = readCiPlacement(manifest, { context: params.context })
+      const held = readCiPlacement({ ...manifest, ci: params.next }, { context: params.context })
+      const added = addedIssues(before, held)
       const others = before.resources.machines.filter((machine) => machine.label.toLowerCase() !== params.label.toLowerCase())
       const gone = !held.resources.machines.some((machine) => machine.label.toLowerCase() === params.label.toLowerCase())
       if (!gone || !isDeepStrictEqual(held.resources.machines, others) || referencesTo(params.next, params.label).length > 0 || added.length > 0) {
@@ -219,6 +247,6 @@ export async function recordMachineRemoval(params: { root: string; label: string
     })
   } catch (error) {
     if (error instanceof CiPlacementError) throw error
-    throw new CiPlacementError(`.saasfoundry.json was not written: ${(error as Error).message}`, 1, 'Nothing was changed. Run the command again once the cause is gone.')
+    throw writeFailure(error)
   }
 }

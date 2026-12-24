@@ -1138,6 +1138,9 @@ describe('runMachineCommit (#1420)', () => {
       const result = await run(root, { options: { platform: 'macos', arch: 'arm64', trusted: true, yes: true } })
       expect(result.out).toMatch(/release builds\s+none\s+-> mac-mini/)
       expect(result.out).toContain('sf ci generate')
+      // `sf ci generate` writes at once; only `--dry-run` shows the changes first: the message never says otherwise (#1421)
+      expect(result.out).toContain('run sf ci generate (sf ci generate --dry-run shows what changes first)')
+      expect(result.out).not.toContain('before it writes')
     })
 
     it('shows no move for a machine that is not trusted', async () => {
