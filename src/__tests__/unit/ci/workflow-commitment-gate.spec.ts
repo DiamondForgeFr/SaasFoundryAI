@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { load } from 'js-yaml'
@@ -100,20 +100,24 @@ describe('what the commitment adds to the workflow, and to which workflows', () 
 
   it('refuses by failing a step of its own, which the required gate and a re-run both know by name', () => {
     const steps = jobsOf(COMMITTED).commitment.steps
-    expect(steps.map((step) => step.name)).toEqual(['Check the commitment of the machine', 'Refuse the run'])
-    expect(steps[1].if).toBe("steps.gate.outputs.refused == 'true'")
+    expect(steps.map((step) => step.name)).toEqual(['Check the tools of the machine', 'Check the commitment of the machine', 'Refuse the run'])
+    expect(steps[2].if).toBe("steps.gate.outputs.refused == 'true'")
   })
 
   // a "Re-run failed jobs" keeps the commitment job as it was, and a job that waited for the machine behind another one starts when it is free: both may start after the window closed
   it('has each heavy job read the window again as its first steps, before the checkout, with the very steps and outputs of the commitment job', () => {
     const jobs = jobsOf(COMMITTED)
     for (const name of ['validate', 'lifecycle']) {
-      expect(jobs[name].steps.slice(0, 2)).toEqual(jobs.commitment.steps)
-      expect(jobs[name].steps[2].uses).toContain('actions/checkout')
+      // after the tools check of the commitment job, its two steps
+      expect(jobs[name].steps.slice(0, 2)).toEqual(jobs.commitment.steps.slice(1))
       expect(jobs[name].outputs).toEqual(jobs.commitment.outputs)
       // the same bytes of the script, and not only the same parsed value
       expect(scriptOf(COMMITTED, name, 'gate')).toBe(scriptOf(COMMITTED, 'commitment', 'gate'))
     }
+    expect(jobs.validate.steps[2].uses).toContain('actions/checkout')
+    // the lifecycle job checks the tools once more, after its window and before the checkout
+    expect(jobs.lifecycle.steps[2].name).toBe('Check the tools of the machine')
+    expect(jobs.lifecycle.steps[3].uses).toContain('actions/checkout')
     const text = render(COMMITTED)
     const occurrences = (needle: string) => text.split(needle).length - 1
     expect(occurrences('name: Check the commitment of the machine')).toBe(3)
@@ -123,7 +127,8 @@ describe('what the commitment adds to the workflow, and to which workflows', () 
 
   it('asks the repeated check only when a commitment is checked for this run, so that it never holds back a run that was not asked for it', () => {
     const jobs = jobsOf(COMMITTED)
-    for (const name of ['commitment', 'validate', 'lifecycle']) expect(jobs[name].steps[0].if).toBe("needs.classify.outputs.gated == 'true'")
+    expect(jobs.commitment.steps[1].if).toBe("needs.classify.outputs.gated == 'true'")
+    for (const name of ['validate', 'lifecycle']) expect(jobs[name].steps[0].if).toBe("needs.classify.outputs.gated == 'true'")
     for (const name of ['validate', 'lifecycle']) expect(jobs[name].steps[1].if).toBe("steps.gate.outputs.refused == 'true'")
     expect(jobsOf(NO_COMMITMENT).validate.steps[0].uses).toContain('actions/checkout')
     expect(jobsOf(NO_COMMITMENT).validate.outputs).toBeUndefined()
@@ -176,6 +181,98 @@ describe('what the commitment adds to the workflow, and to which workflows', () 
     expect(render(COMMITTED)).not.toMatch(/@ci:|\{\{[A-Z_]+\}\}/)
     expect(render(NO_COMMITMENT)).not.toMatch(/@ci:|\{\{[A-Z_]+\}\}/)
     expect(renderWorkflowTemplate(template, COMMITTED)).not.toMatch(/@ci:|\{\{CI_(?:PLACE|RUNS_ON|COMMITMENT|SERVICE_OPTIONS|LOCAL)/)
+  })
+})
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------------
+// #1425: what a lent machine must have, checked on the machine before a job needs it. GitHub-hosted runners ship all of it, so a lent machine that lacks one
+// failed with "docker: command not found" at the set-up of the job, or with a database script that hides why.
+
+describe('the tools the machine must have are checked on it, and named with what installs them', () => {
+  let dir: string
+  beforeEach(async () => {
+    dir = await mkdtemp(path.join(tmpdir(), 'sf-commitment-tools-'))
+  })
+  afterEach(async () => {
+    await rm(dir, { recursive: true, force: true })
+  })
+
+  const toolsStep = (plan: CiWorkflowPlan, job: string): Step => {
+    const found = jobsOf(plan)[job].steps.find((step) => step.name === 'Check the tools of the machine')
+    if (!found) throw new Error(`no tools step in ${job}`)
+    return found
+  }
+
+  it('checks them in the job that runs on the machine before the heavy jobs, and again in the lifecycle job, on a self-hosted machine only', () => {
+    for (const job of ['commitment', 'lifecycle']) {
+      const step = toolsStep(COMMITTED, job)
+      expect(step.if).toBe("runner.environment == 'self-hosted'")
+      expect(step.env).toEqual({ PROFILE: 'monorepo' })
+    }
+    expect(jobsOf(COMMITTED).commitment.steps[0].name).toBe('Check the tools of the machine')
+    // the impact validation needs none of the list
+    expect(jobsOf(COMMITTED).validate.steps.map((step) => step.name)).not.toContain('Check the tools of the machine')
+  })
+
+  it('checks them in the lifecycle job of a machine that commits to nothing checked before a job, where there is no commitment job', () => {
+    for (const plan of [NO_COMMITMENT, planOf({ maxCores: 2 })]) {
+      expect(toolsStep(plan, 'lifecycle').if).toBe("runner.environment == 'self-hosted'")
+    }
+    expect(jobsOf(NO_COMMITMENT).lifecycle.steps[0].name).toBe('Check the tools of the machine')
+  })
+
+  it('leaves the workflow of a project that placed nothing, or that lends no machine, without the step', () => {
+    const local: CiWorkflowPlan = { places: { prReady: { type: 'elsewhere', resource: 'local' }, nightly: { type: 'github' }, release: { type: 'github' } }, localStatuses: ['AI testing / Local CI'] }
+    for (const plan of [undefined, local]) expect(render(plan)).not.toContain('Check the tools of the machine')
+  })
+
+  async function check(plan: CiWorkflowPlan, profile: string, installed: string[]): Promise<{ status: number | null; output: string }> {
+    const bin = path.join(dir, 'bin')
+    await rm(bin, { recursive: true, force: true })
+    await mkdir(bin, { recursive: true })
+    for (const name of installed) {
+      await writeFile(path.join(bin, name), '#!/bin/sh\nexit 0\n')
+      await chmod(path.join(bin, name), 0o755)
+    }
+    const script = path.join(dir, 'tools.sh')
+    await writeFile(script, toolsStep(plan, 'commitment').run ?? '')
+    // the shell GitHub runs a `shell: bash` step with, on a PATH that holds nothing but the tools the machine has
+    const run = spawnSync('/bin/bash', ['--noprofile', '--norc', '-eo', 'pipefail', script], { encoding: 'utf8', env: { PATH: bin, PROFILE: profile } })
+    return { status: run.status, output: `${run.stdout}${run.stderr}` }
+  }
+
+  it('passes on a machine that has Docker and psql', async () => {
+    expect(await check(COMMITTED, 'monorepo', ['docker', 'psql'])).toEqual({ status: 0, output: '' })
+  })
+
+  it('fails at once on a machine without them, naming each one missing and what installs it on Debian or Ubuntu', async () => {
+    const { status, output } = await check(COMMITTED, 'monorepo', [])
+    expect(status).toBe(1)
+    expect(output).toContain('::error')
+    expect(output).toContain('Docker')
+    expect(output).toContain('sudo apt-get install -y docker.io')
+    expect(output).toContain('sudo usermod -aG docker')
+    expect(output).toContain('sudo apt-get install -y postgresql-client')
+    const oneMissing = await check(COMMITTED, 'api', ['docker'])
+    expect(oneMissing.status).toBe(1)
+    expect(oneMissing.output).not.toContain('docker.io')
+    expect(oneMissing.output).toContain('postgresql-client')
+  })
+
+  it('does not ask a web project for psql: no job of it uses a database script', async () => {
+    expect(await check(COMMITTED, 'web', ['docker'])).toEqual({ status: 0, output: '' })
+  })
+
+  it('says of Docker that it is not usable when the daemon does not answer the user of the runner', async () => {
+    const bin = path.join(dir, 'bin')
+    await mkdir(bin, { recursive: true })
+    await writeFile(path.join(bin, 'docker'), '#!/bin/sh\necho permission denied >&2\nexit 1\n')
+    await chmod(path.join(bin, 'docker'), 0o755)
+    const script = path.join(dir, 'tools.sh')
+    await writeFile(script, toolsStep(COMMITTED, 'commitment').run ?? '')
+    const run = spawnSync('/bin/bash', ['--noprofile', '--norc', '-eo', 'pipefail', script], { encoding: 'utf8', env: { PATH: bin, PROFILE: 'web' } })
+    expect(run.status).toBe(1)
+    expect(`${run.stdout}${run.stderr}`).toContain('sudo usermod -aG docker')
   })
 })
 

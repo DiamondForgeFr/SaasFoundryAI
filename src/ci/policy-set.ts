@@ -125,12 +125,17 @@ export async function setCiPolicy(params: { root: string; mode: string; resource
   }
 
   const next = nextCiBlock(current, plan)
+  // a fixed policy moves every kind without a word when nothing says it needs secrets (#1425): say it of each kind that goes to a machine not trusted with them
+  const unanswered = plan.changes.filter(
+    (change) => change.changed && reading.needs[change.kind]?.secrets === undefined && reading.resources.machines.some((machine) => machine.label === change.to && !machine.trusted)
+  )
   // the instructions an agent reads follow the placement through `sf agents refresh`: say which ones do not yet, whatever was written now
   // (a failure to look at them is never a failure of the command)
   const instructionsStale = async (): Promise<string[]> => (deps.staleInstructions === undefined ? [] : await deps.staleInstructions().catch(() => []))
   if (isDeepStrictEqual(next, current)) {
     const stale = await instructionsStale()
     if (options.json)
+      // nothing moves when the placement is already recorded, so there is nothing unanswered to warn of
       deps.out(JSON.stringify(policyJson({ resource, changes: plan.changes, written: false, unchanged: true, forkPullRequests: plan.forkPullRequests, instructionsStale: stale }), null, 2))
     else {
       deps.out('Already the placement; .saasfoundry.json is unchanged.')
@@ -150,6 +155,7 @@ export async function setCiPolicy(params: { root: string; mode: string; resource
             refused,
             forkPullRequests: plan.forkPullRequests,
             instructionsStale: stale,
+            secretsUnanswered: unanswered.map((change) => change.kind),
             ...(definitions ? { definitions: definitions.state } : {})
           }),
           null,
@@ -157,7 +163,18 @@ export async function setCiPolicy(params: { root: string; mode: string; resource
         )
       )
   }
-  if (!options.json) deps.out(previewLines(reading, resource, plan.changes, plan.forkPullRequests).join('\n'))
+  if (!options.json) {
+    const width = Math.max(0, ...unanswered.map((change) => change.label.length))
+    const warnings =
+      unanswered.length === 0
+        ? []
+        : [
+            '',
+            'Nothing says whether these kinds need secrets, and they move to a machine not trusted with them. Say it first:',
+            ...unanswered.map((change) => `  ${change.label.padEnd(width)}  -> ${change.to}  sf ci policy set-needs ${change.kind} --secrets (or --no-secrets)`)
+          ]
+    deps.out([...previewLines(reading, resource, plan.changes, plan.forkPullRequests), ...warnings].join('\n'))
+  }
 
   if (options.dryRun) {
     show(false)

@@ -1,6 +1,10 @@
 import { execFile } from 'node:child_process'
+import { existsSync } from 'node:fs'
 import { access, constants, realpath, stat } from 'node:fs/promises'
-import { delimiter, isAbsolute, join, relative, sep } from 'node:path'
+import { homedir } from 'node:os'
+import { delimiter, dirname, isAbsolute, join, relative, sep } from 'node:path'
+
+import { gitEnvironment } from '../worktree/host'
 
 /**
  * `sf ci executor [--json]` (#1425, FR-CIP-010, AC-2): whether an executor with an interface, MoltenTerm, is present for the developer, so that a session can point to
@@ -8,8 +12,9 @@ import { delimiter, isAbsolute, join, relative, sep } from 'node:path'
  * only in one of its terminals, says whether this terminal is one. **Nothing in the CI depends on the answer**: the manifest, the placement and every `sf ci` command
  * are the same without an executor, and this command changes nothing.
  *
- * The command found is only taken from outside the project: a `molten` in the checkout, in any `node_modules` (which `npm run` puts first on the `PATH`), behind a
- * relative `PATH` entry or behind a link into the checkout is never run. Nothing it prints is repeated, but the version it matched.
+ * The command found is only taken from outside the project: a `molten` in the checkout, in another worktree of its repository (the primary checkout included), in a
+ * repository that holds it, in any `node_modules` (which `npm run` puts first on the `PATH`), behind a relative `PATH` entry or behind a link into one of them is
+ * never run. Nothing it prints is repeated, but the version it matched.
  *
  * Exit codes: `0` for any answer, `1` outside a Git checkout.
  */
@@ -46,9 +51,33 @@ const within = (folder: string, path: string): boolean => {
 }
 const inPackages = (path: string): boolean => path.split(sep).includes('node_modules')
 
+const worktreeList = (root: string): Promise<string> =>
+  new Promise((resolve) => {
+    execFile('git', ['-C', root, 'worktree', 'list', '--porcelain'], { env: gitEnvironment(process.env), timeout: EXECUTOR_TIMEOUT_MS }, (error, stdout) => resolve(error ? '' : String(stdout)))
+  })
+
+/**
+ * The folders the project can write: this checkout, every worktree of its repository and every repository that holds one of them. A `.git` at the home folder or
+ * above it is not one: a home folder kept in Git would hide every molten installed under it.
+ */
+async function projectFolders(root: string, home: string): Promise<string[]> {
+  const listed = await worktreeList(root)
+  const checkouts = [root, ...listed.split('\n').flatMap((line) => (line.startsWith('worktree ') ? [line.slice('worktree '.length)] : []))]
+  const userHome = await realpath(home).catch(() => home)
+  const folders = new Set<string>()
+  for (const checkout of checkouts) {
+    const folder = await realpath(checkout).catch(() => checkout)
+    folders.add(folder)
+    for (let parent = dirname(folder); parent !== dirname(parent); parent = dirname(parent)) {
+      if (!within(parent, userHome) && existsSync(join(parent, '.git'))) folders.add(parent)
+    }
+  }
+  return [...folders]
+}
+
 /** The `molten` command of a `PATH` that the project cannot have put there, or `null`. */
-export async function findMolten(pathVariable: string, root: string, platform: string = process.platform): Promise<string | null> {
-  const project = await realpath(root).catch(() => root)
+export async function findMolten(pathVariable: string, root: string, platform: string = process.platform, home: string = homedir()): Promise<string | null> {
+  const project = await projectFolders(root, home)
   const name = platform === 'win32' ? 'molten.exe' : 'molten'
   for (const entry of pathVariable.split(delimiter)) {
     if (!isAbsolute(entry)) continue
@@ -58,7 +87,7 @@ export async function findMolten(pathVariable: string, root: string, platform: s
       if (!(await stat(target)).isFile()) continue
       await access(target, constants.X_OK)
       const folder = await realpath(entry)
-      if ([candidate, folder, target].some((path) => within(project, path) || inPackages(path))) continue
+      if ([candidate, folder, target].some((path) => inPackages(path) || project.some((kept) => within(kept, path)))) continue
       return candidate
     } catch {
       // nothing runnable there
@@ -69,9 +98,9 @@ export async function findMolten(pathVariable: string, root: string, platform: s
 
 const none = (reason: string): ExecutorPresence => ({ executorVersion: EXECUTOR_VERSION, detected: false, name: null, version: null, terminal: false, reason })
 
-export async function detectExecutor(params: { root: string; path?: string; run?: MoltenRunner }): Promise<ExecutorPresence> {
+export async function detectExecutor(params: { root: string; path?: string; run?: MoltenRunner; home?: string }): Promise<ExecutorPresence> {
   const run = params.run ?? runMolten
-  const molten = await findMolten(params.path ?? process.env.PATH ?? '', params.root)
+  const molten = await findMolten(params.path ?? process.env.PATH ?? '', params.root, process.platform, params.home)
   if (molten === null) return none('no molten command is on the PATH of this terminal')
   const version = await run(molten, ['version'])
     .then((output) => MOLTEN_VERSION.exec(output)?.[1])

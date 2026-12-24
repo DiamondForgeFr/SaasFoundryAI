@@ -298,6 +298,8 @@ jobs:
       summary: ${{ steps.gate.outputs.summary }}
     # @ci:copy-end
     steps:
+      # A machine that lacks what the heavy jobs need fails here, before a job with a service container fails at its set-up without saying why.
+      # @ci:machine-tools
       # @ci:copy gate
       - id: gate
         name: Check the commitment of the machine
@@ -548,6 +550,7 @@ jobs:
       # The window is read again when the job starts, before anything of the repository is fetched: see the commitment job.
       # @ci:paste gate
       # @ci:end
+      # @ci:machine-tools
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false

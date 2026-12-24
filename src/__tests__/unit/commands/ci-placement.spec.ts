@@ -217,6 +217,7 @@ describe('sf ci placement --json', () => {
       source: 'manifest',
       policy: { mode: 'fixed' },
       resources: { github: {}, local: {}, machines: [] },
+      machineViews: [],
       needs: {},
       context: { visibility: 'private', visibilitySource: 'github', localPlatform: { platform: 'linux', arch: 'x64' } },
       forkPullRequests: null,
@@ -277,6 +278,22 @@ describe('sf ci placement --json', () => {
     expect(json.gate).toEqual({ ...gate, summary: prReadyGateSummary(gate) })
     expect(json.gate.mode).toBe('forge')
     expect(placementLines(reading, json.gate.summary).join('\n')).toContain(`(gate: ${json.gate.summary})`)
+    // a reader checks the version before anything else: it comes first, whatever the JSON carries beside it
+    expect(Object.keys(json)[0]).toBe('placementVersion')
+  })
+
+  // #1425: what an interface shows of a machine without knowing the defaults, the same as `sf ci resources list --json`
+  it('carries the views of the machines, as the resources list does', () => {
+    const resources = { machines: [machine({ label: 'box', platform: 'linux' }), machine({ label: 'runner-box', platform: 'linux', via: 'runner' })] }
+    const reading = readCiPlacement({ ...base, ci: { resources } })
+
+    const views = (placementJson(reading) as { machineViews: unknown }).machineViews
+
+    expect(views).toEqual((resourcesJsonView(reading.resources) as { machineViews: unknown }).machineViews)
+    expect(views).toMatchObject([
+      { label: 'box', via: 'executor', whenBusy: 'wait' },
+      { label: 'runner-box', via: 'runner', whenBusy: null }
+    ])
   })
 })
 
@@ -760,7 +777,13 @@ describe('sf ci policy set', () => {
           '  nightly full suites       github  -> mac-mini',
           `  release builds            local   -> mac-studio (${MOVED})`,
           '',
-          'Writes ci.policy and ci.placement in .saasfoundry.json.'
+          'Writes ci.policy and ci.placement in .saasfoundry.json.',
+          '',
+          // #1425: no need says whether the other kinds use secrets, and they move to a machine not trusted with them
+          'Nothing says whether these kinds need secrets, and they move to a machine not trusted with them. Say it first:',
+          '  agent tests while coding  -> mac-mini  sf ci policy set-needs agentTests --secrets (or --no-secrets)',
+          '  pull-request-ready check  -> mac-mini  sf ci policy set-needs prReady --secrets (or --no-secrets)',
+          '  nightly full suites       -> mac-mini  sf ci policy set-needs nightly --secrets (or --no-secrets)'
         ].join('\n')
       )
       const written = (await manifest()).ci as { placement: unknown; needs: unknown; policy: unknown }

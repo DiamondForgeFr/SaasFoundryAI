@@ -3,6 +3,7 @@ import { resolve } from 'node:path'
 
 import chalk from 'chalk'
 
+import { guideLines } from '../../../ci/guide'
 import { analyzeMachine } from '../../../ci/machine/analysis'
 import { runMachineCommit } from '../../../ci/machine/commit'
 import { runMachineJoin, TOKEN_OPTION_NAMES } from '../../../ci/machine/join'
@@ -439,17 +440,20 @@ describe('sf ci machine join in the documentation (#1420)', () => {
     }
   })
 
-  it('is in the flow of the tool skill, which never touches a token and offers the executor, never a way round, for a public repository', () => {
-    const flow = flat(read('scaffolds/skills-templates/tool-saasfoundry/flows/machine.md'))
-    expect(flow).toContain('sf ci machine join <label> --as runner|executor --dry-run')
+  // the flow is what the CLI prints (`sf ci guide`, #1425): the tool skill points to it and holds no copy
+  it('is in the guide an agent follows, which never touches a token and offers the executor, never a way round, for a public repository', () => {
+    const flow = flat(guideLines().join('\n'))
+    expect(read('scaffolds/skills-templates/tool-saasfoundry/flows/machine.md')).toContain('sf ci guide')
+    expect(flow).toContain('sf ci machine join <label> --as runner --dry-run')
+    expect(flow).toContain('--as executor')
     expect(flow).toContain(KIT_TOKEN_VARIABLE)
-    expect(flow).toMatch(/Never ask for, read, print or pass a registration or removal token/)
+    expect(flow).toMatch(/Never ask for, read, print or pass a runner registration or removal token/)
     expect(flow).toMatch(/offer `--as executor`, never a way round/)
     // #1423: a Mac or a Windows machine joins as an executor only, the caps of a Linux runner come in a second script, and `verify` says whether they are in effect
     expect(flow).toContain('A Mac or a Windows machine joins as an executor only')
     expect(flow).toContain('a second script')
     expect(flow).toContain('sudo sh <limits script>')
-    expect(flow).toContain('`sf ci machine verify <label> --dry-run`')
+    expect(flow).toContain('sf ci machine verify <label> --dry-run')
     expect(flow).toContain('Containers a job starts escape them')
     // M1 / M2: a runner stays registered until removed, and a label of GitHub's is refused
     expect(flow).toContain('A runner stays registered on GitHub until removed')

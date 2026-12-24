@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import type { GithubRepository } from '../../../lines/protection'
 import { runMachineJoin, TOKEN_OPTION_NAMES, type MachineJoinDeps, type MachineJoinOptions } from '../../../ci/machine/join'
 import { KIT_TOKEN_VARIABLE } from '../../../ci/machine/join-kit'
+import { DOCKER_GROUP_NOTE, RUNNER_TOOLS, runnerToolText } from '../../../ci/machine-tools'
 import { machineStorePath, updateMachineLocal } from '../../../ci/machine/store'
 import { readCiPlacement } from '../../../ci/placement'
 import { CiPlacementError } from '../../../ci/placement-record'
@@ -122,6 +123,28 @@ describe('runMachineJoin (#1420)', () => {
       expect(result.out).toContain('The kit uses no sudo and installs no service')
       expect(result.out).toContain('a second script, after the kit, that you read and run with sudo on the machine')
       expect(result.out).toContain(`${KIT_TOKEN_VARIABLE}`)
+    })
+
+    // #1425: the developer learns what the jobs need while the machine is being lent, and not from a failed job
+    it('lists what the machine needs for the jobs of the workflow, before the kit, in the text and in the JSON', async () => {
+      const root = project(resources([machine()]))
+      const result = await run(root, { options: { dryRun: true } })
+      expect(result.out).toContain('What the machine needs for the jobs that the workflow puts on it')
+      for (const tool of RUNNER_TOOLS) expect(result.out).toContain(runnerToolText(tool))
+      expect(result.out.indexOf(DOCKER_GROUP_NOTE)).toBeGreaterThan(-1)
+      expect(result.out.indexOf(DOCKER_GROUP_NOTE)).toBeLessThan(result.out.indexOf('-----8<----- the kit'))
+      const data = JSON.parse((await run(root, { options: { dryRun: true, json: true } })).out)
+      expect(data.machineNeeds).toEqual(
+        RUNNER_TOOLS.map(({ name, install, profiles, unverified }) => ({ name, install, ...(profiles === undefined ? {} : { profiles }), ...(unverified ? { unverified } : {}) }))
+      )
+      expect(data.machineNeeds[2]).toMatchObject({ unverified: true })
+    })
+
+    it('lists none of it for a machine that an executor drives, which the workflow puts no job on', async () => {
+      const root = project(resources([machine()]))
+      const result = await run(root, { as: 'executor', options: { dryRun: true } })
+      expect(result.out).not.toContain('What the machine needs')
+      expect(JSON.parse((await run(root, { as: 'executor', options: { dryRun: true, json: true } })).out).machineNeeds).toBeUndefined()
     })
 
     it('writes via: runner for that machine and nothing else once --yes validates it, and prints the kit', async () => {

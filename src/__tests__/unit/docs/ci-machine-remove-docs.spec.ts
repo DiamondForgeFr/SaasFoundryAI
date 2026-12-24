@@ -3,6 +3,7 @@ import { join, resolve } from 'node:path'
 
 import chalk from 'chalk'
 
+import { guideLines } from '../../../ci/guide'
 import { analyzeMachine } from '../../../ci/machine/analysis'
 import { runMachineRemove, type MachineRemoveOptions } from '../../../ci/machine/remove'
 import { machineStorePath, storedAnalysisOf, updateMachineLocal } from '../../../ci/machine/store'
@@ -296,18 +297,19 @@ describe('sf ci machine remove in the documentation (#1421)', () => {
     expect(text).toContain('It runs nothing on the machine and on GitHub, and holds no token')
   })
 
-  it('is in the flow of the tool skill, which never removes for the developer and names the kinds with nowhere to run first', () => {
-    const flow = flat(read('scaffolds/skills-templates/tool-saasfoundry/flows/machine.md'))
-    expect(flow).toContain('`remove`')
+  // the flow is what the CLI prints (`sf ci guide`, #1425): the tool skill points to it and holds no copy
+  it('is in the guide an agent follows, which never removes for the developer and names the kinds with nowhere to run first', () => {
+    const flow = flat(guideLines().join('\n'))
+    expect(read('scaffolds/skills-templates/tool-saasfoundry/flows/machine.md')).toContain('sf ci guide')
     expect(flow).toContain('sf ci machine remove <label> --dry-run')
     expect(flow).toContain('nowhere to run is named first')
     expect(flow).toContain('`--yes` never places it')
     expect(flow).toContain('`--move <kind>=<resource>`')
-    expect(flow).toMatch(/a real `analyze`, `commit`, `join`, `verify` or `remove`/)
+    expect(flow).toMatch(/a real set-needs, policy set, generate, machine analyze, commit, join, verify or remove/)
     // L4: the preview is shown to the developer, `--yes` follows their validation, and the CLI logs in only to run the commands it prints.
-    expect(flow).toContain('shows where each kind runs without it: show it')
-    expect(flow).toContain('On their validation, the same with `--yes`')
-    expect(flow).toContain('only the CLI logs in, only to run the commands it prints')
+    expect(flow).toContain('Here is where each kind goes without it')
+    expect(flow).toContain('run only on their yes: a consent, a `--yes` and a write are theirs, never yours')
+    expect(flow).toContain('only the CLI logs in, to run the commands it prints')
     // L5: `sf ci generate` writes at once, so the flow says to look with `--dry-run` first.
     expect(flow).toContain('`sf ci generate` (`--dry-run` first: it writes at once)')
   })

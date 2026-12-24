@@ -111,7 +111,8 @@ describe('kinds[].allowed: what the constraints accept for a kind, in fallback o
 
     it('keeps every field that was there, with the type it had', () => {
       const out = placementJson(placed({ resources: { machines: [box('alpha')] } })) as Record<string, unknown>
-      expect(Object.keys(out)).toEqual(['placementVersion', 'source', 'policy', 'resources', 'needs', 'context', 'kinds', 'forkPullRequests', 'overflow', 'issues'])
+      // #1425 adds `machineViews` beside the resources: nothing that was there moves in meaning or type
+      expect(Object.keys(out)).toEqual(['placementVersion', 'source', 'policy', 'resources', 'machineViews', 'needs', 'context', 'kinds', 'forkPullRequests', 'overflow', 'issues'])
       const kind = (out.kinds as Record<string, unknown>[])[0]
       expect(Object.keys(kind)).toEqual(['kind', 'label', 'resource', 'reason', 'allowed'])
     })

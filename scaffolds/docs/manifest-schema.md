@@ -262,10 +262,11 @@ writes them (`sf ci placement` shows the result and why, `sf ci resources list` 
 - **Hard constraints** (`sf ci placement` names the one that moved a kind). A pull request from a fork of a public repository runs on GitHub-hosted runners only (the visibility is read from GitHub,
   and a repository that cannot be read is treated as public). A kind with `ci.needs.<kind>.secrets` set to `true` goes only to this computer, to a machine with `trusted: true`, or to GitHub when
   `ci.resources.github.trusted` is `true`; `local` always counts as trusted for secrets, and in a team it is whichever computer drives the ticket. A kind with a `platform` (and an `arch`) goes only to
-  a resource that has it. **Absent means no need**: a project that declares no need is placed exactly as before, and `ci.needs` and `ci.resources.github.trusted` are written by hand only, no command
-  writes them. The placement the manifest records is the one resolved with these constraints, so `ci.placement` can name a resource other than the policy's when a constraint moved a kind. The schema
-  and the reader do not run the same checks here: the schema holds the shape of `ci.needs` (the four kinds, the three keys, their values), while the reader also reports a recorded value that is no
-  longer what the constraints give (an issue of its own that never stops `sf ci policy set`), and a kind no resource can take, which is placed on none.
+  a resource that has it. **Absent means no need**: a project that declares no need is placed exactly as before, and `ci.needs` and `ci.resources.github.trusted` are written by
+  `sf ci policy set-needs`, on the developer's validation, or by hand. The placement the manifest records is the one resolved with these constraints, so `ci.placement` can name a resource other than
+  the policy's when a constraint moved a kind. The schema and the reader do not run the same checks here: the schema holds the shape of `ci.needs` (the four kinds, the three keys, their values), while
+  the reader also reports a recorded value that is no longer what the constraints give (an issue of its own that never stops `sf ci policy set`), and a kind no resource can take, which is placed on
+  none.
 - **A value that does not hold.** The CLI does not run the schema when it reads the manifest: a value that does not hold is reported (`sf ci placement`, `sf workflow validate`, with its remediation)
   and read as the default of its kind, and the stricter gate stays on this computer. A block that is not an object, or a machine that does not hold, is reported whole and never half-read. A key of a
   machine that the schema does not know, and so is a key of `ci.resources`, `github`, `local`, a commitment, a window or a protected site of it, is reported by its name, never its value (it may be a

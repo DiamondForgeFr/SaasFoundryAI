@@ -3,6 +3,8 @@ import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
 
 import { detectExecutor, executorLines, findMolten, type MoltenRunner } from '../../../ci/executor'
+import { execFileSync } from '../../helpers/bounded-child'
+import { sandboxGitEnv } from '../../helpers/pushed-git-sandbox'
 
 // #1425 (FR-CIP-010, AC-2) — whether an executor with an interface is present is something the CLI finds out, never a guess: a `molten` command of the PATH that
 // answers `molten version` as MoltenTerm, and whether `molten help` works here (MoltenTerm runs it only in one of its terminals). Nothing in the CI depends on it.
@@ -109,6 +111,50 @@ describeOnPosix('the executor this terminal can see (#1425)', () => {
     const path = [join(dir, 'a-folder'), join(dir, 'not-executable'), outside].join(delimiter)
 
     expect(await findMolten(path, project)).toBe(real)
+  })
+
+  // a session that builds in a linked worktree, or in a repository cloned inside another one, must not run a molten that the project wrote beside it
+  const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-C', cwd, ...args], { env: sandboxGitEnv(), stdio: 'pipe' })
+  const repository = (folder: string) => {
+    mkdirSync(folder, { recursive: true })
+    git(folder, 'init', '--quiet')
+    git(folder, 'commit', '--quiet', '--allow-empty', '-m', 'initial')
+    return folder
+  }
+
+  it('never runs a molten of another worktree of the repository, the primary checkout included', async () => {
+    repository(project)
+    const first = join(dir, 'worktrees', 'one')
+    const second = join(dir, 'worktrees', 'two')
+    git(project, 'worktree', 'add', '--quiet', '-b', 'one', first)
+    git(project, 'worktree', 'add', '--quiet', '-b', 'two', second)
+    for (const folder of [join(project, 'bin'), join(second, 'bin'), join(first, 'bin')]) put(folder)
+    const path = [join(project, 'bin'), join(second, 'bin'), join(first, 'bin')].join(delimiter)
+
+    // asked from a linked worktree, and from the primary checkout
+    expect(await findMolten(path, first)).toBeNull()
+    expect(await findMolten(path, project)).toBeNull()
+    const real = put(outside)
+    expect(await findMolten([path, outside].join(delimiter), first)).toBe(real)
+  })
+
+  it('never runs a molten of a repository that holds this one', async () => {
+    const outer = repository(join(dir, 'outer'))
+    const inner = repository(join(outer, 'projects', 'inner'))
+    put(join(outer, 'tools'))
+    put(join(inner, 'bin'))
+
+    expect(await findMolten([join(outer, 'tools'), join(inner, 'bin')].join(delimiter), inner)).toBeNull()
+  })
+
+  // a home folder kept in Git (dotfiles) is not a project: it would hide every molten installed under it
+  it('does not take a repository at the home folder, or above it, for one that holds the project', async () => {
+    const home = repository(join(dir, 'home'))
+    const inside = repository(join(home, 'code', 'app'))
+    const real = put(join(home, '.local', 'bin'))
+
+    expect(await findMolten(join(home, '.local', 'bin'), inside, process.platform, home)).toBe(real)
+    expect((await detectExecutor({ root: inside, path: join(home, '.local', 'bin'), home, run: answers(VERSION, true) })).detected).toBe(true)
   })
 
   it('prints what was found, and that nothing depends on it', async () => {

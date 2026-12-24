@@ -54,7 +54,7 @@ const CLONE_CONCURRENCY = Math.max(1, Math.min(8, availableParallelism()))
 /** The variables a git hook (or a test run from one) sets to point at its own repository: they must not redirect this one. */
 const GIT_LOCAL_ENV = ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR', 'GIT_PREFIX', 'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_NAMESPACE']
 
-function gitEnvironment(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+export function gitEnvironment(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const copy = { ...env }
   for (const name of GIT_LOCAL_ENV) delete copy[name]
   return copy

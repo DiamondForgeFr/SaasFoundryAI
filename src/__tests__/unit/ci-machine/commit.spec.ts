@@ -1143,6 +1143,64 @@ describe('runMachineCommit (#1420)', () => {
       expect(result.out).not.toContain('before it writes')
     })
 
+    // #1425: the windows, the load, the disk and the container limits are written in the workflow, and the caps on the machine itself: a changed commitment of a
+    // runner is in effect only once both are done, whether or not a kind of work moves
+    describe('a commitment of a runner that changes', () => {
+      const runner = (extra: Record<string, unknown> = {}) => machine({ platform: 'linux', arch: 'x64', via: 'runner', commitment: { maxDiskGb: 40, maxCores: 2 }, ...extra })
+      const onRunner = (extra: Record<string, unknown> = {}) => ({
+        ...resources([runner(extra)]),
+        policy: { mode: 'fixed', resource: 'mac-mini' },
+        placement: { agentTests: 'mac-mini', prReady: 'mac-mini', nightly: 'github', release: 'github' }
+      })
+
+      it('needs sf ci generate and a push when the workflow holds the value, and no limits script when no cap changes', async () => {
+        const result = await run(project(onRunner()), { options: { maxDiskGb: '60', yes: true } })
+        expect(result.out).toContain('run sf ci generate (sf ci generate --dry-run shows what changes first)')
+        expect(result.out).toContain('commit and push')
+        expect(result.out).not.toContain('limits script')
+      })
+
+      it('needs the limits script run again on the machine when a cap changes, and says so before and after the write', async () => {
+        for (const options of [
+          { maxCores: '4', dryRun: true },
+          { maxCores: '4', yes: true }
+        ]) {
+          const result = await run(project(onRunner()), { options })
+          expect(result.out).toContain('limits script')
+          expect(result.out).toContain('sf ci machine join mac-mini --as runner --dry-run')
+          expect(result.out).toContain('sudo ./svc.sh stop')
+          expect(result.out).toContain('sf ci machine verify mac-mini')
+          expect(result.out).toContain('sf ci generate')
+        }
+      })
+
+      it('says to take the drop-in off the machine when no cap or priority is left', async () => {
+        const result = await run(project(onRunner()), { options: { clear: ['max-cores'], yes: true } })
+        expect(result.out).toContain('saasfoundry-limits.conf')
+        expect(result.out).toContain('daemon-reload')
+      })
+
+      it('says it as data too', async () => {
+        const result = await run(project(onRunner()), { options: { maxCores: '4', yes: true, json: true } })
+        const followUp = JSON.parse(result.out).followUp as Array<{ id: string; text: string }>
+        expect(followUp.map((step) => step.id)).toEqual(['generate', 'limits'])
+      })
+
+      it.each([
+        ['a machine an executor drives', onRunner({ via: 'executor' }), { maxCores: '4', yes: true }],
+        [
+          'a runner that no kind of work is placed on, for the workflow',
+          { ...resources([runner()]), placement: { agentTests: 'local', prReady: 'local', nightly: 'github', release: 'github' } },
+          { maxDiskGb: '60', yes: true }
+        ],
+        ['a change the workflow and the service do not hold', onRunner(), { protect: ['blog:800'], yes: true }]
+      ])('says neither for %s', async (_name, ci, options) => {
+        const result = await run(project(ci), { options })
+        expect(result.out).not.toContain('sf ci generate')
+        expect(result.out).not.toContain('limits script')
+      })
+    })
+
     it('shows no move for a machine that is not trusted', async () => {
       const root = project(ciNeedingSecrets())
       const result = await run(root, { options: { platform: 'macos', arch: 'arm64', yes: true } })

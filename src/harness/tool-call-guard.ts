@@ -661,17 +661,21 @@ function securityChoice(command: SimpleCommand): Finding | undefined {
   return undefined
 }
 
+/** The verbs of `sf ci policy` that write what decides where the CI runs: the policy, and what a kind needs (#1425). */
+const CI_POLICY_VERBS = new Set(['set', 'set-needs'])
+
 /**
  * The placement of the CI (#1415): `sf ci policy set` puts every kind of work on one resource and writes it to the manifest, which from the next
- * tickets on changes the gate and the workflows of the project. Where the CI runs is the developer's choice (UR-CIP-001), so a delegated agent
- * never records one. `--dry-run` only shows the placement and stays allowed, as it does for `sf workflow line`: it is how an agent finds out what
- * the command would do, and what it shows the developer.
+ * tickets on changes the gate and the workflows of the project. `sf ci policy set-needs` (#1425) records what a kind needs and whether GitHub keeps
+ * the secrets, which decides where the work may go. Where the CI runs is the developer's choice (UR-CIP-001), so a delegated agent records neither.
+ * `--dry-run` only shows the result and stays allowed, as it does for `sf workflow line`: it is how an agent finds out what the command would do, and
+ * what it shows the developer.
  */
 function ciPolicy(command: SimpleCommand): Finding | undefined {
   const { words } = command
   const spoken = commandWords(words)
   for (let n = 0; n + 2 < spoken.length; n++) {
-    if (spoken[n].word !== 'ci' || spoken[n + 1].word !== 'policy' || spoken[n + 2].word !== 'set') continue
+    if (spoken[n].word !== 'ci' || spoken[n + 1].word !== 'policy' || !CI_POLICY_VERBS.has(spoken[n + 2].word)) continue
     return hasDryRun(words.slice(spoken[n + 2].index + 1)) ? undefined : { rule: 'ci-policy' }
   }
   return undefined
@@ -1021,7 +1025,7 @@ function reasonFor(finding: Finding, host: GuardHost): string {
     case 'security-choice':
       return `${HEAD} a delegated agent never chooses the project's dependency scan: whether the project keeps its own scan or uses the harness's (sf security scan keep|replace|clear), and which declaration stands when .molten/project.json differs (sf security declare --molten …), is the developer's decision, because it installs or removes a CI workflow. Stop, report what was found (sf security scan status) and ask the developer. If they decide, ${developerPath(host)}.`
     case 'ci-policy':
-      return `${HEAD} a delegated agent never records where the CI runs: putting every kind of work (the agent's tests, the pull-request-ready check, the nightly suites, the release builds) on one resource (sf ci policy set) is the developer's choice, because it changes the gate and the workflows of the project. Stop, show the placement (sf ci policy set fixed <resource> --dry-run prints it and writes nothing) to the developer and ask. If they decide, ${developerPath(host)}.`
+      return `${HEAD} a delegated agent never records where the CI runs: putting every kind of work (the agent's tests, the pull-request-ready check, the nightly suites, the release builds) on one resource (sf ci policy set), or recording what a kind needs or whether GitHub keeps the secrets (sf ci policy set-needs), is the developer's choice, because it changes the gate and the workflows of the project. Stop, show the change (sf ci policy set fixed <resource> --dry-run, or sf ci policy set-needs with --dry-run, prints it and writes nothing) to the developer and ask. If they decide, ${developerPath(host)}.`
     case 'ci-generate':
       return `${HEAD} a delegated agent never writes the CI definitions: sf ci generate rewrites the GitHub workflow from where the CI runs, which decides what runs on GitHub-hosted runners and what runs on a lent machine, and it can set a version beside a workflow the developer edited. It is the developer's choice, as the placement it follows is. Stop, show what it would do (sf ci generate --dry-run prints the plan and writes nothing) to the developer and ask. If they decide, ${developerPath(host)}.`
     case 'ci-machine-analyze':

@@ -27,7 +27,11 @@ describe('the guard and sf ci policy set', () => {
     ['a dry run that follows a double dash, which is an operand', 'sf ci policy set fixed github --yes -- --dry-run'],
     ['a double dash after ci', 'sf ci -- policy set fixed github --yes'],
     ['a double dash before the verb', 'sf ci policy -- set fixed github --yes'],
-    ['a double dash at the root', 'sf -- ci policy set fixed github --yes']
+    ['a double dash at the root', 'sf -- ci policy set fixed github --yes'],
+    // #1425 — what a kind needs and whether GitHub keeps the secrets decide where the work may go: the developer's too
+    ['a need of secrets', 'sf ci policy set-needs release --secrets --yes'],
+    ['a need answered no', 'npx saasfoundryai ci policy set-needs release --no-secrets --yes'],
+    ['GitHub trusted', 'node bin/sf.js ci policy set-needs --github-trusted --yes']
   ]
 
   it.each(refused)('refuses %s from a delegated agent', (_name, command) => {
@@ -51,7 +55,8 @@ describe('the guard and sf ci policy set', () => {
     // changing the limit of the queue is refused to a delegated agent since #1471 (the queue-limit rule): reading its help is not
     ['the help of the limit of the queue', 'sf ci queue limit --help'],
     ['text that mentions the command', 'git log --grep="ci policy set"'],
-    ['another policy', 'sf security policy set']
+    ['another policy', 'sf security policy set'],
+    ['the dry run of a need', 'sf ci policy set-needs release --secrets --dry-run']
   ])('allows %s from a delegated agent', (_name, command) => {
     expect(rule(delegated(command))).toBeUndefined()
   })
@@ -67,7 +72,8 @@ describe('the guard and sf ci policy set', () => {
       expect(reason).toContain('a delegated agent never records where the CI runs')
       expect(reason).toContain("is the developer's choice")
       expect(reason).toContain('sf ci policy set fixed <resource> --dry-run')
-      expect(reason).toContain('Stop, show the placement')
+      expect(reason).toContain('Stop, show the change')
+      expect(reason).toContain('sf ci policy set-needs')
     })
 
     it('says how the developer runs it, on Claude Code and on Codex', () => {
