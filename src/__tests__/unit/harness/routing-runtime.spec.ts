@@ -575,6 +575,20 @@ describe('the routing at work in a clone (#1035)', () => {
       expect(Object.keys((await readLocalRouting(ledger)).kinds.tests ?? {})).toEqual(['claude-code'])
     })
 
+    // #1520: a lapsed move routes nothing, so clearing it changes nothing a run of the kind goes through
+    it('clears a lapsed move without restarting the evidence: what was measured since it lapsed still counts', async () => {
+      await record('sssssssfff')
+      await runAdjustment(root, { now: NOW })
+      // The build tier is given another candidate: the move made from it lapses
+      await manifest({ version: 4, agents: ['claude-code'], routing: { tiers: { build: { 'claude-code': { model: 'opus', effort: 'low' } } } } })
+      const reset = await resetLocalRouting(root, 'multi-file-feature', { now: new Date(NOW.getTime() + 60_000) })
+      expect(reset.reset).toEqual([{ provider: 'claude-code', from: 'fix', restoredTo: 'build', lapsed: true }])
+      const local = await readLocalRouting(ledger)
+      expect(local.kinds).toEqual({})
+      expect(local.boundaries['multi-file-feature']).toEqual({ 'claude-code': NOW.toISOString() })
+      expect(local.log.map((line) => line.action)).toEqual(['escalate', 'reset'])
+    })
+
     it('says there is nothing to undo, and refuses outside a clone', async () => {
       expect(await resetLocalRouting(root, 'tests')).toEqual({ kind: 'tests', reset: [], sharedOverride: null })
       const elsewhere = await realpath(await mkdtemp(join(tmpdir(), 'sf-runtime-reset-')))
@@ -647,6 +661,40 @@ describe('the routing at work in a clone (#1035)', () => {
       const result = await promoteLocalRouting({ targetPath: root, kind: 'tests', provider: 'codex' })
       expect(result.promoted).toEqual([{ kind: 'tests', tier: 'terminal', providers: ['codex'], dropped: ['claude-code'] }])
       expect((await readLocalRouting(ledger)).kinds).toEqual({})
+    })
+
+    /** A move to a tier that has been given another candidate since (#1520): it was made on Opus at an effort the tier no longer runs. */
+    const lapsedEntry = (tier: string, from: string): LocalAdjustment => ({
+      ...entry(tier, from),
+      evidence: { ...evidence, from: side(from, 'claude-code'), to: { tier, candidate: 'claude-opus-5-5/max' } }
+    })
+
+    it('asks for --provider when the move of one agent lapsed: a shared override would pin that agent to the move of the other', async () => {
+      await manifest({ version: 4, agents: ['claude-code', 'codex'] })
+      await putLocal({ tests: { 'claude-code': lapsedEntry('fix', 'build'), codex: entry('terminal', 'build', 'codex') } })
+      const result = await promoteLocalRouting({ targetPath: root, kind: 'tests' })
+      expect(result).toEqual({ promoted: [], skipped: [{ kind: 'tests', reason: expect.stringContaining('--provider <agent>') }], manifestChanged: false })
+      expect((await harness()).routing).toBeUndefined()
+      const named = await promoteLocalRouting({ targetPath: root, kind: 'tests', provider: 'codex' })
+      expect(named.promoted).toEqual([{ kind: 'tests', tier: 'terminal', providers: ['codex'], dropped: ['claude-code'] }])
+    })
+
+    it('shares the earlier move that applies when a later one lapsed', async () => {
+      const first = entry('fix', 'build')
+      const second = lapsedEntry('terminal', 'fix')
+      const line = (move: LocalAdjustment) => ({
+        at,
+        action: move.action,
+        kind: 'tests' as const,
+        provider: 'claude-code' as const,
+        from: move.from,
+        to: move.tier,
+        evidence: move.evidence,
+        note: null
+      })
+      await updateLocalRouting(ledger, () => ({ next: { ...emptyLocalRouting(), kinds: { tests: { 'claude-code': second } }, log: [line(first), line(second)] }, result: null }))
+      expect((await promoteLocalRouting({ targetPath: root, kind: 'tests' })).promoted).toEqual([{ kind: 'tests', tier: 'fix', providers: ['claude-code'], dropped: [] }])
+      expect((await harness()).routing.kinds).toEqual({ tests: { tier: 'fix' } })
     })
 
     it('shares two moves that agree', async () => {

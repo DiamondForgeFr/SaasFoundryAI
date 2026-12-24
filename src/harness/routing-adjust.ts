@@ -47,8 +47,8 @@ import { ExactRational, exactCostEvidence } from '../execution/exact-cost'
  * candidate that first appears on a **neighbouring** rung is tried by itself, within the same share as
  * a cheaper tier, and adopted by the same expected-cost rule. A candidate that replaces another under the
  * same tier name takes that tier at once: a tier agent runs one candidate, so the previous one cannot stay. A local move made from or to a tier
- * that was replaced has **lapsed** (`replacedCandidates`): the kind is evaluated on the tier the project or the grid gives it, on the runs of what
- * that tier runs now.
+ * that was replaced has **lapsed** (`replacedCandidates`): the kind is evaluated on the tier of the last earlier move that still holds
+ * (`appliedMove`), else on the one the project or the grid gives it, on the runs of what that tier runs now.
  *
  * Only decisive runs count: rated, recorded by a host hook (a run recorded by hand asks nothing of the
  * routing), and, for a descent, only the runs the routing itself offered as a trial.

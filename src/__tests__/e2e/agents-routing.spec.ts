@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from '../helpers/bounded-child'
-import { mkdtemp, readFile, realpath, rm, stat, writeFile } from 'fs/promises'
+import { mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from 'fs/promises'
 import { tmpdir } from 'os'
 import { join, resolve } from 'path'
 
@@ -139,6 +139,8 @@ describe('compiled sf agents routing and the adjusted route (#1035)', () => {
     expect(adjusted.stdout).toContain('Escalated multi-file-feature (claude-code): build → fix.')
     expect(adjusted.stdout).toContain(`estimated price, not a listed one: ${unlisted} priced as claude-opus-5-6 (opus)`)
     expect(JSON.parse(await readFile(layer(), 'utf8')).log[0].note).toContain(`${unlisted} priced as claude-opus-5-6 (opus)`)
+    // #1520: the move holds although the table does not list the version it was made on
+    expect(route('--no-trial')).toMatchObject({ tier: 'fix', source: 'auto' })
 
     const statusText = spawnSync(process.execPath, [join(ROOT, 'bin/sf.js'), 'status', '--agent-friendly', '--no-network'], { cwd: project, encoding: 'utf8', env: cleanEnv }).stdout
     expect(statusText).toContain(`; estimated prices: ${unlisted} priced as claude-opus-5-6 (opus), 10 runs of the last 7 days`)
@@ -270,8 +272,51 @@ describe('compiled sf agents routing and the adjusted route (#1035)', () => {
 
     const promoted = JSON.parse(sf(['routing', 'promote', 'multi-file-feature', '--json']).stdout)
     expect(promoted).toMatchObject({ promoted: [], manifestChanged: false, skipped: [{ kind: 'multi-file-feature', reason: expect.stringContaining('lapsed') }] })
-    expect(sf(['routing', 'reset', 'multi-file-feature']).status).toBe(0)
+    const cleared = sf(['routing', 'reset', 'multi-file-feature'])
+    expect(cleared.status).toBe(0)
+    expect(cleared.stdout).toContain('Reset multi-file-feature (claude-code): cleared the lapsed move to fix; what was measured since still counts.')
     expect(route('--no-trial')).not.toHaveProperty('lapsed')
+  })
+
+  // bug-fix went fix → plan, then plan → terminal when terminal ran at xhigh: it runs the candidate of plan now, so the second move lapses
+  it('falls back to the last move that still holds when a later one lapsed, and says both', async () => {
+    const move = (from: string, fromCandidate: string, tier: string, candidate: string, at: string) => ({
+      tier,
+      from,
+      action: 'escalate',
+      at,
+      evidence: {
+        rule: '3 failures in the last 10 rated runs (threshold 3 of 10)',
+        from: { tier: from, candidate: fromCandidate },
+        to: { tier, candidate },
+        window: { rated: 10, successes: 7, failures: 3 },
+        expectedFeatureCost: { from: null, to: null, currency: 'USD' },
+        durationP95Ms: { from: null, to: null },
+        runs: []
+      }
+    })
+    const first = move('fix', 'opus/medium', 'plan', 'opus/high', '2026-10-01T08:00:00.000Z')
+    const second = move('plan', 'opus/high', 'terminal', 'opus/xhigh', '2026-10-02T08:00:00.000Z')
+    const line = (entry: typeof first) => ({ at: entry.at, action: entry.action, kind: 'bug-fix', provider: 'claude-code', from: entry.from, to: entry.tier, evidence: entry.evidence, note: null })
+    await mkdir(ledgerDir(), { recursive: true })
+    await writeFile(
+      layer(),
+      JSON.stringify({
+        version: 1,
+        kinds: { 'bug-fix': { 'claude-code': second } },
+        boundaries: { 'bug-fix': { 'claude-code': second.at } },
+        holds: {},
+        ladders: {},
+        log: [line(first), line(second)]
+      })
+    )
+
+    const routed = JSON.parse(sf(['route', '--task', 'bug-fix', '--provider', 'claude-code', '--no-trial', '--json']).stdout).routes[0]
+    expect(routed).toMatchObject({ tier: 'plan', source: 'auto', adjustment: { from: 'fix' }, lapsed: { tier: 'terminal' } })
+    expect(sf(['routing', 'report']).stdout).toContain('; the earlier move to plan applies.')
+    const statusText = spawnSync(process.execPath, [join(ROOT, 'bin/sf.js'), 'status', '--agent-friendly', '--no-network'], { cwd: project, encoding: 'utf8', env: cleanEnv }).stdout
+    expect(statusText).toContain('1 local automatic adjustment not promoted (bug-fix → plan for claude-code, escalate on 2026-10-01;')
+    expect(statusText).toContain('1 lapsed, its tiers run other candidates now (bug-fix → terminal for claude-code, escalate on 2026-10-02;')
   })
 
   describe('a route record, which the delegate echoes (Examine findings 4 and 12)', () => {

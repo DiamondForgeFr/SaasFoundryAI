@@ -42,7 +42,7 @@ import { isQueueLimit, QUEUE_LIMIT_DEFAULT, validateTestsConfig, type HarnessTes
 import type { ShellShapeMode } from './tool-call-guard'
 import { summarizeHarnessSettings, syncHarnessSettings, syncScaffoldSettingsTemplates } from './harness-settings'
 import { parseRoutingProvider, parseTaskKind, ROUTING_PROVIDERS, routingOverrideIssues, TASK_KINDS, type RoutingProvider, type TaskKind } from './routing-grid'
-import { describeReplaced, replacedCandidates, updateLocalRouting, withLogEntry } from './routing-local'
+import { appliedMove, describeReplaced, replacedCandidates, updateLocalRouting, withLogEntry } from './routing-local'
 import { renderTierAgents, TIER_AGENT_PATH } from './tier-agents'
 import { harnessInstallerMeta } from '../installers/harness.installer'
 import { NoSrsBackendError, recordedSrsExempt, srsTicketGateOf, type SrsExemptKind, type SrsTicketGateState } from '../srs/ticket-gate'
@@ -391,11 +391,20 @@ export async function promoteLocalRouting(params: { targetPath: string; kind?: s
         skipped.push({ kind, reason: `there is no automatic move of ${providerFilter} to promote` })
         continue
       }
-      // A lapsed move rests on candidates its tiers no longer run: sharing it would pin the team to a tier nothing measured.
-      const chosen = asked.filter((entry) => !replacedCandidates(entry.entry, entry.provider, routing).length)
+      // What is shared is what applies here. A lapsed move rests on candidates its tiers no longer run: sharing it would pin the team to a tier nothing measured.
+      const chosen = asked.flatMap(({ provider }) => {
+        const move = appliedMove(local, kind, provider, routing)
+        return move ? [{ provider, entry: move }] : []
+      })
+      const lapsed = asked.filter(({ provider }) => !chosen.some((entry) => entry.provider === provider))
+      const why = lapsed.map((entry) => `${entry.provider}: ${describeReplaced(replacedCandidates(entry.entry, entry.provider, routing))}`).join('; ')
       if (!chosen.length) {
-        const why = asked.map((entry) => `${entry.provider}: ${describeReplaced(replacedCandidates(entry.entry, entry.provider, routing))}`).join('; ')
         skipped.push({ kind, reason: `the automatic move lapsed (${why}): there is nothing to promote, sf agents routing reset ${kind} clears it` })
+        continue
+      }
+      // A shared override covers every provider: without a name, the move of one agent would pin the agent whose move lapsed
+      if (lapsed.length && !providerFilter) {
+        skipped.push({ kind, reason: `the automatic move lapsed (${why}) and a shared override covers every provider: name the move to promote with --provider <agent>` })
         continue
       }
       const tiers = [...new Set(chosen.map((entry) => entry.entry.tier))]
@@ -404,7 +413,7 @@ export async function promoteLocalRouting(params: { targetPath: string; kind?: s
           `The automatic moves of ${kind} differ (${chosen.map((entry) => `${entry.provider}: ${entry.entry.tier}`).join(', ')}) and a shared override covers every provider: promote one with --provider <agent>.`
         )
       kinds[kind] = { tier: tiers[0] }
-      const dropped = entries.filter((entry) => !chosen.includes(entry)).map((entry) => entry.provider)
+      const dropped = entries.filter((entry) => !chosen.some((kept) => kept.provider === entry.provider)).map((entry) => entry.provider)
       promoted.push({ kind, tier: tiers[0], providers: chosen.map((entry) => entry.provider), dropped })
       const remaining = { ...next.kinds }
       delete remaining[kind]

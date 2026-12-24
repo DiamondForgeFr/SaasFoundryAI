@@ -1,5 +1,6 @@
 import { reportsNoVersion, type LedgerRun } from './delegation-ledger'
-import { declaredVersionKey, familyOf, isFamilyAlias, mapReportedModel, versionKey } from './model-versions'
+import { catalogueFamilies } from './model-prices'
+import { declaredVersionKey, familyOf, isFamilyAlias, mapReportedModel, plainlyOfFamily, versionKey } from './model-versions'
 import { resolveTierCandidate, type RoutingOverrides, type RoutingProvider } from './routing-grid'
 
 /**
@@ -341,4 +342,18 @@ export function sameLadderCandidate(stored: string, candidate: { model: string; 
   const model = declaredVersionKey(stored.slice(0, split))
   if (`${model}/${candidate.effort}` === candidateId(candidate)) return true
   return isFamilyAlias(candidate.model) && familyOf(model) === candidate.model
+}
+
+/**
+ * Whether what a move was made on (`stored`, `<version>/<effort>`, the version that ran) is still what the tier runs: `sameLadderCandidate`, and one
+ * case more. A version the price table does not list is of the family its tier names, as the ledger files it (`LedgerVersions`), unless its name is
+ * plainly of another listed family. Without it a release the table does not list yet, or an older one a cloud still serves, would lapse every move
+ * made on it as soon as it is written.
+ */
+export function sameMovedCandidate(stored: string, candidate: { model: string; effort: string }): boolean {
+  if (sameLadderCandidate(stored, candidate)) return true
+  const split = stored.lastIndexOf('/')
+  if (split < 0 || stored.slice(split + 1) !== candidate.effort || !isFamilyAlias(candidate.model)) return false
+  const model = declaredVersionKey(stored.slice(0, split))
+  return familyOf(model) === undefined && !catalogueFamilies().some((family) => family !== candidate.model && plainlyOfFamily(family, model))
 }

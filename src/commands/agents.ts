@@ -127,9 +127,9 @@ async function routeTask(options: AgentCommandOptions): Promise<void> {
     const alias = route.alias ? `, alias ${route.alias}` : ''
     // A family alias (`opus`) is the version of the family the host resolves: the version the last run of a tier that names it ran on is said when this clone's ledger knows one (#1516).
     const ran = route.lastVersion ? ` (last run on ${route.lastVersion})` : ''
-    // A move of this clone that is not applied any more says why, so the change of route is not a surprise.
+    // A move of this clone that is not applied any more says why, so the change of route is not a surprise. Reset also undoes an earlier move that still applies.
     const lapsed = route.lapsed
-      ? `; the move to ${route.lapsed.tier} of ${route.lapsed.at.slice(0, 10)} lapsed (${describeReplaced(route.lapsed.replaced)}; sf agents routing reset ${route.kind} clears it)`
+      ? `; the move to ${route.lapsed.tier} of ${route.lapsed.at.slice(0, 10)} lapsed (${describeReplaced(route.lapsed.replaced)}; sf agents routing reset ${route.kind} ${route.source === 'auto' ? 'undoes every move of the kind' : 'clears it'})`
       : ''
     process.stdout.write(`${route.kind} → ${route.tier} (${label}) ${route.provider}: ${route.candidate.model}${ran}, effort ${route.candidate.effort}${alias} — ${evidence}${lapsed}${id}\n`)
     if (route.excluded)
