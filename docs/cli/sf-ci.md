@@ -263,8 +263,8 @@ sf ci policy set-needs [kind] [--secrets|--no-secrets] [--platform <platform>] [
 ```
 
 The [constraints](#constraints) read what each kind needs, so record it **before** you choose a policy. `<kind>` is `agentTests`, `prReady`, `nightly` or `release`. `--secrets` and `--no-secrets`
-record `ci.needs.<kind>.secrets` (both are written, so that a question you answered no is not asked again). `--platform` records `ci.needs.<kind>.platform`; `any` removes it, with its `arch`.
-`--github-trusted` and `--no-github-trusted` record `ci.resources.github.trusted`, and need no kind.
+record `ci.needs.<kind>.secrets` (both are written, so that a question you answered no is not asked again). `--platform` records `ci.needs.<kind>.platform`; `any` removes it, with its `arch`, and
+another platform drops the `arch` recorded for the former one. `--github-trusted` and `--no-github-trusted` record `ci.resources.github.trusted`, and need no kind.
 
 It shows the need before and after, and where each kind of work then runs, and writes on the terms of `policy set`: `--yes`, or a yes at the prompt; `--dry-run` writes nothing; without a terminal and
 without `--yes` it exits `2`; `--json` never asks. It writes the needs and the trust of GitHub and records no placement: when the recorded placement no longer holds with them, it says so, and
@@ -337,7 +337,7 @@ render of a project that has no such commitment is the one it had before.
 what [a lent runner must have](#what-a-lent-runner-must-have) and a shell command can tell: Docker answers for the user of the runner, and, in an `api` or `monorepo` project, `psql` is there. The step
 fails at once, naming what is missing and how to install it; a GitHub-hosted runner skips it, and the workflow of a project with no kind of work on a runner does not hold it. Without the step, a
 missing `psql` only says `Database initialization failed`. A missing Docker fails `CI / Lifecycle validation` at `Set up job`, before any step, since it starts a PostgreSQL service container: only the
-commitment job, when the workflow has one, can name it first.
+commitment job, when it runs, can name it first.
 
 **The window is read again when each heavy job starts.** `CI / Impact validation` and `CI / Lifecycle validation` begin with the very steps of the commitment job, before their checkout, so that
 nothing of the repository has been fetched when the machine says no. The workflow template writes those steps once and the renderer pastes them (a copy that could drift is a copy that is not made),
@@ -967,11 +967,12 @@ The kit registers build-box as a self-hosted runner. This command runs nothing o
      (bash or zsh: read -rs SF_RUNNER_TOKEN, then export SF_RUNNER_TOKEN). It is never an argument of this command, and nothing here asks for it, reads it or prints it.
   3. Run it there as an ordinary user, never as root: sh <the file>. It downloads the pinned runner release, checks its checksum before it unpacks it, and registers the runner.
 The kit uses no sudo and installs no service: it names the commands, and the ones that need administrator rights are yours.
-What the machine needs for the jobs that the workflow puts on it (GitHub-hosted runners ship all of it; the workflow checks it before a job needs it), with the commands of Debian and Ubuntu:
+What the machine needs for the jobs that the workflow puts on it (GitHub-hosted runners ship all of it), with the commands of Debian and Ubuntu:
   - Docker, usable by the user the runner runs as: sudo apt-get install -y docker.io, sudo usermod -aG docker <user of the runner>, then restart the runner service
   - psql, the PostgreSQL client (api and monorepo projects): sudo apt-get install -y postgresql-client
   - the browsers of Playwright (monorepo and web projects): without passwordless sudo, run sudo npx playwright install-deps once, then npx playwright install as the runner user. Not verified on a real machine.
   Membership of the docker group gives root on the machine. The jobs run as that user.
+  The commitment job of the workflow checks Docker, and what else a command can, before the heavy jobs.
 The caps and the priority of the commitment are applied to the service of the runner by a second script, after the kit, that you read and run with sudo on the machine. The three commands go in this order (the kit ends with them too):
   a. sudo ./svc.sh install   (installs the service and enables it; it does not start it)
   b. sudo sh <the limits script>   (writes a systemd drop-in for that service: /etc/systemd/system/<the service>.d/saasfoundry-limits.conf; no token, nothing from the network)

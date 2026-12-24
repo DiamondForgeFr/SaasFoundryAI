@@ -73,7 +73,11 @@ function nextBlock(current: unknown, wanted: Wanted): Record<string, unknown> {
     if (wanted.platform === ANY_PLATFORM) {
       delete need.platform
       delete need.arch
-    } else if (wanted.platform !== undefined) need.platform = wanted.platform
+    } else if (wanted.platform !== undefined) {
+      // the architecture recorded beside a platform says nothing about another one
+      if (need.platform !== undefined && need.platform !== wanted.platform) delete need.arch
+      need.platform = wanted.platform
+    }
     if (Object.keys(need).length === 0) delete needs[wanted.kind]
     else needs[wanted.kind] = need
     if (Object.keys(needs).length === 0) delete next.needs
@@ -81,7 +85,9 @@ function nextBlock(current: unknown, wanted: Wanted): Record<string, unknown> {
   }
   if (wanted.githubTrusted !== undefined) {
     const resources: Record<string, unknown> = isObject(base.resources) ? base.resources : { ...defaultCiBlock().resources }
-    next.resources = { ...resources, github: { ...(isObject(resources.github) ? resources.github : {}), trusted: wanted.githubTrusted } }
+    const github = isObject(resources.github) ? resources.github : {}
+    // nothing recorded is "not trusted": saying so changes nothing, and writes nothing
+    if ((github.trusted === true) !== wanted.githubTrusted) next.resources = { ...resources, github: { ...github, trusted: wanted.githubTrusted } }
   }
   return next
 }
@@ -108,9 +114,13 @@ function needsLines(wanted: Wanted, before: CiPlacementReading, after: CiPlaceme
   return lines
 }
 
-/** What is written, in the words of the manifest. */
-const writesText = (wanted: Wanted): string =>
-  [wanted.kind === undefined ? undefined : 'ci.needs', wanted.githubTrusted === undefined ? undefined : 'ci.resources.github.trusted'].filter((part) => part !== undefined).join(' and ')
+/** What is written, in the words of the manifest: what the next block holds that the current one does not. */
+const writesText = (current: unknown, next: Record<string, unknown>): string => {
+  const was = isObject(current) ? current : {}
+  return [isDeepStrictEqual(next.needs, was.needs) ? undefined : 'ci.needs', isDeepStrictEqual(next.resources, was.resources) ? undefined : 'ci.resources.github.trusted']
+    .filter((part) => part !== undefined)
+    .join(' and ')
+}
 
 export async function setCiNeeds(params: { root: string; kind: string | undefined; options: NeedsSetOptions }, deps: PolicySetDeps): Promise<PolicySetOutcome> {
   const { root, options } = params
@@ -134,7 +144,8 @@ export async function setCiNeeds(params: { root: string; kind: string | undefine
   const next = nextBlock(current, wanted)
   const after = readCiPlacement({ ...(manifest as Record<string, unknown>), ci: next }, { context })
   const placement = diffPlacement(before.kinds, after.kinds)
-  const unchanged = isDeepStrictEqual(next, current)
+  // a project with no ci block is not given an empty one
+  const unchanged = isDeepStrictEqual(next, current ?? {})
   const stale = after.issues.filter((issue) => issue.kind === 'state')
 
   const json = (written: boolean, flags: { refused?: boolean; unchanged?: boolean; instructionsStale?: readonly string[]; definitions?: string } = {}) => {
@@ -162,7 +173,7 @@ export async function setCiNeeds(params: { root: string; kind: string | undefine
   if (!options.json) {
     const lines = needsLines(wanted, before, after, placement)
     if (stale.length > 0) lines.push('', 'The recorded placement no longer holds with it (sf ci policy set fixed <resource> records it again):', ...issueLines(stale))
-    lines.push('', unchanged ? 'Already recorded: nothing to write.' : `Writes ${writesText(wanted)} in .saasfoundry.json, and records no placement.`)
+    lines.push('', unchanged ? 'Nothing changes: nothing to write.' : `Writes ${writesText(current, next)} in .saasfoundry.json, and records no placement.`)
     deps.out(lines.join('\n'))
   }
 

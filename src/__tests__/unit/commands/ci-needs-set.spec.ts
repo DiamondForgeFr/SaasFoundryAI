@@ -97,6 +97,50 @@ describe('sf ci policy set-needs (#1425)', () => {
     expect((await ciNow())?.needs).toEqual({ release: { secrets: true } })
   })
 
+  // GitHub is not trusted when nothing records it: saying so changes nothing, and nothing is written
+  it.each([
+    ['nothing records the trust', { ...base, ci: WITH_BOX }],
+    ['the project has no ci block', base]
+  ])('writes nothing on --no-github-trusted when %s, and says that nothing changes', async (_name, manifest) => {
+    await writeManifest(manifest)
+    const before = await manifestText()
+    expect(await needs(undefined, { githubTrusted: false, yes: true })).toBe('unchanged')
+    const text = output.join('\n')
+    expect(text).toContain('GitHub trusted with the secrets of the jobs: no (unchanged)')
+    expect(text).toContain('Nothing changes: nothing to write.')
+    expect(text).not.toContain('Writes ')
+    expect(await manifestText()).toBe(before)
+  })
+
+  it('writes the need alone when the trust given with it changes nothing', async () => {
+    await writeManifest({ ...base, ci: WITH_BOX })
+    await needs('release', { secrets: true, githubTrusted: false, yes: true })
+    expect(output.join('\n')).toContain('Writes ci.needs in .saasfoundry.json, and records no placement.')
+    expect(await ciNow()).toEqual({ ...WITH_BOX, needs: { release: { secrets: true } } })
+  })
+
+  it('takes a recorded trust back on --no-github-trusted', async () => {
+    await writeManifest({ ...base, ci: { ...WITH_BOX, resources: { ...WITH_BOX.resources, github: { trusted: true } } } })
+    await needs(undefined, { githubTrusted: false, yes: true })
+    expect(output.join('\n')).toContain('Writes ci.resources.github.trusted in .saasfoundry.json')
+    expect((await ciNow())?.resources).toEqual({ ...WITH_BOX.resources, github: { trusted: false } })
+  })
+
+  // an architecture was recorded for the platform it stands beside: it says nothing about another one
+  it('drops the architecture recorded for the former platform when the platform changes', async () => {
+    await writeManifest({ ...base, ci: { ...WITH_BOX, needs: { release: { platform: 'linux', arch: 'arm64' } } } })
+    await needs('release', { platform: 'macos', yes: true })
+    expect(output.join('\n')).toContain('platform  linux arm64 -> macos')
+    expect((await ciNow())?.needs).toEqual({ release: { platform: 'macos' } })
+  })
+
+  it('keeps the architecture when the platform is the same', async () => {
+    await writeManifest({ ...base, ci: { ...WITH_BOX, needs: { release: { platform: 'linux', arch: 'arm64' } } } })
+    expect(await needs('release', { platform: 'linux', yes: true })).toBe('unchanged')
+    await needs('release', { platform: 'linux', secrets: true, yes: true })
+    expect((await ciNow())?.needs).toEqual({ release: { platform: 'linux', arch: 'arm64', secrets: true } })
+  })
+
   it('writes a project that has no ci block yet with the need alone', async () => {
     await writeManifest(base)
     await needs('release', { secrets: true, yes: true })

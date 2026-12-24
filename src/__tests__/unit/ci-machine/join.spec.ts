@@ -140,6 +140,25 @@ describe('runMachineJoin (#1420)', () => {
       expect(data.machineNeeds[2]).toMatchObject({ unverified: true })
     })
 
+    // #1425: with no window, load or disk limit no commitment job runs, and a missing Docker fails at the set-up of the lifecycle job, before any step
+    it.each([
+      ['a window', { maxCores: 2, windows: [NIGHT] }],
+      ['a load limit', { maxLoadPerCore: 0.5 }],
+      ['a disk limit', { maxDiskGb: 40 }]
+    ])('says that the commitment job checks a machine that commits to %s', async (_name, commitment) => {
+      const result = await run(project(resources([machine({ commitment })])), { options: { dryRun: true } })
+      expect(result.out).toContain('The commitment job of the workflow checks Docker, and what else a command can, before the heavy jobs.')
+      expect(result.out).not.toContain('No commitment job checks this machine')
+    })
+
+    it('says that no commitment job checks a machine that commits to no window, load or disk limit, and how a missing Docker fails', async () => {
+      const result = await run(project(resources([machine({ commitment: { maxCores: 2, maxMemoryGb: 4, lowPriority: true } })])), { options: { dryRun: true } })
+      expect(result.out).toContain(
+        'No commitment job checks this machine, which commits to no window, load or disk limit: a missing Docker fails the lifecycle job at "Set up job" with "docker: command not found".'
+      )
+      expect(result.out).not.toContain('The commitment job of the workflow checks')
+    })
+
     it('lists none of it for a machine that an executor drives, which the workflow puts no job on', async () => {
       const root = project(resources([machine()]))
       const result = await run(root, { as: 'executor', options: { dryRun: true } })
