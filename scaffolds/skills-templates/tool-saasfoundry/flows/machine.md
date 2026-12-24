@@ -1,6 +1,6 @@
 # Lending a machine to the CI
 
-A lent machine can run the project's CI within what its owner commits. `sf ci machine analyze` reads it over SSH with read-only commands; `commit` records the commitment in `ci.resources.machines`; `join` records how it takes part; `verify` reads whether the limits are in effect; `remove` takes it out. Raise it when the user wants to lend a machine or asks what one can take.
+A lent machine can run the project's CI within what its owner commits. `sf ci machine analyze` reads it over SSH with read-only commands; `commit` records the commitment in `ci.resources.machines`; `join` records how it takes part; `verify` reads whether the limits are in effect; `remove` takes it out. The whole CI setup around it is `reference/ci-flow.json`.
 
 ## What you never do
 
@@ -22,4 +22,4 @@ A lent machine can run the project's CI within what its owner commits. `sf ci ma
 8. A runner stays registered on GitHub until removed, also after `--as executor` or `remove`: pass on the CLI's removal steps; remove it before the repository goes public.
 9. `sf ci machine remove <label> --dry-run` shows where each kind runs without it: show it. A kind left with nowhere to run is named first (exit `2`, `--yes` never places it): the developer picks, `--move <kind>=<resource>`. On their validation, the same with `--yes`. A workflow naming the label needs `sf ci generate` (`--dry-run` first: it writes at once).
 
-Done when `sf ci resources list` shows the machine as validated; `sf ci events` reads its journal. Not covered: a teammate joining a recorded machine.
+Done when `sf ci resources list` shows the machine. Not covered: a teammate joining a recorded machine.

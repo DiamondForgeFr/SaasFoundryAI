@@ -13,6 +13,11 @@ enregistré quand une machine a franchi un engagement. Voir [Placement](#placeme
 [Pour un exécuteur](#pour-un-executeur), [Prêter une machine](#preter-une-machine), [Rejoindre la CI](#rejoindre-la-ci), [Vérifier les limites d'un runner](#verifier-les-limites-d-un-runner),
 [Rapport d'usage](#rapport-d-usage) et [Événements de l'exécuteur](#evenements-de-l-executeur).
 
+**Avec un agent de code, tout cela se fait par la conversation, dans un terminal ordinaire** : demandez-lui de mettre en place votre CI, et il suit `reference/ci-flow.json` de la skill
+`tool-saasfoundry`, qui nomme chaque commande `sf ci` avec son aperçu, ce que l'agent vous demande, ce que veut dire chaque code de sortie et les endroits où seule votre validation le laisse
+continuer. Vous allez d'aucun placement à un placement validé avec une machine, puis à un workflow généré, à un job retenu, au rapport d'usage et au retrait d'une machine.
+[`sf ci executor`](#un-executeur-est-il-present) dit si un exécuteur avec une interface est sur cet ordinateur, pour que l'agent puisse vous y renvoyer. Rien n'en dépend.
+
 Plusieurs agents construisent des tickets en même temps, chacun dans son worktree du même clone. Chacun lance les suites complètes à la fin de son test IA, et deux ou trois suites complètes sur un
 même ordinateur se disputent chaque cœur et se ralentissent mutuellement. `sf ci queue` fait attendre les exécutions dans une file : au plus N vont en même temps dans le clone, la validation locale
 lourde avant les suites, premier arrivé premier servi dans chaque étape.
@@ -31,6 +36,7 @@ sf ci machine verify <label> [--ssh <alias>] [--yes] [--dry-run] [--json]
 sf ci machine remove <label> [--move <kind=resource>]... [--yes] [--dry-run] [--json]
 sf ci report [--month [YYYY-MM]] [--json]
 sf ci events [--machine <label>] [--since <date>] [--limit <n>] [--json]
+sf ci executor [--json]
 sf ci queue run [--ticket <n>] [--stage local-ci|suites] [--wait <minutes>] [--no-wait] [--no-reuse] -- <command...>
 sf ci queue status [--json]
 sf ci queue limit <n|default>
@@ -53,6 +59,7 @@ sf ci queue limit <n|default>
 | `machine remove`  | Montre où tourne chaque sorte de travail avec une machine que vous prêtez et sans elle, nomme les sortes de travail qui n'auraient plus nulle part où tourner, et retire la machine et ce qui la nomme de `ci.resources.machines` une fois que vous l'avez validé. Ne lance rien sur la machine ni sur GitHub            | Demande, et le hook de garde refuse l'exécution réelle à un agent délégué |
 | `report`          | Rapporte les heures de CI de chaque machine prêtée sur un mois, d'après le forge, et ce que l'exécuteur a mesuré. `--json` donne la même chose sous forme d'objet versionné                                                                                                                                              | Demande : il lit GitHub                                                   |
 | `events`          | Dit ce qu'un exécuteur a enregistré sur les machines que vous prêtez, événement par événement : la machine, le job, l'engagement franchi, ce qui a été fait et ce qui reste à faire. Il lit le journal du clone et le manifeste seulement. `--json` donne la même chose sous forme d'objet versionné                     | Autorisé                                                                  |
+| `executor`        | Dit si un exécuteur avec une interface (MoltenTerm) est sur cet ordinateur. Ne change rien, et rien dans la CI ne dépend de la réponse. `--json` donne la même chose sous forme d'objet versionné                                                                                                                        | Demande : elle lance `molten`                                             |
 | `queue run`       | Attend un créneau, lance la commande, libère le créneau et sort avec le code de la commande                                                                                                                                                                                                                              | Demande : elle lance n'importe quelle commande                            |
 | `queue status`    | Affiche la limite et son origine, les occupants, la file dans l'ordre et les dernières exécutions vertes. `--json` donne la même chose sous forme d'objet versionné                                                                                                                                                      | Autorisé                                                                  |
 | `queue limit`     | Enregistre N dans `modules.harness.tests.maxConcurrentFullRuns` de `.saasfoundry.json`. `default` retire la clé, ce qui signifie une exécution à la fois                                                                                                                                                                 | Demande, et le hook de garde la refuse à un agent délégué                 |
@@ -106,7 +113,8 @@ et ce que nomme un refus. `sf status` et `sf workflow show` affichent la même l
 cet ordinateur), chaque sorte avec sa raison (sa `resource` vaut `null` quand aucune ressource ne peut la prendre) et `allowed` (les ressources que les contraintes acceptent pour elle, dans l'ordre de
 repli : voir [Pour un exécuteur](#pour-un-executeur)), `forkPullRequests` (où tournent les PR d'un fork, ou `null`, avec son propre `allowed`), le dépassement et les problèmes. C'est ce que lit la
 porte de la pull request prête du harnais, plutôt que `ci.placement` dans le manifeste. `allowed` a été ajouté à la version 1 sans la changer : rien de ce qui y était ne change de sens ni de type, et
-la porte lit `kinds[].resource` et les problèmes, un champ à la fois.
+la porte lit `kinds[].resource` et les problèmes, un champ à la fois. `gate` a été ajouté de la même façon : la porte de la vérification « PR prête » telle que résolue (`resource`, `mode`, et
+`summary`, la ligne que le texte affiche à côté de cette sorte), pour qu'une interface ne déduise rien.
 
 ## Contraintes
 
@@ -480,6 +488,9 @@ CI resources (recorded in .saasfoundry.json)
 No machine is lent to the CI.
 ```
 
+`--json` est versionné (`resourcesVersion`). `machines` est ce que le manifeste enregistre, et `machineViews` dit pour chacune comment elle est pilotée (`via`, le défaut appliqué), ce qu'un exécuteur
+fait d'un job quand elle dépasse un engagement (`whenBusy`, `null` pour un runner, que GitHub met en file) et `summary`, la ligne que le texte affiche, pour qu'une interface ne déduise rien.
+
 [`sf ci machine analyze` et `sf ci machine commit`](#preter-une-machine) ajoutent une machine à cette liste une fois que vous l'avez lue et que vous avez validé ce qui est enregistré, et
 [`sf ci machine remove`](#retirer-une-machine) en retire une, avec ce qui la nomme, après avoir montré où tourne chaque sorte de travail sans elle. La connexion d'un coéquipier à une machine déjà
 enregistrée n'a pas encore de commande.
@@ -569,6 +580,21 @@ dit où tourne chaque sorte, d'après le manifeste et les contraintes, **sans ja
 **Ce qu'il raconte en retour.** Un exécuteur écrit ce qu'il fait dans un journal du répertoire Git du clone, un objet JSON par ligne, et rien d'autre : [Rapport d'usage](#rapport-d-usage) en donne le
 fichier et les clés, et [Événements de l'exécuteur](#evenements-de-l-executeur) la lecture. Le journal est la seule chose qu'un exécuteur écrit ici. Il ne modifie jamais `.saasfoundry.json`, qui reste
 à vous.
+
+### Un exécuteur est-il présent
+
+`sf ci executor` dit si un exécuteur avec une interface est sur cet ordinateur, pour qu'une session puisse vous y renvoyer. Celui qu'il cherche est MoltenTerm. Il lance `molten version` avec la
+commande `molten` du `PATH` de ce terminal, puis `molten help`, à laquelle MoltenTerm ne répond que dans un de ses terminaux. Un `molten` dans le checkout, dans un dossier `node_modules`, derrière une
+entrée relative du `PATH` ou derrière un lien vers le checkout n'est jamais lancé, puisqu'un projet pourrait livrer le sien.
+
+```text
+Executor: none detected, no molten command is on the PATH of this terminal.
+Nothing in the CI depends on it: the manifest, the placement and every sf ci command are the same without it.
+```
+
+`--json` est versionné (`executorVersion`) et porte `detected`, `name`, `version`, `terminal` (ce terminal est un de ceux de l'exécuteur) et `reason` (pourquoi aucun n'est détecté, ou `null`). Elle ne
+change rien, sort en `0` pour toute réponse et en `1` hors d'un checkout Git. Elle dit qu'une application est là, pas qu'elle pilote vos machines : la machine d'un exécuteur ne fait tourner aucun job
+tant qu'un exécuteur ne la pilote pas, et SaaSFoundryAI n'en démarre aucun.
 
 ## Prêter une machine
 
@@ -665,9 +691,10 @@ To record a commitment for mac-mini: sf ci machine commit mac-mini --from-analys
 ```
 
 La proposition est un point de départ, pas une décision : les trois questions sont celles auxquelles vous seul pouvez répondre, et `commit` prend vos réponses sous forme d'options. `--json` affiche le
-même rapport sous forme d'objet versionné (`analysisVersion`). La prochaine étape qu'elle affiche est une étape qui marche : une machine qui ressemble à un hébergement mutualisé n'a pas d'étape
-`--from-analysis` (rien ne lui est proposé), mais celle qui donne vos propres valeurs et `--terms-allow-ci` ; une analyse qui s'est arrêtée tôt reçoit le conseil de la relancer. Un mot après le label,
-ou après `--`, est refusé (sortie `1`), jamais lu comme une option. La sortie de la CLI reste en anglais, dans les deux langues de cette page.
+même rapport sous forme d'objet versionné (`analysisVersion`), avec la phrase qui termine le texte dans `nextStep` (`null` quand le rapport n'a pas pu être gardé). La prochaine étape qu'elle affiche
+est une étape qui marche : une machine qui ressemble à un hébergement mutualisé n'a pas d'étape `--from-analysis` (rien ne lui est proposé), mais celle qui donne vos propres valeurs et
+`--terms-allow-ci` ; une analyse qui s'est arrêtée tôt reçoit le conseil de la relancer. Un mot après le label, ou après `--`, est refusé (sortie `1`), jamais lu comme une option. La sortie de la CLI
+reste en anglais, dans les deux langues de cette page.
 
 ### Enregistrer ce que vous prêtez
 

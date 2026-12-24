@@ -151,6 +151,8 @@ reads it), exit `1`, and nothing is written.
 anything here") or only partly readable included: that is a degradation and not an error. It exits `1` when it cannot be used as given: a `--machine` the project does not declare, a `--since` that is
 neither a day nor an instant with its zone, a `--limit` outside 1 to 500, or no Git checkout or no readable `.saasfoundry.json`. It never exits `2`: it asks nothing and refuses nothing on purpose.
 
+`sf ci executor` (#1425) exits `0` for any answer, no executor detected included, and `1` outside a Git checkout.
+
 `sf security ticket` (#1523) files a shared blocker once, through the ticket tool, and it exits `0` for every answer it gives: a ticket `created` or `reused` (or that it `would-create` or
 `would-reuse` with `--dry-run`), and a check that is `not-shared`, whatever its reason. It exits `2` when it says no on purpose, and creates nothing: `unsupported` (the project has no ticket tool, its
 adapter is not installed, declares no contract or one it cannot read, or does not declare the capability `find-or-create` or a ticket command the flow sends, and the answer names what is missing and
