@@ -584,7 +584,11 @@ describe('the filter of the hook line lets through every call the guard refuses 
     expect(CLAUDE_GUARD_COMMAND).toContain("*'ci'*'machine'*")
     expect(CODEX_GUARD_COMMAND).toContain("*'ci'*'machine'*")
     for (const command of ['sf ci machine analyze mac-mini --dry-run', 'sf ci machine commit mac-mini --dry-run', 'sf ci machine --help']) expect(reachesTheGuard(command)).toBe(true)
-    for (const command of ['sf ci placement', 'sf ci resources list', 'sf ci queue status', 'sf ci report']) expect(reachesTheGuard(command)).toBe(false)
+    for (const command of ['sf ci placement', 'sf ci resources list', 'sf ci queue status', 'sf ci report', 'sf ci events', 'sf ci events --since 2026-12-01 --json'])
+      expect(reachesTheGuard(command)).toBe(false)
+    // #1423: the filter is a glob on the words of the line, so the option `--machine` of `sf ci events` is a word of the rule: that call reaches the guard (a Node start),
+    // which allows it (tool-call-guard.ci-machine.spec.ts). Nothing is refused, and nothing is let through by the filter that the guard would refuse.
+    expect(reachesTheGuard('sf ci events --machine mac-mini')).toBe(true)
   })
 
   it('lets a dry run of the lent machine commands through to the guard, which allows it to an agent', () => {

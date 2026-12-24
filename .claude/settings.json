@@ -99,6 +99,8 @@
       "Bash(sf ci placement --json*)",
       "Bash(sf ci resources list)",
       "Bash(sf ci resources list *)",
+      "Bash(sf ci events)",
+      "Bash(sf ci events *)",
       "Bash(.claude/skills/sf-workflow/github-pr-cli.sh help)"
     ],
     "ask": [

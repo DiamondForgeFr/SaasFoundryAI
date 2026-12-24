@@ -90,6 +90,18 @@ describe('the permission rules of the CI placement', () => {
     expect(HARNESS_ASK_COMMANDS).toEqual(expect.arrayContaining([`Bash(${entry} ci machine analyze*)`, `Bash(${entry} ci machine commit*)`]))
   })
 
+  // #1423 — `sf ci events` only reads the manifest and the journal of the clone, and tells what an executor recorded: an agent may run it without asking, with any of its options
+  it('allows reading the events of an executor, with or without its options, and no other command under `sf ci events`', () => {
+    for (const command of ['sf ci events', 'sf ci events --json', 'sf ci events --machine mac-mini', 'sf ci events --machine mac-mini --since 2026-12-01 --limit 50 --json']) {
+      expect(allowed(command)).toBe(true)
+      expect(asks(command)).toBe(false)
+    }
+    expect(HARNESS_ALLOWED_COMMANDS.filter((pattern) => pattern.includes('events'))).toEqual(['Bash(sf ci events)', 'Bash(sf ci events *)'])
+    // the report reads GitHub: it is not pre-approved because the events are
+    expect(allowed('sf ci report')).toBe(false)
+    expect(allowed('sf ci eventsx')).toBe(false)
+  })
+
   it('leaves the rules of the queue as they were', () => {
     expect(HARNESS_ALLOWED_COMMANDS).toEqual(expect.arrayContaining(['Bash(sf ci queue status)', 'Bash(sf ci queue status *)']))
     expect(HARNESS_ASK_COMMANDS).toEqual(expect.arrayContaining(['Bash(sf ci queue limit*)', 'Bash(sf ci queue limit *)']))
@@ -106,6 +118,8 @@ describe('the permission rules of the CI placement', () => {
     for (const file of files) {
       const settings = JSON.parse(readFileSync(join(__dirname, '../../../..', file), 'utf8')) as { permissions?: { allow?: string[]; ask?: string[] } }
       expect(settings.permissions?.allow).toEqual(expect.arrayContaining(['Bash(sf ci placement)', 'Bash(sf ci placement --json*)', 'Bash(sf ci resources list)', 'Bash(sf ci resources list *)']))
+      expect(settings.permissions?.allow).toEqual(expect.arrayContaining(['Bash(sf ci events)', 'Bash(sf ci events *)']))
+      expect(settings.permissions?.allow).not.toContain('Bash(sf ci report)')
       expect(settings.permissions?.ask).toEqual(
         expect.arrayContaining(['Bash(sf ci policy set*)', 'Bash(saasfoundryai ci policy set*)', 'Bash(npx saasfoundryai ci policy set*)', 'Bash(node bin/sf.js ci policy set*)'])
       )

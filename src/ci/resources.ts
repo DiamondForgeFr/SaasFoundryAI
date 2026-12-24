@@ -1,5 +1,5 @@
 import { plainText } from '../lines/render'
-import type { CiArch, CiCommitment, CiDay, CiGithubResource, CiMachine, CiMachineVia, CiPlatform, CiProtectedSite, CiResourceId, CiWindow } from '../types'
+import type { CiArch, CiCommitment, CiDay, CiGithubResource, CiMachine, CiMachineVia, CiPlatform, CiProtectedSite, CiResourceId, CiWhenBusy, CiWindow } from '../types'
 import { isObject, shown, type CiConfigIssue } from './config-issue'
 
 /**
@@ -24,7 +24,9 @@ import { isObject, shown, type CiConfigIssue } from './config-issue'
  * The commitment of a machine (#1420, FR-CIP-006) holds the caps (`maxCores`, `maxMemoryGb`, `maxDiskGb`), the `windows` and the IANA `timezone` they
  * are written in, `lowPriority`, `maxLoadPerCore` and the sites to `protect`, each named by a label with a response-time threshold. A site is named like
  * a machine: its URL or host name resolves to the machine, so it never enters the manifest. The flat names shipped by #1415 stay, and each key added
- * since is optional with a default equal to what held before it, so none of them needs a migration.
+ * since is optional with a default equal to what held before it, so none of them needs a migration. The last of them, `whenBusy` (#1423, D9), says what an
+ * executor does with a job when the machine is busy: `wait` (the default) or `next`. It is read by an executor only, so it is reported, and ignored, on a machine
+ * registered as a self-hosted runner, which GitHub queues and no executor reschedules.
  */
 
 /** `github`: the repository's own runners. */
@@ -65,7 +67,7 @@ export const CI_GITHUB_KEYS: readonly string[] = ['plan', 'trusted']
 /** `local` holds nothing: in a team the computer differs per developer. */
 export const CI_LOCAL_KEYS: readonly string[] = []
 export const CI_MACHINE_KEYS: readonly string[] = ['label', 'platform', 'arch', 'trusted', 'commitment', 'via']
-export const CI_COMMITMENT_KEYS: readonly string[] = ['maxCores', 'maxMemoryGb', 'maxDiskGb', 'windows', 'timezone', 'lowPriority', 'maxLoadPerCore', 'protect']
+export const CI_COMMITMENT_KEYS: readonly string[] = ['maxCores', 'maxMemoryGb', 'maxDiskGb', 'windows', 'timezone', 'lowPriority', 'maxLoadPerCore', 'protect', 'whenBusy']
 export const CI_WINDOW_KEYS: readonly string[] = ['days', 'from', 'to']
 /** A protected site holds a label and a threshold, and never a URL or a host name: it resolves to the machine. */
 export const CI_PROTECT_KEYS: readonly string[] = ['label', 'maxResponseMs']
@@ -81,6 +83,10 @@ export const CI_MAX_LOAD_PER_CORE_LIMIT = 16
 /** The response time of a protected site, in milliseconds: below the lower bound no measurement is steady, above the upper one the site is down. */
 export const CI_MAX_RESPONSE_MS_MIN = 50
 export const CI_MAX_RESPONSE_MS_MAX = 60000
+/** What an executor does when a machine is busy (#1423, D9): wait for it, or go on to the next resource its kind may run on. */
+export const CI_WHEN_BUSY: readonly CiWhenBusy[] = ['wait', 'next']
+/** What an executor reads of a machine that does not say: it waits, and moves no work to another resource. */
+export const CI_WHEN_BUSY_DEFAULT: CiWhenBusy = 'wait'
 
 export interface CiResourcesReading {
   /** What is known about GitHub. `github` is always a resource: the object may be empty. */
@@ -390,6 +396,16 @@ function readMachine(entry: unknown, index: number, seen: Set<string>, issues: C
   }
 
   seen.add((label as string).toLowerCase())
+  // `whenBusy` is the executor's (D9): a runner is queued by GitHub, which no executor reschedules. The machine stays usable and the key stays in the reading
+  // (what is recorded is shown as it is), but it is said that nothing reads it, so that nobody counts on a reschedule that cannot happen
+  if (committed?.whenBusy !== undefined && via === 'runner') {
+    issues.push({
+      path: `${base}.commitment.whenBusy`,
+      issue: `${base}.commitment.whenBusy is set on a machine registered as a self-hosted runner, which GitHub queues and no executor reschedules: it is ignored.`,
+      remediation: `Remove whenBusy from ${base}.commitment in .saasfoundry.json, or drive the machine through an executor (sf ci machine join ${label as string} --as executor).`,
+      kind: 'state'
+    })
+  }
   return {
     label: label as string,
     platform: platform as CiPlatform,
@@ -460,6 +476,17 @@ function readCommitment(value: unknown, path: string, problems: CiConfigIssue[],
   if (value.protect !== undefined) {
     const protect = readProtect(value.protect, `${path}.protect`, unusable, issues)
     if (protect !== undefined) commitment.protect = protect
+  }
+  // #1423 (D9): what an executor does when the machine is busy. A value that does not hold drops the machine, as the others do: an executor must never read
+  // a machine as one that waits when its owner may have said that work goes elsewhere, or the other way round
+  if (value.whenBusy !== undefined) {
+    if ((CI_WHEN_BUSY as readonly unknown[]).includes(value.whenBusy)) commitment.whenBusy = value.whenBusy as CiWhenBusy
+    else
+      unusable(
+        `${path}.whenBusy`,
+        `${path}.whenBusy is ${shown(value.whenBusy)}, which is not ${CI_WHEN_BUSY.join(' or ')}`,
+        `Set ${path}.whenBusy to ${CI_WHEN_BUSY.join(' (the default) or ')} in .saasfoundry.json, or remove it (the executor then waits).`
+      )
   }
   return problems.length > before ? undefined : commitment
 }

@@ -105,6 +105,18 @@ function candidatesFor(kind: CiKind, refused: readonly PlacementConstraint[], co
   return [...(context.resources?.machines ?? []).map((machine) => machine.label), CI_RESOURCE_GITHUB]
 }
 
+/**
+ * The resources the hard constraints accept for a kind, in fallback order (#1423, D9): the machines the project declares, in the order declared, then GitHub,
+ * each one only when no constraint refuses it for this kind. **Never this computer**, as in `candidatesFor`: no rule moves work onto the computer the agents work
+ * on, so an executor that sends a job to "the next allowed resource" never sends it there. `sf ci placement --json` carries it as `kinds[].allowed`, and it is the
+ * whole of what an executor may choose from: a machine whose commitment says `whenBusy: next` hands its job to the first resource of this list, other than itself,
+ * that is free, and to nothing outside it. It is a list of what is accepted, not a decision: where a kind runs stays `kinds[].resource`.
+ */
+export function allowedResources(kind: CiKind, context: PlacementContext, constraints: readonly PlacementConstraint[] = CI_CONSTRAINTS): CiResourceId[] {
+  const candidates = [...(context.resources?.machines ?? []).map((machine) => machine.label), CI_RESOURCE_GITHUB]
+  return candidates.filter((candidate) => refusals(kind, candidate, context, constraints).length === 0)
+}
+
 function resolveKind(placed: PlacedKind, context: PlacementContext, constraints: readonly PlacementConstraint[]): PlacedKind {
   if (placed.resource === null) return placed
   const from = placed.resource
@@ -145,6 +157,10 @@ export interface CiPlacementReading {
    * Derived, never recorded.
    */
   forkPullRequests: PlacedKind | null
+  /** For each kind, the resources the constraints accept for it, in fallback order (`allowedResources`). It lists what an executor may choose from, never where the kind runs. */
+  allowed: Record<CiKind, CiResourceId[]>
+  /** The same for the pull requests from a fork (`forkPullRequests`): `null` when there is no fork row. */
+  forkPullRequestsAllowed: CiResourceId[] | null
   overflow: CiOverflow | null
   /**
    * Every value that does not hold, in `ci` itself (a key it never holds), `ci.resources`, `ci.needs`, `ci.policy`, `ci.placement` and `ci.overflow`, in
@@ -386,7 +402,9 @@ export function readCiPlacement(manifest: unknown, options: CiPlacementOptions =
   issues.push(...overflow.issues)
 
   const placement = Object.fromEntries(kinds.map((placed) => [placed.kind, placed.resource])) as Record<CiKind, CiResourceId | null>
-  return { source, resources, needs: needs.needs, policy, placement, kinds, forkPullRequests, overflow: overflow.overflow, issues }
+  const allowed = Object.fromEntries(CI_KINDS.map((kind) => [kind, allowedResources(kind, own, constraints)])) as Record<CiKind, CiResourceId[]>
+  const forkPullRequestsAllowed = forkPullRequests === null ? null : allowedResources('prReady', { ...facts, isForkPr: true }, constraints)
+  return { source, resources, needs: needs.needs, policy, placement, kinds, forkPullRequests, allowed, forkPullRequestsAllowed, overflow: overflow.overflow, issues }
 }
 
 /** What a placement change does to one kind. */

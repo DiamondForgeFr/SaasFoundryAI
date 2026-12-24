@@ -8,6 +8,7 @@ import inquirer from 'inquirer'
 import { recordQueueLimit } from '../harness/agent-support'
 import { renderCiRulesDocuments } from '../harness/ci-rules'
 import { resolveGitRoot } from '../harness/git-agent-scope'
+import { eventsCommand as runEvents, type EventsOptions } from '../ci/events'
 import { definitionsStatus, generateCiDefinitions, type GenerateOptions } from '../ci/generate'
 import { runMachineAnalysis, type MachineAnalyzeOptions } from '../ci/machine/analyze-run'
 import { runMachineCommit, type MachineCommitOptions } from '../ci/machine/commit'
@@ -42,7 +43,8 @@ import { usageReportCommand, type UsageReportOptions } from '../ci/usage-run'
  * prompt and a machine already recorded as shown. `sf ci machine join` (#1420) follows it too: `2` for a machine with no recorded commitment, a runner of a repository
  * that is public or whose visibility could not be read, a Mac or a Windows machine as a runner (#1423), and a join nobody validated. `sf ci machine verify` (#1423) follows it
  * as well: `2` when the limits are not in effect or no consent was given, `1` when the machine could not be read. The logic is in `src/ci/machine/` (`analyze-run.ts`, `commit.ts`,
- * `join.ts`, `verify-run.ts`, `store.ts`).
+ * `join.ts`, `verify-run.ts`, `store.ts`). `sf ci events` (#1423) tells what an executor recorded in its journal, and only reads: `0` for any reading (a journal that is not there
+ * included, which is a degradation and never an error), `1` for a machine the project does not declare, a `--since` or a `--limit` that does not hold, and no checkout or manifest.
  */
 
 export interface QueueRunCliOptions {
@@ -235,6 +237,14 @@ export async function reportCommand(options: UsageReportOptions = {}): Promise<v
   await usageReportCommand(await checkoutRoot(), options)
 }
 
+/**
+ * `sf ci events [--machine <label>] [--since <date>] [--limit <n>] [--json]`: what an executor recorded about the machines you lend, one event at a time, and what was
+ * done and what is left to do (#1423). Reads the journal of this clone and the manifest, never the network, and writes nothing.
+ */
+export async function eventsCommand(options: EventsOptions = {}): Promise<void> {
+  await runEvents(await checkoutRoot(), options)
+}
+
 const isInteractive = (): boolean => Boolean(process.stdin.isTTY && process.stdout.isTTY)
 const confirmWith = async (message: string): Promise<boolean> => (await inquirer.prompt([{ type: 'confirm', name: 'accepted', message, default: false }])).accepted === true
 
@@ -358,11 +368,15 @@ export function registerCiCommands(ci: Command): Command {
     .option('--no-low-priority', 'run the jobs at normal priority')
     .option('--max-load-per-core <n>', 'no job starts above this one-minute load average per core')
     .option('--protect <site>', 'a site the machine serves that the CI must not slow down, as blog:800 (label and response time in ms; repeat it)', collect)
+    .option(
+      '--when-busy <how>',
+      'what an executor does with a job when the machine is over a commitment: wait (the default) or next (the next resource the constraints accept for its kind); a runner has none'
+    )
     .option('--site-url <site=address>', 'the address of a protected site, as blog=<address>: kept in this clone only, never in the manifest (repeat it)', collect)
     .option('--terms-allow-ci', 'for a machine that looks like shared hosting: you checked that the terms of its host allow CI jobs (not recorded)')
     .option(
       '--clear <key>',
-      'remove a recorded value, shown in the change (max-cores, max-memory-gb, max-disk-gb, max-load-per-core, timezone, windows, protect or low-priority; repeat it); a value not given is kept, never dropped',
+      'remove a recorded value, shown in the change (max-cores, max-memory-gb, max-disk-gb, max-load-per-core, timezone, windows, protect, when-busy or low-priority; repeat it); a value not given is kept, never dropped',
       collect
     )
     .option('--yes', "Validate the machine shown, and write it (an agent passes it only on the developer's answer)")
@@ -408,6 +422,16 @@ export function registerCiCommands(ci: Command): Command {
     .option('--month [month]', 'the month as YYYY-MM, UTC (the current month, to date, without a value)')
     .option('--json', 'Output the versioned report')
     .action((options: UsageReportOptions) => runCiCli('sf ci report', () => reportCommand(options)))
+  ci.command('events')
+    .description(
+      'Tell what an executor recorded about the machines you lend (breaches, suspensions, protected-site incidents), what it did and what is left to do; reads the journal of this clone, never the network'
+    )
+    .allowExcessArguments(false)
+    .option('--machine <label>', 'only the events of this machine (a label declared in ci.resources.machines)')
+    .option('--since <date>', 'only the events from this day (UTC, as 2026-12-01) or instant (as 2026-12-01T08:00:00Z)')
+    .option('--limit <n>', 'the most recent events shown, a whole number from 1 to 500 (default 20)')
+    .option('--json', 'Output the versioned events')
+    .action((options: EventsOptions) => runCiCli('sf ci events', () => eventsCommand(options)))
   const queue = ci.command('queue').description('Keep the full test runs of delegated agents within the limit of the clone (#1330)')
   queue
     .command('run')

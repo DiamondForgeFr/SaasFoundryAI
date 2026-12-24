@@ -134,6 +134,13 @@ it ran would read it as the command breaking. It exits `1` when the command cann
 `--check` that is empty or longer than 500 characters. With `--json` that failure is still one JSON line, `{ "securityClassifyVersion": 1, "error": "<what is wrong>" }`, so a reader of the stream has
 the version of what it reads and tells it from an answer by its `error` key. It never exits `2`: it has no rule to refuse on, it only says what it can tell.
 
+`sf ci machine commit --when-busy` (#1423) follows the convention of `commit`: a value that is not `wait` or `next`, and `--when-busy` for a machine recorded as a self-hosted runner (only an executor
+reads it), exit `1`, and nothing is written.
+
+`sf ci events` (#1423) only reads the manifest and the journal of an executor in the Git directory of the clone. It exits `0` for any reading, a journal that is not there ("No executor has recorded
+anything here") or only partly readable included: that is a degradation and not an error. It exits `1` when it cannot be used as given: a `--machine` the project does not declare, a `--since` that is
+neither a day nor an instant with its zone, a `--limit` outside 1 to 500, or no Git checkout or no readable `.saasfoundry.json`. It never exits `2`: it asks nothing and refuses nothing on purpose.
+
 ## Rules for new CLIs
 
 1. **Prefer `2` for "the CLI said no on purpose"** — reserve `1` for actual errors. This lets agents recognise a rule refusal and try the remediation path (e.g. add `--bypass-srs <reason>`) without

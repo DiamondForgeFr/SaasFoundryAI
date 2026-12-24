@@ -83,6 +83,8 @@
       "Bash(sf ci placement --json*)",
       "Bash(sf ci resources list)",
       "Bash(sf ci resources list *)",
+      "Bash(sf ci events)",
+      "Bash(sf ci events *)",
       "Bash(sf security status)",
       "Bash(sf security status *)",
       "Bash(sf security scan status)",
