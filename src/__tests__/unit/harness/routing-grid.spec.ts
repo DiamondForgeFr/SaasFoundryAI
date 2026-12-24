@@ -2,6 +2,7 @@ import grid from '../../../harness/routing-grid.json'
 import {
   ROUTING_PROVIDERS,
   TASK_KINDS,
+  describeEvidence,
   getRoutingGrid,
   isRoutingProvider,
   listTierAssignments,
@@ -46,6 +47,75 @@ describe('shipped task-kind allocation grid (#930)', () => {
     expect(measured).toEqual(['bug-fix', 'multi-file-feature', 'planning', 'terminal-ci'])
   })
 
+  // FR-AEX-020 AC-2: Sonnet for small edits is the developer's decision, and the entry never passes for a measurement
+  it('says that the scoped-edit seed of Claude Code is the developer decision, against NFR-AEX-004, and not a measurement', () => {
+    const route = resolveRoute('scoped-edit', 'claude-code')
+    expect(route.candidate).toEqual({ id: 'anthropic/claude-code/sonnet/high', model: 'sonnet', effort: 'high' })
+    expect(route.evidence).toMatchObject({ status: 'developer-decision', score: null, costPerTaskUsd: null })
+    expect(route.evidence).not.toHaveProperty('measuredOn')
+    expect(route.evidence!.source).toContain('developer')
+    expect(route.evidence!.note).toContain('NFR-AEX-004')
+    expect(route.evidence!.note).toContain('until measured')
+    expect(describeEvidence(route.evidence!)).toMatch(/^developer decision, not measured: /)
+    // It is the only one: every other entry is measured or provisional
+    const decided = TASK_KINDS.flatMap((kind) =>
+      ROUTING_PROVIDERS.filter((provider) => resolveRoute(kind, provider).evidence!.status === 'developer-decision').map((provider) => `${kind}/${provider}`)
+    )
+    expect(decided).toEqual(['scoped-edit/claude-code'])
+  })
+
+  // FR-AEX-020 AC-3: every Claude Code effort waits for the replay bench, and a measured family keeps its measurement
+  it('marks every Claude Code effort provisional with a pointer to the bench, and keeps the measurements', () => {
+    for (const kind of TASK_KINDS) expect({ kind, effortProvisional: resolveRoute(kind, 'claude-code').evidence!.effortProvisional }).toEqual({ kind, effortProvisional: '#934' })
+    for (const kind of TASK_KINDS) for (const provider of ['codex', 'kimi'] as const) expect(resolveRoute(kind, provider).evidence).not.toHaveProperty('effortProvisional')
+    expect(resolveRoute('multi-file-feature', 'claude-code').evidence).toMatchObject({
+      status: 'measured',
+      score: 53.1,
+      costPerTaskUsd: '2.81',
+      measuredOn: 'claude-sonnet-5-5',
+      effortProvisional: '#934'
+    })
+  })
+
+  it('words the evidence of a route: a measurement, the bench, a proxy', () => {
+    const measured = resolveRoute('multi-file-feature', 'claude-code').evidence!
+    expect(describeEvidence(measured)).toBe('measured on claude-sonnet-5-5: CursorBench 4.0, score 53.1, $2.81 per task')
+    expect(describeEvidence({ ...measured, measuredBy: 'replay-bench' })).toBe('measured by the replay bench on claude-sonnet-5-5: CursorBench 4.0, score 53.1, $2.81 per task')
+    expect(describeEvidence(resolveRoute('prose', 'claude-code').evidence!)).toMatch(/^provisional: /)
+  })
+
+  it('accepts a bench measurement only as a measurement of a named version, whose effort is no longer provisional', () => {
+    const withEvidence = (change: (evidence: Fixture) => void): Fixture => {
+      const data = clone()
+      change(data.kinds['bug-fix'].evidence['claude-code'])
+      return data
+    }
+    const benched = (evidence: Fixture) => {
+      evidence.measuredBy = 'replay-bench'
+      delete evidence.effortProvisional
+    }
+    expect(() => validateRoutingGrid(withEvidence(benched))).not.toThrow()
+    expect(() => validateRoutingGrid(withEvidence((evidence) => (evidence.measuredBy = 'replay-bench')))).toThrow(/no longer provisional/)
+    expect(() => validateRoutingGrid(withEvidence((evidence) => (benched(evidence), (evidence.measuredBy = 'a note about the bench'))))).toThrow(/measuredBy/)
+    expect(() => validateRoutingGrid(withEvidence((evidence) => (benched(evidence), delete evidence.measuredOn)))).toThrow(/measuredBy/)
+    expect(() =>
+      validateRoutingGrid(withEvidence((evidence) => (benched(evidence), Object.assign(evidence, { status: 'provisional', score: null, costPerTaskUsd: null }), delete evidence.measuredOn)))
+    ).toThrow(/measuredBy/)
+    for (const reference of ['934', '#', 'the bench', 934]) expect(() => validateRoutingGrid(withEvidence((evidence) => (evidence.effortProvisional = reference)))).toThrow(/effortProvisional/)
+  })
+
+  it('refuses a developer decision that claims a score, a cost or a measured version', () => {
+    const decision = (change: (evidence: Fixture) => void): Fixture => {
+      const data = clone()
+      change(data.kinds['scoped-edit'].evidence['claude-code'])
+      return data
+    }
+    expect(() => validateRoutingGrid(decision((evidence) => (evidence.score = 50)))).toThrow(/developer-decision entry has no score and no cost/)
+    expect(() => validateRoutingGrid(decision((evidence) => (evidence.costPerTaskUsd = '0.32')))).toThrow(/developer-decision entry has no score and no cost/)
+    expect(() => validateRoutingGrid(decision((evidence) => (evidence.measuredOn = 'claude-sonnet-5-5')))).toThrow(/measuredOn/)
+    expect(() => validateRoutingGrid(decision((evidence) => (evidence.status = 'guessed')))).toThrow(/status must be one of/)
+  })
+
   it('seeds the benchmark-backed candidates and never Haiku for terminal work', () => {
     expect(resolveRoute('bug-fix', 'claude-code').candidate).toEqual({ id: 'anthropic/claude-code/opus/medium', model: 'opus', effort: 'medium' })
     expect(resolveRoute('multi-file-feature', 'claude-code').candidate.model).toBe('sonnet')
@@ -59,7 +129,7 @@ describe('shipped task-kind allocation grid (#930)', () => {
     it('names opus, sonnet or haiku for every tier, and no catalogued version', () => {
       expect(Object.entries(grid.tiers).map(([tier, candidates]) => [tier, candidates['claude-code'].model, candidates['claude-code'].effort])).toEqual([
         ['light', 'haiku', 'medium'],
-        ['edit', 'haiku', 'high'],
+        ['edit', 'sonnet', 'high'],
         ['build', 'sonnet', 'xhigh'],
         ['fix', 'opus', 'medium'],
         ['plan', 'opus', 'high'],

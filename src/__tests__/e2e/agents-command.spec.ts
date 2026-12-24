@@ -5,6 +5,7 @@ import { join, resolve } from 'path'
 
 import { GENERATED_INSTRUCTIONS } from '../../harness/agent-instructions'
 import { CLAUDE_CAPTURE_COMMAND, CODEX_CAPTURE_COMMAND } from '../../harness/delegation-hooks'
+import { hashFileContent } from '../../utils'
 
 const ROOT = resolve(__dirname, '../../..')
 
@@ -86,6 +87,26 @@ describe('compiled sf agents commands', () => {
     expect(JSON.parse(refreshed.stdout).report.written).not.toEqual(expect.arrayContaining(['.claude/settings.json', '.codex/hooks.json']))
     expect(await readFile(settingsPath, 'utf8')).toBe(settingsText)
     expect(await readFile(join(project, '.codex/hooks.json'), 'utf8')).toBe(codexText)
+  })
+
+  // #1520, FR-AEX-020 AC-5: a project harnessed before the change gets Sonnet for small edits from `sf agents refresh`
+  it('brings the edit tier agent that still names haiku to sonnet on a refresh', async () => {
+    expect(run('enable', 'claude-code', '--scope', 'shared').status).toBe(0)
+    const editPath = join(project, '.claude/agents/sf-edit.md')
+    const current = await readFile(editPath, 'utf8')
+    expect(current).toContain('model: sonnet\neffort: high\n')
+    // What a CLI before #1520 deposited, with the baseline it recorded for it: an untouched file of an earlier release
+    const old = current.replace('the version of the sonnet family', 'the version of the haiku family').replace('model: sonnet\n', 'model: haiku\n')
+    const manifestPath = join(project, '.saasfoundry.json')
+    const manifest = JSON.parse(await readFile(manifestPath, 'utf8'))
+    manifest.fileHashes['.claude/agents/sf-edit.md'] = hashFileContent(old)
+    await writeFile(manifestPath, JSON.stringify(manifest, null, 2) + '\n')
+    await writeFile(editPath, old)
+
+    const refreshed = run('refresh', '--scope', 'shared', '--json')
+    expect(refreshed.status).toBe(0)
+    expect(JSON.parse(refreshed.stdout).report.conflicts).toEqual([])
+    expect(await readFile(editPath, 'utf8')).toBe(current)
   })
 
   it.each([

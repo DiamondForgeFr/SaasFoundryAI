@@ -6,8 +6,14 @@ import { excludedBy, resolveRoute, ROUTING_PROVIDERS, TASK_KINDS, type RoutingOv
 import { autoKindsFor, emptyLocalRouting, type LocalLadderEntry, type LocalRouting } from '../../../harness/routing-local'
 import { routeRetry, type RoutingState } from '../../../harness/routing-runtime'
 
-import { history, one, pending, runs, sequence, type RunSpec } from '../../helpers/ledger-runs'
+import { history, one as runOn, pending, runs as runsOn, sequence as sequenceOn, type RunSpec } from '../../helpers/ledger-runs'
 import { PINNED } from '../../helpers/pinned-grid'
+
+// `ALIASES` and `PINNED` name Haiku on the edit tier, as the grid did up to #1520: an edit run of these specs is a Haiku one unless it says otherwise.
+const onHaiku = (spec: RunSpec): RunSpec => (spec.tier === 'edit' ? { model: 'claude-haiku-5-5', ...spec } : spec)
+const one = (spec: RunSpec = {}) => runOn(onHaiku(spec))
+const runs = (count: number, spec: RunSpec = {}) => runsOn(count, onHaiku(spec))
+const sequence = (pattern: string, spec: RunSpec = {}) => sequenceOn(pattern, onHaiku(spec))
 
 /**
  * The shipped grid names the family of each Claude Code tier since #1516 (`ALIASES` below says it out loud, as a project's own tiers).

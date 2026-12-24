@@ -1,7 +1,7 @@
 {
   "gridVersion": 1,
   "updated": "2026-12-24",
-  "rule": "The cheapest candidate within 5 points of the best measured score at no more than half its cost per task (NFR-AEX-004), compared within one source. A Claude Code candidate names a family alias (opus, sonnet, haiku), which Claude Code resolves to a version of that family (normally the latest one, the session's own version when it is of the same family) and each measured entry says the version it was measured on; Codex and Kimi Code candidates name a model.",
+  "rule": "The cheapest candidate within 5 points of the best measured score at no more than half its cost per task (NFR-AEX-004), compared within one source. A Claude Code candidate names a family alias (opus, sonnet, haiku), which Claude Code resolves to a version of that family (normally the latest one, the session's own version when it is of the same family) and each measured entry says the version it was measured on; Codex and Kimi Code candidates name a model. The shipped Claude Code families follow the role of the kind (FR-AEX-020): planning and review think on opus; scoped-edit, multi-file-feature and tests execute on sonnet. A kind leaves the family of its role only on a measurement of the replay bench (#934); a seed the developer chose against the rule says developer-decision; every Claude Code effort is provisional until the bench measures it.",
   "tiers": {
     "light": {
       "claude-code": { "model": "haiku", "effort": "medium" },
@@ -9,7 +9,7 @@
       "kimi": { "model": "k3", "effort": "low" }
     },
     "edit": {
-      "claude-code": { "model": "haiku", "effort": "high" },
+      "claude-code": { "model": "sonnet", "effort": "high" },
       "codex": { "model": "gpt-6.1-sol", "effort": "medium" },
       "kimi": { "model": "k3", "effort": "high" }
     },
@@ -46,7 +46,8 @@
           "date": "2026-09-22",
           "score": null,
           "costPerTaskUsd": null,
-          "note": "Only Sonnet 5.5 max is measured (50.3), with no cost; read-only search is seeded on the cheapest tier until the replay bench (#934) measures it."
+          "note": "Only Sonnet 5.5 max is measured (50.3), with no cost; read-only search is seeded on the cheapest tier until the replay bench (#934) measures it.",
+          "effortProvisional": "#934"
         },
         "codex": {
           "status": "provisional",
@@ -73,13 +74,14 @@
       "excluded": [],
       "evidence": {
         "claude-code": {
-          "status": "provisional",
-          "source": "CursorBench 4.0",
-          "url": "https://cursor.com/cursorbench",
-          "date": "2026-10-07",
+          "status": "developer-decision",
+          "source": "The developer's decision: Sonnet executes (FR-AEX-020)",
+          "url": "https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1520",
+          "date": "2026-12-23",
           "score": null,
           "costPerTaskUsd": null,
-          "note": "No benchmark isolates small known-file edits; nearest proxy is Haiku 5.5 high on CursorBench (42.3, $0.32 per task) for larger tasks."
+          "note": "Sonnet goes against the cheapest-within-5-points rule (NFR-AEX-004) until measured. Nearest proxy of the former Haiku seed: Haiku 5.5 high on CursorBench (42.3, $0.32 per task), on larger tasks.",
+          "effortProvisional": "#934"
         },
         "codex": {
           "status": "provisional",
@@ -113,7 +115,8 @@
           "score": 54.6,
           "costPerTaskUsd": "0.80",
           "note": "Best and cheapest strong Claude row; nothing else reaches 49.6 for $0.40 or less (Haiku 5.5 max 46.4 at $1.33).",
-          "measuredOn": "claude-opus-5-5"
+          "measuredOn": "claude-opus-5-5",
+          "effortProvisional": "#934"
         },
         "codex": {
           "status": "measured",
@@ -150,7 +153,8 @@
           "score": 53.1,
           "costPerTaskUsd": "2.81",
           "note": "Best is Opus 5.5 max (57.8, $13.43); Sonnet 5.5 xhigh is the cheapest candidate within 5 points at half the cost.",
-          "measuredOn": "claude-sonnet-5-5"
+          "measuredOn": "claude-sonnet-5-5",
+          "effortProvisional": "#934"
         },
         "codex": {
           "status": "measured",
@@ -183,7 +187,8 @@
           "date": "2026-07-28",
           "score": null,
           "costPerTaskUsd": null,
-          "note": "No 5.5-generation Claude row and no cost; follows the multi-file seed."
+          "note": "No 5.5-generation Claude row and no cost; follows the multi-file seed.",
+          "effortProvisional": "#934"
         },
         "codex": {
           "status": "provisional",
@@ -216,7 +221,8 @@
           "date": "2026-10-09",
           "score": null,
           "costPerTaskUsd": null,
-          "note": "Code-review benchmarks rank products, not a model at an effort; seeded on the bug-fix tier."
+          "note": "Code-review benchmarks rank products, not a model at an effort; seeded on the bug-fix tier.",
+          "effortProvisional": "#934"
         },
         "codex": {
           "status": "provisional",
@@ -250,7 +256,8 @@
           "score": 54,
           "costPerTaskUsd": "1.82",
           "note": "General-reasoning proxy; within 5 points of Opus 5.5 max (58, $5.98) at under half its cost.",
-          "measuredOn": "claude-opus-5-5"
+          "measuredOn": "claude-opus-5-5",
+          "effortProvisional": "#934"
         },
         "codex": {
           "status": "measured",
@@ -287,7 +294,8 @@
           "score": 65.15,
           "costPerTaskUsd": "13.20",
           "note": "No candidate within 5 points at half the cost; xhigh because Anthropic's table puts it above max (66.4 vs 64.8). Haiku 5.5 scores 36.4.",
-          "measuredOn": "claude-opus-5-5"
+          "measuredOn": "claude-opus-5-5",
+          "effortProvisional": "#934"
         },
         "codex": {
           "status": "measured",
@@ -320,7 +328,8 @@
           "date": "2026-09-22",
           "score": null,
           "costPerTaskUsd": null,
-          "note": "No coding-prose benchmark; knowledge-work Elo only (Haiku 5.5 medium 1277, max 1620)."
+          "note": "No coding-prose benchmark; knowledge-work Elo only (Haiku 5.5 medium 1277, max 1620).",
+          "effortProvisional": "#934"
         },
         "codex": {
           "status": "provisional",

@@ -18,6 +18,8 @@ import { routingSummary } from '../../../status/render'
  * so the Claude Code routes, their tier agents and the exclusions moved. Nothing of Codex moved: its half of the file is the bytes it was.
  *
  * #1524 recorded it again on purpose: every tier agent of both hosts gained one instruction line, the one on a shared blocker. Nothing else moved.
+ * #1520 recorded it again for the same reason: the Claude Code `edit` tier went from haiku to sonnet (FR-AEX-020) and the Claude Code evidence
+ * entries gained `effortProvisional`. Codex did not move.
  */
 const GOLDEN = join(__dirname, 'fixtures', 'provider-capabilities', 'claude-code-and-codex.json')
 

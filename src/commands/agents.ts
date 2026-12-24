@@ -8,7 +8,19 @@ import { applyAgentAdoption, planAgentAdoption } from '../harness/agent-adoption
 import { collectAgentDiagnostics, type DiagnosticCheck } from '../harness/agent-diagnostics'
 import { readProjectRouting } from '../harness/project-routing'
 import { COMPLEXITIES, NATURES, type Complexity, type Nature } from '../harness/delegation-ledger'
-import { getRoutingGrid, isRoutingProvider, noRoutedAgentError, parseRoutingProvider, parseTaskKind, ROUTING_PROVIDERS, TASK_KINDS, tierRank, type RoutingProvider } from '../harness/routing-grid'
+import {
+  describeEvidence,
+  getRoutingGrid,
+  isRoutingProvider,
+  noRoutedAgentError,
+  parseRoutingProvider,
+  parseTaskKind,
+  ROUTING_PROVIDERS,
+  TASK_KINDS,
+  tierRank,
+  type RoutingProvider
+} from '../harness/routing-grid'
+import { describeReplaced } from '../harness/routing-adjust'
 import { issueRoutes, loadRoutingState, type IssuedRoute } from '../harness/routing-runtime'
 import { aliasAdvice, aliasSpecs, aliasStatus, readAliasPool, type AliasAdvice, type AliasPool } from '../harness/kimi-alias-pool'
 import { resolveRouteFacts, type RouteFacts } from '../harness/ticket-labels'
@@ -110,23 +122,25 @@ async function routeTask(options: AgentCommandOptions): Promise<void> {
     process.stdout.write(`Ticket #${ticket}: ${recorded.join(', ')}.\n`)
   }
   for (const route of routes) {
+    // A move made while its tiers ran other candidates says so: its failures are not those of the candidate there now.
+    const replaced = route.adjustment?.replaced ? ` (${describeReplaced(route.adjustment.replaced)}; sf agents routing reset ${route.kind} undoes the move)` : ''
     const evidence = route.retry
       ? `retry of ${route.retry.of} on the tier above ${route.retry.from}, never a trial`
       : route.trial
         ? `${route.effectiveTier && tierRank(route.tier) > tierRank(route.effectiveTier) ? 'trial of a new stronger candidate above' : 'trial of the tier below'} ${route.effectiveTier}, a bounded sample of the kind's runs: record its outcome`
         : route.adjustment
-          ? `${route.adjustment.action} from ${route.adjustment.from} on ${route.adjustment.at.slice(0, 10)} — ${route.adjustment.rule}`
+          ? `${route.adjustment.action} from ${route.adjustment.from} on ${route.adjustment.at.slice(0, 10)} — ${route.adjustment.rule}${replaced}`
           : route.evidence
-            ? route.evidence.status === 'measured'
-              ? `measured${route.evidence.measuredOn ? ` on ${route.evidence.measuredOn}` : ''}: ${route.evidence.source}, score ${route.evidence.score}, $${route.evidence.costPerTaskUsd} per task`
-              : `provisional: ${route.evidence.note}`
+            ? describeEvidence(route.evidence)
             : 'project choice, no shipped evidence'
     const label = route.trial ? `${route.source}, trial` : route.source
     const id = route.routeId ? ` route=${route.routeId}` : ''
     const alias = route.alias ? `, alias ${route.alias}` : ''
     // A family alias (`opus`) is the version of the family the host resolves: the version the last run of a tier that names it ran on is said when this clone's ledger knows one (#1516).
     const ran = route.lastVersion ? ` (last run on ${route.lastVersion})` : ''
-    process.stdout.write(`${route.kind} → ${route.tier} (${label}) ${route.provider}: ${route.candidate.model}${ran}, effort ${route.candidate.effort}${alias} — ${evidence}${id}\n`)
+    // The effort of a shipped Claude Code candidate waits for the replay bench, whatever the family's evidence says (FR-AEX-020).
+    const effort = route.evidence?.effortProvisional ? `${route.candidate.effort} (provisional, bench ${route.evidence.effortProvisional})` : route.candidate.effort
+    process.stdout.write(`${route.kind} → ${route.tier} (${label}) ${route.provider}: ${route.candidate.model}${ran}, effort ${effort}${alias} — ${evidence}${id}\n`)
     if (route.excluded)
       process.stderr.write(`Warning: ${route.provider} ${route.candidate.model} (${route.candidate.effort}) is on the exclusion list for ${route.kind}: public scores collapse there.\n`)
   }

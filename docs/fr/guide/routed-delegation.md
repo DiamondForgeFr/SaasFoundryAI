@@ -16,7 +16,7 @@ Chaque tâche déléguée a un type. La grille livrée associe chaque type à un
 | -------------------- | ---------- | ----------------------------- | ------------------------------------------------- |
 | `exploration`        | `light`    | `sf-light`                    | `haiku`, effort medium                            |
 | `prose`              | `light`    | `sf-light`                    | `haiku`, effort medium                            |
-| `scoped-edit`        | `edit`     | `sf-edit`                     | `haiku`, effort high                              |
+| `scoped-edit`        | `edit`     | `sf-edit`                     | `sonnet`, effort high                             |
 | `multi-file-feature` | `build`    | `sf-build`                    | `sonnet`, effort xhigh                            |
 | `tests`              | `build`    | `sf-build`                    | `sonnet`, effort xhigh                            |
 | `bug-fix`            | `fix`      | `sf-fix`                      | `opus`, effort medium                             |
@@ -31,6 +31,12 @@ mesurer chaque version à part (voir [Ajustement borné](#ajustement-borne)), et
 d'une version plus récente. Ce que l'alias donne, sur l'API d'Anthropic et chez les fournisseurs cloud, et les réglages qui le changent, se trouvent dans
 [`sf agents`](/fr/cli/sf-agents#claude-code-un-alias-de-famille-jamais-une-version). Les candidats de Codex et de Kimi Code sont des modèles et restent fixés.
 
+**Opus réfléchit, Sonnet exécute.** La famille Claude Code d'un type de tâche suit son rôle : `planning` et `review` tournent sur `opus`, et `scoped-edit`, `multi-file-feature` et `tests` sur
+`sonnet`. `bug-fix` et `terminal-ci` restent sur `opus`, `exploration` et `prose` sur `haiku`, tant que rien n'est décidé. Sonnet pour les petites modifications est une décision et non une mesure : il
+va contre la règle de la grille (le candidat le moins cher à moins de 5 points du meilleur score mesuré) tant que le banc de rejeu ne l'a pas mesuré, et la route le dit
+(`developer decision, not measured`). Chaque effort Claude Code est provisoire pour la même raison, et la route dit `(provisional, bench #934)` à côté de lui ; un score mesuré reste avec son entrée.
+Dans la grille livrée, un type de tâche ne quitte la famille de son rôle que sur une mesure du banc de rejeu.
+
 Le tableau reflète la grille livrée avec cette version. La grille est versionnée et peut évoluer : demandez au CLI la réponse courante :
 
 ```bash
@@ -40,7 +46,7 @@ sf agents route --task scoped-edit --json
 
 Chaque réponse nomme le palier, le candidat sous la forme `fournisseur/runtime/modèle/effort`, et sa source : `shipped` pour la grille, `project` pour une surcharge du fichier `.saasfoundry.json`, ou
 `auto` pour un déplacement que l'ajustement a fait dans ce clone (voir [Ajustement borné](#ajustement-borne)). Une entrée livrée indique si elle est `measured` (un benchmark public avec un score et un
-coût par tâche) ou `provisional` (le proxy le plus proche, sans score encore).
+coût par tâche), `provisional` (le proxy le plus proche, sans score encore) ou une décision du développeur (une graine choisie contre la règle de la grille, pas encore mesurée).
 
 Un projet peut modifier la grille dans `modules.harness.routing` : `kinds` déplace un type de tâche vers un autre palier, et `tiers` change le candidat d'un palier pour un agent. Le schéma du
 manifeste valide les deux, et une surcharge invalide fait échouer la commande au lieu d'utiliser silencieusement la grille. La syntaxe complète est dans
@@ -225,6 +231,10 @@ La grille est un a priori. Les exécutions du projet la corrigent, dans des born
   version en service de temps en temps et chaque changement ouvre une nouvelle fenêtre : une version qui échoue souvent dans un tel mélange peut ne jamais être traitée, et le type reste le plus
   souvent en maintien ; le rapport montre les deux versions avec leurs échecs. Et les échecs d'une version antérieurs à son départ ne comptent pas quand elle revient. Un palier qui fixe un modèle
   n'est pas concerné. Passer un palier d'un modèle fixé à sa famille ne change rien : les exécutions déjà enregistrées restent celles de cette version, aucun essai ni aucune adoption n'en résulte.
+
+La répartition des rôles ci-dessus est celle de la grille livrée. L'ajustement travaille toujours sur les résultats de ce clone : il peut donc essayer Haiku sur une petite modification, ou Sonnet sur
+une revue, dans la même part et selon les mêmes règles. Lorsqu'une release donne un autre candidat à un palier (Sonnet a remplacé Haiku sur le palier `edit`), un déplacement fait sur l'ancien reste :
+`sf agents route` et le rapport disent ce que ce palier faisait tourner alors et fait tourner maintenant, et `sf agents routing reset <kind>` annule le déplacement.
 
 Un déplacement reste local au clone et n'est jamais commité. Deux commandes agissent dessus :
 

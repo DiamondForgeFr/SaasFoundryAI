@@ -476,7 +476,7 @@ describe('a candidate that is new on the ladder (Examine finding 11)', () => {
 
   it('accepts a new cheaper candidate once the expected-cost rule moves a kind onto it', () => {
     const base = known()
-    const entry: LocalLadderEntry = { candidate: 'claude-haiku-5-5/high', since: '2026-10-15T00:00:00.000Z', status: 'new' }
+    const entry: LocalLadderEntry = { candidate: 'claude-sonnet-5-5/high', since: '2026-10-15T00:00:00.000Z', status: 'new' }
     const local: LocalRouting = { ...base, ladders: { ...base.ladders, 'claude-code': { ...base.ladders['claude-code'], edit: entry } } }
     const all = history(runs(10, { tier: 'build', cost: '2.00000000' }), runs(8, { tier: 'edit', trial: true, cost: '0.30000000' }))
     const outcome = adjustRouting(context(all, { local }))
@@ -492,7 +492,7 @@ describe('the bounded trial of the cheaper tier (#1035, AC-5)', () => {
       tier: 'edit',
       effectiveTier: 'build',
       direction: 'down',
-      candidate: { model: 'haiku', effort: 'high' }
+      candidate: { model: 'sonnet', effort: 'high' }
     })
   })
 

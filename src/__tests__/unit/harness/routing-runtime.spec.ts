@@ -16,7 +16,7 @@ const T0 = Date.parse('2026-10-01T08:00:00.000Z')
 const NOW = new Date('2026-10-20T08:00:00.000Z')
 
 const TIER: Record<string, { model: string; effort: string }> = {
-  edit: { model: 'claude-haiku-5-5', effort: 'high' },
+  edit: { model: 'claude-sonnet-5-5', effort: 'high' },
   build: { model: 'claude-sonnet-5-5', effort: 'xhigh' },
   fix: { model: 'claude-opus-5-5', effort: 'medium' }
 }
@@ -419,7 +419,7 @@ describe('the routing at work in a clone (#1035)', () => {
         trial: true,
         effectiveTier: 'build',
         source: 'shipped',
-        candidate: { model: 'haiku', effort: 'high' }
+        candidate: { model: 'sonnet', effort: 'high' }
       })
       expect(routeKind(state, 'multi-file-feature', 'claude-code', { now: NOW, trial: false })).toMatchObject({ tier: 'build', trial: false, effectiveTier: null })
       expect(routeKind(state, 'tests', 'claude-code', { now: NOW })).toMatchObject({ trial: false })

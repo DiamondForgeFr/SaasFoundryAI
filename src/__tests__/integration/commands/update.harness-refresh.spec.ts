@@ -427,6 +427,48 @@ describe('updateCommand — harness deposits refresh (FLOW 1b)', () => {
     })
   })
 
+  // #1520, FR-AEX-020 AC-5: the new allocation reaches a project as the same file at the same path with another text, so no migration
+  describe('a project whose edit tier agent still names haiku (#1520)', () => {
+    const editPath = '.claude/agents/sf-edit.md'
+    /** What a CLI before #1520 deposited for the edit tier: haiku in `model:` and in the description. */
+    const asHaiku = (content: string) =>
+      content.replace('the version of the sonnet family that Claude Code resolves', 'the version of the haiku family that Claude Code resolves').replace('model: sonnet\n', 'model: haiku\n')
+    const read = (path: string) => readFile(join(projectDir, path), 'utf8')
+    /** A project on that file, with `extra` added by the team since it was deposited. */
+    async function onHaiku(extra: string): Promise<{ current: string; old: string; onDisk: string }> {
+      const hashes = await installTrackedHarness()
+      const current = await read(editPath)
+      expect(current).toContain('model: sonnet\neffort: high\n')
+      const old = asHaiku(current)
+      expect(old).toContain('model: haiku\neffort: high\n')
+      await writeFile(join(projectDir, editPath), old + extra)
+      hashes[editPath] = hashFileContent(old)
+      await writeManifest({ modules: { harness: { version: harnessInstallerMeta.currentVersion, managed: true, agents: ['claude-code'] } }, workflow: { tool: 'none' }, fileHashes: hashes })
+      return { current, old, onDisk: old + extra }
+    }
+
+    it('rewrites the untouched file with sonnet, without a module migration', async () => {
+      const { current } = await onHaiku('')
+
+      await updateCommand({ nonInteractive: true })
+
+      expect(await read(editPath)).toBe(current)
+      const manifest = await readManifest()
+      expect(manifest.fileHashes[editPath]).toBe(hashFileContent(current))
+      expect(manifest.modules.harness).toEqual({ version: harnessInstallerMeta.currentVersion, managed: true, agents: ['claude-code'] })
+    })
+
+    it('keeps an edited file and puts the sonnet one beside it', async () => {
+      const { current, old, onDisk } = await onHaiku('\nOur own rule: ask before touching the billing module.\n')
+
+      await updateCommand({ nonInteractive: true })
+
+      expect(await read(editPath)).toBe(onDisk)
+      expect(await read(`${editPath}.saasfoundry.new`)).toBe(current)
+      expect((await readManifest()).fileHashes[editPath]).toBe(hashFileContent(old))
+    })
+  })
+
   // FR-MAH-022 — `sf update` refreshes the tier agents of every declared host, Kimi Code included, with their baselines in the manifest
   it('writes the Kimi Code tier agents of a harness that declares kimi, and tracks their baselines', async () => {
     const hashes = await installTrackedHarness()

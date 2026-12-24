@@ -379,6 +379,29 @@ export function isNewCandidate(local: LocalRouting, provider: RoutingProvider, t
   return now.getTime() - Date.parse(entry.since) < NEW_CANDIDATE_DAYS * DAY_MS
 }
 
+/** A tier of a recorded move that runs another candidate now than when the move was made. */
+export interface ReplacedCandidate {
+  tier: string
+  was: string
+  now: string
+}
+
+/**
+ * The tiers of a move that no longer run what they ran when it was made, after a grid change or a project change (FR-AEX-020): the move stays,
+ * and the failures or successes behind it are not those of the candidate there now, so whoever reads it is told. A tier that now names the
+ * family of the version it pinned runs the same candidate. Empty when nothing was replaced, or when the move recorded no candidate to compare.
+ */
+export function replacedCandidates(entry: LocalAdjustment, provider: RoutingProvider, shared: RoutingOverrides | undefined): ReplacedCandidate[] {
+  return [entry.evidence.from, entry.evidence.to].flatMap((side) => {
+    if (typeof side?.tier !== 'string' || typeof side.candidate !== 'string') return []
+    const current = resolveTierCandidate(side.tier, provider, shared)
+    return current && !sameLadderCandidate(side.candidate, current) ? [{ tier: side.tier, was: side.candidate, now: candidateId(current) }] : []
+  })
+}
+
+/** `edit ran claude-haiku-5-5/high then and runs sonnet/high now`, for each tier of a move that was given another candidate. */
+export const describeReplaced = (replaced: readonly ReplacedCandidate[]): string => replaced.map((entry) => `${entry.tier} ran ${entry.was} then and runs ${entry.now} now`).join(', ')
+
 type Comparison = 'cheaper' | 'tie-faster' | 'tie-not-faster' | 'costs-more' | 'unknown'
 
 /** The candidate against the incumbent on expected feature cost; inside the band, the faster p95 wins. */

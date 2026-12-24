@@ -13,7 +13,7 @@ export const T0 = Date.parse('2026-10-01T08:00:00.000Z')
  */
 export const TIERS = {
   light: { tier: 'light', model: 'claude-haiku-5-5', effort: 'medium' },
-  edit: { tier: 'edit', model: 'claude-haiku-5-5', effort: 'high' },
+  edit: { tier: 'edit', model: 'claude-sonnet-5-5', effort: 'high' },
   build: { tier: 'build', model: 'claude-sonnet-5-5', effort: 'xhigh' },
   fix: { tier: 'fix', model: 'claude-opus-5-5', effort: 'medium' },
   plan: { tier: 'plan', model: 'claude-opus-5-5', effort: 'high' },
