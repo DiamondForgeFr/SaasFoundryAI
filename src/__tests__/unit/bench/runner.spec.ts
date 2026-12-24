@@ -5,10 +5,12 @@ import { join } from 'node:path'
 import { createClaudeAdapter } from '../../../../tests/bench/adapters/claude'
 import type { ProviderAdapter } from '../../../../tests/bench/adapters/types'
 import { parseCandidates } from '../../../../tests/bench/cli'
+import { guaranteedTasks } from '../../../../tests/bench/estimate'
 import type { LeakReport } from '../../../../tests/bench/leak'
 import { readLedger } from '../../../../tests/bench/ledger'
 import { acquireLock, AnotherBenchRunning, Lifetime, LOCK_FILE } from '../../../../tests/bench/lifetime'
-import { planRuns, runBench, type BenchPlan, type BenchResult } from '../../../../tests/bench/runner'
+import { NO_PROBE_FOR_SPECS_ONLY } from '../../../../tests/bench/probe'
+import { planRuns, runBench, type BenchPlan, type BenchResult, type RunnerOptions } from '../../../../tests/bench/runner'
 import { SandboxUnavailableError } from '../../../../tests/bench/sandbox'
 import { seatbeltRunner, type ToolRunner } from '../../../../tests/bench/tool'
 import { CHECKOUT_NODE_MODULES, makeMiniRepository, makeStub, REAL_JEST, specToolRunner, type MiniRepository, type Stub } from '../../helpers/bench-fixtures'
@@ -17,7 +19,7 @@ import { CHECKOUT_NODE_MODULES, makeMiniRepository, makeStub, REAL_JEST, specToo
 
 const HAIKU = 'claude-haiku-5-5'
 const SONNET = 'claude-sonnet-5-6'
-const NO_LEAKS: LeakReport = { blocking: [], hidden: [], unsearched: [], searched: [], withoutMarkers: [] }
+const NO_LEAKS: LeakReport = { blocking: [], hidden: [], denied: [], unsearched: [], searched: [], withoutMarkers: [] }
 
 describe('a bench run against a stub binary', () => {
   let scratch: string
@@ -39,7 +41,8 @@ describe('a bench run against a stub binary', () => {
 
   /** The adapter of a real run, with the machine's sandbox out of the question: the stub needs none. */
   const adapterFor = (stub: Stub): ProviderAdapter => {
-    const adapter = createClaudeAdapter({ claudeBin: stub.bin, ambient: { PATH: process.env.PATH, HOME: join(scratch, 'home') }, managedSettingsDirectories: [] })
+    // The scratch folder is in the temporary folder, which a real run denies: the specs have none to deny, their workspaces are made there.
+    const adapter = createClaudeAdapter({ claudeBin: stub.bin, ambient: { PATH: process.env.PATH, HOME: join(scratch, 'home') }, managedSettingsDirectories: [], deniedRoots: [] })
     return { ...adapter, preflight: async () => ({ ok: true, problems: [], proofs: [], cliVersion: '2.1.357' }) }
   }
 
@@ -55,6 +58,9 @@ describe('a bench run against a stub binary', () => {
     sandboxCheck?: () => Promise<string[]>
     leakCheck?: () => Promise<LeakReport>
     signal?: AbortSignal
+    /** The probe that starts a real bench. The specs of the other behaviours run without it; its own specs are in probe.spec.ts. */
+    probe?: RunnerOptions['probe']
+    workspaceParent?: string
   }
 
   const bench = async (spec: string, options: BenchOptions): Promise<{ result: BenchResult; stub: Stub; directory: string; lifetime: Lifetime }> => {
@@ -82,10 +88,26 @@ describe('a bench run against a stub binary', () => {
       sandboxCheck: options.sandboxCheck ?? (async () => []),
       leakCheck: options.leakCheck ?? (async () => NO_LEAKS),
       handleSignals: false,
-      signal: options.signal
+      signal: options.signal,
+      probe: options.probe ?? NO_PROBE_FOR_SPECS_ONLY,
+      workspaceParent: options.workspaceParent ?? join(scratch, 'workspaces')
     })
     return { result, stub, directory, lifetime: new Lifetime(lifetimeDirectory) }
   }
+
+  it('stops where `plan` says the budget is sure to pay: the guarantee is the gate of the runner replayed with every run at its cap', async () => {
+    const spec = `${SONNET}@high:0.50,${HAIKU}@high:0.30`
+    const costs = scenario({ byModel: { [HAIKU]: { cost: 0.3, applyFor: [] }, [SONNET]: { cost: 0.5 } } })
+    for (const budget of ['1.2', '1.5', '3']) {
+      const promised = guaranteedTasks({ candidates: parseCandidates(spec, '0.50'), tasks: 2, budget })
+      const { result } = await bench(spec, { budget, scenario: costs })
+      const made = result.records.filter((record) => !record.status.startsWith('skipped'))
+      expect({ budget, made: made.length }).toEqual({ budget, made: promised.completeTasks * 2 + promised.partialRuns })
+      // What was made is whole rows, in the order of the plan, and the last row is the only one that can be partial.
+      expect(made.map((record) => record.ticket)).toEqual([1, 1, 2, 2].slice(0, made.length))
+    }
+    expect(guaranteedTasks({ candidates: parseCandidates(spec, '0.50'), tasks: 2, budget: '1.5' })).toMatchObject({ completeTasks: 1, partialRuns: 1, holdsAll: false })
+  })
 
   it('plans one task on every candidate before the next task', () => {
     const plan = { tasks: mini.tasks, candidates: parseCandidates(`${HAIKU}@high,${SONNET}@high`, '1') }

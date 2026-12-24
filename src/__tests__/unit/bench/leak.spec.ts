@@ -57,7 +57,39 @@ describe('searching the places a model can read', () => {
     expect(report.blocking).toEqual([])
     expect(report.hidden).toHaveLength(1)
     expect(hasLeak(report)).toBe(false)
-    expect(describeLeaks(report).join('\n')).toContain('hidden from the model by its read block, not blocking')
+    expect(describeLeaks(report).join('\n')).toContain('hidden from the model (its read block or a folder the run denies), not blocking')
+  })
+
+  it('does not search a tree the run denies to the model, however many copies it holds, and says it was left out', async () => {
+    for (let index = 1; index <= 40; index += 1) writeFileSync(join(readable, `copy-${index}.md`), 'const summaryLine = formatSummary(options)\n')
+    const report = await scanForLeaks({ roots: [{ path: readable, scope: 'tree' }], markers, denied: [readable], hidden: [hidden] })
+    expect(report).toMatchObject({ blocking: [], hidden: [], denied: [readable], searched: [], unsearched: [] })
+    expect(hasLeak(report)).toBe(false)
+    expect(describeLeaks(report).join('\n')).toContain(`not searched, the run denies the model every read there: ${readable}`)
+  })
+
+  it('still searches a package folder the run denies (it is one folder) and reports a copy in it as hidden, not blocking', async () => {
+    const copy = join(readable, 'lib/node_modules/saasfoundryai-cli/dist/new.summary.js')
+    writeFileSync(copy, 'const summaryLine = formatSummary(options)\n')
+    const report = await scanForLeaks({ roots: [{ path: join(readable, 'lib/node_modules'), scope: 'package' }], markers, denied: [join(readable, 'lib/node_modules')] })
+    expect(report.blocking).toEqual([])
+    expect(report.hidden.map((hit) => hit.path)).toEqual([copy])
+    expect(hasLeak(report)).toBe(false)
+  })
+
+  it('searches what the run leaves readable: the same tree with nothing denied stops the bench', async () => {
+    writeFileSync(join(readable, 'copy.md'), 'const summaryLine = formatSummary(options)\n')
+    const report = await scanForLeaks({ roots: [{ path: readable, scope: 'tree' }], markers, denied: [], hidden: [hidden] })
+    expect(report.blocking).toHaveLength(1)
+    expect(hasLeak(report)).toBe(true)
+  })
+
+  it('searches the node_modules cloned into the workspace even when the run denies the folder it comes from', async () => {
+    const clone = join(readable, 'checkout/node_modules')
+    mkdirSync(join(clone, 'saasfoundryai-cli'), { recursive: true })
+    writeFileSync(join(clone, 'saasfoundryai-cli/index.js'), 'const summaryLine = formatSummary(options)\n')
+    const report = await scanForLeaks({ roots: [{ path: clone, scope: 'package', alwaysReadable: true }], markers, denied: [readable] })
+    expect(report.blocking).toHaveLength(1)
   })
 
   it('lists the first twelve files that hold a fix and counts the rest, so that a machine full of old copies is not a wall of text', async () => {
@@ -96,6 +128,15 @@ describe('the places the model can and cannot read', () => {
     expect(isHidden(`${homedir()}/.npm/_cacache/index`)).toBe(true)
     expect(isHidden('/usr/local/lib/node_modules/saasfoundryai-cli/x.js')).toBe(false)
     expect(isHidden('/private/tmp/some-transcript.jsonl')).toBe(false)
+  })
+
+  it('hides what the run denies by name, the temporary folders and the global package folders among them', () => {
+    const denied = ['/private/tmp', '/usr/local/lib/node_modules', '/Users/dev/.nvm/versions/node/*/lib/node_modules']
+    const roots = hiddenRoots('/Users/dev', denied)
+    expect(isHidden('/private/tmp/claude-501/s/abc/scratchpad/notes.md', roots)).toBe(true)
+    expect(isHidden('/usr/local/lib/node_modules/saasfoundryai-cli/x.js', roots)).toBe(true)
+    expect(isHidden('/Users/dev/.nvm/versions/node/v24.1.0/lib/node_modules/saasfoundryai-cli/x.js', roots)).toBe(true)
+    expect(isHidden('/opt/somewhere/else.js', roots)).toBe(false)
   })
 
   it('searches the global package folders, the temporary folders and the node_modules a workspace is cloned from', () => {

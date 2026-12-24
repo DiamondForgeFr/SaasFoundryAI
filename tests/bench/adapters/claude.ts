@@ -1,12 +1,14 @@
 import { execFile } from 'node:child_process'
 import { existsSync, realpathSync } from 'node:fs'
 import { access, mkdir } from 'node:fs/promises'
-import { homedir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { delimiter, dirname, join } from 'node:path'
 import { promisify } from 'node:util'
 
 import { startSupervisedProcess } from '../../docker/lifecycle/process'
 import { LifecycleRuntimeError } from '../../docker/lifecycle/types'
+import { deniedRoots as deniedRootsOf, reopenedPaths } from '../confinement'
+import { benchHome } from '../lifetime'
 import { redactTranscript } from '../redact'
 import type { ModelUsageRow, PreflightReport, ProviderAdapter, ProviderRunOutcome, ProviderRunRequest } from './types'
 import { checkInit, compareVersions, isHookEvent, isInit, isResult, splitModels, StreamReader, summariseResult, type InitExpectation, type StreamMessage } from './claude-stream'
@@ -81,6 +83,8 @@ export interface ClaudeAdapterOptions {
   home?: string
   /** Where an administrator's file-based policy would be. The specs point it at a temporary folder. */
   managedSettingsDirectories?: string[]
+  /** Specs only: the folders the run denies. Defaults to the policy of confinement.ts, which `cli.ts` never overrides. */
+  deniedRoots?: string[]
 }
 
 const DEFAULT_MANAGED_DIRECTORIES: Record<string, string> = { darwin: '/Library/Application Support/ClaudeCode', linux: '/etc/claude-code' }
@@ -172,12 +176,20 @@ export interface SettingsInput {
   /** The folders of the repository the model must not read: its checkout, its `.git`, the checkout every worktree hangs from. */
   protectedPaths: string[]
   /**
-   * The `node` binary, as a real path, and nothing around it. A sandboxed command re-opens ONLY this file: the folder that holds
-   * it also holds `lib/node_modules`, where a global install of this very CLI carries the fixes of the corpus.
+   * The folders outside the repository that the run denies to the shell AND to `Read`, `Grep` and `Glob`: every temporary folder (the
+   * user's own included), the global package folders, the caches of the package managers, the folders of the container runtimes
+   * (see confinement.ts). The workspace of the run is in none of them: a deny cannot be narrowed for the file tools.
    */
-  nodeBinary: string
+  deniedRoots: string[]
+  /**
+   * What the shell may read inside a denied folder, one path at a time (`reopenedPaths`): the `node` binary as a real path and nothing
+   * around it (the folder that holds it also holds `lib/node_modules`, where a global install of this very CLI carries the fixes).
+   */
+  reopened: string[]
   /** The developer's home: the credential files below it are denied by name. */
   home: string
+  /** The run's own temporary folder: an additional directory, so that it is readable and writable whatever the home block says. */
+  runTmp?: string
 }
 
 /**
@@ -197,9 +209,10 @@ export function buildClaudeSettings(input: SettingsInput): Record<string, unknow
         'Artifact',
         'mcp__*',
         ...DENIED_COMMANDS.map((command) => `Bash(${command} *)`),
-        ...input.protectedPaths.map((path) => `Read(${absoluteRule(path)})`)
+        ...input.protectedPaths.map((path) => `Read(${absoluteRule(path)})`),
+        ...input.deniedRoots.map((path) => `Read(${absoluteRule(path)})`)
       ],
-      additionalDirectories: [],
+      additionalDirectories: input.runTmp ? [input.runTmp] : [],
       /** File tools refuse reads outside the working directory, and the sandbox hides the home and `/Users` from commands. */
       blockReadsOutsideWorkingDirectories: true,
       blockWritesOutsideWorkingDirectories: true,
@@ -213,7 +226,10 @@ export function buildClaudeSettings(input: SettingsInput): Record<string, unknow
       allowUnsandboxedCommands: false,
       autoAllowBashIfSandboxed: true,
       network: { allowedDomains: [] },
-      filesystem: { denyRead: [...input.protectedPaths, ...CREDENTIAL_PATHS.map((path) => join(input.home, path))], allowRead: [input.nodeBinary] }
+      filesystem: {
+        denyRead: [...input.protectedPaths, ...input.deniedRoots, ...CREDENTIAL_PATHS.map((path) => join(input.home, path))],
+        allowRead: input.reopened
+      }
     },
     disableAllHooks: true,
     enableArtifact: false,
@@ -267,7 +283,10 @@ export function createClaudeAdapter(options: ClaudeAdapterOptions = {}): Provide
   const nodeExecPath = options.nodeExecPath ?? process.execPath
   const nodeBinary = existsSync(nodeExecPath) ? realpathSync(nodeExecPath) : nodeExecPath
   const home = options.home ?? ambient.HOME ?? homedir()
-  const sampleSettings = JSON.stringify(buildClaudeSettings({ protectedPaths: [], nodeBinary, home }))
+  const confinement = { home, platform, temporary: [tmpdir(), ambient.TMPDIR ?? ''].filter(Boolean), nodeBinary, ledger: benchHome(ambient) }
+  const deniedRoots = options.deniedRoots ?? deniedRootsOf(confinement)
+  const reopened = reopenedPaths(confinement)
+  const sampleSettings = JSON.stringify(buildClaudeSettings({ protectedPaths: [], deniedRoots, reopened, home }))
   const sampleFlags = flagsOf(buildClaudeArguments({ model: 'm', effort: 'high', capUsd: '1', maxTurns: 1, settings: sampleSettings })).filter((flag) => !HIDDEN_FROM_HELP.includes(flag))
 
   const buildEnvironment = (runDirectory: string, tmp: string): Record<string, string> => buildClaudeEnvironment(ambient, { runDirectory, auth, tmp })
@@ -325,7 +344,7 @@ export function createClaudeAdapter(options: ClaudeAdapterOptions = {}): Provide
     if (auth === 'token') await mkdir(join(runDirectory, 'home', '.claude'), { recursive: true })
     const environment = buildEnvironment(runDirectory, request.tmp)
     const secrets = secretsOf(environment)
-    const settings = JSON.stringify(buildClaudeSettings({ protectedPaths: request.protectedPaths, nodeBinary, home }))
+    const settings = JSON.stringify(buildClaudeSettings({ protectedPaths: request.protectedPaths, deniedRoots, reopened, home, runTmp: request.tmp }))
     const args = buildClaudeArguments({ model: request.candidate.model, effort: request.candidate.effort, capUsd: request.candidate.capUsd, maxTurns: request.maxTurns, settings })
     const expectation: InitExpectation = { cwd: request.cwd, model: request.candidate.model, tools: BUILT_IN_TOOLS, minimumVersion: CLAUDE_MINIMUM_VERSION }
 
@@ -419,5 +438,5 @@ export function createClaudeAdapter(options: ClaudeAdapterOptions = {}): Provide
     return { ...base, status: 'completed' }
   }
 
-  return { provider: 'claude-code', preflight, run, buildEnvironment }
+  return { provider: 'claude-code', preflight, run, buildEnvironment, deniedRoots: () => deniedRoots }
 }

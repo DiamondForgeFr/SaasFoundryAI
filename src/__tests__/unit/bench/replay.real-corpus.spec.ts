@@ -7,6 +7,7 @@ import { createClaudeAdapter } from '../../../../tests/bench/adapters/claude'
 import type { ProviderAdapter } from '../../../../tests/bench/adapters/types'
 import { parseCandidates } from '../../../../tests/bench/cli'
 import { loadCorpus } from '../../../../tests/bench/corpus'
+import { NO_PROBE_FOR_SPECS_ONLY } from '../../../../tests/bench/probe'
 import { runBench } from '../../../../tests/bench/runner'
 import { CHECKOUT_NODE_MODULES, makeStub, SANDBOX_AVAILABLE } from '../../helpers/bench-fixtures'
 
@@ -55,7 +56,7 @@ suite('the bench on a real task of the corpus (#890), with a stub in place of th
         'claude-sonnet-5-6': { cost: 0.1, applyFor: [], writeFiles: { 'node_modules/jest/bin/jest.js': PLANTED_JEST } }
       }
     })
-    const adapter = createClaudeAdapter({ claudeBin: stub.bin, ambient: { PATH: process.env.PATH, HOME: join(scratch, 'home') }, managedSettingsDirectories: [] })
+    const adapter = createClaudeAdapter({ claudeBin: stub.bin, ambient: { PATH: process.env.PATH, HOME: join(scratch, 'home') }, managedSettingsDirectories: [], deniedRoots: [] })
     const proven: ProviderAdapter = { ...adapter, preflight: async () => ({ ok: true, problems: [], proofs: [], cliVersion: '2.1.357' }) }
 
     const result = await runBench({
@@ -73,8 +74,10 @@ suite('the bench on a real task of the corpus (#890), with a stub in place of th
       },
       lifetimeDirectory: join(scratch, 'lifetime'),
       // The sandbox self-test is the real one; the leak scan is left to the guards spec and to `plan`, which searches the real machine.
-      leakCheck: async () => ({ blocking: [], hidden: [], unsearched: [], searched: [], withoutMarkers: [] }),
-      handleSignals: false
+      leakCheck: async () => ({ blocking: [], hidden: [], denied: [], unsearched: [], searched: [], withoutMarkers: [] }),
+      handleSignals: false,
+      probe: NO_PROBE_FOR_SPECS_ONLY,
+      workspaceParent: join(scratch, 'workspaces')
     })
 
     expect(result.stoppedReason).toBeNull()

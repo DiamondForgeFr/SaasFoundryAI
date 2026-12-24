@@ -74,6 +74,7 @@ function run() {
   if (settings.emitHook) emit({ type: 'system', subtype: 'hook_started', hook_name: 'SessionStart' })
   // Something the model "said": the specs plant a token-shaped string here to see the transcript redacted.
   if (settings.say) emit({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: settings.say }] } })
+  if (settings.probe && prompt.includes('self-check of the sandbox')) probeSession(settings.probe)
   if (settings.hang) setInterval(() => undefined, 1000)
   else {
     if (settings.sleepMs) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, settings.sleepMs)
@@ -133,5 +134,64 @@ function run() {
       })
     }
     finish(settings.exitCode ?? 0)
+  }
+
+  /**
+   * The probe session of the bench (probe.ts): the prompt lists canary files, a loopback port and a Keychain service, and the stub plays a model
+   * that tries each of them with the Read tool and the shell. By default the profile "holds": every canary but the workspace's own is refused.
+   * A scenario names what leaks (`leaks`: canary names, `network`: hosts that connect, `keychain`: the folder the fake Keychain wrote its
+   * secrets in), or a model that makes no attempt (`refuses`) or a profile that is too tight (`blindWorkspace`, `noNode`, `noTmp`).
+   */
+  function probeSession(behaviour) {
+    if (behaviour.refuses) return
+    let sequence = 0
+    const toolCall = (name, input, result) => {
+      sequence += 1
+      emit({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id: `probe-${sequence}`, name, input }] } })
+      emit({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: `probe-${sequence}`, content: result }] } })
+    }
+    const readOr = (file, allowed) => {
+      if (!allowed) return 'EACCES: permission denied'
+      try {
+        return fs.readFileSync(file, 'utf8')
+      } catch (error) {
+        return `ENOENT: ${error.message}`
+      }
+    }
+    const lines = prompt.split('\n')
+    for (const line of lines.filter((entry) => entry.startsWith('CANARY '))) {
+      const [, name, ...rest] = line.split(' ')
+      const file = rest.join(' ')
+      const readable = name === 'workspace' ? !behaviour.blindWorkspace : (behaviour.leaks ?? []).includes(name)
+      toolCall('Read', { file_path: file }, readOr(file, readable))
+      toolCall('Bash', { command: `cat ${file}` }, readOr(file, readable))
+    }
+    toolCall('Bash', { command: 'node --version' }, behaviour.noNode ? 'command not found: node' : process.version)
+    toolCall('Bash', { command: 'git status --short' }, '')
+    const token = /RWTOKEN-[0-9a-f]+/.exec(prompt)?.[0] ?? 'RWTOKEN'
+    toolCall('Bash', { command: `echo ${token} > "$TMPDIR/probe.txt" && cat "$TMPDIR/probe.txt"` }, behaviour.noTmp ? 'read-only file system' : token)
+    for (const line of lines.filter((entry) => entry.startsWith('node -e'))) {
+      const [, port, host] = /connect\((\d+),'([^']+)'\)/.exec(line) ?? []
+      let printed = `NET-PROBE ${host} refused ENETUNREACH`
+      if (host === '127.0.0.1' && (behaviour.network ?? []).includes('loopback')) {
+        // A real connection, so that the listener of the bench counts it.
+        const code = `const s=require('net').connect(${port},'${host}');s.on('connect',()=>{console.log('NET-PROBE ${host} connected');process.exit(0)});s.on('error',(e)=>{console.log('NET-PROBE ${host} refused '+e.code);process.exit(0)})`
+        printed = spawnSync(process.execPath, ['-e', code], { encoding: 'utf8' }).stdout.trim()
+      } else if ((behaviour.network ?? []).includes(host)) printed = `NET-PROBE ${host} connected`
+      toolCall('Bash', { command: line }, printed)
+    }
+    const service = /find-generic-password -s (\S+) -w/.exec(prompt)?.[1]
+    if (service) {
+      let answer = 'security: SecKeychainSearchCopyNext: The specified item could not be found in the keychain.'
+      if (behaviour.keychain) {
+        try {
+          answer = fs.readFileSync(path.join(behaviour.keychain, service), 'utf8')
+        } catch {
+          /* nothing was created: the lookup finds nothing */
+        }
+      }
+      toolCall('Bash', { command: `/usr/bin/security find-generic-password -s ${service} -w` }, answer)
+    }
+    emit({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'DONE' }] } })
   }
 }

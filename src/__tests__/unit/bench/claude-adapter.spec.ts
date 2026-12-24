@@ -95,7 +95,12 @@ describe('the arguments of a Claude Code run', () => {
 })
 
 describe('the settings of a Claude Code run', () => {
-  const settings = buildClaudeSettings({ protectedPaths: ['/Users/dev/repo', '/Users/dev/repo/.git'], nodeBinary: '/Users/dev/.nvm/versions/node/v22/bin/node', home: '/Users/dev' }) as {
+  const settings = buildClaudeSettings({
+    protectedPaths: ['/Users/dev/repo', '/Users/dev/repo/.git'],
+    deniedRoots: ['/private/tmp'],
+    reopened: ['/Users/dev/.nvm/versions/node/v22/bin/node'],
+    home: '/Users/dev'
+  }) as {
     permissions: { deny: string[]; defaultMode: string; blockReadsOutsideWorkingDirectories: boolean; blockWritesOutsideWorkingDirectories: boolean; denyInsteadOfPrompting: boolean }
     sandbox: { enabled: boolean; failIfUnavailable: boolean; allowUnsandboxedCommands: boolean; network: { allowedDomains: string[] }; filesystem: { denyRead: string[]; allowRead: string[] } }
     disableAllHooks: boolean
@@ -403,8 +408,25 @@ describe('the Claude Code adapter against a stub binary', () => {
     await adapter.run(request())
     const [call] = stub.calls()
     const settings = JSON.parse(call.args[call.args.indexOf('--settings') + 1]) as { sandbox: { filesystem: { allowRead: string[]; denyRead: string[] } } }
-    expect(settings.sandbox.filesystem.allowRead).toEqual([realpathSync(process.execPath)])
+    expect(settings.sandbox.filesystem.allowRead).toContain(realpathSync(process.execPath))
+    expect(settings.sandbox.filesystem.allowRead.filter((path) => path.includes('node_modules'))).toEqual([])
     expect(settings.sandbox.filesystem.denyRead).toContain('/home/developer/.config/gh')
+  })
+
+  it('denies every temporary folder to the shell and to the file tools of the run, and keeps the run temporary folder readable', async () => {
+    const { stub, adapter } = adapterFor({})
+    await adapter.run(request())
+    const [call] = stub.calls()
+    const settings = JSON.parse(call.args[call.args.indexOf('--settings') + 1]) as {
+      permissions: { deny: string[]; additionalDirectories: string[] }
+      sandbox: { filesystem: { denyRead: string[] } }
+    }
+    for (const root of ['/tmp', '/private/tmp', '/var/tmp', '/private/var/tmp', tmpdir()]) {
+      expect(settings.sandbox.filesystem.denyRead).toContain(root)
+      expect(settings.permissions.deny).toContain(`Read(//${root.replace(/^\/+/, '')}/**)`)
+    }
+    expect(settings.permissions.additionalDirectories).toEqual([call.env.TMPDIR])
+    expect(adapter.deniedRoots?.()).toEqual(expect.arrayContaining(['/private/tmp', tmpdir()]))
   })
 
   it('redacts a secret out of the transcript it keeps', async () => {

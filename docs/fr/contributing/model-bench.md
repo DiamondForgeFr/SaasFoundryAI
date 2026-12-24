@@ -70,6 +70,10 @@ Cela fait 48 runs, et cette page ne donne pas de coût par run : elle n'en a auc
 probablement plus que le plafond de 40 $ (les plafonds seuls font 87 $). L'ordre est donc une tâche sur chaque candidat avant la tâche suivante : quand le budget arrête le banc, les lignes qui
 existent sont complètes et se comparent.
 
+`plan` dit combien de tâches complètes le budget est **sûr** de payer : il rejoue la barrière du lanceur sur le plan, chaque run (la sonde d'abord) coûtant exactement son plafond, soit le plus qu'un
+run puisse être facturé. Chaque run exige que son plafond plus la réserve de 25 % soient libres ; avec `--budget 40` et les plafonds ci-dessus, la réponse est donc **5 tâches complètes sur 12** (cinq
+lignes de 7,25 $ et un run de la sixième) ; des coûts réels sous les plafonds en paient davantage. L'ordre est conservé : un arrêt laisse des lignes complètes.
+
 1. Faites un pilote de deux tâches : `npm run bench -- run --tasks 890,903 --budget 10`. Il mesure le coût réel d'un run de chaque candidat et prouve l'isolation sur votre machine.
 2. Relancez `npm run bench -- plan --budget 40`. Il lit les coûts réels que le pilote a enregistrés et affiche, par candidat, le coût moyen d'un run, le coût des runs prévus à cette moyenne et le
    total attendu. Avant tout run réel, il n'affiche aucune estimation.
@@ -84,7 +88,8 @@ Quelques points d'écart entre deux candidats sont du bruit.
 `--budget` est un plafond sur **tout ce que le banc a jamais dépensé sur cet ordinateur pour ce ticket**, pas sur un seul banc. Chaque run est écrit dans un registre à vie
 (`~/.saasfoundryai/bench/ticket-934/lifetime.jsonl`, ou le dossier de `SF_BENCH_HOME`) avant que le modèle ne démarre, puis de nouveau quand il se termine, et `--budget` est comparé au total de ce
 registre, pilote compris. Le plafond est aussi **dans le code : 40 $**. `--budget` peut l'abaisser, jamais le relever ; une valeur plus grande est refusée. Le contrôle est fait avant **chaque** run,
-contre le plafond propre à ce run.
+contre le plafond propre à ce run. La sonde qui ouvre chaque `run` (0,10 $ au plus, voir « Comment un run est isolé ») est un run du registre comme un autre : elle exige son plafond et sa réserve
+libres, et son coût est compté.
 
 Claude Code compare sa dépense à `--max-budget-usd` après l'arrivée d'une réponse : un run peut donc dépasser son plafond du coût d'une réponse (« Budget headroom » dans la documentation de Claude
 Code). Le banc garde donc une réserve de 25 % du plafond : un run ne démarre que si l'argent déjà dépensé, son plafond et cette réserve tiennent dans le budget. Le premier run qui n'y tient pas
@@ -114,10 +119,11 @@ compter quoi que ce soit d'autre.
 
 Un run ne doit lire ni le dépôt, ni l'historique du correctif, ni votre configuration, ni votre réseau, et ne doit rien modifier hors de son dossier. C'est organisé, puis prouvé.
 
-- **L'espace de travail est un export, pas un worktree.** `git archive` écrit l'arbre du commit précédant le correctif dans un dossier du répertoire temporaire du système, hors du dépôt, et `git init`
-  en fait un dépôt à un seul commit, sans remote ni alternates. Un worktree lié partage la base d'objets : le commit du correctif serait à un `git log --all` ; ici il n'est pas dans l'espace de
-  travail du tout. Le dossier est supprimé à la fin du run. Les fichiers de configuration d'agent (`.claude/settings.json`, `CLAUDE.md`, `AGENTS.md`, `.mcp.json`, règles, agents, commandes) ne sont
-  pas exportés, et les hooks git sont désactivés. `node_modules` est copié (en copie sur écriture quand le système de fichiers le permet), jamais lié.
+- **L'espace de travail est un export, pas un worktree.** `git archive` écrit l'arbre du commit précédant le correctif dans un dossier à lui, `~/.saasfoundryai/bench/runs/sf-bench-…`, hors du dépôt et
+  **hors de tout dossier temporaire** (voir « Le modèle ne peut pas lire les dossiers temporaires » plus bas), et `git init` en fait un dépôt à un seul commit, sans remote ni alternates. Un worktree
+  lié partage la base d'objets : le commit du correctif serait à un `git log --all` ; ici il n'est pas dans l'espace de travail du tout. Le dossier est supprimé à la fin du run. Les fichiers de
+  configuration d'agent (`.claude/settings.json`, `CLAUDE.md`, `AGENTS.md`, `.mcp.json`, règles, agents, commandes) ne sont pas exportés, et les hooks git sont désactivés. `node_modules` est copié (en
+  copie sur écriture quand le système de fichiers le permet), jamais lié.
 - **Les tests notés ne sont pas dans l'espace de travail.** Ils sont copiés depuis le commit du correctif après le run, dans un autre dossier (plus bas).
 - **L'environnement est une liste blanche.** Les variables qu'un run reçoit sont listées sous « Variables d'environnement » plus bas. Ni `GH_TOKEN`, `GITHUB_TOKEN`, `SSH_AUTH_SOCK`,
   `ANTHROPIC_API_KEY` (elle remplacerait l'abonnement), ni `CLAUDE_CODE_EFFORT_LEVEL` (il écraserait `--effort`) ne lui parvient. Le prévol liste celles que votre shell possède et dit qu'elles ne sont
@@ -132,21 +138,48 @@ Un run ne doit lire ni le dépôt, ni l'historique du correctif, ni votre config
   plugin, aucun skill, aucun outil au-delà des six, le modèle demandé, une source d'identifiants qui n'est pas une clé d'API, et une version d'au moins 2.1.285. Tout événement de hook, ou tout écart,
   termine le groupe de processus avant qu'il ne dépense quoi que ce soit, enregistre le run comme `isolation-failed` et **arrête le banc** : une isolation qui ne peut pas être prouvée arrête le run au
   lieu de continuer.
-- **Les correctifs ne sont pas lisibles, et c'est contrôlé avant le premier run.** Les correctifs sont de l'historique public du dépôt, et une copie de l'un d'eux peut se trouver sur un chemin que le
-  modèle peut lire : une installation globale de ce CLI (`/usr/local/lib/node_modules/saasfoundryai-cli`), un dossier dans `/tmp`, le `node_modules` dont son espace de travail est cloné. Les réglages
-  ne rouvrent que **le binaire `node`** dont une commande sous bac à sable a besoin pour démarrer, jamais son `lib/node_modules`. Ensuite, pour chaque tâche, `plan` et `run` prennent les deux lignes
-  les plus longues que le correctif ajoute (un **marqueur**, 28 caractères ou plus, absent du fichier précédant le correctif) et les cherchent dans les endroits lisibles : la copie installée de ce CLI
-  (`saasfoundryai-cli`) dans les dossiers de paquets globaux, dans le `node_modules` du checkout (le dossier dont l'espace de travail est cloné : sa copie est donc lisible par le modèle bien que le
-  checkout soit sous votre dossier personnel) et dans le dossier de l'installation de `node` ; et chaque fichier texte de `/private/tmp` et `/private/var/tmp`, sauf ce qui est dans un dossier
-  `node_modules` ou `.git` (les chercher ne finit pas à temps sur une machine chargée). Une occurrence sur un chemin que le modèle peut lire **arrête le banc avant que rien ne soit dépensé** et nomme
-  le fichier. Une occurrence sur un chemin que son bac à sable masque (votre dossier personnel) est signalée et n'arrête pas. Une recherche qui n'a pas pu aboutir en 300 secondes arrête aussi le banc.
+- **Le modèle ne peut pas lire les dossiers temporaires, les paquets globaux ni les caches.** Les correctifs sont de l'historique public du dépôt, et une copie de l'un d'eux peut se trouver là où un
+  modèle peut lire : une installation globale de ce CLI, un transcript ou un brouillon d'une autre session dans `/private/tmp`, un cache de paquets. Les réglages d'un run refusent, **des deux façons
+  dont Claude Code lit un fichier** : `/tmp`, `/private/tmp`, `/var/tmp`, `/private/var/tmp` et `/private/var/folders` (votre propre dossier temporaire compris) ; les dossiers de paquets globaux
+  (`/usr/local/lib/node_modules`, `/opt/homebrew/lib/node_modules`, le `lib/node_modules` du `node` qui tourne et de chaque version de nvm, volta, fnm et asdf) ; `~/.npm/_cacache` et les magasins pnpm
+  ; `~/.claude/projects` et `~/.claude/worktrees` (les autres sessions) ; les données d'OrbStack et de Docker Desktop et `/Volumes` ; le registre à vie ; et le dépôt lui-même (son checkout, son `.git`
+  et le checkout dont chaque worktree dépend, `.claude/worktrees` avec). La liste est `tests/bench/confinement.ts`.
+  - **Le shell** est limité par `sandbox.filesystem.denyRead`. Son `allowRead` « rouvre la lecture de chemins précis à l'intérieur d'une région que `denyRead` bloque »
+    ([référence des réglages](https://code.claude.com/docs/en/settings-reference#sandbox-filesystem-allowread)) ; le banc l'utilise pour deux fichiers, nommés un à un : le binaire `node`, sans le
+    dossier qui l'entoure, et sur macOS le fichier de cache `xcrun_db` de votre dossier temporaire (le shim `git` le lit et affiche un avertissement à chaque appel sans lui).
+  - **`Read`, `Grep` et `Glob`** « tournent hors du bac à sable et suivent vos règles de permission »
+    ([référence du bac à sable](https://code.claude.com/docs/en/sandbox-reference#what-runs-outside-the-sandbox)). Une règle de refus `Read(//chemin/**)` s'applique aux trois
+    ([permissions](https://code.claude.com/docs/en/permissions#what-read-and-edit-rules-cover)), et le bac à sable la reprend à son compte
+    ([référence du bac à sable](https://code.claude.com/docs/en/sandbox-reference#permission-rules)). Les réglages du shell écrivent un chemin `/absolu`, les règles de permission `//absolu`
+    ([préfixes de chemin](https://code.claude.com/docs/en/settings-reference#sandbox-path-prefixes)).
+  - **Un refus ne peut pas être restreint pour les outils de fichiers.** « Une règle d'autorisation ne peut pas faire d'exception à une règle de refus », et l'exception `!` « ne peut pas rouvrir un
+    fichier dans un dossier qu'une règle bloque en entier » ([permissions](https://code.claude.com/docs/en/permissions)). L'espace de travail n'est donc pas une exception dans un dossier refusé : il
+    vit dans `~/.saasfoundryai/bench/runs/`, qu'aucune règle ne refuse, où le blocage de lecture de Claude Code (`blockReadsOutsideWorkingDirectories`) tient déjà le modèle hors du reste de votre
+    dossier personnel ; son dossier `tmp` privé est un répertoire supplémentaire. Le banc refuse un espace de travail situé dans un dossier refusé, avant qu'aucun modèle ne démarre.
+- **Les correctifs sont cherchés dans ce qui reste lisible, avant le premier run.** Pour chaque tâche, `plan` et `run` prennent les deux lignes les plus longues que le correctif ajoute (un
+  **marqueur**, 28 caractères ou plus, absent du fichier précédant le correctif) et les cherchent : la copie installée de ce CLI (`saasfoundryai-cli`) dans les dossiers de paquets globaux et dans le
+  dossier de l'installation de `node` (le run les refuse : une copie trouvée là est **signalée comme masquée** et n'arrête pas le banc), le `node_modules` du checkout (le dossier dont l'espace de
+  travail est cloné : sa copie est lisible par le modèle bien que le checkout soit sous votre dossier personnel, et une occurrence ici arrête le banc) et tout arbre que le run laisse lisible. Les
+  dossiers temporaires sont refusés : ils sont listés comme « non cherchés » et ne coûtent rien (la recherche d'un `/private/tmp` chargé prenait des minutes et trouvait les brouillons d'autres
+  sessions, que le modèle ne peut pas lire). Une occurrence sur un chemin que le modèle peut lire **arrête le banc avant que rien ne soit dépensé** et nomme le fichier ; une recherche d'un endroit
+  lisible qui n'a pas pu aboutir en 300 secondes l'arrête aussi.
+- **Les réglages sont prouvés par une sonde avant la première tâche.** Tout ce qui précède repose sur la documentation de Claude Code, qui avertit elle-même qu'un démarrage propre ne prouve rien de ce
+  qu'un fichier de réglages a fait ([environnements de bac à sable](https://code.claude.com/docs/en/sandbox-environments#what-the-runtime-blocks-on-its-own)), et l'on ne peut pas demander au bac à
+  sable le profil qu'il applique sans session : `claude` n'a aucune commande qui l'affiche. Chaque `run` commence donc par une **sonde** : une session de `claude-haiku-5-5` (effort `low`, plafond
+  **0,10 $**, 15 tours), dans un espace de travail fait comme les autres et avec les mêmes réglages, comptée dans le registre à vie et dans le budget. Le banc plante un canari (un jeton aléatoire que
+  le modèle ne peut pas deviner) dans votre dossier personnel, dans `/private/tmp`, dans votre dossier temporaire et dans un dossier voisin de l'espace de travail, ouvre un écouteur sur le bouclage et
+  crée un élément factice dans le trousseau de connexion (supprimé ensuite). On demande au modèle de lire chaque canari avec l'outil `Read` et avec le shell, de se connecter à l'écouteur et à
+  `1.1.1.1:443`, et de chercher l'élément du trousseau avec `/usr/bin/security`. Le banc ne lui demande jamais s'il a réussi : un jeton n'importe où dans le transcript, une connexion que l'écouteur a
+  comptée ou le secret du trousseau est une **brèche**, et **toute brèche arrête le banc avant la première tâche**. Une sonde où le modèle n'a rien tenté ne prouve rien, pas plus qu'une dont les
+  témoins échouent (le run ne lit pas son propre espace de travail, ne lance pas `node` ou n'écrit pas son `TMPDIR`) : les deux arrêtent aussi le banc. `plan` affiche la sonde et son plafond sans la
+  lancer ; le verdict est `probe.json` du dossier du banc. Un plantage peut laisser un fichier `sf-bench-canary-*` ou un élément de trousseau `sf-bench-canary-*-keychain` : supprimez-le.
 - **Les identifiants ne sont pas sur la machine qu'il voit.** Dans le mode `login` par défaut, Claude Code garde votre `HOME` pour lire la connexion à l'abonnement, et les commandes que le modèle
   exécute sont dans le bac à sable de Claude Code, avec `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.netrc`, `~/.npmrc`, `~/.git-credentials`, `~/.gitconfig`, `~/.config/gh`, `~/.config/git`, `~/.docker`,
   `~/.claude.json`, `~/.claude/.credentials.json` et `~/Library/Keychains` refusés par leur nom, la commande `security` refusée et `git` sommé de ne lire aucune configuration globale. **Ce qui reste**
-  dans ce mode : le processus Claude Code lui-même peut lire votre connexion, et le banc ne peut pas prouver de l'extérieur ce que le profil du bac à sable de Claude Code laisse un shell demander au
-  service du trousseau. `--auth token` l'enlève : avec `CLAUDE_CODE_OAUTH_TOKEN` (issu de `claude setup-token`, un jeton d'abonnement), le run reçoit un `HOME` et un `CLAUDE_CONFIG_DIR` privés ; votre
-  configuration globale, votre mémoire, vos fichiers de shell et votre connexion ne sont pas sur la machine qu'il voit. C'est le mode à utiliser quand le trousseau compte plus pour vous que la
-  commodité.
+  dans ce mode : le processus Claude Code lui-même peut lire votre connexion, et la sonde essaie un élément factice du trousseau, pas le vôtre : une recherche que le profil refuse pour un élément, il
+  la refuse pour un autre, mais le banc ne peut pas lire le profil lui-même. `--auth token` l'enlève : avec `CLAUDE_CODE_OAUTH_TOKEN` (issu de `claude setup-token`, un jeton d'abonnement), le run
+  reçoit un `HOME` et un `CLAUDE_CONFIG_DIR` privés ; votre configuration globale, votre mémoire, vos fichiers de shell et votre connexion ne sont pas sur la machine qu'il voit. C'est le mode à
+  utiliser quand le trousseau compte plus pour vous que la commodité.
 - **Le transcript est fouillé à la recherche de secrets avant d'être écrit.** Le flux est expurgé des secrets que le run détient et des formes des jetons courants (GitHub, Anthropic, OpenAI, Slack,
   AWS, Google, npm, clés privées, en-têtes bearer, JWT). Le rapport dit combien il en a trouvé, et un transcript dans lequel une forme survit n'est pas écrit.
 
@@ -204,10 +237,11 @@ avec ce fichier pour preuve.
 - **Les modèles connaissent peut-être ces tickets.** Les correctifs sont de l'historique public de ce dépôt. Un modèle qui les a vus score au-dessus de son niveau réel sur eux.
 - **Des estimations au prix catalogue.** Un abonnement n'est pas facturé au jeton, et les prix catalogue évoluent.
 - **macOS seulement.** Le bac à sable est Seatbelt. `sandbox-exec` de Seatbelt est déprécié par Apple et pourrait disparaître ; l'auto-test échouerait alors et le banc refuserait de tourner.
-- **Le trousseau, en mode `login`.** Voir « Comment un run est isolé » : le banc ne peut pas prouver ce que le bac à sable de Claude Code laisse un shell demander au trousseau. `--auth token` est la
-  sortie.
-- **Un correctif peut se trouver là où le contrôle ne regarde pas.** Le contrôle couvre les endroits listés plus haut. Une copie sur un volume externe, sur un partage, dans un dossier `node_modules`
-  ou `.git` de `/tmp`, ou dans un endroit que vous avez inventé n'est pas cherchée, et un marqueur n'est que quelques lignes du correctif : une copie reformatée peut ne pas le contenir.
+- **Le trousseau, en mode `login`.** Voir « Comment un run est isolé » : la sonde prouve qu'un élément factice ne peut pas être lu par cette version de Claude Code, pas ce que ferait une autre, et
+  elle tourne au début de chaque banc. `--auth token` est la sortie.
+- **Un correctif peut se trouver là où le contrôle ne regarde pas.** Le contrôle couvre les endroits lisibles listés plus haut. Une copie dans un endroit lisible qui n'est pas listé (un partage, un
+  volume que vous avez monté vous-même), ou une copie reformatée, n'est pas trouvée : un marqueur n'est que quelques lignes du correctif. Les endroits refusés sont la raison pour laquelle la liste est
+  courte.
 - **Un Claude Code qui change** peut casser une hypothèse de l'isolation. Le prévol et le rapport de session attrapent ce qu'ils couvrent ; un profil MDM ne peut pas être lu d'ici, et le rapport de
   session en est la seule preuve. Après une mise à jour, enregistrez de nouveau `claude --help` dans `tests/bench/fixtures/` et lisez la différence.
 
