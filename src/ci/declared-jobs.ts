@@ -23,6 +23,8 @@ import { printable } from './usage-core'
  *
  * A place that is not there declares nothing, which is no failure. A place that is there and cannot be read (a link, a file over a mebibyte, a folder that the
  * system refuses, JSON that does not parse) is said in `why`, never with the text it holds. When no place gave a name, no name is shown at all, and `why` says so.
+ * A limit that was passed (a name over 200 characters, more than 5000 names, more than 100 workflow files in a folder) leaves names out: `why` says that the
+ * list is not complete, and which limit, so that a job shown as undeclared is known to be possibly one the project declares.
  */
 
 /** The longest name kept, the most names, the most workflow files of a folder, the longest file read: a project that is not what it says must not hold a command. */
@@ -67,11 +69,21 @@ export async function readDeclaredJobs(root: string, manifest: unknown, deps: De
   /** What the project declares, as the journal may write it, and the way the project spells it. */
   const names = new Map<string, string>()
   const unread: string[] = []
+  /** The limits that were passed: a name or a file past them is left out, so the list is not complete, and it says so. */
+  const capped = new Set<string>()
   const add = (name: unknown): void => {
     if (typeof name !== 'string') return
     const declared = name.trim()
     // an expression of a workflow (`${{ matrix.node }}`) reads as `*`: it names no job
-    if (declared === '' || declared.length > MAX_NAME_LENGTH || declared.includes('*') || names.size >= MAX_NAMES || names.has(declared)) return
+    if (declared === '' || declared.includes('*') || names.has(declared)) return
+    if (declared.length > MAX_NAME_LENGTH) {
+      capped.add(`a name is over ${MAX_NAME_LENGTH} characters`)
+      return
+    }
+    if (names.size >= MAX_NAMES) {
+      capped.add(`more than ${MAX_NAMES} names`)
+      return
+    }
     names.set(declared, printable(declared, SHOWN_LENGTH))
   }
   const addWorkflow = (text: string, path: string): void => {
@@ -101,10 +113,9 @@ export async function readDeclaredJobs(root: string, manifest: unknown, deps: De
       if (code !== 'ENOENT' && code !== 'ENOTDIR') unread.push(`${folder} (${printable(String(code ?? 'unknown error'), 20)})`)
       continue
     }
-    for (const entry of entries
-      .filter((candidate) => /\.ya?ml$/i.test(candidate))
-      .sort()
-      .slice(0, MAX_WORKFLOW_FILES)) {
+    const workflows = entries.filter((candidate) => /\.ya?ml$/i.test(candidate)).sort()
+    if (workflows.length > MAX_WORKFLOW_FILES) capped.add(`more than ${MAX_WORKFLOW_FILES} workflow files in ${printable(folder, 100)}`)
+    for (const entry of workflows.slice(0, MAX_WORKFLOW_FILES)) {
       const file = await readSmallFile(join(root, folder, entry))
       if (file.read === 'text') addWorkflow(file.text, `${folder}/${entry}`)
       else if (file.read === 'unread') unread.push(`${printable(`${folder}/${entry}`, 100)} (${file.because})`)
@@ -134,14 +145,20 @@ export async function readDeclaredJobs(root: string, manifest: unknown, deps: De
     else unread.push('workflow.localCi.requiredStatuses (it is not a list of names)')
   }
 
+  const incomplete = capped.size > 0 ? `the list of names is not complete (${[...capped].join(', ')})` : undefined
   let why: string | undefined
   if (names.size === 0) {
-    why =
+    const none =
       unread.length > 0
         ? `no job name is shown: the places that declare the jobs of this project gave none, and ${unread.join(', ')} could not be read`
         : 'no job name is shown: this project declares none'
-  } else if (unread.length > 0) {
-    why = `${unread.join(', ')} could not be read, so a job that it declares may be shown as undeclared`
+    why = incomplete === undefined ? none : `${none}; ${incomplete}`
+  } else {
+    const parts = [
+      ...(unread.length > 0 ? [`${unread.join(', ')} could not be read, so a job that it declares may be shown as undeclared`] : []),
+      ...(incomplete === undefined ? [] : [`${incomplete}, so a job that the project declares may be shown as undeclared`])
+    ]
+    if (parts.length > 0) why = parts.join('; ')
   }
   return { resolve: (name) => names.get(name.trim()), ...(why === undefined ? {} : { why }) }
 }

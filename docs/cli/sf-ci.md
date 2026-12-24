@@ -1098,7 +1098,8 @@ the project itself declares, or one of a closed set, and then in the spelling of
   counted in a note ("2 event(s) carry a job that this project does not declare: it is shown as ..."), and **never printed**, in the text and in the JSON of `sf ci report` and `sf ci events`. No shape
   is tested: a name that looks like an address and is declared is the project's own, and a plain word that is not declared is withheld;
 - when none of the places could be read, no job name is printed at all, and the note says why. When some could not be read (a link, a file over 1 MiB, JSON that does not parse), the note says which,
-  so that a job shown as undeclared is known to be possibly theirs;
+  so that a job shown as undeclared is known to be possibly theirs. Past a limit (a name over 200 characters, 5000 names, 100 workflow files in a folder) names are left out, and the note says that the
+  list is not complete;
 - a text that is shown is printed plain: a control character, an escape sequence or a bidirectional override of a name of the project becomes `?`, and a name is cut at 80 characters.
 
 `sf ci report` counts breaches, suspensions and incidents by commitment and by site, and shows no job.

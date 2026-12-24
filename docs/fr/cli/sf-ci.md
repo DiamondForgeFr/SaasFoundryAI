@@ -1146,7 +1146,8 @@ vient n'est donc affiché que s'il **est** un nom que le projet déclare lui-mê
   C'est compté dans une note (« 2 event(s) carry a job that this project does not declare: it is shown as ... »), et **jamais affiché**, dans le texte et dans le JSON de `sf ci report` et de
   `sf ci events`. Aucune forme n'est testée : un nom qui ressemble à une adresse et qui est déclaré est celui du projet, et un mot simple qui n'est pas déclaré est retenu ;
 - quand aucun de ces endroits n'a pu être lu, aucun nom de job n'est affiché, et la note dit pourquoi. Quand certains n'ont pas pu l'être (un lien, un fichier de plus de 1 MiB, un JSON qui ne
-  s'analyse pas), la note dit lesquels, pour qu'un job montré comme non déclaré soit su possiblement être l'un des leurs ;
+  s'analyse pas), la note dit lesquels, pour qu'un job montré comme non déclaré soit su possiblement être l'un des leurs. Au-delà d'une limite (un nom de plus de 200 caractères, 5000 noms, 100
+  fichiers de workflow dans un dossier), des noms sont laissés de côté, et la note dit que la liste n'est pas complète ;
 - un texte affiché l'est en clair : un caractère de contrôle, une séquence d'échappement ou un forçage de sens d'écriture dans un nom du projet devient `?`, et un nom est coupé à 80 caractères.
 
 `sf ci report` compte les breaches, suspensions et incidents par engagement et par site, et ne montre aucun job.
