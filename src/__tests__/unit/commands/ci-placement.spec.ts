@@ -4,6 +4,7 @@ import { join } from 'node:path'
 
 import { readCiPlacement } from '../../../ci/placement'
 import { CiPlacementError } from '../../../ci/placement-record'
+import { prReadyGateSummary, resolvePrReadyGate } from '../../../ci/pr-ready-gate'
 import { issueLines, machineText, placementJson, placementLines, policyJson, previewLines, resourcesJsonView, resourcesLines } from '../../../ci/placement-view'
 import { setCiPolicy, type PolicySetDeps, type PolicySetOptions } from '../../../ci/policy-set'
 
@@ -264,6 +265,19 @@ describe('sf ci placement --json', () => {
     expect(json.overflow).toBeNull()
     expect(json.issues.map((issue) => issue.path)).toEqual(['ci.overflow'])
   })
+
+  // #1425 (AC-3): the text prints the gate beside the pull-request-ready check, so the JSON carries it too, with the same line: nothing is derived by who reads it
+  it('carries the gate of the pull-request-ready check, with the line the text prints', () => {
+    const manifest = { ...base, ci: { ...DEFAULT_CI, placement: { ...DEFAULT_CI.placement, prReady: 'github' } } }
+    const reading = readCiPlacement(manifest, { context: { visibility: 'private' } })
+    const gate = resolvePrReadyGate('/nowhere', manifest, reading)
+
+    const json = placementJson(reading, undefined, gate) as { gate: { resource: string; mode: string; summary: string } }
+
+    expect(json.gate).toEqual({ ...gate, summary: prReadyGateSummary(gate) })
+    expect(json.gate.mode).toBe('forge')
+    expect(placementLines(reading, json.gate.summary).join('\n')).toContain(`(gate: ${json.gate.summary})`)
+  })
 })
 
 describe('sf ci resources list', () => {
@@ -290,8 +304,29 @@ describe('sf ci resources list', () => {
       github: { plan: 'team' },
       local: {},
       machines: [{ label: 'box', platform: 'linux', arch: 'arm64', trusted: false }],
+      machineViews: [{ label: 'box', via: 'executor', whenBusy: 'wait', summary: 'linux arm64, not trusted' }],
       issues: []
     })
+  })
+
+  // #1425 (AC-3): an interface shows a machine without knowing the defaults: how it is driven and what it does when busy are said, and the line the text prints
+  it('says for each machine how it is driven, what it does when busy and the line the text prints, so that nothing has to be derived', () => {
+    const resources = readCiPlacement({
+      ...base,
+      ci: {
+        resources: {
+          machines: [machine({ label: 'build-box', platform: 'linux', trusted: false, via: 'runner' }), machine({ label: 'mac-mini', commitment: { maxCores: 2, whenBusy: 'next' } })]
+        }
+      }
+    }).resources
+    const json = resourcesJsonView(resources) as { machineViews: Array<{ label: string; via: string; whenBusy: string | null; summary: string }> }
+
+    expect(json.machineViews.map(({ label, via, whenBusy }) => ({ label, via, whenBusy }))).toEqual([
+      // a runner is queued by GitHub: no executor reschedules its jobs, so it has no behaviour when busy
+      { label: 'build-box', via: 'runner', whenBusy: null },
+      { label: 'mac-mini', via: 'executor', whenBusy: 'next' }
+    ])
+    for (const view of json.machineViews) expect(resourcesLines(resources).join('\n')).toContain(view.summary)
   })
 
   // #1420: an executor reads the commitment from this JSON, so a key the reader holds reaches it as it was recorded, labels and thresholds only
