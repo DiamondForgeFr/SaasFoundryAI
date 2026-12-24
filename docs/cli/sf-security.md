@@ -386,18 +386,21 @@ The workflow skill of a project says it in `reference/shared-blocker.md`, which 
 
 - **With delegation `allowed`**, the session asks the developer nothing. It runs the command once more just before it starts, moves the ticket to In progress, routes the fix
   (`sf agents route --task bug-fix --ticket <n> --record`) and starts that agent in a worktree of its own. A ticket that `fixUnderWay` says is under way is not delegated again.
-- **The base of the fix** is the one of the blocked pull request, delegated or not: the worktree is cut from it, and the fix's pull request targets it (`create-pr <ticket> --draft --base <base>`),
-  whatever line the ticket of the fix is on.
+- **The base of the fix** is the one of the blocked pull request, delegated or not, or, for a release pull request (its base is the release branch, which no fix targets), its head branch. The worktree
+  is cut from it, and the fix's pull request targets it (`create-pr <ticket> --draft --base <base>`). When it is not the working branch, the ticket of the fix is put on that line first
+  (`workflow-cli.sh milestone assign` for a release or milestone line, the stream's label for a stream line): the ticket is filed in the milestone being prepared, and the Done guard refuses a merge
+  into another line. When `base-branch <ticket>` still prints another branch (a release branch with no version, a ticket tool with no milestones), the session stops and asks.
 - **A delegated agent** that meets the block neither fixes it in its own pull request nor delegates it. On a `split` it fixes its own advisories only. Its hand-back names the ticket, and adds
   `blocker=<ticket>` to its [`SF-DELEGATION` line](./sf-agents.md#a-shared-blocker-is-not-a-failure) when the block alone keeps it from its check.
 - **With delegation `declined`**, or on a host that cannot delegate, the session tells the developer that it builds the fix itself and when, and says so in the ticket.
 
-So that a delegate's claim is checked rather than believed, a run that created or reused a ticket writes one line in the Git common directory of the clone (`saasfoundry/shared-blockers.jsonl`): the
-ticket, the pull request, the verdict (`shared` or `split`), the tickets the pull request delivers (the one its branch names, and those a closing keyword names; `Part of` closes nothing) and the time.
-A later run that finds something else than `shared` for that pull request writes that down too, and the earlier line no longer counts: `split`, `own`, no advisory blocking the check any more (the
-check no longer fails, or its report blocks on none), or a pull request that changes what is checked (the scan or its declaration), which leaves nothing to verify the excuse with. A run that settles
-nothing changes nothing: another check, a rate limit, no network, a check still running, a report that cannot be read. A dry run writes nothing, a tool that filed nothing adds no ticket, and a line
-that cannot be written is a warning of the answer, never a failure of the command.
+So that a delegate's claim is checked rather than believed, the command writes into the Git common directory of the clone (`saasfoundry/shared-blockers.jsonl`). A run that created or reused a ticket
+writes one line: the ticket, the pull request, the verdict (`shared` or `split`), the tickets the pull request delivers (the one its branch names, and those a closing keyword names; `Part of` closes
+nothing) and when the run started reading. A run that finds something else than `shared` for a pull request writes a line that says it of the pull request alone, with no ticket: `split`, `own`, no
+advisory blocking the check any more (a run of the check succeeded, or its report blocks on none), or a pull request that changes what is checked (the scan or its declaration), which leaves nothing to
+verify the excuse with. A run that settles nothing writes nothing: another check, a rate limit, no network, a check still running, cancelled or skipped, a report that cannot be read. For each pull
+request the latest line counts, by the time its run started reading, so a slow run that ends after a newer one does not undo it. A dry run writes nothing, a tool that filed nothing adds no ticket, and
+a line that cannot be written is a warning of the answer, never a failure of the command.
 
 ### The ticket
 

@@ -396,19 +396,23 @@ La skill de workflow d'un projet le dit dans `reference/shared-blocker.md`, vers
 
 - **Avec la délégation `allowed`**, la session ne demande rien au développeur. Elle relance la commande juste avant de commencer, passe le ticket à « In progress », route le correctif
   (`sf agents route --task bug-fix --ticket <n> --record`) et démarre cet agent dans son propre worktree. Un ticket que `fixUnderWay` dit en cours n'est pas délégué une seconde fois.
-- **La base du correctif** est celle de la demande de fusion bloquée, délégué ou non : le worktree en est tiré, et la demande de fusion du correctif la vise
-  (`create-pr <ticket> --draft --base <base>`), quelle que soit la ligne du ticket du correctif.
+- **La base du correctif** est celle de la demande de fusion bloquée, délégué ou non, ou, pour une demande de fusion de livraison de version (sa base est la branche de publication, qu'aucun correctif
+  ne vise), sa branche de tête. Le worktree en est tiré, et la demande de fusion du correctif la vise (`create-pr <ticket> --draft --base <base>`). Quand ce n'est pas la branche de travail, le ticket
+  du correctif est d'abord mis sur cette ligne (`workflow-cli.sh milestone assign` pour une ligne de version ou de jalon, le label du flux pour une ligne de flux) : le ticket est créé dans le jalon en
+  préparation, et la garde de « Done » refuse une fusion dans une autre ligne. Quand `base-branch <ticket>` affiche encore une autre branche (une branche de version sans numéro, un outil de tickets
+  sans jalons), la session s'arrête et demande.
 - **Un agent délégué** qui rencontre le blocage ne le corrige pas dans sa demande de fusion et ne le délègue pas. Sur un `split`, il ne corrige que ses propres avis. Son compte rendu nomme le ticket,
   et ajoute `blocker=<ticket>` à sa [ligne `SF-DELEGATION`](./sf-agents.md#un-blocage-partage-n-est-pas-un-echec) quand ce blocage seul l'empêche de satisfaire sa vérification.
 - **Avec la délégation `declined`**, ou sur un hôte qui ne sait pas déléguer, la session dit au développeur qu'elle construit le correctif elle-même et quand, et le dit dans le ticket.
 
-Pour que l'affirmation d'un délégué soit vérifiée et non crue sur parole, un lancement qui a créé ou réutilisé un ticket écrit une ligne dans le répertoire Git commun du clone
-(`saasfoundry/shared-blockers.jsonl`) : le ticket, la demande de fusion, le verdict (`shared` ou `split`), les tickets que la demande de fusion livre (celui que nomme sa branche, et ceux qu'un mot-clé
-de fermeture nomme ; `Part of` ne ferme rien) et l'heure. Un lancement ultérieur qui établit autre chose que `shared` pour cette demande de fusion l'écrit aussi, et la ligne précédente ne compte plus.
-C'est le cas d'un `split`, d'un `own`, d'une vérification que plus aucun avis ne bloque (elle n'est plus en échec, ou son rapport ne bloque sur aucun), et d'une demande de fusion qui change ce qui est
-vérifié (le scan ou sa déclaration), ce qui ne laisse plus rien pour vérifier l'excuse. Un lancement qui n'établit rien ne change rien : une autre vérification, une limite de débit, pas de réseau, une
-vérification encore en cours, un rapport illisible. Une simulation n'écrit rien, un outil qui n'a rien enregistré n'ajoute aucun ticket, et une ligne impossible à écrire est un avertissement de la
-réponse, jamais un échec de la commande.
+Pour que l'affirmation d'un délégué soit vérifiée et non crue sur parole, la commande écrit dans le répertoire Git commun du clone (`saasfoundry/shared-blockers.jsonl`). Un lancement qui a créé ou
+réutilisé un ticket écrit une ligne : le ticket, la demande de fusion, le verdict (`shared` ou `split`), les tickets que la demande de fusion livre (celui que nomme sa branche, et ceux qu'un mot-clé
+de fermeture nomme ; `Part of` ne ferme rien) et l'heure à laquelle le lancement a commencé à lire. Un lancement qui établit autre chose que `shared` pour une demande de fusion écrit une ligne qui le
+dit de la demande de fusion seule, sans ticket : un `split`, un `own`, une vérification que plus aucun avis ne bloque (une exécution de la vérification a réussi, ou son rapport ne bloque sur aucun),
+ou une demande de fusion qui change ce qui est vérifié (le scan ou sa déclaration), ce qui ne laisse plus rien pour vérifier l'excuse. Un lancement qui n'établit rien n'écrit rien : une autre
+vérification, une limite de débit, pas de réseau, une vérification encore en cours, annulée ou ignorée, un rapport illisible. Pour chaque demande de fusion, c'est la dernière ligne qui compte, selon
+l'heure à laquelle son lancement a commencé à lire : un lancement lent qui se termine après un plus récent ne le défait pas. Une simulation n'écrit rien, un outil qui n'a rien enregistré n'ajoute
+aucun ticket, et une ligne impossible à écrire est un avertissement de la réponse, jamais un échec de la commande.
 
 ### Le ticket
 
