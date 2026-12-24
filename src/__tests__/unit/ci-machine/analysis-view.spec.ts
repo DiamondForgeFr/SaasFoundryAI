@@ -137,11 +137,20 @@ describe('the text of a virtual server', () => {
     expect(analysisLines(none).join('\n')).not.toContain('Podman')
   })
 
-  it('says a Docker that this account may not read is a fact, and a missing one is not mentioned', async () => {
+  // #1425: a runner needs Docker, and the analysis is the first thing run on the machine: it says whether it found it, from the probe it already runs
+  it('says a Docker that this account may not read is a fact, and a missing one is said with what a runner needs', async () => {
     const refused = analysisLines(await outcomeOf('linux-vps', { overrides: { docker: { text: '', exit: 1 } } })).join('\n')
     expect(refused).toContain('Docker: installed, and this account may not read it')
+    expect(refused).toContain('A runner needs Docker, usable by the user the runner runs as')
     const missing = analysisLines(await outcomeOf('linux-vps', { overrides: { docker: null } })).join('\n')
-    expect(missing).not.toContain('Docker:')
+    expect(missing).toContain('Docker was not found for this account. A runner needs Docker, usable by the user the runner runs as')
+    expect(missing).toContain('sudo apt-get install -y docker.io')
+    expect(missing).toContain('Membership of the docker group gives root on the machine.')
+    expect(analysisLines(await outcomeOf('linux-vps')).join('\n')).not.toContain('A runner needs Docker')
+  })
+
+  it('says nothing of it for a Mac, which joins through an executor only', async () => {
+    expect(analysisLines(await outcomeOf('macos-mini', { overrides: { docker: null } })).join('\n')).not.toContain('A runner needs Docker')
   })
 })
 

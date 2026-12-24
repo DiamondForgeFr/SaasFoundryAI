@@ -151,16 +151,18 @@ const placedKindJson = (placed: PlacedKind, allowed: readonly string[]) => ({ ..
  * meaning or type, which is what version 1 allows (`placementVersion` stays 1). The journal of an executor is never read to build it: a job that an executor
  * rescheduled does not move a kind, and `sf ci events` is where such a job is told.
  *
- * #1425 adds `gate`, the gate of the pull-request-ready check the command resolved, with its one-line `summary` (the one the text prints beside that kind), so that who reads
- * derives nothing. A caller with no gate to give adds nothing, and no reader of version 1 takes the field.
+ * #1425 adds `machineViews`, the same as `sf ci resources list --json` gives (how a machine is driven and what it does when busy, the defaults applied), and `gate`,
+ * the gate of the pull-request-ready check the command resolved, with its one-line `summary` (the one the text prints beside that kind), so that who reads derives
+ * nothing. A caller with no gate to give adds none, and no reader of version 1 takes either field. `placementVersion` comes first.
  */
 export function placementJson(reading: CiPlacementReading, facts?: RepositoryFacts, gate?: PrReadyGate): Record<string, unknown> {
   return {
-    ...(gate === undefined ? {} : { gate: { ...gate, summary: prReadyGateSummary(gate) } }),
     placementVersion: PLACEMENT_VERSION,
+    ...(gate === undefined ? {} : { gate: { ...gate, summary: prReadyGateSummary(gate) } }),
     source: reading.source,
     policy: reading.policy,
     resources: resourcesJson(reading.resources),
+    machineViews: machineViews(reading.resources),
     needs: reading.needs,
     context: { visibility: facts?.visibility ?? null, visibilitySource: facts?.source ?? 'unknown', localPlatform: facts?.localPlatform ?? null },
     kinds: reading.kinds.map((placed) => placedKindJson(placed, reading.allowed[placed.kind])),
@@ -240,6 +242,8 @@ export function policyJson(params: {
   instructionsStale?: readonly string[]
   /** Where the generated CI definitions stand against the placement just written (`sf ci generate` brings them up to date), #1419. */
   definitions?: string
+  /** The kinds that move to a machine not trusted with secrets while nothing says whether they need them (#1425). */
+  secretsUnanswered?: readonly CiKind[]
 }): Record<string, unknown> {
   return {
     policyVersion: POLICY_VERSION,
@@ -251,6 +255,7 @@ export function policyJson(params: {
     ...(params.refused ? { refused: true } : {}),
     ...(params.unplaced !== undefined && params.unplaced.length > 0 ? { unplaced: params.unplaced } : {}),
     ...(params.instructionsStale !== undefined && params.instructionsStale.length > 0 ? { instructionsStale: params.instructionsStale } : {}),
+    ...(params.secretsUnanswered !== undefined && params.secretsUnanswered.length > 0 ? { secretsUnanswered: params.secretsUnanswered } : {}),
     ...(params.definitions !== undefined ? { definitions: params.definitions } : {})
   }
 }

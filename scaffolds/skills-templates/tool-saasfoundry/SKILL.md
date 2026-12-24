@@ -34,7 +34,7 @@ Each row gives the first move; the file it names holds the rest, and you read it
 | asks what the project has: profile, modules, version, "am I up to date?"                                       | run `scripts/read-project.sh`; see "Project Awareness"             |
 | asks to add, build or implement a feature inside a project                                                     | see "Anti-Reinvention Guardrail" before any custom code            |
 | talks about releasing, cutting, tagging or shipping a version                                                  | read `flows/milestone.md`                                          |
-| sets up where CI runs, lends or removes a machine, or asks about a held job or CI usage                        | read `reference/ci-flow.json`; machines: `flows/machine.md`        |
+| sets up where CI runs, lends or removes a machine, or asks about a held job or CI usage                        | run `sf ci guide` and follow it (`flows/machine.md`)              |
 | wants a module the catalogue lacks                                                                             | read `flows/feedback-request.md`                                   |
 | reports a crash, a failing build or a broken generated project                                                 | read `flows/feedback-bug.md`                                       |
 

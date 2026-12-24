@@ -11,17 +11,19 @@ import { resolveGitRoot } from '../harness/git-agent-scope'
 import { eventsCommand as runEvents, type EventsOptions } from '../ci/events'
 import { detectExecutor, executorLines } from '../ci/executor'
 import { definitionsStatus, generateCiDefinitions, type GenerateOptions } from '../ci/generate'
+import { runGuide } from '../ci/guide'
 import { runMachineAnalysis, type MachineAnalyzeOptions } from '../ci/machine/analyze-run'
 import { runMachineCommit, type MachineCommitOptions } from '../ci/machine/commit'
 import { runMachineJoin, TOKEN_OPTION_NAMES, type MachineJoinOptions } from '../ci/machine/join'
 import { createSshRunner } from '../ci/machine/remote'
 import { runMachineRemove, type MachineRemoveOptions } from '../ci/machine/remove'
 import { runMachineVerify, type MachineVerifyOptions } from '../ci/machine/verify-run'
+import { setCiNeeds, type NeedsSetOptions } from '../ci/needs-set'
 import { readCiPlacement } from '../ci/placement'
 import { prReadyGateSummary, resolvePrReadyGate } from '../ci/pr-ready-gate'
 import { CiPlacementError, readProjectManifest } from '../ci/placement-record'
 import { issueLines, placementJson, placementLines, resourcesJsonView, resourcesLines } from '../ci/placement-view'
-import { setCiPolicy, type PolicySetOptions } from '../ci/policy-set'
+import { setCiPolicy, type PolicySetDeps, type PolicySetOptions } from '../ci/policy-set'
 import { contextOf, readPushRepository, readRepositoryFacts, readRequiredChecks, type RepositoryFacts } from '../ci/repo-context'
 import { QUEUE_LIMIT_DEFAULT, QUEUE_LIMIT_MAX, QUEUE_LIMIT_MIN, readQueueLimit, type QueueLimitReading } from '../ci/queue-limit'
 import { gitOutput, isQueueStage, QUEUE_STAGES, QueueError, queueDirFor, queueStatus, runQueued, systemQueueHost, type QueueDeps, type QueueStage } from '../ci/queue'
@@ -31,8 +33,11 @@ import { usageReportCommand, type UsageReportOptions } from '../ci/usage-run'
  * `sf ci`: the CI commands of the project. `sf ci queue` (#1330) keeps the full test runs of delegated agents within the limit
  * of the clone (`modules.harness.tests.maxConcurrentFullRuns`, default 1). `sf ci placement`, `sf ci policy set` and `sf ci resources list`
  * (#1415) say where each kind of work runs (`ci` of `.saasfoundry.json`), and change it only on the developer's validation. `sf ci generate`
- * (#1419) writes the GitHub workflow that the placement gives. `sf ci executor` (#1425) says whether an executor with an interface is present. This file is a thin registry: the logic lives in `src/ci/` (`queue.ts` and
- * `queue-limit.ts`; `placement.ts`, `resources.ts`, `policy-set.ts`; `generate.ts`, `definitions.ts`, `workflow-plan.ts`, `workflow-render.ts`).
+ * (#1419) writes the GitHub workflow that the placement gives. #1425 adds `sf ci guide`, the flow a coding agent follows in conversation (it reads nothing: `0`, or `1` for a step
+ * it does not have), `sf ci policy set-needs`, which records what a kind needs and whether GitHub keeps the secrets on the terms of `policy set` (`2` for needs nobody
+ * validated or a `ci` block that does not hold, `1` for a value that does not hold), and `sf ci executor`, which says whether an executor with an interface is present.
+ * This file is a thin registry: the logic lives in `src/ci/` (`queue.ts` and `queue-limit.ts`; `placement.ts`, `resources.ts`, `policy-set.ts`, `needs-set.ts`; `guide.ts`,
+ * `executor.ts`; `generate.ts`, `definitions.ts`, `workflow-plan.ts`, `workflow-render.ts`, `machine-tools.ts`).
  *
  * Exit codes (.claude/docs/exit-codes.md): the child's code passes through `queue run`; `75` when no slot came in time or was free
  * under `--no-wait`; `1` for a queue or a placement that cannot be used (no Git checkout, no manifest, an unwritable directory, a bad
@@ -207,26 +212,34 @@ export async function resourcesListCommand(options: { json?: boolean } = {}): Pr
   if (reading.resources.issues.length > 0) console.log(chalk.yellow(issueLines(reading.resources.issues).join('\n')))
 }
 
-/** `sf ci policy set fixed <resource>`: preview the placement, then record it when the developer validated it (`--yes`, or the prompt). */
-export async function policySetCommand(mode: string, resource: string | undefined, options: PolicySetOptions = {}): Promise<void> {
-  const root = await checkoutRoot()
+/** What `sf ci policy set` and `sf ci policy set-needs` are given: the terminal, what GitHub says of the repository, and what follows the placement. */
+function policyDeps(root: string): PolicySetDeps {
   // GitHub is asked once: the placement is previewed with what it answers, and the definitions are compared with the same facts
   let facts: Promise<RepositoryFacts> | undefined
   const readFacts = () => (facts ??= readRepositoryFacts({ cwd: root }))
-  await setCiPolicy(
-    { root, mode, resource, options },
-    {
-      interactive: Boolean(process.stdin.isTTY && process.stdout.isTTY),
-      confirm: async (message) => (await inquirer.prompt([{ type: 'confirm', name: 'accepted', message, default: false }])).accepted === true,
-      out: (text) => console.log(text),
-      err: (text) => console.error(text),
-      readFacts,
-      // the instructions an agent reads follow the placement through `sf agents refresh` (#1418): the manifest holds the placement by now, so read it again
-      staleInstructions: async () => (await renderCiRulesDocuments(root, await readProjectManifest(root))).documents.filter((document) => document.stale).map((document) => document.path),
-      // the policy is written by then: a definition that cannot be compared is not worth failing the command for
-      definitions: () => definitionsStatus({ root }, { readFacts }).catch(() => undefined)
-    }
-  )
+  return {
+    interactive: Boolean(process.stdin.isTTY && process.stdout.isTTY),
+    confirm: async (message) => (await inquirer.prompt([{ type: 'confirm', name: 'accepted', message, default: false }])).accepted === true,
+    out: (text) => console.log(text),
+    err: (text) => console.error(text),
+    readFacts,
+    // the instructions an agent reads follow the placement through `sf agents refresh` (#1418): the manifest holds the placement by now, so read it again
+    staleInstructions: async () => (await renderCiRulesDocuments(root, await readProjectManifest(root))).documents.filter((document) => document.stale).map((document) => document.path),
+    // the policy is written by then: a definition that cannot be compared is not worth failing the command for
+    definitions: () => definitionsStatus({ root }, { readFacts }).catch(() => undefined)
+  }
+}
+
+/** `sf ci policy set fixed <resource>`: preview the placement, then record it when the developer validated it (`--yes`, or the prompt). */
+export async function policySetCommand(mode: string, resource: string | undefined, options: PolicySetOptions = {}): Promise<void> {
+  const root = await checkoutRoot()
+  await setCiPolicy({ root, mode, resource, options }, policyDeps(root))
+}
+
+/** `sf ci policy set-needs [kind]`: record what a kind needs and whether GitHub keeps the secrets, on the same terms as `policy set` (#1425). */
+export async function policySetNeedsCommand(kind: string | undefined, options: NeedsSetOptions = {}): Promise<void> {
+  const root = await checkoutRoot()
+  await setCiNeeds({ root, kind, options }, policyDeps(root))
 }
 
 /** `sf ci generate [--dry-run] [--json]`: write the CI definitions the placement gives (the GitHub workflow), or show what would change. */
@@ -331,11 +344,22 @@ export async function machineVerifyCommand(label: string, options: MachineVerify
   )
 }
 
+/** `sf ci guide [step] [--json]`: the flow an agent follows in conversation, from no CI to a running one (#1425). Reads nothing, needs no checkout. */
+export async function guideCommand(step: string | undefined, options: { json?: boolean } = {}): Promise<void> {
+  runGuide(step, options, (text) => console.log(text))
+}
+
 /** What a repeatable option collects: the values given, in order. */
 const collect = (value: string, previous: string[] = []): string[] => [...previous, value]
 
 /** Register `sf ci` and its verbs. */
 export function registerCiCommands(ci: Command): Command {
+  ci.command('guide')
+    .description('The guide a coding agent follows in conversation to set up and operate the CI: every step, its command and preview, and what to ask you')
+    .argument('[step]', 'one step: state, choose, lend, policy, read, workflow, held, report or remove')
+    .allowExcessArguments(false)
+    .option('--json', 'Output the versioned guide')
+    .action((step: string | undefined, options: { json?: boolean }) => runCiCli('sf ci guide', () => guideCommand(step, options)))
   ci.command('placement')
     .description('Show where each kind of work runs (agent tests, pull-request-ready check, nightly suites, release builds), and why')
     .option('--json', 'Output the versioned placement')
@@ -350,6 +374,20 @@ export function registerCiCommands(ci: Command): Command {
     .option('--dry-run', 'Show the placement and write nothing')
     .option('--json', 'Output the versioned preview and result')
     .action((mode: string, resource: string | undefined, options: PolicySetOptions) => runCiCli('sf ci policy set', () => policySetCommand(mode, resource, options)))
+  policy
+    .command('set-needs')
+    .description('Record what a kind of work needs (secrets, a platform) and whether GitHub keeps the secrets: shows where each kind then runs, and writes only after you validate it')
+    .argument('[kind]', 'agentTests, prReady, nightly or release')
+    .allowExcessArguments(false)
+    .option('--secrets', 'the kind uses secrets (signing certificates, keys), which go only where they may')
+    .option('--no-secrets', 'the kind uses none (recorded too, so that it is known the question was asked)')
+    .option('--platform <platform>', 'linux, macos, windows, or any to take the platform need away')
+    .option('--github-trusted', 'the secrets of the jobs are kept in GitHub, so a job that uses them may run there')
+    .option('--no-github-trusted', 'they are not kept in GitHub')
+    .option('--yes', "Validate the needs shown, and write them (an agent passes it only on the developer's answer)")
+    .option('--dry-run', 'Show the needs and where each kind then runs, and write nothing')
+    .option('--json', 'Output the versioned preview and result')
+    .action((kind: string | undefined, options: NeedsSetOptions) => runCiCli('sf ci policy set-needs', () => policySetNeedsCommand(kind, options)))
   ci.command('generate')
     .description('Write the CI definitions the placement gives: the GitHub workflow carries only the validation placed on GitHub (a workflow you edited is never overwritten)')
     .option('--dry-run', 'Show what would change and write nothing')

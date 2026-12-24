@@ -21,9 +21,11 @@ import {
   isMachineLabel,
   isTimeZone
 } from '../resources'
+import { runnerCommitmentOf, WORKFLOW_KINDS } from '../workflow-plan'
 import { checkMachineLabel, openMachineStore } from './command-support'
 import { machineChangeJson, machineChangeLines, machineChangePreview, type MachineChange } from './change-preview'
 import { sharedHostingStatement } from './hosting'
+import { DROP_IN_FILE, UNIT_FOLDER } from './limits'
 import { CAP_FIELDS, analysisFacts, checkCaps, fieldSources, notCheckedLines, provenanceLines, recordedAboveLines, type CapField, type CapSetting, type Provenance } from './provenance'
 import { MachineStoreError, checkSiteUrl, machineKey, machineLocalOf, siteUrlOf, updateMachineLocal, type StoredAnalysis } from './store'
 
@@ -268,6 +270,44 @@ const machineIn = (reading: CiPlacementReading, label: string): CiMachine | unde
 /** What a refusal says about a block that does not hold: where, never the value (it may be a secret). */
 const issueWhere = (issues: ReadonlyArray<{ path: string }>): string => [...new Set(issues.map((issue) => issue.path))].join(', ')
 
+// ── what a changed commitment still asks ───────────────────────────────────
+
+/** One thing the developer still has to do for a committed value to be in effect. */
+export interface CommitFollowUp {
+  id: 'generate' | 'limits'
+  text: string
+}
+
+/** What the limits script of a runner writes: the caps and the priority. */
+const serviceValues = (machine: CiMachine | undefined) => [machine?.commitment?.maxCores, machine?.commitment?.maxMemoryGb, machine?.commitment?.lowPriority === true ? true : undefined]
+
+/**
+ * A changed commitment of a self-hosted runner is in effect only once what was rendered from it is rendered again (#1425), whether or not a kind of work moves:
+ * the workflow holds the windows, the load, the disk and the limits of the service container, and the limits script of the machine the caps and the priority. An
+ * executor reads what is committed, so its machines need neither.
+ */
+function followUpsOf(before: CiMachine | undefined, next: CiMachine, readings: readonly CiPlacementReading[]): CommitFollowUp[] {
+  if (next.via !== 'runner') return []
+  const steps: CommitFollowUp[] = []
+  const placed = readings.some((reading) => reading.kinds.some((kind) => kind.resource === next.label && (WORKFLOW_KINDS as readonly string[]).includes(kind.kind)))
+  if (placed && !isDeepStrictEqual(runnerCommitmentOf(before?.commitment), runnerCommitmentOf(next.commitment))) {
+    steps.push({
+      id: 'generate',
+      text: 'The windows, the load, the disk and the limits of the service container are written in the GitHub workflow: run sf ci generate (sf ci generate --dry-run shows what changes first), then commit and push. Until then GitHub runs the old values, and a re-run uses the workflow of its commit.'
+    })
+  }
+  const values = serviceValues(next)
+  if (!isDeepStrictEqual(serviceValues(before), values)) {
+    steps.push({
+      id: 'limits',
+      text: values.some((value) => value !== undefined)
+        ? `The caps and the priority are on the service of the runner: print the limits script with sf ci machine join ${next.label} --as runner --dry-run, then on the machine, in the folder of the runner, stop the service (sudo ./svc.sh stop), run that script with sudo sh, start it (sudo ./svc.sh start), and check with sf ci machine verify ${next.label}.`
+        : `No cap or priority is left, and the service of the runner still has the old ones: on the machine, stop it (sudo ./svc.sh stop), remove ${UNIT_FOLDER}/actions.runner.<owner>-<repository>.${next.label}.service.d/${DROP_IN_FILE}, run sudo systemctl daemon-reload, then start it (sudo ./svc.sh start).`
+    })
+  }
+  return steps
+}
+
 // ── the command ────────────────────────────────────────────────────────────
 
 /**
@@ -454,6 +494,7 @@ export async function runMachineCommit(params: { root: string; label: string; op
           ...(flagsOfRun.unchanged ? { unchanged: true } : {}),
           ...(flagsOfRun.refused ? { refused: true } : {}),
           ...(notes.length > 0 ? { notes } : {}),
+          ...(followUp.length > 0 && !flagsOfRun.unchanged ? { followUp } : {}),
           local: { kept, missingSites }
         },
         null,
@@ -463,6 +504,7 @@ export async function runMachineCommit(params: { root: string; label: string; op
   }
 
   const aboveMachine = recordedAboveLines(provenance.capacity, label)
+  const followUp = followUpsOf(existing, next, [before, after])
   if (unchanged) {
     if (options.json) show(false, { unchanged: true })
     else deps.out([...machineChangeLines(change), ...aboveMachine.flatMap((line) => ['', line]), ...notes.flatMap((note) => ['', note])].join('\n'))
@@ -482,6 +524,7 @@ export async function runMachineCommit(params: { root: string; label: string; op
         '',
         `Note: no address kept in this clone for the protected ${missingSites.length === 1 ? 'site' : 'sites'} ${missingSites.join(', ')}: pass --site-url ${missingSites[0]}=<address> so that an executor can watch it.`
       )
+    for (const step of followUp) lines.push('', `Once recorded: ${step.text}`)
     lines.push('', manifestUnchanged ? 'Writes nothing in .saasfoundry.json.' : 'Writes this machine in ci.resources.machines of .saasfoundry.json, and nothing else of it.')
     deps.out(lines.join('\n'))
   }
@@ -531,7 +574,10 @@ export async function runMachineCommit(params: { root: string; label: string; op
   else {
     const lines = [manifestUnchanged ? 'Nothing to record in .saasfoundry.json.' : 'Recorded in .saasfoundry.json.']
     if (kept.length > 0) lines.push(`The address of ${Object.keys(keptSites).join(', ')} is kept in the Git directory of this clone, outside version control.`)
-    if (change.moves.length > 0) lines.push('The CI definitions follow the placement: run sf ci generate (sf ci generate --dry-run shows what changes first).')
+    // the workflow is asked for once: the follow-up of a runner says it, and more of why
+    if (change.moves.length > 0 && !followUp.some((step) => step.id === 'generate'))
+      lines.push('The CI definitions follow the placement: run sf ci generate (sf ci generate --dry-run shows what changes first).')
+    lines.push(...followUp.map((step) => step.text))
     lines.push('sf ci placement shows where each kind of work runs now; sf ci policy set records a placement.')
     deps.out(lines.join('\n'))
   }

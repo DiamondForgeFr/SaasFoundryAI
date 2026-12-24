@@ -54,6 +54,12 @@ describe('the permission rules of the CI placement', () => {
     expect(HARNESS_ASK_COMMANDS).toContain(`Bash(${entry} ci policy set*)`)
   })
 
+  // #1425 — `sf ci policy set-needs` is named under `policy set` so that the rule already installed in every project covers it, without an update
+  it.each(['sf', 'saasfoundryai', 'npx saasfoundryai', 'node bin/sf.js'])('asks for the needs through %s by the same rule', (entry) => {
+    expect(asks(`${entry} ci policy set-needs release --secrets --yes`)).toBe(true)
+    expect(allowed(`${entry} ci policy set-needs release --secrets --yes`)).toBe(false)
+  })
+
   // #1419 — `sf ci generate` rewrites the GitHub workflow from the placement: it asks too, whatever its flags
   it('never allows the definitions to be generated: it asks, whatever the flags', () => {
     for (const command of ['sf ci generate', 'sf ci generate --dry-run', 'sf ci generate --json', 'sf ci generate --dry-run --json']) {

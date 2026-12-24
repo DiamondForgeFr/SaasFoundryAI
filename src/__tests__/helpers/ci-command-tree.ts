@@ -23,13 +23,13 @@ export function ciLeafCommands(): LeafCommand[] {
 }
 
 /** Commands that change nothing: they say what is recorded, what is present or what happened. An interface shows what their `--json` prints. */
-export const CI_READS = ['placement', 'resources list', 'report', 'events', 'executor', 'queue status'] as const
+export const CI_READS = ['placement', 'resources list', 'report', 'events', 'executor', 'guide', 'queue status'] as const
 
 /** Commands that read a machine the developer lends, only with their consent. They keep or print a report, and take `--json` the same way. */
 export const CI_MACHINE_READS = ['machine analyze', 'machine verify'] as const
 
 /** Commands that change something once the developer validated it. Their `--json` is the preview and the result. */
-export const CI_CHANGES = ['policy set', 'generate', 'machine commit', 'machine join', 'machine remove'] as const
+export const CI_CHANGES = ['policy set', 'policy set-needs', 'generate', 'machine commit', 'machine join', 'machine remove'] as const
 
 /** The commands with no `--json`, and why. Every other one has it. */
 export const CI_WITHOUT_JSON: Readonly<Record<string, string>> = {

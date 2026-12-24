@@ -4,6 +4,7 @@ import type { GithubRepository } from '../../lines/protection'
 import type { CiMachine, CiMachineVia } from '../../types'
 import { isObject } from '../config-issue'
 import { runnerLimitsRefusal, type LocalPlatform, type PlacementContext } from '../constraints'
+import { DOCKER_GROUP_NOTE, RUNNER_TOOLS, runnerToolText } from '../machine-tools'
 import { readCiPlacement, type CiPlacementReading } from '../placement'
 import { CiPlacementError, ciBlockWithMachine, readProjectManifest, recordMachine } from '../placement-record'
 import { githubRunnerLabelProblem } from '../resources'
@@ -204,6 +205,15 @@ function limitsText(label: string, limits: JoinLimits | undefined): string[] {
   ]
 }
 
+/** What a runner machine needs for the jobs of the workflow, which checks it before a heavy job (#1425): the same list, so that neither says less. */
+function needsLines(): string[] {
+  return [
+    'What the machine needs for the jobs that the workflow puts on it (GitHub-hosted runners ship all of it; the workflow checks it before a job needs it), with the commands of Debian and Ubuntu:',
+    ...RUNNER_TOOLS.map((tool) => `  - ${runnerToolText(tool)}`),
+    `  ${DOCKER_GROUP_NOTE} The jobs run as that user.`
+  ]
+}
+
 function kitLines(kit: RunnerKit, label: string, writes: boolean, limits: JoinLimits | undefined): string[] {
   return [
     '',
@@ -213,6 +223,7 @@ function kitLines(kit: RunnerKit, label: string, writes: boolean, limits: JoinLi
     `     (bash or zsh: read -rs ${KIT_TOKEN_VARIABLE}, then export ${KIT_TOKEN_VARIABLE}). It is never an argument of this command, and nothing here asks for it, reads it or prints it.`,
     '  3. Run it there as an ordinary user, never as root: sh <the file>. It downloads the pinned runner release, checks its checksum before it unpacks it, and registers the runner.',
     'The kit uses no sudo and installs no service: it names the commands, and the ones that need administrator rights are yours.',
+    ...needsLines(),
     ...limitsText(label, limits),
     `${writes ? 'Recording it registers nothing' : 'Nothing is registered by this command'}: until the kit has run, a job placed on ${label} waits for a runner that is not there.`,
     runnerPublicNote(),
@@ -435,6 +446,12 @@ export async function runMachineJoin(params: { root: string; label: string; opti
             ? { declaration: { source: 'sf ci resources list --json', connectsTo: 'nothing', runsOnTheMachine: 'nothing' } }
             : {
                 kit: { format: 'sh', runnerVersion: kit.runnerVersion, tokenVariable: kit.tokenVariable, script: kit.script },
+                machineNeeds: RUNNER_TOOLS.map(({ name, install, profiles, unverified }) => ({
+                  name,
+                  install,
+                  ...(profiles === undefined ? {} : { profiles }),
+                  ...(unverified ? { unverified } : {})
+                })),
                 limits:
                   limits === undefined
                     ? { directives: [] }

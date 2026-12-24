@@ -236,8 +236,7 @@ The report of \`sf status --agent-friendly --no-network\` states facts. Act on t
 - A \`harness\` or \`stack\` project that can become \`full\` reports a full-profile preview: run it
   (\`sf update --target-profile full --dry-run --json\`) and read \`flows/update.md\` of the
   \`tool-saasfoundry\` skill. \`sf new --profile full\` never runs inside an existing repository.
-- For the CI (where it runs, a lent machine), follow \`reference/ci-flow.json\` of the \`tool-saasfoundry\`
-  skill.
+- For the CI (where it runs, a lent machine), follow \`sf ci guide\`, step by step.
 - Write every artefact in the \`output language\` the report gives: SRS pages, tickets and their comments,
   code comments, commit messages. The language of the conversation is not the signal.
 `

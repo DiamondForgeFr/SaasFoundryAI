@@ -1,3 +1,4 @@
+import { runnerToolsStep } from './machine-tools'
 import { isGithubRunnerLabel } from './resources'
 import type { CiPlace, CiWorkflowPlan, WorkflowKind } from './workflow-plan'
 import { hasRunnerCommitment, isGateable, isGithubOnly, serviceContainerOptions } from './workflow-plan'
@@ -28,6 +29,9 @@ import { hasRunnerCommitment, isGateable, isGithubOnly, serviceContainerOptions 
  *     `# @ci:paste <name>` is replaced by those lines, at the same indentation. A paste that stands in a block (`placed`, `runner`) is filtered with it.
  *   Copies are resolved first of all, in every render, and leave no marker behind.
  *
+ * - a line generated from the code, `# @ci:machine-tools`: the step that checks what a lent machine must have (`machine-tools.ts`), written at the indentation
+ *   of the marker only for a plan that puts a kind on a runner, and removed with its block or otherwise (#1425).
+ *
  * Every marker is a YAML comment where it stands between keys, and a line of text inside a block scalar (a script, a condition), so the template
  * stays a workflow GitHub (and a YAML reader) accepts as it is, which is how the specs of the workflow read it.
  */
@@ -37,6 +41,7 @@ const BLOCK_END = /^\s*# @ci:end\s*$/
 const COPY_START = /^(\s*)# @ci:copy ([a-z][a-z-]*)\s*$/
 const COPY_END = /^\s*# @ci:copy-end\s*$/
 const PASTE = /^(\s*)# @ci:paste ([a-z][a-z-]*)\s*$/
+const MACHINE_TOOLS = /^(\s*)# @ci:machine-tools\s*$/
 const SWAP = /^(\s*)(.*?) # @ci:swap (.+)$/
 const RUNNER_SWAP = /^(\s*)(.*?) # @ci:runner (.+)$/
 
@@ -133,6 +138,7 @@ function resolveCopies(lines: readonly string[]): string[] {
 export function renderWorkflowTemplate(template: string, plan?: CiWorkflowPlan): string {
   const placed = plan !== undefined && !isGithubOnly(plan)
   const enforced = placed && hasRunnerCommitment(plan)
+  const onRunner = placed && Object.values(plan.places).some((place) => place.type === 'runner')
   const out: string[] = []
   // the blocks that are open: a runner block may sit inside a placed one (what enforcing a commitment adds to a step that only a placed render has), nothing else nests
   const open: Array<'placed' | 'runner'> = []
@@ -151,6 +157,11 @@ export function renderWorkflowTemplate(template: string, plan?: CiWorkflowPlan):
     }
     if (open.includes('placed') && !placed) continue
     if (open.includes('runner') && !enforced) continue
+    const tools = MACHINE_TOOLS.exec(line)
+    if (tools !== null) {
+      if (onRunner) out.push(...runnerToolsStep().map((text) => `${tools[1]}${text}`))
+      continue
+    }
     const runner = RUNNER_SWAP.exec(line)
     if (runner !== null && enforced) {
       out.push(`${runner[1]}${runner[3]}`)

@@ -830,10 +830,12 @@ describe('AGENTS.md as the authoritative instruction file (#937)', () => {
     expect(CODEX_SOURCE_CLAUDE_BRIDGE).not.toContain('## Reading the project status')
   })
 
-  // #1425 (FR-CIP-010) — every agent reads, at session start, where the guided CI flow is: it is what lets a session set up the CI and lend a machine in conversation.
-  it('sends every agent to the guided CI flow of the tool skill, where each sf ci command and each validation is', () => {
+  // #1425 (FR-CIP-010) — every agent reads, at session start, which command prints the guided CI flow: a skill is not installed in every project, and a skill that
+  // is not named `sf-*` does not reach Codex, so the instructions name the command of the CLI, which every installed project has.
+  it('sends every agent to the guided CI flow the CLI prints, with or without a skill', () => {
     const region = GENERATED_INSTRUCTIONS.replace(/\s+/g, ' ')
-    expect(region).toContain('For the CI (where it runs, a lent machine), follow `reference/ci-flow.json` of the `tool-saasfoundry` skill')
+    expect(region).toContain('For the CI (where it runs, a lent machine), follow `sf ci guide`, step by step.')
+    expect(region).not.toContain('ci-flow')
   })
 
   // #1232 — an agent with an expired token committed `fix(#TBD)` work on unnumbered branches and pushed nothing.

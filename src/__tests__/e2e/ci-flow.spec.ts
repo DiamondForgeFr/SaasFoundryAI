@@ -10,7 +10,6 @@ import { installFakeSsh, type FakeSsh } from '../helpers/fake-ssh'
 import { sandboxGitEnv } from '../helpers/pushed-git-sandbox'
 
 const CLI = resolve(__dirname, '../../../bin/sf.js')
-const FLOW = resolve(__dirname, '../../../scaffolds/skills-templates/tool-saasfoundry/reference/ci-flow.json')
 const ALIAS = 'lent-box-alias'
 const ORIGIN = 'https://github.com/example/project.git'
 const UNIT = 'actions.runner.example-project.build-box.service'
@@ -51,8 +50,7 @@ const IN_EFFECT: Record<string, string> = {
 /** The developer's answers to the question of the `commit` step. */
 const COMMIT = ['machine', 'commit', 'build-box', '--from-analysis', '--max-cores', '2', '--max-memory-gb', '4', '--window', 'mon-fri 20:00-07:00', '--timezone', 'Europe/Paris', '--low-priority']
 
-// #1425 (FR-CIP-010, AC-1 and AC-2) — the whole flow of `reference/ci-flow.json` through the compiled CLI, in children with no terminal on either end: what a session
-// sees. It goes from a project that records no CI placement to a validated placement with one onboarded machine, reads it, generates the workflow, reads the journal and
+// #1425 (FR-CIP-010, AC-1 and AC-2) — the whole flow of `sf ci guide` through the compiled CLI, in children with no terminal on either end: what a session sees. It goes from a project that records no CI placement to a validated placement with one onboarded machine, reads it, generates the workflow, reads the journal and
 // the usage, and removes the machine. `ssh` and `gh` are stand-ins first on the PATH; `molten` is taken off the PATH, or replaced by a stand-in, so that nothing here
 // depends on what this computer has installed. No real machine, no GitHub and no SSH configuration of the developer is reached, and no runner is registered.
 const describeOnPosix = POSIX ? describe : describe.skip
@@ -69,7 +67,7 @@ describeOnPosix('the CI flow from no placement to a validated placement with one
   })
 
   /** A fresh project with no `ci` block, the workflow a `sf new` of an earlier version wrote, and the stand-ins around it. */
-  function setUp() {
+  function setUp(scenario = 'linux-vps') {
     dir = realpathSync(mkdtempSync(join(tmpdir(), 'sf-ci-flow-e2e-')))
     project = join(dir, 'project')
     mkdirSync(join(project, '.github', 'workflows'), { recursive: true })
@@ -94,7 +92,7 @@ describeOnPosix('the CI flow from no placement to a validated placement with one
       )}\n`
     )
     const answers = Object.fromEntries(Object.entries(IN_EFFECT).map(([id, text]) => [id, text === '' || text.endsWith('\n') ? text : `${text}\n`]))
-    fake = installFakeSsh(dir, { scenario: 'linux-vps', answers })
+    fake = installFakeSsh(dir, { scenario, ...(scenario === 'linux-vps' ? { answers } : {}) })
     for (const bin of ['fake-gh-bin', 'fake-molten-bin']) mkdirSync(join(dir, bin))
     executable(
       join(dir, 'fake-gh-bin', 'gh'),
@@ -182,6 +180,12 @@ describeOnPosix('the CI flow from no placement to a validated placement with one
     expect(json(['resources', 'list']).machineViews).toEqual([])
     expect(json(['executor'])).toMatchObject({ executorVersion: 1, detected: false, name: null })
 
+    // choose: what needs secrets is recorded before the policy, on the developer's validation, and records no placement
+    for (const kind of ['agentTests', 'prReady', 'nightly']) validated(['policy', 'set-needs', kind, '--no-secrets', '--dry-run'], ['policy', 'set-needs', kind, '--no-secrets', '--yes'])
+    validated(['policy', 'set-needs', 'release', '--secrets', '--dry-run'], ['policy', 'set-needs', 'release', '--secrets', '--yes'])
+    validated(['policy', 'set-needs', '--github-trusted', '--dry-run'], ['policy', 'set-needs', '--github-trusted', '--yes'])
+    expect(ci()?.placement).toBeUndefined()
+
     // lend: the analysis is consented to, shown first, and refused with no consent before anything connects
     ok(['machine', 'analyze', 'build-box', '--dry-run'])
     expect(sf(['machine', 'analyze', 'build-box', '--ssh', ALIAS, '--window', '1']).status).toBe(2)
@@ -189,6 +193,8 @@ describeOnPosix('the CI flow from no placement to a validated placement with one
     const analysis = json(['machine', 'analyze', 'build-box', '--ssh', ALIAS, '--window', '1', '--yes'])
     expect(analysis.nextStep).toContain('sf ci machine commit build-box --from-analysis')
     validated([...COMMIT, '--dry-run'], [...COMMIT, '--yes'])
+    // what a runner must have is said when the machine joins, before its first job
+    expect(ok(['machine', 'join', 'build-box', '--as', 'runner', '--dry-run'])).toContain('sudo apt-get install -y postgresql-client')
     validated(['machine', 'join', 'build-box', '--as', 'runner', '--dry-run'], ['machine', 'join', 'build-box', '--as', 'runner', '--yes'])
     ok(['machine', 'verify', 'build-box', '--dry-run'])
     expect(json(['machine', 'verify', 'build-box', '--ssh', ALIAS, '--yes'])).toMatchObject({ verifyVersion: 1, status: 'in-effect' })
@@ -202,7 +208,8 @@ describeOnPosix('the CI flow from no placement to a validated placement with one
       ['agentTests', 'build-box'],
       ['prReady', 'build-box'],
       ['nightly', 'build-box'],
-      ['release', 'build-box']
+      // the recorded need keeps the builds that use secrets off a machine that is not trusted
+      ['release', 'github']
     ])
     expect(ok(['placement'])).toContain(placement.gate.summary)
     expect(ci()?.resources?.machines).toEqual([expect.objectContaining({ label: 'build-box', platform: 'linux', via: 'runner' })])
@@ -213,8 +220,15 @@ describeOnPosix('the CI flow from no placement to a validated placement with one
     expect(workflow()).toBe(legacy)
     ok(['generate'])
     expect(workflow()).toContain('build-box')
+    expect(workflow()).toContain('Check the tools of the machine')
 
-    // held and report: the reads that follow a placement in use
+    // held: a changed commitment says it reaches GitHub through `sf ci generate` and a push
+    const before = workflow()
+    expect(ok(['machine', 'commit', 'build-box', '--window', 'daily 22:00-06:00', '--yes'])).toContain('run sf ci generate')
+    ok(['generate'])
+    expect(workflow()).not.toBe(before)
+
+    // report: the reads that follow a placement in use
     ok(['events'])
     ok(['report', '--month', '2026-11'])
 
@@ -223,7 +237,10 @@ describeOnPosix('the CI flow from no placement to a validated placement with one
     expect(ok(['placement', '--json'], { molten: true })).toBe(ok(['placement', '--json']))
 
     // every read has a versioned --json, as an interface takes it
+    const guide = json(['guide']) as { guideVersion: number; steps: { commands?: { run: string }[] }[] }
+    expect(guide.guideVersion).toBe(1)
     const versions = [
+      guide as unknown as Record<string, unknown>,
       json(['placement']),
       json(['resources', 'list']),
       json(['executor']),
@@ -250,14 +267,36 @@ describeOnPosix('the CI flow from no placement to a validated placement with one
     expect(manifest()).not.toContain(ALIAS)
     expect(workflow()).not.toContain(ALIAS)
 
-    // and every command the flow names was walked
+    // and every command the guide names was walked
     const walked = ran.map((args) => args.join(' '))
-    const named = (JSON.parse(readFileSync(FLOW, 'utf8')) as { steps: { commands?: { run: string }[] }[] }).steps.flatMap((step) => (step.commands ?? []).map((command) => command.run))
+    const named = guide.steps.flatMap((step) => (step.commands ?? []).map((command) => command.run))
     const leaves = ciLeafCommands().map((leaf) => leaf.path)
     for (const run of named) {
       const path = leaves.find((leaf) => `${run.slice('sf ci '.length)} `.startsWith(`${leaf} `))
       expect({ run, walked: walked.some((line) => `${line} `.startsWith(`${path} `)) }).toEqual({ run, walked: true })
     }
+  })
+
+  // a shared host has no proposal to start from: the commit that works gives the values and the developer's statement about the terms of the host
+  it('records a shared host with the developer’s own values, never from a proposal it does not have', () => {
+    setUp('shared-cpanel')
+    ok(['machine', 'analyze', 'web-host', '--ssh', ALIAS, '--window', '1', '--yes'])
+    const before = manifest()
+    expect(sf(['machine', 'commit', 'web-host', '--from-analysis', '--yes']).status).toBe(2)
+    expect(sf(['machine', 'commit', 'web-host', '--from-analysis', '--terms-allow-ci', '--yes']).status).toBe(1)
+    expect(manifest()).toBe(before)
+    const own = ['machine', 'commit', 'web-host', '--platform', 'linux', '--max-cores', '1', '--max-memory-gb', '1', '--max-disk-gb', '1', '--terms-allow-ci']
+    validated([...own, '--dry-run'], [...own, '--yes'])
+    expect(ci()?.resources?.machines).toEqual([expect.objectContaining({ label: 'web-host', platform: 'linux' })])
+  })
+
+  // the guide is what a session reads first: it needs no checkout and no project
+  it('prints the guide outside any checkout', () => {
+    setUp()
+    const run = spawnSync(process.execPath, [CLI, 'ci', 'guide', 'lend'], { cwd: dir, encoding: 'utf8', env: fake.env() })
+    expect({ status: run.status, said: run.status === 0 ? '' : run.stderr }).toEqual({ status: 0, said: '' })
+    expect(run.stdout).toContain('sf ci machine join <label> --as runner --dry-run')
+    expect(spawnSync(process.execPath, [CLI, 'ci', 'guide', 'nothing'], { cwd: dir, encoding: 'utf8', env: fake.env() }).status).toBe(1)
   })
 
   // AC-2: with MoltenTerm on the PATH the same commands end with the same manifest

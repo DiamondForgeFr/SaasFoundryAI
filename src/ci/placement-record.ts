@@ -63,11 +63,15 @@ const writeFailure = (error: unknown): CiPlacementError =>
  * changed it since, nothing is written. Every key outside `ci` is kept as it is. A project is never written with a value the reader refuses: the
  * block the caller passes is the plan's.
  */
-export async function recordCiPolicy(params: { root: string; expected: unknown; next: Record<string, unknown> }): Promise<void> {
+export async function recordCiPolicy(params: { root: string; expected: unknown; next: Record<string, unknown>; command?: string }): Promise<void> {
   try {
     await mutateProjectManifestSafe(params.root, (manifest: SaaSFoundryManifest) => {
       if (JSON.stringify(manifest.ci) !== JSON.stringify(params.expected)) {
-        throw new CiPlacementError('the ci block of .saasfoundry.json changed since the preview: nothing was written.', 1, 'Run sf ci policy set again to see the placement as it is now.')
+        throw new CiPlacementError(
+          'the ci block of .saasfoundry.json changed since the preview: nothing was written.',
+          1,
+          `Run ${params.command ?? 'sf ci policy set'} again to see the placement as it is now.`
+        )
       }
       return { ...manifest, ci: params.next } as SaaSFoundryManifest
     })

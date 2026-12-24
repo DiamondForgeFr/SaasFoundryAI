@@ -1,4 +1,5 @@
 import { plainText } from '../../lines/render'
+import { DOCKER_GROUP_NOTE, DOCKER_TOOL } from '../machine-tools'
 import { containersRun, proposedCommitment, type AnalysisFailure, type AnalysisOutcome, type AnalysisReport, type NotReadReason, type Proposal } from './analysis'
 import { HOSTING_SIGNAL_LABELS } from './hosting'
 import { SERVICE_CATEGORIES, type ContainerReading, type ServiceCategory } from './parse'
@@ -99,6 +100,17 @@ function proposalLines(proposal: Proposal): string[] {
 }
 
 /**
+ * A Linux machine can join as a runner, and a runner needs Docker (#1425). The probe the analysis already runs says when it cannot be used: not there, or
+ * refused to the account that ran the analysis, which may not be the one the runner will run as. A Mac and a Windows machine join through an executor only.
+ */
+function dockerNeedLines(report: AnalysisReport): string[] {
+  const { state } = report.containers.docker
+  if (report.platform !== 'linux' || (state !== 'absent' && state !== 'unreadable')) return []
+  const found = state === 'absent' ? 'Docker was not found for this account. ' : ''
+  return ['', `${found}A runner needs ${DOCKER_TOOL.name} (the lifecycle job starts a PostgreSQL service container on it): ${DOCKER_TOOL.install}. ${DOCKER_GROUP_NOTE}`]
+}
+
+/**
  * The text of an outcome, as lines. When the machine looks like shared hosting, **the first line is the statement** that its terms very likely
  * forbid heavy jobs, before anything else and before any proposal: it holds without a skill or an agent reading a flow.
  */
@@ -142,6 +154,7 @@ export function analysisLines(outcome: AnalysisOutcome): string[] {
     lines.push(
       `  Listening TCP ports: ${report.listening.count === 0 ? 'none' : `${report.listening.ports.join(', ')}${report.listening.count > report.listening.ports.length ? ` and ${report.listening.count - report.listening.ports.length} more` : ''}`}`
     )
+  lines.push(...dockerNeedLines(report))
   lines.push('', ...loadLines(report), capacityLine(report))
   if (report.history !== null) lines.push(`  History: ${report.history.days} day${report.history.days === 1 ? '' : 's'} kept by the machine (sysstat), read by the hour.`)
   else if (report.platform === 'linux') lines.push('  History: the machine kept none (sysstat is not installed or kept nothing), so a quiet window cannot be measured.')

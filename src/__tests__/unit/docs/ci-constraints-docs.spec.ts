@@ -25,7 +25,7 @@ describe.each([
     absence: 'absence means it needs nothing, so a project that declares nothing is placed exactly as before',
     neverRecorded: 'derived from the visibility of the repository and never recorded',
     unread: 'the repository is treated as public',
-    nothingWrites: 'No command writes `ci.needs` or `github.trusted`',
+    recordedBy: '[`sf ci policy set-needs`](#record-what-a-kind-needs) records them',
     ownOnly: "**`ci.placement.prReady` is where the project's own pull requests run, and only those.**",
     authoritative: '**`ci.placement` is authoritative only while `sf ci placement` reports no `state` issue.**',
     refuse: 'refuses to route when an issue has `"kind": "state"` or a resource is `null`',
@@ -43,7 +43,7 @@ describe.each([
     absence: "l'absence signifie qu'elle n'a besoin de rien : un projet qui ne déclare rien est donc placé exactement comme avant",
     neverRecorded: 'déduit de la visibilité du dépôt et jamais enregistré',
     unread: 'le dépôt est traité comme public',
-    nothingWrites: "Aucune commande n'écrit `ci.needs` ni `github.trusted`",
+    recordedBy: '[`sf ci policy set-needs`](#enregistrer-les-besoins-d-une-sorte) les enregistre',
     ownOnly: "**`ci.placement.prReady` est l'endroit où tournent les PR propres du projet, et elles seules.**",
     authoritative: '**`ci.placement` ne fait foi que tant que `sf ci placement` ne signale aucun problème `state`.**',
     refuse: 'refuse d\'aiguiller quand un problème porte `"kind": "state"` ou qu\'une ressource vaut `null`',
@@ -51,7 +51,7 @@ describe.each([
     pushRemote: 'nommé par son remote de push',
     four: "Quatre contraintes dures s'appliquent à toute politique"
   }
-])('$name', ({ file, heading, anchor, fork, unplaced, absence, neverRecorded, unread, nothingWrites, ownOnly, authoritative, refuse, localTrusted, pushRemote, four }) => {
+])('$name', ({ file, heading, anchor, fork, unplaced, absence, neverRecorded, unread, recordedBy, ownOnly, authoritative, refuse, localTrusted, pushRemote, four }) => {
   const page = read(file)
   const text = flat(file)
 
@@ -92,10 +92,11 @@ describe.each([
     expect(text).toContain(localTrusted)
   })
 
-  it('says what a kind needs is declared in ci.needs, that absence changes nothing, and that no command writes it', () => {
+  // #1425: `sf ci policy set-needs` writes it since, after the developer validated it: the page says which command records a need
+  it('says what a kind needs is declared in ci.needs, that absence changes nothing, and which command records it', () => {
     expect(page).toContain('`ci.needs`')
     expect(text).toContain(absence)
-    expect(text).toContain(nothingWrites)
+    expect(text).toContain(recordedBy)
     for (const key of CI_NEEDS_KEYS) expect(page).toContain(`\`${key}\``)
     for (const platform of CI_PLATFORMS) expect(page).toContain(`\`${platform}\``)
     for (const arch of CI_ARCHES) expect(page).toContain(`\`${arch}\``)
@@ -154,9 +155,10 @@ describe.each([
     expect(page).toContain(`jq -r '.ci.resources.github.trusted // false'`)
   })
 
-  it('says that absence means no need, that nothing writes these keys, and that the manifest records the placement as resolved', () => {
+  // #1425: `sf ci policy set-needs` writes these keys since, on the developer's validation
+  it('says that absence means no need, which command writes these keys, and that the manifest records the placement as resolved', () => {
     expect(text).toContain('**Absent means no need**')
-    expect(text).toContain('no command writes them')
+    expect(text).toContain("`sf ci policy set-needs`, on the developer's validation")
     expect(text).toContain('The placement the manifest records is the one resolved with these constraints')
   })
 
