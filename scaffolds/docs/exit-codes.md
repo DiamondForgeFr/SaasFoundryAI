@@ -135,13 +135,14 @@ it ran would read it as the command breaking. It exits `1` when the command cann
 the version of what it reads and tells it from an answer by its `error` key. It never exits `2`: it has no rule to refuse on, it only says what it can tell.
 
 `sf ci machine remove` (#1421) takes a machine out of `ci.resources.machines`, with what names it, and follows the same convention. It exits `2` when it says no on purpose, and nothing was written: a
-machine that no entry records and of which the clone keeps nothing (the message never says back a label nobody recorded), a `ci` block that does not hold, a kind of work that the removal would leave
-with nowhere to run (named first, before any question, with the resources the constraints accept for it: `--yes` and `--dry-run` do not change it, and only `--move <kind>=<resource>` names where it
-goes), a `--move` that the constraints refuse (a resource that is not declared once the machine is gone, or one a hard constraint refuses for the kind), or a removal that nobody validated (no `--yes`,
-and no terminal or `--json`, which never asks; the preview is printed first). It exits `1` when it cannot be done as given: a label, a `--move` or an option that does not hold, a `--move` for a kind
-that did not run on the machine, a `ci` block that changed since the preview, a store of the clone that does not hold, or a write that failed (the manifest is written first and what the clone kept of
-the machine after it: the message says which one was written, and a second run removes what is left). A `--dry-run` that has somewhere to put every kind, a "no" at the prompt and a removal exit `0`.
-It runs nothing on the machine and on GitHub, and holds no token.
+machine that no entry records and of which the clone keeps nothing (the message never says back a label nobody recorded), a `ci` block that does not hold, a kind of work that the removal itself would
+leave with nowhere to run (named first, before any question, with the resources the constraints accept for it: `--yes` and `--dry-run` do not change it, and only `--move <kind>=<resource>` names where
+it goes; a kind that had nowhere to run before and still has none is named and does not stop it), a project that `sf ci generate` would refuse once the machine is gone, a `--move` that the constraints
+refuse (a resource that is not declared once the machine is gone, or one a hard constraint refuses for the kind), or a removal that nobody validated (no `--yes`, and no terminal or `--json`, which
+never asks; the preview is printed first). It exits `1` when it cannot be done as given: a label, a `--move` or an option that does not hold, a `--move` for a kind that did not run on the machine, a
+`ci` block that changed since the preview, a store of the clone that does not hold, or a write that failed (the manifest is written first and what the clone kept of the machine after it: the message
+says which one was written, and a second run removes what is left). A `--dry-run` that leaves no kind without somewhere to run because of the removal, a "no" at the prompt and a removal exit `0`. It
+runs nothing on the machine and on GitHub, and holds no token.
 
 `sf ci machine commit --when-busy` (#1423) follows the convention of `commit`: a value that is not `wait` or `next`, and `--when-busy` for a machine recorded as a self-hosted runner (only an executor
 reads it), exit `1`, and nothing is written.

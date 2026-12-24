@@ -31,7 +31,10 @@ const PAGES = [
     oneChange: 'under the lock of the manifest that every other command uses',
     clone: 'What this clone kept of the machine goes with it',
     workflow: 'A workflow that still names the label is said',
-    dryRunExit: 'A `machine remove --dry-run` exits `0` only when every kind'
+    dryRunExit: 'A `machine remove --dry-run` exits `0` unless the removal itself leaves a kind of work with nowhere to run',
+    stillUnplaced: 'A kind that had nowhere to run before is said, and does not stop it',
+    generate: '`sf ci generate` writes at once, and `sf ci generate --dry-run` is what shows what changes first',
+    reads: 'every `.yml` and `.yaml` file of the workflow folders'
   },
   {
     name: 'the French CLI page of sf ci',
@@ -46,7 +49,10 @@ const PAGES = [
     oneChange: 'sous le verrou du manifeste que toutes les autres commandes utilisent',
     clone: 'Ce que ce clone gardait de la machine part avec elle',
     workflow: 'Un workflow qui nomme encore le label est signalé',
-    dryRunExit: 'Un\n`machine remove --dry-run` sort avec `0` seulement quand chaque sorte'
+    dryRunExit: 'Un\n`machine remove --dry-run` sort avec `0` sauf quand le retrait lui-même laisse une sorte de travail sans nulle part où tourner',
+    stillUnplaced: "Une sorte qui n'avait nulle part où tourner avant est dite, et n'arrête rien",
+    generate: "`sf ci generate` écrit tout de suite, et `sf ci generate --dry-run` est ce qui montre d'abord ce qui change",
+    reads: 'chaque fichier `.yml` et `.yaml` des dossiers de workflows'
   }
 ]
 
@@ -121,7 +127,7 @@ describe('sf ci machine remove in the documentation (#1421)', () => {
     }
   }
 
-  describe.each(PAGES)('in $name', ({ file, heading, anchor, kinds, ciBlock, nowhere, notAsked, nothingRun, oneChange, clone, workflow, dryRunExit }) => {
+  describe.each(PAGES)('in $name', ({ file, heading, anchor, kinds, ciBlock, nowhere, notAsked, nothingRun, oneChange, clone, workflow, dryRunExit, stillUnplaced, generate, reads }) => {
     const page = read(file)
     const section = sectionOf(page, heading)
 
@@ -172,13 +178,27 @@ describe('sf ci machine remove in the documentation (#1421)', () => {
       expect(text).toContain(flat(workflow))
     })
 
+    it('says that every workflow file is read, and that sf ci generate writes at once while its dry run shows first (L3, L5)', () => {
+      const text = flat(section)
+      expect(text).toContain(flat(reads))
+      expect(text).toContain(flat(generate))
+      // Nothing of the section says that `sf ci generate` shows what changes before it writes: it does not.
+      expect(text).not.toMatch(/it shows what changes before it writes|il montre ce qui change avant d'écrire/)
+    })
+
+    it('says that a kind that had nowhere to run before is named and does not stop the removal, and what the JSON carries for it', () => {
+      const text = flat(section)
+      expect(text).toContain(flat(stillUnplaced))
+      for (const key of ['stillUnplaced', 'policyDropped', 'overflow', 'writes', 'workflowsUnread', 'workflowsIncomplete']) expect(text).toContain(`\`${key}\``)
+    })
+
     it('names the stable reasons of a refusal', () => {
       const text = flat(section)
-      for (const reason of ['no-machine', 'unplaced', 'no-resource', 'move-refused', 'unvalidated']) expect(text).toContain(`\`${reason}\``)
+      for (const reason of ['no-machine', 'unplaced', 'no-resource', 'move-refused', 'generation', 'unvalidated']) expect(text).toContain(`\`${reason}\``)
       expect(text).toContain('`removalVersion`')
     })
 
-    it('says in the exit codes that a dry run exits 2 when a kind has nowhere to run', () => {
+    it('says in the exit codes that a dry run exits 2 when the removal leaves a kind with nowhere to run', () => {
       expect(flat(page)).toContain(flat(dryRunExit))
     })
 
@@ -235,7 +255,9 @@ describe('sf ci machine remove in the documentation (#1421)', () => {
     const text = flat(dogfood)
     expect(text).toContain('`sf ci machine remove` (#1421)')
     expect(text).toContain('It exits `2` when it says no on purpose')
-    expect(text).toContain('a kind of work that the removal would leave with nowhere to run')
+    expect(text).toContain('a kind of work that the removal itself would leave with nowhere to run')
+    expect(text).toContain('a kind that had nowhere to run before and still has none is named and does not stop it')
+    expect(text).toContain('a project that `sf ci generate` would refuse once the machine is gone')
     expect(text).toContain('`--yes` and `--dry-run` do not change it')
     expect(text).toContain('a `ci` block that changed since the preview')
     expect(text).toContain('It runs nothing on the machine and on GitHub, and holds no token')
@@ -249,5 +271,11 @@ describe('sf ci machine remove in the documentation (#1421)', () => {
     expect(flow).toContain('`--yes` never places it')
     expect(flow).toContain('`--move <kind>=<resource>`')
     expect(flow).toMatch(/a real `analyze`, `commit`, `join`, `verify` or `remove`/)
+    // L4: the preview is shown to the developer, `--yes` follows their validation, and the CLI logs in only to run the commands it prints.
+    expect(flow).toContain('shows where each kind runs without it: show it')
+    expect(flow).toContain('On their validation, the same with `--yes`')
+    expect(flow).toContain('only the CLI logs in, only to run the commands it prints')
+    // L5: `sf ci generate` writes at once, so the flow says to look with `--dry-run` first.
+    expect(flow).toContain('`sf ci generate` (`--dry-run` first: it writes at once)')
   })
 })

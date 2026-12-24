@@ -1,6 +1,9 @@
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 
+import type { LocalPlatform } from '../../../ci/constraints'
+import { planDefinitions } from '../../../ci/definitions'
+import { readCiPlacement } from '../../../ci/placement'
 import { analyzeMachine } from '../../../ci/machine/analysis'
 import { runMachineRemove, type MachineRemoveDeps, type MachineRemoveOptions } from '../../../ci/machine/remove'
 import { machineStorePath, readMachineStore, storedAnalysisOf, updateMachineLocal } from '../../../ci/machine/store'
@@ -35,6 +38,45 @@ const NOTHING_ACCEPTS = resources([{ label: 'win-box', platform: 'windows', arch
 })
 /** Two machines: the nightly suites run on the one that leaves, the tests of the agent on the one that stays. */
 const TWO_MACHINES = resources([vault, builder], { placement: { agentTests: 'builder', prReady: 'local', nightly: 'vault', release: 'github' } })
+
+/** What `sf ci policy set fixed github` records while the nightly suites need secrets: GitHub is not trusted, so the one trusted machine takes them. */
+const FIXED_ON_GITHUB = resources([vault], {
+  needs: { nightly: { secrets: true } },
+  policy: { mode: 'fixed', resource: 'github' },
+  placement: { agentTests: 'github', prReady: 'github', nightly: 'vault', release: 'github' }
+})
+/** The same, for the pull-request-ready check: it needs secrets and the one trusted machine takes it. */
+const PR_READY_ON_VAULT = resources([vault], {
+  needs: { prReady: { secrets: true } },
+  policy: { mode: 'fixed', resource: 'github' },
+  placement: { agentTests: 'github', prReady: 'vault', nightly: 'github', release: 'github' }
+})
+/** Fixed on a machine that is not trusted, with a trusted one beside it that takes the nightly suites. */
+const FIXED_ON_BUILDER = resources([vault, builder], {
+  needs: { nightly: { secrets: true } },
+  policy: { mode: 'fixed', resource: 'builder' },
+  placement: { agentTests: 'builder', prReady: 'builder', nightly: 'vault', release: 'builder' }
+})
+/** Two trusted machines, fixed on GitHub: the nightly suites run on the first, so the second can leave and the policy still gives the placement. */
+const vaultTwo = { ...vault, label: 'vault-two' }
+const TWO_TRUSTED = resources([vault, vaultTwo], {
+  needs: { nightly: { secrets: true } },
+  policy: { mode: 'fixed', resource: 'github' },
+  placement: { agentTests: 'github', prReady: 'github', nightly: 'vault', release: 'github' }
+})
+/** Every kind is recorded on a machine that is not trusted, fixed on it, and the pull-request-ready check has come to need secrets since: it ran nowhere. */
+const NAMED_WITH_NO_PLACE = resources([builder], {
+  needs: { prReady: { secrets: true } },
+  policy: { mode: 'fixed', resource: 'builder' },
+  placement: { agentTests: 'builder', prReady: 'builder', nightly: 'builder', release: 'builder' }
+})
+/** A Mac recorded as a self-hosted runner takes no work: the tests of the agent that name it run nowhere. */
+const mac = { label: 'mac', platform: 'macos', arch: 'arm64', trusted: true, via: 'runner' }
+const MAC_AS_A_RUNNER = resources([mac], { placement: { agentTests: 'mac' } })
+/** The pull-request-ready check needs a Windows machine and secrets, and there is none: it has nowhere to run, with the machine and without it. */
+const NOWHERE_AFTER_TOO = resources([builder], { needs: { prReady: { secrets: true, platform: 'windows' } }, placement: { prReady: 'builder' } })
+/** The release builds have nowhere to run, and the machine that leaves does not run them: only the tests of the agent are on it. */
+const ANOTHER_KIND_HAS_NO_PLACE = resources([vault, builder], { needs: { release: { secrets: true, platform: 'windows' } }, placement: { agentTests: 'vault' } })
 
 interface Run {
   options?: MachineRemoveOptions
@@ -308,7 +350,7 @@ describe('runMachineRemove (#1421)', () => {
     })
 
     it('drops an overflow that names the machine, and says nothing overflows any more', async () => {
-      const root = project(resources([vault, builder], { overflow: { to: 'vault', when: 'busy' } }))
+      const root = project(resources([vault, builder], { overflow: { to: 'vault', when: 'loaded' } }))
       const result = await run(root, { options: { yes: true } })
 
       expect(result.error).toBeUndefined()
@@ -339,7 +381,6 @@ describe('runMachineRemove (#1421)', () => {
       const text = await run(root, { options: { dryRun: true } })
       await run(root, { options: { yes: true } })
 
-      const { readCiPlacement } = await import('../../../ci/placement')
       const held = readCiPlacement(JSON.parse(manifestText(root)), { context: { localPlatform: { platform: 'macos', arch: 'arm64' } } })
       expect(held.issues.filter((issue) => issue.kind !== 'state')).toEqual([])
       expect(held.placement).toEqual({ agentTests: 'builder', prReady: 'local', nightly: 'github', release: 'github' })
@@ -628,6 +669,381 @@ describe('runMachineRemove (#1421)', () => {
         expect(result.error?.exitCode).toBe(1)
         expect(`${result.error?.message}${result.error?.remediation}`).not.toContain('192.0.2.10')
       }
+    })
+  })
+
+  // ── what the first review found (B1, B2, M1 to M3, L2, L5) ────────────────
+
+  const THIS_COMPUTER: LocalPlatform = { platform: 'macos', arch: 'arm64' }
+  /** Where the placement stands against the constraints, as `sf ci placement` reads it: what stops `sf ci generate` and what `sf ci policy set` is there to fix. */
+  const stateOf = (root: string) => readCiPlacement(JSON.parse(manifestText(root)), { context: { localPlatform: THIS_COMPUTER } }).issues.filter((issue) => issue.kind === 'state')
+  /** What `sf ci generate` plans for the project as it is on disk (against a private repository: the question is the placement, not the visibility). */
+  const generates = (root: string) => planDefinitions(JSON.parse(manifestText(root)), root, { visibility: 'private', localPlatform: THIS_COMPUTER })
+  const setManifest = (root: string, extra: Record<string, unknown>) => writeFileSync(join(root, '.saasfoundry.json'), `${JSON.stringify({ ...JSON.parse(manifestText(root)), ...extra }, null, 2)}\n`)
+  const writeWorkflow = (root: string, path: string, text: string) => {
+    mkdirSync(dirname(join(root, path)), { recursive: true })
+    writeFileSync(join(root, path), text)
+  }
+  /** The lines of the "Writes in ..." block of a preview that name a key of ci, with their columns squeezed. */
+  const writtenKeys = (out: string) => {
+    const lines = out.split('\n')
+    const at = lines.findIndex((line) => /^(Writes|Would write) in \.saasfoundry\.json/.test(line))
+    if (at < 0) return []
+    const keys: string[] = []
+    for (const line of lines.slice(at + 1)) {
+      if (!/^ {2}ci\./.test(line)) break
+      keys.push(line.trim().replace(/\s{2,}/g, ' '))
+    }
+    return keys
+  }
+
+  describe('a project that still generates, and still accepts a policy, once the machine is gone (B1)', () => {
+    const cases: Array<[string, Record<string, unknown>, string[], string]> = [
+      ['fixed on GitHub, the nightly suites need secrets, one trusted machine, moved to this computer', FIXED_ON_GITHUB, ['nightly=local'], 'github'],
+      ['fixed on GitHub, the pull-request-ready check needs secrets, no --move', PR_READY_ON_VAULT, [], 'github'],
+      ['fixed on a machine that is not trusted, two machines, the nightly suites moved to this computer', FIXED_ON_BUILDER, ['nightly=local'], 'builder']
+    ]
+
+    it.each(cases)('drops the policy that no longer gives the placement, says so, and leaves a project that generates: %s', async (_name, ci, move, policy) => {
+      const root = project(ci)
+      expect(stateOf(root)).toEqual([])
+      expect(generates(root)).toMatchObject({ ok: true })
+
+      const preview = await run(root, { options: { move, dryRun: true } })
+      expect(preview.error).toBeUndefined()
+      expect(preview.out).toContain(`The policy is fixed on ${policy}, and once vault is gone it no longer gives the placement shown above`)
+      expect(preview.out).toMatch(new RegExp(`ci\\.policy\\.resource\\s+removed \\(was ${policy}\\)`))
+
+      const written = await run(root, { options: { move, yes: true } })
+      expect(written.outcome).toBe('written')
+      expect(ciOf(root).policy).toEqual({ mode: 'fixed' })
+      expect(stateOf(root)).toEqual([])
+      expect(generates(root)).toMatchObject({ ok: true })
+    })
+
+    it('says in the JSON which policy it dropped and for which kinds', async () => {
+      const root = project(FIXED_ON_GITHUB)
+      const report = JSON.parse((await run(root, { options: { move: ['nightly=local'], dryRun: true, json: true } })).out)
+      expect(report.policyDropped).toEqual({ was: 'github', kinds: ['nightly'] })
+    })
+
+    it('keeps the policy when it still gives the placement: the machine that leaves was not the one that runs anything', async () => {
+      const root = project(TWO_TRUSTED)
+      expect(stateOf(root)).toEqual([])
+      const preview = await run(root, { label: 'vault-two', options: { dryRun: true } })
+      expect(preview.out).not.toContain('no longer gives the placement')
+
+      const written = await run(root, { label: 'vault-two', options: { yes: true } })
+      expect(written.outcome).toBe('written')
+      expect(ciOf(root).policy).toEqual({ mode: 'fixed', resource: 'github' })
+      expect(ciOf(root).placement).toEqual({ agentTests: 'github', prReady: 'github', nightly: 'vault', release: 'github' })
+      expect(stateOf(root)).toEqual([])
+    })
+
+    it('refuses, exit 2, when sf ci generate would refuse the project once the machine is gone, whatever else holds, and says how to place the kind elsewhere', async () => {
+      const root = project(resources([vault, builder], { placement: { prReady: 'vault' } }))
+      // the check runs on a runner now; on a machine that an executor drives it needs the statuses of a local CI, and the project declares none
+      setManifest(root, { workflow: { localCi: { requiredStatuses: [] } } })
+      expect(generates(root)).toMatchObject({ ok: true })
+      const before = manifestText(root)
+
+      const refused = await run(root, { options: { yes: true, move: ['prReady=builder'] } })
+      expect(refused.error?.exitCode).toBe(2)
+      expect(refused.error?.message).toContain('sf ci generate would refuse')
+      expect(refused.error?.message).toContain('workflow.localCi.requiredStatuses')
+      expect(refused.error?.remediation).toContain('--move prReady=')
+      expect(manifestText(root)).toBe(before)
+      expect(JSON.parse((await run(root, { options: { yes: true, json: true, move: ['prReady=builder'] } })).out)).toMatchObject({ written: false, refused: true, reason: 'generation' })
+
+      const moved = await run(root, { options: { yes: true, move: ['prReady=github'] } })
+      expect(moved.outcome).toBe('written')
+      expect(generates(root)).toMatchObject({ ok: true })
+    })
+  })
+
+  describe('a machine that a kind with nowhere to run names (B2)', () => {
+    it('can be removed, and shown with --dry-run: the kind it names is displaced wherever it runs now', async () => {
+      const root = project(NAMED_WITH_NO_PLACE)
+      const result = await run(root, { label: 'builder', options: { dryRun: true } })
+
+      expect(result.error).toBeUndefined()
+      expect(result.outcome).toBe('previewed')
+      expect(result.out).toMatch(/pull-request-ready check\s+none\s+-> local/)
+      expect(JSON.parse((await run(root, { label: 'builder', options: { dryRun: true, json: true } })).out).kinds.find((entry: { kind: string }) => entry.kind === 'prReady')).toMatchObject({
+        before: null,
+        after: 'local',
+        displaced: true,
+        unplaced: false
+      })
+    })
+
+    it('removes it, and places the kind where the rules of the placement put it', async () => {
+      const root = project(NAMED_WITH_NO_PLACE)
+      const written = await run(root, { label: 'builder', options: { yes: true } })
+
+      expect(written.error).toBeUndefined()
+      expect(written.outcome).toBe('written')
+      expect(labelsOf(root)).toEqual([])
+      expect(ciOf(root).policy).toEqual({ mode: 'fixed' })
+      expect(ciOf(root).placement).toEqual({ agentTests: 'local', prReady: 'local', nightly: 'github', release: 'github' })
+      expect(stateOf(root)).toEqual([])
+      expect(generates(root)).toMatchObject({ ok: true })
+    })
+
+    it('removes a Mac recorded as a runner, which takes no work, with --dry-run and without', async () => {
+      const root = project(MAC_AS_A_RUNNER)
+      expect(stateOf(root).map((issue) => issue.path)).toEqual(['ci.placement.agentTests'])
+      const preview = await run(root, { label: 'mac', options: { dryRun: true } })
+
+      expect(preview.error).toBeUndefined()
+      expect(preview.outcome).toBe('previewed')
+      expect(preview.out).toMatch(/agent tests while coding\s+none\s+-> local/)
+
+      const written = await run(root, { label: 'mac', options: { yes: true } })
+      expect(written.outcome).toBe('written')
+      expect(labelsOf(root)).toEqual([])
+      expect(ciOf(root).placement).toEqual({ agentTests: 'local' })
+      expect(stateOf(root)).toEqual([])
+    })
+
+    it('lets --move place such a kind where the developer says, as for a kind that ran on the machine', async () => {
+      const root = project(MAC_AS_A_RUNNER)
+      const written = await run(root, { label: 'mac', options: { yes: true, move: ['agentTests=github'] } })
+
+      expect(written.outcome).toBe('written')
+      expect(ciOf(root).placement).toEqual({ agentTests: 'github' })
+    })
+
+    it('still refuses a --move for a kind that the machine does not name and does not run', async () => {
+      const root = project(MAC_AS_A_RUNNER)
+      const result = await run(root, { label: 'mac', options: { yes: true, move: ['nightly=local'] } })
+
+      expect(result.error?.exitCode).toBe(1)
+      expect(result.error?.remediation).toContain('agentTests')
+      expect(labelsOf(root)).toEqual(['mac'])
+    })
+  })
+
+  describe('a kind that has nowhere to run once the machine is gone, and had none before (M1)', () => {
+    it('is named, with why and what to declare, and does not stop the removal: --dry-run exits 0', async () => {
+      const root = project(ANOTHER_KIND_HAS_NO_PLACE)
+      const result = await run(root, { options: { dryRun: true } })
+
+      expect(result.error).toBeUndefined()
+      expect(result.outcome).toBe('previewed')
+      expect(result.out).toContain('Still nowhere to run once vault is gone (they had none before, and the removal does not change it):')
+      expect(result.out).toMatch(/release builds: secrets-trusted/)
+      expect(result.out).toContain('Declare a trusted windows machine in ci.resources.machines')
+      expect(result.out).toMatch(/release builds\s+none\s+\(nowhere to run, as before\)/)
+      // the kind that the removal does place is placed
+      expect(result.out).toMatch(/agent tests while coding\s+vault\s+-> local/)
+    })
+
+    it('writes the removal with --yes: the project is no worse than it was, and the kind is still said not to be placed', async () => {
+      const root = project(ANOTHER_KIND_HAS_NO_PLACE)
+      const before = stateOf(root).map((issue) => issue.path)
+      const written = await run(root, { options: { yes: true } })
+
+      expect(written.error).toBeUndefined()
+      expect(written.outcome).toBe('written')
+      expect(labelsOf(root)).toEqual(['builder'])
+      expect(ciOf(root).placement).toEqual({ agentTests: 'local' })
+      expect(before).toEqual(['ci.placement.release'])
+      expect(stateOf(root).map((issue) => issue.path)).toEqual(before)
+    })
+
+    it('says it in the JSON: unplaced is what the removal causes, stillUnplaced what was so before it', async () => {
+      const root = project(ANOTHER_KIND_HAS_NO_PLACE)
+      const report = JSON.parse((await run(root, { options: { dryRun: true, json: true } })).out)
+
+      expect(report.unplaced).toEqual([])
+      expect(report.stillUnplaced).toEqual(['release'])
+      expect(report.kinds.find((entry: { kind: string }) => entry.kind === 'release')).toMatchObject({ before: null, after: null, displaced: false, unplaced: false, stillUnplaced: true })
+    })
+
+    it('names a kind that the machine names and that has none either way, and removes its key', async () => {
+      const root = project(NOWHERE_AFTER_TOO)
+      const preview = await run(root, { label: 'builder', options: { dryRun: true } })
+
+      expect(preview.error).toBeUndefined()
+      expect(preview.outcome).toBe('previewed')
+      expect(preview.out).toContain('Still nowhere to run once builder is gone')
+      expect(preview.out).toMatch(/pull-request-ready check: platform-match/)
+
+      const written = await run(root, { label: 'builder', options: { yes: true } })
+      expect(written.outcome).toBe('written')
+      expect(labelsOf(root)).toEqual([])
+      expect(ciOf(root).placement).toBeUndefined()
+    })
+
+    it('still refuses, exit 2, a kind that the removal itself leaves with nowhere to run, with --dry-run and with --yes', async () => {
+      const root = project(ONLY_TRUSTED)
+      expect((await run(root, { options: { dryRun: true } })).error?.exitCode).toBe(2)
+      expect((await run(root, { options: { yes: true } })).error?.exitCode).toBe(2)
+      expect(JSON.parse((await run(root, { options: { dryRun: true, json: true } })).out)).toMatchObject({ unplaced: ['nightly'], stillUnplaced: [] })
+      expect(labelsOf(root)).toEqual(['vault'])
+    })
+  })
+
+  describe('what is written is computed from the block, and listed key by key (M2)', () => {
+    it('lists every key of ci that is removed or changed, and no other', async () => {
+      const root = project(TWO_MACHINES)
+      const result = await run(root, { options: { dryRun: true } })
+
+      expect(writtenKeys(result.out)).toEqual(['ci.resources.machines[vault] removed', 'ci.placement.nightly vault -> github'])
+      expect(result.out).not.toContain('Nothing else of the ci block changes')
+      expect(result.out).toContain('nothing else of the file changes')
+    })
+
+    it('lists the policy that goes with its value, a key that is added, and the kind that moves', async () => {
+      const root = project(FIXED_ON_GITHUB)
+      const result = await run(root, { options: { move: ['nightly=local'], dryRun: true } })
+
+      expect(writtenKeys(result.out)).toEqual(['ci.resources.machines[vault] removed', 'ci.policy.resource removed (was github)', 'ci.placement.nightly vault -> local'])
+    })
+
+    it('lists a key that did not exist, with the value it is given', async () => {
+      const root = project(MOVED_BY_A_CONSTRAINT)
+      const result = await run(root, { options: { move: ['nightly=local'], dryRun: true } })
+
+      expect(writtenKeys(result.out)).toEqual(['ci.resources.machines[vault] removed', 'ci.placement.nightly added: local'])
+    })
+
+    it('lists the overflow that goes, key by key', async () => {
+      const root = project(resources([vault, builder], { overflow: { to: 'vault', when: 'loaded' } }))
+      const result = await run(root, { options: { dryRun: true } })
+
+      expect(writtenKeys(result.out)).toEqual(['ci.resources.machines[vault] removed', 'ci.overflow.to removed (was vault)', 'ci.overflow.when removed (was loaded)'])
+    })
+
+    it.each([
+      ['two machines', TWO_MACHINES, []],
+      ['fixed on GitHub', FIXED_ON_GITHUB, ['nightly=local']],
+      ['a pin', MOVED_BY_A_CONSTRAINT, ['nightly=local']],
+      ['an overflow', resources([vault, builder], { overflow: { to: 'vault', when: 'loaded' } }), []]
+    ] as Array<[string, Record<string, unknown>, string[]]>)('says exactly the keys that the file differs by after the write: %s', async (_name, ci, move) => {
+      const root = project(ci)
+      const shown = JSON.parse((await run(root, { options: { move, dryRun: true, json: true } })).out).writes as Array<{ path: string }>
+      const before = JSON.parse(manifestText(root)).ci
+      await run(root, { options: { move, yes: true } })
+      const after = JSON.parse(manifestText(root)).ci
+
+      // the keys of the block whose value differs, by path; a machine of the list is a key of its own
+      const leaves = (value: unknown, path: string): Record<string, string> =>
+        typeof value === 'object' && value !== null && !Array.isArray(value)
+          ? Object.assign({}, ...Object.entries(value).map(([key, inner]) => leaves(inner, `${path}.${key}`)))
+          : Array.isArray(value) && path === 'ci.resources.machines'
+            ? Object.fromEntries(value.map((machine: { label: string }) => [`${path}[${machine.label}]`, JSON.stringify(machine)]))
+            : { [path]: JSON.stringify(value) }
+      const was = leaves(before, 'ci')
+      const now = leaves(after, 'ci')
+      const differ = [...new Set([...Object.keys(was), ...Object.keys(now)])].filter((path) => was[path] !== now[path]).sort()
+      expect(shown.map((entry) => entry.path).sort()).toEqual(differ)
+    })
+  })
+
+  describe('the workflows that still name the label (M3)', () => {
+    it('reads every workflow of the folder, whatever its name and its extension', async () => {
+      const root = project(TWO_MACHINES)
+      writeWorkflow(root, '.github/workflows/deploy.yaml', 'jobs:\n  a:\n    runs-on: [self-hosted, vault]\n')
+      writeWorkflow(root, '.github/workflows/ci.yml', 'jobs:\n  a:\n    runs-on: ubuntu-latest\n')
+      writeWorkflow(root, '.github/workflows/notes.txt', 'runs-on: [self-hosted, vault]\n')
+      const result = await run(root, { options: { dryRun: true } })
+
+      expect(result.out).toContain('.github/workflows/deploy.yaml still names the label vault')
+      expect(result.out).not.toContain('ci.yml')
+      expect(result.out).not.toContain('notes.txt')
+    })
+
+    it('matches the label without regard to case, as GitHub does for the label of a runner', async () => {
+      const root = project(TWO_MACHINES)
+      writeWorkflow(root, '.github/workflows/build.yml', 'jobs:\n  a:\n    runs-on: [Self-Hosted, VAULT]\n')
+      const result = await run(root, { options: { dryRun: true } })
+
+      expect(result.out).toContain('.github/workflows/build.yml still names the label vault')
+    })
+
+    it('reads the workflows of each repository of a multirepo', async () => {
+      const root = project(TWO_MACHINES)
+      setManifest(root, { structure: 'multirepo' })
+      writeWorkflow(root, 'apps/external-api/.github/workflows/release.yml', 'jobs:\n  a:\n    runs-on: [self-hosted, vault]\n')
+      const result = await run(root, { options: { dryRun: true } })
+
+      expect(result.out).toContain('apps/external-api/.github/workflows/release.yml still names the label vault')
+    })
+
+    it('never follows a link, never counts what it points to, and says it could not read it', async () => {
+      const root = project(TWO_MACHINES)
+      writeWorkflow(root, 'elsewhere.txt', 'runs-on: [self-hosted, vault]\n')
+      mkdirSync(join(root, '.github', 'workflows'), { recursive: true })
+      symlinkSync(join(root, 'elsewhere.txt'), join(root, '.github', 'workflows', 'linked.yml'))
+      const result = await run(root, { options: { dryRun: true } })
+
+      expect(result.out).not.toContain('still names the label')
+      expect(result.out).toContain('Could not read: .github/workflows/linked.yml (it is not a regular file).')
+      expect(result.out).toContain('A job in it that names the label vault would not be found here')
+      expect(JSON.parse((await run(root, { options: { dryRun: true, json: true } })).out).workflowsUnread).toEqual([{ path: '.github/workflows/linked.yml', because: 'it is not a regular file' }])
+    })
+
+    it('does not read a file over a mebibyte, and says so', async () => {
+      const root = project(TWO_MACHINES)
+      writeWorkflow(root, '.github/workflows/big.yml', `# ${'x'.repeat(1024 * 1024)}\nruns-on: [self-hosted, vault]\n`)
+      const result = await run(root, { options: { dryRun: true } })
+
+      expect(result.out).toContain('Could not read: .github/workflows/big.yml (it is larger than 1 MiB).')
+      expect(result.out).not.toContain('still names the label')
+    })
+
+    it('reads at most a hundred files of a folder, and says the list is not complete', async () => {
+      const root = project(TWO_MACHINES)
+      for (let index = 0; index < 101; index++) writeWorkflow(root, `.github/workflows/w${String(index).padStart(3, '0')}.yml`, 'jobs: {}\n')
+      const result = await run(root, { options: { dryRun: true } })
+
+      expect(result.out).toContain('Not everything was read: more than 100 workflow files in .github/workflows (the first 100 were read).')
+      expect(JSON.parse((await run(root, { options: { dryRun: true, json: true } })).out).workflowsIncomplete).toEqual(['more than 100 workflow files in .github/workflows'])
+    })
+
+    it('says nothing when nothing could not be read', async () => {
+      const root = project(TWO_MACHINES, 'jobs:\n  a:\n    runs-on: ubuntu-latest\n')
+      const result = await run(root, { options: { dryRun: true } })
+
+      expect(result.out).not.toContain('Could not read')
+      expect(result.out).not.toContain('Not everything was read')
+    })
+  })
+
+  describe('an overflow that stays now applies to a kind that moved (L2)', () => {
+    const OVERFLOWING = resources([vault, builder], {
+      overflow: { to: 'github', when: 'loaded' },
+      placement: { agentTests: 'vault', prReady: 'builder', nightly: 'github', release: 'github' }
+    })
+
+    it('says in one line which kinds the overflow starts to apply to, and where it sends them', async () => {
+      const root = project(OVERFLOWING)
+      const result = await run(root, { options: { dryRun: true } })
+
+      expect(result.out).toContain(
+        'ci.overflow stays (when this computer is loaded, its work may run on github), and now applies to agent tests while coding, which run on this computer once vault is gone.'
+      )
+      expect(JSON.parse((await run(root, { options: { dryRun: true, json: true } })).out).overflow).toEqual({ to: 'github', appliesTo: ['agentTests'] })
+    })
+
+    it('says nothing when no kind moves to this computer, or when there is no overflow', async () => {
+      const root = project(resources([vault, builder], { overflow: { to: 'github', when: 'loaded' }, placement: { agentTests: 'builder', prReady: 'builder', nightly: 'vault', release: 'github' } }))
+      expect((await run(root, { options: { dryRun: true } })).out).not.toContain('ci.overflow stays')
+      expect((await run(project(TWO_MACHINES), { options: { dryRun: true } })).out).not.toContain('ci.overflow stays')
+    })
+  })
+
+  describe('what the command says about sf ci generate (L5)', () => {
+    it('says that sf ci generate writes at once and that its --dry-run shows what changes first, never the other way round', async () => {
+      const root = project(TWO_MACHINES, 'jobs:\n  a:\n    runs-on: [self-hosted, vault]\n')
+      const preview = await run(root, { options: { dryRun: true } })
+      expect(preview.out).toContain('Run sf ci generate once the machine is removed (sf ci generate --dry-run shows what changes first).')
+
+      const written = await run(root, { options: { yes: true } })
+      expect(written.out).toContain('run sf ci generate (sf ci generate --dry-run shows what changes first).')
+      expect(`${preview.out}${written.out}`).not.toContain('before it writes')
     })
   })
 })

@@ -7,36 +7,45 @@ import { CiPlacementError, readProjectManifest, recordMachineRemoval } from '../
 import { machineText } from '../placement-view'
 import { blockingIssues } from '../policy-set'
 import { localPlatformOf } from '../repo-context'
-import { workflowsNaming } from '../definitions'
+import { MAX_WORKFLOW_FILES } from '../declared-jobs'
+import { workflowsNaming, type WorkflowNaming } from '../definitions'
 import { checkMachineLabel, openMachineStore } from './command-support'
 import { DROP_IN_FILE, LimitsError, UNIT_FOLDER, runnerServiceName } from './limits'
-import { parseMoves, planMachineRemoval, type KindRemoval, type RemovalPlan } from './remove-plan'
+import { RemovalRefused, parseMoves, planMachineRemoval, type CiKeyChange, type KindRemoval, type RemovalPlan } from './remove-plan'
 import { MachineStoreError, machineLocalOf, removeMachineLocal, type MachineLocal } from './store'
 
 /**
  * `sf ci machine remove <label>` (#1421, FR-CIP-007, AC-1, AC-2): takes a machine the developer lends out of `ci.resources.machines`, with everything that names it,
  * and says first what that does to where each kind of work runs. It is the other half of `sf ci machine commit`, which adds one and shows where it could be used.
  *
- * **It names what has nowhere to run before it asks anything.** A kind of work that ran on the machine and that the constraints leave no resource (a release that
- * signs, when the machine is the only one trusted) is said first, with the resources the constraints accept for it and the command that names one (`--move
- * <kind>=<resource>`, checked against the same constraints), or with why none is accepted. Nothing is written while one stays unplaced: not with `--yes`, which covers
- * only what can be placed, and not at a prompt. When no resource accepts it, the command says so and stops.
+ * **It names what has nowhere to run before it asks anything.** A kind of work that ran on the machine, or that `ci.placement` records on it, and that the constraints leave
+ * no resource (a release that signs, when the machine is the only one trusted) is said first, with the resources the constraints accept for it and the command that names
+ * one (`--move <kind>=<resource>`, checked against the same constraints), or with why none is accepted. Nothing is written while one stays unplaced: not with `--yes`,
+ * which covers only what can be placed, and not at a prompt. When no resource accepts it, the command says so and stops. A kind that had nowhere to run before the removal
+ * and has none after it is named too (`stillUnplaced`), and stops nothing: that state is not the removal's, and a machine that nothing can replace stays removable.
  *
  * **Nothing is written without the developer's validation**: `--yes` (the flag is the validation, a permission prompt asks for it, and a delegated agent is refused by
  * the guard), or a yes at a prompt that defaults to no. With no terminal, or with `--json`, and without `--yes`, it writes nothing and exits 2. `--dry-run` never writes.
  *
  * **One change.** The machine leaves the list, the policy that was fixed on it and the kinds recorded on it move, and the overflow that named it goes, in one write under
  * the lock of the manifest that every other writer uses; the write is refused when the `ci` block is no longer the one that was previewed, and what is written is read
- * back through the reader of the block. What this clone kept of the machine (its SSH alias, the addresses of its protected sites, the summary of its last analysis) goes
- * with it, after the manifest, said in the preview and never printed.
+ * back through the reader of the block. The keys it adds, changes or removes are listed from the block before and after, never from what the code means to do. What this
+ * clone kept of the machine (its SSH alias, the addresses of its protected sites, the summary of its last analysis) goes with it, after the manifest, said in the preview
+ * and never printed.
+ *
+ * **The project it leaves must still generate.** The block it writes is read again before it is written, and it may carry no issue the block did not carry, the placement
+ * against the constraints included (an issue of that kind is what stops `sf ci generate`). A policy that stays and no longer gives the placement that is recorded is
+ * dropped, and the preview says so; the planner of the definitions is then run on the result, and a refusal it did not make before is a refusal of the removal.
  *
  * **What it cannot do, it says, with the commands**: it makes no SSH call and no request to GitHub, so a runner stays registered with the repository and its service stays
- * on the machine until the developer removes them, and a generated workflow that still names the label of the runner would wait for ever for it until `sf ci generate` is run
- * again. Every command it prints is built from a label the manifest holds and from constants; it holds no token and asks for none.
+ * on the machine until the developer removes them, and a workflow that still names the label of the runner (any `.yml` or `.yaml` of the workflow folders, read within
+ * bounds, what could not be read said) would wait for ever for it until `sf ci generate` is run again: that command writes at once, and its `--dry-run` shows first.
+ * Every command it prints is built from a label the manifest holds and from constants; it holds no token and asks for none.
  *
- * Exit codes: `2` when it says no on purpose (a machine nobody recorded, a `ci` block that does not hold, a kind with nowhere to run, a `--move` the project refuses, a
- * removal nobody validated), `1` when it cannot be used as given (a label or an option that does not hold, a block that changed since the preview, a write that failed),
- * `0` for a preview, a "no" at the prompt and a removal.
+ * Exit codes: `2` when it says no on purpose (a machine nobody recorded, a `ci` block that does not hold, a kind that the removal itself leaves with nowhere to run, a
+ * project `sf ci generate` would refuse once the machine is gone, a `--move` the project refuses, a removal nobody validated), `1` when it cannot be used as given (a
+ * label or an option that does not hold, a block that changed since the preview, a write that failed), `0` for a preview, a "no" at the prompt and a removal. A kind that
+ * had nowhere to run before and still has none is said and does not change the code.
  */
 
 export interface MachineRemoveOptions {
@@ -63,7 +72,7 @@ export type MachineRemoveOutcome = 'written' | 'previewed' | 'declined'
 export const REMOVAL_VERSION = 1
 
 /** Why a removal was refused, as `--json` says it. */
-export type RemoveRefusal = 'no-machine' | 'unplaced' | 'no-resource' | 'move-refused' | 'unvalidated'
+export type RemoveRefusal = 'no-machine' | 'unplaced' | 'no-resource' | 'move-refused' | 'generation' | 'unvalidated'
 
 const bad = (message: string, remediation: string): CiPlacementError => new CiPlacementError(message, 1, remediation)
 const no = (message: string, remediation: string): CiPlacementError => new CiPlacementError(message, 2, remediation)
@@ -144,11 +153,12 @@ function noteOf(entry: KindRemoval): string {
 function rows(kinds: readonly KindRemoval[]): string[] {
   const width = Math.max(...kinds.map((entry) => entry.label.length))
   const resourceWidth = Math.max(...kinds.map((entry) => (entry.before ?? 'none').length))
-  return kinds.map((entry) =>
-    entry.before === entry.after && !entry.unplaced
-      ? `  ${pad(entry.label, width)}  ${pad(entry.before ?? 'none', resourceWidth)}     (unchanged)`
-      : `  ${pad(entry.label, width)}  ${pad(entry.before ?? 'none', resourceWidth)}  -> ${entry.after ?? 'none'} (${noteOf(entry)})`
-  )
+  return kinds.map((entry) => {
+    const head = `  ${pad(entry.label, width)}  ${pad(entry.before ?? 'none', resourceWidth)}`
+    // nowhere to run before and after: not a change the removal makes, and not one to read as "unchanged" either
+    if (entry.stillUnplaced) return `${head}     (nowhere to run, as before)`
+    return entry.before === entry.after && !entry.unplaced ? `${head}     (unchanged)` : `${head}  -> ${entry.after ?? 'none'} (${noteOf(entry)})`
+  })
 }
 
 /** What no resource is left to take, said first: why, what the constraints accept, and the command that names one. */
@@ -162,10 +172,39 @@ function nowhereLines(plan: RemovalPlan): string[] {
   }
   const nameable = plan.unplaced.filter((entry) => entry.accepted.length > 0)
   if (nameable.length > 0) {
-    lines.push(`Name where ${nameable.length === 1 ? 'it goes' : 'each goes'}, for example: ${moveCommand(label, nameable)} (it shows the result again before it writes).`)
+    lines.push(`Name where ${nameable.length === 1 ? 'it goes' : 'each goes'}, for example: ${moveCommand(label, nameable)} (it shows the result again, and writes nothing until you validate it).`)
   }
   for (const entry of plan.unplaced.filter((candidate) => candidate.accepted.length === 0)) lines.push(`${entry.label}: ${unplacedRemediation(entry.kind, plan.judged)}, then run it again.`)
   return lines
+}
+
+/**
+ * What had no resource before the removal and has none after it: said, with why and what to declare, and never a reason to stop. The removal does not make it worse
+ * or better, and a machine that nothing can replace must still be removable.
+ */
+function stillNowhereLines(plan: RemovalPlan): string[] {
+  const lines = [`Still nowhere to run once ${plan.machine.label} is gone (they had none before, and the removal does not change it):`]
+  for (const entry of plan.stillUnplaced) {
+    lines.push(`  ${entry.label}${entry.reason === undefined ? '' : `: ${entry.reason.detail}`}`)
+    lines.push(`    ${unplacedRemediation(entry.kind, plan.judged)}.`)
+  }
+  return lines
+}
+
+/** The keys of `ci` the removal adds, changes or removes, one line each, with the value when it is an id the manifest holds. */
+function writeLines(writes: readonly CiKeyChange[]): string[] {
+  const width = Math.max(...writes.map((change) => change.path.length))
+  return writes.map((change) => {
+    const what =
+      change.change === 'added'
+        ? `added${change.now === undefined ? '' : `: ${change.now}`}`
+        : change.change === 'removed'
+          ? `removed${change.was === undefined ? '' : ` (was ${change.was})`}`
+          : change.was !== undefined && change.now !== undefined
+            ? `${change.was} -> ${change.now}`
+            : 'changed'
+    return `  ${pad(change.path, width)}  ${what}`
+  })
 }
 
 /** The command that names, for each kind given, the first resource the constraints accept for it. Built from a label the manifest holds and from ids that are closed lists. */
@@ -177,9 +216,30 @@ interface Preview {
   plan: RemovalPlan | undefined
   label: string
   kept: LocalKept | undefined
-  workflows: string[]
+  workflows: WorkflowNaming
   repository: GithubRepository | null
   writes: boolean
+}
+
+/** What `sf ci generate` is said to do: it writes at once, and only `--dry-run` shows what changes first. */
+const GENERATE_FIRST = 'sf ci generate --dry-run shows what changes first'
+
+/** What the search of the workflows says: the files that still name the label, what could not be read, and the limit that was passed. */
+function workflowLines(workflows: WorkflowNaming, label: string): string[] {
+  const lines: string[] = []
+  const { paths, unread, incomplete } = workflows
+  if (paths.length > 0) {
+    lines.push(
+      `${paths.join(', ')} still ${paths.length === 1 ? 'names' : 'name'} the label ${label}: a job that asks for it waits for ever for a runner that is not there. Run sf ci generate once the machine is removed (${GENERATE_FIRST}).`
+    )
+  }
+  if (unread.length > 0) {
+    lines.push(
+      `Could not read: ${unread.map((file) => `${file.path} (${file.because})`).join(', ')}. A job in ${unread.length === 1 ? 'it' : 'them'} that names the label ${label} would not be found here.`
+    )
+  }
+  if (incomplete.length > 0) lines.push(`Not everything was read: ${incomplete.join(', ')} (the first ${MAX_WORKFLOW_FILES} were read).`)
+  return lines
 }
 
 function previewLines(preview: Preview): string[] {
@@ -196,11 +256,25 @@ function previewLines(preview: Preview): string[] {
     return lines
   }
   if (plan.unplaced.length > 0) lines.push(...nowhereLines(plan), '')
+  if (plan.stillUnplaced.length > 0) lines.push(...stillNowhereLines(plan), '')
   lines.push(`Machine ${plan.machine.label}: remove`, `  ${machineText(plan.machine)}`, '', 'Where each kind of work runs, before and after:', ...rows(plan.kinds))
   if (plan.references.length > 0) {
     lines.push('', 'Named in .saasfoundry.json besides its own entry, and what becomes of it:')
     const width = Math.max(...plan.references.map((reference) => reference.path.length))
     for (const reference of plan.references) lines.push(`  ${pad(reference.path, width)}  ${reference.was} -> ${reference.becomes}`)
+  }
+  if (plan.policyDropped !== null) {
+    const { was, kinds } = plan.policyDropped
+    lines.push(
+      '',
+      `The policy is fixed on ${was}, and once ${plan.machine.label} is gone it no longer gives the placement shown above${kinds.length === 0 ? '' : ` for ${kinds.map((entry) => entry.label).join(', ')}`}. Left as it is, sf ci generate would refuse the project. ci.policy.resource is dropped: every kind stays placed as ci.placement records it, and sf ci policy set fixed <resource> chooses a resource again.`
+    )
+  }
+  if (plan.overflow !== null) {
+    lines.push(
+      '',
+      `ci.overflow stays (when this computer is loaded, its work may run on ${plan.overflow.to}), and now applies to ${plan.overflow.appliesTo.map((entry) => entry.label).join(', ')}, which run on this computer once ${plan.machine.label} is gone.`
+    )
   }
   if (plan.followers.length > 0 && plan.fallback.length > 0) {
     lines.push(
@@ -210,17 +284,13 @@ function previewLines(preview: Preview): string[] {
     for (const change of plan.fallback) lines.push(`  ${change.label}: ${change.before.join(', ') || 'none'} -> ${change.after.join(', ') || 'none'}`)
   }
   lines.push('', ...keptLines(kept, writes))
-  if (workflows.length > 0) {
-    lines.push(
-      '',
-      `${workflows.join(', ')} still ${workflows.length === 1 ? 'names' : 'name'} the label ${plan.machine.label}: a job that asks for it waits for ever for a runner that is not there. Run sf ci generate once the machine is removed (it shows what changes before it writes).`
-    )
-  }
+  for (const line of workflowLines(workflows, plan.machine.label)) lines.push('', line)
   lines.push('', ...notDoneLines(plan.machine, repository))
   if (plan.unplaced.length === 0) {
     lines.push(
       '',
-      `${writes ? 'Writes' : 'Would write'} in .saasfoundry.json, in one change: the machine leaves ci.resources.machines${plan.references.length > 0 ? ', and what names it moves with it' : ''}. Nothing else of the ci block changes.`
+      `${writes ? 'Writes' : 'Would write'} in .saasfoundry.json, in one change; these are all the keys of ci it ${writes ? 'adds, changes or removes' : 'would add, change or remove'}, and nothing else of the file changes:`,
+      ...writeLines(plan.writes)
     )
   }
   return lines
@@ -280,9 +350,9 @@ export async function runMachineRemove(params: { root: string; label: string; op
   let plan: RemovalPlan | undefined
   if (existing !== undefined) {
     try {
-      plan = planMachineRemoval({ manifest, label: existing.label, moves, context })
+      plan = planMachineRemoval({ manifest, label: existing.label, moves, context, root })
     } catch (error) {
-      if (error instanceof CiPlacementError && error.exitCode === 2) refuse('move-refused', error, existing.label)
+      if (error instanceof CiPlacementError && error.exitCode === 2) refuse(error instanceof RemovalRefused ? error.reason : 'move-refused', error, existing.label)
       throw error
     }
   }
@@ -310,7 +380,7 @@ export async function runMachineRemove(params: { root: string; label: string; op
             ? {}
             : {
                 machine: plan.machine,
-                kinds: plan.kinds.map(({ kind, label: name, before, after, displaced, chosen, unplaced, accepted, refused, reason }) => ({
+                kinds: plan.kinds.map(({ kind, label: name, before, after, displaced, chosen, unplaced, stillUnplaced, accepted, refused, reason }) => ({
                   kind,
                   label: name,
                   before,
@@ -318,15 +388,25 @@ export async function runMachineRemove(params: { root: string; label: string; op
                   displaced,
                   chosen,
                   unplaced,
+                  stillUnplaced,
                   ...(displaced ? { accepted, refused } : {}),
                   ...(reason === undefined ? {} : { reason })
                 })),
+                // what the removal itself leaves with nowhere to run (it stops the removal), and what had nowhere to run before and still has none (it does not)
                 unplaced: plan.unplaced.map((entry) => entry.kind),
+                stillUnplaced: plan.stillUnplaced.map((entry) => entry.kind),
                 references: plan.references,
-                fallback: plan.fallback
+                policyDropped: plan.policyDropped === null ? null : { was: plan.policyDropped.was, kinds: plan.policyDropped.kinds.map((entry) => entry.kind) },
+                overflow: plan.overflow === null ? null : { to: plan.overflow.to, appliesTo: plan.overflow.appliesTo.map((entry) => entry.kind) },
+                fallback: plan.fallback,
+                // every key of ci that the write adds, changes or removes
+                writes: plan.writes
               }),
           local: { kept: kept ?? null, removed: written && kept !== undefined },
-          workflows: workflows.map((path) => ({ path, namesLabel: true })),
+          workflows: workflows.paths.map((path) => ({ path, namesLabel: true })),
+          // what could not be read, and the limit that was passed: a file that was not read may name the label
+          workflowsUnread: workflows.unread,
+          workflowsIncomplete: workflows.incomplete,
           notDone: plan === undefined ? [] : notDoneLines(plan.machine, repository),
           written,
           ...(flags.refused === undefined ? {} : { refused: true, reason: flags.refused })
@@ -377,7 +457,7 @@ export async function runMachineRemove(params: { root: string; label: string; op
 
   // the manifest first, in one change; this clone's own facts after it, since a manifest that still names a machine is the worse state to be left in
   if (plan !== undefined && plan.next !== null) {
-    await recordMachineRemoval({ root, label: plan.machine.label, expected: current, next: plan.next })
+    await recordMachineRemoval({ root, label: plan.machine.label, expected: current, next: plan.next, context })
     const held = readCiPlacement(await readProjectManifest(root), { context })
     const drifted = plan.kinds.filter((entry) => held.placement[entry.kind] !== entry.after)
     if (held.resources.machines.some((machine) => machine.label.toLowerCase() === recorded.toLowerCase()) || blockingIssues(held).length > 0 || drifted.length > 0) {
@@ -406,7 +486,7 @@ export async function runMachineRemove(params: { root: string; label: string; op
       [
         ...(plan === undefined ? [] : [`Removed from .saasfoundry.json: the machine ${plan.machine.label}${plan.references.length > 0 ? ' and what named it' : ''}. It reads back as shown.`]),
         ...(kept === undefined ? [] : [`Removed from this clone: what it kept of ${recorded}.`]),
-        ...(workflows.length > 0 ? [`${workflows.join(', ')} still ${workflows.length === 1 ? 'names' : 'name'} ${recorded}: run sf ci generate (it shows what changes before it writes).`] : []),
+        ...(workflows.paths.length > 0 ? [`${workflows.paths.join(', ')} still ${workflows.paths.length === 1 ? 'names' : 'name'} ${recorded}: run sf ci generate (${GENERATE_FIRST}).`] : []),
         'sf ci placement shows where each kind of work runs now; what is left on the machine and on GitHub is yours (the steps are above).'
       ].join('\n')
     )

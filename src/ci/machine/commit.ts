@@ -531,7 +531,7 @@ export async function runMachineCommit(params: { root: string; label: string; op
   else {
     const lines = [manifestUnchanged ? 'Nothing to record in .saasfoundry.json.' : 'Recorded in .saasfoundry.json.']
     if (kept.length > 0) lines.push(`The address of ${Object.keys(keptSites).join(', ')} is kept in the Git directory of this clone, outside version control.`)
-    if (change.moves.length > 0) lines.push('The CI definitions follow the placement: run sf ci generate (it shows what changes before it writes).')
+    if (change.moves.length > 0) lines.push('The CI definitions follow the placement: run sf ci generate (sf ci generate --dry-run shows what changes first).')
     lines.push('sf ci placement shows where each kind of work runs now; sf ci policy set records a placement.')
     deps.out(lines.join('\n'))
   }
