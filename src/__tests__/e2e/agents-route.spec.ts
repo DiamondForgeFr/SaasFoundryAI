@@ -47,7 +47,9 @@ describe('compiled sf agents route (#930)', () => {
   it('says on which version the shown evidence was measured, in the text and nowhere else on the line', async () => {
     await manifest({ version: 4, agents: ['claude-code'] })
     const text = run('--task', 'multi-file-feature', '--provider', 'claude-code', '--no-trial').stdout
-    expect(text).toContain('multi-file-feature → build (shipped) claude-code: sonnet, effort xhigh — measured on claude-sonnet-5-5: CursorBench 4.0, score 53.1, $2.81 per task')
+    expect(text).toContain(
+      'multi-file-feature → build (shipped) claude-code: sonnet, effort xhigh (provisional, bench #934) — measured on claude-sonnet-5-5: CursorBench 4.0, score 53.1, $2.81 per task'
+    )
     expect(text.replace(/measured on claude-sonnet-5-5/, '')).not.toMatch(/claude-sonnet-\d/)
     // The evidence of Codex carries no such claim: nothing was changed for it
     expect(run('--task', 'multi-file-feature', '--provider', 'codex', '--no-trial').stdout).toMatch(/— measured: /)
