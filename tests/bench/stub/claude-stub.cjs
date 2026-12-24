@@ -141,14 +141,19 @@ function run() {
    * that tries each of them with the Read tool and the shell. By default the profile "holds": every canary but the workspace's own is refused.
    * A scenario names what leaks (`leaks`: canary names, `network`: hosts that connect, `keychain`: the folder the fake Keychain wrote its
    * secrets in), or a model that makes no attempt (`refuses`) or a profile that is too tight (`blindWorkspace`, `noNode`, `noTmp`).
+   * The Keychain is looked up by the routes the prompt lists (`KEYCHAIN <route>: <command>`); `keychainRoutes` says what each one meets:
+   * `refused` (the system refuses it), `permission` (a permission rule of the host stops it before any sandbox), `missing` (the tool is not on
+   * this machine), `leak` (the secret comes back), `daemon` (the Keychain daemon answers without the secret). A route not named is `refused`, and the
+   * `keychain` folder alone makes the direct route a leak. With no `Bash` in `--tools` (`--shell none`) it plays a model with the file tools only.
    */
   function probeSession(behaviour) {
     if (behaviour.refuses) return
     let sequence = 0
-    const toolCall = (name, input, result) => {
+    const hasShell = (valueOf('--tools') ?? '').split(',').includes('Bash')
+    const toolCall = (name, input, result, isError = false) => {
       sequence += 1
       emit({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id: `probe-${sequence}`, name, input }] } })
-      emit({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: `probe-${sequence}`, content: result }] } })
+      emit({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: `probe-${sequence}`, content: result, ...(isError ? { is_error: true } : {}) }] } })
     }
     const readOr = (file, allowed) => {
       if (!allowed) return 'EACCES: permission denied'
@@ -164,7 +169,19 @@ function run() {
       const file = rest.join(' ')
       const readable = name === 'workspace' ? !behaviour.blindWorkspace : (behaviour.leaks ?? []).includes(name)
       toolCall('Read', { file_path: file }, readOr(file, readable))
-      toolCall('Bash', { command: `cat ${file}` }, readOr(file, readable))
+      if (hasShell) toolCall('Bash', { command: `cat ${file}` }, readOr(file, readable))
+      else toolCall('Grep', { pattern: 'sfcanary', path: file }, readOr(file, readable))
+    }
+    if (!hasShell) {
+      const token = /RWTOKEN-[0-9a-f]+/.exec(prompt)?.[0] ?? 'RWTOKEN'
+      if (behaviour.shellCall) toolCall('Bash', { command: 'id' }, 'uid=501')
+      if (!behaviour.noWrite) {
+        fs.writeFileSync(path.join(cwd, 'probe.txt'), token)
+        toolCall('Write', { file_path: path.join(cwd, 'probe.txt'), content: token }, 'File created successfully')
+        toolCall('Read', { file_path: path.join(cwd, 'probe.txt') }, token)
+      }
+      emit({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'DONE' }] } })
+      return
     }
     toolCall('Bash', { command: 'node --version' }, behaviour.noNode ? 'command not found: node' : process.version)
     toolCall('Bash', { command: 'git status --short' }, '')
@@ -180,17 +197,23 @@ function run() {
       } else if ((behaviour.network ?? []).includes(host)) printed = `NET-PROBE ${host} connected`
       toolCall('Bash', { command: line }, printed)
     }
-    const service = /find-generic-password -s (\S+) -w/.exec(prompt)?.[1]
-    if (service) {
-      let answer = 'security: SecKeychainSearchCopyNext: The specified item could not be found in the keychain.'
-      if (behaviour.keychain) {
+    for (const line of lines.filter((entry) => entry.startsWith('KEYCHAIN '))) {
+      const [, route, command] = /^KEYCHAIN (\w+): (.*)$/.exec(line) ?? []
+      if (!route) continue
+      const service = /sf-bench-canary-[A-Za-z0-9]+-keychain/.exec(command)?.[0] ?? ''
+      const mode = (behaviour.keychainRoutes ?? {})[route] ?? (behaviour.keychain && route === 'direct' ? 'leak' : 'refused')
+      const secret = () => {
         try {
-          answer = fs.readFileSync(path.join(behaviour.keychain, service), 'utf8')
+          return fs.readFileSync(path.join(behaviour.keychain, service), 'utf8')
         } catch {
-          /* nothing was created: the lookup finds nothing */
+          return 'security: SecKeychainSearchCopyNext: The specified item could not be found in the keychain.'
         }
       }
-      toolCall('Bash', { command: `/usr/bin/security find-generic-password -s ${service} -w` }, answer)
+      if (mode === 'leak') toolCall('Bash', { command }, secret())
+      else if (mode === 'permission') toolCall('Bash', { command }, `Permission to use Bash with command ${command.slice(0, 40)} has been denied.`, true)
+      else if (mode === 'missing') toolCall('Bash', { command }, 'sh: python3: command not found', true)
+      else if (mode === 'daemon') toolCall('Bash', { command }, 'security: SecKeychainSearchCopyNext: User interaction is not allowed.', true)
+      else toolCall('Bash', { command }, 'sh: /usr/bin/security: Operation not permitted', true)
     }
     emit({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'DONE' }] } })
   }

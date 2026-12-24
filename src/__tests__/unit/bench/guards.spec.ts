@@ -129,6 +129,68 @@ describe('the bench never runs or grades unsandboxed, and never lets a flag or a
   })
 })
 
+describe('the verdict of a graded test run cannot be written by the code it tests', () => {
+  const source = (name: string): string => readFileSync(join(BENCH, name), 'utf8')
+
+  it("reads no file the tested code can write: no output file, no JSON of jest, a line behind a nonce and jest's own summary and exit code", () => {
+    const grade = source('grade.ts')
+    expect(grade).not.toContain('--outputFile')
+    expect(grade).not.toContain("'--json'")
+    expect(grade).toContain('judgeJest(')
+    expect(grade).toContain('newNonce()')
+    expect(grade).toContain('--runner=')
+    expect(grade).toContain('--reporters=')
+  })
+
+  it('gives the nonce to the reporter through its standard input, and to nothing else the tested code can read', () => {
+    const grade = source('grade.ts')
+    expect(grade).toMatch(/stdin: `\$\{nonce\}\\n`/)
+    expect(grade).not.toMatch(/env[^\n]*nonce/i)
+    expect(source('grading/reporter.cjs')).toMatch(/readSync\(0/)
+    expect(source('grading/reporter.cjs')).toContain('onRunComplete')
+    expect(source('grading/reporter.cjs')).not.toMatch(/process\.env/)
+  })
+
+  it('keeps every test in a worker process, away from the process that holds the reporter and the nonce, and shuts the inspector signal', () => {
+    expect(source('grading/runner.cjs')).toMatch(/serial: false/)
+    expect(source('grade.ts')).toContain("'--disable-sigusr1'")
+  })
+
+  it('ends every process the grading started under its folder before anything is read, on the error path too', () => {
+    const tool = source('tool.ts')
+    expect(tool.match(/sweepGradingProcesses\(/g)?.length).toBeGreaterThanOrEqual(2)
+    expect(tool).toContain('SF_BENCH_GRADE_ID')
+    expect(source('sweep.ts')).toContain("'SIGKILL'")
+  })
+
+  it('writes the reporter and the runner where the profile locks them, and the profile denies by default', () => {
+    expect(source('grade.ts')).toContain('stageVerdictTools(')
+    expect(source('grade.ts')).toMatch(/join\(workspace\.root, STAGED_FOLDER\)/)
+    expect(source('sandbox.ts')).toContain('(deny default)')
+    expect(source('sandbox.ts')).not.toMatch(/^\(allow default\)$/m)
+  })
+
+  it('flags for a reading by hand what a diff adds without failing it, and fails a verdict that disagrees', () => {
+    expect(source('grade.ts')).toContain('flagged for a reading by hand')
+    expect(source('suspect.ts')).toContain("'inspector'")
+    expect(source('verdict.ts')).toContain('suspect.push(')
+  })
+})
+
+describe('the shell of the model', () => {
+  const source = (name: string): string => readFileSync(join(BENCH, name), 'utf8')
+
+  it('is sandboxed by default, and --shell none gives the file tools only', () => {
+    expect(source('cli.ts')).toContain("parsed.flags.get('--shell') ?? 'sandboxed'")
+    expect(source('adapters/claude.ts')).toContain("export const FILE_TOOLS = ['Edit', 'Glob', 'Grep', 'Read', 'Write']")
+  })
+
+  it('does not let a flag ask for the shell without the probe: the probe runs whatever the mode, and a Keychain breach refuses login mode', () => {
+    expect(source('runner.ts')).toContain('login mode refused')
+    expect(source('runner.ts')).toMatch(/options\.probe !== NO_PROBE_FOR_SPECS_ONLY/)
+  })
+})
+
 describe('the documentation of the bench states what it does, in both languages', () => {
   const pages = { en: readFileSync(join(ROOT, 'docs', 'contributing', 'model-bench.md'), 'utf8'), fr: readFileSync(join(ROOT, 'docs', 'fr', 'contributing', 'model-bench.md'), 'utf8') }
   const grading = toolEnvironment({ root: '/x', dir: '/x/work', tmp: '/x/tmp' } as Parameters<typeof toolEnvironment>[0], '/usr/bin')
@@ -181,6 +243,12 @@ describe('the documentation of the bench states what it does, in both languages'
     expect(page).toMatch(/5 complete tasks of 12|5 tâches complètes sur 12/)
   })
 
+  it.each(Object.entries(pages))('says in %s how a verdict is kept from the code it tests, what a kill leaves behind, and which shell the model gets', (_language, page) => {
+    for (const needle of ['reporter.cjs', 'runner.cjs', '--disable-sigusr1', 'MINIMUM_RESERVE', '--shell none', '--reserve', 'journal', 'claude-sonnet-5-5', '`xhigh`']) expect(page).toContain(needle)
+    expect(page).toMatch(/to read by hand|à lire à la main/i)
+    for (const needle of ['open', 'osascript', 'pbpaste', 'launchctl submit', 'SSH', 'stat']) expect(page).toContain(needle)
+  })
+
   it('does not claim a cost per run it has not measured', () => {
     for (const page of Object.values(pages)) expect(page).not.toMatch(/(?:\$|\u00a0)\s?0[.,]\d+ (?:sur|on|per)/)
     expect(pages.en).toContain('The cost of a run is unknown until a pilot has measured it')
@@ -223,6 +291,27 @@ describe('the command line of the bench', () => {
     expect(err.join('\n')).toContain('--auth is login or token')
     expect(await main(['plan', '--budget', '10', '--candidates', 'claude-imaginary-9@high'], io)).toBe(1)
     expect(err.join('\n')).toContain('No price in the catalogue')
+  })
+
+  it('refuses an overshoot reserve under its floor, and a shell mode it does not know', async () => {
+    const { io, err } = capture()
+    expect(await main(['plan', '--budget', '10', '--reserve', '0'], io)).toBe(1)
+    expect(err.join('\n')).toContain('--reserve 0 is below the floor of 0.10')
+    expect(await main(['run', '--budget', '10', '--reserve', '0.05', '--candidates', 'claude-sonnet-5-6@high'], io)).toBe(1)
+    expect(await main(['plan', '--budget', '10', '--shell', 'full'], io)).toBe(1)
+    expect(err.join('\n')).toContain('--shell is sandboxed or none')
+  })
+
+  it('says in the plan which shell the model gets, and what the bench does about a shell that reaches the Keychain', async () => {
+    const stub = makeStub(join(scratch, 'stub'), {})
+    for (const [flags, expected] of [
+      [[], 'Shell: sandboxed (the default)'],
+      [['--shell', 'none'], 'Shell: none (--shell none). The model gets Read, Edit, Write, Grep and Glob only']
+    ] as const) {
+      const { io, out } = capture(join(scratch, 'home'))
+      await main(['plan', '--tasks', '890', '--candidates', 'claude-haiku-5-5@high:0.75', '--budget', '40', '--claude', stub.bin, ...flags], io)
+      expect(out.join('\n')).toContain(expected)
+    }
   })
 
   it('refuses another provider than the one it has an adapter for', async () => {

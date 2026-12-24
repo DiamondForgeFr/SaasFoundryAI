@@ -71,8 +71,15 @@ export interface ProviderRunOutcome {
   notes: string[]
 }
 
+/** Whether the model of a run gets a shell. `none`: the file tools only, and the bench grades the result itself. */
+export type ShellMode = 'sandboxed' | 'none'
+
 export interface ProviderAdapter {
   readonly provider: string
+  /** What the model of a run gets: a sandboxed shell (default), or no shell at all. The probe, the prompt and the report follow it. */
+  readonly shell?: ShellMode
+  /** How the runs sign in: the developer's login (`login`, the default) or a token of a private HOME (`token`). */
+  readonly auth?: 'login' | 'token'
   /** Free checks only: no model call. */
   preflight(): Promise<PreflightReport>
   run(request: ProviderRunRequest): Promise<ProviderRunOutcome>

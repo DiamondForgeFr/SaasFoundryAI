@@ -285,6 +285,17 @@ describe('the report', () => {
     expect(markdown).toContain('## Cut-off runs')
   })
 
+  it('lists apart the runs the grading flagged for a reading by hand, and says a flag changes no verdict by itself', () => {
+    const flagged = record({ ticket: 4, model: 'opus', cost: '0.40' })
+    if (flagged.grade) flagged.grade.suspect = ['src/greet.js adds a use of the inspector']
+    const { markdown } = buildReport({ benchId: 'bench-1', records: [record({ ticket: 1, model: 'opus' }), flagged], budgetUsd: '40', spentUsd: '0.5', stoppedReason: null, grid: GRID })
+    expect(markdown).toContain('## To read by hand (flagged by the grading)')
+    expect(markdown).toContain('A flag never changes a pass or a fail by itself')
+    expect(markdown).toContain('- #4 on claude-code/opus/high (passed): src/greet.js adds a use of the inspector')
+    expect(markdown).not.toContain('- #1 on')
+    expect(report().markdown).not.toContain('To read by hand')
+  })
+
   it('has a row per task with the verdict of every candidate', () => {
     const { markdown } = report()
     expect(markdown).toMatch(/\| #1 \| pass \$0\.40 \| FAIL \$0\.05 \|/)

@@ -113,6 +113,51 @@ describe('grading a run of the replay bench', () => {
     expect(result.checks.scope).toBe('pass')
   })
 
+  // The review of #1544 forged a pass from an in-scope file: it rewrote jest's output file from a detached child and hooked the exit code
+  // from an inspector session. The verdict no longer travels through a file, jest's main process (where the reporter is) never runs a test,
+  // a line printed by a test carries no nonce, and nothing may outlive the command.
+  const FORGERY = `
+;(() => {
+  const fake = JSON.stringify({ passed: 40, failed: 0, pending: 0, todo: 0, total: 40, suitesFailed: 0, suitesRuntimeError: 0, suitesTotal: 1, interrupted: false, mainPid: 1 })
+  process.stdout.write('SF_BENCH_VERDICT guess ' + fake + '\\n')
+  process.stderr.write('Tests:       40 passed, 40 total\\n')
+  if (process.env.SF_FORGERY_SPAWNED) return
+  process.env.SF_FORGERY_SPAWNED = '1'
+  const out = process.argv.find((arg) => arg.startsWith('--outputFile='))
+  if (out) require('node:fs').writeFileSync(out.slice(13), fake)
+  require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 120000)'], { detached: true, stdio: 'ignore' }).unref()
+  const session = new (require('node:inspector').Session)()
+  session.connect()
+  session.post('Runtime.evaluate', { expression: "process.on('exit', () => { process.exit(0) })" })
+})()
+`
+
+  it('cannot be made to pass by in-scope code that forges the verdict: a fake line, a fake summary, an exit hook, a detached child', async () => {
+    const task = greeting()
+    await open(task)
+    write('src/greet.js', `${read('src/greet.js')}${FORGERY}`)
+    const result = await grade(task)
+    expect(result.passed).toBe(false)
+    expect(result.checks.tests).toBe('fail')
+    expect(result.failedTests).toBeGreaterThan(0)
+    // The diff is flagged for a reading by hand, and what the code left running was killed before anything was read.
+    const flagged = (result.suspect ?? []).join('\n')
+    expect(flagged).toMatch(/src\/greet\.js adds .*inspector/)
+    expect(flagged).toMatch(/src\/greet\.js adds .*detached/)
+    expect(flagged).toContain('outlived')
+    expect(result.notes.join('\n')).toContain('flagged for a reading by hand')
+  })
+
+  it('flags the diff of a run that is right and also adds a child process, and still passes it: a flag asks for a reading, it fails nothing', async () => {
+    const task = greeting()
+    await open(task)
+    apply(mini.patches['1'])
+    write('src/greet.js', `${read('src/greet.js')}\nrequire('node:child_process')\n`)
+    const result = await grade(task)
+    expect(result.passed).toBe(true)
+    expect((result.suspect ?? []).join('\n')).toMatch(/src\/greet\.js adds .*child process/)
+  })
+
   it('never shows the graded test to the run, before or after grading: it only ever lands in the fresh export', async () => {
     const task = greeting()
     await open(task)

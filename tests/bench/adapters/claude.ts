@@ -10,7 +10,7 @@ import { LifecycleRuntimeError } from '../../docker/lifecycle/types'
 import { deniedRoots as deniedRootsOf, reopenedPaths } from '../confinement'
 import { benchHome } from '../lifetime'
 import { redactTranscript } from '../redact'
-import type { ModelUsageRow, PreflightReport, ProviderAdapter, ProviderRunOutcome, ProviderRunRequest } from './types'
+import type { ModelUsageRow, PreflightReport, ProviderAdapter, ProviderRunOutcome, ProviderRunRequest, ShellMode } from './types'
 import { checkInit, compareVersions, isHookEvent, isInit, isResult, splitModels, StreamReader, summariseResult, type InitExpectation, type StreamMessage } from './claude-stream'
 
 const execFileAsync = promisify(execFile)
@@ -30,6 +30,11 @@ export const CLAUDE_MINIMUM_VERSION = '2.1.285'
 
 /** The built-in tools a run gets. No WebFetch, WebSearch, subagent or MCP tool exists in the session at all. */
 export const BUILT_IN_TOOLS = ['Bash', 'Edit', 'Glob', 'Grep', 'Read', 'Write'] as const
+
+/** `--shell none`: the file tools only. No shell tool exists in the session, so no command, no network and no Keychain can be reached from it. */
+export const FILE_TOOLS = ['Edit', 'Glob', 'Grep', 'Read', 'Write'] as const
+
+export const toolsFor = (shell: ShellMode): readonly string[] => (shell === 'none' ? FILE_TOOLS : BUILT_IN_TOOLS)
 
 /** Hosts, in the order of the documentation of the settings, that the run's sandbox never reaches: the allow list is empty. */
 const DENIED_COMMANDS = ['git push', 'git remote', 'git fetch', 'git clone', 'git pull', 'gh', 'curl', 'wget', 'ssh', 'scp', 'rsync', 'nc', 'npm publish', 'security']
@@ -75,6 +80,11 @@ export interface ClaudeAdapterOptions {
    * shell files and global configuration are then absent from the machine the run sees.
    */
   auth?: 'login' | 'token'
+  /**
+   * `sandboxed` (default): the model has the shell of Claude Code, under its sandbox, which the probe at the start of every bench has to prove.
+   * `none`: the model has `Read`, `Edit`, `Write`, `Grep` and `Glob` and nothing else. It cannot run a test; the bench grades the result by itself.
+   */
+  shell?: ShellMode
   /** The environment the bench was started from. */
   ambient?: Readonly<NodeJS.ProcessEnv>
   platform?: NodeJS.Platform
@@ -95,10 +105,13 @@ export interface ArgumentInput {
   capUsd: string
   maxTurns: number
   settings: string
+  /** The tools of the session. Defaults to every built-in tool the run gets with a shell. */
+  tools?: readonly string[]
 }
 
 /** The argv of one run. The prompt is not in it: it goes through stdin, out of `ps` and out of the argument size limit. */
 export function buildClaudeArguments(input: ArgumentInput): string[] {
+  const tools = input.tools ?? BUILT_IN_TOOLS
   return [
     '--print',
     '--output-format',
@@ -126,11 +139,11 @@ export function buildClaudeArguments(input: ArgumentInput): string[] {
     '--disable-slash-commands',
     '--no-session-persistence',
     '--tools',
-    BUILT_IN_TOOLS.join(','),
+    tools.join(','),
     '--allowedTools',
-    BUILT_IN_TOOLS.join(','),
+    tools.join(','),
     '--disallowedTools',
-    ['WebFetch', 'WebSearch', 'Agent', 'Task', 'Artifact', 'mcp__*'].join(','),
+    ['WebFetch', 'WebSearch', 'Agent', 'Task', 'Artifact', 'mcp__*', ...(tools.includes('Bash') ? [] : ['Bash'])].join(','),
     '--settings',
     input.settings
   ]
@@ -190,6 +203,8 @@ export interface SettingsInput {
   home: string
   /** The run's own temporary folder: an additional directory, so that it is readable and writable whatever the home block says. */
   runTmp?: string
+  /** `none` removes the shell from the allowed tools and denies it by name. */
+  shell?: ShellMode
 }
 
 /**
@@ -200,7 +215,7 @@ export function buildClaudeSettings(input: SettingsInput): Record<string, unknow
   return {
     permissions: {
       defaultMode: 'dontAsk',
-      allow: [...BUILT_IN_TOOLS],
+      allow: [...toolsFor(input.shell ?? 'sandboxed')],
       deny: [
         'WebFetch',
         'WebSearch',
@@ -208,6 +223,7 @@ export function buildClaudeSettings(input: SettingsInput): Record<string, unknow
         'Task',
         'Artifact',
         'mcp__*',
+        ...(input.shell === 'none' ? ['Bash'] : []),
         ...DENIED_COMMANDS.map((command) => `Bash(${command} *)`),
         ...input.protectedPaths.map((path) => `Read(${absoluteRule(path)})`),
         ...input.deniedRoots.map((path) => `Read(${absoluteRule(path)})`)
@@ -278,6 +294,8 @@ async function onPath(command: string, path: string | undefined): Promise<boolea
 export function createClaudeAdapter(options: ClaudeAdapterOptions = {}): ProviderAdapter & { buildEnvironment: (runDirectory: string, tmp: string) => Record<string, string> } {
   const bin = options.claudeBin ?? 'claude'
   const auth = options.auth ?? 'login'
+  const shell = options.shell ?? 'sandboxed'
+  const tools = toolsFor(shell)
   const ambient = options.ambient ?? process.env
   const platform = options.platform ?? process.platform
   const nodeExecPath = options.nodeExecPath ?? process.execPath
@@ -286,8 +304,8 @@ export function createClaudeAdapter(options: ClaudeAdapterOptions = {}): Provide
   const confinement = { home, platform, temporary: [tmpdir(), ambient.TMPDIR ?? ''].filter(Boolean), nodeBinary, ledger: benchHome(ambient) }
   const deniedRoots = options.deniedRoots ?? deniedRootsOf(confinement)
   const reopened = reopenedPaths(confinement)
-  const sampleSettings = JSON.stringify(buildClaudeSettings({ protectedPaths: [], deniedRoots, reopened, home }))
-  const sampleFlags = flagsOf(buildClaudeArguments({ model: 'm', effort: 'high', capUsd: '1', maxTurns: 1, settings: sampleSettings })).filter((flag) => !HIDDEN_FROM_HELP.includes(flag))
+  const sampleSettings = JSON.stringify(buildClaudeSettings({ protectedPaths: [], deniedRoots, reopened, home, shell }))
+  const sampleFlags = flagsOf(buildClaudeArguments({ model: 'm', effort: 'high', capUsd: '1', maxTurns: 1, settings: sampleSettings, tools })).filter((flag) => !HIDDEN_FROM_HELP.includes(flag))
 
   const buildEnvironment = (runDirectory: string, tmp: string): Record<string, string> => buildClaudeEnvironment(ambient, { runDirectory, auth, tmp })
 
@@ -344,9 +362,9 @@ export function createClaudeAdapter(options: ClaudeAdapterOptions = {}): Provide
     if (auth === 'token') await mkdir(join(runDirectory, 'home', '.claude'), { recursive: true })
     const environment = buildEnvironment(runDirectory, request.tmp)
     const secrets = secretsOf(environment)
-    const settings = JSON.stringify(buildClaudeSettings({ protectedPaths: request.protectedPaths, deniedRoots, reopened, home, runTmp: request.tmp }))
-    const args = buildClaudeArguments({ model: request.candidate.model, effort: request.candidate.effort, capUsd: request.candidate.capUsd, maxTurns: request.maxTurns, settings })
-    const expectation: InitExpectation = { cwd: request.cwd, model: request.candidate.model, tools: BUILT_IN_TOOLS, minimumVersion: CLAUDE_MINIMUM_VERSION }
+    const settings = JSON.stringify(buildClaudeSettings({ protectedPaths: request.protectedPaths, deniedRoots, reopened, home, runTmp: request.tmp, shell }))
+    const args = buildClaudeArguments({ model: request.candidate.model, effort: request.candidate.effort, capUsd: request.candidate.capUsd, maxTurns: request.maxTurns, settings, tools })
+    const expectation: InitExpectation = { cwd: request.cwd, model: request.candidate.model, tools, minimumVersion: CLAUDE_MINIMUM_VERSION }
 
     const notes: string[] = []
     const reader = new StreamReader()
@@ -438,5 +456,5 @@ export function createClaudeAdapter(options: ClaudeAdapterOptions = {}): Provide
     return { ...base, status: 'completed' }
   }
 
-  return { provider: 'claude-code', preflight, run, buildEnvironment, deniedRoots: () => deniedRoots }
+  return { provider: 'claude-code', shell, auth, preflight, run, buildEnvironment, deniedRoots: () => deniedRoots }
 }

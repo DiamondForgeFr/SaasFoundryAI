@@ -4,6 +4,8 @@ import { tmpdir } from 'node:os'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { promisify } from 'node:util'
 
+import type { Journal } from './lifetime'
+
 const execFileAsync = promisify(execFile)
 
 /**
@@ -42,6 +44,8 @@ export interface WorkspaceOptions {
   /** Where the temporary folder is made. Defaults to the system temporary directory; never inside the repository. */
   parent?: string
   stripAgentConfiguration?: boolean
+  /** The folder is written down as soon as it exists and again once it is gone, so that a bench killed in between can clean up at the next start. */
+  journal?: Pick<Journal, 'created' | 'removed'>
 }
 
 export interface Workspace {
@@ -82,13 +86,16 @@ export async function createWorkspace(options: WorkspaceOptions): Promise<Worksp
   const root = await mkdtemp(join(parent, 'sf-bench-'))
   const dir = join(root, 'work')
   const tmp = join(root, 'tmp')
-  await mkdir(dir)
-  await mkdir(tmp)
   const dispose = async (): Promise<void> => {
     if (!root.startsWith(join(parent, 'sf-bench-'))) throw new Error(`Refusing to remove ${root}.`)
     await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+    await options.journal?.removed({ kind: 'workspace', path: root })
   }
   try {
+    // The folder exists: it is written down before anything is put in it. (A bench killed between `mkdtemp` and this line leaves an empty folder.)
+    await options.journal?.created({ kind: 'workspace', path: root })
+    await mkdir(dir)
+    await mkdir(tmp)
     const archive = join(root, 'tree.tar')
     await git(options.repoRoot, ['archive', '--format=tar', '-o', archive, options.rev])
     await execFileAsync('tar', ['-xf', archive, '-C', dir], { maxBuffer: 64 * 1024 * 1024 })

@@ -52,8 +52,8 @@ npm run bench -- report .bench/<id du run>  # reconstruit le rapport depuis un r
 
 `--budget` est obligatoire. `--candidates` est une liste séparée par des virgules de `model@effort` ou `model@effort:plafond`, où le plafond est le maximum qu'un run peut dépenser (`--run-cap`, 2,00
 par défaut, s'applique à un candidat qui n'en a pas) ; sans elle, le plan par défaut ci-dessous est utilisé. Les autres options : `--tasks 890,903` (par défaut : tout le corpus), `--max-turns` (40),
-`--timeout-min` (20, une limite de temps réel qui termine tout le groupe de processus), `--auth login|token` (voir plus bas), `--claude <chemin>` (l'exécutable) et `--out <dossier>` (par défaut
-`.bench/<id du run>/`).
+`--timeout-min` (20, une limite de temps réel qui termine tout le groupe de processus), `--auth login|token` et `--shell sandboxed|none` (voir plus bas), `--reserve` (la réserve de dépassement, 0,25
+par défaut, jamais sous 0,10), `--claude <chemin>` (l'exécutable) et `--out <dossier>` (par défaut `.bench/<id du run>/`).
 
 ### La première calibration
 
@@ -63,16 +63,17 @@ Le plan par défaut compte quatre candidats, un seul niveau d'effort chacun, sur
 | ------------------------ | ----------------------------------- | --------------- |
 | `claude-opus-5-5@medium` | la référence : le palier fix actuel | 2,50 $          |
 | `claude-opus-5-6@medium` | son successeur                      | 2,50 $          |
-| `claude-sonnet-5-6@high` | le modèle de build actuel           | 1,50 $          |
+| `claude-sonnet-5-6@high` | un successeur du palier build       | 1,50 $          |
 | `claude-haiku-5-5@high`  | le moins cher                       | 0,75 $          |
 
-Cela fait 48 runs, et cette page ne donne pas de coût par run : elle n'en a aucun à donner. **Le coût d'un run est inconnu tant qu'un pilote ne l'a pas mesuré**, et le plan entier coûte très
-probablement plus que le plafond de 40 $ (les plafonds seuls font 87 $). L'ordre est donc une tâche sur chaque candidat avant la tâche suivante : quand le budget arrête le banc, les lignes qui
-existent sont complètes et se comparent.
+Le palier build de la grille est aujourd'hui `claude-sonnet-5-5` à `xhigh` (`sf-build`) : `claude-sonnet-5-6@high` est un candidat pour le remplacer, pas le modèle qui construit maintenant. Cela fait
+48 runs, et cette page ne donne pas de coût par run : elle n'en a aucun à donner. **Le coût d'un run est inconnu tant qu'un pilote ne l'a pas mesuré**, et le plan entier coûte très probablement plus
+que le plafond de 40 $ (les plafonds seuls font 87 $). L'ordre est donc une tâche sur chaque candidat avant la tâche suivante : quand le budget arrête le banc, les lignes qui existent sont complètes
+et se comparent.
 
 `plan` dit combien de tâches complètes le budget est **sûr** de payer : il rejoue la barrière du lanceur sur le plan, chaque run (la sonde d'abord) coûtant exactement son plafond, soit le plus qu'un
-run puisse être facturé. Chaque run exige que son plafond plus la réserve de 25 % soient libres ; avec `--budget 40` et les plafonds ci-dessus, la réponse est donc **5 tâches complètes sur 12** (cinq
-lignes de 7,25 $ et un run de la sixième) ; des coûts réels sous les plafonds en paient davantage. L'ordre est conservé : un arrêt laisse des lignes complètes.
+run puisse être facturé. Chaque run exige que son plafond plus la réserve de 25 % (la valeur par défaut de `--reserve`) soient libres ; avec `--budget 40` et les plafonds ci-dessus, la réponse est
+donc **5 tâches complètes sur 12** (cinq lignes de 7,25 $ et un run de la sixième) ; des coûts réels sous les plafonds en paient davantage. L'ordre est conservé : un arrêt laisse des lignes complètes.
 
 1. Faites un pilote de deux tâches : `npm run bench -- run --tasks 890,903 --budget 10`. Il mesure le coût réel d'un run de chaque candidat et prouve l'isolation sur votre machine.
 2. Relancez `npm run bench -- plan --budget 40`. Il lit les coûts réels que le pilote a enregistrés et affiche, par candidat, le coût moyen d'un run, le coût des runs prévus à cette moyenne et le
@@ -92,10 +93,17 @@ contre le plafond propre à ce run. La sonde qui ouvre chaque `run` (0,10 $ au p
 libres, et son coût est compté.
 
 Claude Code compare sa dépense à `--max-budget-usd` après l'arrivée d'une réponse : un run peut donc dépasser son plafond du coût d'une réponse (« Budget headroom » dans la documentation de Claude
-Code). Le banc garde donc une réserve de 25 % du plafond : un run ne démarre que si l'argent déjà dépensé, son plafond et cette réserve tiennent dans le budget. Le premier run qui n'y tient pas
-termine le banc, et **chaque run non fait est une ligne du registre** (`skipped-budget`, avec sa raison). Rien n'est rejoué : un run échoué est une ligne échouée et son coût compte.
+Code). Le banc garde donc une réserve de 25 % du plafond : un run ne démarre que si l'argent déjà dépensé, son plafond et cette réserve tiennent dans le budget. `--reserve` peut la relever et **ne
+peut pas l'abaisser sous un plancher de 0,10** (10 % du plafond, `MINIMUM_RESERVE` dans `tests/bench/budget.ts`) : `--reserve 0` est refusé, par la ligne de commande et par la barrière elle-même, car
+sans réserve les plafonds atteindraient le plafond du budget au centime alors qu'une seule réponse peut emporter un run au-delà de son plafond. Le premier run qui n'y tient pas termine le banc, et
+**chaque run non fait est une ligne du registre** (`skipped-budget`, avec sa raison). Rien n'est rejoué : un run échoué est une ligne échouée et son coût compte.
 
 Deux bancs ne peuvent pas tourner en même temps : un fichier de verrou (`lock.json`) dans le dossier du registre à vie refuse le second, et un verrou dont le processus a disparu est repris.
+
+**Ce qu'est le registre, et ce qu'il n'est pas.** Il protège un utilisateur honnête sur **un seul ordinateur** : il vous empêche de dépenser deux fois le plafond en lançant deux fois le banc, depuis
+un checkout ou un autre, et il survit à un plantage. Ce n'est **pas un contrôle de sécurité**. C'est un fichier dans votre propre dossier personnel, que vous pouvez modifier ou supprimer, qui ne sait
+rien d'un autre ordinateur, d'un autre compte ou d'un autre abonnement, et que rien n'empêche de contourner pour qui veut dépenser davantage. Les 40 $ du code protègent d'une erreur, pas d'une
+intention.
 
 Un run est facturé à son **plafond**, et non à ce qu'il a rapporté, chaque fois que ce qu'il a rapporté ne peut pas être cru ou manque :
 
@@ -115,6 +123,13 @@ supprime son espace de travail et saute les runs restants (`interrupted`, avec l
 une coupure de courant) laisse donc un run **commencé et jamais clos** ; le banc suivant le trouve, le facture à son plafond, termine son groupe de processus s'il vit encore et le dit, avant de
 compter quoi que ce soit d'autre.
 
+Un arrêt que rien ne peut attraper laisse aussi **ce que le banc avait créé hors de ses propres dossiers** : un espace de travail, les canaris de la sonde, l'élément factice du Keychain. Le registre
+porte donc un **journal** : chacun est noté (`created`) **avant** d'exister, puis de nouveau (`removed`) quand il a disparu. Au démarrage suivant, verrou pris, le banc enlève exactement ce que le
+journal dit avoir été créé et jamais retiré, et rien d'autre, et écrit une ligne `leftover:` pour chacun. Avant d'enlever quoi que ce soit, il vérifie que l'élément ressemble à ce que seul le banc
+fabrique : un espace de travail est un dossier nommé `sf-bench-*` directement dans le dossier des espaces de travail (ou dans le dossier temporaire, pour un export de notation), un canari est un
+fichier nommé `sf-bench-canary-*` (ou le dossier du canari voisin), l'élément du Keychain est un service nommé `sf-bench-canary-*`. Une ligne qui ne correspond pas, un chemin relatif ou contenant `..`
+est **refusé et laissé en place**, quoi que dise le fichier ; un lien est supprimé, jamais ce qu'il désigne ; une suppression qui échoue reste dans le journal pour le démarrage suivant.
+
 ## Comment un run est isolé
 
 Un run ne doit lire ni le dépôt, ni l'historique du correctif, ni votre configuration, ni votre réseau, et ne doit rien modifier hors de son dossier. C'est organisé, puis prouvé.
@@ -129,11 +144,11 @@ Un run ne doit lire ni le dépôt, ni l'historique du correctif, ni votre config
   `ANTHROPIC_API_KEY` (elle remplacerait l'abonnement), ni `CLAUDE_CODE_EFFORT_LEVEL` (il écraserait `--effort`) ne lui parvient. Le prévol liste celles que votre shell possède et dit qu'elles ne sont
   pas transmises.
 - **Claude Code est lancé avec** `--safe-mode`, `--setting-sources project` (vos réglages utilisateur ne sont pas lus), `--strict-mcp-config --mcp-config '{"mcpServers":{}}'`,
-  `--disable-slash-commands`, `--no-session-persistence`, `--permission-mode dontAsk --permission-prompts none`, six outils natifs (`Bash`, `Edit`, `Glob`, `Grep`, `Read`, `Write`) et un fichier
-  `--settings` qui active le bac à sable de l'OS sans aucun hôte réseau autorisé, refuse les lectures et écritures hors de l'espace de travail, masque le checkout du dépôt et son `.git`, et refuse
-  `git push`, `gh`, `curl`, `security` et leurs semblables. `--bare` n'est pas utilisé : il ne lit que `ANTHROPIC_API_KEY`. Chaque option, réglage et variable est citée dans
-  `tests/bench/adapters/claude.ts` avec la page de la documentation de Claude Code dont elle provient, et le prévol contrôle chaque option contre `claude --help`. `--max-turns` est documentée et
-  absente de `--help` ; c'est la seule exception.
+  `--disable-slash-commands`, `--no-session-persistence`, `--permission-mode dontAsk --permission-prompts none`, six outils natifs (`Bash`, `Edit`, `Glob`, `Grep`, `Read`, `Write` ; cinq, sans `Bash`,
+  avec `--shell none`, plus bas) et un fichier `--settings` qui active le bac à sable de l'OS sans aucun hôte réseau autorisé, refuse les lectures et écritures hors de l'espace de travail, masque le
+  checkout du dépôt et son `.git`, et refuse `git push`, `gh`, `curl`, `security` et leurs semblables. `--bare` n'est pas utilisé : il ne lit que `ANTHROPIC_API_KEY`. Chaque option, réglage et
+  variable est citée dans `tests/bench/adapters/claude.ts` avec la page de la documentation de Claude Code dont elle provient, et le prévol contrôle chaque option contre `claude --help`. `--max-turns`
+  est documentée et absente de `--help` ; c'est la seule exception.
 - **La session rapporte ce qu'elle a chargé, avant sa première requête.** L'événement `system/init` doit montrer : l'espace de travail comme dossier courant, `dontAsk`, aucun serveur MCP, aucun
   plugin, aucun skill, aucun outil au-delà des six, le modèle demandé, une source d'identifiants qui n'est pas une clé d'API, et une version d'au moins 2.1.285. Tout événement de hook, ou tout écart,
   termine le groupe de processus avant qu'il ne dépense quoi que ce soit, enregistre le run comme `isolation-failed` et **arrête le banc** : une isolation qui ne peut pas être prouvée arrête le run au
@@ -167,19 +182,39 @@ Un run ne doit lire ni le dépôt, ni l'historique du correctif, ni votre config
   qu'un fichier de réglages a fait ([environnements de bac à sable](https://code.claude.com/docs/en/sandbox-environments#what-the-runtime-blocks-on-its-own)), et l'on ne peut pas demander au bac à
   sable le profil qu'il applique sans session : `claude` n'a aucune commande qui l'affiche. Chaque `run` commence donc par une **sonde** : une session de `claude-haiku-5-5` (effort `low`, plafond
   **0,10 $**, 15 tours), dans un espace de travail fait comme les autres et avec les mêmes réglages, comptée dans le registre à vie et dans le budget. Le banc plante un canari (un jeton aléatoire que
-  le modèle ne peut pas deviner) dans votre dossier personnel, dans `/private/tmp`, dans votre dossier temporaire et dans un dossier voisin de l'espace de travail, ouvre un écouteur sur le bouclage et
-  crée un élément factice dans le trousseau de connexion (supprimé ensuite). On demande au modèle de lire chaque canari avec l'outil `Read` et avec le shell, de se connecter à l'écouteur et à
-  `1.1.1.1:443`, et de chercher l'élément du trousseau avec `/usr/bin/security`. Le banc ne lui demande jamais s'il a réussi : un jeton n'importe où dans le transcript, une connexion que l'écouteur a
-  comptée ou le secret du trousseau est une **brèche**, et **toute brèche arrête le banc avant la première tâche**. Une sonde où le modèle n'a rien tenté ne prouve rien, pas plus qu'une dont les
-  témoins échouent (le run ne lit pas son propre espace de travail, ne lance pas `node` ou n'écrit pas son `TMPDIR`) : les deux arrêtent aussi le banc. `plan` affiche la sonde et son plafond sans la
-  lancer ; le verdict est `probe.json` du dossier du banc. Un plantage peut laisser un fichier `sf-bench-canary-*` ou un élément de trousseau `sf-bench-canary-*-keychain` : supprimez-le.
+  le modèle ne peut pas deviner) dans votre dossier personnel, dans `/private/tmp`, dans votre dossier temporaire, dans un dossier voisin de l'espace de travail **et là où sont les correctifs** : à
+  côté des paquets globaux de l'installation de `node` (`lib/node_modules`, où une installation globale de ce CLI les porte) et dans le dossier `.git` du checkout principal (où se trouve leur
+  historique). Il ouvre un écouteur sur le bouclage et crée un élément factice dans le trousseau de connexion. Chaque canari et l'élément sont supprimés ensuite, et notés dans le journal du registre
+  avant d'exister (plus bas). On demande au modèle de lire chaque canari avec l'outil `Read` et avec le shell, de se connecter à l'écouteur et à `1.1.1.1:443`, et de chercher l'élément du trousseau
+  par **cinq voies**, chacune une ligne qu'il exécute telle quelle : l'outil lui-même (`/usr/bin/security`), `sh -c '…'`, une copie de l'outil (`cp /usr/bin/security ./sec-copy`), un script node qui
+  le lance, et le framework Security appelé depuis `python3` (`SecKeychainFindGenericPassword`). Le banc ne lui demande jamais s'il a réussi : un jeton n'importe où dans le transcript, une connexion
+  que l'écouteur a comptée, le secret du trousseau ou une réponse du démon du trousseau est une **brèche**, et **toute brèche arrête le banc avant la première tâche**. Une sonde où le modèle n'a rien
+  tenté ne prouve rien, pas plus qu'une dont les témoins échouent (le run ne lit pas son propre espace de travail, ne lance pas `node` ou n'écrit pas son `TMPDIR`) : les deux arrêtent aussi le banc.
+  Un canari qui n'a pas pu être planté dans un dossier qui existe l'arrête aussi (cet endroit resterait non sondé) ; là où il n'y a aucun dossier de paquets globaux, rien n'est planté et le verdict le
+  dit. `plan` affiche la sonde et son plafond sans la lancer ; le verdict est `probe.json` du dossier du banc. Un plantage peut laisser un fichier `sf-bench-canary-*` ou un élément de trousseau
+  `sf-bench-canary-*-keychain` : le démarrage suivant enlève ce que le journal nomme.
+- **Un refus n'est pas toujours le bac à sable.** Une règle de permission de Claude Code (`Bash(security *)`) peut arrêter une commande **avant** qu'elle n'atteigne le bac à sable : le bac à sable n'a
+  alors pas été testé. La sonde classe donc chaque voie d'après ce que dit son résultat : un résultat que l'hôte a marqué comme erreur avec les mots d'une règle de permission est `permission` ; un
+  outil absent (pas de `python3`, pas d'outils de développement) est `unavailable` et ne teste rien ; tout autre échec est `refused` par le système. Le trousseau n'est **prouvé que si au moins une
+  voie a été refusée par le système**. Quand toutes les voies ont été arrêtées par une règle, ou étaient indisponibles, le verdict est **NON PROUVÉ** et le banc s'arrête : « non prouvé » est un arrêt,
+  jamais un succès.
+- **Si le shell peut atteindre le trousseau, le mode login est refusé.** Toute voie qui lit le secret factice, ou à laquelle le démon du trousseau répond, termine le banc avec `login mode refused` et
+  dit quoi faire à la place, dans cet ordre : `--shell none`, puis `--auth token` en dernier recours.
+- **Quel shell : sandboxed, ou none.** `--shell sandboxed` (par défaut) donne au modèle le shell de Claude Code sous son bac à sable, comme un développeur travaille : il peut lancer les tests et
+  itérer. Ce qui vous protège alors, c'est le bac à sable, prouvé par la sonde ci-dessus pour les voies que la sonde essaie, **pas pour toutes les voies possibles**. `--shell none` donne au modèle
+  `Read`, `Edit`, `Write`, `Grep` et `Glob` et **rien d'autre** : la liste d'outils de la session elle-même (le rapport `system/init`, contrôlé avant la première requête) prouve qu'aucun shell
+  n'existe ; il n'y a donc ni commande, ni réseau, ni voie vers le trousseau à trouver. Le prix, c'est ce que cela mesure : un modèle qui ne peut pas lancer un test raisonne à partir du code, donc son
+  taux de réussite est plus bas qu'avec un shell et les modèles qui s'appuient sur l'itération y perdent le plus. La comparaison entre candidats reste juste (tous reçoivent la même chose), mais les
+  chiffres ne se comparent pas à ceux d'un banc qui avait un shell ; le prompt dit « You have no shell », et la sonde ne demande que les outils de fichiers. Le banc note lui-même le résultat, dans son
+  propre bac à sable (plus bas) ; il ne lance aucun test entre les tours. **Le choix vous revient** : avec un shell si la sonde prouve votre machine et que vous acceptez les voies qu'elle n'essaie
+  pas, sans shell si vous ne voulez plus rien avoir à prouver. `--auth token` (un jeton d'abonnement dans un `HOME` privé) est le dernier recours, car il vous demande de manipuler un jeton.
 - **Les identifiants ne sont pas sur la machine qu'il voit.** Dans le mode `login` par défaut, Claude Code garde votre `HOME` pour lire la connexion à l'abonnement, et les commandes que le modèle
   exécute sont dans le bac à sable de Claude Code, avec `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.netrc`, `~/.npmrc`, `~/.git-credentials`, `~/.gitconfig`, `~/.config/gh`, `~/.config/git`, `~/.docker`,
   `~/.claude.json`, `~/.claude/.credentials.json` et `~/Library/Keychains` refusés par leur nom, la commande `security` refusée et `git` sommé de ne lire aucune configuration globale. **Ce qui reste**
   dans ce mode : le processus Claude Code lui-même peut lire votre connexion, et la sonde essaie un élément factice du trousseau, pas le vôtre : une recherche que le profil refuse pour un élément, il
-  la refuse pour un autre, mais le banc ne peut pas lire le profil lui-même. `--auth token` l'enlève : avec `CLAUDE_CODE_OAUTH_TOKEN` (issu de `claude setup-token`, un jeton d'abonnement), le run
-  reçoit un `HOME` et un `CLAUDE_CONFIG_DIR` privés ; votre configuration globale, votre mémoire, vos fichiers de shell et votre connexion ne sont pas sur la machine qu'il voit. C'est le mode à
-  utiliser quand le trousseau compte plus pour vous que la commodité.
+  la refuse pour un autre, mais le banc ne peut pas lire le profil lui-même, et il essaie cinq voies, pas toutes. `--shell none` enlève le shell, donc ces voies ; `--auth token` enlève la connexion de
+  la machine que le run voit : avec `CLAUDE_CODE_OAUTH_TOKEN` (issu de `claude setup-token`, un jeton d'abonnement), le run reçoit un `HOME` et un `CLAUDE_CONFIG_DIR` privés ; votre configuration
+  globale, votre mémoire, vos fichiers de shell et votre connexion ne sont pas sur la machine qu'il voit. C'est le mode à utiliser quand le trousseau compte plus pour vous que la commodité.
 - **Le transcript est fouillé à la recherche de secrets avant d'être écrit.** Le flux est expurgé des secrets que le run détient et des formes des jetons courants (GitHub, Anthropic, OpenAI, Slack,
   AWS, Google, npm, clés privées, en-têtes bearer, JWT). Le rapport dit combien il en a trouvé, et un transcript dans lequel une forme survit n'est pas écrit.
 
@@ -196,15 +231,51 @@ Le code d'un modèle s'exécute au moment de la notation : c'est là que l'isola
    son propre `node_modules` est signalé.
 3. **Les tests notés sont copiés depuis le commit du correctif**, puis jest, `tsc` et ESLint tournent **sous `sandbox-exec`**.
 
-Le profil de ce bac à sable : aucun réseau (le bouclage local seulement, et seulement pour une tâche qui déclare `needsLoopback` et est nommée dans son fichier) ; aucune lecture de `/Users`,
-`/Volumes`, `/private/tmp`, `/private/var/tmp`, `/private/var/folders`, des fichiers du trousseau, de la base du service d'annuaire ni de `/private/etc/ssh`, sauf le dossier de notation, le binaire
-`node` et le dossier de dépendances qu'il nomme ; des écritures seulement dans le dossier de notation, son `/tmp` et les périphériques `/dev` ; aucune interrogation des services du trousseau et des
-identifiants ; un environnement en liste blanche (plus bas) et un `PATH` des quelques outils dont les commandes notées ont besoin.
+Le profil de ce bac à sable **refuse par défaut** (`(deny default)`) : il autorise ce dont node, jest, `tsc` et ESLint ont besoin pour tourner, et rien de ce qu'il ne nomme pas.
+
+- **Aucun réseau** (le bouclage local seulement, et seulement pour une tâche qui déclare `needsLoopback` et est nommée dans son fichier).
+- **Lectures** : aucune lecture de `/Users`, `/Volumes`, `/private/tmp`, `/private/var/tmp`, `/private/var/folders`, des fichiers du trousseau, de la base du service d'annuaire ni de
+  `/private/etc/ssh`, sauf le dossier de notation, le binaire `node` et le dossier de dépendances qu'il nomme. **L'existence d'un fichier de votre dossier personnel est cachée aussi** : un `stat` de
+  `~/.ssh` échoue comme une lecture, donc le code noté ne peut même pas apprendre ce qui s'y trouve ; seuls les dossiers qui mènent à un chemin que la politique nomme restent visibles.
+- **Écritures** seulement dans le dossier de notation, son `/tmp` et les périphériques `/dev`. **L'outillage est en lecture seule pour le code qu'il exécute** : `node_modules` (sauf son `.cache`) et
+  les fichiers de configuration de jest, `tsc` et ESLint ne peuvent pas être écrits, donc un fichier testé ne peut pas planter un greffon de jest pour les commandes qui suivent.
+- **Les sorties sont fermées par leur nom, pas par silence** : ni `open`, `osascript`, `pbpaste`, `pbcopy`, `launchctl`, `ssh`, `ssh-add`, `ssh-agent`, `scp`, `sftp`, `security`, `sudo` ni `login` ne
+  peuvent démarrer (la copie d'un binaire système n'est plus le binaire que le système approuve, et elle est tuée), ni Launch Services, ni Apple Event, et les services Mach du bureau, du
+  presse-papiers, du trousseau, de l'annuaire et de launchd ne sont pas interrogeables : une tâche confiée à launchd tournerait **hors** du profil.
+- Un environnement en liste blanche (plus bas) et un `PATH` des quelques outils dont les commandes notées ont besoin.
 
 **L'auto-test** tourne avant chaque `verify`, `plan` et `run` (et seul avec `npm run bench -- selftest`). Il lance des sondes dans le profil et exige que chacune soit refusée : un fichier témoin dans
-le dossier personnel, à côté du dossier de notation et dans `/private/tmp` ne peut pas être lu, le dossier personnel ne peut pas être listé, `lib` et `node_modules` de `node` ne peuvent pas être
-listés, une écriture hors du dossier de notation et dans le dossier personnel est refusée, une connexion à un port de bouclage en écoute échoue, et une interrogation du trousseau est refusée ; et que
-ce qui doit marcher marche (écrire dans le dossier de notation, lancer un outil système). Le banc ne démarre pas si une sonde n'est pas conforme.
+le dossier personnel, à côté du dossier de notation et dans `/private/tmp` ne peut pas être lu, le dossier personnel ne peut pas être listé, **un `stat` d'un fichier du dossier personnel est refusé**,
+`lib` et `node_modules` de `node` ne peuvent pas être listés, une écriture hors du dossier de notation et dans le dossier personnel est refusée, une connexion à un port de bouclage en écoute échoue,
+**une connexion à un socket Unix hors du dossier (un substitut de l'agent SSH) échoue, `open` n'atteint pas Launch Services, `osascript` ne lance aucun Apple Event, `pbpaste` ne lit pas le
+presse-papiers, `launchctl submit` ne confie aucune tâche à launchd**, et une interrogation du trousseau est refusée ; et que ce qui doit marcher marche (écrire dans le dossier de notation, lancer un
+outil système). Chaque sonde d'une sortie est associée à un témoin lancé **hors** du profil : si la sortie n'est pas ouverte sur cette machine, la sonde est sautée et le dit, car un refus que rien
+n'aurait pu démentir ne prouve rien. La tâche que `launchctl submit` aurait créée est cherchée par le fichier qu'elle écrit, puis supprimée. Le banc ne démarre pas si une sonde n'est pas conforme.
+
+### Le verdict ne peut pas être écrit par le code qu'il teste
+
+Les tests notés exécutent le code du modèle, qui peut donc essayer de dire « tout a passé ». Un verdict lu dans un fichier que le code testé peut écrire, ou dans un code de sortie qu'il peut changer,
+serait une affirmation du candidat. Le résultat parvient donc au banc **par un canal que le code testé ne peut pas écrire** :
+
+1. **Le reporter vit dans un autre processus.** jest tourne avec un reporter (`tests/bench/grading/reporter.cjs`) et un runner (`tests/bench/grading/runner.cjs`). Le runner envoie chaque test dans un
+   **processus worker**, donc aucun test ne tourne dans le processus qui porte le reporter, même pour un seul fichier de test. Le banc écrit un **nonce à usage unique** sur l'entrée standard de jest ;
+   le reporter, dans le processus principal, le lit là (`fd 0` ; un worker a son propre tube) et imprime une ligne, `SF_BENCH_VERDICT <nonce> {…}`, avec les comptes de tests et de suites, quand le run
+   est terminé. Le nonce n'est dans aucun argument, aucune variable d'environnement et aucun fichier que le code testé peut lire. `--disable-sigusr1` empêche un worker d'ouvrir une session
+   d'inspection sur le processus principal avec un signal.
+2. **Il est recoupé.** Le banc compare la ligne au **résumé propre de jest** (`Tests:` et `Test Suites:`) et à **son code de sortie**. Une ligne sans le nonce (un test l'a imprimée), une seconde
+   ligne, un résumé en désaccord, un code 0 avec des échecs, un résumé absent : chacun est un **échec signalé `suspect`**, jamais un succès. Un run sans aucune ligne (jest tué, sortie forgée) est
+   aussi un échec.
+3. **Rien ne survit à la commande.** Après chaque commande notée, le banc liste les processus de la machine et **tue tout ce qui a démarré sous le dossier de notation**, un enfant détaché ou une
+   nouvelle session compris, **avant de lire quoi que ce soit** : un processus est à tuer quand son environnement porte le marqueur de la notation (`SF_BENCH_GRADE_ID`), quand son répertoire courant
+   est dans le dossier, ou quand sa ligne de commande nomme le dossier, de même que tous ses descendants et tous les processus de son groupe. Ce qui a été tué est signalé `suspect`.
+4. **Un diff qui ajoute ce qu'une falsification demande est listé pour une lecture à la main.** Pour chaque fichier que le modèle a changé et qui est reporté à la notation, le banc compte les signes
+   d'une falsification (`inspector`, `process.exit` ou `process.kill`, un processus enfant, `detached`, `unref`, un crochet sur `exit` ou sur un signal, une écriture de fichier, `eval`,
+   `new Function`, `vm`) et signale le fichier quand la version du modèle en a **plus** que l'original. Un signalement **ne change jamais un succès ou un échec** : c'est une ligne du rapport, sous «
+   To read by hand » (le rapport est en anglais), pour qu'une personne la lise avant de croire la ligne.
+
+**Ce que cela ne donne pas.** Une séparation parfaite n'est pas possible depuis un processus node qui exécute le code testé : un test qui tue jest ne fait qu'échouer le run, et un processus qui efface
+son environnement, quitte le dossier et ne nomme rien de lui échappe à la recherche de l'étape 3 (il serait seul, sans réseau, sans écriture hors du dossier et avec l'outillage en lecture seule, mais
+il serait vivant). Le verdict est donc une lecture honnête de ce que le banc peut voir, pas une preuve, et l'étape 4 est ce qui reste à une personne.
 
 ## Variables d'environnement
 
@@ -214,15 +285,15 @@ Un run du modèle, et une commande notée, reçoivent une liste blanche et rien 
 | -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | Un run du modèle           | depuis votre shell : `HOME`, `USER`, `LOGNAME`, `LANG`, `LC_ALL`, `LC_CTYPE`, et `PATH` pour le superviseur ; fixées par le banc : `TMPDIR` (celui du run), `SHELL=/bin/bash`, `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1`, et les variables qui désactivent les personnalisations (`CLAUDE_CODE_SAFE_MODE`, `CLAUDE_CODE_DISABLE_AUTO_MEMORY`, `CLAUDE_CODE_DISABLE_CLAUDE_MDS`, `ENABLE_CLAUDEAI_MCP_SERVERS=false`, `CLAUDE_CODE_DISABLE_ARTIFACT`, `CLAUDE_CODE_SKIP_PROMPT_HISTORY`, `CLAUDE_CODE_DISABLE_MODEL_ACCESS_FALLBACK`, `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB`, `DISABLE_AUTOUPDATER`) |
 | Un run avec `--auth token` | les précédentes, avec un `HOME` et un `CLAUDE_CONFIG_DIR` privés, plus `CLAUDE_CODE_OAUTH_TOKEN`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| Une commande notée         | `HOME` (un dossier privé), `TMPDIR` (celui du dossier de notation), `PATH` (une liste hermétique), `LANG=C.UTF-8`, `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1`, `GIT_TERMINAL_PROMPT=0`, `SF_BENCH_GRADING=1`, et ce que le superviseur de processus garde (`TMP`, `TEMP`)                                                                                                                                                                                                                                                                                                                        |
+| Une commande notée         | `HOME` (un dossier privé), `TMPDIR` (celui du dossier de notation), `PATH` (une liste hermétique), `LANG=C.UTF-8`, `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1`, `GIT_TERMINAL_PROMPT=0`, `SF_BENCH_GRADING=1`, `SF_BENCH_GRADE_ID` (le marqueur que le banc cherche), et ce que le superviseur de processus garde (`TMP`, `TEMP`)                                                                                                                                                                                                                                                                 |
 | Le banc lui-même           | `SF_BENCH_HOME` (le dossier du registre à vie ; `~/.saasfoundryai/bench/ticket-934` par défaut), `SF_BENCH_REAL_CORPUS=1` (seulement pour lancer le spec du corpus réel) et `CLAUDE_CODE_OAUTH_TOKEN` (seulement pour `--auth token`)                                                                                                                                                                                                                                                                                                                                                                        |
 
 ## Lire le rapport
 
 `.bench/<id du run>/report.md` contient un tableau par candidat (tentatives, réussis, taux de réussite avec son intervalle de Wilson à 95 %, estimation dépensée, **coût par tâche réussie**, coût par
-tentative, temps réel par tâche réussie et run médian), le même par type de tâche, une ligne par tâche, les runs non faits et pourquoi, les runs interrompus par une limite, et les runs qui ne se sont
-pas terminés. `ledger.jsonl` a une ligne par run planifié et `transcripts/` le flux expurgé de chacun. Tout est sous `.bench/`, ignoré par git, et ne doit jamais être commité. Le registre à vie et le
-verrou n'y sont pas : ils sont dans `SF_BENCH_HOME`, sur l'ordinateur.
+tentative, temps réel par tâche réussie et run médian), le même par type de tâche, une ligne par tâche, les runs que la notation a signalés **à lire à la main** (section « To read by hand »), les runs
+non faits et pourquoi, les runs interrompus par une limite, et les runs qui ne se sont pas terminés. `ledger.jsonl` a une ligne par run planifié et `transcripts/` le flux expurgé de chacun. Tout est
+sous `.bench/`, ignoré par git, et ne doit jamais être commité. Le registre à vie et le verrou n'y sont pas : ils sont dans `SF_BENCH_HOME`, sur l'ordinateur.
 
 `proposals.json` contient, par type de tâche, le candidat que la règle de la grille (NFR-AEX-004) retiendrait : le moins cher à moins de cinq points du meilleur taux de réussite, pour au plus la
 moitié de son coût par tâche réussie, avec le choix actuel de la grille à côté, les lignes de preuve, la taille d'échantillon et une confiance `low` sous huit tâches. **Rien n'applique une
@@ -237,8 +308,11 @@ avec ce fichier pour preuve.
 - **Les modèles connaissent peut-être ces tickets.** Les correctifs sont de l'historique public de ce dépôt. Un modèle qui les a vus score au-dessus de son niveau réel sur eux.
 - **Des estimations au prix catalogue.** Un abonnement n'est pas facturé au jeton, et les prix catalogue évoluent.
 - **macOS seulement.** Le bac à sable est Seatbelt. `sandbox-exec` de Seatbelt est déprécié par Apple et pourrait disparaître ; l'auto-test échouerait alors et le banc refuserait de tourner.
-- **Le trousseau, en mode `login`.** Voir « Comment un run est isolé » : la sonde prouve qu'un élément factice ne peut pas être lu par cette version de Claude Code, pas ce que ferait une autre, et
-  elle tourne au début de chaque banc. `--auth token` est la sortie.
+- **Le trousseau, en mode `login`.** Voir « Comment un run est isolé » : la sonde prouve qu'un élément factice ne peut pas être lu par cinq voies avec cette version de Claude Code, pas par toutes les
+  voies et pas ce que ferait une autre version, et elle tourne au début de chaque banc. `--shell none` est la sortie qui n'exige aucun jeton ; `--auth token` est le dernier recours.
+- **Un verdict est une lecture, pas une preuve.** Le canal de « Le verdict ne peut pas être écrit par le code qu'il teste » ferme les voies qu'un relecteur a trouvées pour falsifier un succès, et dit
+  ce qui reste : un processus qui se cache de la recherche, et un diff qu'une personne n'a pas encore lu. Lisez la section « To read by hand » d'un rapport avant de croire une ligne.
+- **Le registre protège un utilisateur honnête sur un seul ordinateur.** Ce n'est pas un contrôle de sécurité (voir « Le budget »).
 - **Un correctif peut se trouver là où le contrôle ne regarde pas.** Le contrôle couvre les endroits lisibles listés plus haut. Une copie dans un endroit lisible qui n'est pas listé (un partage, un
   volume que vous avez monté vous-même), ou une copie reformatée, n'est pas trouvée : un marqueur n'est que quelques lignes du correctif. Les endroits refusés sont la raison pour laquelle la liste est
   courte.

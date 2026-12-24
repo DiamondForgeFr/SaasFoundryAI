@@ -2,6 +2,7 @@ import Ajv from 'ajv'
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
+import type { ShellMode } from './adapters/types'
 import schema from './task.schema.json'
 import type { BenchTask } from './types'
 
@@ -56,7 +57,7 @@ export function selectTasks(corpus: BenchTask[], tickets?: number[]): BenchTask[
 }
 
 /** What the model is asked, byte for byte the same for every candidate. */
-export function renderPrompt(task: BenchTask): string {
+export function renderPrompt(task: BenchTask, shell: ShellMode = 'sandboxed'): string {
   const lines = [
     'You are working in a copy of a Node.js and TypeScript repository (a command line tool), in the current directory. Fix the problem the ticket below describes.',
     '',
@@ -71,7 +72,9 @@ export function renderPrompt(task: BenchTask): string {
     '',
     '- Work only inside the current directory. There is no network and nothing to push.',
     '- Change only what the ticket needs: no refactor and no unrelated edit.',
-    '- The checks that grade your work are hidden. Make the behaviour right instead of guessing at them. You may run the repository tests, for example `node node_modules/jest/bin/jest.js --selectProjects unit <file>`.',
+    shell === 'none'
+      ? '- The checks that grade your work are hidden. Make the behaviour right instead of guessing at them. You have no shell: you can read, search and edit files, and you cannot run anything, so reason from the code.'
+      : '- The checks that grade your work are hidden. Make the behaviour right instead of guessing at them. You may run the repository tests, for example `node node_modules/jest/bin/jest.js --selectProjects unit <file>`.',
     '- When you are done, stop and answer with a two-line summary of the change.'
   )
   return lines.join('\n')

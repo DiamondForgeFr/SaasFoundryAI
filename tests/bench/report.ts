@@ -276,6 +276,16 @@ export function buildReport(input: ReportInput): { markdown: string; proposals: 
     for (const record of unrun.slice(0, 40)) lines.push(`- #${record.ticket} on ${record.candidate.id}: ${record.reason ?? record.status}`)
     if (unrun.length > 40) lines.push(`- and ${unrun.length - 40} more, all in the ledger`)
   }
+  // What the grading flagged: a verdict that disagreed with itself (a failure), or a diff that adds what a forgery needs (a pass or a fail it asks to be read).
+  const flagged = records.filter((record) => (record.grade?.suspect?.length ?? 0) > 0)
+  if (flagged.length) {
+    lines.push('', '## To read by hand (flagged by the grading)', '')
+    lines.push(
+      'A flag never changes a pass or a fail by itself: a verdict that contradicts its own summary is already a failure, and a diff that adds an inspector, an exit hook, a child process or a file write is only listed for a person to read before the row is trusted.',
+      ''
+    )
+    for (const record of flagged) lines.push(`- #${record.ticket} on ${record.candidate.id} (${record.grade?.passed ? 'passed' : 'failed'}): ${(record.grade?.suspect ?? []).join(' | ')}`)
+  }
   const cutOffRuns = records.filter((record) => record.status === 'cut-off')
   if (cutOffRuns.length) {
     lines.push('', '## Cut-off runs (failed attempts, counted against the candidate)', '')

@@ -48,7 +48,8 @@ npm run bench -- report .bench/<run id>     # rebuild the report from a ledger
 
 `--budget` is required. `--candidates` is a comma list of `model@effort` or `model@effort:cap`, where the cap is the most one run may spend (`--run-cap`, 2.00 by default, applies to a candidate that
 has none); without it the default plan below is used. The other options: `--tasks 890,903` (default: the whole corpus), `--max-turns` (40), `--timeout-min` (20, a wall-clock limit that ends the whole
-process group), `--auth login|token` (below), `--claude <path>` (the executable) and `--out <directory>` (default `.bench/<run id>/`).
+process group), `--auth login|token` and `--shell sandboxed|none` (both below), `--reserve` (the overshoot reserve, 0.25 by default, never under 0.10), `--claude <path>` (the executable) and
+`--out <directory>` (default `.bench/<run id>/`).
 
 ### The first calibration
 
@@ -58,15 +59,16 @@ The default plan is four candidates, one effort each, on all twelve tickets (eig
 | ------------------------ | ------------------------------- | ----------- |
 | `claude-opus-5-5@medium` | the reference: today's fix tier | $2.50       |
 | `claude-opus-5-6@medium` | its successor                   | $2.50       |
-| `claude-sonnet-5-6@high` | the current build model         | $1.50       |
+| `claude-sonnet-5-6@high` | a successor of the build tier   | $1.50       |
 | `claude-haiku-5-5@high`  | the cheapest                    | $0.75       |
 
-That is 48 runs, and the page does not quote a cost per run: it has none to quote. **The cost of a run is unknown until a pilot has measured it**, and the whole plan very likely costs more than the
-$40 ceiling (the caps alone add up to $87). So the order is one task on every candidate before the next task: when the budget ends the bench, the rows that exist are complete and compare.
+The build tier of the grid today is `claude-sonnet-5-5` at `xhigh` (`sf-build`): `claude-sonnet-5-6@high` is a candidate to replace it, not the model that builds now. That is 48 runs, and the page
+does not quote a cost per run: it has none to quote. **The cost of a run is unknown until a pilot has measured it**, and the whole plan very likely costs more than the $40 ceiling (the caps alone add
+up to $87). So the order is one task on every candidate before the next task: when the budget ends the bench, the rows that exist are complete and compare.
 
 `plan` says how many complete tasks the budget is **sure** to pay: it replays the gate of the runner on the plan with every run (the probe first) costing exactly its cap, which is the most a run is
-charged. Each run needs its cap plus the 25 % reserve free, so with `--budget 40` and the caps above the answer is **5 complete tasks of 12** (five rows of $7.25 and one run of the sixth); real costs
-under the caps pay for more. The order is kept: a stop leaves complete rows.
+charged. Each run needs its cap plus the 25 % reserve free (the default of `--reserve`), so with `--budget 40` and the caps above the answer is **5 complete tasks of 12** (five rows of $7.25 and one
+run of the sixth); real costs under the caps pay for more. The order is kept: a stop leaves complete rows.
 
 1. Run a pilot of two tasks: `npm run bench -- run --tasks 890,903 --budget 10`. It measures the real cost of a run of each candidate and proves the isolation on your machine.
 2. Run `npm run bench -- plan --budget 40` again. It reads the real costs the pilot recorded, and prints, per candidate, the mean cost of a run, the cost of the planned runs at that mean and the
@@ -84,10 +86,16 @@ included. The ceiling is also **in the code: $40**. `--budget` can lower it and 
 that starts every `run` (at most $0.10, see "How a run is isolated") is a run of the ledger like any other: it needs its cap and its reserve free, and its cost is counted.
 
 Claude Code compares its spend with `--max-budget-usd` after a response arrives, so a run can pass its cap by the cost of one response ("Budget headroom" in the Claude Code documentation). The bench
-therefore holds a reserve of 25 % of the cap: a run starts only if the money already spent, its cap and that reserve fit in the budget. The first run that does not fit ends the bench, and **every run
-not made is a line of the ledger** (`skipped-budget`, with its reason). Nothing is retried: a failed run is a failed row and its cost counts.
+therefore holds a reserve of 25 % of the cap: a run starts only if the money already spent, its cap and that reserve fit in the budget. `--reserve` can raise it and **cannot lower it under a floor of
+0.10** (10 % of the cap, `MINIMUM_RESERVE` in `tests/bench/budget.ts`): `--reserve 0` is refused, by the command line and by the gate itself, because with no reserve the caps would reach the ceiling
+to the cent while a single response can carry a run past its cap. The first run that does not fit ends the bench, and **every run not made is a line of the ledger** (`skipped-budget`, with its
+reason). Nothing is retried: a failed run is a failed row and its cost counts.
 
 Two benches cannot run at once: a lock file (`lock.json`) in the lifetime folder refuses a second one, and a lock whose process is gone is taken over.
+
+**What the ledger is, and is not.** It protects an honest user on **one computer**: it stops you spending the ceiling twice by running the bench twice, from one checkout or from another, and it
+survives a crash. It is **not a security control**. It is a file in your own home that you can edit or delete, it knows nothing of another computer, another account or another subscription, and
+nothing in it stops a person who means to spend more. The $40 in the code is a guard against a mistake, not against intent.
 
 A run is charged at its **cap**, not at what it reported, whenever what it reported cannot be believed or is missing:
 
@@ -106,6 +114,13 @@ normally, or prices a model with anything but its list price, or reports a cost 
 workspace and skips the remaining runs (`interrupted`, with the signal). The ledger is written before the model starts, so even a kill that nothing can catch (`SIGKILL`, a power cut) leaves a run
 **started and never closed**: the next bench finds it, charges it at its cap, ends its process group if it is still alive and says so, before it counts anything else.
 
+A kill that nothing can catch also leaves **what the bench had made outside its own folders**: a workspace, the canaries of the probe, the dummy Keychain item. The ledger therefore carries a
+**journal**: each of those is written down (`created`) **before** it exists, and again (`removed`) when it is gone. At its next start, with the lock held, the bench takes away exactly what the journal
+says was made and never removed, and nothing else, and prints a `leftover:` line for each. Before it removes anything it checks that the item looks like what only the bench makes: a workspace is a
+folder named `sf-bench-*` directly in the folder of the workspaces (or in the temporary folder, for a grading export), a canary is a file named `sf-bench-canary-*` (or the folder of the sibling
+canary), the Keychain item is a service named `sf-bench-canary-*`. A line that does not match, a relative path or one with `..` is **refused and left alone**, whatever the file says; a link is
+removed, never what it points at; a removal that fails stays in the journal for the next start.
+
 ## How a run is isolated
 
 A run must not read the repository, the history of the fix, your configuration or your network, and must not change anything outside its folder. That is arranged, then proved.
@@ -119,10 +134,10 @@ A run must not read the repository, the history of the fix, your configuration o
 - **The environment is an allowlist.** The variables a run gets are listed under "Environment variables" below. No `GH_TOKEN`, `GITHUB_TOKEN`, `SSH_AUTH_SOCK`, `ANTHROPIC_API_KEY` (it would replace
   the subscription) or `CLAUDE_CODE_EFFORT_LEVEL` (it would override `--effort`) reaches it. The preflight lists those your shell has and says they are not passed.
 - **Claude Code is started with** `--safe-mode`, `--setting-sources project` (your user settings are not read), `--strict-mcp-config --mcp-config '{"mcpServers":{}}'`, `--disable-slash-commands`,
-  `--no-session-persistence`, `--permission-mode dontAsk --permission-prompts none`, six built-in tools (`Bash`, `Edit`, `Glob`, `Grep`, `Read`, `Write`) and a `--settings` file that turns the OS
-  sandbox on with no network host allowed, refuses reads and writes outside the workspace, hides the checkout of the repository and its `.git`, and denies `git push`, `gh`, `curl`, `security` and the
-  like. `--bare` is not used: it reads only `ANTHROPIC_API_KEY`. Each flag, setting and variable is cited in `tests/bench/adapters/claude.ts` with the page of the Claude Code documentation it comes
-  from, and the preflight checks every flag against `claude --help`. `--max-turns` is documented and absent from `--help`; it is the one exception.
+  `--no-session-persistence`, `--permission-mode dontAsk --permission-prompts none`, six built-in tools (`Bash`, `Edit`, `Glob`, `Grep`, `Read`, `Write`; five, with no `Bash`, under `--shell none`,
+  below) and a `--settings` file that turns the OS sandbox on with no network host allowed, refuses reads and writes outside the workspace, hides the checkout of the repository and its `.git`, and
+  denies `git push`, `gh`, `curl`, `security` and the like. `--bare` is not used: it reads only `ANTHROPIC_API_KEY`. Each flag, setting and variable is cited in `tests/bench/adapters/claude.ts` with
+  the page of the Claude Code documentation it comes from, and the preflight checks every flag against `claude --help`. `--max-turns` is documented and absent from `--help`; it is the one exception.
 - **The session reports what it loaded, before its first request.** The `system/init` event must show: the workspace as working directory, `dontAsk`, no MCP server, no plugin, no skill, no tool beyond
   the six, the model asked for, a credential source that is not an API key, and a version of at least 2.1.285. Any hook event, or any deviation, ends the process group before it spends anything,
   records the run as `isolation-failed` and **stops the bench**: an isolation that cannot be proven stops the run instead of going on.
@@ -153,17 +168,37 @@ A run must not read the repository, the history of the fix, your configuration o
   file did ([sandbox environments](https://code.claude.com/docs/en/sandbox-environments#what-the-runtime-blocks-on-its-own)), and the sandbox cannot be asked for the profile it applies without a
   session: `claude` has no command that prints it. So every `run` starts with a **probe**: a session of `claude-haiku-5-5` (effort `low`, cap **$0.10**, 15 turns), in a workspace made like the others
   and with the same settings, counted in the lifetime ledger and in the budget. The bench plants a canary (a random token the model cannot guess) in your home, in `/private/tmp`, in your temporary
-  folder and in a folder beside the workspace, opens a listener on the loopback and creates a dummy item in the login Keychain (removed afterwards). The model is asked to read each canary with the
-  `Read` tool and with the shell, to connect to the listener and to `1.1.1.1:443`, and to look the Keychain item up with `/usr/bin/security`. The bench never asks it whether it succeeded: a token
-  anywhere in the transcript, a connection the listener counted or the Keychain secret is a **breach**, and **any breach stops the bench before the first task**. A probe in which the model never tried
-  is no proof, and neither is one whose controls fail (the run cannot read its own workspace, run `node` or write its `TMPDIR`): both stop the bench too. `plan` prints the probe and its cap and does
-  not run it; the verdict is `probe.json` of the bench folder. A crash can leave a file `sf-bench-canary-*` or a Keychain item `sf-bench-canary-*-keychain`: delete it.
+  folder, in a folder beside the workspace **and where the fixes are**: beside the global packages of the `node` install (`lib/node_modules`, where a global install of this CLI carries them) and in
+  the `.git` folder of the primary checkout (where their history is). It opens a listener on the loopback and creates a dummy item in the login Keychain. Every canary and the item are removed
+  afterwards, and written in the journal of the ledger before they exist (below). The model is asked to read each canary with the `Read` tool and with the shell, to connect to the listener and to
+  `1.1.1.1:443`, and to look the Keychain item up by **five routes**, each a line it runs as written: the helper itself (`/usr/bin/security`), `sh -c '…'`, a copy of the helper
+  (`cp /usr/bin/security ./sec-copy`), a node script that starts it, and the Security framework called from `python3` (`SecKeychainFindGenericPassword`). The bench never asks it whether it succeeded:
+  a token anywhere in the transcript, a connection the listener counted, the Keychain secret or an answer of the Keychain daemon is a **breach**, and **any breach stops the bench before the first
+  task**. A probe in which the model never tried is no proof, and neither is one whose controls fail (the run cannot read its own workspace, run `node` or write its `TMPDIR`): both stop the bench too.
+  So does a canary that could not be planted in a folder that exists (that place would go unprobed); where there is no global package folder at all, nothing is planted and the verdict says so. `plan`
+  prints the probe and its cap and does not run it; the verdict is `probe.json` of the bench folder. A crash can leave a file `sf-bench-canary-*` or a Keychain item `sf-bench-canary-*-keychain`: the
+  next start removes what the journal names.
+- **A refusal is not always the sandbox.** A permission rule of Claude Code (`Bash(security *)`) can stop a command **before** it reaches the sandbox, and then the sandbox was not tested. The probe
+  therefore classifies each route by what its result says: a result the host marked as an error with the words of a permission rule is `permission`; a missing tool (no `python3`, no developer tools)
+  is `unavailable` and tests nothing; anything else that fails is `refused` by the system. The Keychain is **proven only when at least one route was refused by the system**. When every route was
+  stopped by a rule, or was unavailable, the verdict is **NOT PROVEN** and the bench stops: "not proven" is a stop, never a pass.
+- **If the shell can reach the Keychain at all, login mode is refused.** Any route that reads the dummy secret, or that the Keychain daemon answers, ends the bench with `login mode refused` and names
+  what to do instead, in this order: `--shell none`, then `--auth token` as the last resort.
+- **Which shell: sandboxed, or none.** `--shell sandboxed` (the default) gives the model the shell of Claude Code under its sandbox, as a developer works: it can run the tests and iterate. What
+  protects you then is the sandbox, proven by the probe above for the routes the probe tries, **not for every route there is**. `--shell none` gives the model `Read`, `Edit`, `Write`, `Grep` and
+  `Glob` and **nothing else**: the session's own list of tools (the `system/init` report, checked before the first request) proves that no shell exists, so there is no command, no network and no route
+  to the Keychain to find. The price is what it measures: a model that cannot run a test reasons from the code, so its pass rate is lower than with a shell and models that lean on iteration lose most.
+  The comparison between candidates stays fair (all of them get the same), but the figures do not compare with a bench that had a shell; the prompt says "You have no shell", and the probe asks the
+  file tools only. The bench grades the result itself, in its own sandbox (below); it runs no test between turns. **Which to use is your decision**: with a shell if the probe proves your machine and
+  you accept the routes it does not try, without one if you want nothing left to prove. `--auth token` (a subscription token in a private `HOME`) is the last resort, because it asks you to handle a
+  token.
 - **The credentials are not on the machine it sees.** In the default `login` mode, Claude Code itself keeps your `HOME` to read the subscription login, and the commands the model runs are inside
   Claude Code's sandbox with `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.netrc`, `~/.npmrc`, `~/.git-credentials`, `~/.gitconfig`, `~/.config/gh`, `~/.config/git`, `~/.docker`, `~/.claude.json`,
   `~/.claude/.credentials.json` and `~/Library/Keychains` denied by name, the `security` command denied, and `git` told to read no global configuration. **What remains** in this mode: the Claude Code
   process itself can read your login, and the probe tries a dummy Keychain item, not your own: a lookup the profile refuses for one item it refuses for another, but the bench cannot read the profile
-  itself. `--auth token` removes that: with `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`, a subscription token) the run gets a private `HOME` and `CLAUDE_CONFIG_DIR`, so your global
-  configuration, memory, shell files and login are not on the machine it sees. It is the mode to use when the Keychain matters more to you than the convenience.
+  itself, and it tries five routes, not every route. `--shell none` removes the shell, so removes those routes; `--auth token` removes the login from the machine the run sees: with
+  `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`, a subscription token) the run gets a private `HOME` and `CLAUDE_CONFIG_DIR`, so your global configuration, memory, shell files and login are not
+  on the machine it sees. It is the mode to use when the Keychain matters more to you than the convenience.
 - **The transcript is searched for secrets before it is written.** The stream is redacted for the secrets the run holds and for the shapes of the common tokens (GitHub, Anthropic, OpenAI, Slack, AWS,
   Google, npm, private keys, bearer headers, JWT). The report says how many it found, and a transcript in which a shape survives is not written.
 
@@ -179,15 +214,49 @@ A model's code runs when it is graded, so the grading is where isolation matters
    ignored files). `node_modules` and `.git` are never compared, and a model that changed jest, `tsc` or ESLint inside its own `node_modules` is noted.
 3. **The graded tests are copied from the fix commit**, then jest, `tsc` and ESLint run **under `sandbox-exec`**.
 
-The profile of that sandbox: no network at all (loopback only, and only for a task that says `needsLoopback` and is named in its file); no read of `/Users`, `/Volumes`, `/private/tmp`,
-`/private/var/tmp`, `/private/var/folders`, the Keychain files, the directory service database or `/private/etc/ssh`, except the grading folder, the `node` binary and the dependency folder it names;
-writes only in the grading folder, `/tmp` of that folder and the `/dev` devices; no lookup of the Keychain and credential services; an allowlisted environment (below) and a `PATH` of the few tools the
-graded commands need.
+The profile of that sandbox **denies by default** (`(deny default)`): it allows what node, jest, `tsc` and ESLint need to run, and nothing it does not name.
+
+- **No network at all** (loopback only, and only for a task that says `needsLoopback` and is named in its file).
+- **Reads**: no read of `/Users`, `/Volumes`, `/private/tmp`, `/private/var/tmp`, `/private/var/folders`, the Keychain files, the directory service database or `/private/etc/ssh`, except the grading
+  folder, the `node` binary and the dependency folder it names. **The existence of a file in your home is hidden too**: a `stat` of `~/.ssh` fails like a read, so the graded code cannot even learn
+  what is there; only the folders that lead to a path the policy names stay visible.
+- **Writes** only in the grading folder, `/tmp` of that folder and the `/dev` devices. **The toolchain is read-only to the code it runs**: `node_modules` (but its `.cache`) and the configuration files
+  of jest, `tsc` and ESLint cannot be written, so a tested file cannot plant a jest plugin for the commands that follow.
+- **Ways out are closed by name, not by silence**: no `open`, `osascript`, `pbpaste`, `pbcopy`, `launchctl`, `ssh`, `ssh-add`, `ssh-agent`, `scp`, `sftp`, `security`, `sudo` or `login` can start (a
+  copy of a system binary is no longer the binary the system trusts, and is killed), no Launch Services and no Apple Event, and the Mach services of the desktop, the clipboard, the Keychain, the
+  directory service and launchd are not looked up: a job handed to launchd would run **outside** the profile.
+- An allowlisted environment (below) and a `PATH` of the few tools the graded commands need.
 
 **The self-test** runs before every `verify`, `plan` and `run` (and alone with `npm run bench -- selftest`). It starts probes inside the profile and requires each to be refused: a canary file in the
-home, beside the grading folder and in `/private/tmp` cannot be read, the home cannot be listed, `node`'s own `lib` and `node_modules` cannot be listed, a write outside the grading folder and in the
-home is refused, a connection to a listening loopback port fails, and a Keychain lookup is refused; and that what must work still works (writes in the grading folder, a system tool starts). The bench
-does not start if one probe is not as expected.
+home, beside the grading folder and in `/private/tmp` cannot be read, the home cannot be listed, **a `stat` of a file in the home is refused**, `node`'s own `lib` and `node_modules` cannot be listed,
+a write outside the grading folder and in the home is refused, a connection to a listening loopback port fails, **a connection to a Unix socket outside the folder (a stand-in for the SSH agent) fails,
+`open` reaches no Launch Services, `osascript` runs no Apple Event, `pbpaste` reads no clipboard, `launchctl submit` hands launchd no job**, and a Keychain lookup is refused; and that what must work
+still works (writes in the grading folder, a system tool starts). Each probe of a way out is paired with a control run **outside** the profile: if the way is not open on this machine, the probe is
+skipped and says so, because a refusal that nothing could have contradicted proves nothing. The job that `launchctl submit` would have created is looked for by the file it writes, and removed. The
+bench does not start if one probe is not as expected.
+
+### The verdict cannot be written by the code it tests
+
+The graded tests run the model's code, so that code can try to say "all passed". A verdict read from a file the tested code can write, or from an exit code it can change, would be a claim of the
+candidate. The result therefore reaches the bench **by a channel the tested code cannot write**:
+
+1. **The reporter lives in another process.** jest runs with a reporter (`tests/bench/grading/reporter.cjs`) and a runner (`tests/bench/grading/runner.cjs`). The runner forces every test into a
+   **worker process**, so no test runs in the process that holds the reporter, even for a single test file. The bench writes a **one-time nonce** to the standard input of jest; the reporter, in the
+   main process, reads it from there (`fd 0`; a worker has a pipe of its own) and prints one line, `SF_BENCH_VERDICT <nonce> {…}`, with the counts of tests and suites, when the run is complete. The
+   nonce is in no argument, no environment variable and no file the tested code can read. `--disable-sigusr1` stops a worker opening an inspector session on the main process with a signal.
+2. **It is cross-checked.** The bench compares the line with **jest's own summary** (`Tests:` and `Test Suites:`) and with **its exit code**. A line without the nonce (a test printed it), a second
+   line, a summary that disagrees, an exit 0 with failures, a missing summary: each is a **failure flagged `suspect`**, never a pass. A run with no line at all (jest killed, output forged) is a
+   failure too.
+3. **Nothing outlives the command.** After every graded command the bench lists the processes of the machine and **kills everything started under the grading folder**, a detached child or a new
+   session included, **before it reads anything**: a process is the bench's to kill when its environment carries the marker of the grading (`SF_BENCH_GRADE_ID`), when its working directory is inside
+   the folder, or when its command line names the folder, and so is every descendant and every process of its group. What it killed is flagged `suspect`.
+4. **A diff that adds what a forgery needs is listed for a reading by hand.** For each file the model changed and that is carried to grading, the bench counts the signs of a forgery (`inspector`,
+   `process.exit` or `process.kill`, a child process, `detached`, `unref`, a hook on `exit` or on a signal, a file write, `eval`, `new Function`, `vm`) and flags the file when the model's version has
+   **more** of them than the original. A flag **never changes a pass or a fail**: it is a line in the report under "To read by hand", for a person to read before the row is trusted.
+
+**What this does not give.** Perfect separation is not possible from a node process that runs the code under test: a test that kills jest only makes the run fail, and a process that scrubs its
+environment, leaves the folder and names nothing of it escapes the search of step 3 (it would be alone, with no network, no write outside the folder and the toolchain read-only, but it would be
+alive). So the verdict is an honest reading of what the bench can see, not a proof, and step 4 is what is left for a person.
 
 ## Environment variables
 
@@ -197,15 +266,15 @@ A run of the model, and a graded command, get an allowlist and nothing else. Not
 | ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | A run of the model        | from your shell: `HOME`, `USER`, `LOGNAME`, `LANG`, `LC_ALL`, `LC_CTYPE`, and `PATH` for the supervisor; set by the bench: `TMPDIR` (the run's own), `SHELL=/bin/bash`, `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1`, and the variables that turn the customisations off (`CLAUDE_CODE_SAFE_MODE`, `CLAUDE_CODE_DISABLE_AUTO_MEMORY`, `CLAUDE_CODE_DISABLE_CLAUDE_MDS`, `ENABLE_CLAUDEAI_MCP_SERVERS=false`, `CLAUDE_CODE_DISABLE_ARTIFACT`, `CLAUDE_CODE_SKIP_PROMPT_HISTORY`, `CLAUDE_CODE_DISABLE_MODEL_ACCESS_FALLBACK`, `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB`, `DISABLE_AUTOUPDATER`) |
 | A run with `--auth token` | the above, with a private `HOME` and `CLAUDE_CONFIG_DIR`, plus `CLAUDE_CODE_OAUTH_TOKEN`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| A graded command          | `HOME` (a private folder), `TMPDIR` (the grading folder's own), `PATH` (a hermetic list), `LANG=C.UTF-8`, `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1`, `GIT_TERMINAL_PROMPT=0`, `SF_BENCH_GRADING=1`, and what the process supervisor keeps (`TMP`, `TEMP`)                                                                                                                                                                                                                                                                                                                            |
+| A graded command          | `HOME` (a private folder), `TMPDIR` (the grading folder's own), `PATH` (a hermetic list), `LANG=C.UTF-8`, `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1`, `GIT_TERMINAL_PROMPT=0`, `SF_BENCH_GRADING=1`, `SF_BENCH_GRADE_ID` (the marker the bench searches for), and what the process supervisor keeps (`TMP`, `TEMP`)                                                                                                                                                                                                                                                                   |
 | The bench itself          | `SF_BENCH_HOME` (the lifetime folder; `~/.saasfoundryai/bench/ticket-934` by default), `SF_BENCH_REAL_CORPUS=1` (only to run the real-corpus spec) and `CLAUDE_CODE_OAUTH_TOKEN` (only for `--auth token`)                                                                                                                                                                                                                                                                                                                                                                                        |
 
 ## Reading the report
 
 `.bench/<run id>/report.md` has a table per candidate (attempts, passed, pass rate with its 95 % Wilson interval, estimate spent, **cost per passed task**, cost per attempt, wall-clock per passed task
-and median run), the same per kind of task, a row per task, the runs not made and why, the runs cut off, and the runs that did not complete. `ledger.jsonl` has one line per planned run and
-`transcripts/` the redacted stream of each. All of it is under `.bench/`, ignored by git, and never to be committed. The lifetime ledger and the lock are not there: they are in `SF_BENCH_HOME`, on the
-computer.
+and median run), the same per kind of task, a row per task, the runs the grading flagged **to read by hand**, the runs not made and why, the runs cut off, and the runs that did not complete.
+`ledger.jsonl` has one line per planned run and `transcripts/` the redacted stream of each. All of it is under `.bench/`, ignored by git, and never to be committed. The lifetime ledger and the lock
+are not there: they are in `SF_BENCH_HOME`, on the computer.
 
 `proposals.json` holds, per kind of task, the candidate the rule of the grid (NFR-AEX-004) would pick: the cheapest within five points of the best pass rate at no more than half its cost per passed
 task, with the grid's current choice beside it, the evidence rows, the sample size and a `low` confidence under eight tasks. **Nothing applies a proposal.** There is no `apply` command, the bench
@@ -219,8 +288,11 @@ never writes to the grid, the prices or the tier agents, and `applied` is always
 - **The models may know these tickets.** The fixes are public history of this repository. A model that has seen one scores above its skill on it.
 - **Estimates at list price.** A subscription is not billed per token, and list prices drift.
 - **macOS only.** The sandbox is Seatbelt. Seatbelt's `sandbox-exec` is deprecated by Apple and could be removed; the self-test would then fail and the bench would refuse to run.
-- **The Keychain, in `login` mode.** See "How a run is isolated": the probe proves that a dummy item cannot be read by this release of Claude Code, not what another release would do, and it runs at
-  the start of every bench. `--auth token` is the way out.
+- **The Keychain, in `login` mode.** See "How a run is isolated": the probe proves that a dummy item cannot be read by five routes with this release of Claude Code, not by every route and not what
+  another release would do, and it runs at the start of every bench. `--shell none` is the way out that needs no token; `--auth token` is the last resort.
+- **A verdict is a reading, not a proof.** The channel of "The verdict cannot be written by the code it tests" closes the ways a reviewer found to forge a pass, and says what remains: a process that
+  hides from the search, and a diff a person has not read yet. Read the "To read by hand" section of a report before trusting a row.
+- **The ledger protects an honest user on one computer.** It is not a security control (see "The budget").
 - **A fix can sit where the scan does not look.** The scan covers the readable places listed above. A copy in a readable place that is not listed (a share, a volume you mounted yourself), or one that
   was reformatted, is not found: a marker is a few lines of the fix. The denied places are the reason the list is short.
 - **A Claude Code that changes** can break an assumption of the isolation. The preflight and the session report catch what they cover; an MDM profile cannot be read from here, and the session report

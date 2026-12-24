@@ -3,8 +3,8 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 
 import { createClaudeAdapter } from './adapters/claude'
-import type { ProviderAdapter } from './adapters/types'
-import { DEFAULT_RESERVE, HARD_CEILING_USD } from './budget'
+import type { ProviderAdapter, ShellMode } from './adapters/types'
+import { DEFAULT_RESERVE, HARD_CEILING_USD, MINIMUM_RESERVE } from './budget'
 import { loadCorpus, selectTasks, TASKS_DIRECTORY } from './corpus'
 import { estimatePlan, guaranteedTasks } from './estimate'
 import { describeLeaks, markersOf, readableRoots, scanForLeaks } from './leak'
@@ -53,7 +53,7 @@ export interface CliIo {
   safetyChecks?: (plan: BenchPlan, io: CliIo) => Promise<boolean>
 }
 
-const FLAGS_WITH_VALUE = ['--candidates', '--tasks', '--budget', '--run-cap', '--reserve', '--max-turns', '--timeout-min', '--auth', '--claude', '--out', '--provider']
+const FLAGS_WITH_VALUE = ['--candidates', '--tasks', '--budget', '--run-cap', '--reserve', '--max-turns', '--timeout-min', '--auth', '--shell', '--claude', '--out', '--provider']
 const BOOLEAN_FLAGS = ['--no-deps', '--write']
 
 interface Parsed {
@@ -120,6 +120,9 @@ function planFromFlags(parsed: Parsed): BenchPlan {
   if (!budget) throw new Error(`--budget <usd> is required: it is a ceiling on everything the bench ever spent on this computer for this ticket, pilots included, and never above ${HARD_CEILING_USD}`)
   if (compare(usd(budget), usd(HARD_CEILING_USD)) > 0)
     throw new Error(`--budget ${budget} is above the hard ceiling of ${HARD_CEILING_USD} written in tests/bench/budget.ts: the flag can lower it, never raise it`)
+  const reserve = parsed.flags.get('--reserve') ?? DEFAULT_RESERVE
+  if (compare(usd(reserve), usd(MINIMUM_RESERVE)) < 0)
+    throw new Error(`--reserve ${reserve} is below the floor of ${MINIMUM_RESERVE} written in tests/bench/budget.ts: the flag can raise the overshoot reserve, never lower it under that`)
   const runCap = parsed.flags.get('--run-cap') ?? DEFAULTS.runCap
   const candidates = parseCandidates(parsed.flags.get('--candidates') ?? DEFAULT_CANDIDATES, runCap)
   const unpriced = unpricedModels(candidates.map((candidate) => candidate.model))
@@ -129,7 +132,7 @@ function planFromFlags(parsed: Parsed): BenchPlan {
     tasks: selectTasks(corpus, tickets(parsed.flags.get('--tasks'))),
     candidates,
     budget,
-    reserve: parsed.flags.get('--reserve') ?? DEFAULT_RESERVE,
+    reserve,
     maxTurns: Number.parseInt(parsed.flags.get('--max-turns') ?? String(DEFAULTS.maxTurns), 10),
     timeoutMs: Number(parsed.flags.get('--timeout-min') ?? DEFAULTS.timeoutMinutes) * 60_000
   }
@@ -140,10 +143,12 @@ function makeAdapter(parsed: Parsed, env: NodeJS.ProcessEnv): ProviderAdapter {
   if (provider !== 'claude-code') throw new Error(`No adapter for ${provider}: the bench has the claude-code adapter only`)
   const auth = parsed.flags.get('--auth') ?? 'login'
   if (auth !== 'login' && auth !== 'token') throw new Error('--auth is login or token')
-  return createClaudeAdapter({ claudeBin: parsed.flags.get('--claude'), auth, ambient: env })
+  const shell = parsed.flags.get('--shell') ?? 'sandboxed'
+  if (shell !== 'sandboxed' && shell !== 'none') throw new Error('--shell is sandboxed or none')
+  return createClaudeAdapter({ claudeBin: parsed.flags.get('--claude'), auth, shell, ambient: env })
 }
 
-async function printPlan(plan: BenchPlan, io: CliIo, command: string, usedDefaultCandidates: boolean): Promise<void> {
+async function printPlan(plan: BenchPlan, io: CliIo, command: string, usedDefaultCandidates: boolean, shell: ShellMode = 'sandboxed'): Promise<void> {
   const runs = planRuns(plan)
   io.out(`Plan: ${plan.tasks.length} task(s) x ${plan.candidates.length} candidate(s) = ${runs.length} run(s), one trial per task and candidate, one task on every candidate before the next.`)
   if (usedDefaultCandidates) io.out('Candidates: the default calibration set (--candidates names others).')
@@ -164,6 +169,11 @@ async function printPlan(plan: BenchPlan, io: CliIo, command: string, usedDefaul
   )
   const guarantee = guaranteedTasks({ candidates: plan.candidates, tasks: plan.tasks.length, budget: plan.budget, reserve, alreadySpent: spent, probeCapUsd: PROBE_CAP_USD })
   io.out(`The run starts with a probe (${PROBE_MODEL}, cap $${PROBE_CAP_USD}, counted in the ledger): it proves the confinement of a run before any task, and any success of it stops the bench.`)
+  io.out(
+    shell === 'none'
+      ? 'Shell: none (--shell none). The model gets Read, Edit, Write, Grep and Glob only: it cannot run a test, a command, the network or the Keychain, and the bench grades the result itself, in its own sandbox. The probe asks the file tools only.'
+      : 'Shell: sandboxed (the default). The model has the shell of Claude Code under its sandbox, which the probe has to prove with five routes to a dummy Keychain item; if the shell reaches the Keychain, or no route was refused by the system, the bench refuses and names --shell none and --auth token as the alternatives.'
+  )
   io.out(
     guarantee.holdsAll
       ? `At the caps the budget is sure to pay all ${guarantee.tasks} task(s), every candidate on each (${guarantee.spentAtCapsUsd} USD spent at the caps, probe included).`
@@ -238,7 +248,7 @@ export async function main(argv: string[], io: CliIo = { out: console.log, err: 
       case 'run': {
         const adapter = makeAdapter(parsed, io.env)
         const plan = planFromFlags(parsed)
-        await printPlan(plan, io, parsed.command, !parsed.flags.has('--candidates'))
+        await printPlan(plan, io, parsed.command, !parsed.flags.has('--candidates'), adapter.shell ?? 'sandboxed')
         if (parsed.command === 'plan') {
           const preflight = await adapter.preflight()
           for (const proof of preflight.proofs) io.out(`preflight ok: ${proof}`)

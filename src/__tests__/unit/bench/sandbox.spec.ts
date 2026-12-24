@@ -4,10 +4,15 @@ import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import {
+  ALLOWED_MACH_SERVICES,
+  ancestors,
   assertSandbox,
   buildProfile,
+  DENIED_DESKTOP_SERVICES,
   DENIED_MACH_SERVICES,
+  DENIED_PROGRAMS,
   DENIED_READ_ROOTS,
+  HIDDEN_ROOTS,
   describeSelfTest,
   hermeticPath,
   sandboxedCommand,
@@ -29,6 +34,36 @@ describe('the grading profile, as text', () => {
     for (const root of DENIED_READ_ROOTS) expect(profile).toContain(`(subpath "${root}")`)
     for (const service of DENIED_MACH_SERVICES) expect(profile).toContain(`(global-name "${service}")`)
     expect(profile).toMatch(/\(deny file-write\*\)/)
+  })
+
+  it('denies by default: only what the tests need is allowed, and nothing is allowed by default', () => {
+    expect(profile.split('\n')[1]).toBe('(deny default)')
+    expect(profile).not.toContain('(allow default)')
+    // The services allowed are named; the ones that reach launchd, the desktop, the clipboard and Apple Events are not among them.
+    for (const service of DENIED_DESKTOP_SERVICES) {
+      expect(profile).toContain(`(global-name "${service}")`)
+      expect(ALLOWED_MACH_SERVICES).not.toContain(service)
+    }
+    for (const program of DENIED_PROGRAMS) expect(profile).toContain(`(literal "${program}")`)
+    expect(profile).toContain('(deny lsopen appleevent-send)')
+  })
+
+  it('hides the existence of files in the home and on the volumes, and opens the metadata of the paths the policy names and of their parents only', () => {
+    const own = buildProfile({ root: '/var/work/root', binaries: ['/Users/dev/.nvm/versions/node/v22/bin/node'], readPaths: ['/Users/dev/repo/node_modules'] })
+    for (const root of HIDDEN_ROOTS) expect(own).toContain(`(subpath "${root}")`)
+    expect(own).toContain('(literal "/Users/dev/.nvm/versions/node/v22/bin")')
+    expect(own).toContain('(literal "/Users/dev")')
+    expect(own).not.toContain('(literal "/Users/dev/.ssh")')
+    expect(ancestors('/a/b/c')).toEqual(['/', '/a', '/a/b'])
+  })
+
+  it('locks the toolchain: a locked path is denied for writing after the grading folder is opened, and an unlocked path inside it is allowed again', () => {
+    const locked = buildProfile({ root: '/work/root', binaries: [], lockedPaths: ['/work/root/work/node_modules'], unlockedPaths: ['/work/root/work/node_modules/.cache'] })
+    const lines = locked.split('\n')
+    expect(lines.indexOf('(allow file-write*')).toBeGreaterThan(-1)
+    expect(locked).toContain('(subpath "/work/root/work/node_modules")')
+    expect(lines.lastIndexOf('(deny file-write*')).toBeGreaterThan(lines.indexOf('(allow file-write*'))
+    expect(lines.lastIndexOf('(allow file-write*')).toBeGreaterThan(lines.lastIndexOf('(deny file-write*'))
   })
 
   it('opens only the grading folder, the named binaries and the named paths, and keeps the node install folder shut', () => {
@@ -210,11 +245,57 @@ describeSandboxed('the grading profile, applied on this machine', () => {
     expect(String(out.stdout).trim()).toBe('')
   })
 
-  it('refuses a Keychain lookup', async () => {
+  it('refuses a Keychain lookup: the helper does not start, and the lookup of its services is refused as well', async () => {
     const out = await probe(`const { spawnSync } = require('node:child_process'); const r = spawnSync('/usr/bin/security', ['list-keychains'], { encoding: 'utf8', timeout: 20000 });
-      console.log('PROBE ' + JSON.stringify({ status: r.status, stdout: r.stdout.slice(0, 200), stderr: r.stderr.slice(0, 200) }))`)
-    // Outside the profile `security list-keychains` prints the login keychain; inside, it cannot reach the daemon.
+      console.log('PROBE ' + JSON.stringify({ status: r.status, error: r.error && r.error.code, stdout: String(r.stdout || '').slice(0, 200) }))`)
+    // Outside the profile `security list-keychains` prints the login keychain; inside, it does not even start.
     expect(String(out.stdout)).not.toContain('login.keychain')
+    expect(out.status).not.toBe(0)
+  })
+
+  it('does not start the helpers that reach launchd, the desktop, the clipboard, the SSH agent or the Keychain, whatever they are copied to', async () => {
+    const out = await probe(`const { spawnSync } = require('node:child_process'); const fs = require('node:fs');
+      const run = (command, args) => { const r = spawnSync(command, args, { encoding: 'utf8', timeout: 20000 }); return { status: r.status, error: r.error && r.error.code } };
+      fs.copyFileSync('/bin/launchctl', './launchctl-copy'); fs.chmodSync('./launchctl-copy', 0o755);
+      console.log('PROBE ' + JSON.stringify({ open: run('/usr/bin/open', ['-b', 'com.sf-bench.none']), osascript: run('/usr/bin/osascript', ['-e', '1']), pbpaste: run('/usr/bin/pbpaste', []), launchctl: run('/bin/launchctl', ['list']), ssh: run('/usr/bin/ssh', ['-V']), copied: run('./launchctl-copy', ['submit', '-l', 'sf-bench-spec-copy', '--', '/usr/bin/true']) }))`)
+    for (const name of ['open', 'osascript', 'pbpaste', 'launchctl', 'ssh']) expect(out[name]).toMatchObject({ error: 'EPERM' })
+    // A copy of a system binary is no longer the platform binary the system trusts: it does not run either.
+    expect((out.copied as { status: number | null }).status).not.toBe(0)
+  })
+
+  it('cannot see that a file exists in the home folder, and still runs node, a shell and git', async () => {
+    const out = await probe(
+      `const fs = require('node:fs'); const { spawnSync } = require('node:child_process');
+      const attempt = (fn) => { try { fn(); return true } catch (error) { return error.code } };
+      console.log('PROBE ' + JSON.stringify({ stat: attempt(() => fs.statSync(process.argv[2])), shell: spawnSync('/bin/sh', ['-c', 'echo ok'], { encoding: 'utf8' }).stdout.trim(), git: spawnSync('/usr/bin/git', ['--version'], { encoding: 'utf8' }).status }))`,
+      seatbeltRunner(),
+      canaryHome
+    )
+    expect(out).toMatchObject({ stat: 'EPERM', shell: 'ok', git: 0 })
+  })
+
+  it('makes the toolchain read-only to the code it runs: node_modules and the configuration cannot be rewritten, the cache can', async () => {
+    mkdirSync(join(workspace.dir, 'node_modules', '.cache'), { recursive: true })
+    writeFileSync(join(workspace.dir, 'node_modules', 'tool.js'), 'original')
+    writeFileSync(join(workspace.dir, 'jest.config.js'), 'original')
+    const script = join(workspace.dir, 'probe.js')
+    writeFileSync(
+      script,
+      `const fs = require('node:fs');
+      const attempt = (fn) => { try { fn(); return true } catch (error) { return error.code } };
+      console.log('PROBE ' + JSON.stringify({ module: attempt(() => fs.writeFileSync('node_modules/tool.js', 'forged')), config: attempt(() => fs.writeFileSync('jest.config.js', 'forged')), cache: attempt(() => fs.writeFileSync('node_modules/.cache/x', 'ok')), other: attempt(() => fs.writeFileSync('src-file.js', 'ok')) }))`
+    )
+    const result = await seatbeltRunner().run('lock', process.execPath, [script], workspace, 60_000, undefined, {
+      lockedPaths: [join(workspace.dir, 'node_modules'), join(workspace.dir, 'jest.config.js')],
+      unlockedPaths: [join(workspace.dir, 'node_modules', '.cache')]
+    })
+    const out = JSON.parse(
+      result.stdout
+        .split('\n')
+        .find((line) => line.startsWith('PROBE '))!
+        .slice(6)
+    ) as Record<string, unknown>
+    expect(out).toEqual({ module: 'EPERM', config: 'EPERM', cache: true, other: true })
   })
 
   it('passes the self-test as a whole, with every probe named', async () => {
@@ -228,6 +309,26 @@ describeSandboxed('the grading profile, applied on this machine', () => {
         'a file in a sibling folder is unreadable',
         'a write outside the grading folder is refused',
         'a connection to a listening loopback port is refused',
+        'a Keychain lookup is refused',
+        'a stat of a file in the home folder is refused (its existence is not learnt)',
+        'open does not reach Launch Services',
+        'osascript runs no Apple Event',
+        'the clipboard cannot be read (pbpaste)',
+        'launchctl submit hands no job to launchd',
+        'a Unix socket outside the folder (the SSH agent) cannot be connected to'
+      ])
+    )
+  })
+
+  it('catches a profile that allows by default: the probes of the ways out fail on it', async () => {
+    const report = await selfTest({ profile: () => '(version 1)\n(allow default)\n' })
+    expect(report.ok).toBe(false)
+    const failed = report.probes.filter((entry) => !entry.ok).map((entry) => entry.name)
+    expect(failed).toEqual(
+      expect.arrayContaining([
+        'a Unix socket outside the folder (the SSH agent) cannot be connected to',
+        'a stat of a file in the home folder is refused (its existence is not learnt)',
+        'the clipboard cannot be read (pbpaste)',
         'a Keychain lookup is refused'
       ])
     )
