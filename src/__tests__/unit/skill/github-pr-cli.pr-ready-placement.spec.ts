@@ -9,6 +9,7 @@ import { promisify } from 'node:util'
 import { readCiPlacement } from '../../../ci/placement'
 import { resolvePrReadyGate } from '../../../ci/pr-ready-gate'
 import { localPlatformOf } from '../../../ci/repo-context'
+import { hermeticPath } from '../../helpers/hermetic-path'
 import { installPlacementCli, placementCliEnv, writePlacement } from '../../helpers/placement-cli'
 
 const exec = promisify(execFile)
@@ -1188,7 +1189,7 @@ esac
             .find((file) => existsSync(file))
           if (found !== undefined && !existsSync(`/usr/bin/${name}`) && !existsSync(`/bin/${name}`)) symlinkSync(found, path.join(tools, name))
         }
-        const result = await gate({ PATH: [path.join(root, 'bin'), tools, '/usr/bin', '/bin'].join(path.delimiter), ...forge([checkRun()]), COMBINED: statuses })
+        const result = await gate({ PATH: [path.join(root, 'bin'), tools, hermeticPath('/usr/bin:/bin')].join(path.delimiter), ...forge([checkRun()]), COMBINED: statuses })
         expect(result.code).not.toBe(0)
         expect(result.stderr).toContain('no SaaSFoundryAI CLI was found (node_modules/.bin/saasfoundryai, bin/sf.js or saasfoundryai on the PATH)')
         expect(result.stderr).toContain('.saasfoundry.json puts it on github')

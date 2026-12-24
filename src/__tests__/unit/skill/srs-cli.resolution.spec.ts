@@ -5,6 +5,8 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
 
+import { hermeticPath } from '../../helpers/hermetic-path'
+
 const execFileP = promisify(execFile)
 
 const WRAPPER_SOURCE = path.resolve(__dirname, '../../../../.claude/skills/sf-srs/scripts/srs-cli.sh')
@@ -67,7 +69,7 @@ async function buildGeneratedProject(options: { withLibrary: boolean }): Promise
     wrapper,
     sentinel,
     nodePrefix,
-    env: { ...process.env, PATH: `${binDir}:${path.join(nodePrefix, 'bin')}:/usr/bin:/bin`, NPM_CONFIG_PREFIX: '' },
+    env: { ...process.env, PATH: `${binDir}:${path.join(nodePrefix, 'bin')}:${hermeticPath('/usr/bin:/bin')}`, NPM_CONFIG_PREFIX: '' },
     cleanup: () => rm(dir, { recursive: true, force: true })
   }
 }

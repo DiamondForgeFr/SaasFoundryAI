@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 
 import { GITHUB_ADAPTER, githubContract } from '../../helpers/board-contract'
+import { hermeticPath } from '../../helpers/hermetic-path'
 
 // #1523 — the capability `find-or-create` of the GitHub adapter: `find-tickets` and `close-duplicate`, what `sf security ticket` asks of the ticket tool. The `gh` on the
 // PATH is a stand-in that answers from files: no real issue is ever read, closed or commented.
@@ -132,7 +133,7 @@ exit 1
 `
   writeFileSync(path.join(bin, 'gh'), gh)
   chmodSync(path.join(bin, 'gh'), 0o755)
-  const env: NodeJS.ProcessEnv = { PATH: `${bin}:/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin`, HOME: dir, NO_COLOR: '1', SF_SKILL_NO_WARN: '1' }
+  const env: NodeJS.ProcessEnv = { PATH: `${bin}:${hermeticPath('/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin')}`, HOME: dir, NO_COLOR: '1', SF_SKILL_NO_WARN: '1' }
   return {
     dir,
     calls: () => readFileSync(log, 'utf8').split('\n').filter(Boolean),

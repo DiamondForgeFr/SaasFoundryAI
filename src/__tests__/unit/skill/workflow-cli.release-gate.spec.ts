@@ -6,6 +6,7 @@ import path from 'path'
 import { promisify } from 'util'
 
 import { type BoardContract, declaredContract, stubDeclares } from '../../helpers/board-contract'
+import { hermeticPath } from '../../helpers/hermetic-path'
 import { installWorkflowWithPrStub, setOrigin } from '../../helpers/pr-script-stub'
 
 const execFileP = promisify(execFile)
@@ -132,7 +133,7 @@ exit "$code"
       }
     }
     // no saasfoundryai on this PATH, whatever this machine has installed globally
-    const env: NodeJS.ProcessEnv = { PATH: `${binDir}:/usr/bin:/bin`, HOME: base, NO_COLOR: '1' }
+    const env: NodeJS.ProcessEnv = { PATH: `${binDir}:${hermeticPath('/usr/bin:/bin')}`, HOME: base, NO_COLOR: '1' }
 
     return {
       prs: (...list: PullRequest[]) => writeFileSync(path.join(data, 'prs.json'), JSON.stringify(list)),

@@ -1,5 +1,6 @@
 import { type SpawnSyncReturns } from 'node:child_process'
 import { spawnSync } from '../../helpers/bounded-child'
+import { hermeticPath } from '../../helpers/hermetic-path'
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -66,7 +67,7 @@ describe.each(SHELLS.flatMap((shell) => HOOK_DIRS.map((dir) => [shell, dir] as c
     nvmDir = path.join(fixture, 'nvm')
     mkdirSync(repo)
     writeFileSync(path.join(repo, '.nvmrc'), '24.19.0\n')
-    pathWith = (bin) => `${bin}${path.delimiter}/usr/bin${path.delimiter}/bin`
+    pathWith = (bin) => `${bin}${path.delimiter}${hermeticPath('/usr/bin:/bin')}`
   })
 
   afterEach(() => rmSync(fixture, { recursive: true, force: true }))
@@ -196,7 +197,7 @@ describe.each(SHELLS.flatMap((shell) => HOOK_DIRS.map((dir) => [shell, dir] as c
     mkdirSync(repo)
     writeFileSync(path.join(repo, '.nvmrc'), '24.19.0\n')
     const current = nodeBin(path.join(fixture, 'node24'), '24.19.0')
-    env = { ...cleanEnv(), HOME: fixture, PATH: `${current}${path.delimiter}/usr/bin${path.delimiter}/bin` }
+    env = { ...cleanEnv(), HOME: fixture, PATH: `${current}${path.delimiter}${hermeticPath('/usr/bin:/bin')}` }
   })
 
   afterEach(() => rmSync(fixture, { recursive: true, force: true }))

@@ -4,10 +4,11 @@ import os from 'node:os'
 import path from 'node:path'
 
 import { type BoardContract, GITHUB_ADAPTER, githubContract } from '../../helpers/board-contract'
+import { hermeticPath } from '../../helpers/hermetic-path'
 
 const REPO_ROOT = path.resolve(__dirname, '../../../..')
 const WORKFLOW_CLI = path.join(REPO_ROOT, 'scaffolds/skills-templates/workflow/workflow-cli.sh')
-const BASE_ENV = { PATH: '/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin', HOME: os.tmpdir() }
+const BASE_ENV = { PATH: hermeticPath('/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin'), HOME: os.tmpdir() }
 
 /** The words of `WF_CORE_COMMANDS=(...)` in workflow-cli.sh. */
 function coreOfWorkflowCli(): string[] {
@@ -61,7 +62,7 @@ describe('github-projects-cli.sh capabilities (#1503)', () => {
   it('needs no project, no manifest, no gh and no network', () => {
     const empty = fs.mkdtempSync(path.join(os.tmpdir(), 'caps-'))
     try {
-      const res = spawnSync('/bin/bash', [GITHUB_ADAPTER, 'capabilities', '--json'], { encoding: 'utf8', cwd: empty, env: { PATH: '/usr/bin:/bin', HOME: empty } })
+      const res = spawnSync('/bin/bash', [GITHUB_ADAPTER, 'capabilities', '--json'], { encoding: 'utf8', cwd: empty, env: { PATH: hermeticPath('/usr/bin:/bin'), HOME: empty } })
       expect(res.status).toBe(0)
       expect(JSON.parse(res.stdout)).toEqual(contract)
     } finally {

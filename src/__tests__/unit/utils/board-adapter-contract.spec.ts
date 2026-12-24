@@ -1,4 +1,5 @@
 import { execFileSync } from '../../helpers/bounded-child'
+import { hermeticPath } from '../../helpers/hermetic-path'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -19,7 +20,7 @@ import {
 import { toolsByCategory } from '../../../tools/catalogue'
 import { skillsTemplatesPath } from '../../../types'
 
-const BASE_ENV = { PATH: '/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin', HOME: os.tmpdir() }
+const BASE_ENV = { PATH: hermeticPath('/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin'), HOME: os.tmpdir() }
 
 /** Does the adapter answer `capabilities --json` with a JSON object? What workflow-cli.sh asks, without its other guards. */
 function declaresAtRuntime(adapter: string): boolean {

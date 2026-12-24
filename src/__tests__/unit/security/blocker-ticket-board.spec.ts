@@ -6,6 +6,7 @@ import { BoardError, declaredCommands, missingCommands, scriptBoard, withoutEsca
 import { REQUIRED_COMMANDS } from '../../../security/blocker/ticket/contract'
 import { BOARD_SCRIPT, installCreationScripts } from '../../helpers/creation-scripts'
 import { declaredContract, githubContract, stubDeclares } from '../../helpers/board-contract'
+import { hermeticPath } from '../../helpers/hermetic-path'
 
 // #1523 — the ticket tool of a project, through its scripts: what `sf security ticket` asks of `workflow-cli.sh` and of the adapter of the ticket tool, and what each does
 // with it. The `gh` on the PATH is a stand-in: no real issue is ever read, created, edited or closed.
@@ -105,7 +106,7 @@ esac
 `
   writeFileSync(path.join(bin, 'gh'), shim)
   chmodSync(path.join(bin, 'gh'), 0o755)
-  let env: NodeJS.ProcessEnv = { PATH: `${bin}:/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin`, HOME: dir, SF_CACHE_DIR: path.join(dir, 'cache'), PWD: dir, SF_SKILL_NO_WARN: '1' }
+  let env: NodeJS.ProcessEnv = { PATH: `${bin}:${hermeticPath('/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin')}`, HOME: dir, SF_CACHE_DIR: path.join(dir, 'cache'), PWD: dir, SF_SKILL_NO_WARN: '1' }
   return {
     dir,
     board: (tool = 'github-projects', extra = {}) => scriptBoard({ projectRoot: dir, tool, env: { ...env, ...extra } }),

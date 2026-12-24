@@ -6,8 +6,9 @@ import { dirname, join } from 'path'
 import { GENERATED_REGION_END, GENERATED_REGION_START, installAgentInstructions } from '../../../harness/agent-instructions'
 import { CODEX_HOOKS_PATH } from '../../../harness/delegation-hooks'
 import { isLegacySessionStartCommand, SESSION_START_COMMAND, SESSION_START_HOOKS, withCodexSessionStart } from '../../../harness/session-start-hook'
+import { hermeticPath } from '../../helpers/hermetic-path'
 
-const SYSTEM_PATH = '/usr/bin:/bin'
+const SYSTEM_PATH = hermeticPath('/usr/bin:/bin')
 const STATUS_ARGS = 'status --agent-friendly --no-network'
 
 describe('the session-start hook (#1103)', () => {

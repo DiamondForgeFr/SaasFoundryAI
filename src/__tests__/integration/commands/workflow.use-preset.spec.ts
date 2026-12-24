@@ -15,6 +15,10 @@ jest.mock('child_process', () => ({
   ...jest.requireActual('child_process'),
   execSync: jest.fn(() => {
     throw new Error('gh unavailable in tests')
+  }),
+  // What the command starts gh with (#1556): a machine where gh is not installed
+  execFileSync: jest.fn(() => {
+    throw Object.assign(new Error('gh unavailable in tests'), { code: 'ENOENT' })
   })
 }))
 

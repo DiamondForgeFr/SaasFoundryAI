@@ -12,6 +12,7 @@ import {
   measureCodexInstructions,
   readClaudeCodeVersion
 } from '../../../status/instruction-diagnostics'
+import { hermeticPath } from '../../helpers/hermetic-path'
 
 let base: string
 
@@ -66,7 +67,7 @@ describe('readClaudeCodeVersion', () => {
     const bin = join(base, 'bin')
     write(join(bin, 'claude'), `#!/bin/sh\n${body}\n`)
     chmodSync(join(bin, 'claude'), 0o755)
-    process.env.PATH = `${bin}:/usr/bin:/bin`
+    process.env.PATH = `${bin}:${hermeticPath('/usr/bin:/bin')}`
   }
 
   it('reads the version the local binary prints', async () => {
