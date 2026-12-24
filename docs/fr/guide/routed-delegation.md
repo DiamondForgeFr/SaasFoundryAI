@@ -16,13 +16,13 @@ Chaque tâche déléguée a un type. La grille livrée associe chaque type à un
 | -------------------- | ---------- | ----------------------------- | ------------------------------------------------- |
 | `exploration`        | `light`    | `sf-light`                    | `haiku`, effort medium                            |
 | `prose`              | `light`    | `sf-light`                    | `haiku`, effort medium                            |
-| `scoped-edit`        | `edit`     | `sf-edit`                     | `sonnet`, effort high                             |
-| `multi-file-feature` | `build`    | `sf-build`                    | `sonnet`, effort xhigh                            |
-| `tests`              | `build`    | `sf-build`                    | `sonnet`, effort xhigh                            |
+| `scoped-edit`        | `edit`     | `sf-edit`                     | `sonnet`, effort medium                           |
+| `multi-file-feature` | `build`    | `sf-build`                    | `opus`, effort low                                |
+| `tests`              | `build`    | `sf-build`                    | `opus`, effort low                                |
 | `bug-fix`            | `fix`      | `sf-fix`                      | `opus`, effort medium                             |
 | `review`             | `fix`      | `sf-fix`                      | `opus`, effort medium                             |
 | `planning`           | `plan`     | `sf-plan`                     | `opus`, effort high                               |
-| `terminal-ci`        | `terminal` | `sf-terminal`                 | `opus`, effort xhigh                              |
+| `terminal-ci`        | `terminal` | `sf-terminal`                 | `opus`, effort high                               |
 
 Un candidat de Claude Code nomme une **famille**, jamais une version : `haiku`, `sonnet` ou `opus` est la version de cette famille que votre Claude Code résout, si bien qu'une nouvelle version atteint
 chaque délégation sans release de ce CLI. Normalement c'est la plus récente que le fournisseur propose, mais pas toujours : un sous-agent dont l'alias est la famille du modèle de la session fait
@@ -31,11 +31,15 @@ mesurer chaque version à part (voir [Ajustement borné](#ajustement-borne)), et
 d'une version plus récente. Ce que l'alias donne, sur l'API d'Anthropic et chez les fournisseurs cloud, et les réglages qui le changent, se trouvent dans
 [`sf agents`](/fr/cli/sf-agents#claude-code-un-alias-de-famille-jamais-une-version). Les candidats de Codex et de Kimi Code sont des modèles et restent fixés.
 
-**Opus réfléchit, Sonnet exécute.** La famille Claude Code d'un type de tâche suit son rôle : `planning` et `review` tournent sur `opus`, et `scoped-edit`, `multi-file-feature` et `tests` sur
-`sonnet`. `bug-fix` et `terminal-ci` restent sur `opus`, `exploration` et `prose` sur `haiku`, tant que rien n'est décidé. Sonnet pour les petites modifications est une décision et non une mesure : il
-va contre la règle de la grille (le candidat le moins cher à moins de 5 points du meilleur score mesuré) tant que le banc de rejeu ne l'a pas mesuré, et la route le dit
-(`developer decision, not measured`). Chaque effort Claude Code est provisoire pour la même raison, et la route dit `(provisional, bench #934)` à côté de lui ; un score mesuré reste avec son entrée.
-Dans la grille livrée, un type de tâche ne quitte la famille de son rôle que sur une mesure du banc de rejeu.
+**D'où vient la répartition.** La répartition livrée pour Claude Code repose sur des benchmarks publics, et chaque route dit lequel et sur quelle version, ou que son entrée est `provisional`. Sur
+[CursorBench 4.1](https://cursor.com/cursorbench), lu le 2026-12-24, Opus 5.6 en effort low fait mieux que Sonnet 5.6 en xhigh pour moins cher (58,9 à 2,27 $ la tâche, contre 57,0 à 2,57 $) : les
+fonctionnalités et les tests tournent donc sur `opus` en effort low. Sonnet 5.6 en effort medium (51,1, 0,92 $) est loin devant Haiku 5.5 (37,5 en effort high) : les petites modifications tournent
+dessus, bien qu'il soit à 7,8 points sous le meilleur candidat ; c'est le choix du développeur. CursorBench exécute des tâches sur plusieurs fichiers dans le harnais de Cursor, ne donne ni nombre de
+tâches ni marge d'erreur, et dit que de petits écarts peuvent ne rien signifier. Il ne mesure ni le travail au terminal, ni la revue, ni la planification, ni l'exploration, ni la prose : ces types
+gardent leur propre preuve ou sont provisoires.
+
+Le rôle d'un type de tâche nomme toujours une famille : `opus` pour `planning` et `review`, `sonnet` pour `scoped-edit`, `multi-file-feature` et `tests`. Dans la grille livrée, un type ne quitte la
+famille de son rôle qu'avec une entrée mesurée de ce type, sur une version de la famille qu'il exécute, ce qu'ont les fonctionnalités et les tests.
 
 Le tableau reflète la grille livrée avec cette version. La grille est versionnée et peut évoluer : demandez au CLI la réponse courante :
 
@@ -46,7 +50,7 @@ sf agents route --task scoped-edit --json
 
 Chaque réponse nomme le palier, le candidat sous la forme `fournisseur/runtime/modèle/effort`, et sa source : `shipped` pour la grille, `project` pour une surcharge du fichier `.saasfoundry.json`, ou
 `auto` pour un déplacement que l'ajustement a fait dans ce clone (voir [Ajustement borné](#ajustement-borne)). Une entrée livrée indique si elle est `measured` (un benchmark public avec un score et un
-coût par tâche), `provisional` (le proxy le plus proche, sans score encore) ou une décision du développeur (une graine choisie contre la règle de la grille, pas encore mesurée).
+coût par tâche) ou `provisional` (le proxy le plus proche, sans score encore).
 
 Un projet peut modifier la grille dans `modules.harness.routing` : `kinds` déplace un type de tâche vers un autre palier, et `tiers` change le candidat d'un palier pour un agent. Le schéma du
 manifeste valide les deux, et une surcharge invalide fait échouer la commande au lieu d'utiliser silencieusement la grille. La syntaxe complète est dans
@@ -232,9 +236,13 @@ La grille est un a priori. Les exécutions du projet la corrigent, dans des born
   souvent en maintien ; le rapport montre les deux versions avec leurs échecs. Et les échecs d'une version antérieurs à son départ ne comptent pas quand elle revient. Un palier qui fixe un modèle
   n'est pas concerné. Passer un palier d'un modèle fixé à sa famille ne change rien : les exécutions déjà enregistrées restent celles de cette version, aucun essai ni aucune adoption n'en résulte.
 
-La répartition des rôles ci-dessus est celle de la grille livrée. L'ajustement travaille toujours sur les résultats de ce clone : il peut donc essayer Haiku sur une petite modification, ou Sonnet sur
-une revue, dans la même part et selon les mêmes règles. Lorsqu'une release donne un autre candidat à un palier (Sonnet a remplacé Haiku sur le palier `edit`), un déplacement fait sur l'ancien reste :
-`sf agents route` et le rapport disent ce que ce palier faisait tourner alors et fait tourner maintenant, et `sf agents routing reset <kind>` annule le déplacement.
+La répartition ci-dessus est celle de la grille livrée. L'ajustement travaille toujours sur les résultats de ce clone : il peut donc essayer Haiku sur une fonctionnalité, ou Sonnet sur une revue, dans
+la même part et selon les mêmes règles.
+
+Un déplacement est un fait sur deux candidats, celui qu'il a quitté et celui qu'il a rejoint. Lorsqu'une release ou le projet donne un autre candidat à l'un de ces paliers, le déplacement **devient
+caduc** : il n'est plus appliqué, le type tourne sur le palier que la grille lui donne, et ce qui y tourne est mesuré à partir de là. Une version plus récente de la même famille au même effort est le
+même candidat. `sf agents route`, le rapport et `sf status` disent quels déplacements sont caducs et pourquoi, `promote` les laisse de côté, et `sf agents routing reset <kind>` les efface. Rien n'est
+réécrit : un worktree du même clone qui a encore les anciens paliers continue d'appliquer le déplacement.
 
 Un déplacement reste local au clone et n'est jamais commité. Deux commandes agissent dessus :
 

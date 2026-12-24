@@ -22,6 +22,9 @@ import { ExactRational } from '../../../execution/exact-cost'
 
 import { history, one, pending, runs, sequence, T0, TIERS, type RunSpec as Spec } from '../../helpers/ledger-runs'
 
+// The mechanism, on a ladder of six different candidates (frozen-grid.ts)
+jest.mock('../../../harness/routing-grid.json', () => jest.requireActual('../../helpers/frozen-grid').frozenGrid())
+
 const NOW = new Date('2026-10-20T08:00:00.000Z')
 
 function context(all: LedgerRun[], overrides: { shared?: RoutingOverrides; local?: LocalRouting; policy?: RoutingAdjustConfig; routes?: AdjustContext['routes']; now?: Date } = {}): AdjustContext {
@@ -137,7 +140,7 @@ describe('escalation (#1035, AC-4)', () => {
     expect(entry).toMatchObject({ tier: 'fix', from: 'build', action: 'escalate', at: NOW.toISOString() })
     expect(outcome.local.log).toEqual([expect.objectContaining({ action: 'escalate', kind: 'multi-file-feature', provider: 'claude-code', from: 'build', to: 'fix', evidence: entry.evidence })])
     expect(outcome.local.boundaries['multi-file-feature']).toEqual({ 'claude-code': NOW.toISOString() })
-    expect(resolveRoute('multi-file-feature', 'claude-code', undefined, autoKindsFor(outcome.local, 'claude-code'))).toMatchObject({ tier: 'fix', source: 'auto' })
+    expect(resolveRoute('multi-file-feature', 'claude-code', undefined, autoKindsFor(outcome.local, 'claude-code', undefined))).toMatchObject({ tier: 'fix', source: 'auto' })
   })
 
   it('counts only the last runs: old failures fall out of the window', () => {
@@ -269,12 +272,12 @@ describe("a developer's override is never changed automatically (#1035, AC-6)", 
 
   it('lets the developer win over a move already in the layer', () => {
     const moved = adjustRouting(context(sequence('sssssssfff')))
-    expect(resolveRoute('multi-file-feature', 'claude-code', undefined, autoKindsFor(moved.local, 'claude-code'))).toMatchObject({ tier: 'fix', source: 'auto' })
+    expect(resolveRoute('multi-file-feature', 'claude-code', undefined, autoKindsFor(moved.local, 'claude-code', undefined))).toMatchObject({ tier: 'fix', source: 'auto' })
     // The developer chose another tier: the move of the layer is shadowed, not applied
     const chosen: RoutingOverrides = { kinds: { 'multi-file-feature': { tier: 'plan' } } }
-    expect(resolveRoute('multi-file-feature', 'claude-code', chosen, autoKindsFor(moved.local, 'claude-code'))).toMatchObject({ tier: 'plan', source: 'project' })
+    expect(resolveRoute('multi-file-feature', 'claude-code', chosen, autoKindsFor(moved.local, 'claude-code', chosen))).toMatchObject({ tier: 'plan', source: 'project' })
     // Even the tier the grid would pick is the developer's choice once written down
-    expect(resolveRoute('multi-file-feature', 'claude-code', shared, autoKindsFor(moved.local, 'claude-code'))).toMatchObject({ tier: 'build' })
+    expect(resolveRoute('multi-file-feature', 'claude-code', shared, autoKindsFor(moved.local, 'claude-code', shared))).toMatchObject({ tier: 'build' })
   })
 
   it('keeps adjusting the other kinds of the same project', () => {
@@ -396,7 +399,7 @@ describe('de-escalation (#1035, AC-5)', () => {
     const down = adjustRouting({ ...context(history(failing, onTerminal, trial)), local: up.local, now: new Date(NOW.getTime() + 3_600_000) })
     expect(down.decisions.find((decision) => decision.provider === 'codex')).toMatchObject({ action: 'deescalate', from: 'terminal', to: 'plan' })
     expect(listLocalAdjustments(down.local)).toEqual([])
-    expect(resolveRoute('multi-file-feature', 'codex', undefined, autoKindsFor(down.local, 'codex')).tier).toBe('build')
+    expect(resolveRoute('multi-file-feature', 'codex', undefined, autoKindsFor(down.local, 'codex', undefined)).tier).toBe('build')
   })
 
   it('keeps the measured history of a candidate that did not change, and starts a fresh window for one that did (a new model)', () => {
@@ -476,7 +479,7 @@ describe('a candidate that is new on the ladder (Examine finding 11)', () => {
 
   it('accepts a new cheaper candidate once the expected-cost rule moves a kind onto it', () => {
     const base = known()
-    const entry: LocalLadderEntry = { candidate: 'claude-sonnet-5-5/high', since: '2026-10-15T00:00:00.000Z', status: 'new' }
+    const entry: LocalLadderEntry = { candidate: 'claude-haiku-5-5/high', since: '2026-10-15T00:00:00.000Z', status: 'new' }
     const local: LocalRouting = { ...base, ladders: { ...base.ladders, 'claude-code': { ...base.ladders['claude-code'], edit: entry } } }
     const all = history(runs(10, { tier: 'build', cost: '2.00000000' }), runs(8, { tier: 'edit', trial: true, cost: '0.30000000' }))
     const outcome = adjustRouting(context(all, { local }))
@@ -492,7 +495,7 @@ describe('the bounded trial of the cheaper tier (#1035, AC-5)', () => {
       tier: 'edit',
       effectiveTier: 'build',
       direction: 'down',
-      candidate: { model: 'sonnet', effort: 'high' }
+      candidate: { model: 'haiku', effort: 'high' }
     })
   })
 

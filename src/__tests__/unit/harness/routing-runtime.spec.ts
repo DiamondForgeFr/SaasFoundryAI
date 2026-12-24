@@ -6,8 +6,13 @@ import { promisify } from 'util'
 
 import { promoteLocalRouting } from '../../../harness/agent-support'
 import { appendRun, buildRunRecord, readLedger, type RunInput } from '../../../harness/delegation-ledger'
+import { resolveTierCandidate, type RoutingProvider } from '../../../harness/routing-grid'
 import { emptyLocalRouting, localRoutingPath, readLocalRouting, updateLocalRouting, type LocalAdjustment } from '../../../harness/routing-local'
 import { issueRoutes, loadRoutingState, resetLocalRouting, routeKind, runAdjustment } from '../../../harness/routing-runtime'
+import { candidateId } from '../../../harness/routing-versions'
+
+// The mechanism, on a ladder of six different candidates (frozen-grid.ts)
+jest.mock('../../../harness/routing-grid.json', () => jest.requireActual('../../helpers/frozen-grid').frozenGrid())
 
 const exec = promisify(execFile)
 // A commit hook exports GIT_* variables: a fixture repository must never inherit them.
@@ -16,7 +21,7 @@ const T0 = Date.parse('2026-10-01T08:00:00.000Z')
 const NOW = new Date('2026-10-20T08:00:00.000Z')
 
 const TIER: Record<string, { model: string; effort: string }> = {
-  edit: { model: 'claude-sonnet-5-5', effort: 'high' },
+  edit: { model: 'claude-haiku-5-5', effort: 'high' },
   build: { model: 'claude-sonnet-5-5', effort: 'xhigh' },
   fix: { model: 'claude-opus-5-5', effort: 'medium' }
 }
@@ -419,7 +424,7 @@ describe('the routing at work in a clone (#1035)', () => {
         trial: true,
         effectiveTier: 'build',
         source: 'shipped',
-        candidate: { model: 'sonnet', effort: 'high' }
+        candidate: { model: 'haiku', effort: 'high' }
       })
       expect(routeKind(state, 'multi-file-feature', 'claude-code', { now: NOW, trial: false })).toMatchObject({ tier: 'build', trial: false, effectiveTier: null })
       expect(routeKind(state, 'tests', 'claude-code', { now: NOW })).toMatchObject({ trial: false })
@@ -583,16 +588,22 @@ describe('the routing at work in a clone (#1035)', () => {
 
   describe('promoting a move to the shared manifest', () => {
     const at = '2026-10-20T08:00:00.000Z'
+    /** The side of a move as the adjustment records it: the tier and what it runs for the agent. A move naming anything else has lapsed (#1520). */
+    const side = (tier: string, provider: RoutingProvider) => ({ tier, candidate: candidateId(resolveTierCandidate(tier, provider, undefined)!) })
     const evidence = {
       rule: '3 failures',
-      from: { tier: 'build', candidate: 'a/b' },
-      to: { tier: 'fix', candidate: 'c/d' },
       window: { rated: 10, successes: 7, failures: 3 },
       expectedFeatureCost: { from: '1.000000', to: null, currency: 'USD' as const },
       durationP95Ms: { from: null, to: null },
       runs: []
     }
-    const entry = (tier: string, from: string): LocalAdjustment => ({ tier, from, action: 'escalate', at, evidence })
+    const entry = (tier: string, from: string, provider: RoutingProvider = 'claude-code'): LocalAdjustment => ({
+      tier,
+      from,
+      action: 'escalate',
+      at,
+      evidence: { ...evidence, from: side(from, provider), to: side(tier, provider) }
+    })
     const putLocal = (kinds: Record<string, Record<string, LocalAdjustment>>) => updateLocalRouting(ledger, () => ({ next: { ...emptyLocalRouting(), kinds: kinds as never }, result: null }))
 
     it('copies the tier into modules.harness.routing, drops the local entry, logs it, and keeps the rest of the manifest', async () => {
@@ -631,7 +642,7 @@ describe('the routing at work in a clone (#1035)', () => {
 
     it('refuses to share two moves that disagree, because a shared override covers every provider', async () => {
       await manifest({ version: 4, agents: ['claude-code', 'codex'] })
-      await putLocal({ tests: { 'claude-code': entry('fix', 'build'), codex: entry('terminal', 'build') } })
+      await putLocal({ tests: { 'claude-code': entry('fix', 'build'), codex: entry('terminal', 'build', 'codex') } })
       await expect(promoteLocalRouting({ targetPath: root, kind: 'tests' })).rejects.toThrow('promote one with --provider <agent>')
       const result = await promoteLocalRouting({ targetPath: root, kind: 'tests', provider: 'codex' })
       expect(result.promoted).toEqual([{ kind: 'tests', tier: 'terminal', providers: ['codex'], dropped: ['claude-code'] }])
@@ -640,7 +651,7 @@ describe('the routing at work in a clone (#1035)', () => {
 
     it('shares two moves that agree', async () => {
       await manifest({ version: 4, agents: ['claude-code', 'codex'] })
-      await putLocal({ tests: { 'claude-code': entry('fix', 'build'), codex: entry('fix', 'build') } })
+      await putLocal({ tests: { 'claude-code': entry('fix', 'build'), codex: entry('fix', 'build', 'codex') } })
       expect((await promoteLocalRouting({ targetPath: root })).promoted).toEqual([{ kind: 'tests', tier: 'fix', providers: ['claude-code', 'codex'], dropped: [] }])
     })
 

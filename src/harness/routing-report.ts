@@ -3,21 +3,9 @@ import { captureState, type CaptureProbe, type CaptureState } from './delegation
 import { distinctEstimates, isLeftoverHandBack, reportsNoVersion, type Complexity, type LedgerRun, type Nature, type TicketStatusRecord } from './delegation-ledger'
 import { describeEstimate, type PriceEstimate } from './model-prices'
 import type { AdjustPolicy } from './routing-adjust-config'
-import {
-  describeReplaced,
-  featureCosts,
-  formatCost,
-  HOLD_TEXT,
-  ladderRungs,
-  nearestRank,
-  replacedCandidates,
-  windowStats,
-  type HoldReason,
-  type ReplacedCandidate,
-  type WindowStats
-} from './routing-adjust'
+import { featureCosts, formatCost, HOLD_TEXT, ladderRungs, nearestRank, windowStats, type HoldReason, type WindowStats } from './routing-adjust'
 import { resolveRoute, resolveTierCandidate, ROUTING_PROVIDERS, TASK_KINDS, tierRank, type RoutingProvider, type TaskKind } from './routing-grid'
-import { autoKindsFor, listLocalAdjustments, listLocalHolds, staleTierAgentPaths, type LocalAdjustment } from './routing-local'
+import { autoKindsFor, describeReplaced, listLocalAdjustments, listLocalHolds, replacedCandidates, staleTierAgentPaths, type LocalAdjustment, type ReplacedCandidate } from './routing-local'
 import type { RoutingState } from './routing-runtime'
 import { notBefore, runCandidateId, runVersion, versionResolverOf, type Takeover, type VersionResolver } from './routing-versions'
 import { ExactRational } from '../execution/exact-cost'
@@ -99,8 +87,6 @@ export interface KindRow {
   provider: RoutingProvider
   routedTier: string
   source: 'shipped' | 'project' | 'auto'
-  /** The effort of the shipped candidate the kind runs waits for the replay bench named here; absent for any other route (FR-AEX-020). */
-  effortProvisional?: string
   tiers: TierRow[]
 }
 
@@ -216,8 +202,8 @@ export interface RoutingReport {
     expectedFeatureCost: { from: string | null; to: string | null }
     /** The versions the move's expected costs are an estimate for (#1518); empty when they are real prices. */
     estimatedCosts: PriceEstimate[]
-    /** The tiers of the move that run another candidate than when it was made (a grid change, FR-AEX-020); absent when none does. */
-    replaced?: ReplacedCandidate[]
+    /** The tiers that run other candidates than when the move was made: the move has lapsed and is not applied; absent for a move that holds. */
+    lapsed?: ReplacedCandidate[]
   }[]
   /** Kinds the adjustment looked at and left where they are, with the reason, since when. */
   holds: { kind: TaskKind; provider: RoutingProvider; reason: string; text: string; since: string }[]
@@ -336,7 +322,7 @@ function kindRows(state: RoutingState): KindRow[] {
     for (const provider of ROUTING_PROVIDERS) {
       const runs = byKind.get(`${kind}/${provider}`)
       if (!runs?.length) continue
-      const route = resolveRoute(kind, provider, shared, autoKindsFor(state.local, provider))
+      const route = resolveRoute(kind, provider, shared, autoKindsFor(state.local, provider, shared))
       const byTier = group(runs, (run) => run.tier)
       // The statistics follow the exact version: a run with no version belongs to no candidate.
       const byCandidate = group(
@@ -366,7 +352,6 @@ function kindRows(state: RoutingState): KindRow[] {
         provider,
         routedTier: route.tier,
         source: route.source,
-        ...(route.evidence?.effortProvisional ? { effortProvisional: route.evidence.effortProvisional } : {}),
         tiers: tiers.map((tier) => {
           const candidate = resolveTierCandidate(tier, provider, shared)
           const id = candidate ? versions.candidateId(provider, candidate) : undefined
@@ -554,7 +539,7 @@ export async function buildRoutingReport(state: RoutingState, now: Date = new Da
     kinds: kindRows(state),
     tickets: { byComplexity: complexityRows(tickets), perTicket },
     localAdjustments: listLocalAdjustments(state.local).map(({ kind, provider, adjustment }) => {
-      const replaced = replacedCandidates(adjustment, provider, state.project.routing)
+      const lapsed = replacedCandidates(adjustment, provider, state.project.routing)
       return {
         kind,
         provider,
@@ -565,7 +550,7 @@ export async function buildRoutingReport(state: RoutingState, now: Date = new Da
         rule: adjustment.evidence.rule,
         expectedFeatureCost: { from: adjustment.evidence.expectedFeatureCost?.from ?? null, to: adjustment.evidence.expectedFeatureCost?.to ?? null },
         estimatedCosts: adjustment.evidence.estimatedCosts ?? [],
-        ...(replaced.length ? { replaced } : {})
+        ...(lapsed.length ? { lapsed } : {})
       }
     }),
     holds: listLocalHolds(state.local).map(({ kind, provider, hold }) => ({ kind, provider, reason: hold.reason, text: HOLD_TEXT[hold.reason as HoldReason] ?? hold.reason, since: hold.since })),
@@ -660,11 +645,6 @@ export function renderRoutingReport(report: RoutingReport): string {
     lines.push(
       'Feature cost: the cost of delivering the work on that tier, failures included (cost per run + failure rate x the feature cost of the next tier up; at the top, cost per run / success rate).'
     )
-    const provisional = report.kinds.filter((kind) => kind.effortProvisional)
-    if (provisional.length)
-      lines.push(
-        `Effort provisional until the replay bench (${[...new Set(provisional.map((kind) => kind.effortProvisional))].join(', ')}) measures it: ${provisional.map((kind) => `${kind.kind} (${kind.provider})`).join(', ')}.`
-      )
     lines.push('', 'Per version (the version in use is the one the last three runs agree on: only its window moves the routing, another version stays here as it was)')
     const versionRows = report.kinds.flatMap((kind) =>
       kind.tiers.flatMap((row) =>
@@ -700,7 +680,7 @@ export function renderRoutingReport(report: RoutingReport): string {
     lines.push('Local adjustments, not promoted (sf agents routing promote to share one, sf agents routing reset <kind> to undo it)')
     for (const entry of report.localAdjustments)
       lines.push(
-        `  ${entry.kind} (${entry.provider}): ${entry.from} → ${entry.tier}, ${entry.action} on ${entry.at.slice(0, 10)}. ${entry.rule}.${entry.estimatedCosts.length ? ` Its expected costs stand on an estimated price (${entry.estimatedCosts.map(describeEstimate).join('; ')}).` : ''}${entry.replaced ? ` Made on other candidates: ${describeReplaced(entry.replaced)}.` : ''}`
+        `  ${entry.kind} (${entry.provider}): ${entry.from} → ${entry.tier}, ${entry.action} on ${entry.at.slice(0, 10)}. ${entry.rule}.${entry.estimatedCosts.length ? ` Its expected costs stand on an estimated price (${entry.estimatedCosts.map(describeEstimate).join('; ')}).` : ''}${entry.lapsed ? ` Lapsed, not applied: ${describeReplaced(entry.lapsed)}.` : ''}`
       )
     if (report.staleTierAgents.length)
       lines.push(

@@ -1,17 +1,19 @@
 import { getAgentProfile } from './agent-registry'
 import { buildRouteRecord, readLedger, repriceLedger, resolveLedgerDir, transact, type Complexity, type LedgerState, type Nature, type ReadPricing } from './delegation-ledger'
 import { readProjectRouting, type ProjectRouting } from './project-routing'
-import { adjustRouting, nextRung, replacedCandidates, selectTrial, type AdjustContext, type AdjustOutcome, type ReplacedCandidate, type TrialOffer } from './routing-adjust'
+import { adjustRouting, nextRung, selectTrial, type AdjustContext, type AdjustOutcome, type TrialOffer } from './routing-adjust'
 import {
   autoKindsFor,
   emptyLocalRouting,
   readLocalRoutingWithSkipped,
+  replacedCandidates,
   skippedLocalRoutingNotice,
   staleTierAgentPaths,
   updateLocalRouting,
   withLogEntry,
   type LocalAdjustment,
-  type LocalRouting
+  type LocalRouting,
+  type ReplacedCandidate
 } from './routing-local'
 import { resolveRoute, ROUTING_PROVIDERS, type ResolvedRoute, type RoutingProvider, type TaskKind } from './routing-grid'
 import { isFamilyAlias } from './model-versions'
@@ -100,8 +102,10 @@ export interface RoutedKind extends ResolvedRoute {
   trial: boolean
   /** With a trial, the tier the kind is routed to. */
   effectiveTier: string | null
-  /** The automatic move behind an `auto` route; `replaced` names the tiers of the move that run another candidate since. */
-  adjustment: (Pick<LocalAdjustment, 'action' | 'from' | 'at'> & { rule: string; replaced?: ReplacedCandidate[] }) | null
+  /** The automatic move behind an `auto` route. */
+  adjustment: (Pick<LocalAdjustment, 'action' | 'from' | 'at'> & { rule: string }) | null
+  /** A move of this clone for the kind that is not applied because its tiers run other candidates now; absent when none lapsed. */
+  lapsed?: { tier: string; at: string; replaced: ReplacedCandidate[] }
   /** The route is the retry of an earlier delegation, one tier above it: the id it retries and the tier it left. */
   retry: { of: string; from: string } | null
 }
@@ -127,14 +131,15 @@ function versionOf(state: RoutingState, route: ResolvedRoute): { lastVersion?: s
  */
 export function routeKind(state: RoutingState, kind: TaskKind, provider: RoutingProvider, options: { trial?: boolean; now?: Date } = {}): RoutedKind {
   const shared = state.project.routing
-  const route = resolveRoute(kind, provider, shared, autoKindsFor(state.local, provider))
+  const route = resolveRoute(kind, provider, shared, autoKindsFor(state.local, provider, shared))
   const entry = state.local.kinds[kind]?.[provider]
-  const replaced = route.source === 'auto' && entry ? replacedCandidates(entry, provider, shared) : []
-  const adjustment = route.source === 'auto' && entry ? { action: entry.action, from: entry.from, at: entry.at, rule: entry.evidence.rule, ...(replaced.length ? { replaced } : {}) } : null
+  const adjustment = route.source === 'auto' && entry ? { action: entry.action, from: entry.from, at: entry.at, rule: entry.evidence.rule } : null
+  const replaced = entry && !shared?.kinds?.[kind] ? replacedCandidates(entry, provider, shared) : []
+  const lapsed = entry && replaced.length ? { lapsed: { tier: entry.tier, at: entry.at, replaced } } : {}
   const offer: TrialOffer | undefined = options.trial === false || state.project.decision.differs ? undefined : selectTrial(kind, provider, contextOf(state, options.now))
-  if (!offer) return { ...route, ...aliasOf(route), ...versionOf(state, route), trial: false, effectiveTier: null, adjustment, retry: null }
+  if (!offer) return { ...route, ...aliasOf(route), ...versionOf(state, route), ...lapsed, trial: false, effectiveTier: null, adjustment, retry: null }
   const sample = resolveRoute(kind, provider, { ...shared, kinds: { ...shared?.kinds, [kind]: { tier: offer.tier } } })
-  return { ...sample, ...aliasOf(sample), ...versionOf(state, sample), source: route.source, trial: true, effectiveTier: offer.effectiveTier, adjustment, retry: null }
+  return { ...sample, ...aliasOf(sample), ...versionOf(state, sample), ...lapsed, source: route.source, trial: true, effectiveTier: offer.effectiveTier, adjustment, retry: null }
 }
 
 /** What a retry needs to know about the delegation it follows. */
@@ -162,7 +167,7 @@ export function routeRetry(state: RoutingState, kind: TaskKind, provider: Routin
   if (retried.provider !== provider) throw new Error(`--retry-of ${retried.id} is a delegation to ${retried.provider}, and this route is for ${provider}: a retry stays with the same coding agent.`)
   if (retried.kind !== null && retried.kind !== kind) throw new Error(`--retry-of ${retried.id} is a ${retried.kind} delegation, and this route is for ${kind}: a retry has the same task kind.`)
   const shared = state.project.routing
-  const base = resolveRoute(kind, provider, shared, autoKindsFor(state.local, provider))
+  const base = resolveRoute(kind, provider, shared, autoKindsFor(state.local, provider, shared))
   const up = nextRung('up', retried.tier, kind, provider, shared, versionResolverOf(state.ledger.runs, shared))
   if (!up) {
     throw new Error(

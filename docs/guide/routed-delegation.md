@@ -15,13 +15,13 @@ Every delegated task has a kind. The shipped grid maps each kind to a tier, and 
 | -------------------- | ---------- | ------------------------ | -------------------------------------------------- |
 | `exploration`        | `light`    | `sf-light`               | `haiku`, effort medium                             |
 | `prose`              | `light`    | `sf-light`               | `haiku`, effort medium                             |
-| `scoped-edit`        | `edit`     | `sf-edit`                | `sonnet`, effort high                              |
-| `multi-file-feature` | `build`    | `sf-build`               | `sonnet`, effort xhigh                             |
-| `tests`              | `build`    | `sf-build`               | `sonnet`, effort xhigh                             |
+| `scoped-edit`        | `edit`     | `sf-edit`                | `sonnet`, effort medium                            |
+| `multi-file-feature` | `build`    | `sf-build`               | `opus`, effort low                                 |
+| `tests`              | `build`    | `sf-build`               | `opus`, effort low                                 |
 | `bug-fix`            | `fix`      | `sf-fix`                 | `opus`, effort medium                              |
 | `review`             | `fix`      | `sf-fix`                 | `opus`, effort medium                              |
 | `planning`           | `plan`     | `sf-plan`                | `opus`, effort high                                |
-| `terminal-ci`        | `terminal` | `sf-terminal`            | `opus`, effort xhigh                               |
+| `terminal-ci`        | `terminal` | `sf-terminal`            | `opus`, effort high                                |
 
 A Claude Code candidate names a **family**, never a version: `haiku`, `sonnet` or `opus` is the version of that family that your Claude Code resolves, so a new release reaches every delegation without
 a release of this CLI. Normally that is the latest version the provider offers, but not always: a subagent whose alias is the family of the session's own model runs the session's exact version, and a
@@ -30,11 +30,14 @@ cloud provider, an organisation's allowlist or a few environment variables can r
 to, on the Anthropic API and on the cloud providers, and which settings change it, is in [`sf agents`](/cli/sf-agents#claude-code-a-family-alias-never-a-version). The Codex and Kimi Code candidates
 are models, and stay pinned.
 
-**Opus thinks, Sonnet executes.** The Claude Code family of a kind follows its role: `planning` and `review` run on `opus`, and `scoped-edit`, `multi-file-feature` and `tests` run on `sonnet`.
-`bug-fix` and `terminal-ci` stay on `opus`, `exploration` and `prose` on `haiku`, until decided. Sonnet for small edits is a decision and not a measurement: it goes against the rule of the grid (the
-cheapest candidate within 5 points of the best measured score) until the replay bench measures it, and the route says `developer decision, not measured`. Every Claude Code effort is provisional for
-the same reason, and the route says `(provisional, bench #934)` next to it; a measured score stays with its entry. In the shipped grid, a kind leaves the family of its role only on a measurement of
-the replay bench.
+**Where the allocation comes from.** The shipped Claude Code allocation rests on public benchmarks, and each route says which one, on which version, or that its entry is `provisional`. On
+[CursorBench 4.1](https://cursor.com/cursorbench), read on 2026-12-24, Opus 5.6 at low effort scored above Sonnet 5.6 at xhigh for less (58.9 at $2.27 a task, against 57.0 at $2.57), so features and
+tests run on `opus` at low effort. Sonnet 5.6 at medium effort (51.1, $0.92) is far above Haiku 5.5 (37.5 at high effort), so small edits run on it, although it is 7.8 points under the best candidate:
+that one is the developer's choice. CursorBench runs multi-file tasks in Cursor's own harness, gives no task count and no margin of error, and says that small differences may not be meaningful. It
+measures neither terminal work, review, planning, exploration nor prose: those kinds keep their own evidence or are provisional.
+
+The role of a kind still names a family: `opus` for `planning` and `review`, `sonnet` for `scoped-edit`, `multi-file-feature` and `tests`. In the shipped grid a kind leaves the family of its role only
+with a measured entry of that kind, on a version of the family it runs, which is what features and tests have.
 
 The table reflects the grid shipped with this release. The grid is versioned and can change, so ask the CLI for the current answer:
 
@@ -44,8 +47,8 @@ sf agents route --task scoped-edit --json
 ```
 
 Each answer names the tier, the candidate as `provider/runtime/model/effort`, and its source: `shipped` for the grid, `project` for an override in `.saasfoundry.json`, or `auto` for a move the
-adjustment made in this clone (see [Bounded adjustment](#bounded-adjustment)). A shipped entry says whether it is `measured` (a public benchmark with a score and a cost per task), `provisional` (the
-nearest proxy, with no score yet) or a developer decision (a seed chosen against the rule of the grid, not measured yet).
+adjustment made in this clone (see [Bounded adjustment](#bounded-adjustment)). A shipped entry says whether it is `measured` (a public benchmark with a score and a cost per task) or `provisional` (the
+nearest proxy, with no score yet).
 
 A project can change the grid in `modules.harness.routing`: `kinds` moves a task kind to another tier, and `tiers` changes a tier's candidate for one agent. The manifest schema validates both, and an
 invalid override makes the command fail instead of silently using the grid. The full syntax is in [`sf agents`](/cli/sf-agents#delegation-routing-sf-agents-route).
@@ -219,9 +222,12 @@ The grid is a prior. The project's own runs correct it, within bounds, and every
   kind mostly holds; the report shows both versions with their failures. And the failures of a version from before it left do not count when it comes back. A tier that pins a model is not concerned.
   Moving a tier from a pinned model to its family changes nothing: the runs already recorded stay those of that version, and no trial or adoption follows.
 
-The role split above is the shipped grid. The adjustment still works on the results of this clone, so it can try Haiku on a small edit, or Sonnet on a review, within the same share and rules. When a
-release gives a tier another candidate (Sonnet replaced Haiku on the `edit` tier), a move made on the former one stays: `sf agents route` and the report say what that tier ran then and runs now, and
-`sf agents routing reset <kind>` undoes the move.
+The allocation above is the shipped grid. The adjustment still works on the results of this clone, so it can try Haiku on a feature, or Sonnet on a review, within the same share and rules.
+
+A move is a fact about two candidates, the one it left and the one it went to. When a release or the project gives one of those tiers another candidate, the move **lapses**: it is not applied, the
+kind runs on the tier the grid gives it, and what runs there is measured from then on. A later version of the same family at the same effort is the same candidate. `sf agents route`, the report and
+`sf status` say which moves lapsed and why, `promote` leaves them out, and `sf agents routing reset <kind>` clears them. Nothing is rewritten: a worktree of the same clone that still has the former
+tiers keeps applying the move.
 
 A move is local to the clone and never committed. Two commands act on it:
 

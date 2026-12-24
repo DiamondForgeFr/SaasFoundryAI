@@ -40,19 +40,9 @@ export interface RoutingCandidate {
   effort: RoutingEffort
 }
 
-/**
- * What an entry rests on: `measured` carries a score and a cost per task; `provisional` names the nearest proxy and waits for the replay
- * bench; `developer-decision` is a seed the developer chose against the cheapest-within-5-points rule (NFR-AEX-004), that nothing has measured
- * (FR-AEX-020).
- */
-export const EVIDENCE_STATUSES = ['measured', 'provisional', 'developer-decision'] as const
-export type EvidenceStatus = (typeof EVIDENCE_STATUSES)[number]
-
-/** How an entry measured by the replay bench (#934) says so. */
-export const REPLAY_BENCH = 'replay-bench'
-
 export interface RoutingEvidence {
-  status: EvidenceStatus
+  /** `measured` carries a score and a cost per task of the candidate; `provisional` names the nearest proxy and carries no figure. */
+  status: 'measured' | 'provisional'
   source: string
   url: string
   date: string
@@ -65,13 +55,6 @@ export interface RoutingEvidence {
    * runs whichever version the host resolves, so the evidence says which one it speaks for, and claims nothing about a later one.
    */
   measuredOn?: string
-  /** The replay bench measured this entry: the one measurement that justifies a kind leaving the family of its role (FR-AEX-020). */
-  measuredBy?: typeof REPLAY_BENCH
-  /**
-   * The effort of the candidate is provisional: the ticket of the replay bench whose result replaces it (`#934`). It says nothing about the
-   * family, which the entry may have measured.
-   */
-  effortProvisional?: string
 }
 
 export interface RoutingExclusion {
@@ -128,7 +111,6 @@ const SAFE_ID = /^[a-z0-9][a-z0-9._:-]*$/i
 const TIER_ID = /^[a-z][a-z0-9-]*$/
 const DATE = /^\d{4}-\d{2}-\d{2}$/
 const DECIMAL = /^\d+(?:\.\d+)?$/
-const TICKET_REF = /^#\d+$/
 
 function isTaskKind(value: unknown): value is TaskKind {
   return typeof value === 'string' && (TASK_KINDS as readonly string[]).includes(value)
@@ -149,16 +131,11 @@ function candidateIssue(value: unknown, label: string, provider: RoutingProvider
 }
 
 function evidenceIssue(value: unknown, label: string): string | undefined {
-  if (!object(value) || !exactKeys(value, ['status', 'source', 'url', 'date', 'score', 'costPerTaskUsd', 'note'], ['measuredOn', 'measuredBy', 'effortProvisional']))
-    return `${label} must declare status, source, url, date, score, costPerTaskUsd and note (and may declare measuredOn, measuredBy and effortProvisional)`
+  if (!object(value) || !exactKeys(value, ['status', 'source', 'url', 'date', 'score', 'costPerTaskUsd', 'note'], ['measuredOn']))
+    return `${label} must declare status, source, url, date, score, costPerTaskUsd and note (and may declare measuredOn)`
   if (value.measuredOn !== undefined && (value.status !== 'measured' || typeof value.measuredOn !== 'string' || !SAFE_ID.test(value.measuredOn)))
     return `${label}.measuredOn must be the model identifier a measured entry was measured on`
-  if (value.measuredBy !== undefined && (value.measuredBy !== REPLAY_BENCH || value.status !== 'measured' || value.measuredOn === undefined))
-    return `${label}.measuredBy must be ${REPLAY_BENCH}, on a measured entry that names the version it was measured on`
-  if (value.effortProvisional !== undefined && (typeof value.effortProvisional !== 'string' || !TICKET_REF.test(value.effortProvisional)))
-    return `${label}.effortProvisional must name the ticket of the replay bench, as #<number>`
-  if (value.measuredBy !== undefined && value.effortProvisional !== undefined) return `${label}: the replay bench measured the effort too, so it is no longer provisional`
-  if (!(EVIDENCE_STATUSES as readonly unknown[]).includes(value.status)) return `${label}.status must be one of ${EVIDENCE_STATUSES.join(', ')}`
+  if (value.status !== 'measured' && value.status !== 'provisional') return `${label}.status must be measured or provisional`
   if (typeof value.source !== 'string' || !value.source.trim() || typeof value.note !== 'string' || !value.note.trim()) return `${label} needs a source and a note`
   let url: URL
   try {
@@ -172,19 +149,10 @@ function evidenceIssue(value: unknown, label: string): string | undefined {
     if (typeof value.score !== 'number' || !Number.isFinite(value.score) || value.score < 0) return `${label}: a measured entry needs a score`
     if (typeof value.costPerTaskUsd !== 'string' || !DECIMAL.test(value.costPerTaskUsd)) return `${label}: a measured entry needs a decimal costPerTaskUsd`
   } else if (value.score !== null || value.costPerTaskUsd !== null) {
-    // An entry nothing measured never claims a measurement it does not have.
-    return `${label}: a ${value.status} entry has no score and no cost`
+    // A provisional entry never claims a measurement it does not have.
+    return `${label}: a provisional entry has no score and no cost`
   }
   return undefined
-}
-
-/** What a route prints about the evidence of a shipped candidate; the provisional effort is said next to the effort itself. */
-export function describeEvidence(evidence: RoutingEvidence): string {
-  if (evidence.status === 'developer-decision') return `developer decision, not measured: ${evidence.note}`
-  if (evidence.status === 'provisional') return `provisional: ${evidence.note}`
-  const by = evidence.measuredBy ? ' by the replay bench' : ''
-  const on = evidence.measuredOn ? ` on ${evidence.measuredOn}` : ''
-  return `measured${by}${on}: ${evidence.source}, score ${evidence.score}, $${evidence.costPerTaskUsd} per task`
 }
 
 /**

@@ -41,13 +41,13 @@ describe('tier agent rendering (#929)', () => {
       const files = renderTierAgents(['claude-code'])
       expect(files.map((file) => [frontmatter(file.content).model, frontmatter(file.content).effort])).toEqual([
         ['haiku', 'medium'],
-        ['sonnet', 'high'],
-        ['sonnet', 'xhigh'],
+        ['sonnet', 'medium'],
+        ['opus', 'low'],
         ['opus', 'medium'],
         ['opus', 'high'],
-        ['opus', 'xhigh']
+        ['opus', 'high']
       ])
-      expect(frontmatter(files[2].content).description).toContain('SaaSFoundry build tier: the version of the sonnet family that Claude Code resolves, at xhigh effort.')
+      expect(frontmatter(files[2].content).description).toContain('SaaSFoundry build tier: the version of the opus family that Claude Code resolves, at low effort.')
       expect(frontmatter(files[3].content).description).toContain('SaaSFoundry fix tier: the version of the opus family that Claude Code resolves, at medium effort.')
       expect(frontmatter(files[0].content).description).toContain('SaaSFoundry light tier: the version of the haiku family that Claude Code resolves, at medium effort.')
       // The wording does not promise the latest release: Claude Code resolves it (the session's own version when it is of the same family)

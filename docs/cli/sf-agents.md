@@ -309,17 +309,19 @@ decision (`shipped` or `project`) and the evidence behind a shipped entry. A hos
 with the limitation its profile documents (see [the capability block](#the-capability-block-of-a-profile)), never with a bare "no routing".
 
 Every shipped entry cites its evidence. A `measured` entry carries the public benchmark, its date, its score and its cost per task: it is the cheapest candidate within 5 points of the best measured
-score at no more than half its cost, compared within one source. A `provisional` entry names the nearest proxy and has no score: no public benchmark measures that kind with a cost, and the
-maintainers' replay bench replaces it with a measurement. Some kinds also exclude candidates whose scores collapse there, such as Haiku for terminal and CI work.
+score at no more than half its cost, compared within one source. A `provisional` entry names the nearest proxy and has no score and no cost: no public benchmark measures that candidate on that kind
+with a cost. Some kinds also exclude candidates whose scores collapse there, such as Haiku for terminal and CI work.
 
-The Claude Code families of the shipped grid follow the role of the kind (**Opus thinks, Sonnet executes**): `planning` and `review` on `opus`; `scoped-edit`, `multi-file-feature` and `tests` on
-`sonnet`. `bug-fix` and `terminal-ci` stay on `opus`, `exploration` and `prose` on `haiku`, until decided. A `developer-decision` entry is a seed the developer chose against the rule above, with no
-score and no cost: `scoped-edit` on Sonnet, until the replay bench measures it. Every Claude Code effort is provisional: its entry names the ticket of the bench (`effortProvisional`), and the route
-prints it next to the effort, without removing a measured score (`measuredOn`). In the shipped grid, a kind leaves the family of its role only on a measurement of the replay bench, which its entry
-says (`measuredBy`).
+The developer can decide a seed that the rule above would not give, and the note of its entry says why. The Claude Code allocation shipped now rests on
+[CursorBench 4.1](https://cursor.com/cursorbench), read on 2026-12-24, for the kinds it speaks to: features and tests on `opus` at low effort, which scores above Sonnet at xhigh for less, and small
+edits on `sonnet` at medium effort, far above Haiku, which is the developer's choice although it is 7.8 points under the best candidate. CursorBench runs multi-file tasks in Cursor's own harness,
+gives no task count and no margin of error, and says that small differences may not be meaningful. It does not measure terminal work, review, planning, exploration or prose.
+
+The role of a kind names a family: `opus` for `planning` and `review`, `sonnet` for `scoped-edit`, `multi-file-feature` and `tests`. In the shipped grid a kind leaves the family of its role only with
+a `measured` entry of that kind on a version of the family it runs (`measuredOn`), as features and tests do.
 
 ```text
-scoped-edit → edit (shipped) claude-code: sonnet, effort high (provisional, bench #934) — developer decision, not measured: Sonnet goes against the cheapest-within-5-points rule …
+scoped-edit → edit (shipped) claude-code: sonnet, effort medium — measured on claude-sonnet-5-6: CursorBench 4.1 (multi-file tasks), score 51.1, $0.92 per task
 ```
 
 A project overrides the grid in `.saasfoundry.json`:
@@ -425,18 +427,18 @@ The shipped candidates of Claude Code name a **family alias**, `haiku`, `sonnet`
 runs the version of the family that Claude Code resolves, and `sf agents route` prints the alias:
 
 ```text
-multi-file-feature → build (shipped) claude-code: sonnet, effort xhigh (provisional, bench #934) — measured on claude-sonnet-5-5: CursorBench 4.0, score 53.1, $2.81 per task
+multi-file-feature → build (shipped) claude-code: opus, effort low — measured on claude-opus-5-6: CursorBench 4.1 (multi-file tasks), score 58.9, $2.27 per task
 # once a run of a tier that names that alias is in the ledger of the clone, the version it ran is said next to the alias:
-multi-file-feature → build (shipped) claude-code: sonnet (last run on claude-sonnet-5-6), effort xhigh (provisional, bench #934) — measured on claude-sonnet-5-5: …
+multi-file-feature → build (shipped) claude-code: opus (last run on claude-opus-5-6), effort low — measured on claude-opus-5-6: …
 ```
 
 A new release of a family reaches every delegation as soon as the developer's Claude Code resolves the alias to it, with no release of this CLI. Which version that is, is Claude Code's decision and
 not this CLI's: normally the latest one the provider offers, and the session's own version when it is of the same family (see below). The version in the parenthesis is read from the ledger (the last
 run recorded by a hook, of a tier that names the alias, whose host reported a version of the family; a run of a tier the project pinned to a version of the same family says what that pin ran, so it is
 not read), never from the grid: `--json` carries it as the optional `lastVersion` of the route (additive, so `routeVersion` stays 2), and a route says nothing of a version while no run has resolved
-the family. The grid, the tier agents and every instruction the harness writes for Claude Code name no version. The evidence of the grid was **measured on `claude-opus-5-5` and `claude-sonnet-5-5`**:
-each measured entry carries `measuredOn`, and the route says it (`measured on claude-sonnet-5-5`) where it shows the evidence. Nothing in it is a claim about a later version, whose runs the ledger
-measures on their own. Codex and Kimi Code are unchanged: their candidates stay pinned models, and so do their tier agents and the Kimi alias pool.
+the family. The grid, the tier agents and every instruction the harness writes for Claude Code name no version. The evidence of the grid was measured on **exact versions** (5.5 for the entries read in
+October 2026, 5.6 for those read in December): each measured entry carries `measuredOn`, and the route says it (`measured on claude-opus-5-6`) where it shows the evidence. Nothing in it is a claim
+about a later version, whose runs the ledger measures on their own. Codex and Kimi Code are unchanged: their candidates stay pinned models, and so do their tier agents and the Kimi alias pool.
 
 **Which version an alias runs.** This comes from Claude Code's own documentation ([Choose a model](https://code.claude.com/docs/en/sub-agents#choose-a-model) and
 [Model configuration](https://code.claude.com/docs/en/model-config), read on 2026-12-24); it is theirs to change, so read them for the current answer:
@@ -705,7 +707,7 @@ What a delegate says about itself is not believed. The session issues the truth 
 
 ```bash
 sf agents route --task multi-file-feature --provider claude-code --ticket 1035 --complexity complex --nature user-facing --record
-# multi-file-feature → build (shipped) claude-code: sonnet, effort xhigh — … route=0a1b2c3d4e5f60718293
+# multi-file-feature → build (shipped) claude-code: opus, effort low — … route=0a1b2c3d4e5f60718293
 ```
 
 `--record` writes a **route record** in the ledger (the kind, the tier, whether it is a trial, the ticket, the complexity and the nature) and prints its id (`routeId` in `--json`, `routeVersion: 2`).
@@ -929,8 +931,13 @@ ones that say something.
 A **new candidate** (a new model or effort in the grid or in a project tier) is told from a known one by the candidates the adjustment saw the last time it looked at the ladder. One that appears on a
 rung next to the routed tier is tried by itself within the same bounded share, below the routed tier as for any cheaper tier, or **above** it when it is a stronger one, and it is adopted by the same
 expected-cost rule, which then accepts it. A candidate that replaces another **under the same tier name** takes that tier at once: a tier agent runs one candidate, so the previous one cannot stay
-routed. A grid update keeps the measured history of every unchanged candidate and starts a fresh window only for a changed one. A move made before the change stays: when one of its tiers runs another
-candidate now, `sf agents route` and the report say so (`edit ran claude-haiku-5-5/high then and runs sonnet/high now`, `replaced` in their JSON), and `sf agents routing reset <kind>` undoes it.
+routed. A grid update keeps the measured history of every unchanged candidate and starts a fresh window only for a changed one.
+
+**A move lapses when its tiers change.** A move records the candidate of the tier it left and of the tier it went to. When a release or the project gives one of those tiers another candidate, the move
+is not applied: the kind runs on the tier the project or the grid gives it, and what that candidate does is measured from then on. A later version of the same family at the same effort is the same
+candidate. The route says so (`; the move to build of 2026-11-11 lapsed (edit ran claude-haiku-5-5/high then and runs sonnet/medium now; …)`, `lapsed` with its `replaced` tiers in the JSON), the
+report and `sf status` say it too, `promote` skips it, and `sf agents routing reset <kind>` clears it. The local layer is not rewritten, so a worktree of the clone that still has the former tiers
+keeps applying the move.
 
 **The version in use.** For a tier that names a family, the version in use is read from the ledger alone, for each coding agent, family and effort. It is not the version of the latest run, and the
 number of runs it takes to change is a constant of the CLI, not a field of the manifest: it does not depend on `adjust.window`.
@@ -1004,9 +1011,7 @@ delegation, and the report says how many further stops it counted. It also names
 the local moves nobody promoted. `--json` is versioned (`reportVersion: 3`: each tier row gained `currentVersion` and `versions`, each version a `windowSince` (the time its window starts, `null` for
 the first version of a tier), and the ledger totals `versionUnknown`). The expected feature cost of a tier is the one of its version in use, over its window. The evidence of a move, which `promote`
 copies to its log entry, names the exact version, never the family; what `promote` writes to the manifest is a tier name. `sf status` carries one `routing:` line with the grid version and the project
-overrides, the unpromoted moves, the notable holds and the capture state, and a `tierAgents` precondition for the tier agents on disk (see [`sf status`](./sf-status.md#tier-agents)). Under the
-per-kind table, one line names the kinds whose shipped effort waits for the replay bench (`Effort provisional until the replay bench (#934) measures it: …`; `effortProvisional` on the kind in
-`--json`), and a local adjustment whose tiers run another candidate since it was made says so.
+overrides, the unpromoted moves, the notable holds and the capture state, and a `tierAgents` precondition for the tier agents on disk (see [`sf status`](./sf-status.md#tier-agents)).
 
 The report says what it cannot see: the tokens the session spends planning, talking and reviewing are metered by no host hook, so the cost of a ticket is the cost of its delegations. A ticket is
 counted once it has a recorded delegation; the report does not know whether it reached Done, and the time of a ticket needs the transitions to have been recorded in this clone.

@@ -332,17 +332,20 @@ qui disposent de candidats. Un agent de code sans routage est refusé avec la li
 « pas de routage ».
 
 Chaque entrée livrée cite sa preuve. Une entrée `measured` porte le benchmark public, sa date, son score et son coût par tâche : c'est le candidat le moins cher à moins de 5 points du meilleur score
-mesuré pour au plus la moitié de son coût, comparé au sein d'une même source. Une entrée `provisional` nomme l'indicateur le plus proche et n'a pas de score : aucun benchmark public ne mesure ce type
-avec un coût, et le banc de rejeu des mainteneurs la remplace par une mesure. Certains types excluent aussi les candidats dont les scores s'effondrent, comme Haiku pour le terminal et la CI.
+mesuré pour au plus la moitié de son coût, comparé au sein d'une même source. Une entrée `provisional` nomme l'indicateur le plus proche et n'a ni score ni coût : aucun benchmark public ne mesure ce
+candidat sur ce type avec un coût. Certains types excluent aussi les candidats dont les scores s'effondrent, comme Haiku pour le terminal et la CI.
 
-Les familles Claude Code de la grille livrée suivent le rôle du type de tâche (**Opus réfléchit, Sonnet exécute**) : `planning` et `review` sur `opus` ; `scoped-edit`, `multi-file-feature` et `tests`
-sur `sonnet`. `bug-fix` et `terminal-ci` restent sur `opus`, `exploration` et `prose` sur `haiku`, tant que rien n'est décidé. Une entrée `developer-decision` est une graine que le développeur a
-choisie contre la règle ci-dessus, sans score ni coût : `scoped-edit` sur Sonnet, tant que le banc de rejeu ne l'a pas mesuré. Chaque effort Claude Code est provisoire : son entrée nomme le ticket du
-banc (`effortProvisional`), et la route l'affiche à côté de l'effort, sans retirer un score mesuré (`measuredOn`). Dans la grille livrée, un type de tâche ne quitte la famille de son rôle que sur une
-mesure du banc de rejeu, que son entrée déclare (`measuredBy`).
+Le développeur peut choisir une graine que la règle ci-dessus ne donnerait pas, et la note de son entrée dit pourquoi. La répartition Claude Code livrée aujourd'hui repose sur
+[CursorBench 4.1](https://cursor.com/cursorbench), lu le 2026-12-24, pour les types dont il parle : les fonctionnalités et les tests sur `opus` en effort low, qui fait mieux que Sonnet en xhigh pour
+moins cher, et les petites modifications sur `sonnet` en effort medium, loin devant Haiku, ce qui est le choix du développeur bien qu'il soit à 7,8 points sous le meilleur candidat. CursorBench
+exécute des tâches sur plusieurs fichiers dans le harnais de Cursor, ne donne ni nombre de tâches ni marge d'erreur, et dit que de petits écarts peuvent ne rien signifier. Il ne mesure ni le travail
+au terminal, ni la revue, ni la planification, ni l'exploration, ni la prose.
+
+Le rôle d'un type de tâche nomme une famille : `opus` pour `planning` et `review`, `sonnet` pour `scoped-edit`, `multi-file-feature` et `tests`. Dans la grille livrée, un type ne quitte la famille de
+son rôle qu'avec une entrée `measured` de ce type sur une version de la famille qu'il exécute (`measuredOn`), comme les fonctionnalités et les tests.
 
 ```text
-scoped-edit → edit (shipped) claude-code: sonnet, effort high (provisional, bench #934) — developer decision, not measured: Sonnet goes against the cheapest-within-5-points rule …
+scoped-edit → edit (shipped) claude-code: sonnet, effort medium — measured on claude-sonnet-5-6: CursorBench 4.1 (multi-file tasks), score 51.1, $0.92 per task
 ```
 
 Un projet surcharge la grille dans `.saasfoundry.json` :
@@ -450,9 +453,9 @@ Les candidats livrés de Claude Code nomment un **alias de famille**, `haiku`, `
 description dit que le palier fait tourner la version de la famille que Claude Code résout, et `sf agents route` affiche l'alias :
 
 ```text
-multi-file-feature → build (shipped) claude-code: sonnet, effort xhigh (provisional, bench #934) — measured on claude-sonnet-5-5: CursorBench 4.0, score 53.1, $2.81 per task
+multi-file-feature → build (shipped) claude-code: opus, effort low — measured on claude-opus-5-6: CursorBench 4.1 (multi-file tasks), score 58.9, $2.27 per task
 # dès qu'une exécution d'un palier qui nomme cet alias figure dans le registre du clone, la version qu'elle a fait tourner est dite à côté de l'alias :
-multi-file-feature → build (shipped) claude-code: sonnet (last run on claude-sonnet-5-6), effort xhigh (provisional, bench #934) — measured on claude-sonnet-5-5: …
+multi-file-feature → build (shipped) claude-code: opus (last run on claude-opus-5-6), effort low — measured on claude-opus-5-6: …
 ```
 
 Une nouvelle version d'une famille atteint chaque délégation dès que le Claude Code du développeur résout l'alias vers elle, sans release de ce CLI. Quelle version, c'est la décision de Claude Code et
@@ -460,9 +463,9 @@ non de ce CLI : normalement la plus récente que le fournisseur propose, et la v
 dans le registre (la dernière exécution enregistrée par un hook, d'un palier qui nomme l'alias, dont l'hôte a déclaré une version de la famille ; l'exécution d'un palier que le projet a fixé à une
 version de la même famille dit ce que cette fixation a fait tourner, donc elle n'est pas lue), jamais dans la grille : `--json` la porte dans le champ facultatif `lastVersion` de la route (additif,
 donc `routeVersion` reste 2), et une route ne dit rien d'une version tant qu'aucune exécution n'a résolu la famille. La grille, les agents de palier et toute instruction que le harness écrit pour
-Claude Code ne nomment aucune version. Les preuves de la grille ont été **mesurées sur `claude-opus-5-5` et `claude-sonnet-5-5`** : chaque entrée mesurée porte `measuredOn`, et la route le dit
-(`measured on claude-sonnet-5-5`) là où elle montre la preuve. Rien n'y affirme quoi que ce soit d'une version plus récente, dont le registre mesure les exécutions à part. Codex et Kimi Code ne
-changent pas : leurs candidats restent des modèles fixés, comme leurs agents de palier et le pool d'alias Kimi.
+Claude Code ne nomment aucune version. Les preuves de la grille ont été mesurées sur des **versions exactes** (5.5 pour les entrées lues en octobre 2026, 5.6 pour celles lues en décembre) : chaque
+entrée mesurée porte `measuredOn`, et la route le dit (`measured on claude-opus-5-6`) là où elle montre la preuve. Rien n'y affirme quoi que ce soit d'une version plus récente, dont le registre mesure
+les exécutions à part. Codex et Kimi Code ne changent pas : leurs candidats restent des modèles fixés, comme leurs agents de palier et le pool d'alias Kimi.
 
 **Quelle version un alias fait tourner.** Cela vient de la documentation de Claude Code ([Choose a model](https://code.claude.com/docs/en/sub-agents#choose-a-model) et
 [Model configuration](https://code.claude.com/docs/en/model-config), lues le 2026-12-24) ; elle peut changer, lisez-la pour la réponse actuelle :
@@ -758,7 +761,7 @@ Ce qu'un délégué dit de lui-même n'est pas cru. La session émet la vérité
 
 ```bash
 sf agents route --task multi-file-feature --provider claude-code --ticket 1035 --complexity complex --nature user-facing --record
-# multi-file-feature → build (shipped) claude-code: sonnet, effort xhigh — … route=0a1b2c3d4e5f60718293
+# multi-file-feature → build (shipped) claude-code: opus, effort low — … route=0a1b2c3d4e5f60718293
 ```
 
 `--record` écrit dans le registre un **enregistrement de route** (le type, le palier, s'il s'agit d'un essai, le ticket, la complexité et la nature) et affiche son identifiant (`routeId` avec
@@ -999,8 +1002,14 @@ Un **nouveau candidat** (un nouveau modèle ou effort dans la grille ou dans un 
 l'échelle. Celui qui apparaît sur un barreau voisin du palier routé est essayé à part dans la même part bornée, sous le palier routé comme pour tout palier moins cher, ou **au-dessus** quand il est
 plus fort, et il est adopté par la même règle de coût attendu, qui l'accepte alors. Un candidat qui en remplace un autre **sous le même nom de palier** prend ce palier aussitôt : un agent de palier ne
 fait tourner qu'un candidat, donc le précédent ne peut pas rester routé. Une mise à jour de la grille conserve l'historique mesuré de tout candidat inchangé et ne rouvre une fenêtre que pour un
-candidat modifié. Un déplacement fait avant le changement reste : quand un de ses paliers fait tourner un autre candidat, `sf agents route` et le rapport le disent
-(`edit ran claude-haiku-5-5/high then and runs sonnet/high now`, `replaced` dans leur JSON), et `sf agents routing reset <kind>` l'annule.
+candidat modifié.
+
+**Un déplacement devient caduc quand ses paliers changent.** Un déplacement enregistre le candidat du palier qu'il a quitté et de celui qu'il a rejoint. Lorsqu'une release ou le projet donne un autre
+candidat à l'un de ces paliers, le déplacement n'est plus appliqué : le type tourne sur le palier que le projet ou la grille lui donne, et ce que ce candidat fait est mesuré à partir de là. Une
+version plus récente de la même famille au même effort est le même candidat. La route le dit
+(`; the move to build of 2026-11-11 lapsed (edit ran claude-haiku-5-5/high then and runs sonnet/medium now; …)`, `lapsed` avec ses paliers `replaced` dans le JSON), le rapport et `sf status` le disent
+aussi, `promote` le laisse de côté, et `sf agents routing reset <kind>` l'efface. La couche locale n'est pas réécrite : un worktree du clone qui a encore les anciens paliers continue d'appliquer le
+déplacement.
 
 **La version en service.** Pour un palier qui nomme une famille, la version en service se lit dans le registre seul, pour chaque agent de code, famille et effort. Ce n'est pas la version de la
 dernière exécution, et le nombre d'exécutions qu'il faut pour en changer est une constante du CLI, pas un champ du manifeste : il ne dépend pas de `adjust.window`.

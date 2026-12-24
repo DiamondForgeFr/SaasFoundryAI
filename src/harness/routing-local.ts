@@ -4,7 +4,8 @@ import { join } from 'path'
 
 import { withLock } from './delegation-ledger'
 import type { PriceEstimate } from './model-prices'
-import { isRoutingProvider, ROUTING_PROVIDERS, TASK_KINDS, type AutoKinds, type RoutingOverrides, type RoutingProvider, type TaskKind } from './routing-grid'
+import { isRoutingProvider, resolveTierCandidate, ROUTING_PROVIDERS, TASK_KINDS, type AutoKinds, type RoutingOverrides, type RoutingProvider, type TaskKind } from './routing-grid'
+import { candidateId, sameLadderCandidate } from './routing-versions'
 import { renderTierAgents } from './tier-agents'
 import type { HarnessAgent } from '../types'
 
@@ -321,12 +322,37 @@ export async function updateLocalRouting<T>(dir: string, change: (state: LocalRo
   )
 }
 
-/** The automatic moves of one provider, in the shape `resolveRoute` takes. */
-export function autoKindsFor(local: LocalRouting, provider: RoutingProvider): AutoKinds {
+/** A tier a move was made between that runs another candidate now than it did then. */
+export interface ReplacedCandidate {
+  tier: string
+  was: string
+  now: string
+}
+
+/**
+ * A move is a fact about two candidates: the one it left and the one it went to, on the outcomes or the trials of this clone. When a tier of the
+ * move runs another candidate (a grid change, a project change), the move **lapses**: it is not applied, the kind runs on the tier the project or
+ * the grid gives it, and what the candidate there does is measured from then on. A tier that now names the family of the version it pinned runs
+ * the same candidate. Read, never written: the move applies again wherever its tiers run what they ran, as in a worktree of the same clone that
+ * still carries the former grid. Empty for a move that still holds.
+ */
+export function replacedCandidates(entry: LocalAdjustment, provider: RoutingProvider, shared: RoutingOverrides | undefined): ReplacedCandidate[] {
+  return [entry.evidence.from, entry.evidence.to].flatMap((side) => {
+    if (typeof side?.tier !== 'string' || typeof side.candidate !== 'string') return []
+    const current = resolveTierCandidate(side.tier, provider, shared)
+    return current && !sameLadderCandidate(side.candidate, current) ? [{ tier: side.tier, was: side.candidate, now: candidateId(current) }] : []
+  })
+}
+
+/** `edit ran claude-haiku-5-5/high then and runs sonnet/medium now`, for each tier of a lapsed move. */
+export const describeReplaced = (replaced: readonly ReplacedCandidate[]): string => replaced.map((entry) => `${entry.tier} ran ${entry.was} then and runs ${entry.now} now`).join(', ')
+
+/** The automatic moves of one provider that apply, in the shape `resolveRoute` takes: a lapsed move is left out. */
+export function autoKindsFor(local: LocalRouting, provider: RoutingProvider, shared: RoutingOverrides | undefined): AutoKinds {
   const auto: AutoKinds = {}
   for (const kind of TASK_KINDS) {
     const entry = local.kinds[kind]?.[provider]
-    if (entry) auto[kind] = { tier: entry.tier }
+    if (entry && !replacedCandidates(entry, provider, shared).length) auto[kind] = { tier: entry.tier }
   }
   return auto
 }
@@ -354,7 +380,7 @@ export function withLogEntry(state: LocalRouting, entry: LocalLogEntry): LocalRo
  */
 export function staleTierAgentPaths(agents: readonly HarnessAgent[], shared: RoutingOverrides | undefined, local: LocalRouting): string[] {
   const declared = ROUTING_PROVIDERS.filter((candidate) => agents.includes(candidate))
-  const auto = Object.fromEntries(declared.map((provider) => [provider, autoKindsFor(local, provider)]))
+  const auto = Object.fromEntries(declared.map((provider) => [provider, autoKindsFor(local, provider, shared)]))
   if (!Object.values(auto).some((kinds) => Object.keys(kinds).length)) return []
   const committed = new Map(renderTierAgents(declared, shared).map((file) => [file.path, file.content]))
   const effective = new Map(renderTierAgents(declared, shared, auto).map((file) => [file.path, file.content]))

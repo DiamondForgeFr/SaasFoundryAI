@@ -38,8 +38,8 @@ describe('compiled sf agents routing and the adjusted route (#1035)', () => {
           provider: 'claude-code',
           tier: 'build',
           taskKind: 'multi-file-feature',
-          model: 'claude-sonnet-5-5',
-          effort: 'xhigh',
+          model: 'claude-opus-5-5',
+          effort: 'low',
           outcome,
           tokens: { input: 100_000, output: 10_000, cacheRead: 0, cacheWrite: 0 },
           durationMs: 60_000,
@@ -88,7 +88,8 @@ describe('compiled sf agents routing and the adjusted route (#1035)', () => {
       adjustment: { action: 'escalate', from: 'build', rule: '3 failures in the last 10 rated runs (threshold 3 of 10)' }
     })
     const text = sf(['route', '--task', 'multi-file-feature', '--provider', 'claude-code', '--no-trial'])
-    expect(text.stdout).toContain('multi-file-feature → fix (auto) claude-code: opus, effort medium — escalate from build')
+    // The fix tier names the family the seeded runs are of, so the line says the version the last one ran on
+    expect(text.stdout).toContain('multi-file-feature → fix (auto) claude-code: opus (last run on claude-opus-5-5), effort medium — escalate from build')
 
     const promoted = sf(['routing', 'promote', 'multi-file-feature', '--json'])
     expect(promoted.status).toBe(0)
@@ -99,7 +100,7 @@ describe('compiled sf agents routing and the adjusted route (#1035)', () => {
 
   // FR-AEX-018: a version the price table of this CLI does not list is priced as the newest listed one of its family, and everything that shows it says so
   it('prices a version the table does not list as an estimate, in the report, in the log line of the move and in sf status, without editing the ledger', async () => {
-    const unlisted = 'claude-sonnet-5-7'
+    const unlisted = 'claude-opus-5-7'
     const recent = Date.now() - 60 * 60_000
     for (const [index, symbol] of [...'sssssssfff'].entries()) {
       await appendRun(
@@ -110,7 +111,7 @@ describe('compiled sf agents routing and the adjusted route (#1035)', () => {
           tier: 'build',
           taskKind: 'multi-file-feature',
           model: unlisted,
-          effort: 'xhigh',
+          effort: 'low',
           outcome: symbol === 'f' ? 'fail' : 'pass',
           tokens: { input: 100_000, output: 10_000, cacheRead: 0, cacheWrite: 0 },
           durationMs: 60_000,
@@ -124,23 +125,23 @@ describe('compiled sf agents routing and the adjusted route (#1035)', () => {
     expect(JSON.parse(before.split('\n')[0]).cost).toBeNull()
 
     const report = JSON.parse(sf(['routing', 'report', '--json']).stdout)
-    expect(report.costs.estimated).toEqual([{ version: unlisted, pricedAs: 'claude-sonnet-5-6', family: 'sonnet', runs: 10, cost: '3.000000' }])
+    expect(report.costs.estimated).toEqual([{ version: unlisted, pricedAs: 'claude-opus-5-6', family: 'opus', runs: 10, cost: '6.000000' }])
     expect(report.unpricedModels).toEqual([])
     expect(report.kinds[0].tiers[0].cost).toMatchObject({
       priced: 0,
       p95: null,
-      estimated: { priced: 10, p95: '0.300000', versions: [{ model: unlisted, pricedAs: 'claude-sonnet-5-6', family: 'sonnet' }] }
+      estimated: { priced: 10, p95: '0.600000', versions: [{ model: unlisted, pricedAs: 'claude-opus-5-6', family: 'opus' }] }
     })
-    expect(sf(['routing', 'report']).stdout).toContain(`Estimated: ${unlisted} priced as claude-sonnet-5-6 (sonnet), 10 runs, ~$3.`)
+    expect(sf(['routing', 'report']).stdout).toContain(`Estimated: ${unlisted} priced as claude-opus-5-6 (opus), 10 runs, ~$6.`)
 
     const adjusted = sf(['routing', 'adjust'])
     expect(adjusted.status).toBe(0)
     expect(adjusted.stdout).toContain('Escalated multi-file-feature (claude-code): build → fix.')
-    expect(adjusted.stdout).toContain(`estimated price, not a listed one: ${unlisted} priced as claude-sonnet-5-6 (sonnet)`)
-    expect(JSON.parse(await readFile(layer(), 'utf8')).log[0].note).toContain(`${unlisted} priced as claude-sonnet-5-6 (sonnet)`)
+    expect(adjusted.stdout).toContain(`estimated price, not a listed one: ${unlisted} priced as claude-opus-5-6 (opus)`)
+    expect(JSON.parse(await readFile(layer(), 'utf8')).log[0].note).toContain(`${unlisted} priced as claude-opus-5-6 (opus)`)
 
     const statusText = spawnSync(process.execPath, [join(ROOT, 'bin/sf.js'), 'status', '--agent-friendly', '--no-network'], { cwd: project, encoding: 'utf8', env: cleanEnv }).stdout
-    expect(statusText).toContain(`; estimated prices: ${unlisted} priced as claude-sonnet-5-6 (sonnet), 10 runs of the last 7 days`)
+    expect(statusText).toContain(`; estimated prices: ${unlisted} priced as claude-opus-5-6 (opus), 10 runs of the last 7 days`)
 
     // The line is what the hook wrote: the estimate is read, never stored
     expect(await readFile(join(ledgerDir(), 'delegations.jsonl'), 'utf8')).toBe(before)
@@ -161,10 +162,10 @@ describe('compiled sf agents routing and the adjusted route (#1035)', () => {
           provider: 'claude-code',
           routedTier: 'fix',
           source: 'auto',
-          tiers: [{ tier: 'build', runs: 10, successes: 7, failures: 3, successRate: 0.7, cost: { priced: 10, p95: '0.300000' }, durationMs: { p95: 60000 } }]
+          tiers: [{ tier: 'build', runs: 10, successes: 7, failures: 3, successRate: 0.7, cost: { priced: 10, p95: '0.600000' }, durationMs: { p95: 60000 } }]
         }
       ],
-      tickets: { byComplexity: [{ complexity: 'complex', tickets: 1, cost: { median: '3.000000' } }] },
+      tickets: { byComplexity: [{ complexity: 'complex', tickets: 1, cost: { median: '6.000000' } }] },
       localAdjustments: [{ kind: 'multi-file-feature', provider: 'claude-code', tier: 'fix', from: 'build', action: 'escalate' }]
     })
     const text = sf(['routing', 'report']).stdout
@@ -191,7 +192,9 @@ describe('compiled sf agents routing and the adjusted route (#1035)', () => {
     // The tier names a family (#1516): a run counts in the window of the version its host says answered, so the transcript names it, as Claude Code's does.
     // A stop whose transcript says no version is kept and counted in no window (#1517), which is what `missing.jsonl` would have meant here.
     const transcript = join(project, 'tenth.jsonl')
-    await writeFile(transcript, await readFile(join(ROOT, 'src/__tests__/fixtures/delegation-capture/claude-subagent.jsonl'), 'utf8'))
+    const recorded = await readFile(join(ROOT, 'src/__tests__/fixtures/delegation-capture/claude-subagent.jsonl'), 'utf8')
+    // The fixture was recorded on sonnet: the tenth run is one of the family the tier names, the version the nine seeded runs are of
+    await writeFile(transcript, recorded.replaceAll('claude-sonnet-5-5', 'claude-opus-5-5'))
     const payload = JSON.stringify({
       hook_event_name: 'SubagentStop',
       cwd: project,
@@ -209,88 +212,66 @@ describe('compiled sf agents routing and the adjusted route (#1035)', () => {
 
   it('answers the cheaper tier as a bounded trial and marks it, so the session records its outcome', async () => {
     await seed('sssssssss')
-    expect(route()).toMatchObject({ tier: 'edit', trial: true, effectiveTier: 'build', candidate: { model: 'sonnet', effort: 'high' }, routeId: null })
+    expect(route()).toMatchObject({ tier: 'edit', trial: true, effectiveTier: 'build', candidate: { model: 'sonnet', effort: 'medium' }, routeId: null })
     expect(route('--no-trial')).toMatchObject({ tier: 'build', trial: false })
     const text = sf(['route', '--task', 'multi-file-feature', '--provider', 'claude-code'])
     expect(text.stdout).toContain('multi-file-feature → edit (shipped, trial) claude-code')
     expect(text.stdout).toContain('trial of the tier below build')
   })
 
-  // #1520, FR-AEX-020: the route says the effort is provisional and where small edits' Sonnet comes from, and a move made on the Haiku seed stays
-  describe('the shipped allocation: Opus thinks, Sonnet executes (#1520)', () => {
-    const scoped = (...extra: string[]) => sf(['route', '--task', 'scoped-edit', '--provider', 'claude-code', '--no-trial', ...extra])
-
-    it('routes small edits to sonnet as the developer decision, and says the effort waits for the bench', () => {
-      expect(scoped().stdout).toContain(
-        'scoped-edit → edit (shipped) claude-code: sonnet, effort high (provisional, bench #934) — developer decision, not measured: Sonnet goes against the cheapest-within-5-points rule (NFR-AEX-004) until measured.'
-      )
-      expect(JSON.parse(scoped('--json').stdout).routes[0]).toMatchObject({ candidate: { model: 'sonnet', effort: 'high' }, evidence: { status: 'developer-decision', effortProvisional: '#934' } })
-      // A measured family with a provisional effort says both
-      expect(sf(['route', '--task', 'bug-fix', '--provider', 'claude-code']).stdout).toContain('opus, effort medium (provisional, bench #934) — measured on claude-opus-5-5: FrontierCode 1.1 Main')
-      // Another host's effort is not provisional in this sense
-      expect(sf(['route', '--task', 'scoped-edit', '--provider', 'codex']).stdout).not.toContain('bench')
-    })
-
-    it('names the kinds whose effort is provisional under the report table', async () => {
-      await seed('ss')
-      expect(JSON.parse(sf(['routing', 'report', '--json']).stdout).kinds[0]).toMatchObject({ kind: 'multi-file-feature', source: 'shipped', effortProvisional: '#934' })
-      expect(sf(['routing', 'report']).stdout).toContain('Effort provisional until the replay bench (#934) measures it: multi-file-feature (claude-code).')
-    })
-
-    it('keeps a move made while the edit tier ran haiku, and says the failures behind it are of another candidate', async () => {
-      const haiku = { version: 4, agents: ['claude-code'], routing: { tiers: { edit: { 'claude-code': { model: 'haiku', effort: 'high' } } } } }
-      await manifest(haiku)
-      await seed('fff', { taskKind: 'scoped-edit', tier: 'edit', model: 'claude-haiku-5-5', effort: 'high' })
-      expect(sf(['routing', 'adjust']).stdout).toContain('Escalated scoped-edit (claude-code): edit → build.')
-      expect(JSON.parse(scoped('--json').stdout).routes[0].adjustment).not.toHaveProperty('replaced')
-
-      // The grid of this CLI: the edit tier names sonnet
-      await manifest()
-      const moved = JSON.parse(scoped('--json').stdout).routes[0]
-      expect(moved).toMatchObject({
-        tier: 'build',
-        source: 'auto',
-        candidate: { model: 'sonnet', effort: 'xhigh' },
-        adjustment: { replaced: [{ tier: 'edit', was: 'claude-haiku-5-5/high', now: 'sonnet/high' }] }
-      })
-      expect(scoped().stdout).toContain('(edit ran claude-haiku-5-5/high then and runs sonnet/high now; sf agents routing reset scoped-edit undoes the move)')
-      expect(sf(['routing', 'report']).stdout).toContain('Made on other candidates: edit ran claude-haiku-5-5/high then and runs sonnet/high now.')
-      const adjusted = sf(['routing', 'adjust'])
-      expect(adjusted.status).toBe(0)
-      expect(sf(['routing', 'reset', 'scoped-edit']).stdout).toContain('Reset scoped-edit (claude-code): build → edit.')
-      expect(JSON.parse(scoped('--json').stdout).routes[0]).toMatchObject({ tier: 'edit', source: 'shipped', adjustment: null })
-    })
-  })
-
   // #1516, AC-5: the route names the family; the version of the last run of it comes from this clone's ledger alone
   describe('the version the last run of a family resolved to (#1516)', () => {
     it('names the family alone while the clone has no run of it, in the line and in the JSON', () => {
-      expect(route('--no-trial')).toMatchObject({ tier: 'build', candidate: { model: 'sonnet', effort: 'xhigh' } })
+      expect(route('--no-trial')).toMatchObject({ tier: 'build', candidate: { model: 'opus', effort: 'low' } })
       expect(route('--no-trial')).not.toHaveProperty('lastVersion')
       const text = sf(['route', '--task', 'multi-file-feature', '--provider', 'claude-code', '--no-trial']).stdout
-      expect(text).toContain('claude-code: sonnet, effort xhigh')
+      expect(text).toContain('claude-code: opus, effort low')
       // The only version in the line is the one the evidence was measured on (#1516), after the candidate
       const [candidate, evidence] = text.split(' — ')
       expect(candidate).not.toMatch(/claude-(opus|sonnet|haiku)-\d/)
-      expect(evidence).toMatch(/^measured on claude-sonnet-5-5: /)
+      expect(evidence).toMatch(/^measured on claude-opus-5-6: /)
     })
 
     it('adds the version the last run resolved to, and follows a newer one', async () => {
       await seed('ss')
-      expect(route('--no-trial')).toMatchObject({ tier: 'build', candidate: { model: 'sonnet' }, lastVersion: 'claude-sonnet-5-5' })
-      expect(sf(['route', '--task', 'multi-file-feature', '--provider', 'claude-code', '--no-trial']).stdout).toContain('claude-code: sonnet (last run on claude-sonnet-5-5), effort xhigh')
-      await seed('s', { model: 'claude-sonnet-5-6' })
-      expect(route('--no-trial')).toMatchObject({ candidate: { model: 'sonnet' }, lastVersion: 'claude-sonnet-5-6' })
+      expect(route('--no-trial')).toMatchObject({ tier: 'build', candidate: { model: 'opus' }, lastVersion: 'claude-opus-5-5' })
+      expect(sf(['route', '--task', 'multi-file-feature', '--provider', 'claude-code', '--no-trial']).stdout).toContain('claude-code: opus (last run on claude-opus-5-5), effort low')
+      await seed('s', { model: 'claude-opus-5-6' })
+      expect(route('--no-trial')).toMatchObject({ candidate: { model: 'opus' }, lastVersion: 'claude-opus-5-6' })
       // Another family never borrows it
-      expect(JSON.parse(sf(['route', '--task', 'bug-fix', '--provider', 'claude-code', '--json']).stdout).routes[0]).not.toHaveProperty('lastVersion')
+      expect(JSON.parse(sf(['route', '--task', 'scoped-edit', '--provider', 'claude-code', '--json']).stdout).routes[0]).not.toHaveProperty('lastVersion')
     })
 
     it('keeps the version out of the route of a tier the project pinned: that id is the version', async () => {
-      await manifest({ version: 4, agents: ['claude-code'], routing: { tiers: { build: { 'claude-code': { model: 'claude-sonnet-5-5', effort: 'xhigh' } } } } })
+      await manifest({ version: 4, agents: ['claude-code'], routing: { tiers: { build: { 'claude-code': { model: 'claude-opus-5-5', effort: 'low' } } } } })
       await seed('ss')
-      expect(route('--no-trial')).toMatchObject({ tier: 'build', source: 'project', candidate: { model: 'claude-sonnet-5-5' } })
+      expect(route('--no-trial')).toMatchObject({ tier: 'build', source: 'project', candidate: { model: 'claude-opus-5-5' } })
       expect(route('--no-trial')).not.toHaveProperty('lastVersion')
     })
+  })
+
+  // #1520: the clone holds moves recorded against the allocation of before, and one of them left a candidate no tier runs any more
+  it('leaves out a move whose tiers run other candidates now, says so where the route is shown, and clears it with reset', async () => {
+    await seed('sssssssfff')
+    expect(sf(['routing', 'adjust']).status).toBe(0)
+    const written = JSON.parse(await readFile(layer(), 'utf8'))
+    written.kinds['multi-file-feature']['claude-code'].evidence.from.candidate = 'sonnet/xhigh'
+    await writeFile(layer(), JSON.stringify(written))
+
+    const replaced = [{ tier: 'build', was: 'sonnet/xhigh', now: 'opus/low' }]
+    expect(route('--no-trial')).toMatchObject({ tier: 'build', source: 'shipped', adjustment: null, lapsed: { tier: 'fix', replaced } })
+    const text = sf(['route', '--task', 'multi-file-feature', '--provider', 'claude-code', '--no-trial']).stdout
+    expect(text).toContain('multi-file-feature → build (shipped) claude-code: opus')
+    expect(text).toMatch(/; the move to fix of \d{4}-\d{2}-\d{2} lapsed \(build ran sonnet\/xhigh then and runs opus\/low now; sf agents routing reset multi-file-feature clears it\)\n$/)
+    expect(JSON.parse(sf(['routing', 'report', '--json']).stdout).localAdjustments).toMatchObject([{ kind: 'multi-file-feature', tier: 'fix', lapsed: replaced }])
+    expect(sf(['routing', 'report']).stdout).toContain('Lapsed, not applied: build ran sonnet/xhigh then and runs opus/low now.')
+    const statusText = spawnSync(process.execPath, [join(ROOT, 'bin/sf.js'), 'status', '--agent-friendly', '--no-network'], { cwd: project, encoding: 'utf8', env: cleanEnv }).stdout
+    expect(statusText).toContain('shipped grid and shared overrides, no local adjustment; 1 lapsed, its tiers run other candidates now (multi-file-feature → fix for claude-code')
+
+    const promoted = JSON.parse(sf(['routing', 'promote', 'multi-file-feature', '--json']).stdout)
+    expect(promoted).toMatchObject({ promoted: [], manifestChanged: false, skipped: [{ kind: 'multi-file-feature', reason: expect.stringContaining('lapsed') }] })
+    expect(sf(['routing', 'reset', 'multi-file-feature']).status).toBe(0)
+    expect(route('--no-trial')).not.toHaveProperty('lapsed')
   })
 
   describe('a route record, which the delegate echoes (Examine findings 4 and 12)', () => {
@@ -298,8 +279,7 @@ describe('compiled sf agents routing and the adjusted route (#1035)', () => {
       await seed('sssssssss')
       const first = sf(['route', '--task', 'multi-file-feature', '--provider', 'claude-code', '--ticket', '1035', '--complexity', 'complex', '--nature', 'user-facing', '--record'])
       expect(first.status).toBe(0)
-      // `last run on` comes from the seeded runs of the build tier: the alias is the same, so the trial of edit shares it
-      expect(first.stdout).toMatch(/multi-file-feature → edit \(shipped, trial\) claude-code: sonnet \(last run on claude-sonnet-5-5\), effort high — .* route=[0-9a-f]{20}\n$/)
+      expect(first.stdout).toMatch(/multi-file-feature → edit \(shipped, trial\) claude-code: sonnet, effort medium — .* route=[0-9a-f]{20}\n$/)
       // The reservation is held: the next ask, before the first delegation is recorded, is the routed tier
       const second = JSON.parse(sf(['route', '--task', 'multi-file-feature', '--provider', 'claude-code', '--record', '--json']).stdout)
       expect(second).toMatchObject({ routeVersion: 2, routes: [{ tier: 'build', trial: false, routeId: expect.stringMatching(/^[0-9a-f]{20}$/), expiresAt: expect.any(String) }] })
