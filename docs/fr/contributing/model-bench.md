@@ -10,7 +10,8 @@ Chaque run confie à un modèle un ticket de ce dépôt, dans une copie du code 
 tests que le vrai correctif a livrés, que le modèle n'a jamais vus. Une tâche est **réussie** quand :
 
 - les tests notés passent (et au moins autant de tests ont tourné que dans le run du correctif : un spec qui n'exécute aucun test ne prouve rien) ;
-- le modèle est resté dans les fichiers que concerne le ticket ;
+- le modèle est resté dans les fichiers que concerne le ticket (la documentation et les tests qu'il a écrits en dehors sont du **travail en plus** et ne le font jamais échouer, voir
+  [Travail en plus et règle du périmètre](#travail-en-plus-et-regle-du-perimetre)) ;
 - les copies miroirs d'un fichier (un script de skill existe en trois exemplaires dans ce dépôt) concordent ;
 - il n'a introduit aucune erreur de type dans un fichier qu'il a modifié. Le lint est enregistré et jamais exigé.
 
@@ -423,6 +424,32 @@ presse-papiers, `launchctl submit` ne confie aucune tâche à launchd**, et une 
 outil système). Chaque sonde d'une sortie est associée à un témoin lancé **hors** du profil : si la sortie n'est pas ouverte sur cette machine, la sonde est sautée et le dit, car un refus que rien
 n'aurait pu démentir ne prouve rien. La tâche que `launchctl submit` aurait créée est cherchée par le fichier qu'elle écrit, puis supprimée. Le banc ne démarre pas si une sonde n'est pas conforme.
 
+### Travail en plus et règle du périmètre
+
+La vérification du périmètre fait échouer un run qui a modifié un fichier hors des fichiers que concerne sa tâche. Lue strictement, elle retournait contre le modèle une habitude de mainteneur soigneux
+: un changement de comportement s'accompagne de la documentation de la commande (`docs/cli/*.md` et son jumeau français sous `docs/fr/cli/`) et parfois d'un script de test
+(`tests/docker/update-previous-release.ts`), et le prompt dit seulement « ne change que ce dont le ticket a besoin ». Opus 5.6 a échoué quatre de ses cinq premiers runs des tâches difficiles (#1445 et
+#1152, banc `20261224T130018-13d5`) alors que ses tests notés passaient à chaque fois, et la seule vérification en échec était le périmètre : il avait mis à jour la documentation. Un modèle qui fait
+davantage du travail demandé ne doit pas échouer pour cela. La règle, **la même pour tous les candidats et toutes les tâches** (`tests/bench/regrade.ts`) :
+
+- Une modification de la **documentation** (`docs/**`, tout fichier Markdown hors instructions d'agent et skills) ou d'un **test** (un spec, tout ce qui est sous `src/__tests__/` ou `tests/`, un
+  fichier `*.spec.*` ou `*.test.*`) hors des fichiers que concerne la tâche est du **travail en plus**. Elle n'est jamais reportée dans l'arbre noté et jamais exécutée (la notation n'a jamais reporté
+  rien de ce qui est hors périmètre, et les specs notés sont ceux du correctif), et elle **ne fait pas échouer le run**. Le rapport la liste (« Extra work and the scope rule »).
+- Une modification de **tout autre fichier** hors du périmètre fait toujours échouer le run : du code source, de la configuration (`package.json`, `jest.config.*`, `tsconfig*.json`, les fichiers
+  d'ESLint et de Prettier, `.github/`, `.husky/`), une instruction (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `*.instructions.md`), un skill (`SKILL.md`, un dossier `skills/` ou `rules/`, `.claude/`,
+  `.agents/`, `.codex/`), une dépendance, et tout ce qui est sous `scaffolds/`, dont les gabarits sont livrés par chaque projet généré (un README ou un test de gabarit fait aussi partie du produit).
+  La configuration du site de documentation (`docs/.vitepress/`) est de la configuration, pas une page. Un lien, ou un fichier que la notation a refusé de reporter, le fait échouer aussi.
+- Un run passe d'échec à réussite seulement quand le périmètre était la seule chose qui le faisait échouer : **toutes les autres vérifications exigées ont réussi** (les tests notés, les miroirs, le
+  contrôle de types ; le lint reste indicatif, comme avant). Une réussite reste une réussite et tout autre échec reste un échec.
+
+La règle est appliquée **quand un rapport est fait**, à la note que chaque registre a enregistrée (`changedFiles`, `outOfScope`, `notCarried` et les vérifications), et **le registre n'est jamais
+réécrit** : `report` lit les bancs et ne les écrit jamais, et la notation elle-même n'a pas changé. Le rapport garde le verdict du registre à côté de celui qu'il compte : la cellule de « Task by task
+» dit `pass (regraded; the ledger says FAIL)`, « Extra work and the scope rule » nomme **chaque run que la règle a changé** avec son identifiant, le banc dont il vient, son travail en plus et le
+verdict d'origine, et les Limites disent combien de runs ont changé de verdict. Un tableau par candidat compte les runs qui ont mis à jour la documentation et ceux qui ont écrit un spec ou modifié un
+test, parce que le travail en plus fait partie de ce qu'un candidat a dépensé et explique une partie de son coût par tâche réussie. Un rapport fait à partir des bancs de la première calibration
+applique la même règle et ne change aucun verdict : de leurs cinq bancs, un seul run a échoué le périmètre (#914, un run que la fusion écarte, qui avait modifié `src/index.ts`, un fichier source), et
+la règle le laisse en échec.
+
 ### Le verdict ne peut pas être écrit par le code qu'il teste
 
 Les tests notés exécutent le code du modèle, qui peut donc essayer de dire « tout a passé ». Un verdict lu dans un fichier que le code testé peut écrire, ou dans un code de sortie qu'il peut changer,
@@ -487,15 +514,16 @@ Un run du modèle, et une commande notée, reçoivent une liste blanche et rien 
 `.bench/<id du run>/report.md` contient un tableau par candidat (tentatives, réussis, taux de réussite avec son intervalle de Wilson à 95 %, estimation dépensée au total (« Spent in all »), la dépense
 des runs **écartés** dans une colonne à part (« Set aside »), **coût par tâche réussie**, coût par tentative, temps réel par tâche réussie et run médian), le même par type de tâche, une ligne par
 tâche, les runs que la notation a signalés **à lire à la main** (section « To read by hand »), **le diff de chaque run réussi** (section « Every pass, to read by hand »), **les notes et le diff de
-chaque run raté** (section « Every fail, to read before it counts against a model »), les runs non faits et pourquoi, les runs interrompus par une limite, les runs qui ne se sont pas terminés (un run
-`edit-refused` parmi eux) et, pour un rapport fusionné, comment chaque banc s'est terminé (chaque raison d'arrêt), les runs **écartés** (« Runs set aside ») avec leurs raisons, les cellules rejouées
-après un refus d'écriture (« Cells replayed after a refused write ») et la commande qui rejoue ce qui manque. Le **coût par tâche réussie** divise l'argent des runs **mesurés** par les réussites, sur
-la même base que les propositions ; ce que les runs écartés ont coûté est dans « Spent in all » et dans sa colonne, et dans aucun des deux autres, et un run `edit-refused` est traité de même, dans un
-banc seul comme dans une fusion. Une proposition compare les candidats **qui ont tenté ce type de tâche** sur les tâches que chacun d'eux a tentées ; un candidat qui n'a jamais tourné est nommé et
-laissé de côté, et quand aucune tâche n'a été tentée par tous les candidats, ou seulement certaines, la raison de la proposition le dit (« Not like for like », « Compared on the N of M task(s)… »). Ce
-qu'un registre contient et qu'un modèle a choisi (une raison, un chemin qu'il a demandé) est imprimé sur une ligne, un chemin dans un bloc de code, pour qu'il ne puisse pas écrire une section de son
-cru dans le rapport. `ledger.jsonl` a une ligne par run planifié et `transcripts/` le flux expurgé de chacun. Tout est sous `.bench/`, ignoré par git, et ne doit jamais être commité. Le registre à vie
-et le verrou n'y sont pas : ils sont dans `SF_BENCH_HOME`, sur l'ordinateur.
+chaque run raté** (section « Every fail, to read before it counts against a model »), le **travail en plus** de chaque candidat et les runs que la règle du périmètre a changés (section « Extra work
+and the scope rule »), les runs non faits et pourquoi, les runs interrompus par une limite, les runs qui ne se sont pas terminés (un run `edit-refused` parmi eux) et, pour un rapport fusionné, comment
+chaque banc s'est terminé (chaque raison d'arrêt), les runs **écartés** (« Runs set aside ») avec leurs raisons, les cellules rejouées après un refus d'écriture (« Cells replayed after a refused write
+») et la commande qui rejoue ce qui manque. Le **coût par tâche réussie** divise l'argent des runs **mesurés** par les réussites, sur la même base que les propositions ; ce que les runs écartés ont
+coûté est dans « Spent in all » et dans sa colonne, et dans aucun des deux autres, et un run `edit-refused` est traité de même, dans un banc seul comme dans une fusion. Une proposition compare les
+candidats **qui ont tenté ce type de tâche** sur les tâches que chacun d'eux a tentées ; un candidat qui n'a jamais tourné est nommé et laissé de côté, et quand aucune tâche n'a été tentée par tous
+les candidats, ou seulement certaines, la raison de la proposition le dit (« Not like for like », « Compared on the N of M task(s)… »). Ce qu'un registre contient et qu'un modèle a choisi (une raison,
+un chemin qu'il a demandé) est imprimé sur une ligne, un chemin dans un bloc de code, pour qu'il ne puisse pas écrire une section de son cru dans le rapport. `ledger.jsonl` a une ligne par run
+planifié et `transcripts/` le flux expurgé de chacun. Tout est sous `.bench/`, ignoré par git, et ne doit jamais être commité. Le registre à vie et le verrou n'y sont pas : ils sont dans
+`SF_BENCH_HOME`, sur l'ordinateur.
 
 `proposals.json` contient, par type de tâche, le candidat que la règle de la grille (NFR-AEX-004) retiendrait : le moins cher à moins de cinq points du meilleur taux de réussite, pour au plus la
 moitié de son coût par tâche réussie, avec le choix actuel de la grille à côté, les lignes de preuve, la taille d'échantillon et une confiance `low` sous huit tâches **ou quand le corpus ne sépare pas
@@ -524,6 +552,10 @@ laquelle aucun catalogue ne donne de famille (et tout modèle Codex ou Kimi Code
   pas font échouer une solution correcte et ne disent rien du modèle. #914 a fait échouer un candidat sur un fichier que le prompt ne disait pas hors périmètre. #920 a fait échouer un candidat qui
   lisait comme du JSON ce que le vrai `gh` imprime pour `gh issue view --json state`, parce que le substitut de ses tests répond le mot nu `OPEN` ou `CLOSED` et que le prompt ne le disait pas. Une
   telle cellule ne mesure pas le modèle : le prompt de la tâche est révisé (`promptRevision`), la fusion écarte les anciens runs de cette tâche, et la cellule est rejouée.
+- **La règle du périmètre a été changée après avoir vu des runs.** Opus 5.6 a échoué quatre de ses cinq premiers runs des tâches difficiles sur de la documentation et un script de test que le prompt
+  n'excluait jamais, et la règle de « Travail en plus et règle du périmètre » a été écrite après les avoir vus, pour corriger cet échec. Elle s'applique à **tous les candidats et toutes les tâches**,
+  ceux de la première calibration compris, et elle est appliquée quand un rapport est fait : **le registre n'est jamais réécrit**, et le rapport nomme chaque run qu'elle a changé avec les deux
+  verdicts. Une règle écrite après les runs qu'elle juge peut se tromper dans un sens que personne n'a vérifié : lisez la liste des runs changés, et les diffs des réussites, avant de croire un taux.
 - **Les tâches de construction et l'effet de l'effort ne sont mesurés que par une poignée de tâches.** Le corpus contient des modifications ciblées, des corrections de bug et deux fonctionnalités sur
   plusieurs fichiers ; un candidat a un seul niveau d'effort, sauf si le plan nomme le même modèle à plusieurs. Les tests ne sont pas mesurés. Il ne dit rien de la planification, de la revue, des
   longues fonctionnalités, d'autres dépôts, ni du niveau d'effort à choisir pour un modèle : le rapport met côte à côte les efforts d'un modèle et laisse le choix à une personne.
