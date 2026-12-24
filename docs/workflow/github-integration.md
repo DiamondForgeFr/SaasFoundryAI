@@ -43,7 +43,7 @@ GitHub operations are implemented by `.claude/skills/sf-tool-github-projects/git
 
 | Command                                                | Purpose                                                             |
 | ------------------------------------------------------ | ------------------------------------------------------------------- |
-| `create-ticket <kind> <title> [body]`                  | Create a top-level ticket in Backlog, typed and complexity-labelled |
+| `create-ticket <kind> <title> [--body-file <file>]`    | Create a top-level ticket in Backlog, typed and complexity-labelled |
 | `create-subtask <parent> <title> [body]`               | Create an issue and attach it as a native sub-issue                 |
 | `create-epic <title> [body]`                           | Create an Epic in Backlog                                           |
 | `status <ticket>`                                      | Read its Projects V2 status                                         |
@@ -72,10 +72,11 @@ page, or carries `--bypass-srs <reason>`; the exempt kinds are `tools.srs.ticket
 milestone a child inherits from its parent. The adapter then writes the board and nothing else: it does not read the SRS, so a board other than GitHub Projects gets the same rules without copying
 them.
 
-`github-projects-cli.sh create-ticket | create-subtask | create-epic`, run directly, creates nothing: it exits `2` and prints the `workflow-cli.sh` command to run. The environment that
-`workflow-cli.sh` sets for that one call (`SF_WORKFLOW_ROUTED`) is no secret and no security boundary; it tells a script that the rules ran, and the guard hook refuses an agent that sets it, like a
-bypass variable. A `workflow-cli.sh` or `ticket-rules.sh` that cannot be read, or a manifest the rules cannot read, exits `2` and creates nothing: a guard that cannot read its input is never skipped.
-Closing a ticket (`update-status … Done`) and reopening it on any other status stay in the adapter.
+`github-projects-cli.sh create-ticket | create-subtask | create-epic`, run directly, creates nothing: it exits `2` and prints the `workflow-cli.sh` command to run (in a project that holds only this
+tool skill, it says to install the workflow skill with `sf update`). The environment that `workflow-cli.sh` sets for that one call (`SF_WORKFLOW_ROUTED`) is no secret and no security boundary; it
+tells a script that the rules ran, and the guard hook refuses an agent that sets it, like a bypass variable, in the forms it reads (a script file that sets it is out of its reach). A `workflow-cli.sh`
+or `ticket-rules.sh` that cannot be read, or a manifest the rules cannot read, exits `2` and creates nothing: a guard that cannot read its input is never skipped. Closing a ticket
+(`update-status … Done`) and reopening it on any other status stay in the adapter.
 
 The four pull request commands in this table (`create-pr`, `draft-pr`, `ready-pr` and `local-ci-gate`) are the code host's, not the board's: they run through `github-pr-cli.sh`, and
 `github-projects-cli.sh` only forwards to it. See the section "Pull request commands: the code host, not the board" below.

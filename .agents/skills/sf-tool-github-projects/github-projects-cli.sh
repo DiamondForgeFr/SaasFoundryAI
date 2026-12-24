@@ -41,8 +41,11 @@ fi
 # The workflow skill sits next to this tool skill; a project that runs this CLI without it gets the
 # file's name only.
 ESCAPE_HATCHES_DOC="the workflow skill's escape-hatches.md"
-# The entry point of the creation commands (#1543), named by the refusal of a creation that did not come through it
-WORKFLOW_CLI=".claude/skills/sf-workflow/workflow-cli.sh"
+# The entry point of the creation commands (#1543), named by the refusal of a creation that did not come through it: the
+# workflow script that sits next to this tool skill, in whichever skills folder this copy is (.claude/skills, .agents/skills).
+# A project that holds this tool skill alone has no such script: WORKFLOW_CLI stays empty, and the refusal says to install the
+# workflow skill instead of naming a path that does not exist.
+WORKFLOW_CLI=""
 _sf_tool_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd || true)"
 if [[ -n "$_sf_tool_dir" && -f "${_sf_tool_dir}/../sf-workflow/escape-hatches.md" ]]; then
   ESCAPE_HATCHES_DOC="$(cd "${_sf_tool_dir}/../sf-workflow" && pwd -P)/escape-hatches.md"
@@ -484,8 +487,10 @@ SRS_EXEMPT_KIND="" INHERITED_MILESTONE=""
 
 # require_routed_creation <command> [argument...]: a creation that did not come through workflow-cli.sh skipped the rules, so it is
 # refused (exit 2) and names the command to run. The marker is no secret and no security boundary: it tells a caller who mistook
-# this script for the entry point where the entry point is, and a guard hook refuses an agent call that sets it. A routed call
-# leaves what the rules decided in SRS_EXEMPT_KIND and INHERITED_MILESTONE.
+# this script for the entry point where the entry point is, and a guard hook refuses an agent call that sets it, in the forms it
+# reads (an assignment, `printf -v`, `read`, a wrapper such as `env` or `script`). A script file that sets it, or a variable built
+# at run time, is out of its reach: the marker stops a mistake, not a determined caller. A routed call leaves what the rules
+# decided in SRS_EXEMPT_KIND and INHERITED_MILESTONE.
 require_routed_creation() {
   local command=$1
   shift
@@ -495,6 +500,11 @@ require_routed_creation() {
     return 0
   fi
   echo -e "${ERR_RED}✗ ${command} is not run on the board script: the rules of ticket creation (rule 8, what a ticket cannot be, the milestone of a child) are applied by workflow-cli.sh, which then calls this script. Nothing was created.${ERR_NC}" >&2
+  if [ -z "$WORKFLOW_CLI" ]; then
+    # This tool skill stands alone: the script it names is not there, so the way out is to install the skill that holds it
+    echo "  The workflow skill is not installed next to this tool skill (no sf-workflow folder with workflow-cli.sh): it holds the entry point of the creation commands. Install it with \`sf update\`, which deposits the workflow skill of the project, then run: workflow-cli.sh ${command} …" >&2
+    exit 2
+  fi
   printf '  Run: %s %s' "$WORKFLOW_CLI" "$command" >&2
   [ "$#" -eq 0 ] || printf ' %q' "$@" >&2
   printf '\n' >&2
@@ -805,6 +815,10 @@ cmd_create_epic() {
   # The arguments and rule 8 (an Epic is never an exempt kind) were checked by workflow-cli.sh (ticket-rules.sh)
   while [ $# -gt 0 ]; do
     case "$1" in
+      --bypass-srs=*)
+        BYPASS_SRS_REASON="${1#--bypass-srs=}"
+        shift
+        ;;
       --bypass-srs)
         BYPASS_SRS_REASON="${2:-}"
         shift 2 2>/dev/null || shift
@@ -878,6 +892,10 @@ cmd_create_ticket() {
         ;;
       --internal)
         INTERNAL=1
+        shift
+        ;;
+      --bypass-srs=*)
+        BYPASS_SRS_REASON="${1#--bypass-srs=}"
         shift
         ;;
       --body-file | --complexity | --nature | --milestone | --bypass-srs | --drafting)

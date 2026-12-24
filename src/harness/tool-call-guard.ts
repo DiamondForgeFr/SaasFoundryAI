@@ -299,9 +299,14 @@ const SCRIPTS = new Set(['workflow-cli.sh', 'github-projects-cli.sh', 'github-pr
 /** `NAME=value`, and `NAME+=value`, which a shell takes for an assignment as well (it sets the variable when it was not set). */
 const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*\+?=/
 const BYPASS_ASSIGNMENT = /^SF_WORKFLOW_BYPASS_([A-Za-z0-9_]*)\+?=/
+const BYPASS_NAME = /^SF_WORKFLOW_BYPASS_([A-Za-z0-9_]*)$/
 /** The reason recorded next to a bypass switches nothing off. */
 const isBypassAssignment = (word: string): boolean => {
   const match = BYPASS_ASSIGNMENT.exec(word)
+  return match !== null && match[1] !== 'REASON'
+}
+const isBypassName = (name: string): boolean => {
+  const match = BYPASS_NAME.exec(name)
   return match !== null && match[1] !== 'REASON'
 }
 /**
@@ -357,8 +362,11 @@ function programOf(words: string[]): { program: string; args: string[] } | undef
   const { rest } = splitPrefix(words)
   let index = 0
   while (index < rest.length && WRAPPERS.has(basename(rest[index]))) {
+    const typescript = basename(rest[index]) === 'script'
     index++
     while (index < rest.length && (rest[index].startsWith('-') || ASSIGNMENT.test(rest[index]) || WRAPPER_NUMBER.test(rest[index]))) index++
+    // `script [options] file command…` names the file of its typescript before the command (`script -q /dev/null npm test`)
+    if (typescript && index < rest.length) index++
   }
   return index < rest.length ? { program: basename(rest[index]), args: rest.slice(index + 1) } : undefined
 }
@@ -377,8 +385,18 @@ function nestedScripts(command: SimpleCommand, depth = 0): string[] {
   // a shell alias given to git on the line (`git -c alias.x='!git push -f origin x' x`) is a script git runs when the alias is called: it is read whether it is or not
   if (GIT_PROGRAM.test(program)) return (gitCall(command)?.config ?? []).flatMap((entry) => /^alias\.[^=]*=!(.*)$/is.exec(entry)?.[1] ?? [])
   if (WRAPPERS.has(program)) {
+    // `script -c '<command line>' file` (util-linux) runs its line in a shell, as `bash -c` does
+    if (program === 'script') {
+      const flag = rest.findIndex((word, index) => index > 0 && /^(--command|-[A-Za-z]*c)$/.test(word))
+      if (flag >= 0 && rest[flag + 1] !== undefined) return [rest[flag + 1]]
+      const joined = rest.find((word) => word.startsWith('--command='))
+      if (joined !== undefined) return [joined.slice('--command='.length)]
+    }
     for (let k = 1; k < Math.min(rest.length, 9); k++) {
-      if (SHELLS.has(basename(rest[k])) || rest[k] === 'eval') return nestedScripts({ words: rest.slice(k), bodies: command.bodies }, depth + 1)
+      if (SHELLS.has(basename(rest[k])) || rest[k] === 'eval' || basename(rest[k]) === 'script') {
+        const inner = nestedScripts({ words: rest.slice(k), bodies: command.bodies }, depth + 1)
+        if (inner.length > 0 || SHELLS.has(basename(rest[k])) || rest[k] === 'eval') return inner
+      }
     }
   }
   return []
@@ -534,10 +552,50 @@ function assignmentWords(command: SimpleCommand): string[] {
   return ASSIGNING.has(program) || WRAPPERS.has(program) ? [...assignments, ...rest.slice(1)] : assignments
 }
 
-/** R1: a `SF_WORKFLOW_BYPASS_<X>=…` assignment in front of a command, in `export`/`declare`/`env`, or on its own. */
+/** Options of `read` that take the next word, or the rest of their cluster, as their value. */
+const READ_VALUE_OPTIONS = 'dinNptu'
+
+/**
+ * The variables that `printf -v NAME` and `read NAME…` (`read -a NAME`) set: a builtin sets a variable without writing `NAME=value`, and one `export NAME`
+ * later it reaches the script as `NAME=value` would. A name is read the way the shell reads it: an element of an array (`NAME[0]`) is the array's name.
+ */
+function builtinTargets(command: SimpleCommand): string[] {
+  const found = programOf(command.words)
+  if (!found || (found.program !== 'printf' && found.program !== 'read')) return []
+  const targets: string[] = []
+  const { args } = found
+  for (let i = 0; i < args.length; i++) {
+    const word = args[i]
+    if (found.program === 'printf') {
+      // `printf [-v NAME] format arguments…`: the one option there is comes before the format
+      if (word === '-v') targets.push(args[i + 1] ?? '')
+      else if (word.startsWith('-v')) targets.push(word.slice(2))
+      if (!word.startsWith('-') || word === '--' || word.startsWith('-v')) break
+      continue
+    }
+    if (word === '--') {
+      targets.push(...args.slice(i + 1))
+      break
+    }
+    if (word.startsWith('-') && word.length > 1) {
+      for (let c = 1; c < word.length; c++) {
+        const option = word[c]
+        if (option !== 'a' && !READ_VALUE_OPTIONS.includes(option)) continue
+        const value = word.slice(c + 1) || args[++i] || ''
+        if (option === 'a') targets.push(value)
+        break
+      }
+    } else targets.push(word)
+  }
+  return targets.map((name) => name.replace(/\[.*$/s, ''))
+}
+
+/** R1: a `SF_WORKFLOW_BYPASS_<X>=…` assignment in front of a command, in `export`/`declare`/`env`, or on its own; `printf -v` and `read` into one. */
 function bypassVariable(command: SimpleCommand): Finding | undefined {
   const word = assignmentWords(command).find(isBypassAssignment)
-  return word === undefined ? undefined : { rule: 'bypass-variable', detail: word.slice(0, word.indexOf('=')).replace(/\+$/, '') }
+  if (word !== undefined) return { rule: 'bypass-variable', detail: word.slice(0, word.indexOf('=')).replace(/\+$/, '') }
+  const name = builtinTargets(command).find(isBypassName)
+  return name === undefined ? undefined : { rule: 'bypass-variable', detail: name }
 }
 
 /**
@@ -547,7 +605,8 @@ function bypassVariable(command: SimpleCommand): Finding | undefined {
  * to a delegated agent, and the reason points to the entry point.
  */
 function routingMarker(command: SimpleCommand): Finding | undefined {
-  return assignmentWords(command).some((word) => ROUTING_ASSIGNMENT.test(word)) ? { rule: 'routing-marker', detail: ROUTING_MARKER } : undefined
+  const set = assignmentWords(command).some((word) => ROUTING_ASSIGNMENT.test(word)) || builtinTargets(command).includes(ROUTING_MARKER)
+  return set ? { rule: 'routing-marker', detail: ROUTING_MARKER } : undefined
 }
 
 /** R2: `--skip-local-ci` given to one of the workflow scripts. */

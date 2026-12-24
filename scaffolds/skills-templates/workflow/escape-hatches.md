@@ -85,7 +85,7 @@ A `PreToolUse` hook runs before each Bash call (and each PowerShell call on Clau
 | A bypass variable | A `SF_WORKFLOW_BYPASS_<X>=…` assignment in front of a command, in `export`, `declare -x`, `env`, `bash -c '…'` or `eval`. The reason variable alone and the name as an argument are allowed |
 | The local CI skip | `--skip-local-ci` given to `workflow-cli.sh` or `github-projects-cli.sh`                                                                                                                    |
 | A nature label    | `nature:internal` or `nature:bundled-pr` put on a ticket with `gh issue edit` or `gh api`. Removing `nature:user-facing`, and reading labels, are allowed                                   |
-| The creation mark | A `SF_WORKFLOW_ROUTED=…` assignment, in the same places as a bypass variable: it is how `workflow-cli.sh` tells the board script that the creation rules ran, and nobody else sets it       |
+| The creation mark | A `SF_WORKFLOW_ROUTED=…` assignment, in the same places as a bypass variable (a script file is not read): `workflow-cli.sh` sets it for the board script, nobody else does                  |
 
 and, only for a **delegated agent** (an `agent_id` in the tool event, or a working directory, `cd` or `git -C` under `.claude/worktrees/` or `.codex/worktrees/`):
 

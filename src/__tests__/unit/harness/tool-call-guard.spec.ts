@@ -97,7 +97,28 @@ describe('evaluateToolCall', () => {
       ['the UI mockup hatch, exported', 'export SF_WORKFLOW_BYPASS_UI_MOCKUP_GUARD=1'],
       ['the UI mockup hatch behind env', `env SF_WORKFLOW_BYPASS_UI_MOCKUP_GUARD=1 ${WORKFLOW} update-status 1305 "Human testing"`],
       ['the UI mockup hatch in bash -c', `bash -c 'SF_WORKFLOW_BYPASS_UI_MOCKUP_GUARD=1 ${WORKFLOW} update-status 1305 "In review"'`],
-      ['the UI mockup hatch, quoted', `SF_WORKFLOW_BYPASS_UI_MOCKUP_GUARD="1" ${BOARD} update-status 1305 "In review"`]
+      ['the UI mockup hatch, quoted', `SF_WORKFLOW_BYPASS_UI_MOCKUP_GUARD="1" ${BOARD} update-status 1305 "In review"`],
+      // #1543 — the wrappers a hatch can hide behind: a terminal recorder, a watcher, an architecture selector
+      ['script, as macOS takes it', `script -q /dev/null env SF_WORKFLOW_BYPASS_NATURE_GUARD=1 ${WORKFLOW} update-status 1 Done`],
+      ['script -c, as util-linux takes it', `script -qc 'SF_WORKFLOW_BYPASS_NATURE_GUARD=1 ${WORKFLOW} update-status 1 Done' /dev/null`],
+      ['script -c with env in its command line', `script -qc "env SF_WORKFLOW_BYPASS_NATURE_GUARD=1 ${WORKFLOW} update-status 1 Done" /dev/null`],
+      ['script --command=', `script --command='SF_WORKFLOW_BYPASS_NATURE_GUARD=1 prog' /dev/null`],
+      ['script behind env', `env FOO=1 script -qc 'SF_WORKFLOW_BYPASS_NATURE_GUARD=1 prog' /dev/null`],
+      ['watch', `watch -n 5 env SF_WORKFLOW_BYPASS_NATURE_GUARD=1 ${WORKFLOW} update-status 1 Done`],
+      ['watch with a command line', `watch -n 5 'SF_WORKFLOW_BYPASS_NATURE_GUARD=1 prog'`],
+      ['arch', `arch -arm64 env SF_WORKFLOW_BYPASS_NATURE_GUARD=1 ${WORKFLOW} update-status 1 Done`],
+      ['arch -e', 'arch -e SF_WORKFLOW_BYPASS_NATURE_GUARD=1 prog'],
+      // #1543 — a builtin sets a variable without writing NAME=value, and one `export NAME` later it reaches the script
+      ['printf -v', 'printf -v SF_WORKFLOW_BYPASS_PUSHED_GUARD 1'],
+      ['printf -v with the name glued to the option', 'printf -vSF_WORKFLOW_BYPASS_PUSHED_GUARD 1'],
+      ['printf -v of an array element', "printf -v 'SF_WORKFLOW_BYPASS_PUSHED_GUARD[0]' 1"],
+      ['printf -v behind builtin', 'builtin printf -v SF_WORKFLOW_BYPASS_PUSHED_GUARD 1'],
+      ['printf -v in a bash -c', `bash -c 'printf -v SF_WORKFLOW_BYPASS_PUSHED_GUARD 1; export SF_WORKFLOW_BYPASS_PUSHED_GUARD'`],
+      ['read', 'read SF_WORKFLOW_BYPASS_PUSHED_GUARD <<< 1'],
+      ['read -r', 'read -r SF_WORKFLOW_BYPASS_PUSHED_GUARD <<< 1'],
+      ['read with a prompt and two names', 'read -r -p "go: " first SF_WORKFLOW_BYPASS_PUSHED_GUARD <<< "a 1"'],
+      ['read -a, which names an array', 'read -ra SF_WORKFLOW_BYPASS_PUSHED_GUARD <<< 1'],
+      ['read after --', 'read -r -- SF_WORKFLOW_BYPASS_PUSHED_GUARD <<< 1']
     ])('refuses %s', (_name, command) => {
       expect(rule(call(command))).toBe('bypass-variable')
       expect(rule(delegated(command))).toBe('bypass-variable')
@@ -122,7 +143,20 @@ describe('evaluateToolCall', () => {
       ['creating a ui ticket', `${BOARD} create-ticket story "Redesign the login" --ui --complexity medium`],
       ['creating a ui subtask', `${WORKFLOW} create-subtask 1304 "Settings page" --ui`],
       ['recording a mockup validation', `${WORKFLOW} record-ui-validation 1305 --mockup docs/mockups/login.html --approved-by "Ada" --date 2026-11-23`],
-      ['recording supplied visuals', `${WORKFLOW} record-ui-validation 1305 --supplied "their mockup"`]
+      ['recording supplied visuals', `${WORKFLOW} record-ui-validation 1305 --supplied "their mockup"`],
+      // #1543 — the builtins and the wrappers are read for the variable they set, not for the name they mention
+      ['printf -v into the reason, which switches nothing off', 'printf -v SF_WORKFLOW_BYPASS_REASON x'],
+      ['read into the reason', 'read -r SF_WORKFLOW_BYPASS_REASON <<< x'],
+      ['printf -v into an ordinary variable', 'printf -v line "%s" SF_WORKFLOW_BYPASS_NATURE_GUARD'],
+      ['printf with the name in its format', 'printf "%s\\n" SF_WORKFLOW_BYPASS_NATURE_GUARD'],
+      ['read with the name as its prompt', 'read -r -p SF_WORKFLOW_BYPASS_NATURE_GUARD line <<< x'],
+      ['read into an ordinary variable', 'read -r line <<< SF_WORKFLOW_BYPASS_NATURE_GUARD'],
+      ['read -d with the name as its delimiter', 'read -r -d SF_WORKFLOW_BYPASS_NATURE_GUARD line'],
+      ['echo of a read', 'echo read SF_WORKFLOW_BYPASS_NATURE_GUARD'],
+      ['script recording an ordinary command', `script -q /dev/null npm run build`],
+      ['script -c recording an ordinary command', `script -qc 'npm run build' /dev/null`],
+      ['watch of an ordinary command', 'watch -n 5 git status'],
+      ['arch of an ordinary command', 'arch -arm64 npm run build']
     ])('allows %s', (_name, command) => {
       expect(rule(call(command))).toBeUndefined()
       expect(rule(delegated(command))).toBeUndefined()
@@ -237,7 +271,18 @@ describe('evaluateToolCall', () => {
       ['a here-string fed to bash', `bash <<< "SF_WORKFLOW_ROUTED=create-ticket ${BOARD} ${CREATE}"`],
       ['a queued command', `sf ci queue run --ticket 1543 -- env SF_WORKFLOW_ROUTED=create-ticket ${BOARD} ${CREATE}`],
       ['a queued prefix assignment', `sf ci queue run --ticket 1543 -- SF_WORKFLOW_ROUTED=create-ticket ${BOARD} ${CREATE}`],
-      ['npx', 'npx env SF_WORKFLOW_ROUTED=create-ticket prog']
+      ['npx', 'npx env SF_WORKFLOW_ROUTED=create-ticket prog'],
+      // the wrappers a hatch can hide behind, and the builtins that set a variable without writing NAME=value
+      ['script, as macOS takes it', `script -q /dev/null env SF_WORKFLOW_ROUTED=create-ticket ${BOARD} ${CREATE}`],
+      ['script -c, as util-linux takes it', `script -qc 'SF_WORKFLOW_ROUTED=create-ticket ${BOARD} ${CREATE}' /dev/null`],
+      ['script -c with env in its command line', `script -qc "env SF_WORKFLOW_ROUTED=create-ticket ${BOARD} ${CREATE}" /dev/null`],
+      ['watch', `watch -n 5 env SF_WORKFLOW_ROUTED=create-ticket ${BOARD} ${CREATE}`],
+      ['arch', `arch -arm64 env SF_WORKFLOW_ROUTED=create-ticket ${BOARD} ${CREATE}`],
+      ['printf -v', 'printf -v SF_WORKFLOW_ROUTED create-ticket'],
+      ['printf -v behind command', 'command printf -v SF_WORKFLOW_ROUTED create-ticket'],
+      ['read', 'read SF_WORKFLOW_ROUTED <<< create-ticket'],
+      ['read -r with another name first', 'read -r first SF_WORKFLOW_ROUTED <<< "a create-ticket"'],
+      ['read -a', 'read -ra SF_WORKFLOW_ROUTED <<< create-ticket']
     ])('refuses %s', (_name, command) => {
       expect(rule(call(command))).toBe('routing-marker')
       expect(rule(delegated(command))).toBe('routing-marker')
@@ -256,7 +301,11 @@ describe('evaluateToolCall', () => {
       ['the entry point, which is the way', `${WORKFLOW} ${CREATE}`],
       ['the entry point through bash', `bash ${WORKFLOW} create-subtask 1543 "Wire the export"`],
       ['the entry point for an epic', `${WORKFLOW} create-epic "Exports - v1" --bypass-srs meta`],
-      ['the board script alone, which refuses it itself', `${BOARD} ${CREATE}`]
+      ['the board script alone, which refuses it itself', `${BOARD} ${CREATE}`],
+      ['printf -v into another variable of the same family', 'printf -v SF_WORKFLOW_ROUTED_BY x'],
+      ['read into another variable', 'read -r line <<< SF_WORKFLOW_ROUTED'],
+      ['the entry point behind watch', `watch -n 5 ${WORKFLOW} ${CREATE}`],
+      ['the entry point behind script', `script -q /dev/null ${WORKFLOW} ${CREATE}`]
     ])('allows %s', (_name, command) => {
       expect(rule(call(command))).toBeUndefined()
       expect(rule(delegated(command))).toBeUndefined()
@@ -307,7 +356,11 @@ describe('evaluateToolCall', () => {
       ['in a bash -c', (command: string) => `bash -c '${command}'`],
       ['in an eval', (command: string) => `eval "${command}"`],
       ['queued', (command: string) => `sf ci queue run --ticket 1543 -- ${command}`],
-      ['queued behind npx', (command: string) => `npx saasfoundryai ci queue run -- ${command}`]
+      ['queued behind npx', (command: string) => `npx saasfoundryai ci queue run -- ${command}`],
+      ['behind watch', (command: string) => `watch -n 5 ${command}`],
+      ['behind arch', (command: string) => `arch -arm64 ${command}`],
+      ['behind script', (command: string) => `script -q /dev/null ${command}`],
+      ['in a script -c', (command: string) => `script -qc '${command}' /dev/null`]
     ] as const
 
     describe.each(SCRIPT_PATHS)('%s', (_path, script) => {
@@ -329,7 +382,21 @@ describe('evaluateToolCall', () => {
       // The marker goes in front of the whole call, which the shell hands down to every child (a wrapper or an interpreter gets it in its environment), and,
       // where the wrapper runs a command line of its own, in front of the script inside it
       it.each(WRAPS)('refuses the routing marker, %s, to the session and to a delegated agent', (wrapName, wrap) => {
-        const insideACommandLine = ['alone', 'behind env', 'behind timeout', 'behind nice', 'behind sudo', 'in a bash -c', 'in an eval', 'queued', 'queued behind npx'].includes(wrapName)
+        const insideACommandLine = [
+          'alone',
+          'behind env',
+          'behind timeout',
+          'behind nice',
+          'behind sudo',
+          'in a bash -c',
+          'in an eval',
+          'queued',
+          'queued behind npx',
+          'behind watch',
+          'behind arch',
+          'behind script',
+          'in a script -c'
+        ].includes(wrapName)
         for (const command of ['create-ticket task "T"', 'create-subtask 1543 "T"', 'create-epic "T"']) {
           const marker = `SF_WORKFLOW_ROUTED=${command.split(' ')[0]}`
           const forms = [`${marker} ${wrap(`${script} ${command}`)}`, ...(insideACommandLine ? [wrap(`${marker} ${script} ${command}`)] : [])]

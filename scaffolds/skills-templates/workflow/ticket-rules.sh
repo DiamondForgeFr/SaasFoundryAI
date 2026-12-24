@@ -7,7 +7,9 @@
 # board item, the type, the milestone); what decides whether the ticket may be created, and in which shape, is here, so that the
 # rules are the workflow's and one adapter or another cannot lose them. They moved here, word for word, from the GitHub Projects
 # adapter, which refuses a creation that did not come through this script (the marker SF_WORKFLOW_ROUTED, set by workflow-cli.sh; it
-# is a convenience for a caller who mistook the adapter for the entry point, not a security boundary).
+# is a convenience for a caller who mistook the adapter for the entry point, not a security boundary). The guard hook refuses an
+# agent call that sets it in the forms it reads (an assignment, `printf -v`, `read`, behind `env`, `script` and the like); a script
+# file that sets it is out of its reach.
 #
 # What it holds:
 #   - rule 8, the SRS ticket gate: on a project with tools.srs.backend set, a ticket that carries a product requirement (a story, an
@@ -35,6 +37,12 @@ if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
 fi
 
 TICKET_SRS_BACKEND="" TICKET_SRS_EXEMPT_KIND="" TICKET_INHERITED_MILESTONE=""
+
+# The skills folder this copy sits in, from the project root: .claude/skills for Claude Code, .agents/skills for Codex and Kimi. The
+# refusals name the files of the workflow skill and of the SRS skill, which are next to this one wherever the copy is.
+TICKET_SKILLS_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." 2>/dev/null && pwd -P) || TICKET_SKILLS_DIR=""
+TICKET_SKILLS_DIR="${TICKET_SKILLS_DIR#"$(pwd -P)"/}"
+[ -n "$TICKET_SKILLS_DIR" ] || TICKET_SKILLS_DIR=".claude/skills"
 
 # ───────────────────────────────────────────────────────────────────────────
 # Rule 8
@@ -84,7 +92,7 @@ srs_gate_refusal_tail() {
   echo "  A bug is type issue or --complexity bug; an internal task is a task with --internal." >&2
   echo "  A ticket that drafts or amends the SRS is a task with --drafting <new|update>: it needs no SRS page." >&2
   developer_hatch_line "--bypass-srs <reason>"
-  echo "  See .claude/skills/sf-workflow/SKILL.md → Critical rule 8." >&2
+  echo "  See ${TICKET_SKILLS_DIR}/sf-workflow/SKILL.md → Critical rule 8." >&2
 }
 
 # ───────────────────────────────────────────────────────────────────────────
@@ -133,10 +141,14 @@ check_marker_options() {
 # A child joins its parent's milestone: one created during release work used to be invisible to that release. --milestone picks
 # another, and then nothing is asked. Best effort, as it always was: an adapter that does not declare the capability, or a parent
 # it cannot read, leaves the child without a milestone and says nothing. The adapter assigns it after the child exists and is linked.
+#
+# The parent is read here, once: `#42` names the same ticket as `42` (the adapter links a child either way), so a single leading `#`
+# is dropped and nothing else is touched. A key that is not a number (another tool's) goes to the adapter as it was written.
 inherit_parent_milestone() {
+  local parent=${1#\#}
   TICKET_INHERITED_MILESTONE=""
   adapter_declares "${WORKFLOW_TOOL:-}" milestone || return 0
-  TICKET_INHERITED_MILESTONE=$(route_to_tool "$WORKFLOW_TOOL" milestone of "$1" 2>/dev/null) || TICKET_INHERITED_MILESTONE=""
+  TICKET_INHERITED_MILESTONE=$(route_to_tool "$WORKFLOW_TOOL" milestone of "$parent" 2>/dev/null) || TICKET_INHERITED_MILESTONE=""
 }
 
 # ───────────────────────────────────────────────────────────────────────────
@@ -245,7 +257,7 @@ rules_create_subtask() {
   if [ -z "$DRAFTING_LABEL" ] && srs_gate_refuses "$SRS_KIND" "$BYPASS_SRS_REASON"; then
     echo -e "${ERR_RED}✗ Rule 8: this project has SRS enabled (tools.srs.backend=${TICKET_SRS_BACKEND}).${ERR_NC}" >&2
     echo "  Feature subtasks must be spawned from a drafted SRS page via:" >&2
-    echo "    .claude/skills/sf-srs/scripts/srs-cli.sh spawn --ticket <parent> --epic <page-url>" >&2
+    echo "    ${TICKET_SKILLS_DIR}/sf-srs/scripts/srs-cli.sh spawn --ticket <parent> --epic <page-url>" >&2
     srs_gate_refusal_tail "$SRS_KIND"
     exit 2
   fi
@@ -264,6 +276,14 @@ rules_create_epic() {
 
   while [ $# -gt 0 ]; do
     case "$1" in
+      --bypass-srs=*)
+        BYPASS_SRS_REASON="${1#--bypass-srs=}"
+        if [ -z "$BYPASS_SRS_REASON" ]; then
+          echo -e "${ERR_RED}Error: --bypass-srs= requires a reason${ERR_NC}" >&2
+          exit 1
+        fi
+        shift
+        ;;
       --bypass-srs)
         if [ -z "${2:-}" ]; then
           echo -e "${ERR_RED}Error: --bypass-srs requires a reason${ERR_NC}" >&2
@@ -312,6 +332,14 @@ rules_create_ticket() {
         ;;
       --internal)
         INTERNAL=1
+        shift
+        ;;
+      --bypass-srs=*)
+        BYPASS_SRS_REASON="${1#--bypass-srs=}"
+        if [ -z "$BYPASS_SRS_REASON" ]; then
+          echo -e "${ERR_RED}Error: --bypass-srs= requires a reason${ERR_NC}" >&2
+          exit 1
+        fi
         shift
         ;;
       --body-file | --complexity | --nature | --milestone | --bypass-srs | --drafting)

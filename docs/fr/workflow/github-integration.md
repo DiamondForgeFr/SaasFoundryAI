@@ -33,7 +33,7 @@ Toutes les interactions passent par `.claude/skills/sf-tool-github-projects/gith
 
 | Commande                                                  | Rôle                                                                                  |
 | --------------------------------------------------------- | ------------------------------------------------------------------------------------- |
-| `create-ticket <type> <titre> [corps]`                    | Créer un ticket de premier niveau dans Backlog, typé et étiqueté en complexité        |
+| `create-ticket <type> <titre> [--body-file <fichier>]`    | Créer un ticket de premier niveau dans Backlog, typé et étiqueté en complexité        |
 | `create-subtask <parent> <titre> [corps]`                 | Créer une sous-issue et établir sa relation native avec le parent                     |
 | `create-epic <titre> [corps]`                             | Créer un Epic dans Backlog                                                            |
 | `status <ticket>`                                         | Lire le statut Projects V2                                                            |
@@ -62,10 +62,11 @@ d'un type non exempté vient d'une page SRS rédigée, ou porte `--bypass-srs <r
 `--internal` et une nature sont confrontés entre eux) et la milestone qu'un enfant hérite de son parent. L'adaptateur écrit ensuite le board et rien d'autre : il ne lit pas le SRS, donc un board autre
 que GitHub Projects reçoit les mêmes règles sans les recopier.
 
-`github-projects-cli.sh create-ticket | create-subtask | create-epic`, lancé directement, ne crée rien : il sort en code `2` et affiche la commande `workflow-cli.sh` à lancer. L'environnement que
-`workflow-cli.sh` pose pour cet appel (`SF_WORKFLOW_ROUTED`) n'est pas un secret ni une frontière de sécurité ; il dit à un script que les règles ont tourné, et le hook de garde refuse un agent qui le
-pose, comme une variable de contournement. Un `workflow-cli.sh` ou un `ticket-rules.sh` illisible, ou un manifeste que les règles ne savent pas lire, sort en code `2` et ne crée rien : un garde-fou
-qui ne peut pas lire son entrée n'est jamais ignoré. La fermeture d'un ticket (`update-status … Done`) et sa réouverture sur tout autre statut restent dans l'adaptateur.
+`github-projects-cli.sh create-ticket | create-subtask | create-epic`, lancé directement, ne crée rien : il sort en code `2` et affiche la commande `workflow-cli.sh` à lancer (dans un projet qui n'a
+que ce skill d'outil, il dit d'installer le skill du workflow avec `sf update`). L'environnement que `workflow-cli.sh` pose pour cet appel (`SF_WORKFLOW_ROUTED`) n'est pas un secret ni une frontière
+de sécurité ; il dit à un script que les règles ont tourné, et le hook de garde refuse un agent qui le pose, comme une variable de contournement, dans les formes qu'il lit (un fichier de script qui la
+pose lui échappe). Un `workflow-cli.sh` ou un `ticket-rules.sh` illisible, ou un manifeste que les règles ne savent pas lire, sort en code `2` et ne crée rien : un garde-fou qui ne peut pas lire son
+entrée n'est jamais ignoré. La fermeture d'un ticket (`update-status … Done`) et sa réouverture sur tout autre statut restent dans l'adaptateur.
 
 Les quatre commandes de pull request de ce tableau (`create-pr`, `draft-pr`, `ready-pr` et `local-ci-gate`) sont celles de l'hébergeur du code, pas du board : elles passent par `github-pr-cli.sh`, et
 `github-projects-cli.sh` ne fait que lui transmettre l'appel. Voir plus bas la section « Commandes de pull request : l'hébergeur du code, pas le board ».

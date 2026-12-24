@@ -335,6 +335,34 @@ describe('updateCommand — harness deposits refresh (FLOW 1b)', () => {
       expect(merged.status).toBe(0)
       expect(await created(log)).toBe(true)
     })
+
+    // A project that holds the board skill and no workflow skill: the board script cannot name a workflow-cli.sh that is not there. It says to install the
+    // workflow skill with `sf update`, and this is the check that the command it names does it.
+    it('tells a project with the board skill alone to run `sf update`, which deposits the workflow skill, and then the creation goes through', async () => {
+      const { hashes, manifest } = await previousRelease()
+      for (const gone of ['.claude/skills/sf-workflow', '.agents/skills/sf-workflow']) {
+        await rm(join(projectDir, gone), { recursive: true, force: true })
+        for (const path of Object.keys(hashes)) if (path.startsWith(`${gone}/`)) delete hashes[path]
+      }
+      await writeManifest(manifest)
+      const { log, env } = await withGh()
+
+      const alone = runScript(BOARD, ['create-epic', 'Exports - v1'], env)
+      expect(alone.status).toBe(2)
+      expect(alone.stderr).toContain('The workflow skill is not installed next to this tool skill')
+      expect(alone.stderr).toContain('Install it with `sf update`')
+      expect(alone.stderr).not.toContain('Run: ')
+      expect(existsSync(join(projectDir, WORKFLOW_SCRIPT))).toBe(false)
+
+      await updateCommand({ nonInteractive: true })
+
+      for (const deposited of [WORKFLOW_SCRIPT, RULES, SHARED(WORKFLOW_SCRIPT), SHARED(RULES)]) {
+        expect({ deposited, exists: existsSync(join(projectDir, deposited)) }).toEqual({ deposited, exists: true })
+      }
+      const ran = runScript(WORKFLOW_SCRIPT, ['create-epic', 'Exports - v1'], env)
+      expect(ran.status).toBe(0)
+      expect(await created(log)).toBe(true)
+    })
   })
 
   it('gives a harness without an agents list its Claude Code tier agents, and leaves its other instruction files alone (#929)', async () => {

@@ -46,6 +46,11 @@ describe('the PreToolUse guard hook of .claude/settings.json, run through sh -c'
     // #1543 — the marker by which the workflow script tells the board script that the rules of a ticket creation ran: the whole hook line, filter and Node
     ['the routing marker of a ticket creation', 'SF_WORKFLOW_ROUTED=create-ticket .claude/skills/sf-tool-github-projects/github-projects-cli.sh create-ticket task T', 'SF_WORKFLOW_ROUTED'],
     ['the routing marker, exported', 'export SF_WORKFLOW_ROUTED=create-epic', 'SF_WORKFLOW_ROUTED'],
+    ['the routing marker, set by printf -v', 'printf -v SF_WORKFLOW_ROUTED create-ticket', 'SF_WORKFLOW_ROUTED'],
+    ['the routing marker, set by read', 'read -r SF_WORKFLOW_ROUTED <<< create-ticket', 'SF_WORKFLOW_ROUTED'],
+    ['the routing marker, behind script', 'script -q /dev/null env SF_WORKFLOW_ROUTED=create-epic .claude/skills/sf-tool-github-projects/github-projects-cli.sh create-epic T', 'SF_WORKFLOW_ROUTED'],
+    ['a bypass variable, behind watch', 'watch -n 5 env SF_WORKFLOW_BYPASS_NATURE_GUARD=1 prog', 'SF_WORKFLOW_BYPASS_NATURE_GUARD'],
+    ['a bypass variable, behind arch', 'arch -arm64 env SF_WORKFLOW_BYPASS_NATURE_GUARD=1 prog', 'SF_WORKFLOW_BYPASS_NATURE_GUARD'],
     [
       'the routing marker, written with a quote inside',
       "env SF_WORKFLOW_ROUT''ED=create-subtask .claude/skills/sf-tool-github-projects/github-projects-cli.sh create-subtask 1 T",

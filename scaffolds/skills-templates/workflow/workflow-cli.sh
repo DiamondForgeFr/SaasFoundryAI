@@ -205,7 +205,8 @@ route_to_pr_cli() {
 # routed to the adapter, which keeps the board writes. The adapter creates nothing for a call that did not come through here:
 # it asks for SF_WORKFLOW_ROUTED, set below for the adapter alone, and names this script when it is missing. The marker is a
 # convenience for the caller who mistook the adapter for the entry point, not a security boundary: an agent that sets it is refused
-# by the guard hook.
+# by the guard hook, in the forms the hook reads (an assignment, `printf -v`, `read`, behind `env`, `script` and the like). A script
+# file that sets it is out of the hook's reach.
 TICKET_RULES="$SKILL_DIR/ticket-rules.sh"
 
 # Load the rules, or refuse (exit 2): a creation whose rules cannot be read is never let through.
