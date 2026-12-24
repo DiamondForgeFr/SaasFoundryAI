@@ -144,12 +144,12 @@ neither a day nor an instant with its zone, a `--limit` outside 1 to 500, or no 
 `sf security ticket` (#1523) files a shared blocker once, through the ticket tool, and it exits `0` for every answer it gives: a ticket `created` or `reused` (or that it `would-create` or
 `would-reuse` with `--dry-run`), and a check that is `not-shared`, whatever its reason. It exits `2` when it says no on purpose, and creates nothing: `unsupported` (the project has no ticket tool, its
 adapter is not installed, declares no contract or one it cannot read, or does not declare the capability `find-or-create` or a ticket command the flow sends, and the answer names what is missing and
-lists the advisories to file by hand) and `refused` (the search of the open tickets did not reach the end of the list, an advisory has an id that is not an advisory id, there are more advisories than
-a ticket holds, the ticket to reuse is full or holds more than one generated block, the ticket of the account the command runs as is one the repository does not believe, the rules of ticket creation
-of the project refuse a bug, or the milestone being prepared could not be read; the message says when a ticket was written before the rule applied). It exits `1` when it cannot be used (no
-`.saasfoundry.json`, a `--pr` that is not the number of a pull request, a `--check` that is empty or longer than 500 characters, with `{ "securityTicketVersion": 1, "error": "<what is wrong>" }` under
-`--json`) and when a call to the ticket tool failed (`failed`: the search, the creation, or a write), the answer then saying which ticket was created or written before it, or that a ticket may exist.
-The remediation of a `2` is in the answer (`reason`, `missing`, `message`), never an escape hatch: the command applies none.
+lists the advisories to file by hand) and `refused` (a search of the list of issues did not reach its end, an advisory has an id that is not an advisory id, there are more advisories than a ticket
+holds, the ticket to reuse is full, a ticket holds the marker of an advisory and not one generated block the command can read, the account the command runs as cannot be told or its ticket is one the
+repository does not believe, the rules of ticket creation of the project refuse a bug, or the milestone being prepared could not be read; the message says when a ticket was written before the rule
+applied). It exits `1` when it cannot be used (no `.saasfoundry.json`, a `--pr` that is not the number of a pull request, a `--check` that is empty or longer than 500 characters, with
+`{ "securityTicketVersion": 1, "error": "<what is wrong>" }` under `--json`) and when a call to the ticket tool failed (`failed`: the search, the creation, or a write), the answer then saying which
+ticket was created or written before it, or that a ticket may exist. The remediation of a `2` is in the answer (`reason`, `missing`, `message`), never an escape hatch: the command applies none.
 
 ## Rules for new CLIs
 

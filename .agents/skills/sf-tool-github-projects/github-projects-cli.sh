@@ -2146,7 +2146,7 @@ cmd_edit_ticket() {
 
 # ───────────────────────────────────────────────────────────────────────────
 # Commands: find-tickets, close-duplicate — the capability "find-or-create" (#1523)
-#   find-tickets (--contains <text> [--since <ISO-8601 UTC>] [--state open|closed|all] | --ticket <n>)
+#   find-tickets (--contains <text> [--since <ISO-8601 UTC>] [--state open|closed|all] | --ticket <n> [--with-edits])
 #   close-duplicate <ticket> --of <ticket> [--comment <text>]
 # `sf security ticket` files one ticket per shared blocker: it looks for the ticket that already lists an advisory
 # (a marker line in its body) before it creates one, and closes the one it created if a concurrent run created an
@@ -2196,6 +2196,13 @@ FIND_TICKETS_MAX_KEPT=500
 FIND_TICKETS_MAX_IGNORED=50
 # The permission of an author is read for at most this many authors, once each.
 FIND_TICKETS_MAX_AUTHORS=20
+# The folder of the run in progress, removed when the command ends (see the trap in cmd_find_tickets).
+FIND_TICKETS_TMP=""
+# The saves of the body of a ticket the forge recorded, newest first, as the contract reads them: the time of the save, who
+# made it, and what the forge recorded of it. A failed call, or an answer that holds none of this, is `null`.
+FIND_TICKETS_EDITS_QUERY='query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { issue(number: $number) { userContentEdits(first: 20) { nodes { createdAt editor { login } diff } } } } }'
+FIND_TICKETS_EDITS_JQ="${FIND_TICKETS_LOGIN_JQ}"'(.data.repository.issue.userContentEdits.nodes // null)
+  | if . == null then null else [ .[] | { at: .createdAt, editor: ((.editor.login // null) | login), diff: ((.diff // "") | tostring | .[:2000]) } ] end'
 
 # The account the command runs as, or nothing when the forge does not say: a token of a GitHub App has no account.
 find_tickets_viewer() {
@@ -2207,9 +2214,10 @@ find_tickets_viewer() {
 }
 
 # What the repository lets each author do, as a JSON object {login: permission}, read once per author for the first
-# FIND_TICKETS_MAX_AUTHORS authors of the tickets on the standard input. An association is no proof of write access (a
-# member of an organization, or a collaborator, may only read): the permission is. An author whose permission cannot be
-# read is left out, and the run goes by the association.
+# FIND_TICKETS_MAX_AUTHORS authors of the tickets of the file. An association is no proof of write access (a member of an
+# organization, or a collaborator, may only read): the permission is. An owner is not looked up: an owner can write. An
+# author whose permission cannot be read is left out, and the run goes by the association (an owner stands, a member or a
+# collaborator is not enough to write on).
 find_tickets_permissions() {
   local repo=$1 tickets_file=$2 login permission perms="{}"
   while IFS= read -r login; do
@@ -2218,15 +2226,19 @@ find_tickets_permissions() {
     if [[ "$permission" =~ ^(admin|maintain|write|triage|read|none)$ ]]; then
       perms=$(jq -c --arg login "$login" --arg permission "$permission" '. + {($login): $permission}' <<<"$perms")
     fi
-  done < <(jq -r --argjson max "$FIND_TICKETS_MAX_AUTHORS" '[.tickets[] | .author // empty | select(test("^[A-Za-z0-9][A-Za-z0-9-]{0,38}$"))] | unique | .[:$max] | .[]' "$tickets_file")
+  done < <(jq -r --argjson max "$FIND_TICKETS_MAX_AUTHORS" '[.tickets[] | select(((.authorAssociation // "") | ascii_upcase) != "OWNER") | .author // empty | select(test("^[A-Za-z0-9][A-Za-z0-9-]{0,38}$"))] | unique | .[:$max] | .[]' "$tickets_file")
   printf '%s' "$perms"
 }
 
 cmd_find_tickets() {
-  local usage="Usage: $0 find-tickets (--contains <text> [--since <YYYY-MM-DDTHH:MM:SSZ>] [--state open|closed|all] | --ticket <number>)"
-  local needle="" since="" ticket="" has_needle=0 state="" has_state=0
+  local usage="Usage: $0 find-tickets (--contains <text> [--since <YYYY-MM-DDTHH:MM:SSZ>] [--state open|closed|all] | --ticket <number> [--with-edits])"
+  local needle="" since="" ticket="" has_needle=0 state="" has_state=0 with_edits=0
   while [ "$#" -gt 0 ]; do
     case "$1" in
+      --with-edits)
+        with_edits=1
+        shift
+        ;;
       --contains)
         [ "$#" -ge 2 ] || { echo "$usage" >&2; exit 1; }
         needle=$2
@@ -2267,6 +2279,11 @@ cmd_find_tickets() {
     echo "$usage" >&2
     exit 1
   fi
+  # the history of the edits is the history of one ticket
+  if [ "$with_edits" -eq 1 ] && [ -z "$ticket" ]; then
+    echo "$usage" >&2
+    exit 1
+  fi
   if [ "$has_state" -eq 1 ] && [[ ! "$state" =~ ^(open|closed|all)$ ]]; then
     echo "$usage" >&2
     exit 1
@@ -2288,11 +2305,13 @@ cmd_find_tickets() {
     exit 1
   fi
 
-  # The pages of the run, and its answer, live in a folder of their own that goes with the command.
+  # The pages of the run, and its answer, live in a folder of their own that goes with the command. The folder is removed by a
+  # trap that reads it when it runs, from a global variable and inside single quotes: a path with a quote in it (a TMPDIR the
+  # user chose) must not end the string of the trap, nor run anything.
   local tmp
   tmp=$(mktemp -d)
-  # shellcheck disable=SC2064
-  trap "rm -rf '${tmp}'" EXIT
+  FIND_TICKETS_TMP=$tmp
+  trap 'rm -rf "$FIND_TICKETS_TMP"' EXIT
 
   if [ -n "$ticket" ]; then
     # One ticket, read fresh. A pull request is no ticket and a missing number is no ticket: both answer an empty list.
@@ -2311,7 +2330,18 @@ cmd_find_tickets() {
       echo -e "${ERR_RED}Error: invalid issue response for #${ticket}${ERR_NC}" >&2
       exit 1
     }
-    find_tickets_emit "$repo" "${tmp}/answer.json"
+    find_tickets_emit "$repo" "${tmp}/answer.json" >"${tmp}/emitted.json" || exit 1
+    if [ "$with_edits" -eq 1 ]; then
+      # What the forge recorded of the saves of the body, read after the ticket (and after the permission of its author): it is asked for
+      # after a write, to find out whether someone else saved in the window between the read and the write. A forge that does not answer
+      # gives `null`, and the caller says so. Nothing of it is an argument: it is a file.
+      local edits_file="${tmp}/edits.json"
+      gh api graphql -f query="$FIND_TICKETS_EDITS_QUERY" -f owner="${repo%%/*}" -f name="${repo#*/}" -F number="$ticket" 2>/dev/null | jq -c "$FIND_TICKETS_EDITS_JQ" >"$edits_file" 2>/dev/null || true
+      [ -s "$edits_file" ] || printf 'null' >"$edits_file"
+      jq -c --slurpfile edits "$edits_file" '.tickets |= map(.edits = $edits[0])' "${tmp}/emitted.json" || exit 1
+    else
+      cat "${tmp}/emitted.json"
+    fi
     return 0
   fi
 
@@ -2414,21 +2444,18 @@ cmd_close_duplicate() {
     echo -e "${GREEN}✓ #${ticket} closed as a duplicate of #${of}${NC}"
     return 0
   fi
-  # A gh older than --duplicate-of says so (an unknown flag), and only then does this fall back: a comment that names the
-  # earlier ticket, then a close as "not planned", and the answer says which way it closed. Any other failure is a failure.
+  # A gh older than --duplicate-of says so (an unknown flag), and only then does this fall back: a close as "not planned" whose
+  # comment names the earlier ticket, and the answer says which way it closed. Any other failure is a failure. It is one call
+  # of gh, so that the comment is posted once: a comment and a close in two calls would post the comment again each time the
+  # close is refused and the command is run again.
   if ! grep -qiE 'unknown (shorthand )?flag.*duplicate-of' "$close_err"; then
     rm -f "$close_err"
     echo -e "${ERR_RED}Error: could not close #${ticket} as a duplicate of #${of}${ERR_NC}" >&2
     exit 1
   fi
   rm -f "$close_err"
-  # The comment is posted first: a ticket closed with no word of why would be a ticket nobody knows to look at again.
-  gh issue comment "$ticket" --body "${comment:-Duplicate of #${of}.}" >/dev/null || {
-    echo -e "${ERR_RED}Error: could not close #${ticket} as a duplicate of #${of} (this gh has no --duplicate-of, and the comment that would name #${of} could not be posted)${ERR_NC}" >&2
-    exit 1
-  }
-  gh issue close "$ticket" --reason "not planned" >/dev/null || {
-    echo -e "${ERR_RED}Error: could not close #${ticket} as a duplicate of #${of} (this gh has no --duplicate-of; the comment naming #${of} was posted, the close was refused)${ERR_NC}" >&2
+  gh issue close "$ticket" --reason "not planned" --comment "${comment:-Duplicate of #${of}.}" >/dev/null || {
+    echo -e "${ERR_RED}Error: could not close #${ticket} as a duplicate of #${of} (this gh has no --duplicate-of; the close as not planned was refused)${ERR_NC}" >&2
     exit 1
   }
   echo -e "${GREEN}✓ #${ticket} closed as not planned, a duplicate of #${of} (this gh has no --duplicate-of)${NC}"
@@ -3384,7 +3411,7 @@ print_usage() {
   echo "                                           (labels, board status, comments with their author association)"
   echo "  edit-ticket <ticket> [--title <t>] [--body-file <f|->]"
   echo "                                           Rewrite the title and/or the body of an issue; nothing else of it changes"
-  echo "  find-tickets (--contains <text> [--since <ISO-8601 UTC>] [--state open|closed|all] | --ticket <n>)"
+  echo "  find-tickets (--contains <text> [--since <ISO-8601 UTC>] [--state open|closed|all] | --ticket <n> [--with-edits])"
   echo "                                           The tickets whose body holds the text, as JSON {complete, viewer, tickets[], ignored[], ignoredTotal} (REST, never"
   echo "                                           a pull request, with the author, association and permission of each; the tickets of an author who cannot"
   echo "                                           write are only counted); --ticket reads one ticket fresh (find-or-create)"

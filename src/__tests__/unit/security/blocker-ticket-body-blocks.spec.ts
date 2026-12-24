@@ -1,4 +1,4 @@
-import { additionOfBody, advisoriesOf, BLOCK_BEGIN, BLOCK_END, holdsAddition, markerLine, mergeBody, parseBody } from '../../../security/blocker/ticket/body'
+import { additionOfBody, advisoriesOf, BLOCK_BEGIN, BLOCK_END, holdsAddition, holdsDamagedListing, markerLine, mergeBody, parseBody } from '../../../security/blocker/ticket/body'
 import type { TicketAdvisory } from '../../../security/blocker/ticket/contract'
 
 // #1523, review of 72fafce9 (B1, B4) — where the generated block is in a body a person has edited, and which marker lines are the ticket's. A body is what a person
@@ -153,5 +153,33 @@ describe('everything one block holds can be folded into another (#1523, M5)', ()
   it('gives nothing for a body with no block, or with two', () => {
     expect(additionOfBody('text')).toBeNull()
     expect(additionOfBody(`${fresh(['GHSA-1'])}\n${fresh(['GHSA-2'])}`)).toBeNull()
+  })
+})
+
+describe('a body that holds a marker of an advisory and no block this command can read (#1523, P7)', () => {
+  const wanted = new Set(['GHSA-1'])
+
+  it.each([
+    ['an end marker a person removed', fresh(['GHSA-1']).replace(BLOCK_END, '')],
+    ['a fence left open that swallows the block', `\`\`\`\nlog\n\n${fresh(['GHSA-1'])}`],
+    ['a closing fence indented too far', `1. step:\n\n   \`\`\`sh\n   npm ls\n    \`\`\`\n\nText.\n\n${fresh(['GHSA-1'])}`],
+    ['a marker line on its own in a ticket about something else', `Docs example:\n\n${markerLine('GHSA-1')}\n\nBilling spec`],
+    ['a marker line in a code fence', `Docs example:\n\`\`\`\n${markerLine('GHSA-1')}\n\`\`\`\n`],
+    ['an indented marker line', `    ${markerLine('GHSA-1')}\n`],
+    ['a marker line with a carriage return', `${markerLine('GHSA-1')}\r\nmore\r\n`]
+  ])('says it is damaged: %s', (_what, body) => {
+    expect(parseBody(body).blocks).toEqual([])
+    expect(holdsDamagedListing(body, wanted)).toBe(true)
+  })
+
+  it.each([
+    ['a body with a block this command reads', fresh(['GHSA-1'])],
+    ['a block, and a marker line pasted outside it', `${fresh(['GHSA-1'])}\n${markerLine('GHSA-1')}\n`],
+    ['no marker at all', 'A ticket about something else.'],
+    ['the marker of another advisory', `\`\`\`\n${fresh(['GHSA-2'])}`],
+    ['a marker that is not alone on its line', `See ${markerLine('GHSA-1')} and more`],
+    ['a marker whose id only starts like the one wanted', markerLine('GHSA-12')]
+  ])('says it is not: %s', (_what, body) => {
+    expect(holdsDamagedListing(body, wanted)).toBe(false)
   })
 })

@@ -226,9 +226,16 @@ describe('sf security ticket, the decisions (#1523)', () => {
       }
     )
 
-    it.each(['OWNER', 'MEMBER', 'COLLABORATOR'])('trusts an open ticket of association %j', async (association) => {
+    it('trusts an open ticket of an owner, whose permission needs no proof', async () => {
       const board = memoryBoard()
-      board.seed({ body: bodyOf(['GHSA-aaaa-bbbb-cccc']), number: 5, association })
+      board.seed({ body: bodyOf(['GHSA-aaaa-bbbb-cccc']), number: 5, association: 'OWNER' })
+      const { result } = await run(board)
+      expect(result).toMatchObject({ outcome: 'reused', ticket: 5, ignored: [] })
+    })
+
+    it.each(['MEMBER', 'COLLABORATOR'])('trusts an open ticket of association %j when the permission of its author is one that writes', async (association) => {
+      const board = memoryBoard()
+      board.seed({ body: bodyOf(['GHSA-aaaa-bbbb-cccc']), number: 5, association, permission: 'write' })
       const { result } = await run(board)
       expect(result).toMatchObject({ outcome: 'reused', ticket: 5, ignored: [] })
     })

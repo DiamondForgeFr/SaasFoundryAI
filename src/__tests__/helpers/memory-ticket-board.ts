@@ -1,6 +1,6 @@
 import { BoardError, type BoardCapabilities, type CloseMode, type TicketBoard } from '../../security/blocker/ticket/board'
 import type { ClassifiedAdvisory, ClassifyAnswer } from '../../security/blocker/contract'
-import { WRITE_ASSOCIATIONS, type FindResult, type FoundTicket } from '../../security/blocker/ticket/found'
+import { WRITE_ASSOCIATIONS, type FindResult, type FoundTicket, type TicketEdit } from '../../security/blocker/ticket/found'
 import type { TicketDeps } from '../../security/blocker/ticket/run'
 
 /**
@@ -15,14 +15,21 @@ import type { TicketDeps } from '../../security/blocker/ticket/run'
  *   adapter does it, and the one exception is a ticket of the account the board runs as (`viewer`), which is kept whole;
  * - a creation gets the next number and the time of the clock the spec runs on, with the account the board runs as for its author;
  * - a `gh` that does not know `--duplicate-of` (`oldGh`) closes with a comment and "not planned", and says so;
- * - a spec can edit a ticket between the search and the write (`afterFind`), cut a creation after the ticket exists (`createCut`), or have the creation rules
- *   refuse (`createRefused`).
+ * - a ticket is never closed as a duplicate of itself, as the adapter refuses it;
+ * - the list of the open tickets can skip one that an issue closed meanwhile moved (`openSkips`) while still saying it reached its end: only a walk of every
+ *   state is safe from it (a ticket named twice by a page that moved is removed where the answer is read, `parseFound`, and is specified there);
+ * - every save of a body is recorded in the history of its ticket, with who saved it and when, and a ticket read with its history answers it (`noHistory`: a
+ *   forge that gives none); the clock moves one second at each save, as a forge's does;
+ * - a spec can edit a ticket between the search and the write (`afterFind`, `afterRead`), cut a creation after the ticket exists (`createCut`), or have the
+ *   creation rules refuse (`createRefused`).
  */
 
 export interface MemoryTicket extends FoundTicket {
   /** The numbers of the tickets this one was closed as a duplicate of, and the comment of that closing. */
   duplicateOf?: number
   comments: string[]
+  /** The saves of the body, newest first. */
+  history: TicketEdit[]
 }
 
 export interface MemoryOptions {
@@ -41,9 +48,13 @@ export interface MemoryOptions {
   holdFirstFinds?: number
   /** A ticket created through the board is not in the answers of the first `n` searches that come after it (a search index that lags). `Infinity`: never. */
   hideCreatedFor?: number
-  /** The search of the closed tickets stops before the end of the list. */
-  incompleteClosed?: boolean
-  fail?: Partial<Record<'find' | 'findClosed' | 'read' | 'create' | 'edit' | 'close', true>>
+  /** The walk of every state (the one that confirms before a creation) stops before the end of the list. */
+  incompleteAll?: boolean
+  /** The numbers of open tickets that a search of the open tickets does not return, though it says it reached the end: an issue closed between two pages. */
+  openSkips?: number[]
+  /** The forge gives no history of the saves of a body. */
+  noHistory?: boolean
+  fail?: Partial<Record<'find' | 'findAll' | 'read' | 'create' | 'edit' | 'close', true>>
   /** Called after every creation, with the new ticket: a concurrent run, a person closing it. */
   afterCreate?: (ticket: MemoryTicket, board: MemoryBoard) => void
   /** Called after every edit, with the number edited and how many edits there were: another writer landing over this one. */
@@ -60,18 +71,22 @@ export interface MemoryOptions {
   oldGh?: boolean
   /** The creation is cut (its time limit) after the ticket exists: it says nothing. */
   createCut?: boolean
+  /** The creation ends with a failure that printed no number, after the ticket exists (the script could not read its number back). */
+  createLostNumber?: boolean
   /** The creation rules of the project refuse the ticket (rule 8): nothing is created. */
   createRefused?: boolean
 }
 
 export interface MemoryBoard extends TicketBoard {
   tickets: Map<number, MemoryTicket>
-  /** What was asked of it, in order: `capabilities`, `find`, `find closed`, `find since`, `read 12`, `create`, `edit 12`, `close 13 of 12`. */
+  /** What was asked of it, in order: `capabilities`, `find open`, `find all`, `find all since`, `read 12`, `read 12 with edits`, `create`, `edit 12`, `close 13 of 12`. */
   calls: string[]
   creations: Array<{ title: string; body: string; milestone: string | null }>
   clock: { time: number }
   /** Put a ticket in the repository. */
   seed(ticket: Partial<MemoryTicket> & { body: string }): MemoryTicket
+  /** Someone saves the body of a ticket: the history records it, with who and when, and the clock moves. */
+  save(number: number, body: string, editor: string | null): void
 }
 
 export function memoryBoard(options: MemoryOptions = {}): MemoryBoard {
@@ -101,11 +116,23 @@ export function memoryBoard(options: MemoryOptions = {}): MemoryBoard {
       createdAt: clock.time,
       updatedAt: clock.time,
       comments: [],
+      edits: null,
+      history: [],
       ...partial
     }
     if (number >= next) next = number + 1
     tickets.set(number, ticket)
     return ticket
+  }
+
+  /** A save of a body: the forge moves its clock, records who saved and when, and the ticket is updated. */
+  const save = (number: number, body: string, editor: string | null): void => {
+    const ticket = tickets.get(number)
+    if (ticket === undefined) throw new Error(`no ticket #${number}`)
+    clock.time += 1000
+    ticket.body = body
+    ticket.updatedAt = clock.time
+    ticket.history.unshift({ at: clock.time, editor, diff: `edited by ${editor ?? 'someone'}` })
   }
 
   const board: MemoryBoard = {
@@ -114,6 +141,7 @@ export function memoryBoard(options: MemoryOptions = {}): MemoryBoard {
     creations,
     clock,
     seed,
+    save,
 
     async capabilities() {
       calls.push('capabilities')
@@ -121,10 +149,11 @@ export function memoryBoard(options: MemoryOptions = {}): MemoryBoard {
     },
 
     async find({ contains, since, state }) {
-      calls.push(`find${state === undefined || state === 'all' ? '' : ` ${state}`}${since === undefined ? '' : ' since'}`)
+      const every = state === undefined || state === 'all'
+      calls.push(`find ${every ? 'all' : state}${since === undefined ? '' : ' since'}`)
       finds += 1
       if (options.fail?.find) throw new BoardError('search')
-      if (options.fail?.findClosed && state === 'closed') throw new BoardError('search')
+      if (options.fail?.findAll && every && since === undefined) throw new BoardError('search')
       if (options.holdFirstFinds !== undefined && since === undefined && held < options.holdFirstFinds) {
         held += 1
         if (held < options.holdFirstFinds) await new Promise<void>((resolve) => waiting.push(resolve))
@@ -135,6 +164,7 @@ export function memoryBoard(options: MemoryOptions = {}): MemoryBoard {
         if (since !== undefined && ticket.updatedAt < Date.parse(since)) return false
         if (state === 'open' && !ticket.open) return false
         if (state === 'closed' && ticket.open) return false
+        if (state === 'open' && options.openSkips?.includes(ticket.number)) return false
         const left = hidden.get(ticket.number)
         if (left === undefined) return true
         if (left === 0) return true
@@ -143,9 +173,9 @@ export function memoryBoard(options: MemoryOptions = {}): MemoryBoard {
       })
       const believed = (ticket: MemoryTicket): boolean => options.keepStrangers === true || WRITE_ASSOCIATIONS.has(ticket.association) || (viewer !== null && ticket.author === viewer)
       const result: FindResult = {
-        complete: options.incomplete !== true && !(options.incompleteClosed === true && state === 'closed'),
+        complete: options.incomplete !== true && !(options.incompleteAll === true && every && since === undefined),
         viewer,
-        tickets: visible.filter(believed).map((ticket) => ({ ...ticket })),
+        tickets: visible.filter(believed).map((ticket) => ({ ...ticket, edits: null })),
         ignored: visible.filter((ticket) => !believed(ticket)).map((ticket) => ({ number: ticket.number, author: ticket.author })),
         ignoredTotal: visible.filter((ticket) => !believed(ticket)).length
       }
@@ -153,12 +183,13 @@ export function memoryBoard(options: MemoryOptions = {}): MemoryBoard {
       return result
     },
 
-    async read(number) {
-      calls.push(`read ${number}`)
+    async read(number, readOptions = {}) {
+      calls.push(`read ${number}${readOptions.edits === true ? ' with edits' : ''}`)
       if (options.fail?.read) throw new BoardError('search')
       reads += 1
       const ticket = tickets.get(number)
-      const answer = ticket === undefined ? null : { ...ticket }
+      const withHistory = readOptions.edits === true && options.noHistory !== true
+      const answer: FoundTicket | null = ticket === undefined ? null : { ...ticket, edits: withHistory ? ticket.history.map((edit) => ({ ...edit })) : null }
       options.afterRead?.(number, reads, board)
       return answer
     },
@@ -171,23 +202,24 @@ export function memoryBoard(options: MemoryOptions = {}): MemoryBoard {
       const ticket = seed({ title: input.title, body: input.body, association: options.creator ?? 'OWNER', author: viewer, createdAt: clock.time })
       if (options.hideCreatedFor !== undefined) hidden.set(ticket.number, options.hideCreatedFor)
       options.afterCreate?.(ticket, board)
-      if (options.createCut) throw new BoardError('create', { uncertain: true })
+      if (options.createCut || options.createLostNumber) throw new BoardError('create')
       return { ticket: ticket.number, complete: options.incompleteCreation !== true }
     },
 
     async edit(number, body) {
       calls.push(`edit ${number}`)
       if (options.fail?.edit) throw new BoardError('write')
+      if (!tickets.has(number)) throw new BoardError('write')
+      save(number, body, viewer)
       const ticket = tickets.get(number)
-      if (ticket === undefined) throw new BoardError('write')
-      ticket.body = body
-      ticket.updatedAt = clock.time
       edits += 1
-      options.afterEdit?.(ticket, edits, board)
+      if (ticket !== undefined) options.afterEdit?.(ticket, edits, board)
     },
 
     async closeDuplicate(number, of, comment): Promise<CloseMode> {
       calls.push(`close ${number} of ${of}`)
+      // the adapter refuses a ticket as the duplicate of itself
+      if (number === of) throw new BoardError('write')
       if (options.fail?.close) throw new BoardError('write')
       const ticket = tickets.get(number)
       if (ticket === undefined) throw new BoardError('write')

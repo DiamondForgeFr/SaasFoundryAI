@@ -72,7 +72,9 @@ case "$1 $2" in
     case "$*" in *--duplicate-of*) [ -n "$OLD_GH" ] && { echo "unknown flag: --duplicate-of" >&2; exit 1; } ;; esac
     [ -n "$CLOSE_FAILS" ] && exit 1
     exit 0 ;;
-  "api graphql") echo '{"data":{"repository":{"issue":{"title":"T","state":"OPEN","projectItems":{"nodes":[]}}}}}' ;;
+  "api graphql")
+    # the history of the saves of a body when a spec gives one, else the answer of the other graphql calls of the workflow script (no history in it)
+    if [ -f '${dir}/fixtures/edits.json' ]; then cat '${dir}/fixtures/edits.json'; else echo '{"data":{"repository":{"issue":{"title":"T","state":"OPEN","projectItems":{"nodes":[]}}}}}'; fi ;;
   "api repos/FakeOrg/FakeRepo/milestones?state=all&per_page=100") if [ -n "$NO_MILESTONE" ]; then echo '[]'; else echo '[{"number":3,"title":"v1.6.0"}]'; fi ;;
   "api repos/FakeOrg/FakeRepo/issues/12")
     case "$*" in
@@ -224,6 +226,16 @@ describe('the ticket tool of a project, through its scripts (#1523)', () => {
       expect(found.tickets[0]).toMatchObject({ number: 14, author: 'maintainer', permission: null })
     })
 
+    it('names a ticket once when the list names it twice (a page that moved while it was read), and an ignored one once (A2, P4)', async () => {
+      writeFileSync(
+        path.join(box.dir, 'fixtures', 'page-1.json'),
+        JSON.stringify([restIssue(14, MARKER), restIssue(13, MARKER, { author_association: 'NONE' }), restIssue(14, MARKER), restIssue(13, MARKER, { author_association: 'NONE' })])
+      )
+      const found = await box.board().find({ contains: 'sf-security-advisory:' })
+      expect(found.tickets.map((ticket) => ticket.number)).toEqual([14])
+      expect(found.ignored.map((entry) => entry.number)).toEqual([13])
+    })
+
     it('asks only for what was updated since a time when it is given one', async () => {
       await box.board().find({ contains: 'sf-security-advisory:', since: '2026-12-23T05:00:00Z' })
       expect(box.calls().some((call) => call.includes('since=2026-12-23T05:00:00Z'))).toBe(true)
@@ -233,6 +245,24 @@ describe('the ticket tool of a project, through its scripts (#1523)', () => {
       writeFileSync(path.join(box.dir, 'fixtures', 'issue-12.json'), JSON.stringify(restIssue(12, MARKER)))
       expect((await box.board().read(12))?.number).toBe(12)
       expect(await box.board().read(99)).toBeNull()
+    })
+
+    it('reads the history of the saves of a body with the ticket only when it is asked to (P3)', async () => {
+      writeFileSync(path.join(box.dir, 'fixtures', 'issue-12.json'), JSON.stringify(restIssue(12, MARKER)))
+      writeFileSync(
+        path.join(box.dir, 'fixtures', 'edits.json'),
+        JSON.stringify({ data: { repository: { issue: { userContentEdits: { nodes: [{ createdAt: '2026-12-23T06:10:00Z', editor: { login: 'zoe' }, diff: 'a plan' }] } } } } })
+      )
+      const plain = await box.board().read(12)
+      expect(plain?.edits).toBeNull()
+      expect(box.calls().some((call) => call.startsWith('api graphql'))).toBe(false)
+      const withHistory = await box.board().read(12, { edits: true })
+      expect(withHistory?.edits).toEqual([{ at: Date.parse('2026-12-23T06:10:00Z'), editor: 'zoe', diff: 'a plan' }])
+    })
+
+    it('says the forge gave no history (null) when the adapter cannot read it', async () => {
+      writeFileSync(path.join(box.dir, 'fixtures', 'issue-12.json'), JSON.stringify(restIssue(12, MARKER)))
+      expect((await box.board().read(12, { edits: true }))?.edits).toBeNull()
     })
 
     it('fails the search, and never answers a shorter list, when the answer is not the contract', async () => {
@@ -286,9 +316,14 @@ describe('the ticket tool of a project, through its scripts (#1523)', () => {
       expect(made).toEqual({ ticket: 12, complete: false })
     })
 
-    it('fails when the issue cannot be created, and says no ticket exists', async () => {
+    it('fails when the issue cannot be created, and does not say that no ticket exists: only the creation rules say that', async () => {
       box.setEnv({ CREATE_FAILS: '1' })
-      await expect(box.board().create({ title: 'T', body: MARKER, milestone: null })).rejects.toMatchObject({ kind: 'create', detail: { uncertain: false } })
+      const error = await box
+        .board()
+        .create({ title: 'T', body: MARKER, milestone: null })
+        .catch((caught: unknown) => caught)
+      expect(error).toMatchObject({ kind: 'create' })
+      expect((error as { detail: object }).detail).toEqual({})
     })
 
     it('fails, creating nothing, when the project does not exempt a bug from the SRS page: the rule is the project, and no hatch is used', async () => {
@@ -304,12 +339,18 @@ describe('the ticket tool of a project, through its scripts (#1523)', () => {
       const workflowScript = (dir: string): string => path.join(dir, '.claude', 'skills', 'sf-workflow', 'workflow-cli.sh')
 
       it.each([
-        ['a script cut by a signal, which never said whether the issue exists', 'kill -9 $$', { uncertain: true }],
-        ['a script that exits with a refusal and no number', 'echo refused >&2; exit 1', { uncertain: false }],
+        ['a script cut by a signal, which never said whether the issue exists', 'kill -9 $$', {}],
+        ['a script that exits with a failure and no number', 'echo refused >&2; exit 1', {}],
+        ['a script that created the issue and could not read its number back (P8)', 'echo "The issue was created but its number could not be read from: x" >&2; exit 1', {}],
         ['a script that exits with the code of the creation rules', 'exit 2', { rules: true }]
-      ])('says, for %s, what it is', async (_what, script, detail) => {
+      ])('says, for %s, what it is: only the creation rules say that no ticket exists', async (_what, script, detail) => {
         writeFileSync(workflowScript(box.dir), `#!/bin/bash\n${script}\n`)
-        await expect(box.board().create({ title: 'T', body: MARKER, milestone: null })).rejects.toMatchObject({ kind: 'create', detail })
+        const error = await box
+          .board()
+          .create({ title: 'T', body: MARKER, milestone: null })
+          .catch((caught: unknown) => caught)
+        expect(error).toMatchObject({ kind: 'create' })
+        expect((error as { detail: object }).detail).toEqual(detail)
       })
 
       it('takes a script that created the ticket and then failed for a ticket that exists', async () => {
@@ -340,13 +381,18 @@ describe('the ticket tool of a project, through its scripts (#1523)', () => {
     it('says it closed the ticket as not planned, with a comment, when the gh has no --duplicate-of (M1)', async () => {
       box.setEnv({ OLD_GH: '1' })
       expect(await box.board().closeDuplicate(13, 12, 'Closed as a duplicate of #12.')).toBe('not-planned')
-      expect(box.calls()).toContain('issue comment 13 --body Closed as a duplicate of #12.')
-      expect(box.calls()).toContain('issue close 13 --reason not planned')
+      expect(box.calls()).toContain('issue close 13 --reason not planned --comment Closed as a duplicate of #12.')
+      expect(box.calls().some((call) => call.startsWith('issue comment'))).toBe(false)
     })
 
     it('fails when the close is refused', async () => {
       box.setEnv({ CLOSE_FAILS: '1' })
       await expect(box.board().closeDuplicate(13, 12, 'x')).rejects.toMatchObject({ kind: 'write' })
+    })
+
+    it('never closes a ticket as the duplicate of itself: it does not even ask the adapter', async () => {
+      await expect(box.board().closeDuplicate(12, 12, 'x')).rejects.toMatchObject({ kind: 'write' })
+      expect(box.calls().some((call) => call.startsWith('issue close'))).toBe(false)
     })
   })
 

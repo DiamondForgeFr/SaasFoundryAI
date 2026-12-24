@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 
@@ -75,6 +75,11 @@ if [ "$1" = api ]; then
         jq -c --arg state "$state" --arg since "$since" '[ .[] | select($state == "all" or .state == $state) | select($since == "" or .updated_at >= $since) ]' "${fixtures}/page-$page.json"
       else echo '[]'; fi
       exit 0 ;;
+    graphql)
+      # the history of the saves of a body, as GraphQL answers it (the query is not read: one ticket per spec)
+      [ -n "$GRAPHQL_FAILS" ] && { echo "HTTP 502" >&2; exit 1; }
+      if [ -f "${fixtures}/edits.json" ]; then cat "${fixtures}/edits.json"; exit 0; fi
+      echo '{"data":{"repository":{"issue":null}}}'; exit 0 ;;
     repos/FakeOrg/FakeRepo/issues/*)
       number=\${2##*/}
       if [ -f "${fixtures}/issue-$number.json" ]; then cat "${fixtures}/issue-$number.json"; exit 0; fi
@@ -344,30 +349,29 @@ describe('github-projects-cli.sh find-tickets and close-duplicate, the capabilit
     })
 
     describe('with a gh that has no --duplicate-of (M1)', () => {
-      it('comments, then closes as not planned, and says that it did', async () => {
+      it('closes as not planned in one call whose comment names the earlier ticket, and says that it did', async () => {
         const result = await box.run(['close-duplicate', '13', '--of', '12', '--comment', 'Closed as a duplicate of #12.'], { OLD_GH: '1' })
         expect(result.code).toBe(0)
         expect(result.stdout).toContain('closed as not planned')
         expect(result.stdout).toContain('#12')
-        expect(box.calls()).toEqual([
-          'issue close 13 --duplicate-of 12 --comment Closed as a duplicate of #12.',
-          'issue comment 13 --body Closed as a duplicate of #12.',
-          'issue close 13 --reason not planned'
-        ])
+        expect(box.calls()).toEqual(['issue close 13 --duplicate-of 12 --comment Closed as a duplicate of #12.', 'issue close 13 --reason not planned --comment Closed as a duplicate of #12.'])
       })
 
       it('says which ticket it is a duplicate of, in the comment, when it was given none', async () => {
         expect((await box.run(['close-duplicate', '13', '--of', '12'], { OLD_GH: '1' })).code).toBe(0)
-        expect(box.calls().find((call) => call.startsWith('issue comment'))).toContain('#12')
+        expect(box.calls().find((call) => call.includes('--reason'))).toContain('Duplicate of #12.')
       })
 
-      it('closes nothing when it cannot comment: the ticket would be closed with no word of why', async () => {
-        const result = await box.run(['close-duplicate', '13', '--of', '12', '--comment', 'c'], { OLD_GH: '1', COMMENT_FAILS: '1' })
-        expect(result.code).toBe(1)
-        expect(box.calls().filter((call) => call.startsWith('issue close') && call.includes('--reason'))).toEqual([])
+      it('posts the comment in the call that closes, and never in a call of its own: one call of gh, one comment', async () => {
+        const ok = await box.run(['close-duplicate', '13', '--of', '12', '--comment', 'c'], { OLD_GH: '1' })
+        expect(ok.code).toBe(0)
+        const refused = await box.run(['close-duplicate', '14', '--of', '12', '--comment', 'c'], { OLD_GH: '1', CLOSE_FAILS: '1' })
+        expect(refused.code).toBe(1)
+        expect(box.calls().some((call) => call.startsWith('issue comment'))).toBe(false)
+        expect(box.calls().filter((call) => call.includes('--reason'))).toEqual(['issue close 13 --reason not planned --comment c', 'issue close 14 --reason not planned --comment c'])
       })
 
-      it('fails when the close itself fails after the comment', async () => {
+      it('fails when the close itself is refused', async () => {
         const result = await box.run(['close-duplicate', '13', '--of', '12', '--comment', 'c'], { OLD_GH: '1', CLOSE_FAILS: '1' })
         expect(result.code).toBe(1)
         expect(result.stderr).toContain('could not close #13')
@@ -433,36 +437,41 @@ describe('github-projects-cli.sh find-tickets and close-duplicate, the capabilit
       expect(answer.ignored).toEqual([{ number: 9, author: 'dev-account' }])
     })
 
-    it('reads the permission of the author of each ticket it keeps, once per author, and null when the API says nothing', async () => {
-      box.fixture('permission-maintainer.json', { permission: 'admin', role_name: 'admin' })
+    it('reads the permission of the author of each ticket it keeps, once per author, never for an owner, and null when the API says nothing', async () => {
+      box.fixture('permission-member-w.json', { permission: 'write', role_name: 'write' })
       box.fixture('permission-reader.json', { permission: 'read', role_name: 'read' })
       box.fixture('page-1.json', [
         issue(5, { body: MARKER }),
-        issue(4, { body: MARKER }),
+        issue(4, { body: MARKER, user: { login: 'member-w' }, author_association: 'MEMBER' }),
         issue(3, { body: MARKER, user: { login: 'reader' }, author_association: 'COLLABORATOR' }),
-        issue(2, { body: MARKER, user: { login: 'unknown-one' } })
+        issue(2, { body: MARKER, user: { login: 'unknown-one' }, author_association: 'COLLABORATOR' })
       ])
       const answer = JSON.parse((await box.run(['find-tickets', '--contains', 'sf-security-advisory:'])).stdout)
       expect(answer.tickets.map((ticket: { number: number; authorPermission: string | null }) => [ticket.number, ticket.authorPermission])).toEqual([
-        [5, 'admin'],
-        [4, 'admin'],
+        [5, null],
+        [4, 'write'],
         [3, 'read'],
         [2, null]
       ])
-      expect(box.calls().filter((call) => call.includes('/permission'))).toHaveLength(3)
+      const lookups = box.calls().filter((call) => call.includes('/permission'))
+      expect(lookups).toHaveLength(3)
+      expect(lookups.some((call) => call.includes('/maintainer/'))).toBe(false)
     })
 
     it('reads no permission for a login it cannot be sure of, and for no more than twenty authors', async () => {
       const authors = Array.from({ length: 25 }, (_, index) => `author-${index}`)
       box.fixture(
         'page-1.json',
-        authors.map((login, index) => issue(100 - index, { body: MARKER, user: { login } }))
+        authors.map((login, index) => issue(100 - index, { body: MARKER, user: { login }, author_association: 'COLLABORATOR' }))
       )
       const answer = JSON.parse((await box.run(['find-tickets', '--contains', 'sf-security-advisory:'])).stdout)
       expect(answer.tickets).toHaveLength(25)
       expect(box.calls().filter((call) => call.includes('/permission'))).toHaveLength(20)
       expect(answer.tickets.slice(20).every((ticket: { authorPermission: unknown }) => ticket.authorPermission === null)).toBe(true)
-      box.fixture('page-1.json', [issue(7, { body: MARKER, user: { login: 'a/../../b' } }), issue(6, { body: MARKER, user: { login: 'app[bot]' } })])
+      box.fixture('page-1.json', [
+        issue(7, { body: MARKER, user: { login: 'a/../../b' }, author_association: 'COLLABORATOR' }),
+        issue(6, { body: MARKER, user: { login: 'app[bot]' }, author_association: 'COLLABORATOR' })
+      ])
       const before = box.calls().length
       const again = JSON.parse((await box.run(['find-tickets', '--contains', 'sf-security-advisory:'])).stdout)
       expect(again.tickets.map((ticket: { authorPermission: unknown }) => ticket.authorPermission)).toEqual([null, null])
@@ -529,6 +538,87 @@ describe('github-projects-cli.sh find-tickets and close-duplicate, the capabilit
 
     it('takes no state to read one ticket', async () => {
       expect((await box.run(['find-tickets', '--ticket', '7', '--state', 'open'])).code).toBe(1)
+    })
+
+    it('walks every state in the order of creation, which an issue closed meanwhile does not shift', async () => {
+      box.fixture('page-1.json', [issue(3, { body: MARKER, state: 'closed' }), issue(2, { body: MARKER })])
+      await box.run(['find-tickets', '--contains', 'sf-security-advisory:', '--state', 'all'])
+      expect(box.calls().filter((call) => call.includes('issues?'))).toEqual(['api repos/FakeOrg/FakeRepo/issues?state=all&sort=created&direction=desc&per_page=100&page=1'])
+    })
+  })
+
+  describe('find-tickets --ticket --with-edits: what the forge recorded of the saves of the body (#1523, P3)', () => {
+    const EDITS = (nodes: unknown[]) => ({ data: { repository: { issue: { userContentEdits: { nodes } } } } })
+
+    it('answers the history of the saves, newest first, after the ticket', async () => {
+      box.fixture('issue-7.json', issue(7, { body: MARKER }))
+      box.fixture(
+        'edits.json',
+        EDITS([
+          { createdAt: '2026-12-23T06:10:00Z', editor: { login: 'zoe' }, diff: 'a rollout plan' },
+          { createdAt: '2026-12-23T06:00:00Z', editor: null, diff: null }
+        ])
+      )
+      const result = await box.run(['find-tickets', '--ticket', '7', '--with-edits'])
+      expect(result.code).toBe(0)
+      const answer = JSON.parse(result.stdout)
+      expect(answer.tickets[0]).toMatchObject({ number: 7, author: 'maintainer' })
+      expect(answer.tickets[0].edits).toEqual([
+        { at: '2026-12-23T06:10:00Z', editor: 'zoe', diff: 'a rollout plan' },
+        { at: '2026-12-23T06:00:00Z', editor: null, diff: '' }
+      ])
+      const calls = box.calls()
+      expect(calls.findIndex((call) => call.includes('issues/7'))).toBeLessThan(calls.findIndex((call) => call.startsWith('api graphql')))
+    })
+
+    it.each([
+      ['the forge does not answer', { GRAPHQL_FAILS: '1' }, undefined],
+      ['the forge knows no such issue', {}, { data: { repository: { issue: null } } }],
+      ['the answer holds an error and no issue', {}, { errors: [{ message: 'Resource not accessible' }] }]
+    ])('answers the ticket, and null for the history, when %s', async (_what, env, edits) => {
+      box.fixture('issue-7.json', issue(7, { body: MARKER }))
+      if (edits !== undefined) box.fixture('edits.json', edits)
+      const result = await box.run(['find-tickets', '--ticket', '7', '--with-edits'], env)
+      expect(result.code).toBe(0)
+      const answer = JSON.parse(result.stdout)
+      expect(answer.tickets[0]).toMatchObject({ number: 7 })
+      expect(answer.tickets[0].edits).toBeNull()
+    })
+
+    it('cuts what the forge recorded of a save, and takes the editor for nobody when it is no login', async () => {
+      box.fixture('issue-7.json', issue(7, { body: MARKER }))
+      box.fixture('edits.json', EDITS([{ createdAt: '2026-12-23T06:10:00Z', editor: { login: 'a/../../b' }, diff: 'x'.repeat(5000) }]))
+      const answer = JSON.parse((await box.run(['find-tickets', '--ticket', '7', '--with-edits'])).stdout)
+      expect(answer.tickets[0].edits[0].editor).toBeNull()
+      expect(answer.tickets[0].edits[0].diff).toHaveLength(2000)
+    })
+
+    it('asks for the history only when it is asked for: a read before a write is not made longer by it', async () => {
+      box.fixture('issue-7.json', issue(7, { body: MARKER }))
+      const answer = JSON.parse((await box.run(['find-tickets', '--ticket', '7'])).stdout)
+      expect(answer.tickets[0]).not.toHaveProperty('edits')
+      expect(box.calls().some((call) => call.includes('graphql'))).toBe(false)
+    })
+
+    it('is the history of one ticket: it refuses a search with it', async () => {
+      const result = await box.run(['find-tickets', '--contains', 'x', '--with-edits'])
+      expect(result.code).toBe(1)
+      expect(box.calls().filter((call) => call.startsWith('api'))).toEqual([])
+    })
+  })
+
+  describe('the folder of a run is removed whatever its path holds (#1523, A3)', () => {
+    it.each(["a'b", "a'; touch PWNED; '", 'a b$(touch PWNED)'])('removes the folder in %j, and runs nothing with its name', async (name) => {
+      const root = path.join(box.dir, name)
+      mkdirSync(root)
+      // the folder is made where TMPDIR says, whatever the system `mktemp` does with a path of that shape
+      writeFileSync(path.join(box.dir, 'bin', 'mktemp'), '#!/bin/bash\nexec /usr/bin/mktemp -d "$TMPDIR/run.XXXXXX"\n', { mode: 0o755 })
+      box.fixture('page-1.json', [issue(4, { body: MARKER })])
+      const result = await box.run(['find-tickets', '--contains', 'sf-security-advisory:'], { TMPDIR: root })
+      expect(result.code).toBe(0)
+      expect(JSON.parse(result.stdout).tickets).toHaveLength(1)
+      expect(readdirSync(root)).toEqual([])
+      expect(existsSync(path.join(box.dir, 'PWNED'))).toBe(false)
     })
   })
 })

@@ -32,7 +32,14 @@ const PAGES = [
     answer: '### The answer',
     exitCodes: '### Exit codes',
     outcomes: '### The outcomes',
-    usage: 'sf security ticket --pr <number> --check <name> [--dry-run] [--json]'
+    usage: 'sf security ticket --pr <number> --check <name> [--dry-run] [--json]',
+    says: {
+      closesOnlyItsOwn: /closes no ticket but the one it created itself/,
+      finishesNoJob: /a later run does not finish the job/,
+      windowStaysOpen: /that window stays open/,
+      walksEveryState: /in every state and in the order of creation/,
+      unknownAccount: /when it cannot tell which account it runs as/
+    }
   },
   {
     name: 'the French page',
@@ -41,7 +48,14 @@ const PAGES = [
     answer: '### La réponse',
     exitCodes: '### Codes de sortie',
     outcomes: '### Les résultats',
-    usage: 'sf security ticket --pr <numéro> --check <nom> [--dry-run] [--json]'
+    usage: 'sf security ticket --pr <numéro> --check <nom> [--dry-run] [--json]',
+    says: {
+      closesOnlyItsOwn: /ne ferme aucun ticket, hormis celui qu'elle a elle-même créé/,
+      finishesNoJob: /un lancement suivant ne termine pas le travail/,
+      windowStaysOpen: /cette fenêtre reste ouverte/,
+      walksEveryState: /dans tous les états et dans l'ordre de création/,
+      unknownAccount: /quand elle ne peut pas dire quel compte elle utilise/
+    }
   }
 ]
 
@@ -73,7 +87,7 @@ async function realAnswer() {
 }
 
 describe('sf security ticket in the documentation (#1523)', () => {
-  describe.each(PAGES)('$name', ({ file, heading, answer, exitCodes, outcomes, usage }) => {
+  describe.each(PAGES)('$name', ({ file, heading, answer, exitCodes, outcomes, usage, says }) => {
     const page = read(file)
     const section = sectionOf(page, heading)
 
@@ -149,6 +163,24 @@ describe('sf security ticket in the documentation (#1523)', () => {
       expect(Object.keys(example.added)).toEqual(Object.keys(real.added))
       expect(Object.keys(example.advisories[0])).toEqual(Object.keys(real.advisories[0]))
       expect(example.message).toBe(real.message)
+    })
+
+    // the pages are wrapped at the width of the editor: a sentence is read across its line breaks
+    const flat = section.replace(/\s+/g, ' ')
+
+    it('says what the command closes, and that it finishes no job another run left', () => {
+      expect(flat).toMatch(says.closesOnlyItsOwn)
+      expect(flat).toMatch(says.finishesNoJob)
+    })
+
+    it('says that a text saved between the read and the write is replaced, how it is found out, and that the window stays open', () => {
+      expect(flat).toContain('`--with-edits`')
+      expect(flat).toMatch(says.windowStaysOpen)
+    })
+
+    it('says that a ticket is created only after a walk of every state, and that an account that cannot be told creates nothing', () => {
+      expect(flat).toMatch(says.walksEveryState)
+      expect(flat).toMatch(says.unknownAccount)
     })
 
     it('shows nothing a person would not publish: no address, no account, no path of the machine, no token', () => {

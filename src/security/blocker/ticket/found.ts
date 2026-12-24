@@ -16,8 +16,20 @@
  * large issue as easily as a small one), and they are only counted (`ignoredTotal`) and listed by number and author (`ignored`, a bounded list). The one
  * exception is a ticket of the account that runs the command (`viewer`): it is kept whole, so that a run can tell that its own tickets are not believed.
  * `authorPermission` is the permission the repository gives the author (`admin`, `maintain`, `write`, `triage`, `read`, `none`), `null` when the tool could
- * not read it.
+ * not read it, or did not look (the author is an `OWNER`, who needs no proof).
+ *
+ * A ticket asked for alone (`--ticket`) with its edit history (`--with-edits`) carries `edits`: what the forge recorded of the saves of its body, newest first
+ * (`at`, `editor`, `diff`), or `null` when the forge gives none. A list carries none.
+ *
+ * A list can name the same ticket twice (an issue opened while its pages are read moves the next page by one): the first is kept.
  */
+
+/** One save of the body of a ticket, as the forge recorded it. `diff` is the forge's own summary of what the save changed, untrusted text. */
+export interface TicketEdit {
+  at: number
+  editor: string | null
+  diff: string
+}
 
 export interface FoundTicket {
   number: number
@@ -33,6 +45,8 @@ export interface FoundTicket {
   permission: string | null
   createdAt: number
   updatedAt: number
+  /** The saves of the body, newest first, when the ticket was read with its history and the forge gave it; `null` otherwise. */
+  edits: TicketEdit[] | null
 }
 
 /** A ticket the tool dropped because its author cannot write to the repository: its number and its author, never its body. */
@@ -61,14 +75,30 @@ export const WRITE_ASSOCIATIONS: ReadonlySet<string> = new Set(['OWNER', 'MEMBER
 /** The permissions that can write to the repository. */
 export const WRITE_PERMISSIONS: ReadonlySet<string> = new Set(['admin', 'maintain', 'write'])
 
+export const FOUND_MAX_EDITS = 50
+
+/** Does the author of a ticket write to the repository? `yes`, `no`, or `unknown` when it cannot be said. */
+export type Trust = 'yes' | 'no' | 'unknown'
+
 /**
  * Can the author of this ticket write to the repository? The marker is plain text anyone can type, so a ticket of anyone else proves nothing.
  *
  * An association is not proof of write access: a member of an organization, or a collaborator, may be allowed to read and nothing else. So when the tool read
  * the permission of the author, the permission decides (it can only take trust away, never give it to an association that is not one of the three). When it
- * could not, the association is what is known, and it stays the rule.
+ * could not, the owner stands (an owner can write, whatever else is unknown), and a member or a collaborator is `unknown`: such a ticket may be read and
+ * linked, but never written to or closed on the strength of an association alone.
  */
-export const isMaintainerTicket = (ticket: FoundTicket): boolean => WRITE_ASSOCIATIONS.has(ticket.association) && (ticket.permission === null || WRITE_PERMISSIONS.has(ticket.permission))
+export function trustOf(ticket: FoundTicket): Trust {
+  if (!WRITE_ASSOCIATIONS.has(ticket.association)) return 'no'
+  if (ticket.permission !== null) return WRITE_PERMISSIONS.has(ticket.permission) ? 'yes' : 'no'
+  return ticket.association === 'OWNER' ? 'yes' : 'unknown'
+}
+
+/** Is the ticket one of someone who is, or may be, allowed to write? What is read, linked and reused is: what is written to is `canWriteTicket`. */
+export const isMaintainerTicket = (ticket: FoundTicket): boolean => trustOf(ticket) !== 'no'
+
+/** Is the author of the ticket known to write to the repository? A write or a close needs it. */
+export const canWriteTicket = (ticket: FoundTicket): boolean => trustOf(ticket) === 'yes'
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value)
 
@@ -91,6 +121,22 @@ function permissionOf(value: unknown): string | null | undefined {
   return typeof value === 'string' && /^[a-z]{1,20}$/.test(value) ? value : undefined
 }
 
+/** The saves of a body, `null` for none given, `undefined` for a value that is not that. */
+function editsOf(value: unknown): TicketEdit[] | null | undefined {
+  if (value === null || value === undefined) return null
+  if (!Array.isArray(value) || value.length > FOUND_MAX_EDITS) return undefined
+  const edits: TicketEdit[] = []
+  for (const entry of value) {
+    if (!isRecord(entry)) return undefined
+    const at = timeOf(entry.at)
+    const editor = loginOf(entry.editor)
+    const diff = entry.diff === null || entry.diff === undefined ? '' : entry.diff
+    if (at === undefined || editor === undefined || typeof diff !== 'string' || diff.length > 4000) return undefined
+    edits.push({ at, editor, diff })
+  }
+  return edits
+}
+
 function ticketOf(value: unknown): FoundTicket | undefined {
   if (!isRecord(value)) return undefined
   const { number, state, stateReason, title, body, authorAssociation } = value
@@ -104,8 +150,9 @@ function ticketOf(value: unknown): FoundTicket | undefined {
   const permission = permissionOf(value.authorPermission)
   const createdAt = timeOf(value.createdAt)
   const updatedAt = timeOf(value.updatedAt)
-  if (author === undefined || permission === undefined || createdAt === undefined || updatedAt === undefined) return undefined
-  return { number, open: state === 'open', stateReason: stateReason ?? null, title, body, association: (authorAssociation ?? '').toUpperCase(), author, permission, createdAt, updatedAt }
+  const edits = editsOf(value.edits)
+  if (author === undefined || permission === undefined || createdAt === undefined || updatedAt === undefined || edits === undefined) return undefined
+  return { number, open: state === 'open', stateReason: stateReason ?? null, title, body, association: (authorAssociation ?? '').toUpperCase(), author, permission, createdAt, updatedAt, edits }
 }
 
 function ignoredOf(value: unknown): IgnoredTicket | undefined {
@@ -131,7 +178,8 @@ export function parseFound(output: string): FindResult | undefined {
   for (const entry of value.tickets) {
     const ticket = ticketOf(entry)
     if (ticket === undefined) return undefined
-    tickets.push(ticket)
+    // the same ticket twice (a page moved while it was read): the first is the one, so that a ticket is never its own rival
+    if (!tickets.some((known) => known.number === ticket.number)) tickets.push(ticket)
   }
   const rawIgnored = value.ignored === undefined ? [] : value.ignored
   if (!Array.isArray(rawIgnored) || rawIgnored.length > FOUND_MAX_IGNORED) return undefined
@@ -139,7 +187,7 @@ export function parseFound(output: string): FindResult | undefined {
   for (const entry of rawIgnored) {
     const one = ignoredOf(entry)
     if (one === undefined) return undefined
-    ignored.push(one)
+    if (!ignored.some((known) => known.number === one.number)) ignored.push(one)
   }
   const total = value.ignoredTotal === undefined ? ignored.length : value.ignoredTotal
   if (typeof total !== 'number' || !Number.isSafeInteger(total) || total < ignored.length) return undefined

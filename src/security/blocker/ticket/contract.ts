@@ -22,11 +22,12 @@
  *
  * The repository can be public: anyone can open an issue, comment on one or write a marker in it. A ticket counts as the ticket of a blocker only
  * when a marker line is inside its one generated block and its author can write to the repository (`OWNER`, `MEMBER`, `COLLABORATOR`, and, when the
- * ticket tool read it, a permission of `admin`, `maintain` or `write`); the tickets of anyone else are listed in `ignored` and used for nothing: never
- * reused, never a reason not to create one, never the "earlier" ticket that closes ours. Only a ticket this command created (this run's, or one that
- * an earlier run of the account that runs it left open) is closed as a duplicate. Whatever an advisory, a package or a location says is untrusted
- * text: an id is checked against a strict shape, and the rest is cleaned and written inside a code span, so that no mention, reference, link or HTML
- * of a report reaches the ticket.
+ * ticket tool read it, a permission of `admin`, `maintain` or `write`; an `OWNER` stands without one, and a `MEMBER` or `COLLABORATOR` whose permission
+ * could not be read is read and linked, but never written to); the tickets of anyone else are listed in `ignored` and used for nothing: never reused,
+ * never a reason not to create one, never the "earlier" ticket that closes ours. The only ticket this command ever closes is the one this very run
+ * created, when it holds nothing but what the run wrote and everything it holds is already in the earlier ticket. Whatever an advisory, a package or a
+ * location says is untrusted text: an id is checked against a strict shape, and the rest is cleaned and written inside a code span, so that no mention,
+ * reference, link or HTML of a report reaches the ticket.
  */
 
 /** The version of the answer. */
@@ -144,17 +145,20 @@ export const REASON_SENTENCES: Readonly<Record<UnsupportedReason | RefusedReason
   'adapter-unreadable': 'The adapter of the ticket tool declares a contract this command cannot read.',
   'missing-capability':
     'The adapter of the ticket tool does not declare the find-or-create capability (or a ticket command this flow needs): refresh it with sf update, or use a tool whose adapter does.',
-  'search-incomplete': 'The ticket tool lists more open tickets than this command reads, so an open ticket for these advisories could be among the rest.',
+  'search-incomplete':
+    'The ticket tool lists more issues than this command reads (the list of a repository is read to its end before a ticket is created), so a ticket for these advisories could be among the rest.',
   'invalid-advisory': 'An advisory of the report has an id that is not an advisory id, so it is not written in a ticket.',
   'too-many-advisories': 'There are more shared advisories than one ticket holds: file them by hand, or fix the dependencies that bring them.',
   'ticket-full': 'The ticket already lists as many pull requests or advisories as a ticket body holds, so this run cannot add to it.',
-  'ambiguous-block': 'The ticket holds more than one generated block (two begin and end markers of this command), so this run cannot tell which one to rewrite: remove the one that is not the ticket.',
+  'ambiguous-block':
+    'A ticket holds the marker of one of these advisories without one generated block that this command can read (it holds two, or the markers of a block are damaged), so this run cannot tell which text to rewrite, and it does not create a second ticket beside it: repair that ticket by hand.',
   'untrusted-account':
-    'A ticket this account created for these advisories exists, but the repository does not report its author as someone who can write to it, so this command ignores it and would create one more for every pull request: use an account that can write to the repository, or keep that ticket up to date by hand.',
+    'The account this command runs as cannot be relied on to find its own tickets again: the repository does not report it as someone who can write to it, or it could not be told (a token of an app has no account, or reading the account failed), so a ticket created now would not be found by the next run, and one more would follow for every pull request. Run it as an account that can write to the repository, and nothing is created until then.',
   'ticket-gate':
     'The ticket creation rules of this project refused the bug (rule 8, the SRS ticket gate, or a rule file that could not be read): see sf srs ticket-gate status. This command never uses an escape hatch, so the developer decides about the gate.',
   'milestone-unreadable': 'The milestone being prepared could not be read, so a ticket created now could land in none: run sf workflow line list to see why, then run the command again.',
-  'search-failed': 'The ticket tool could not be searched or read: run the command again.',
+  'search-failed':
+    'The ticket tool could not be searched or read, or could not say whether the author of a ticket this run was about to write to is allowed to write to the repository: run the command again.',
   'create-failed': 'The ticket could not be created: run the command again.',
   'write-failed': 'A ticket could not be updated or closed, or did not hold what was written, or was closed while this run was writing to it: run the command again.'
 }
