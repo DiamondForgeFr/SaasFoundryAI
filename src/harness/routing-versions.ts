@@ -274,6 +274,36 @@ export function estimatedPrices(runs: readonly LedgerRun[], since: Date): Estima
   return [...found.values()].sort((left, right) => left.version.localeCompare(right.version) || left.pricedAs.localeCompare(right.pricedAs))
 }
 
+/** A version the price table does not list that recent runs ran on a tier of another family, and so was not priced (#1518). */
+export interface NotEstimatedPrice {
+  version: string
+  /** The family the tier names. */
+  family: string
+  /** The family the name of the version is plainly of. */
+  ofFamily: string
+  runs: number
+}
+
+/**
+ * The versions with a recent run that were **left unpriced** because their name is plainly of another family than the one their tier names: an Opus a `sonnet` tier ran,
+ * through the Agent tool's `model` parameter or a forced variable. `sf status` says so, so that nobody reads "no cost" as a version nobody asked about. Read
+ * from a ledger that went through `repriceLedger`, like `estimatedPrices`.
+ */
+export function notEstimatedPrices(runs: readonly LedgerRun[], since: Date): NotEstimatedPrice[] {
+  const from = since.toISOString()
+  const found = new Map<string, NotEstimatedPrice>()
+  for (const run of runs) {
+    if (run.superseded || run.at < from) continue
+    for (const refusal of run.notEstimated ?? []) {
+      const key = `${refusal.model}\u0000${refusal.family}`
+      const entry = found.get(key) ?? { version: refusal.model, family: refusal.family, ofFamily: refusal.ofFamily, runs: 0 }
+      entry.runs += 1
+      found.set(key, entry)
+    }
+  }
+  return [...found.values()].sort((left, right) => left.version.localeCompare(right.version) || left.family.localeCompare(right.family))
+}
+
 const resolvers = new WeakMap<readonly LedgerRun[], WeakMap<object, VersionResolver>>()
 const NO_OVERRIDES = {}
 

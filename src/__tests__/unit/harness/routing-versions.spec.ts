@@ -7,6 +7,7 @@ import {
   estimatedPrices,
   lastRunVersion,
   notBefore,
+  notEstimatedPrices,
   runCandidateId,
   runEffort,
   runVersion,
@@ -495,6 +496,24 @@ describe('which version a statistic is about (#1517, FR-AEX-017)', () => {
         { version: other.model, pricedAs: other.pricedAs, family: 'opus', runs: 2 },
         { version: E.model, pricedAs: E.pricedAs, family: 'sonnet', runs: 2 }
       ])
+    })
+  })
+
+  // The Agent tool's `model` parameter, or a forced variable, runs another family than the tier's: left unpriced, and said
+  describe('the recent runs left unpriced because of the family their name says (#1518)', () => {
+    const SINCE = new Date(T0)
+    const R = { model: 'claude-opus-5-7', family: 'sonnet', ofFamily: 'opus' }
+    const refused = (minute: number, notEstimated = [R]): LedgerRun => ({ ...run({ model: R.model, minute }), countedCost: null, notEstimated })
+
+    it('counts the runs of a version left unpriced, with the family of the tier and the family of the version', () => {
+      expect(notEstimatedPrices([refused(1), refused(2), run({ model: 'claude-sonnet-5-6', minute: 3 })], SINCE)).toEqual([{ version: R.model, family: 'sonnet', ofFamily: 'opus', runs: 2 }])
+    })
+
+    it('says nothing when no recent run was refused an estimate, and leaves out a run before the window or one a later stop replaced', () => {
+      expect(notEstimatedPrices([run({ model: 'claude-sonnet-5-7', minute: 1 })], SINCE)).toEqual([])
+      expect(notEstimatedPrices([refused(-60)], SINCE)).toEqual([])
+      expect(notEstimatedPrices([{ ...refused(1), superseded: true }], SINCE)).toEqual([])
+      expect(notEstimatedPrices([], SINCE)).toEqual([])
     })
   })
 })

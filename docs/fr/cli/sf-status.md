@@ -230,8 +230,13 @@ est une estimation (voir [Un prix estimé](./sf-agents.md#un-prix-estime-pour-un
 `; estimated prices: claude-sonnet-5-7 priced as claude-sonnet-5-6 (sonnet), 2 runs of the last 7 days (the price table of this CLI does not list it, so their cost is an estimate: sf agents routing report)`
 pour les versions qui ont une exécution enregistrée dans les 7 derniers jours (une exécution remplacée par un arrêt plus tardif de son agent est laissée de côté). `--json` porte
 `routing.estimatedPrices` sous la forme `[{ version, pricedAs, family, runs }]`, absent quand chaque exécution récente est valorisée pour sa propre version. Une version que le projet valorise lui-même
-dans `modules.harness.routing.adjust.prices` n'est pas concernée, ni une version d'une famille que la table ne liste pas, qui reste sans prix. Comme les autres, il ne fait que lire le registre, et un
-registre illisible ne dit rien.
+dans `modules.harness.routing.adjust.prices` n'est pas concernée, ni une version d'une famille que la table ne liste pas, qui reste sans prix. Les prix et les surcharges de palier avec lesquels les
+coûts sont lus sont ceux que **la branche de travail commitée** déclare, exactement comme `sf agents routing report` les lit, et non le manifeste du worktree où `sf status` s'exécute : un prix que
+seul ce worktree déclare n'en est pas encore un, pour le statut comme pour le rapport. Une version dont le nom est clairement d'une autre famille que celle que son palier nomme (un `claude-opus-5-7`
+non listé sur un palier qui nomme `sonnet`, ce que le paramètre `model` de l'outil Agent peut provoquer) n'est pas estimée : la ligne gagne
+`; not estimated: claude-opus-5-7, 2 runs of the last 7 days on a tier of the sonnet family (it is of another family, so unpriced: declare its price in modules.harness.routing.adjust.prices; sf agents routing report)`,
+et `--json` porte `routing.notEstimatedPrices` sous la forme `[{ version, family, ofFamily, runs }]`, absent quand il n'y en a pas. Comme les autres, il ne fait que lire le registre, et un registre
+illisible ne dit rien.
 
 ### Agents de palier
 

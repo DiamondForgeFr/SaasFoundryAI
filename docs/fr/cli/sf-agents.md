@@ -687,7 +687,8 @@ lecture du registre**, au prix de la **version listée la plus récente de la fa
   l'exécution reste sans prix.
 - **Quelle famille.** La famille de l'exécution est celle que son palier nomme : l'alias du palier (`sonnet`), ou la famille que la table donne à la version que le palier fixe. Elle n'est jamais lue
   dans l'identifiant de la version qui a tourné, et une exécution dont le palier ne nomme aucune famille que la table liste reste **sans prix**, comme avant (les modèles Codex et Kimi, tant qu'un
-  catalogue ne liste pas de famille pour eux).
+  catalogue ne liste pas de famille pour eux). L'identifiant n'est lu que pour une chose, refuser : une version dont le nom est **clairement d'une autre famille que la table liste** que celle du
+  palier (un `claude-opus-5-7` sur un palier qui nomme `sonnet`) n'est pas estimée et reste sans prix, voir « Ce qu'elle ne peut pas savoir ».
 - **Une seule version, jamais un mélange.** Chaque tarif d'une exécution, ses lectures de cache, ses écritures de cache et les tarifs de son palier de contexte, vient de la version sur laquelle
   l'estimation s'appuie. Un prix avec un tarif de long prompt (Haiku 5.5) a besoin de l'usage de chaque appel, que le registre ne garde pas : une telle exécution n'est pas estimée, et une version de
   Haiku que personne ne liste reste sans prix.
@@ -698,18 +699,29 @@ lecture du registre**, au prix de la **version listée la plus récente de la fa
   Sonnet 5.5, listées à 0,20 puis corrigées à 0,10 par million, sont lues à 0,10 pour les exécutions déjà enregistrées, et le rapport dit combien de délégations ont été revalorisées et ce qu'elles
   coûtaient avant et après (`Repriced: …`). Un coût enregistré tient là où plus rien ne valorise la version (un prix que le projet a retiré), et une estimation ne remplace jamais un coût qu'une ligne
   a enregistré. Une exécution sans version, une qui ne nomme qu'une famille, un identifiant qui ne peut pas être converti et une exécution dont les jetons ne sont pas connus pour être complets ne sont
-  jamais valorisées.
+  jamais valorisées. Une durée absente n'est pas une raison de douter des jetons : un arrêt sans durée est valorisé comme un autre quand ses décomptes d'entrée et de sortie sont tous deux supérieurs à
+  zéro (un décompte que personne n'a donné est stocké à 0, si bien qu'un arrêt qui n'en a qu'un reste sans prix). Un arrêt sans aucun jeton n'est pas une exécution valorisée à 0,00 : il reste sans
+  prix. **Les coûts passés sont lus aux prix de liste actuels** : un chiffre du rapport est ce que coûtent les jetons à ces prix, pas ce qui a été facturé.
 - **Où cela se voit.** `sf agents routing report` garde les coûts estimés à part des vrais (`$1 + ~$5 est.` dans une ligne, `~` devant un chiffre estimé, une ligne `Estimated:` qui nomme chaque
-  version, ses exécutions et la version dont elle reprend le prix), et liste à part des médianes un ticket qui repose sur l'une d'elles. `sf status` nomme les versions des 7 derniers jours valorisées
-  ainsi. Le JSON gagne des champs et aucun `reportVersion` ne change : `costs.estimated`, `costs.repriced`, `cost.estimated` et `expectedFeatureCostEstimates` dans les lignes, `estimatedCosts` sur un
-  déplacement local, `estimatedPrices` dans le statut.
+  version, ses exécutions et la version dont elle reprend le prix), et liste à part des médianes un ticket qui repose sur l'une d'elles. `cost.priced` (exécutions) et `withCost` (tickets) ne comptent
+  que les **vrais prix** : une exécution estimée est comptée dans `cost.estimated`, et un ticket qui repose sur l'une d'elles sous `estimatedCost`, jamais dans ceux-là. `sf status` nomme les versions
+  des 7 derniers jours valorisées ainsi, et `sf agents outcome record` dit que le rapport estime une version dont il ne stocke aucun coût, au lieu de parler d'un modèle sans prix. Le JSON gagne des
+  champs et aucun `reportVersion` ne change : `costs.estimated`, `costs.notEstimated`, `costs.repriced`, `cost.estimated` et `expectedFeatureCostEstimates` dans les lignes, `estimatedCosts` sur un
+  déplacement local, `estimatedPrices` et `notEstimatedPrices` dans le statut. Le JSON ne liste aucune exécution : le coût que chaque ligne a enregistré n'apparaît que dans les totaux de
+  `costs.repriced` (`runs`, `recorded`, `read`) ; les lignes le gardent, dans le registre, et rien ne les modifie.
 - **Décisions.** Un coût estimé entre dans les coûts attendus comme n'importe quel autre : une descente, une adoption ou un maintien sur la comparaison des coûts peut donc reposer sur lui. Une telle
   décision le dit dans sa ligne de journal et dans sa preuve (`Rests on an estimated price, not a listed one: claude-sonnet-5-7 priced as claude-sonnet-5-6 (sonnet).`) ; une escalade sur des échecs ne
   dépend pas du coût, et dit seulement que sa preuve en contient un. La même phrase nomme les exécutions revalorisées à un prix corrigé.
-- **Ce qu'elle ne peut pas savoir.** L'estimation est le prix de la version listée la plus récente de la famille, quelle que soit la version qui a tourné : une version plus ancienne que personne ne
-  liste (une version d'Opus antérieure à la 5.5, sur un cloud qui s'y rabat) est valorisée comme cette version la plus récente, et signalée comme estimation avec les deux noms. Un palier forcé vers
-  une autre famille par `CLAUDE_CODE_SUBAGENT_MODEL` est valorisé comme la famille que son palier nomme. Un identifiant cloud brut qu'une ancienne ligne a stocké reste une version que personne ne peut
-  nommer, et n'est pas valorisé.
+- **Ce qu'elle ne peut pas savoir.** L'estimation est le prix de la version listée la plus récente de la famille, quelle que soit la version de cette famille qui a tourné : une version plus ancienne
+  que personne ne liste (une version d'Opus antérieure à la 5.5, sur un cloud qui s'y rabat) est valorisée comme cette version la plus récente, et signalée comme estimation avec les deux noms. Une
+  version plus chère que sa devancière est donc sous-estimée tant qu'elle n'est pas listée.
+- **Une autre famille que celle du palier.** On peut faire tourner une autre famille que celle que son palier nomme : le paramètre `model` de l'outil Agent, ou `CLAUDE_CODE_SUBAGENT_MODEL`, peut
+  mettre un `claude-opus-5-7` non listé sur un palier qui nomme `sonnet`. Quand le nom de la version est clairement d'une autre famille que la table liste, elle n'est **pas estimée** : la valoriser
+  comme le Sonnet le plus récent mettrait le prix d'un Sonnet sur un Opus. Elle reste sans prix, compte pour la fiabilité et non pour le coût, et la sortie dit pourquoi : une ligne `Not estimated:`
+  dans le rapport (`costs.notEstimated` : la version, la famille du palier, la famille de son nom, ses exécutions), une clause `not estimated:` dans `sf status` (`notEstimatedPrices`) et dans la ligne
+  de `sf agents outcome record`. Déclarez son prix dans `modules.harness.routing.adjust.prices` pour compter son coût. La même garde se trouve dans la lecture d'un prix, si bien qu'un ARN, un alias de
+  famille ou un identifiant cloud (`us.anthropic.claude-sonnet-5-7-v1:0`) n'est estimé par aucun appelant. Un identifiant cloud brut qu'une ancienne ligne a stocké reste une version que personne ne
+  peut nommer, et n'est pas valorisé.
 
 Une mesure absente est enregistrée comme **inconnue**. Une délégation sans verdict est `outcome-unknown`, une exécution sans route n'a pas de type de tâche, et une exécution annulée ou interrompue ou
 un candidat indisponible ne disent rien du palier. Toutes sont conservées et affichées mais **censurées** : elles ne comptent jamais comme un succès ni comme un échec. Une exécution en échec ou

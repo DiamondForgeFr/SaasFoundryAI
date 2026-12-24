@@ -281,6 +281,43 @@ describe('model prices (#1035)', () => {
         expect(readPrice('claude-opus-5-7', { family: 'opus' })?.estimate).toEqual({ model: 'claude-opus-5-7', pricedAs: 'claude-opus-5-6', family: 'opus' })
         expect(readPrice('claude-opus-5-6')?.estimate).toBeUndefined()
       })
+
+      // The Agent tool's `model` parameter, or a forced variable, can run another family than the one the tier names: an Opus a `sonnet` tier ran is no Sonnet
+      describe('a version plainly of another family than its tier names (the Agent tool model parameter, a forced variable)', () => {
+        it('stays unpriced: an Opus on a Sonnet tier is not given the price of the newest Sonnet, whatever the case or the snapshot date of its id', () => {
+          for (const model of ['claude-opus-5-7', 'claude-opus-5-7-20261224', 'CLAUDE-OPUS-5-7']) expect(readPrice(model, { family: 'sonnet' })).toBeUndefined()
+          // The other way, and the older names: the family is the one the id plainly says
+          expect(readPrice('claude-sonnet-5-7', { family: 'opus' })).toBeUndefined()
+          expect(readPrice('claude-3-5-haiku-20241022', { family: 'sonnet' })).toBeUndefined()
+          expect(readPrice('claude-haiku-5-6', { family: 'opus' })).toBeUndefined()
+        })
+
+        it('still prices the version of the tier family, and a version whose name says nothing, from the alias of its tier', () => {
+          expect(readPrice('claude-sonnet-5-7', { family: 'sonnet' })?.estimate).toEqual({ model: 'claude-sonnet-5-7', pricedAs: 'claude-sonnet-5-6', family: 'sonnet' })
+          expect(readPrice('claude-sonnet-5-7-20261224', { family: 'sonnet' })?.estimate?.model).toBe('claude-sonnet-5-7')
+          expect(readPrice('claude-nova-1', { family: 'sonnet' })?.estimate).toEqual({ model: 'claude-nova-1', pricedAs: 'claude-sonnet-5-6', family: 'sonnet' })
+        })
+
+        it('is a guard of the price itself, so no caller prices an ARN, an alias or a cloud id: they are no version the table could be asked about', () => {
+          for (const model of ['arn:aws:bedrock:us-east-1:123456789012:inference-profile/abc', 'sonnet', 'us.anthropic.claude-sonnet-5-7-v1:0', 'claude-sonnet-5-7@20261201', '<synthetic>'])
+            expect(readPrice(model, { table: TABLE, family: 'sonnet' })).toBeUndefined()
+          // Without the guard the same ids would have been priced as the newest listed Sonnet: the decoration is all that differs
+          expect(readPrice('claude-sonnet-5-7-20261201', { table: TABLE, family: 'sonnet' })?.estimate?.pricedAs).toBe('claude-sonnet-5-6')
+        })
+
+        it('is said by costAtRead, with the family of the tier and the family the name is of, and never when a price exists or an id is no version', () => {
+          expect(costAtRead('claude-opus-5-7-20261224', tokens, { family: 'sonnet' })).toEqual({
+            found: false,
+            cost: null,
+            partial: false,
+            refusal: { model: 'claude-opus-5-7', family: 'sonnet', ofFamily: 'opus' }
+          })
+          // A price the project declares for the exact version is a price: the family of the id is no concern of it
+          expect(costAtRead('claude-opus-5-7', tokens, { family: 'sonnet', overrides: { 'claude-opus-5-7': { input: '5.00', output: '25.00' } } })).toMatchObject({ found: true, partial: false })
+          expect(costAtRead('us.anthropic.claude-opus-5-7-v1:0', tokens, { family: 'sonnet' })).toEqual({ found: false, cost: null, partial: false })
+          expect(costAtRead('claude-opus-5-7', tokens, {})).toEqual({ found: false, cost: null, partial: false })
+        })
+      })
     })
 
     describe('costAtRead', () => {

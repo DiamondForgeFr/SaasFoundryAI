@@ -641,7 +641,9 @@ the price of the **newest listed version of the family**, and it is marked as an
 - **Which version is the reference.** The newest listed version of a family is the one no other listed version `succeeds` (the order the table declares in `model-prices.json`); it is never worked out
   from the numbers of an id or from the date of an entry. When the table lists no version of the family, or several that nothing orders, there is no reference and the run stays unpriced.
 - **Which family.** The family of the run is the one its tier names: the alias of the tier (`sonnet`), or the family the table gives to the version the tier pins. It is never read from the id of the
-  version that ran, and a run whose tier names no family the table lists stays **unpriced** as it always was (the Codex and Kimi models, until a catalogue lists a family for them).
+  version that ran, and a run whose tier names no family the table lists stays **unpriced** as it always was (the Codex and Kimi models, until a catalogue lists a family for them). The id is read for
+  one thing only, to refuse: a version whose name is **plainly of another family the table lists** than the tier's (a `claude-opus-5-7` on a tier that names `sonnet`) is not estimated and stays
+  unpriced, see "What it cannot know".
 - **One version, never a mix.** Every rate of a run, its cache reads, its cache writes and the rates of its context tier, comes from the version the estimate stands on. A price with a long-prompt rate
   (Haiku 5.5) needs the usage of each call, which the ledger does not keep: such a run is not estimated, and a Haiku version nobody lists stays unpriced.
 - **A real price always wins.** A price in `modules.harness.routing.adjust.prices` for the exact id of the version, and then the table's price for it, are read before any estimate, and the cost is not
@@ -650,16 +652,26 @@ the price of the **newest listed version of the family**, and it is marked as an
   tokens at the prices of the day. For a version the table lists, that is the amount the line recorded, unless the table was corrected since: Sonnet 5.5 cache reads, listed at 0.20 and corrected to
   0.10 per million, are read at 0.10 for the runs already recorded, and the report says how many delegations were priced again and what they cost before and after (`Repriced: …`). A recorded cost
   stands where nothing prices the version any more (a price the project removed), and an estimate never replaces a cost a line recorded. A run with no version, one that names only a family, an id that
-  cannot be mapped and a run whose tokens are not known to be complete are never priced.
+  cannot be mapped and a run whose tokens are not known to be complete are never priced. A missing duration is no reason to doubt the tokens: a stop with no duration is priced like any other when its
+  input and its output counts are both above zero (a count nobody gave is stored as 0, so a stop with only one of them stays unpriced). A stop with no token at all is no priced run at 0.00: it stays
+  unpriced. **Past costs are read at the present list prices**, so a figure of the report is what the tokens cost at those prices, not what was billed.
 - **Where it shows.** `sf agents routing report` keeps the estimated costs apart from the real ones (`$1 + ~$5 est.` in a row, `~` before an estimated figure, an `Estimated:` line naming each version,
-  its runs and the version it is priced as), and lists a ticket that stands on one apart from the medians. `sf status` names the versions of the last 7 days priced this way. The JSON gains fields and
-  no `reportVersion` changes: `costs.estimated`, `costs.repriced`, `cost.estimated` and `expectedFeatureCostEstimates` in the rows, `estimatedCosts` on a local move, `estimatedPrices` in the status.
+  its runs and the version it is priced as), and lists a ticket that stands on one apart from the medians. `cost.priced` (runs) and `withCost` (tickets) count **real prices only**: an estimated run is
+  counted in `cost.estimated`, and a ticket that stands on one under `estimatedCost`, never in them. `sf status` names the versions of the last 7 days priced this way, and `sf agents outcome record`
+  says that the report estimates a version it stores no cost for, instead of calling it an unpriced model. The JSON gains fields and no `reportVersion` changes: `costs.estimated`,
+  `costs.notEstimated`, `costs.repriced`, `cost.estimated` and `expectedFeatureCostEstimates` in the rows, `estimatedCosts` on a local move, `estimatedPrices` and `notEstimatedPrices` in the status.
+  The JSON lists no run, so the cost each line recorded shows only as the totals of `costs.repriced` (`runs`, `recorded`, `read`): the lines keep it, in the ledger, and nothing edits them.
 - **Decisions.** An estimated cost takes part in the expected costs like any other, so a descent, an adoption or a hold on the cost comparison can rest on one. Such a decision says so in its log line
   and its evidence (`Rests on an estimated price, not a listed one: claude-sonnet-5-7 priced as claude-sonnet-5-6 (sonnet).`); an escalation on failures does not depend on cost, and says only that its
   evidence includes one. The same sentence names the runs priced again at a corrected price.
-- **What it cannot know.** The estimate is the price of the newest listed version of the family, whatever the version that ran: an older version nobody lists (an Opus version before 5.5, on a cloud
-  that falls back to it) is priced as that newest version, and flagged as an estimate with both names. A tier forced to another family by `CLAUDE_CODE_SUBAGENT_MODEL` is priced as the family its tier
-  names. A raw cloud id an older line stored stays a version nobody can name, and is not priced.
+- **What it cannot know.** The estimate is the price of the newest listed version of the family, whatever the version of that family that ran: an older version nobody lists (an Opus version before
+  5.5, on a cloud that falls back to it) is priced as that newest version, and flagged as an estimate with both names. A version dearer than its elder is therefore understated until it is listed.
+- **Another family than the tier's.** A run can be made to run another family than the one its tier names: the Agent tool's `model` parameter, or `CLAUDE_CODE_SUBAGENT_MODEL`, can put an unlisted
+  `claude-opus-5-7` on a tier that names `sonnet`. When the name of the version is plainly of another family the table lists, it is **not estimated**: pricing it as the newest Sonnet would put the
+  price of a Sonnet on an Opus. It stays unpriced, counts for reliability and not for cost, and the output says why: a `Not estimated:` line in the report (`costs.notEstimated`: the version, the
+  family of the tier, the family of its name, its runs), a `not estimated:` clause in `sf status` (`notEstimatedPrices`) and in the line of `sf agents outcome record`. Declare its price in
+  `modules.harness.routing.adjust.prices` to count its cost. The same guard stands inside the reading of a price, so an ARN, a family alias or a cloud id (`us.anthropic.claude-sonnet-5-7-v1:0`) is not
+  estimated by any caller. A raw cloud id an older line stored stays a version nobody can name, and is not priced.
 
 A measurement that is missing is recorded as **unknown**. A delegation without a verdict is `outcome-unknown`, a run without a route has no task kind, and a cancelled or killed run or an unavailable
 candidate says nothing about the tier. All of them are kept and shown but **censored**: they never count as a success or as a failure. A failed or timed-out run is an execution failure.

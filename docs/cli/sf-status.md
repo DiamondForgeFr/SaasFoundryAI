@@ -219,7 +219,13 @@ A version the price table of this CLI does not list (a release newer than the CL
 `; estimated prices: claude-sonnet-5-7 priced as claude-sonnet-5-6 (sonnet), 2 runs of the last 7 days (the price table of this CLI does not list it, so their cost is an estimate: sf agents routing report)`
 for the versions that have a run recorded in the last 7 days (a run replaced by a later stop of its agent is left out). `--json` carries `routing.estimatedPrices` as
 `[{ version, pricedAs, family, runs }]`, absent when every recent run is priced for its own version. A version the project prices itself in `modules.harness.routing.adjust.prices` is not concerned,
-and neither is a version of a family the table does not list, which stays unpriced. Like the others it only reads the ledger, and a ledger it cannot read says nothing.
+and neither is a version of a family the table does not list, which stays unpriced. The prices and the tier overrides the costs are read with are the ones **the committed working branch** declares,
+exactly as `sf agents routing report` reads them, not the manifest of the worktree `sf status` runs in: a price only this worktree declares is no price yet, for the status as for the report. A version
+whose name is plainly of another family than the one its tier names (an unlisted `claude-opus-5-7` on a tier that names `sonnet`, which the Agent tool's `model` parameter can do) is not estimated: the
+line gains
+`; not estimated: claude-opus-5-7, 2 runs of the last 7 days on a tier of the sonnet family (it is of another family, so unpriced: declare its price in modules.harness.routing.adjust.prices; sf agents routing report)`,
+and `--json` carries `routing.notEstimatedPrices` as `[{ version, family, ofFamily, runs }]`, absent when there is none. Like the others it only reads the ledger, and a ledger it cannot read says
+nothing.
 
 ### Tier agents
 
