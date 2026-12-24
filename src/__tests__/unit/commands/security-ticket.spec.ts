@@ -128,6 +128,8 @@ describe('sf security ticket, the command (#1523)', () => {
         'message',
         'verdict',
         'ticket',
+        'ticketStatus',
+        'fixUnderWay',
         'milestone',
         'added',
         'linked',
@@ -138,6 +140,21 @@ describe('sf security ticket, the command (#1523)', () => {
         'missing',
         'warnings'
       ])
+    })
+
+    it('says, as JSON and for a person, whether the fix of the ticket it reused is under way (#1524, AC-2)', async () => {
+      await manifest({ security: { scan: harnessScanDeclaration() }, workflow: { tool: 'github-projects', statuses: [{ name: 'Backlog' }, { name: 'In progress' }, { name: 'AI testing' }] } })
+      const board = memoryBoard()
+      await run({ pr: '12', check: CHECK, json: true }, { board })
+      expect(JSON.parse(stdout)).toMatchObject({ outcome: 'created', ticketStatus: 'Backlog', fixUnderWay: false })
+      const ticket = board.tickets.get(1)
+      if (ticket === undefined) throw new Error('no ticket')
+      ticket.column = 'AI testing'
+      stdout = ''
+      await run({ pr: '12', check: CHECK, json: true }, { board })
+      expect(JSON.parse(stdout)).toMatchObject({ outcome: 'reused', ticket: 1, ticketStatus: 'AI testing', fixUnderWay: true })
+      await run({ pr: '12', check: CHECK }, { board })
+      expect(output()).toContain('board: AI testing, a fix is under way: start no other one')
     })
 
     it('prints no character a terminal acts on, whatever the check was called', async () => {

@@ -385,6 +385,9 @@ lancement et le diff de la pull request, n'écrit ni ticket, ni fichier, ni comm
    commentaire, dans le même appel, comme non planifié, et un avertissement le dit. Quand la fermeture échoue, ou que l'une de ces conditions n'est pas remplie, les deux tickets restent ouverts : la
    réponse nomme celui qui reste ouvert et dit pourquoi, et un lancement suivant ne termine pas le travail. Quand le ticket de ce lancement a été fermé entre-temps, l'avertissement dit seulement cela,
    et la réponse est le ticket plus ancien. Quand le ticket n'est pas renvoyé en 30 secondes, la réponse le dit et le ticket reste : rien n'est deviné.
+7. Enfin, pour le ticket qu'il a créé ou réutilisé, il lit la colonne du tableau (`status --json` de l'adaptateur) et dit dans `fixUnderWay` si le ticket est « In progress » ou au-delà, dans l'ordre
+   de `workflow.statuses` : quelqu'un livre alors déjà le correctif, et il ne fallait qu'ajouter la demande de fusion. Une colonne que le workflow ne nomme pas, ou un tableau illisible, laisse la
+   valeur à `null`, avec un avertissement pour le second, et le ticket est lu avant que quiconque commence un correctif.
 
 ### Le ticket
 
@@ -495,6 +498,8 @@ toujours là, dans cet ordre. La sortie lisible est les mêmes faits sur quelque
 | `message`               | Ce qu'il faut faire, en une phrase que la commande a écrite : aucun mot du rapport n'y figure                                                 |
 | `verdict`               | Le verdict de `sf security classify`                                                                                                          |
 | `ticket`                | Le numéro du ticket à lire et à corriger, ou `null` quand il n'y en a pas : ni adresse, ni compte, ni dépôt                                   |
+| `ticketStatus`          | La colonne du tableau où est `ticket` ; `null` quand il n'est dans aucune, qu'elle n'a pas pu être lue, ou qu'aucun ticket n'a été traité     |
+| `fixUnderWay`           | `true` quand cette colonne est « In progress » ou au-delà, `false` avant ou sans colonne, `null` quand cela n'a pas pu être établi            |
 | `milestone`             | Le jalon dans lequel un ticket créé a été mis ; `null` quand il n'a pas été créé, ou que le projet n'en prépare aucun                         |
 | `added`                 | `{ advisories, pullRequest }` : les identifiants que ce lancement a ajoutés au ticket, et s'il a ajouté la pull request à sa liste            |
 | `linked`                | Les tickets fermés que le ticket créé lie, du plus récent au plus ancien, aucun rouvert                                                       |
@@ -516,6 +521,8 @@ toujours là, dans cet ordre. La sortie lisible est les mêmes faits sur quelque
   "message": "Created #41 for 1 advisory; pull request #12 is listed in it.",
   "verdict": "shared",
   "ticket": 41,
+  "ticketStatus": "Backlog",
+  "fixUnderWay": false,
   "milestone": "v1.6.0",
   "added": { "advisories": ["GHSA-cccc-2222-dddd"], "pullRequest": true },
   "linked": [37],

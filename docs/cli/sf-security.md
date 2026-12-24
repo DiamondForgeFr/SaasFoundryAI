@@ -375,6 +375,9 @@ pull request, writes no ticket, no file and no comment, and the harness allows i
    a ticket that changed meanwhile stays open. A `gh` that has no `--duplicate-of` closes it with the comment, in the same call, as not planned, and a warning says so. When the close fails, or one of
    these does not hold, both tickets stay open: the answer names the one left open and says why, and a later run does not finish the job. When this run's ticket was closed meanwhile, the warning says
    only that, and the answer is the earlier ticket. When the ticket is not returned within 30 seconds, the answer says so and the ticket stays: nothing is guessed.
+7. Last, for the ticket it created or reused, it reads the column of the board (`status --json` of the adapter) and says in `fixUnderWay` whether the ticket is In progress or later, in the order of
+   `workflow.statuses`: then somebody is already delivering the fix, and only the pull request was to be added. A column the workflow does not name, or a board that cannot be read, leaves it `null`
+   with a warning for the second, and the ticket is read before anybody starts a fix.
 
 ### The ticket
 
@@ -482,6 +485,8 @@ there, in this order. The human output is the same facts on a few lines.
 | `message`               | What to do, in one sentence the command wrote: no word of the report is in it                                                     |
 | `verdict`               | The verdict of `sf security classify`                                                                                             |
 | `ticket`                | The number of the ticket to read and to fix, or `null` when there is none: no address, no account, no repository                  |
+| `ticketStatus`          | The column of the board `ticket` is in; `null` when it is in none, when it could not be read, and when no ticket was worked on    |
+| `fixUnderWay`           | `true` when that column is In progress or later, `false` when it is earlier or none, `null` when this could not be told           |
 | `milestone`             | The milestone a created ticket was put in; `null` when it was not created, or when the project has none being prepared            |
 | `added`                 | `{ advisories, pullRequest }`: the ids this run added to the ticket, and whether it added the pull request to its list            |
 | `linked`                | The closed tickets the created ticket links, newest first, none reopened                                                          |
@@ -503,6 +508,8 @@ there, in this order. The human output is the same facts on a few lines.
   "message": "Created #41 for 1 advisory; pull request #12 is listed in it.",
   "verdict": "shared",
   "ticket": 41,
+  "ticketStatus": "Backlog",
+  "fixUnderWay": false,
   "milestone": "v1.6.0",
   "added": { "advisories": ["GHSA-cccc-2222-dddd"], "pullRequest": true },
   "linked": [37],

@@ -511,6 +511,62 @@ describe('sf security ticket, the decisions (#1523)', () => {
     })
   })
 
+  describe('it says whether a fix is under way, so that a session does not start a second one (#1524, AC-2)', () => {
+    const reused = async (column: string, deps: Partial<Parameters<typeof runDeps>[1]> = {}) => {
+      const board = memoryBoard()
+      board.seed({ body: bodyOf(['GHSA-aaaa-bbbb-cccc'], [3]), number: 7, column })
+      const result = await fileBlocker({ classified: classifiedAnswer(SHARED), dryRun: false }, runDeps(board, deps))
+      return { board, result }
+    }
+
+    it.each(['In progress', 'AI testing', 'Human testing', 'In review', 'Done', 'in  PROGRESS'])('a reused ticket in %s has a fix under way', async (column) => {
+      const { board, result } = await reused(column)
+      expect(result).toMatchObject({ outcome: 'reused', ticket: 7, ticketStatus: column, fixUnderWay: true })
+      // the pull request is still added to the ticket: that is the one thing the session does
+      expect(parseBody(board.tickets.get(7)?.body ?? '').pullRequests).toEqual([3, 12])
+    })
+
+    it.each(['Backlog', 'Ready'])('a reused ticket in %s has none yet', async (column) => {
+      expect((await reused(column)).result).toMatchObject({ outcome: 'reused', ticketStatus: column, fixUnderWay: false })
+    })
+
+    it('a ticket on no column of the board has none yet', async () => {
+      expect((await reused('')).result).toMatchObject({ ticketStatus: null, fixUnderWay: false })
+    })
+
+    it('judges "In progress or later" by the columns of the project, in their order', async () => {
+      const statuses = ['To do', 'Refine', 'In progress', 'Ship']
+      expect((await reused('Refine', { statuses })).result.fixUnderWay).toBe(false)
+      expect((await reused('Ship', { statuses })).result.fixUnderWay).toBe(true)
+    })
+
+    it('cannot tell for a column the workflow does not name', async () => {
+      expect((await reused('Parked')).result).toMatchObject({ ticketStatus: 'Parked', fixUnderWay: null })
+    })
+
+    it('says that it cannot tell, and why, when the board cannot be read, and still answers what it did', async () => {
+      const board = memoryBoard({ fail: { status: true } })
+      board.seed({ body: bodyOf(['GHSA-aaaa-bbbb-cccc'], [3]), number: 7 })
+      const result = await fileBlocker({ classified: classifiedAnswer(SHARED), dryRun: false }, runDeps(board))
+      expect(result).toMatchObject({ outcome: 'reused', ticket: 7, ticketStatus: null, fixUnderWay: null })
+      expect(result.warnings.join(' ')).toContain('The board status of #7 could not be read')
+    })
+
+    it('reads it for the ticket it creates too, and for the ticket a dry run would reuse', async () => {
+      const board = memoryBoard()
+      expect((await run(board)).result).toMatchObject({ outcome: 'created', ticket: 1, ticketStatus: 'Backlog', fixUnderWay: false })
+      expect((await run(board, SHARED, { dryRun: true })).result).toMatchObject({ outcome: 'would-reuse', fixUnderWay: false })
+    })
+
+    it('reads nothing when there is no ticket, or the run did not answer one to work on', async () => {
+      const dry = memoryBoard()
+      expect((await run(dry, SHARED, { dryRun: true })).result).toMatchObject({ outcome: 'would-create', ticketStatus: null, fixUnderWay: null })
+      const refused = memoryBoard({ incomplete: true })
+      expect((await run(refused)).result).toMatchObject({ outcome: 'refused', ticketStatus: null, fixUnderWay: null })
+      expect([...dry.calls, ...refused.calls].filter((call) => call.startsWith('status'))).toEqual([])
+    })
+  })
+
   describe('the words it prints come from the report, and are clean', () => {
     it('cleans what a report says of a package, and keeps the id as it is', async () => {
       const board = memoryBoard()

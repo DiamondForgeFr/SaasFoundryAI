@@ -73,7 +73,28 @@ export interface TicketDeps {
   milestone: () => Promise<string | null>
   sleep: (ms: number) => Promise<void>
   now: () => number
+  /** The columns of the project's workflow, in their order (`workflow.statuses`), to tell whether the fix of a ticket is under way. */
+  statuses?: readonly string[]
 }
+
+/** The columns of the two workflows the harness generates, in their order: what a project that names no "In progress" of its own is judged by. */
+const DEFAULT_COLUMNS = ['Backlog', 'Ready', 'In progress', 'AI testing', 'Human testing', 'In review', 'Done']
+const column = (name: string): string => name.trim().toLowerCase().replace(/\s+/g, ' ')
+
+/**
+ * Whether a ticket in `status` is being delivered (In progress or a later column of `statuses`): `false` on an earlier column or on none, `null` for a column the
+ * workflow does not name, which says nothing either way.
+ */
+export function isFixUnderWay(status: string, statuses: readonly string[] = []): boolean | null {
+  const named = statuses.map(column)
+  const order = named.includes('in progress') ? named : DEFAULT_COLUMNS.map(column)
+  if (column(status) === '') return false
+  const at = order.indexOf(column(status))
+  return at === -1 ? null : at >= order.indexOf('in progress')
+}
+
+/** The outcomes after which a session decides whether to start a fix, so the board is asked about the ticket. */
+const DECIDES_A_FIX: ReadonlySet<TicketOutcome> = new Set(['created', 'reused', 'would-reuse'])
 
 export interface TicketInput {
   /** The answer of `sf security classify`, read by the caller in this process. */
@@ -225,6 +246,8 @@ export async function fileBlocker(input: TicketInput, deps: TicketDeps): Promise
     message,
     verdict: classified.verdict,
     ticket: state.ticket,
+    ticketStatus: null,
+    fixUnderWay: null,
     milestone: state.milestone,
     added: state.added,
     linked: state.linked,
@@ -274,7 +297,7 @@ export async function fileBlocker(input: TicketInput, deps: TicketDeps): Promise
   try {
     for (let round = 1; ; round++) {
       const result = await attempt(round)
-      if (result !== AGAIN) return result
+      if (result !== AGAIN) return await withFixProgress(result)
     }
   } catch (error) {
     if (error instanceof BoardError) return stop(error.kind === 'search' ? 'search-failed' : error.kind === 'create' ? 'create-failed' : 'write-failed')
@@ -287,6 +310,22 @@ export async function fileBlocker(input: TicketInput, deps: TicketDeps): Promise
       return stop('write-failed')
     }
     throw error
+  }
+
+  /**
+   * The column of the ticket, read after the ticket was found or created (#1524): a session that reused it starts no second fix of one that is under way. A board
+   * that cannot be read changes nothing of what the run did: it says so, and leaves the question open.
+   */
+  async function withFixProgress(result: TicketAnswer): Promise<TicketAnswer> {
+    if (result.ticket === null || !DECIDES_A_FIX.has(result.outcome)) return result
+    try {
+      const status = await board.status(result.ticket)
+      return { ...result, ticketStatus: status === '' ? null : clean(status, 100), fixUnderWay: isFixUnderWay(status, deps.statuses) }
+    } catch (error) {
+      if (!(error instanceof BoardError)) throw error
+      state.warnings.push(`The board status of #${result.ticket} could not be read, so this run cannot say whether its fix is under way: read it before you start one.`)
+      return result
+    }
   }
 
   /** One search, and what follows from it. `AGAIN` when the ticket it chose is gone by the time it is written to, and it is the first round. */

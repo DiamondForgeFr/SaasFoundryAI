@@ -37,6 +37,8 @@ export interface MemoryTicket extends FoundTicket {
   comments: string[]
   /** The saves of the body, newest first, the entry of the body a first save replaced last. */
   history: MemoryEdit[]
+  /** The column of the board the ticket is in, `''` for none. A ticket is created in Backlog. */
+  column: string
 }
 
 export interface MemoryOptions {
@@ -59,7 +61,7 @@ export interface MemoryOptions {
   incompleteClosed?: boolean
   /** The forge gives no history of the saves of a body. */
   noHistory?: boolean
-  fail?: Partial<Record<'find' | 'findClosed' | 'read' | 'create' | 'edit' | 'close', true>>
+  fail?: Partial<Record<'find' | 'findClosed' | 'read' | 'create' | 'edit' | 'close' | 'status', true>>
   /** Called after every creation, with the new ticket: a concurrent run, a person closing it. */
   afterCreate?: (ticket: MemoryTicket, board: MemoryBoard) => void
   /** Called after every edit, with the number edited and how many edits there were: another writer landing over this one. */
@@ -123,6 +125,7 @@ export function memoryBoard(options: MemoryOptions = {}): MemoryBoard {
       comments: [],
       edits: null,
       history: [],
+      column: 'Backlog',
       ...partial
     }
     if (number >= next) next = number + 1
@@ -203,6 +206,13 @@ export function memoryBoard(options: MemoryOptions = {}): MemoryBoard {
       const answer: FoundTicket | null = ticket === undefined ? null : { ...ticket, edits: withHistory ? ticket.history.map(({ at, diff }) => ({ at, diff })) : null }
       options.afterRead?.(number, reads, board)
       return answer
+    },
+
+    async status(number) {
+      calls.push(`status ${number}`)
+      const ticket = tickets.get(number)
+      if (options.fail?.status || ticket === undefined) throw new BoardError('search')
+      return ticket.column
     },
 
     async create(input) {

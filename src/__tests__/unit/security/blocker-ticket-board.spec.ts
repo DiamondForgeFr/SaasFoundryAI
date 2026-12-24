@@ -279,6 +279,24 @@ describe('the ticket tool of a project, through its scripts (#1523)', () => {
       expect((await box.board().read(12, { edits: true }))?.edits).toBeNull()
     })
 
+    it('reads the column of a ticket on the board through the status command of the adapter (#1524)', async () => {
+      // on no column of the board
+      expect(await box.board().status(12)).toBe('')
+      const nodes = [{ id: 'PVTI_1', project: { number: 42 }, fieldValueByName: { name: 'In progress' } }]
+      writeFileSync(path.join(box.dir, 'fixtures', 'edits.json'), JSON.stringify({ data: { repository: { issue: { title: 'T', state: 'OPEN', projectItems: { nodes } } } } }))
+      expect(await box.board().status(12)).toBe('In progress')
+    })
+
+    it.each([
+      ['fails', 'exit 1'],
+      ['says nothing that is JSON', 'echo "Status: In progress"'],
+      ['answers about another ticket', `printf '%s' '{"ticket":13,"status":"Backlog"}'`],
+      ['answers no column', `printf '%s' '{"ticket":12}'`]
+    ])('cannot read the column when the adapter %s, and never says there is none', async (_what, answer) => {
+      box.installAdapter('github-projects', `#!/bin/bash\n${stubDeclares()}${answer}\n`)
+      await expect(box.board().status(12)).rejects.toMatchObject({ kind: 'search' })
+    })
+
     it('fails the search, and never answers a shorter list, when the answer is not the contract', async () => {
       box.installAdapter('github-projects', `#!/bin/bash\n${stubDeclares()}printf '%s' '{"complete":true,"tickets":[{"number":"x"}]}'\n`)
       await expect(box.board().find({ contains: 'x' })).rejects.toMatchObject({ kind: 'search' })
