@@ -207,27 +207,8 @@ export function holdsDamagedListing(body: string, wanted: ReadonlySet<string>): 
 
 export interface BodyAddition {
   advisories: TicketAdvisory[]
-  /** Rows of another generated block, as they were written: what a block holds that is folded into another. */
-  rows?: Array<{ id: string; text: string }>
   pullRequests: number[]
   earlier: number[]
-}
-
-/**
- * Everything the single generated block of a body holds, as an addition to another body: its advisories (each with its rows, or with a bare row when a
- * person removed it), its pull requests and its earlier tickets. `null` when the body has no block, or several (which one would be folded?).
- */
-export function additionOfBody(body: string): BodyAddition | null {
-  const parsed = parseBody(body)
-  if (parsed.blocks.length !== 1) return null
-  const rows: Array<{ id: string; text: string }> = []
-  const ids = [...parsed.advisories]
-  for (const row of parsed.rows) if (!ids.includes(row.id)) ids.push(row.id)
-  for (const id of ids) {
-    const own = parsed.rows.filter((row) => row.id === id)
-    rows.push(...(own.length > 0 ? own : [{ id, text: placeholderRow(id) }]))
-  }
-  return { advisories: [], rows, pullRequests: parsed.pullRequests, earlier: parsed.earlier }
 }
 
 export interface BodyAdded {
@@ -278,21 +259,6 @@ export function mergeBody(existing: string | null, addition: BodyAddition): Merg
       rows.set(advisory.id, [...current, text])
       if (!addedAdvisories.includes(advisory.id)) addedAdvisories.push(advisory.id)
     }
-  }
-  // the rows of another generated block, as they were written: an advisory the block does not list is added with its row, a row it lacks is added to its advisory,
-  // and the bare row of an id never replaces a real one
-  for (const row of addition.rows ?? []) {
-    if (!validAdvisoryId(row.id)) continue
-    if (!marked.has(row.id)) {
-      marked.add(row.id)
-      if (!ids.includes(row.id)) ids.push(row.id)
-      addedAdvisories.push(row.id)
-    }
-    const current = rows.get(row.id) ?? []
-    const bare = placeholderRow(row.id)
-    if (current.includes(row.text) || (row.text === bare && current.length > 0)) continue
-    rows.set(row.id, row.text === bare ? [row.text] : [...current.filter((text) => text !== bare), row.text])
-    if (!addedAdvisories.includes(row.id)) addedAdvisories.push(row.id)
   }
   const pullRequests = [...parsed.pullRequests]
   const addedPullRequests = addition.pullRequests.filter((number, at, all) => !pullRequests.includes(number) && all.indexOf(number) === at)

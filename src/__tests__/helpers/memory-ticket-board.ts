@@ -16,20 +16,27 @@ import type { TicketDeps } from '../../security/blocker/ticket/run'
  * - a creation gets the next number and the time of the clock the spec runs on, with the account the board runs as for its author;
  * - a `gh` that does not know `--duplicate-of` (`oldGh`) closes with a comment and "not planned", and says so;
  * - a ticket is never closed as a duplicate of itself, as the adapter refuses it;
- * - the list of the open tickets can skip one that an issue closed meanwhile moved (`openSkips`) while still saying it reached its end: only a walk of every
- *   state is safe from it (a ticket named twice by a page that moved is removed where the answer is read, `parseFound`, and is specified there);
- * - every save of a body is recorded in the history of its ticket, with who saved it and when, and a ticket read with its history answers it (`noHistory`: a
- *   forge that gives none); the clock moves one second at each save, as a forge's does;
+ * - the list of the open tickets is read by cursor, which an issue closed meanwhile does not shift (a ticket named twice by a page that moved is removed where
+ *   the answer is read, `parseFound`, and is specified there);
+ * - every save of a body is recorded in the history of its ticket the way GitHub records it, as read on real issues: `diff` is the whole body of the save, the
+ *   time is the time of the save, and the first save of a ticket also records a second entry that holds the body it replaced, with the time the ticket was
+ *   created, attributed to its author. A ticket read with its history answers the time and the body of each entry, and no account (`noHistory`: a forge that
+ *   gives none); the clock moves one second at each save, as a forge's does;
  * - a spec can edit a ticket between the search and the write (`afterFind`, `afterRead`), cut a creation after the ticket exists (`createCut`), or have the
  *   creation rules refuse (`createRefused`).
  */
+
+/** An entry of the history of a body: what the command reads (the time and the whole body), and who saved it, which it never reads. */
+export interface MemoryEdit extends TicketEdit {
+  editor: string | null
+}
 
 export interface MemoryTicket extends FoundTicket {
   /** The numbers of the tickets this one was closed as a duplicate of, and the comment of that closing. */
   duplicateOf?: number
   comments: string[]
-  /** The saves of the body, newest first. */
-  history: TicketEdit[]
+  /** The saves of the body, newest first, the entry of the body a first save replaced last. */
+  history: MemoryEdit[]
 }
 
 export interface MemoryOptions {
@@ -48,13 +55,11 @@ export interface MemoryOptions {
   holdFirstFinds?: number
   /** A ticket created through the board is not in the answers of the first `n` searches that come after it (a search index that lags). `Infinity`: never. */
   hideCreatedFor?: number
-  /** The walk of every state (the one that confirms before a creation) stops before the end of the list. */
-  incompleteAll?: boolean
-  /** The numbers of open tickets that a search of the open tickets does not return, though it says it reached the end: an issue closed between two pages. */
-  openSkips?: number[]
+  /** The list of the closed tickets stops before the end (a repository that holds more closed issues and pull requests than the tool reads). */
+  incompleteClosed?: boolean
   /** The forge gives no history of the saves of a body. */
   noHistory?: boolean
-  fail?: Partial<Record<'find' | 'findAll' | 'read' | 'create' | 'edit' | 'close', true>>
+  fail?: Partial<Record<'find' | 'findClosed' | 'read' | 'create' | 'edit' | 'close', true>>
   /** Called after every creation, with the new ticket: a concurrent run, a person closing it. */
   afterCreate?: (ticket: MemoryTicket, board: MemoryBoard) => void
   /** Called after every edit, with the number edited and how many edits there were: another writer landing over this one. */
@@ -85,7 +90,7 @@ export interface MemoryBoard extends TicketBoard {
   clock: { time: number }
   /** Put a ticket in the repository. */
   seed(ticket: Partial<MemoryTicket> & { body: string }): MemoryTicket
-  /** Someone saves the body of a ticket: the history records it, with who and when, and the clock moves. */
+  /** Someone saves the body of a ticket: the history records it as GitHub does, and the clock moves. */
   save(number: number, body: string, editor: string | null): void
 }
 
@@ -125,14 +130,20 @@ export function memoryBoard(options: MemoryOptions = {}): MemoryBoard {
     return ticket
   }
 
-  /** A save of a body: the forge moves its clock, records who saved and when, and the ticket is updated. */
+  /**
+   * A save of a body: the forge moves its clock and the ticket is updated. The history gets an entry with the time of the save and the whole body it wrote; the
+   * first save of a ticket gets a second one, holding the body it replaced, with the time the ticket was created and the author of the ticket.
+   */
   const save = (number: number, body: string, editor: string | null): void => {
     const ticket = tickets.get(number)
     if (ticket === undefined) throw new Error(`no ticket #${number}`)
+    const replaced = ticket.body
     clock.time += 1000
     ticket.body = body
     ticket.updatedAt = clock.time
-    ticket.history.unshift({ at: clock.time, editor, diff: `edited by ${editor ?? 'someone'}` })
+    const first = ticket.history.length === 0
+    ticket.history.unshift({ at: clock.time, editor, diff: body })
+    if (first) ticket.history.push({ at: ticket.createdAt, editor: ticket.author, diff: replaced })
   }
 
   const board: MemoryBoard = {
@@ -153,7 +164,7 @@ export function memoryBoard(options: MemoryOptions = {}): MemoryBoard {
       calls.push(`find ${every ? 'all' : state}${since === undefined ? '' : ' since'}`)
       finds += 1
       if (options.fail?.find) throw new BoardError('search')
-      if (options.fail?.findAll && every && since === undefined) throw new BoardError('search')
+      if (options.fail?.findClosed && state === 'closed') throw new BoardError('search')
       if (options.holdFirstFinds !== undefined && since === undefined && held < options.holdFirstFinds) {
         held += 1
         if (held < options.holdFirstFinds) await new Promise<void>((resolve) => waiting.push(resolve))
@@ -164,7 +175,6 @@ export function memoryBoard(options: MemoryOptions = {}): MemoryBoard {
         if (since !== undefined && ticket.updatedAt < Date.parse(since)) return false
         if (state === 'open' && !ticket.open) return false
         if (state === 'closed' && ticket.open) return false
-        if (state === 'open' && options.openSkips?.includes(ticket.number)) return false
         const left = hidden.get(ticket.number)
         if (left === undefined) return true
         if (left === 0) return true
@@ -173,7 +183,7 @@ export function memoryBoard(options: MemoryOptions = {}): MemoryBoard {
       })
       const believed = (ticket: MemoryTicket): boolean => options.keepStrangers === true || WRITE_ASSOCIATIONS.has(ticket.association) || (viewer !== null && ticket.author === viewer)
       const result: FindResult = {
-        complete: options.incomplete !== true && !(options.incompleteAll === true && every && since === undefined),
+        complete: options.incomplete !== true && !(options.incompleteClosed === true && state === 'closed'),
         viewer,
         tickets: visible.filter(believed).map((ticket) => ({ ...ticket, edits: null })),
         ignored: visible.filter((ticket) => !believed(ticket)).map((ticket) => ({ number: ticket.number, author: ticket.author })),
@@ -189,7 +199,8 @@ export function memoryBoard(options: MemoryOptions = {}): MemoryBoard {
       reads += 1
       const ticket = tickets.get(number)
       const withHistory = readOptions.edits === true && options.noHistory !== true
-      const answer: FoundTicket | null = ticket === undefined ? null : { ...ticket, edits: withHistory ? ticket.history.map((edit) => ({ ...edit })) : null }
+      // the account that saved is not in what the command reads
+      const answer: FoundTicket | null = ticket === undefined ? null : { ...ticket, edits: withHistory ? ticket.history.map(({ at, diff }) => ({ at, diff })) : null }
       options.afterRead?.(number, reads, board)
       return answer
     },

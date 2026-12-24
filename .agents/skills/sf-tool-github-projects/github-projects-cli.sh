@@ -2150,8 +2150,8 @@ cmd_edit_ticket() {
 #   close-duplicate <ticket> --of <ticket> [--comment <text>]
 # `sf security ticket` files one ticket per shared blocker: it looks for the ticket that already lists an advisory
 # (a marker line in its body) before it creates one, and closes the one it created if a concurrent run created an
-# earlier one. Both read the list of issues itself (REST, newest first, never the search index, which lags behind a
-# creation by seconds and would let two runs each see nothing).
+# earlier one. Both read the list of issues itself (the open ones by cursor, the others by page of the REST list, newest first, never the search index, which
+# lags behind a creation by seconds and would let two runs each see nothing).
 #
 # Nothing of an issue is ever passed to a command as an argument: an argument is at most 128 KiB on Linux, and an
 # issue body is at most 64 KiB, written by anyone. A page of issues goes to jq on its standard input, and the pages
@@ -2189,6 +2189,17 @@ FIND_TICKETS_PAGE_JQ="${FIND_TICKETS_LOGIN_JQ}"'
   | { kept: [ $matches[] | select(believed) | '"${FIND_TICKETS_FIELDS_JQ}"' ],
       ignored: [ $matches[] | select((believed) | not) | { number: .number, author: ((.user.login // null) | login) } ] }'
 
+# The open issues are read by cursor (GraphQL), never by page number: a page number moves when an issue closes while the pages are read, and a ticket can fall
+# between two pages, though the list says it reached its end. A cursor holds its place, and the issues of GraphQL are never pull requests, which a repository
+# holds by the thousand and which the pages of the REST list count. The nodes are put in the shape of an issue of the REST list, which the jq above reads.
+FIND_TICKETS_OPEN_QUERY='query($owner: String!, $name: String!, $after: String, $since: DateTime) { repository(owner: $owner, name: $name) { issues(states: OPEN, first: 100, after: $after, orderBy: {field: CREATED_AT, direction: DESC}, filterBy: {since: $since}) { pageInfo { hasNextPage endCursor } nodes { number state stateReason title body authorAssociation author { login __typename } createdAt updatedAt } } } }'
+FIND_TICKETS_OPEN_JQ='[ .data.repository.issues.nodes[] | select(. != null) | {
+    number: .number, state: .state, state_reason: .stateReason, title: .title, body: .body, author_association: .authorAssociation,
+    user: { login: (if (.author // null) == null then null else ((.author.login // "") + (if .author.__typename == "Bot" then "[bot]" else "" end)) end) },
+    created_at: .createdAt, updated_at: .updatedAt } ]'
+# The cursor of the next page, or nothing at the last one. A next page with no usable cursor is an answer that cannot be read, never the end of the list.
+FIND_TICKETS_OPEN_CURSOR_JQ='.data.repository.issues.pageInfo | if .hasNextPage == true then (.endCursor | if (type == "string") and test("^[A-Za-z0-9+/=_-]{1,200}$") then . else error("no cursor") end) else "" end'
+
 # One page of issues holds at most 100; the walk stops after this many pages (4000 issues) and says it did not reach the end.
 FIND_TICKETS_MAX_PAGES=40
 # The answer holds at most this many tickets and this many dropped ones (the others are counted): the contract bounds both.
@@ -2198,11 +2209,12 @@ FIND_TICKETS_MAX_IGNORED=50
 FIND_TICKETS_MAX_AUTHORS=20
 # The folder of the run in progress, removed when the command ends (see the trap in cmd_find_tickets).
 FIND_TICKETS_TMP=""
-# The saves of the body of a ticket the forge recorded, newest first, as the contract reads them: the time of the save, who
-# made it, and what the forge recorded of it. A failed call, or an answer that holds none of this, is `null`.
-FIND_TICKETS_EDITS_QUERY='query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { issue(number: $number) { userContentEdits(first: 20) { nodes { createdAt editor { login } diff } } } } }'
-FIND_TICKETS_EDITS_JQ="${FIND_TICKETS_LOGIN_JQ}"'(.data.repository.issue.userContentEdits.nodes // null)
-  | if . == null then null else [ .[] | { at: .createdAt, editor: ((.editor.login // null) | login), diff: ((.diff // "") | tostring | .[:2000]) } ] end'
+# The saves of the body of a ticket the forge recorded, as the contract reads them: the time of each save (`editedAt`) and the whole body it wrote (`diff`).
+# The account is not asked for: the command names none. The first save of a ticket is recorded twice, the second entry holding the body it replaced and the time
+# the ticket was created. A failed call, or an answer that holds none of this, is `null`.
+FIND_TICKETS_EDITS_QUERY='query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { issue(number: $number) { userContentEdits(first: 20) { nodes { createdAt editedAt diff } } } } }'
+FIND_TICKETS_EDITS_JQ='(.data.repository.issue.userContentEdits.nodes // null)
+  | if . == null then null else [ .[] | { at: (.editedAt // .createdAt), diff: ((.diff // "") | tostring) } ] end'
 
 # The account the command runs as, or nothing when the forge does not say: a token of a GitHub App has no account.
 find_tickets_viewer() {
@@ -2228,6 +2240,15 @@ find_tickets_permissions() {
     fi
   done < <(jq -r --argjson max "$FIND_TICKETS_MAX_AUTHORS" '[.tickets[] | select(((.authorAssociation // "") | ascii_upcase) != "OWNER") | .author // empty | select(test("^[A-Za-z0-9][A-Za-z0-9-]{0,38}$"))] | unique | .[:$max] | .[]' "$tickets_file")
   printf '%s' "$perms"
+}
+
+# One page of the open issues, as GraphQL answers it: the page after `cursor` (none for the first), updated since `since` when given. Nothing of it is an argument.
+find_tickets_open_page() {
+  local repo=$1 cursor=$2 since=$3
+  local -a args=(graphql -f query="$FIND_TICKETS_OPEN_QUERY" -f owner="${repo%%/*}" -f name="${repo#*/}")
+  if [ -n "$cursor" ]; then args+=(-f after="$cursor"); fi
+  if [ -n "$since" ]; then args+=(-f since="$since"); fi
+  gh api "${args[@]}"
 }
 
 cmd_find_tickets() {
@@ -2349,15 +2370,32 @@ cmd_find_tickets() {
   viewer=$(find_tickets_viewer)
   local query="state=${state}&sort=created&direction=desc&per_page=100"
   [ -n "$since" ] && query="${query}&since=${since}"
-  local page=1 complete=false kept_total=0 page_json count page_out page_kept
+  local page=1 complete=false kept_total=0 page_json count page_out page_kept cursor="" more=0
   : >"${tmp}/pages.ndjson"
   while [ "$page" -le "$FIND_TICKETS_MAX_PAGES" ]; do
-    page_json=$(gh api "repos/${repo}/issues?${query}&page=${page}") || {
-      echo -e "${ERR_RED}Error: could not list the issues of ${repo} (page ${page})${ERR_NC}" >&2
-      exit 1
-    }
-    count=$(printf '%s' "$page_json" | jq 'length') || count=""
-    if [[ ! "$count" =~ ^[0-9]+$ ]]; then
+    if [ "$state" = open ]; then
+      # the open issues, by cursor: a page is a file, which jq reads
+      find_tickets_open_page "$repo" "$cursor" "$since" >"${tmp}/open-page.json" || {
+        echo -e "${ERR_RED}Error: could not list the issues of ${repo} (page ${page})${ERR_NC}" >&2
+        exit 1
+      }
+      if page_json=$(jq -c "$FIND_TICKETS_OPEN_JQ" "${tmp}/open-page.json" 2>/dev/null) && cursor=$(jq -r "$FIND_TICKETS_OPEN_CURSOR_JQ" "${tmp}/open-page.json" 2>/dev/null); then
+        more=0
+        [ -z "$cursor" ] || more=1
+      else
+        page_json=""
+      fi
+      count=$(printf '%s' "$page_json" | jq 'length' 2>/dev/null) || count=""
+    else
+      page_json=$(gh api "repos/${repo}/issues?${query}&page=${page}") || {
+        echo -e "${ERR_RED}Error: could not list the issues of ${repo} (page ${page})${ERR_NC}" >&2
+        exit 1
+      }
+      count=$(printf '%s' "$page_json" | jq 'length') || count=""
+      more=0
+      [[ ! "$count" =~ ^[0-9]+$ ]] || [ "$count" -lt 100 ] || more=1
+    fi
+    if [ -z "$page_json" ] || [[ ! "$count" =~ ^[0-9]+$ ]]; then
       echo -e "${ERR_RED}Error: invalid issue list response (page ${page})${ERR_NC}" >&2
       exit 1
     fi
@@ -2375,7 +2413,7 @@ cmd_find_tickets() {
     kept_total=$((kept_total + page_kept))
     # More believed tickets than an answer holds: say that the end was not reached, instead of an answer that is not what was asked.
     [ "$kept_total" -le "$FIND_TICKETS_MAX_KEPT" ] || break
-    if [ "$count" -lt 100 ]; then
+    if [ "$more" -eq 0 ]; then
       complete=true
       break
     fi

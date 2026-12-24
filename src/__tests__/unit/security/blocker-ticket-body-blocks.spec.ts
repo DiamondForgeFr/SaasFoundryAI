@@ -1,4 +1,4 @@
-import { additionOfBody, advisoriesOf, BLOCK_BEGIN, BLOCK_END, holdsAddition, holdsDamagedListing, markerLine, mergeBody, parseBody } from '../../../security/blocker/ticket/body'
+import { advisoriesOf, BLOCK_BEGIN, BLOCK_END, holdsAddition, holdsDamagedListing, markerLine, mergeBody, parseBody } from '../../../security/blocker/ticket/body'
 import type { TicketAdvisory } from '../../../security/blocker/ticket/contract'
 
 // #1523, review of 72fafce9 (B1, B4) — where the generated block is in a body a person has edited, and which marker lines are the ticket's. A body is what a person
@@ -128,31 +128,15 @@ describe('only the markers inside a generated block list an advisory (#1523, B4)
   })
 })
 
-describe('everything one block holds can be folded into another (#1523, M5)', () => {
-  it('gives the advisories with their rows, the pull requests and the earlier tickets of its single block', () => {
-    const merged = mergeBody(null, { advisories: [advisory('GHSA-1'), advisory('GHSA-2', { location: 'api' })], pullRequests: [12, 15], earlier: [7] })
-    if (!merged.ok) throw new Error('not ok')
-    const folded = additionOfBody(`PERSON NOTE\n${merged.body}`)
-    expect(folded).not.toBeNull()
-    expect(folded?.rows?.map((row) => row.id)).toEqual(['GHSA-1', 'GHSA-2'])
-    expect(folded?.pullRequests).toEqual([12, 15])
-    expect(folded?.earlier).toEqual([7])
-    const target = mergeBody(fresh(['GHSA-1'], [3]), folded ?? { advisories: [], pullRequests: [], earlier: [] })
+describe('what a ticket created by this command is folded into another (#1523, M5)', () => {
+  it('adds the advisories with their rows, the pull requests and the earlier tickets of what a run rendered, and the row of an advisory the target holds only once', () => {
+    const rendered = { advisories: [advisory('GHSA-1'), advisory('GHSA-2', { location: 'api' })], pullRequests: [12, 15], earlier: [7] }
+    const target = mergeBody(fresh(['GHSA-1'], [3]), rendered)
     if (!target.ok) throw new Error('not ok')
     expect(advisoriesOf(target.body)).toEqual(['GHSA-1', 'GHSA-2'])
     expect(parseBody(target.body).pullRequests).toEqual([3, 12, 15])
     expect(parseBody(target.body).earlier).toEqual([7])
     expect(target.body.split('\n').filter((line) => line.startsWith('| `GHSA-1`'))).toHaveLength(1)
-  })
-
-  it('gives a bare row to an advisory whose row a person removed', () => {
-    const body = fresh(['GHSA-1']).replace(/^\| `GHSA-1`.*\n/m, '')
-    expect(additionOfBody(body)?.rows).toEqual([{ id: 'GHSA-1', text: '| `GHSA-1` | - | - | - | - | - |' }])
-  })
-
-  it('gives nothing for a body with no block, or with two', () => {
-    expect(additionOfBody('text')).toBeNull()
-    expect(additionOfBody(`${fresh(['GHSA-1'])}\n${fresh(['GHSA-2'])}`)).toBeNull()
   })
 })
 
