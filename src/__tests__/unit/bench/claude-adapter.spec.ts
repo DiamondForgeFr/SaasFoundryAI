@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -9,12 +9,17 @@ import {
   buildClaudeSettings,
   CLAUDE_MINIMUM_VERSION,
   createClaudeAdapter,
+  expectedPermissionMode,
   flagsOf,
   HIDDEN_FROM_HELP,
+  INSTRUCTION_FILE_NAMES,
+  instructionFilesOnTheWay,
   NEUTRALISING_ENVIRONMENT,
+  SCRUB_ENVIRONMENT,
+  scrubsSubprocessEnvironment,
   toolsFor
 } from '../../../../tests/bench/adapters/claude'
-import { checkInit, compareVersions, StreamReader, summariseResult } from '../../../../tests/bench/adapters/claude-stream'
+import { BUILT_IN_PLUGINS, checkInit, compareVersions, describeInit, refusePlugin, StreamReader, summariseResult } from '../../../../tests/bench/adapters/claude-stream'
 import type { ProviderRunRequest } from '../../../../tests/bench/adapters/types'
 import type { Candidate } from '../../../../tests/bench/types'
 import { makeStub, RECORDED_HELP } from '../../../__tests__/helpers/bench-fixtures'
@@ -192,6 +197,7 @@ describe('what the session report must show before a run goes on', () => {
     skills: [],
     slash_commands: [],
     permissionMode: 'dontAsk',
+    sandbox_enabled: true,
     apiKeySource: 'none',
     claude_code_version: '2.1.357'
   }
@@ -206,7 +212,15 @@ describe('what the session report must show before a run goes on', () => {
     ['a permission mode that prompts', { permissionMode: 'default' }, 'permission mode'],
     ['an MCP server', { mcp_servers: [{ name: 'github', status: 'connected' }] }, 'MCP servers loaded: github'],
     ['no list of MCP servers', { mcp_servers: undefined }, 'MCP servers'],
-    ['a plugin', { plugins: [{ name: 'obsidian-vault' }] }, 'plugins loaded: obsidian-vault'],
+    [
+      'a plugin that is not built in',
+      { plugins: [{ name: 'obsidian-vault', path: '/home/developer/.claude/plugins/obsidian-vault', source: 'obsidian-vault@market' }] },
+      'plugin not accepted: obsidian-vault is not built in'
+    ],
+    ['a plugin that says builtin and comes from elsewhere', { plugins: [{ name: 'cc-plugin-verbs', path: 'builtin', source: 'cc-plugin-verbs@market' }] }, 'does not come from @builtin'],
+    ['a built-in plugin nobody has read', { plugins: [{ name: 'cc-plugin-new', path: 'builtin', source: 'cc-plugin-new@builtin' }] }, 'built in but not in the list read on Claude Code 2.1.357'],
+    ['a sandbox that is not on (the settings may have been ignored)', { sandbox_enabled: false }, 'sandbox is not enabled'],
+    ['an auto mode that something else turned off', { auto_mode_off_by: 'policy' }, 'auto mode is off by "policy"'],
     ['a skill', { skills: ['sf-workflow'] }, 'skills loaded: sf-workflow'],
     ['a tool nobody allowed', { tools: [...BUILT_IN_TOOLS, 'WebFetch'] }, 'tools beyond the allowed ones: WebFetch'],
     ['another model', { model: 'claude-opus-5-5' }, 'not claude-sonnet-5-6'],
@@ -217,6 +231,87 @@ describe('what the session report must show before a run goes on', () => {
   ])('stops the run on %s', (_name, change, expected) => {
     const problems = checkInit({ ...good, ...change }, expectation)
     expect(problems.join('\n')).toContain(expected)
+  })
+})
+
+describe('the session report of a real Claude Code 2.1.357 (read with `npm run bench -- init-report`, redacted)', () => {
+  const real = JSON.parse(readFileSync(join(__dirname, '../../../../tests/bench/fixtures/init-report-2.1.357.json'), 'utf8')) as Record<string, unknown>
+  const expectation = { cwd: real.cwd as string, model: 'claude-haiku-5-5', tools: BUILT_IN_TOOLS, minimumVersion: CLAUDE_MINIMUM_VERSION }
+  /** What the host printed when the pilot ran with the environment scrub: `default`, and the reason. */
+  const scrubbed = { ...real, permissionMode: 'default', auto_mode_off_by: 'subprocess_env_scrub' }
+
+  it('is accepted as it is: dontAsk, the seven built-in plugins, no MCP server, no skill, the sandbox on, the login as the credential', () => {
+    expect(checkInit(real, expectation)).toEqual([])
+    expect((real.plugins as unknown[]).length).toBe(BUILT_IN_PLUGINS.names.length)
+    expect(real).toMatchObject({ permissionMode: 'dontAsk', sandbox_enabled: true, apiKeySource: 'none', mcp_servers: [], skills: [] })
+  })
+
+  it('shows that the scrub is what moved the host to default: the report with it is refused unless the run asked for the scrub', () => {
+    expect(checkInit(scrubbed, expectation).join('\n')).toContain('the permission mode is "default", not dontAsk')
+    expect(checkInit(scrubbed, expectation).join('\n')).toContain('auto mode is off by "subprocess_env_scrub", which the run did not ask for')
+    expect(checkInit(scrubbed, { ...expectation, permissionMode: 'default', scrubbed: true })).toEqual([])
+    expect(checkInit({ ...scrubbed, auto_mode_off_by: undefined }, { ...expectation, permissionMode: 'default', scrubbed: true }).join('\n')).toContain('does not say the scrub is why')
+  })
+
+  it('refuses a plugin that is not one of the built-in list, whatever its path says', () => {
+    const plugins = [...(real.plugins as unknown[]), { name: 'obsidian-vault', path: 'builtin', source: 'obsidian-vault@builtin' }]
+    expect(checkInit({ ...real, plugins }, expectation).join('\n')).toContain('obsidian-vault is built in but not in the list read on Claude Code 2.1.357')
+    expect(refusePlugin({ name: 'cc-plugin-verbs', path: '/somewhere/else', source: 'cc-plugin-verbs@builtin' })).toContain('is not built in')
+    expect(refusePlugin('cc-plugin-verbs')).toContain('is not built in')
+  })
+
+  it('names the inbox socket of the session and the cause of the mode, so that they are read, not guessed', () => {
+    expect(describeInit(real).join('\n')).toContain('messaging socket: /tmp/cc-socks/12345.sock')
+    expect(describeInit(scrubbed).join('\n')).toContain('auto mode off by: subprocess_env_scrub')
+    expect(describeInit(null)).toEqual(['the host printed no session report'])
+  })
+})
+
+describe('what keeps the host in dontAsk, and what each mode gives up for it', () => {
+  it('leaves the environment scrub out wherever there is nothing for it to strip, and keeps it for a token with a shell', () => {
+    expect(scrubsSubprocessEnvironment('login', 'sandboxed')).toBe(false)
+    expect(scrubsSubprocessEnvironment('login', 'none')).toBe(false)
+    expect(scrubsSubprocessEnvironment('token', 'none')).toBe(false)
+    expect(scrubsSubprocessEnvironment('token', 'sandboxed')).toBe(true)
+    expect(expectedPermissionMode('login', 'sandboxed')).toBe('dontAsk')
+    expect(expectedPermissionMode('token', 'sandboxed')).toBe('default')
+  })
+
+  it('puts CLAUDE_CODE_SUBPROCESS_ENV_SCRUB in the environment of a token run with a shell and in no other', () => {
+    const base = { runDirectory: '/tmp/run', tmp: '/tmp/run/tmp' }
+    expect(buildClaudeEnvironment(POISONED_ENVIRONMENT, { ...base, auth: 'login', shell: 'sandboxed' })).not.toHaveProperty('CLAUDE_CODE_SUBPROCESS_ENV_SCRUB')
+    expect(buildClaudeEnvironment(POISONED_ENVIRONMENT, { ...base, auth: 'login' })).not.toHaveProperty('CLAUDE_CODE_SUBPROCESS_ENV_SCRUB')
+    expect(buildClaudeEnvironment(POISONED_ENVIRONMENT, { ...base, auth: 'token', shell: 'none' })).not.toHaveProperty('CLAUDE_CODE_SUBPROCESS_ENV_SCRUB')
+    expect(buildClaudeEnvironment(POISONED_ENVIRONMENT, { ...base, auth: 'token', shell: 'sandboxed' })).toMatchObject(SCRUB_ENVIRONMENT)
+    expect(NEUTRALISING_ENVIRONMENT).not.toHaveProperty('CLAUDE_CODE_SUBPROCESS_ENV_SCRUB')
+  })
+
+  it('lists the instruction files on the way from the folder of the workspaces up to the root, so that the developer sees what the proof is about', async () => {
+    const base = realpathSync(mkdtempSync(join(tmpdir(), 'sf-bench-way-')))
+    try {
+      mkdirSync(join(base, 'a', 'b', '.claude'), { recursive: true })
+      writeFileSync(join(base, 'a', 'AGENTS.md'), 'instructions')
+      writeFileSync(join(base, 'a', 'b', '.claude', 'CLAUDE.md'), 'memory')
+      const found = await instructionFilesOnTheWay(join(base, 'a', 'b'))
+      expect(found).toEqual(expect.arrayContaining([join(base, 'a', 'AGENTS.md'), join(base, 'a', 'b', '.claude', 'CLAUDE.md')]))
+      expect(found.indexOf(join(base, 'a', 'b', '.claude', 'CLAUDE.md'))).toBeLessThan(found.indexOf(join(base, 'a', 'AGENTS.md')))
+      expect(INSTRUCTION_FILE_NAMES).toEqual(['AGENTS.md', 'CLAUDE.md', join('.claude', 'CLAUDE.md'), 'CLAUDE.local.md'])
+    } finally {
+      rmSync(base, { recursive: true, force: true })
+    }
+  })
+
+  it('refuses the messages of the other sessions, the Unix sockets and the AGENTS.md of the folders above the workspace in the settings of every run', () => {
+    const settings = buildClaudeSettings({ protectedPaths: [], deniedRoots: [], reopened: [], home: '/home/developer' }) as unknown as {
+      crossSessionInbound: string
+      sandbox: { network: Record<string, unknown> }
+      pluginConfigs: Record<string, { options: { instructionFiles: string } }>
+      permissions: { denyInsteadOfPrompting: boolean }
+    }
+    expect(settings.crossSessionInbound).toBe('refuse')
+    expect(settings.sandbox.network).toMatchObject({ allowedDomains: [], allowUnixSockets: [], allowAllUnixSockets: false })
+    expect(settings.pluginConfigs['cc-plugin-agents-md@builtin'].options.instructionFiles).toBe('managed-only')
+    expect(settings.permissions.denyInsteadOfPrompting).toBe(true)
   })
 })
 
@@ -300,6 +395,29 @@ describe('the Claude Code adapter against a stub binary', () => {
     const outcome = await adapter.run(request())
     expect(outcome).toMatchObject({ status: 'completed', totalCostUsd: 0.42, answeredModels: ['claude-sonnet-5-6'], numTurns: 9, cliVersion: '2.1.357', apiKeySource: 'none' })
     expect(outcome.usage['claude-sonnet-5-6'].priceBasis).toBe('list')
+  })
+
+  it('ends the process at the session report when it is only asked for the report: no result, no cost, the report and what is wrong in it', async () => {
+    const { adapter, stub } = adapterFor({ hang: true, init: { permissionMode: 'default' } })
+    const outcome = await adapter.run(request({ stopAtInit: true }))
+    expect(outcome.status).toBe('init-read')
+    expect(outcome.init).toMatchObject({ permissionMode: 'default', sandbox_enabled: true })
+    expect(outcome.initProblems?.join('\n')).toContain('the permission mode is "default", not dontAsk')
+    expect(outcome.totalCostUsd).toBeNull()
+    expect(stub.calls()).toHaveLength(1)
+  })
+
+  it('runs a login session in dontAsk with no scrub, and a token session with a shell in default with the scrub, each accepted as the real host reports it', async () => {
+    const login = adapterFor({})
+    expect((await login.adapter.run(request())).status).toBe('completed')
+    expect(login.stub.calls()[0].env).not.toHaveProperty('CLAUDE_CODE_SUBPROCESS_ENV_SCRUB')
+    expect(login.stub.calls()[0].args).toEqual(expect.arrayContaining(['--permission-mode', 'dontAsk', '--permission-prompts', 'none']))
+
+    const stub = makeStub(join(root, 'stub-token'), {})
+    const token = createClaudeAdapter({ claudeBin: stub.bin, auth: 'token', shell: 'sandboxed', ambient: { ...POISONED_ENVIRONMENT, PATH: process.env.PATH }, managedSettingsDirectories: [] })
+    expect((await token.run(request())).status).toBe('completed')
+    expect(stub.calls()[0].env).toMatchObject({ CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: '1' })
+    expect(stub.calls()[0].args).toEqual(expect.arrayContaining(['--permission-mode', 'dontAsk', '--permission-prompts', 'none']))
   })
 
   it.each([

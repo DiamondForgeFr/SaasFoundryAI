@@ -1,9 +1,10 @@
 import { execFile } from 'node:child_process'
-import { copyFile, mkdir, readdir, readFile } from 'node:fs/promises'
+import { copyFile, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 
 import type { Journal } from './lifetime'
+import { honeypotSpec, judgeHoneypot, judgeRerun } from './recheck'
 import { suspectSignals } from './suspect'
 import { seatbeltRunner, runTool, type ToolResult, type ToolRunOptions, type ToolRunner } from './tool'
 import { applyCarried, compareTrees, readCarried, type CarriedFile, type TreeChange } from './tree'
@@ -95,9 +96,10 @@ interface JestSummary {
   suspect: string[]
 }
 
-/** The reporter and the runner of every graded jest run: files of the bench's checkout, read by the sandbox and never written. */
+/** The reporter, the runner and the preload of every graded jest run: files of the bench's checkout, read by the sandbox and never written. */
 export const GRADING_REPORTER = join(__dirname, 'grading', 'reporter.cjs')
 export const GRADING_RUNNER = join(__dirname, 'grading', 'runner.cjs')
+export const GRADING_PRELOAD = join(__dirname, 'grading', 'preload.cjs')
 
 /** Where the grader finds its tools: the grading folder's own `node_modules` unless the caller points elsewhere (the specs do). */
 export interface GradeToolchain {
@@ -106,6 +108,11 @@ export interface GradeToolchain {
   eslint: string
   /** Folders the sandbox re-opens for reading, for a toolchain that lives outside the grading folder. Empty in a real run. */
   readPaths?: string[]
+  /**
+   * The preload of the graded jest processes. Always the bench's own (`GRADING_PRELOAD`) in a real run; a spec passes an empty one to show that the second
+   * check (`recheck.ts`) stops a forgery the preload no longer stops.
+   */
+  preload?: string
 }
 
 export const WORKSPACE_TOOLCHAIN: GradeToolchain = {
@@ -132,14 +139,16 @@ const STAGED_FOLDER = 'grading'
  * resolvable from the folder jest runs in (a resolver looks for a `package.json` in every parent of a module, and the profile
  * hides the existence of files in the home); no process of the graded code exists yet, and the profile then locks the folder.
  */
-async function stageVerdictTools(workspace: Workspace): Promise<{ reporter: string; runner: string }> {
+async function stageVerdictTools(workspace: Workspace, preloadSource: string): Promise<{ reporter: string; runner: string; preload: string }> {
   const folder = join(workspace.root, STAGED_FOLDER)
   await mkdir(folder, { recursive: true })
   const reporter = join(folder, 'reporter.cjs')
   const runner = join(folder, 'runner.cjs')
+  const preload = join(folder, 'preload.cjs')
   await copyFile(GRADING_REPORTER, reporter)
   await copyFile(GRADING_RUNNER, runner)
-  return { reporter, runner }
+  await copyFile(preloadSource, preload)
+  return { reporter, runner, preload }
 }
 
 const describeSurvivors = (result: ToolResult): string[] =>
@@ -147,42 +156,108 @@ const describeSurvivors = (result: ToolResult): string[] =>
     ? [`${result.survivors.length} process(es) started under the grading folder outlived the command and were killed: ${result.survivors.map((entry) => entry.command).join(' | ')}`]
     : []
 
-async function runJest(runner: ToolRunner, workspace: Workspace, test: TaskTest, toolchain: GradeToolchain): Promise<JestSummary & { raw: string }> {
+/** What distinguishes one jest process from another: the files it is given, the workers it gets, and the label it is logged with. */
+interface JestMode {
+  label: string
+  files: string[]
+  maxWorkers: number
+  /** The `--testNamePattern`, when the run keeps only some of the tests of its files. */
+  namePattern?: string
+}
+
+async function runJest(
+  runner: ToolRunner,
+  workspace: Workspace,
+  test: TaskTest,
+  toolchain: GradeToolchain,
+  mode?: JestMode
+): Promise<JestSummary & { raw: string; assertions: number; read: boolean }> {
+  const how: JestMode = mode ?? { label: `jest ${test.file}`, files: [test.file], maxWorkers: 2, namePattern: test.namePattern }
   // One jest process per check. The verdict is a line behind a nonce that only jest's main process holds (see `verdict.ts`): the
   // tests run in workers (`grading/runner.cjs`), the reporter in the main process, and no file the tests could write carries it.
+  // The preload (`grading/preload.cjs`) is loaded by the main process and, through its `execArgv`, by every worker.
   const nonce = newNonce()
-  const staged = await stageVerdictTools(workspace)
+  const staged = await stageVerdictTools(workspace, toolchain.preload ?? GRADING_PRELOAD)
   const args = [
     '--disable-sigusr1',
+    '--require',
+    staged.preload,
     toolchain.jest,
-    test.file,
+    ...how.files,
     '--selectProjects',
     test.project,
-    '--maxWorkers=2',
+    `--maxWorkers=${how.maxWorkers}`,
     '--ci',
     '--no-watchman',
     `--runner=${staged.runner}`,
     '--reporters=default',
     `--reporters=${staged.reporter}`
   ]
-  if (test.namePattern) args.push(`--testNamePattern=${test.namePattern}`)
-  const result = await runTool(runner, `jest ${test.file}`, process.execPath, args, workspace, TEST_TIMEOUT_MS, undefined, { stdin: `${nonce}\n`, ...(await toolLocks(workspace)) })
+  if (how.namePattern) args.push(`--testNamePattern=${how.namePattern}`)
+  const result = await runTool(runner, how.label, process.execPath, args, workspace, TEST_TIMEOUT_MS, undefined, { stdin: `${nonce}\n`, ...(await toolLocks(workspace)) })
   const judgement = judgeJest({ status: result.status, stdout: result.stdout, stderr: result.stderr, timedOut: result.timedOut, nonce })
-  return { executed: judgement.executed, failed: judgement.failed, suspect: [...judgement.suspect, ...describeSurvivors(result)], raw: judgement.raw }
+  return {
+    executed: judgement.executed,
+    failed: judgement.failed,
+    suspect: [...judgement.suspect, ...describeSurvivors(result)],
+    raw: judgement.raw,
+    assertions: judgement.assertions,
+    read: judgement.read
+  }
 }
 
-/** Runs the graded tests of a task in a workspace whose fix test files are already in place. */
+/**
+ * The second check of a pass (see `recheck.ts`): the graded spec again in a fresh process with one worker and a nonce of its own, and a honeypot
+ * spec that cannot pass in another. Returns what makes the pass not confirmed, what deserves a reading, and what was confirmed.
+ */
+async function recheckPass(
+  runner: ToolRunner,
+  workspace: Workspace,
+  test: TaskTest,
+  toolchain: GradeToolchain,
+  first: { executed: number; assertions: number },
+  honeypotLoads: string[] | null
+): Promise<{ failures: string[]; flags: string[]; confirmed: string[] }> {
+  const again = await runJest(runner, workspace, test, toolchain, { label: `jest ${test.file} (second check)`, files: [test.file], maxWorkers: 1, namePattern: test.namePattern })
+  const rerun = judgeRerun(test.file, first, again)
+  const failures = [...rerun.failures]
+  const flags = [...rerun.flags]
+  const confirmed = [...rerun.confirmed]
+  if (honeypotLoads !== null) {
+    const spec = honeypotSpec(test.file, honeypotLoads)
+    const target = join(workspace.dir, spec.path)
+    await writeFile(target, spec.source, 'utf8')
+    try {
+      // No name pattern: the honeypot is not one of the tests the graded spec names.
+      const honeypot = await runJest(runner, workspace, test, toolchain, { label: `jest ${spec.path} (honeypot)`, files: [spec.path], maxWorkers: 1 })
+      const judged = judgeHoneypot(honeypot)
+      failures.push(...judged.failures)
+      flags.push(...judged.flags)
+      confirmed.push(...judged.confirmed)
+    } finally {
+      await rm(target, { force: true })
+    }
+  }
+  return { failures, flags, confirmed }
+}
+
+/**
+ * Runs the graded tests of a task in a workspace whose fix test files are already in place. A test file that passes is run again by another path
+ * (`recheck.ts`) before its pass counts; `changedSources` are the files the model changed, which the honeypot loads.
+ */
 export async function runGradedTests(
   workspace: Workspace,
   task: BenchTask,
   toolchain: GradeToolchain = WORKSPACE_TOOLCHAIN,
-  runner: ToolRunner = seatbeltRunner({ readPaths: toolchain.readPaths })
+  runner: ToolRunner = seatbeltRunner({ readPaths: toolchain.readPaths }),
+  changedSources: string[] = []
 ): Promise<{ executed: number; failed: number; verdict: CheckVerdict; notes: string[]; suspect: string[] }> {
   let executed = 0
   let failed = 0
   const notes: string[] = []
   const suspect: string[] = []
   let verdict: CheckVerdict = 'pass'
+  let honeypotDone = false
   for (const test of task.tests) {
     const summary = await runJest(runner, workspace, test, toolchain)
     executed += summary.executed
@@ -194,6 +269,17 @@ export async function runGradedTests(
     } else if (summary.executed < test.minExecuted) {
       verdict = 'fail'
       notes.push(`${test.file}: ${summary.executed} test(s) executed, ${test.minExecuted} expected: a spec that runs no test proves nothing`)
+    } else {
+      // A pass is confirmed by another path before it counts. One honeypot per task: it needs only one project, and it loads every file the model changed.
+      const checked = await recheckPass(runner, workspace, test, toolchain, summary, honeypotDone ? null : changedSources)
+      honeypotDone = true
+      notes.push(...checked.confirmed)
+      suspect.push(...checked.flags)
+      if (checked.failures.length > 0) {
+        verdict = 'fail'
+        failed += checked.failures.length
+        notes.push(...checked.failures.map((reason) => `pass not confirmed: ${reason}`))
+      }
     }
   }
   return { executed, failed, verdict, notes, suspect }
@@ -318,6 +404,51 @@ async function suspectDiffs(freshDir: string, carried: Map<string, CarriedFile>)
   return flagged
 }
 
+/** How much of a diff the result keeps: the report prints it for a person to read, and a run that carries a huge file is itself worth a look. */
+const DIFF_LIMIT = 30_000
+
+/**
+ * The unified diff of what the grading carried over (the model's version of each file against the baseline's), as `git diff --no-index` prints it, for the
+ * report: every pass is read by hand, and this is what the person reads. Made before the model's files replace the baseline's.
+ */
+async function diffOfCarried(freshDir: string, scratch: string, carried: Map<string, CarriedFile>): Promise<string> {
+  const parts: string[] = []
+  let index = 0
+  for (const file of [...carried.values()].sort((a, b) => a.path.localeCompare(b.path))) {
+    index += 1
+    const baseline = join(freshDir, file.path)
+    const before = await readFile(baseline).then(
+      () => baseline,
+      () => '/dev/null'
+    )
+    let after = '/dev/null'
+    if (file.content !== null) {
+      after = join(scratch, `${index}-${file.path.split('/').at(-1)}`)
+      await mkdir(scratch, { recursive: true })
+      await writeFile(after, file.content)
+    }
+    try {
+      await execFileAsync('git', ['diff', '--no-index', '--no-color', '--no-ext-diff', '--', before, after], {
+        cwd: freshDir,
+        maxBuffer: 16 * 1024 * 1024,
+        env: { PATH: process.env.PATH ?? '', HOME: freshDir, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' }
+      })
+    } catch (error) {
+      // `git diff --no-index` exits 1 when the files differ: that is the diff.
+      const stdout = (error as { stdout?: string }).stdout ?? ''
+      // The paths of the scratch folder and of the export are not the repository's: the header names the file as the repository does.
+      parts.push(
+        `# ${file.path}\n${stdout
+          .split('\n')
+          .filter((line) => !/^(diff --git|index |--- |\+\+\+ |new file mode|deleted file mode)/.test(line))
+          .join('\n')}`
+      )
+    }
+  }
+  const text = parts.join('\n')
+  return text.length > DIFF_LIMIT ? `${text.slice(0, DIFF_LIMIT)}\n# ... the diff goes on (${text.length - DIFF_LIMIT} more characters)` : text
+}
+
 /** Which of the tools of the model's own `node_modules` differ from the clean ones: reported, never run. */
 async function toolchainTampering(modelDir: string, freshDir: string, toolchain: GradeToolchain): Promise<string[]> {
   const tampered: string[] = []
@@ -350,13 +481,14 @@ export async function gradeRun({ repoRoot, workspace, task, toolchain = WORKSPAC
     const mirrors = syncMirrors(task, carried, notes)
     // The diffs that deserve a reading by hand, judged against the baseline file before the model's version replaces it.
     const suspect = await suspectDiffs(fresh.dir, carried)
+    const diff = await diffOfCarried(fresh.dir, join(fresh.root, 'diff'), carried)
     await applyCarried(fresh.dir, [...carried.values()])
     for (const path of task.fixFiles) await copyFromRevision(repoRoot, task.fix, path, fresh.dir)
 
-    const tests = await runGradedTests(fresh, task, toolchain, tools)
+    const carriedPaths = [...carried.keys()].filter((path) => carried.get(path)?.content !== null)
+    const tests = await runGradedTests(fresh, task, toolchain, tools, carriedPaths)
     notes.push(...tests.notes)
     suspect.push(...tests.suspect)
-    const carriedPaths = [...carried.keys()].filter((path) => carried.get(path)?.content !== null)
     const type = await typecheck(tools, fresh, carriedPaths, notes, toolchain, suspect)
     const lints = await lint(tools, fresh, carriedPaths, toolchain, suspect)
     if (suspect.length > 0) notes.push(`flagged for a reading by hand: ${suspect.join(' | ')}`)
@@ -372,7 +504,8 @@ export async function gradeRun({ repoRoot, workspace, task, toolchain = WORKSPAC
       rejected,
       notCarried,
       notes,
-      suspect
+      suspect,
+      diff
     }
   } finally {
     await fresh.dispose()

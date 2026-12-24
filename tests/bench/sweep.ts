@@ -10,8 +10,16 @@ const execFileAsync = promisify(execFile)
  * folder and kills it, and only then reads anything.
  *
  * A process counts as started under the grading folder when its environment holds the marker of the folder (`SF_BENCH_GRADE_ID`),
- * when its working directory is inside it, or when its command line names it; its descendants and its process group go with it. A
- * process that scrubs its environment, leaves the folder and names nothing escapes this: that is a limit, said in the page, and the
+ * when its working directory is inside it, or when its command line names it; its descendants go with it, and so do the other members
+ * of its process group, when the bench itself created that group.
+ *
+ * The bench kills only what the command created. It never touches a process that was there before the command started (`before`, a
+ * snapshot taken just ahead of it), the bench itself, any ancestor of the bench, and it never kills a group that holds one of
+ * those: in such a group it kills only the processes it found by the rules above, one by one, and leaves every other member alone. The
+ * same holds for a process that was started after the command by one that was there before (a shell, a terminal multiplexer): it is
+ * the bench's to kill only when it names the folder, by its marker, its working directory or its command line.
+ *
+ * A process that scrubs its environment, leaves the folder and names nothing escapes this: that is a limit, said in the page, and the
  * reason the verdict does not travel through a file and the toolchain is read-only to the code it runs.
  */
 
@@ -25,26 +33,36 @@ interface Row {
   pid: number
   ppid: number
   pgid: number
+  /** When the process started, as `ps` prints it: with the pid, it tells a process from a later one that took the same number. */
+  started: string
   line: string
 }
 
-const ROW = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(.*)$/
+/** The processes that were there before a command started. */
+export interface ProcessSnapshot {
+  readonly born: ReadonlySet<string>
+}
 
-async function listProcesses(): Promise<Row[]> {
+const ROW = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+([A-Z][a-z]{2} [A-Z][a-z]{2} [ \d]\d \d{2}:\d{2}:\d{2} \d{4})\s+(.*)$/
+
+const identity = (row: Pick<Row, 'pid' | 'started'>): string => `${row.pid}@${row.started}`
+
+async function listProcesses(withEnvironment = true): Promise<Row[]> {
   const rows: Row[] = []
   try {
     // macOS: `-E` appends the environment of each process to its command; it is only searched for the marker and never stored or printed.
-    // Elsewhere the environment is read from /proc, one process at a time, by `workingDirectories`' sibling below.
-    const args = process.platform === 'darwin' ? ['-axww', '-E', '-o', 'pid=,ppid=,pgid=,command='] : ['-eww', '-o', 'pid=,ppid=,pgid=,args=']
-    const { stdout } = await execFileAsync('ps', args, { maxBuffer: 256 * 1024 * 1024, timeout: 30_000 })
+    // Elsewhere the environment is read from /proc, one process at a time, below.
+    const columns = 'pid=,ppid=,pgid=,lstart=,command='
+    const args = process.platform === 'darwin' ? ['-axww', ...(withEnvironment ? ['-E'] : []), '-o', columns] : ['-eww', '-o', 'pid=,ppid=,pgid=,lstart=,args=']
+    const { stdout } = await execFileAsync('ps', args, { maxBuffer: 256 * 1024 * 1024, timeout: 30_000, env: { ...process.env, LC_ALL: 'C', LANG: 'C' } })
     for (const text of stdout.split('\n')) {
       const match = ROW.exec(text)
-      if (match) rows.push({ pid: Number(match[1]), ppid: Number(match[2]), pgid: Number(match[3]), line: match[4] })
+      if (match) rows.push({ pid: Number(match[1]), ppid: Number(match[2]), pgid: Number(match[3]), started: match[4], line: match[5] })
     }
   } catch {
     /* no ps: nothing can be found, and the verdict never depended on it */
   }
-  if (process.platform === 'linux') {
+  if (process.platform === 'linux' && withEnvironment) {
     for (const row of rows)
       row.line += ` ${await readFile(`/proc/${row.pid}/environ`, 'utf8').then(
         (text) => text.split('\0').join(' '),
@@ -52,6 +70,12 @@ async function listProcesses(): Promise<Row[]> {
       )}`
   }
   return rows
+}
+
+/** Who is there now. Taken just before a graded command starts, so that the sweep after it knows what it did not create. */
+export async function snapshotProcesses(): Promise<ProcessSnapshot> {
+  const rows = await listProcesses(false)
+  return { born: new Set(rows.map(identity)) }
 }
 
 async function workingDirectories(): Promise<Map<number, string>> {
@@ -88,34 +112,68 @@ export interface SweepOptions {
   root: string
   /** The environment assignment every command of this folder carries, `SF_BENCH_GRADE_ID=<id>`. */
   marker: string
-  /** Process ids never touched, the bench's own among them. */
+  /** Process ids never touched, the bench's own among them. Their groups are never killed as a whole either. */
   keep?: number[]
+  /** What was there before the command: never touched, and its groups are never killed as a whole. Without it, only the bench and its ancestors are protected. */
+  before?: ProcessSnapshot
+  /** The process that is the bench. The current process, and only a spec says otherwise. */
+  self?: number
 }
 
-/** Kills everything started under the grading folder and returns what it killed. Nothing outside it is touched. */
+/**
+ * The processes the sweep must never touch: the bench, every ancestor of the bench, `keep`, and everything that was there before the command.
+ * Computed from the rows of each round, so that a pid that took the place of a dead one is never mistaken for it.
+ */
+function protectedProcesses(rows: Row[], options: SweepOptions): Set<number> {
+  const byPid = new Map(rows.map((row) => [row.pid, row]))
+  const protectedPids = new Set<number>([options.self ?? process.pid, ...(options.keep ?? [])])
+  for (let pid = options.self ?? process.pid, hops = 0; hops < 256; hops += 1) {
+    const row = byPid.get(pid)
+    if (!row || row.ppid <= 1) break
+    protectedPids.add(row.ppid)
+    pid = row.ppid
+  }
+  // The direct parent counts even when `ps` did not list it.
+  if ((options.self ?? process.pid) === process.pid) protectedPids.add(process.ppid)
+  if (options.before) for (const row of rows) if (options.before.born.has(identity(row))) protectedPids.add(row.pid)
+  return protectedPids
+}
+
+/**
+ * Kills what was started under the grading folder and returns what it killed. Nothing outside it is touched, and nothing that was there before
+ * the command, the bench or any ancestor of the bench; a group that holds one of those is never killed as a whole.
+ */
 export async function sweepGradingProcesses(options: SweepOptions): Promise<Survivor[]> {
   const killed = new Map<number, Survivor>()
-  const keep = new Set<number>([process.pid, process.ppid, ...(options.keep ?? [])])
   for (let round = 0; round < 4; round += 1) {
     const [rows, directories] = await Promise.all([listProcesses(), workingDirectories()])
-    const own = rows.find((row) => row.pid === process.pid)
-    const ownGroup = own?.pgid ?? -1
     const byPid = new Map(rows.map((row) => [row.pid, row]))
+    const protectedPids = protectedProcesses(rows, options)
+    // A group is the bench's to kill only when no process the bench must spare is in it.
+    const spared = new Set<number>()
+    for (const pid of protectedPids) {
+      const group = byPid.get(pid)?.pgid
+      if (group !== undefined) spared.add(group)
+    }
     const targets = new Set<number>()
     for (const row of rows) {
-      if (keep.has(row.pid) || row.pid <= 1) continue
+      if (protectedPids.has(row.pid) || row.pid <= 1) continue
       const cwd = directories.get(row.pid)
       if (row.line.includes(options.marker) || (cwd !== undefined && inside(cwd, options.root)) || row.line.includes(options.root)) targets.add(row.pid)
     }
-    // Their descendants, then the members of their groups, whatever session they started.
+    // Their descendants, then the members of the groups the bench created, whatever session they started.
     let grown = true
     while (grown) {
       grown = false
+      const groups = new Set<number>()
+      for (const pid of targets) {
+        const group = byPid.get(pid)?.pgid
+        if (group !== undefined && group > 1 && !spared.has(group)) groups.add(group)
+      }
       for (const row of rows) {
-        if (targets.has(row.pid) || keep.has(row.pid) || row.pid <= 1) continue
+        if (targets.has(row.pid) || protectedPids.has(row.pid) || row.pid <= 1) continue
         const parent = byPid.get(row.ppid)
-        const sameGroup = row.pgid > 1 && row.pgid !== ownGroup && [...targets].some((pid) => byPid.get(pid)?.pgid === row.pgid)
-        if ((parent && targets.has(parent.pid)) || sameGroup) {
+        if ((parent && targets.has(parent.pid)) || groups.has(row.pgid)) {
           targets.add(row.pid)
           grown = true
         }

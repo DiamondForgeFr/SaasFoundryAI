@@ -9,6 +9,8 @@ import { loadCorpus, selectTasks, TASKS_DIRECTORY } from './corpus'
 import { estimatePlan, guaranteedTasks } from './estimate'
 import { describeLeaks, markersOf, readableRoots, scanForLeaks } from './leak'
 import { readLedger } from './ledger'
+import { describeInit } from './adapters/claude-stream'
+import { readInitReport } from './initreport'
 import { benchHome, Lifetime } from './lifetime'
 import { add, compare, display, positiveDifference, scale, text, usd, zero } from './money'
 import { unpricedModels } from './pricing'
@@ -25,6 +27,7 @@ import { verifyTask } from './verify'
  *   list                      the corpus
  *   selftest                  free: proves the OS sandbox of the grading (a canary it must not read, a write it must refuse...)
  *   verify [--tasks 890,903]  free: the graded tests fail before each fix and pass after it, inside the grading sandbox
+ *   init-report [--shell ...] starts the real host once and ends it at its session report, before any request ($0.01 in the ledger)
  *   plan   <run flags>        free: preflight, sandbox self-test, leak scan, the runs in order and what they can cost; no model is called
  *   run    <run flags>        spends the subscription: runs the plan, writes the ledger, the report and the proposals
  *   report <directory>        rebuilds the report and the proposals from a ledger
@@ -244,6 +247,18 @@ export async function main(argv: string[], io: CliIo = { out: console.log, err: 
         }
         return failed === 0 ? 0 : 1
       }
+      case 'init-report': {
+        // Starts the real host once and ends it at its session report, before any request: $0.01 in the ledger, never a model call.
+        const adapter = makeAdapter(parsed, io.env)
+        const task = loadCorpus()[0]
+        const benchId = `${new Date().toISOString().replace(/[-:]/g, '').slice(0, 15)}-${randomBytes(2).toString('hex')}`
+        const outputDirectory = resolve(io.cwd, parsed.flags.get('--out') ?? join(REPOSITORY_ROOT, '.bench', `${benchId}-init`))
+        const result = await readInitReport({ adapter, repoRoot: REPOSITORY_ROOT, rev: task.preFix, benchId, outputDirectory, log: io.out })
+        io.out(`Session report (${result.status}, charged $${result.costUsd}): ${join(outputDirectory, 'init.json')}`)
+        for (const line of describeInit(result.init)) io.out(`  ${line}`)
+        for (const problem of result.problems) io.err(`  PROBLEM: ${problem}`)
+        return result.init && result.problems.length === 0 ? 0 : 1
+      }
       case 'plan':
       case 'run': {
         const adapter = makeAdapter(parsed, io.env)
@@ -315,7 +330,7 @@ export async function main(argv: string[], io: CliIo = { out: console.log, err: 
         return 0
       }
       default:
-        io.out('Usage: npm run bench -- <list | selftest | verify | plan | run | report>. See docs/contributing/model-bench.md.')
+        io.out('Usage: npm run bench -- <list | selftest | verify | init-report | plan | run | report>. See docs/contributing/model-bench.md.')
         return parsed.command === 'help' ? 0 : 2
     }
   } catch (error) {

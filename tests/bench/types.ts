@@ -94,6 +94,11 @@ export interface GradeResult {
    * that stays a pass until it is read). Empty when nothing was flagged.
    */
   suspect?: string[]
+  /**
+   * What the model changed, as a unified diff against the baseline, limited in size. Every pass is read by hand before it is trusted (no check
+   * inside one node process is complete, see `recheck.ts`), and the report prints this diff for each one.
+   */
+  diff?: string
 }
 
 export type RunStatus =

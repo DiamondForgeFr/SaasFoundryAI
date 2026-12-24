@@ -11,8 +11,10 @@
  * - the verdict is one line on the standard output, `SF_BENCH_VERDICT <nonce> <json>`, that the bench reads from the pipe it
  *   holds. A line without the nonce, from a test that printed one, is ignored; so is a file the tests wrote.
  *
- * The bench still compares the line with jest's own summary and with its exit code, and a disagreement is a failure flagged
- * `suspect` (see `verdict.ts`). What this cannot defend against is a graded test that kills jest (a failure, never a pass).
+ * It does not trust the totals the workers sent: it counts the tests again from the result of each one (`recountPassed`,
+ * `recountFailed`), counts the assertions that passed and the tests that say they passed with a failure message
+ * (`contradictions`). The bench compares the line with jest's own summary and with its exit code, and a disagreement is a failure
+ * flagged `suspect` (see `verdict.ts`). What this cannot defend against is a graded test that kills jest (a failure, never a pass).
  */
 
 const fs = require('node:fs')
@@ -33,6 +35,19 @@ module.exports = class BenchVerdictReporter {
   }
 
   onRunComplete(_contexts, results) {
+    let recountPassed = 0
+    let recountFailed = 0
+    let contradictions = 0
+    let assertions = 0
+    for (const file of results.testResults ?? []) {
+      for (const test of file.testResults ?? []) {
+        if (test.status === 'passed') {
+          recountPassed += 1
+          if (Array.isArray(test.failureMessages) && test.failureMessages.length > 0) contradictions += 1
+        } else if (test.status === 'failed') recountFailed += 1
+        if (typeof test.numPassingAsserts === 'number') assertions += test.numPassingAsserts
+      }
+    }
     const verdict = {
       passed: results.numPassedTests,
       failed: results.numFailedTests,
@@ -43,7 +58,11 @@ module.exports = class BenchVerdictReporter {
       suitesRuntimeError: results.numRuntimeErrorTestSuites,
       suitesTotal: results.numTotalTestSuites,
       interrupted: results.wasInterrupted === true,
-      mainPid: process.pid
+      mainPid: process.pid,
+      recountPassed,
+      recountFailed,
+      contradictions,
+      assertions
     }
     fs.writeSync(1, `SF_BENCH_VERDICT ${this.nonce} ${JSON.stringify(verdict)}\n`)
   }

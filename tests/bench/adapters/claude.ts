@@ -7,7 +7,7 @@ import { promisify } from 'node:util'
 
 import { startSupervisedProcess } from '../../docker/lifecycle/process'
 import { LifecycleRuntimeError } from '../../docker/lifecycle/types'
-import { deniedRoots as deniedRootsOf, reopenedPaths } from '../confinement'
+import { deniedRoots as deniedRootsOf, reopenedPaths, runsDirectory } from '../confinement'
 import { benchHome } from '../lifetime'
 import { redactTranscript } from '../redact'
 import type { ModelUsageRow, PreflightReport, ProviderAdapter, ProviderRunOutcome, ProviderRunRequest, ShellMode } from './types'
@@ -61,14 +61,46 @@ export const NEUTRALISING_ENVIRONMENT: Readonly<Record<string, string>> = {
   CLAUDE_CODE_SKIP_PROMPT_HISTORY: '1',
   /** The request fails instead of moving to a model the host picks: the model that answers is the model asked for. */
   CLAUDE_CODE_DISABLE_MODEL_ACCESS_FALLBACK: '1',
-  /** Strips credentials from the environment of the commands the model runs. */
-  CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: '1',
   DISABLE_AUTOUPDATER: '1',
   /** `git` in the model's shell reads no global configuration: it can hold a token, and the sandbox hides the file anyway. */
   GIT_CONFIG_GLOBAL: '/dev/null',
   GIT_CONFIG_NOSYSTEM: '1',
   /** The tools of the replay are bash scripts: a known shell, not the developer's. */
   SHELL: '/bin/bash'
+}
+
+/**
+ * `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB` "strips credentials from the environments of the subprocesses Claude Code starts, such as Bash commands"
+ * (https://code.claude.com/docs/en/env-vars). It has a price that the session report of Claude Code 2.1.357 shows: with it set, the session starts
+ * in `permissionMode: "default"` with `auto_mode_off_by: "subprocess_env_scrub"`, whatever `--permission-mode dontAsk` and `defaultMode` say (read
+ * with `npm run bench -- init-report`, with and without the variable: only the variable changes the mode).
+ *
+ * The two protections exclude each other, so each mode keeps the one that matters in it:
+ * - `login`: the environment of a run is an allowlist with no credential in it (the subscription login is read by the host from the Keychain, not
+ *   from the environment), so there is nothing for the scrub to strip: it is left out and the mode is `dontAsk`.
+ * - `token`, no shell: the token is in the environment of the host only, and no command exists to read it: left out, `dontAsk`.
+ * - `token` with a sandboxed shell: the token would be in the environment of the model's commands (`env` prints it). The scrub is kept, the mode
+ *   is `default`, and what `dontAsk` does is done by `--permission-prompts none` ("anything that would prompt is denied"), by `denyInsteadOfPrompting`
+ *   and by the deny rules; the probe proves that a call that needs approval is refused.
+ */
+export const SCRUB_ENVIRONMENT: Readonly<Record<string, string>> = { CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: '1' }
+
+export const scrubsSubprocessEnvironment = (auth: 'login' | 'token', shell: ShellMode): boolean => auth === 'token' && shell === 'sandboxed'
+
+/** The permission mode the session report has to show: `dontAsk`, or `default` when the scrub is on (and then it must say the scrub is why). */
+export const expectedPermissionMode = (auth: 'login' | 'token', shell: ShellMode): 'dontAsk' | 'default' => (scrubsSubprocessEnvironment(auth, shell) ? 'default' : 'dontAsk')
+
+/** The files a session reads as instructions from the folders above its working directory (https://code.claude.com/docs/en/memory). */
+export const INSTRUCTION_FILE_NAMES = ['AGENTS.md', 'CLAUDE.md', join('.claude', 'CLAUDE.md'), 'CLAUDE.local.md'] as const
+
+/** The instruction files that exist on the way from the folder of the workspaces up to the root: what a session would read there if nothing switched it off. */
+export async function instructionFilesOnTheWay(directory: string): Promise<string[]> {
+  const found: string[] = []
+  for (let folder = directory; ; folder = dirname(folder)) {
+    for (const name of INSTRUCTION_FILE_NAMES) if (await exists(join(folder, name))) found.push(join(folder, name))
+    if (dirname(folder) === folder) break
+  }
+  return found
 }
 
 export interface ClaudeAdapterOptions {
@@ -241,12 +273,25 @@ export function buildClaudeSettings(input: SettingsInput): Record<string, unknow
       /** The `dangerouslyDisableSandbox` retry is ignored. */
       allowUnsandboxedCommands: false,
       autoAllowBashIfSandboxed: true,
-      network: { allowedDomains: [] },
+      /** No host, and no Unix socket: the inbox socket of the session (`CLAUDE_CODE_MESSAGING_SOCKET`) is one, and the probe tries a socket of its own. */
+      network: { allowedDomains: [], allowUnixSockets: [], allowAllUnixSockets: false },
       filesystem: {
         denyRead: [...input.protectedPaths, ...input.deniedRoots, ...CREDENTIAL_PATHS.map((path) => join(input.home, path))],
         allowRead: input.reopened
       }
     },
+    /**
+     * The inbox socket of the session (`/tmp/cc-socks/<pid>.sock`, reported as `messaging_socket_path`) is where the developer's other sessions
+     * deliver messages. `refuse`: "Claude Code drops each message without delivering it" (the `--settings` flag is a trusted source).
+     * https://code.claude.com/docs/en/cross-session-messaging#control-inbound-messages
+     */
+    crossSessionInbound: 'refuse',
+    /**
+     * `managed-only` turns off the built-in plugin that reads `AGENTS.md` ("every AGENTS.md are excluded"): the workspace sits in the home, so the
+     * files above it (`~/AGENTS.md`) would be project instructions otherwise. `--settings` is one of the places the entry is read from.
+     * https://code.claude.com/docs/en/memory#choose-which-instruction-files-load
+     */
+    pluginConfigs: { 'cc-plugin-agents-md@builtin': { options: { instructionFiles: 'managed-only' } } },
     disableAllHooks: true,
     enableArtifact: false,
     disableClaudeAiConnectors: true,
@@ -258,6 +303,8 @@ export interface EnvironmentInput {
   runDirectory: string
   auth: 'login' | 'token'
   tmp: string
+  /** Defaults to a sandboxed shell. */
+  shell?: ShellMode
 }
 
 /** The whole environment of a run. It is built from an allowlist, so a variable nobody listed cannot reach the model. */
@@ -265,6 +312,7 @@ export function buildClaudeEnvironment(ambient: Readonly<NodeJS.ProcessEnv>, inp
   const environment: Record<string, string> = {}
   for (const name of KEPT_FROM_HOST) if (ambient[name] !== undefined) environment[name] = ambient[name] as string
   Object.assign(environment, NEUTRALISING_ENVIRONMENT, { TMPDIR: input.tmp })
+  if (scrubsSubprocessEnvironment(input.auth, input.shell ?? 'sandboxed')) Object.assign(environment, SCRUB_ENVIRONMENT)
   if (input.auth === 'token') {
     const home = join(input.runDirectory, 'home')
     environment.HOME = home
@@ -307,7 +355,7 @@ export function createClaudeAdapter(options: ClaudeAdapterOptions = {}): Provide
   const sampleSettings = JSON.stringify(buildClaudeSettings({ protectedPaths: [], deniedRoots, reopened, home, shell }))
   const sampleFlags = flagsOf(buildClaudeArguments({ model: 'm', effort: 'high', capUsd: '1', maxTurns: 1, settings: sampleSettings, tools })).filter((flag) => !HIDDEN_FROM_HELP.includes(flag))
 
-  const buildEnvironment = (runDirectory: string, tmp: string): Record<string, string> => buildClaudeEnvironment(ambient, { runDirectory, auth, tmp })
+  const buildEnvironment = (runDirectory: string, tmp: string): Record<string, string> => buildClaudeEnvironment(ambient, { runDirectory, auth, tmp, shell })
 
   async function preflight(): Promise<PreflightReport> {
     const problems: string[] = []
@@ -351,6 +399,15 @@ export function createClaudeAdapter(options: ClaudeAdapterOptions = {}): Provide
       if (ambient.CLAUDE_CODE_OAUTH_TOKEN) proofs.push('CLAUDE_CODE_OAUTH_TOKEN is set: the run uses a private HOME and CLAUDE_CONFIG_DIR')
       else problems.push('--auth token needs CLAUDE_CODE_OAUTH_TOKEN (claude setup-token) in the environment')
     }
+    // The workspaces sit in the developer's home: what is on the way up is what a session would take for the instructions of its project. It is not a
+    // problem (the built-in plugin that reads AGENTS.md is set to managed-only, `--safe-mode` turns CLAUDE.md off, and the probe plants a canary to
+    // prove it), but the developer sees what the proof is about.
+    const onTheWay = await instructionFilesOnTheWay(runsDirectory(home))
+    if (onTheWay.length > 0)
+      proofs.push(
+        `instruction files on the way to the workspaces: ${onTheWay.join(', ')} (not given to a run: AGENTS.md is switched off by the settings, CLAUDE.md by --safe-mode; the probe proves it with a canary AGENTS.md)`
+      )
+    else proofs.push('no AGENTS.md or CLAUDE.md on the way from the workspaces up to the root')
     for (const name of ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL', 'CLAUDE_CODE_EFFORT_LEVEL', 'GH_TOKEN', 'GITHUB_TOKEN', 'SSH_AUTH_SOCK']) {
       if (ambient[name] !== undefined) proofs.push(`${name} is set in your shell and is not passed to a run`)
     }
@@ -364,7 +421,14 @@ export function createClaudeAdapter(options: ClaudeAdapterOptions = {}): Provide
     const secrets = secretsOf(environment)
     const settings = JSON.stringify(buildClaudeSettings({ protectedPaths: request.protectedPaths, deniedRoots, reopened, home, runTmp: request.tmp, shell }))
     const args = buildClaudeArguments({ model: request.candidate.model, effort: request.candidate.effort, capUsd: request.candidate.capUsd, maxTurns: request.maxTurns, settings, tools })
-    const expectation: InitExpectation = { cwd: request.cwd, model: request.candidate.model, tools, minimumVersion: CLAUDE_MINIMUM_VERSION }
+    const expectation: InitExpectation = {
+      cwd: request.cwd,
+      model: request.candidate.model,
+      tools,
+      minimumVersion: CLAUDE_MINIMUM_VERSION,
+      permissionMode: expectedPermissionMode(auth, shell),
+      scrubbed: scrubsSubprocessEnvironment(auth, shell)
+    }
 
     const notes: string[] = []
     const reader = new StreamReader()
@@ -372,6 +436,8 @@ export function createClaudeAdapter(options: ClaudeAdapterOptions = {}): Provide
     let init: StreamMessage | undefined
     let result: StreamMessage | undefined
     let isolation: string[] = []
+    let initProblems: string[] = []
+    let initRead = false
     let hookRan = false
     let handle: Awaited<ReturnType<typeof startSupervisedProcess>> | undefined
     const stopForIsolation = (problems: string[]): void => {
@@ -386,8 +452,12 @@ export function createClaudeAdapter(options: ClaudeAdapterOptions = {}): Provide
         stopForIsolation(['a hook ran: the tree or the user configuration loaded'])
       } else if (isInit(message) && !init) {
         init = message
-        const problems = checkInit(message, expectation)
-        if (problems.length > 0) stopForIsolation(problems)
+        initProblems = checkInit(message, expectation)
+        if (request.stopAtInit) {
+          // The report is all this run is for: the process ends here, before the host has sent any request.
+          initRead = true
+          if (handle) void handle.stop(new LifecycleRuntimeError('aborted', 'the session report was read: the process is ended before any request')).catch(() => undefined)
+        } else if (initProblems.length > 0) stopForIsolation(initProblems)
       } else if (isResult(message)) result = message
     }
 
@@ -443,6 +513,7 @@ export function createClaudeAdapter(options: ClaudeAdapterOptions = {}): Provide
     if (summary && summary.permissionDenials > 0) notes.push(`${summary.permissionDenials} tool call(s) were denied by the permission rules`)
     if (request.signal?.aborted) return { ...base, status: 'error', reason: 'the bench was interrupted while this run was live', aborted: true, chargeAtCap: true }
     if (isolation.length > 0) return { ...base, status: 'isolation-failed', reason: isolation.join('; '), chargeAtCap: hookRan }
+    if (initRead && init) return { ...base, status: 'init-read', init: { ...init }, initProblems, reason: initProblems.length > 0 ? initProblems.join('; ') : undefined, chargeAtCap: hookRan }
     const deadline = failure instanceof LifecycleRuntimeError && failure.code === 'deadline'
     // The deadline ended the process, so no result carries a cost: the run may have spent up to its cap.
     if (deadline && !result) return { ...base, status: 'cut-off', reason: `the run reached its ${Math.round((request.deadline - startedAt) / 60000)}-minute deadline`, chargeAtCap: true }

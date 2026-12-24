@@ -286,6 +286,26 @@ export function buildReport(input: ReportInput): { markdown: string; proposals: 
     )
     for (const record of flagged) lines.push(`- #${record.ticket} on ${record.candidate.id} (${record.grade?.passed ? 'passed' : 'failed'}): ${(record.grade?.suspect ?? []).join(' | ')}`)
   }
+  // Every pass is read by hand: nothing inside one node process proves that the code under test left the results of its own tests alone (see recheck.ts).
+  const passes = records.filter((record) => record.status === 'graded' && record.grade?.passed)
+  if (passes.length) {
+    lines.push(
+      '',
+      '## Every pass, to read by hand',
+      '',
+      'The tests of a task run in the same process as the code the model wrote. The grading removes the routes a forgery used, reads each pass a second time in a fresh process and runs a spec that cannot pass, but none of that proves the code left its own results alone. **A pass is a pass once its diff has been read.** Each diff below is what the model changed, against the file it started from.',
+      ''
+    )
+    for (const record of passes) {
+      lines.push(`### #${record.ticket} on ${record.candidate.id}`, '')
+      const diff = record.grade?.diff?.trim()
+      if (diff) {
+        // The fence is longer than any run of backticks in the diff: a model cannot close it early and write prose of its own into the report.
+        const fence = '`'.repeat(Math.max(3, ...(diff.match(/`+/g) ?? []).map((run) => run.length + 1)))
+        lines.push(`${fence}diff`, diff, fence, '')
+      } else lines.push('_The grading carried no file of the model: there is no diff to read._', '')
+    }
+  }
   const cutOffRuns = records.filter((record) => record.status === 'cut-off')
   if (cutOffRuns.length) {
     lines.push('', '## Cut-off runs (failed attempts, counted against the candidate)', '')

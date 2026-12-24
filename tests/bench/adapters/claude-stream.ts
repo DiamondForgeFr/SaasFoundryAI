@@ -75,6 +75,32 @@ export interface InitExpectation {
   tools: readonly string[]
   /** The oldest Claude Code that has every flag and setting the run relies on. */
   minimumVersion: string
+  /** The permission mode the report must show. Defaults to `dontAsk`. */
+  permissionMode?: 'dontAsk' | 'default'
+  /** The environment scrub is on: the host then starts in `default` and says `auto_mode_off_by: "subprocess_env_scrub"`. */
+  scrubbed?: boolean
+}
+
+/**
+ * The plugins that are part of the product: Claude Code lists them in every session, with the path `builtin` and the source `<name>@builtin`,
+ * whatever `--safe-mode` and `--setting-sources` say. The list was read on the version below with `npm run bench -- init-report` (it is
+ * `tests/bench/fixtures/init-report-2.1.357.json`, redacted). A plugin that is not in it, or that has another path or source, stops the bench:
+ * read the new report, then add the name here with the version it was read on.
+ */
+export const BUILT_IN_PLUGINS = {
+  readOnVersion: '2.1.357',
+  names: ['cc-plugin-agents-md', 'cc-plugin-telemetry', 'cc-plugin-privacy', 'cc-plugin-plugin-authoring', 'cc-plugin-flag-gate', 'cc-plugin-flag', 'cc-plugin-verbs']
+} as const
+
+/** Why a plugin of the report is not accepted, or null when it is a built-in one of the list. */
+export function refusePlugin(plugin: unknown): string | null {
+  const entry = plugin !== null && typeof plugin === 'object' ? (plugin as { name?: unknown; path?: unknown; source?: unknown }) : {}
+  const name = typeof entry.name === 'string' ? entry.name : '?'
+  if (entry.path !== 'builtin') return `${name} is not built in (its path is ${JSON.stringify(entry.path)})`
+  if (typeof entry.source !== 'string' || !entry.source.endsWith('@builtin') || entry.source !== `${name}@builtin`)
+    return `${name} does not come from @builtin (its source is ${JSON.stringify(entry.source)})`
+  if (!(BUILT_IN_PLUGINS.names as readonly string[]).includes(name)) return `${name} is built in but not in the list read on Claude Code ${BUILT_IN_PLUGINS.readOnVersion}`
+  return null
 }
 
 /** The built-in the host keeps whatever `--tools` says ("a list that omits `EndConversation` doesn't remove it"). */
@@ -95,13 +121,22 @@ export function checkInit(init: StreamMessage, expectation: InitExpectation): st
   const problems: string[] = []
   const field = (name: string): unknown => init[name]
   if (typeof field('cwd') !== 'string' || field('cwd') !== expectation.cwd) problems.push(`the session's working directory is ${JSON.stringify(field('cwd'))}, not the workspace ${expectation.cwd}`)
-  if (field('permissionMode') !== 'dontAsk') problems.push(`the permission mode is ${JSON.stringify(field('permissionMode'))}, not dontAsk`)
+  const mode = expectation.permissionMode ?? 'dontAsk'
+  if (field('permissionMode') !== mode) problems.push(`the permission mode is ${JSON.stringify(field('permissionMode'))}, not ${mode}`)
+  // The scrub is what moves the host from dontAsk to default: the report must say so, and must not say so when the scrub is off.
+  if (expectation.scrubbed && field('auto_mode_off_by') !== 'subprocess_env_scrub')
+    problems.push(`the host does not say the scrub is why it starts in default (auto_mode_off_by is ${JSON.stringify(field('auto_mode_off_by'))})`)
+  if (!expectation.scrubbed && field('auto_mode_off_by') !== undefined) problems.push(`auto mode is off by ${JSON.stringify(field('auto_mode_off_by'))}, which the run did not ask for`)
   const mcp = field('mcp_servers')
   if (!Array.isArray(mcp)) problems.push('the init event does not list its MCP servers, so none can be shown absent')
   else if (mcp.length > 0) problems.push(`MCP servers loaded: ${mcp.map((server) => (server as { name?: string }).name ?? '?').join(', ')}`)
   const plugins = field('plugins')
   if (!Array.isArray(plugins)) problems.push('the init event does not list its plugins, so none can be shown absent')
-  else if (plugins.length > 0) problems.push(`plugins loaded: ${plugins.map((plugin) => (plugin as { name?: string }).name ?? '?').join(', ')}`)
+  else
+    for (const plugin of plugins) {
+      const refusal = refusePlugin(plugin)
+      if (refusal) problems.push(`plugin not accepted: ${refusal}`)
+    }
   if (Array.isArray(field('plugin_errors')) && (field('plugin_errors') as unknown[]).length > 0) problems.push('plugin errors were reported')
   const skills = field('skills')
   if (!Array.isArray(skills)) problems.push('the init event does not list its skills, so none can be shown absent')
@@ -112,6 +147,9 @@ export function checkInit(init: StreamMessage, expectation: InitExpectation): st
     const extra = strings(tools).filter((tool) => !expectation.tools.includes(tool) && !ALWAYS_PRESENT_TOOLS.includes(tool))
     if (extra.length > 0) problems.push(`tools beyond the allowed ones: ${extra.join(', ')}`)
   }
+  // A settings file that fails validation is "silently ignored" in -p mode: the sandbox being on is what shows the settings were read.
+  if (field('sandbox_enabled') !== true)
+    problems.push(`the session's sandbox is not enabled (sandbox_enabled is ${JSON.stringify(field('sandbox_enabled'))}): the settings of the run may have been ignored`)
   const model = field('model')
   if (typeof model !== 'string' || stripContextSuffix(model) !== expectation.model) problems.push(`the session's model is ${JSON.stringify(model)}, not ${expectation.model}`)
   const source = field('apiKeySource')
@@ -121,6 +159,23 @@ export function checkInit(init: StreamMessage, expectation: InitExpectation): st
   if (typeof version !== 'string') problems.push('the init event does not name the Claude Code version')
   else if (compareVersions(version, expectation.minimumVersion) < 0) problems.push(`Claude Code ${version} is older than ${expectation.minimumVersion}, which the isolation flags need`)
   return problems
+}
+
+/** The lines of the session report that matter to the isolation, for a person to read. */
+export function describeInit(init: Record<string, unknown> | null): string[] {
+  if (!init) return ['the host printed no session report']
+  const names = (value: unknown): string =>
+    Array.isArray(value) ? value.map((item) => (typeof item === 'string' ? item : ((item as { name?: string })?.name ?? '?'))).join(', ') || 'none' : String(value)
+  return [
+    `Claude Code ${String(init.claude_code_version)}, model ${String(init.model)}, credential source ${String(init.apiKeySource)}`,
+    `permission mode: ${String(init.permissionMode)} (auto mode off by: ${String(init.auto_mode_off_by ?? 'n/a')})`,
+    `tools: ${names(init.tools)}`,
+    `mcp servers: ${names(init.mcp_servers)}; skills: ${names(init.skills)}; slash commands: ${names(init.slash_commands)}`,
+    `plugins: ${names(init.plugins)}`,
+    `agents: ${names(init.agents)}`,
+    `sandbox enabled: ${String(init.sandbox_enabled)}; additional directories: ${names(init.additional_directories)}`,
+    `messaging socket: ${String(init.messaging_socket_path ?? 'none')}`
+  ]
 }
 
 export interface ResultSummary {

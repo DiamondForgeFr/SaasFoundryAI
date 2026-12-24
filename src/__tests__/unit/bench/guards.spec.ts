@@ -2,7 +2,7 @@ import { mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync 
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 
-import { KEPT_FROM_HOST, NEUTRALISING_ENVIRONMENT } from '../../../../tests/bench/adapters/claude'
+import { KEPT_FROM_HOST, NEUTRALISING_ENVIRONMENT, SCRUB_ENVIRONMENT } from '../../../../tests/bench/adapters/claude'
 import { DEFAULT_CANDIDATES, main, parseCandidates, type CliIo } from '../../../../tests/bench/cli'
 import { toolEnvironment } from '../../../../tests/bench/tool'
 import { Lifetime } from '../../../../tests/bench/lifetime'
@@ -65,7 +65,7 @@ describe('the bench stays a maintainer tool', () => {
   it('refuses an `apply` command and prints a usage that does not mention one', async () => {
     const { io, out, err } = capture()
     expect(await main(['apply'], io)).toBe(2)
-    expect(out.join('\n')).toContain('Usage: npm run bench -- <list | selftest | verify | plan | run | report>')
+    expect(out.join('\n')).toContain('Usage: npm run bench -- <list | selftest | verify | init-report | plan | run | report>')
     expect(out.join('\n')).not.toMatch(/apply/)
     expect(err).toEqual([])
   })
@@ -197,6 +197,7 @@ describe('the documentation of the bench states what it does, in both languages'
   const variables = [
     ...KEPT_FROM_HOST,
     ...Object.keys(NEUTRALISING_ENVIRONMENT),
+    ...Object.keys(SCRUB_ENVIRONMENT),
     ...Object.keys(grading),
     'SF_BENCH_HOME',
     'SF_BENCH_REAL_CORPUS',
@@ -247,6 +248,30 @@ describe('the documentation of the bench states what it does, in both languages'
     for (const needle of ['reporter.cjs', 'runner.cjs', '--disable-sigusr1', 'MINIMUM_RESERVE', '--shell none', '--reserve', 'journal', 'claude-sonnet-5-5', '`xhigh`']) expect(page).toContain(needle)
     expect(page).toMatch(/to read by hand|à lire à la main/i)
     for (const needle of ['open', 'osascript', 'pbpaste', 'launchctl submit', 'SSH', 'stat']) expect(page).toContain(needle)
+  })
+
+  it.each(Object.entries(pages))('says in %s what the first real session report taught: the plugins accepted, the permission mode, the instructions and the socket', (_language, page) => {
+    for (const needle of [
+      'init-report',
+      'init-report-2.1.357.json',
+      'BUILT_IN_PLUGINS',
+      'cc-plugin-agents-md',
+      '@builtin',
+      '`dontAsk`',
+      'auto_mode_off_by',
+      'subprocess_env_scrub',
+      '`managed-only`',
+      '`crossSessionInbound`',
+      'messaging_socket_path',
+      '`.claude/settings.json`'
+    ])
+      expect(page).toContain(needle)
+  })
+
+  it.each(Object.entries(pages))('says in %s how a pass is confirmed and what stays possible: the preload, the trace, the second run, the honeypot, the diff of every pass', (_language, page) => {
+    for (const needle of ['preload.cjs', 'SF_BENCH_TAMPER', '`worker_threads`', '`process.send`', 'Every pass, to read by hand', '`pass not confirmed`']) expect(page).toContain(needle)
+    expect(page).toMatch(/honeypot|pot de miel/)
+    expect(page).toMatch(/ancestor|ancêtre/)
   })
 
   it('does not claim a cost per run it has not measured', () => {

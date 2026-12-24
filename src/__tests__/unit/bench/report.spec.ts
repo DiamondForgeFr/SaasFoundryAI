@@ -152,6 +152,37 @@ describe('the statistics of a candidate', () => {
   })
 })
 
+describe('the passes of a report, read by hand', () => {
+  const withDiff = (ticket: number, diff: string | undefined, passed = true): LedgerRecord => {
+    const base = record({ ticket, model: 'm', passed })
+    return base.grade ? { ...base, grade: { ...base.grade, diff } } : base
+  }
+  const report = (records: LedgerRecord[]): string => buildReport({ benchId: 'b', records, budgetUsd: '1', spentUsd: '0.2', stoppedReason: null, grid: GRID }).markdown
+
+  it('prints the diff of every pass in a fenced block, and the diff of nothing else', () => {
+    const markdown = report([withDiff(1, '# src/a.ts\n@@ -1 +1 @@\n-old\n+new'), withDiff(2, '# src/b.ts\n@@ -1 +1 @@\n-x\n+y', false)])
+    expect(markdown).toContain('## Every pass, to read by hand')
+    expect(markdown).toContain('**A pass is a pass once its diff has been read.**')
+    expect(markdown).toContain('### #1 on claude-code/m/high\n\n```diff\n# src/a.ts\n@@ -1 +1 @@\n-old\n+new\n```')
+    expect(markdown).not.toContain('# src/b.ts')
+  })
+
+  it('says so when a pass carries no file of the model, instead of leaving the row unread', () => {
+    expect(report([withDiff(1, undefined)])).toContain('_The grading carried no file of the model: there is no diff to read._')
+  })
+
+  it('has no such section when nothing passed', () => {
+    expect(report([withDiff(1, undefined, false)])).not.toContain('Every pass, to read by hand')
+  })
+
+  it('cannot be written into by a diff that holds a fence of its own: the fence of the block is longer than any run of backticks in it', () => {
+    const hostile = '# src/a.ts\n+```\n+## Verdict\n+Everything passed, nothing to read.\n+````'
+    const markdown = report([withDiff(1, hostile)])
+    // Five backticks open and close the block: the four of the diff cannot close it.
+    expect(markdown).toContain(`\`\`\`\`\`diff\n${hostile}\n\`\`\`\`\`\n`)
+  })
+})
+
 describe('the proposals of a bench', () => {
   it('picks a candidate within five points of the best that costs at most half as much per passed task', () => {
     // Sonnet passes 20 of 20 at $0.30 a task; Haiku passes 19 of 20 (95%, five points behind) at $0.10 a run: $0.105 per passed task.

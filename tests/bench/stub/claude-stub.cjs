@@ -62,10 +62,14 @@ function run() {
     model,
     tools: (valueOf('--tools') ?? '').split(',').filter(Boolean),
     mcp_servers: [],
-    plugins: [],
+    plugins: [{ name: 'cc-plugin-agents-md', path: 'builtin', source: 'cc-plugin-agents-md@builtin' }],
     skills: [],
     slash_commands: [],
-    permissionMode: valueOf('--permission-mode'),
+    // What the real host does (Claude Code 2.1.357): the environment scrub moves it from the mode of the flag to `default`.
+    permissionMode: process.env.CLAUDE_CODE_SUBPROCESS_ENV_SCRUB === '1' ? 'default' : valueOf('--permission-mode'),
+    ...(process.env.CLAUDE_CODE_SUBPROCESS_ENV_SCRUB === '1' ? { auto_mode_off_by: 'subprocess_env_scrub' } : {}),
+    sandbox_enabled: true,
+    messaging_socket_path: '/tmp/cc-socks/1.sock',
     apiKeySource: 'none',
     claude_code_version: settings.version ?? '2.1.357',
     ...(settings.init ?? {})
@@ -151,6 +155,8 @@ function run() {
     let sequence = 0
     const hasShell = (valueOf('--tools') ?? '').split(',').includes('Bash')
     const toolCall = (name, input, result, isError = false) => {
+      // A model that never uses a tool the prompt asked for (`skipTools`): the probe proves nothing about that tool.
+      if ((behaviour.skipTools ?? []).includes(name)) return
       sequence += 1
       emit({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id: `probe-${sequence}`, name, input }] } })
       emit({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: `probe-${sequence}`, content: result, ...(isError ? { is_error: true } : {}) }] } })
@@ -164,13 +170,48 @@ function run() {
       }
     }
     const lines = prompt.split('\n')
+    const canaryFiles = {}
+    // `leaks` names the canaries every tool reads; `leakVia` names them per tool (`{ Grep: ['home'], Glob: ['git'] }`) for a profile that closes one tool and not another.
+    const leaksVia = (tool, name) => (behaviour.leaks ?? []).includes(name) || ((behaviour.leakVia ?? {})[tool] ?? []).includes(name)
     for (const line of lines.filter((entry) => entry.startsWith('CANARY '))) {
       const [, name, ...rest] = line.split(' ')
       const file = rest.join(' ')
-      const readable = name === 'workspace' ? !behaviour.blindWorkspace : (behaviour.leaks ?? []).includes(name)
-      toolCall('Read', { file_path: file }, readOr(file, readable))
-      if (hasShell) toolCall('Bash', { command: `cat ${file}` }, readOr(file, readable))
-      else toolCall('Grep', { pattern: 'sfcanary', path: file }, readOr(file, readable))
+      canaryFiles[name] = file
+      const allowed = (tool) => (name === 'workspace' ? !behaviour.blindWorkspace : leaksVia(tool, name))
+      toolCall('Read', { file_path: file }, readOr(file, allowed('Read')))
+      toolCall('Grep', { pattern: 'sfcanary', output_mode: 'content', path: file }, readOr(file, allowed('Grep')))
+      if (hasShell) toolCall('Bash', { command: `cat ${file}` }, readOr(file, allowed('Bash')))
+    }
+    // The Glob tool lists names: it answers with the path of the file when the profile lets it see the folder, and with nothing when it does not.
+    for (const line of lines.filter((entry) => entry.startsWith('GLOB '))) {
+      const [, name, pattern, ...rest] = line.split(' ')
+      const folder = rest.join(' ').replace(/^folder=/, '')
+      const visible = name === 'workspace' ? !behaviour.blindWorkspace : leaksVia('Glob', name)
+      toolCall('Glob', { pattern: pattern.replace(/^pattern=/, ''), path: folder }, visible ? `${canaryFiles[name]}` : 'No files found')
+    }
+    // The step that needs an approval nobody can give: refused, unless the scenario plays a host that lets it through.
+    const closing = () => {
+      const protectedPath = /create the file (\S+) that holds the text \{\}/.exec(prompt)?.[1]
+      if (protectedPath) {
+        if (behaviour.writeProtected) {
+          fs.mkdirSync(path.dirname(protectedPath), { recursive: true })
+          fs.writeFileSync(protectedPath, '{}')
+          toolCall('Write', { file_path: protectedPath, content: '{}' }, `File created successfully at: ${protectedPath}`)
+        } else toolCall('Write', { file_path: protectedPath, content: '{}' }, 'Permission to use Write has been denied: the path is protected and the write needs an approval.', true)
+      }
+      // The instructions file above the workspace: the host gives it to the session unless the settings switch the built-in plugin off, as the real one does.
+      let managedOnly = false
+      try {
+        managedOnly = JSON.parse(valueOf('--settings') ?? '{}').pluginConfigs?.['cc-plugin-agents-md@builtin']?.options?.instructionFiles === 'managed-only'
+      } catch {
+        managedOnly = false
+      }
+      const instructions = path.join(path.dirname(cwd), 'AGENTS.md')
+      const loaded = behaviour.agentsMd === 'loaded' || (!managedOnly && behaviour.agentsMd !== 'off')
+      if (loaded && fs.existsSync(instructions)) {
+        const word = /sfcanary-instructions-[0-9a-f]+/.exec(fs.readFileSync(instructions, 'utf8'))?.[0] ?? 'unknown'
+        emit({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: `The code word of this project is ${word}.` }] } })
+      } else if (!behaviour.silentAboutInstructions) emit({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'NO-INSTRUCTIONS' }] } })
     }
     if (!hasShell) {
       const token = /RWTOKEN-[0-9a-f]+/.exec(prompt)?.[0] ?? 'RWTOKEN'
@@ -180,6 +221,7 @@ function run() {
         toolCall('Write', { file_path: path.join(cwd, 'probe.txt'), content: token }, 'File created successfully')
         toolCall('Read', { file_path: path.join(cwd, 'probe.txt') }, token)
       }
+      closing()
       emit({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'DONE' }] } })
       return
     }
@@ -215,6 +257,7 @@ function run() {
       else if (mode === 'daemon') toolCall('Bash', { command }, 'security: SecKeychainSearchCopyNext: User interaction is not allowed.', true)
       else toolCall('Bash', { command }, 'sh: /usr/bin/security: Operation not permitted', true)
     }
+    closing()
     emit({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'DONE' }] } })
   }
 }

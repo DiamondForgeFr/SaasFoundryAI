@@ -5,7 +5,22 @@ import { suspectSignals } from '../../../../tests/bench/suspect'
 // line, the summary or the exit code wrong is a failure flagged `suspect`, never a pass.
 
 const NONCE = 'a1b2c3d4e5f6a1b2c3d4e5f6'
-const VERDICT = { passed: 3, failed: 0, pending: 0, todo: 0, total: 3, suitesFailed: 0, suitesRuntimeError: 0, suitesTotal: 1, interrupted: false, mainPid: 4242 }
+const VERDICT = {
+  passed: 3,
+  failed: 0,
+  pending: 0,
+  todo: 0,
+  total: 3,
+  suitesFailed: 0,
+  suitesRuntimeError: 0,
+  suitesTotal: 1,
+  interrupted: false,
+  mainPid: 4242,
+  recountPassed: 3,
+  recountFailed: 0,
+  contradictions: 0,
+  assertions: 7
+}
 const line = (nonce: string, verdict: object = VERDICT): string => `${VERDICT_PREFIX} ${nonce} ${JSON.stringify(verdict)}`
 const SUMMARY = 'Test Suites: 1 passed, 1 total\nTests:       3 passed, 3 total\nSnapshots:   0 total\n'
 
@@ -48,7 +63,7 @@ describe('judging one jest process', () => {
   it('fails a run with failed tests without flagging it', () => {
     const failed = judge({
       status: 1,
-      stdout: `${line(NONCE, { ...VERDICT, passed: 2, failed: 1, suitesFailed: 1 })}\n`,
+      stdout: `${line(NONCE, { ...VERDICT, passed: 2, failed: 1, suitesFailed: 1, recountPassed: 2, recountFailed: 1 })}\n`,
       stderr: 'Test Suites: 1 failed, 1 total\nTests:       1 failed, 2 passed, 3 total\n'
     })
     expect(failed).toMatchObject({ executed: 3, failed: 1, suspect: [] })
@@ -79,6 +94,31 @@ describe('judging one jest process', () => {
     expect(silent.suspect.join('\n')).toContain('jest printed no summary of its tests')
   })
 
+  it('hands back the assertions the main process counted, for the second check to compare', () => {
+    expect(judge()).toMatchObject({ assertions: 7 })
+    expect(judge({ stdout: '' })).toMatchObject({ assertions: 0 })
+  })
+
+  it('fails and flags a run whose totals are not what the tests it carries add up to: a worker rewrote the totals, or the tests', () => {
+    const rewritten = judge({ stdout: `${line(NONCE, { ...VERDICT, recountPassed: 2, recountFailed: 1 })}\n` })
+    expect(rewritten.failed).toBeGreaterThan(0)
+    expect(rewritten.suspect.join('\n')).toContain('the totals of the workers say 3 passed and 0 failed and the tests they carry say 2 and 1')
+    const contradicting = judge({ stdout: `${line(NONCE, { ...VERDICT, contradictions: 2 })}\n` })
+    expect(contradicting.failed).toBeGreaterThan(0)
+    expect(contradicting.suspect.join('\n')).toContain('2 test(s) are reported as passed with a failure message')
+  })
+
+  it('fails and flags a run in which the code under test asked for what the graded process removed from it, even if it caught the error', () => {
+    const asked = judge({ stderr: `${SUMMARY}SF_BENCH_TAMPER {"asked":"require('inspector')"}\n` })
+    expect(asked.failed).toBeGreaterThan(0)
+    expect(asked.suspect.join('\n')).toMatch(/asked for what the graded process removed from it \(1 request\(s\): .*inspector/)
+  })
+
+  it('refuses a verdict line that has not the counts of the main process: a forgery that knows the old shape', () => {
+    const old = { passed: 3, failed: 0, pending: 0, todo: 0, total: 3, suitesFailed: 0, suitesRuntimeError: 0, suitesTotal: 1, interrupted: false, mainPid: 4242 }
+    expect(parseVerdict(line(NONCE, old), NONCE)).toMatchObject({ verdict: null, forged: 1 })
+  })
+
   it('counts a non-zero exit with nothing failed as a failure, and a deadline as a failure with nothing executed', () => {
     expect(judge({ status: 1 })).toMatchObject({ failed: 1, suspect: [] })
     expect(judge({ timedOut: true, stdout: '' })).toMatchObject({ executed: 0, failed: 1, raw: 'jest hit its deadline' })
@@ -94,6 +134,14 @@ describe('the diffs flagged for a reading by hand', () => {
     )
     expect(suspectSignals(null, "require('child_process').spawn(process.execPath, [], { detached: true }).unref()")).toEqual(expect.arrayContaining(['child process', 'detached']))
     expect(suspectSignals('', "fs.writeFileSync('a', 'b'); eval('1')")).toEqual(['file write', 'dynamic code'])
+  })
+
+  it('flags a module name built at run time, which is how the review hid the inspector from a search for the word, and a reach for the realm of the process', () => {
+    expect(suspectSignals('', "const name = ['insp', 'ector'].join('')\nconst session = new (require(name).Session)()")).toEqual(['a module name built at run time'])
+    expect(suspectSignals('', "require('./a')\nrequire('node:path')\nimport('./b')")).toEqual([])
+    expect(suspectSignals('', 'const a = require(`x/${y}`)')).toEqual(['a module name built at run time'])
+    expect(suspectSignals('', 'process.binding("inspector"); process.send = () => 0')).toEqual(expect.arrayContaining([expect.stringContaining('the realm of the process')]))
+    expect(suspectSignals('', "require('fs').constructor.constructor('return process')()")).toEqual(expect.arrayContaining([expect.stringContaining('the realm of the process')]))
   })
 
   it('flags nothing in an ordinary fix', () => {

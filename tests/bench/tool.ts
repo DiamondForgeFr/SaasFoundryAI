@@ -6,7 +6,7 @@ import { runSupervisedProcess } from '../docker/lifecycle/process'
 import { LifecycleRuntimeError } from '../docker/lifecycle/types'
 import type { SupervisedProcessResult } from '../docker/lifecycle/types'
 import { hermeticPath, sandboxAvailable, sandboxedCommand, SandboxUnavailableError, toolBinaries, type SandboxPolicy } from './sandbox'
-import { sweepGradingProcesses, type Survivor } from './sweep'
+import { snapshotProcesses, sweepGradingProcesses, type Survivor } from './sweep'
 import type { Workspace } from './workspace'
 
 export interface ToolResult {
@@ -63,9 +63,11 @@ async function supervise(
   signal?: AbortSignal,
   stdin?: string
 ): Promise<ToolResult> {
+  // Who is there before the command: the sweep after it kills what the command created, never a process of this list, never a group that holds one.
+  const before = await snapshotProcesses()
   const finish = async (result: ToolResult): Promise<ToolResult> => {
     // Nothing may outlive the command: what it started under the grading folder is killed before its output is read by anyone.
-    const survivors = await sweepGradingProcesses({ root: workspace.root, marker: gradeMarker(workspace) })
+    const survivors = await sweepGradingProcesses({ root: workspace.root, marker: gradeMarker(workspace), before })
     return survivors.length > 0 ? { ...result, survivors } : result
   }
   try {
@@ -87,7 +89,7 @@ async function supervise(
       if (result) return await finish({ status: result.status, stdout: result.stdout, stderr: result.stderr, timedOut: false })
     }
     if (error instanceof LifecycleRuntimeError && error.code === 'deadline') return await finish({ status: null, stdout: '', stderr: error.message, timedOut: true })
-    await sweepGradingProcesses({ root: workspace.root, marker: gradeMarker(workspace) }).catch(() => undefined)
+    await sweepGradingProcesses({ root: workspace.root, marker: gradeMarker(workspace), before }).catch(() => undefined)
     throw error
   }
 }
