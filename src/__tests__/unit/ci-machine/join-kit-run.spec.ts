@@ -444,6 +444,17 @@ describe.each(SHELLS)('the runner kit, run under %s (#1420)', (shell) => {
       expect(result.status).toBe(1)
       expect(logged('curl.log')).toBe('')
     })
+
+    it('when the name of the home folder has a line break in it: the runner folder would have one, and the unit file of its service cannot name it', () => {
+      const broken = join(dir, 'home\nbroken')
+      mkdirSync(broken)
+      const result = run({}, {}, { HOME: broken })
+      expect(result.status).toBe(1)
+      expect(result.stderr).toContain('the name of your home folder has a line break in it')
+      expect(result.stderr).toContain('Nothing was done.')
+      expect(logged('curl.log')).toBe('')
+      expect(existsSync(join(broken, 'actions-runner-build-box'))).toBe(false)
+    })
   })
 
   describe('it does not trust the download', () => {

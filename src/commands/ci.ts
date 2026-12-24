@@ -278,7 +278,17 @@ export async function machineJoinCommand(label: string, options: MachineJoinOpti
  */
 export async function machineVerifyCommand(label: string, options: MachineVerifyOptions = {}): Promise<void> {
   const root = await checkoutRoot()
-  await runMachineVerify({ root, label, options }, { interactive: isInteractive(), confirm: confirmWith, out: (text) => console.log(text), runner: (alias) => createSshRunner(alias) })
+  await runMachineVerify(
+    { root, label, options },
+    {
+      interactive: isInteractive(),
+      confirm: confirmWith,
+      out: (text) => console.log(text),
+      // the service of a runner is named after the push remote: it is read once, locally, before anything is contacted
+      readRepository: () => readPushRepository(root),
+      runner: (alias) => createSshRunner(alias)
+    }
+  )
 }
 
 /** What a repeatable option collects: the values given, in order. */

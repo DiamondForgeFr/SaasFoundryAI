@@ -49,9 +49,9 @@ describe('the limits a commitment gives the service of its runner', () => {
   })
 
   it('turns a cap on memory into a MemoryMax in whole MiB with no swap, and derives the tasks it may create', () => {
-    expect(keys(systemLimitsOf({ maxMemoryGb: 4 }))).toEqual(['MemoryMax=4096M', 'MemorySwapMax=0', `TasksMax=${TASKS_FLOOR}`])
+    expect(keys(systemLimitsOf({ maxMemoryGb: 4 }))).toEqual(['MemoryMax=4096M', 'MemorySwapMax=0', 'OOMPolicy=continue', `TasksMax=${TASKS_FLOOR}`])
     // a fraction of a gigabyte is a whole number of MiB, never a decimal
-    expect(keys(systemLimitsOf({ maxMemoryGb: 0.5 }))).toEqual(['MemoryMax=512M', 'MemorySwapMax=0', `TasksMax=${TASKS_FLOOR}`])
+    expect(keys(systemLimitsOf({ maxMemoryGb: 0.5 }))).toEqual(['MemoryMax=512M', 'MemorySwapMax=0', 'OOMPolicy=continue', `TasksMax=${TASKS_FLOOR}`])
     expect(keys(systemLimitsOf({ maxMemoryGb: 1.5 }))[0]).toBe('MemoryMax=1536M')
   })
 
@@ -60,6 +60,7 @@ describe('the limits a commitment gives the service of its runner', () => {
       'CPUQuota=200%',
       'MemoryMax=4096M',
       'MemorySwapMax=0',
+      'OOMPolicy=continue',
       `TasksMax=${TASKS_FLOOR}`,
       'Nice=19',
       'CPUWeight=1',
@@ -69,6 +70,13 @@ describe('the limits a commitment gives the service of its runner', () => {
 
   it('gives a low priority alone the three directives of a lower priority, and no cap and no limit on the tasks', () => {
     expect(keys(systemLimitsOf({ lowPriority: true }))).toEqual(['Nice=19', 'CPUWeight=1', 'IOSchedulingClass=idle'])
+  })
+
+  it('writes OOMPolicy=continue with every memory cap, and with nothing else: a job past the cap is killed alone and the service takes the next one', () => {
+    for (const commitment of [{ maxMemoryGb: 4 }, { maxMemoryGb: 0.5, maxCores: 1 }, { maxMemoryGb: 4, lowPriority: true }]) expect(keys(systemLimitsOf(commitment))).toContain('OOMPolicy=continue')
+    for (const commitment of [{ maxCores: 2 }, { lowPriority: true }, { maxCores: 2, lowPriority: true }]) expect(keys(systemLimitsOf(commitment)).join(' ')).not.toContain('OOMPolicy')
+    const line = limitsLines(systemLimitsOf({ maxMemoryGb: 4 })).find((one) => one.includes('OOMPolicy'))
+    expect(line).toBe('  OOMPolicy=continue  (a job past the memory cap is killed alone, with exit code 137; the service stays up and takes the next job)')
   })
 
   it('refuses a memory cap no runner starts inside, and says the number it needs without repeating the value', () => {
@@ -156,8 +164,12 @@ describe('the limits script', () => {
     expect(script).toContain(`sf_conf="$sf_dir/${DROP_IN_FILE}"`)
     expect(script).toContain(`cat > "$sf_conf" <<'SF_LIMITS_END'\n${dropInBody(limits)}\nSF_LIMITS_END\n`)
     expect(script.match(/^cat > /gm)).toHaveLength(1)
-    expect(script.match(/^systemctl /gm)).toEqual(['systemctl '])
-    expect(script).toContain('systemctl daemon-reload')
+    // the two commands it runs of systemctl: the state of the unit, and the one reload, which is checked
+    const code = script.split('\n').filter((line) => !line.startsWith('#'))
+    expect(code.filter((line) => /(^|[ $(!])systemctl (is-active|daemon-reload)\b/.test(line) && !/sf_stop/.test(line))).toEqual([
+      'sf_state=$(systemctl is-active "$SF_UNIT" || true)',
+      'if ! systemctl daemon-reload; then'
+    ])
   })
 
   it('starts, stops, enables and disables nothing: the service is the developer own to start, after the limits', () => {
@@ -168,8 +180,11 @@ describe('the limits script', () => {
     for (const verb of ['start', 'stop', 'restart', 'enable', 'disable', 'mask', 'kill', 'reboot']) expect(code).not.toMatch(new RegExp(`systemctl (--[a-z-]+ )*${verb}\\b`))
     // sudo appears in the messages that tell the developer what to type, and never as a command the script runs
     expect(code).not.toMatch(/^\s*sudo\b/m)
-    expect(code).not.toMatch(/(?:&&|\|\||;|\bthen|\bdo)\s*sudo\b/)
-    expect(code).toContain('systemctl is-active --quiet')
+    expect(code).not.toMatch(/(?:&&|\|\||;)\s*sudo\b/)
+    expect(code).not.toMatch(/^\s*(?:then|do|else)\s+sudo\b/m)
+    // the state is read as a word: `is-active --quiet` answers for active only, and a service that starts or stops runs jobs too
+    expect(code).toContain('systemctl is-active "$SF_UNIT"')
+    expect(code).not.toContain('--quiet')
   })
 
   it('holds no token, reaches nothing on the network, and installs and downloads nothing', () => {
@@ -200,8 +215,36 @@ describe('the limits script', () => {
     const script = render()
     expect(script).toContain('AFTER ./svc.sh install and BEFORE ./svc.sh start')
     expect(script).toContain('If this script is never run, the service is not capped')
-    expect(script).toContain('sudo rm -r /etc/systemd/system/<service>.d')
     expect(script).toContain('a container that a job starts runs under the Docker daemon, outside the cgroup of this service')
+  })
+
+  it('says to remove the one file it wrote, never the folder around it, and to reload systemd after', () => {
+    const script = render()
+    expect(script).toContain(
+      `# To take the limits off again, remove this one file (not the folder: it may hold other drop-ins), then reload: sudo rm ${UNIT_FOLDER}/<service>.d/${DROP_IN_FILE}, then sudo systemctl daemon-reload (and restart the service).`
+    )
+    expect(script).not.toMatch(/rm -r/)
+  })
+
+  it('says that a drop-in that sorts after it wins, and that verify is the proof', () => {
+    const script = render()
+    expect(script).toContain('a later one wins')
+    expect(script).toContain('sorts after the one written here and sets the same')
+    expect(script).toContain('sf ci machine verify reads what systemd holds for the service, and is the proof')
+  })
+
+  it('chains the three steps so that start does not run when this script failed', () => {
+    expect(render()).toContain('sudo ./svc.sh install && sudo sh <this script> && sudo ./svc.sh start')
+  })
+
+  it('explains OOMPolicy=continue where a memory cap is written, with the exit code a job sees, and not where there is none', () => {
+    const script = render()
+    expect(script).toContain('OOMPolicy=continue goes with the memory cap')
+    expect(script).toContain('exit code 137')
+    expect(script).toContain('OOMPolicy=stop')
+    expect(script).toContain('https://www.freedesktop.org/software/systemd/man/latest/systemd.service.html')
+    const noMemory = render({ limits: systemLimitsOf({ maxCores: 2 }) })
+    expect(noMemory).not.toContain('OOMPolicy')
   })
 
   it('refuses to render with no limit, a directive it does not know, a value of another shape, or a name that does not hold', () => {
@@ -266,12 +309,19 @@ case "$1" in
 esac
 `
 
-/** systemctl: logs what it was asked, says whether the unit is active from a knob of the spec, and does nothing else. */
+/**
+ * systemctl: logs what it was asked, says the state of the unit from a knob of the spec the way the real one does (it prints the word, and its status is 0 for active
+ * only), can fail its reload from another, and does nothing else.
+ */
 const SYSTEMCTL_STUB = `#!/bin/sh
 printf '%s\\n' "$*" >> "$FAKE_LOG/systemctl.log"
 case "$1" in
-  is-active) [ -n "\${FAKE_ACTIVE:-}" ] ;;
-  daemon-reload) ;;
+  is-active)
+    state="\${FAKE_STATE:-inactive}"
+    printf '%s\\n' "$state"
+    [ "$state" = active ]
+    ;;
+  daemon-reload) [ -z "\${FAKE_RELOAD_FAILS:-}" ] || { echo 'Failed to reload daemon: Access denied' >&2; exit 1; } ;;
   *) exit 9 ;;
 esac
 `
@@ -345,7 +395,7 @@ describeOnPosix.each(SHELLS)('the limits script, run under %s', (shell) => {
     const result = run()
     expect(result.status).toBe(0)
     expect(readFileSync(dropIn(), 'utf8')).toBe(`${dropInBody(limits)}\n`)
-    expect(systemctlCalls()).toEqual([`is-active --quiet ${UNIT}`, 'daemon-reload'])
+    expect(systemctlCalls()).toEqual([`is-active ${UNIT}`, 'daemon-reload'])
     // the unit file of the runner is exactly what svc.sh wrote
     expect(readFileSync(join(units, UNIT), 'utf8')).toContain('WorkingDirectory=')
     expect(readdirSync(units).sort()).toEqual([UNIT, `${UNIT}.d`])
@@ -440,15 +490,58 @@ describeOnPosix.each(SHELLS)('the limits script, run under %s', (shell) => {
       nothingWritten()
     })
 
-    it('when the service is already running, because it took jobs without the limits: it says to stop it, run the script and start it', () => {
-      const result = run({ FAKE_ACTIVE: '1' })
+    it.each(['active', 'activating', 'deactivating', 'reloading', 'maintenance'])(
+      'when the service is %s, because it takes jobs, or is about to, without the limits: it says to stop it, run the script and start it',
+      (state) => {
+        const result = run({ FAKE_STATE: state })
+        expect(result.status).toBe(1)
+        expect(result.stderr).toContain(`${UNIT} is ${state}, so it takes jobs, or is about to, without these limits`)
+        expect(result.stderr).toContain('sudo ./svc.sh stop')
+        expect(result.stderr).toContain('wait until it is inactive')
+        expect(result.stderr).toContain('sudo ./svc.sh start')
+        nothingWritten()
+        expect(systemctlCalls()).toEqual([`is-active ${UNIT}`])
+      }
+    )
+
+    it('when the folder of the runner has a line break in its name, which would turn the one name it compares into several', () => {
+      const broken = join(dir, 'actions-runner-\nbuilder')
+      mkdirSync(broken)
+      writeFileSync(join(broken, 'svc.sh'), '#!/bin/sh\n')
+      writeFileSync(join(broken, '.service'), UNIT)
+      writeFileSync(join(units, UNIT), `[Service]\nWorkingDirectory=/nowhere\nWorkingDirectory=${broken}\n`)
+      const original = renderLimitsScript({ label: 'builder', repository: REPOSITORY, limits })
+      const moved = original.split(UNIT_FOLDER).join(units).split('/sys/fs/cgroup/cgroup.controllers').join(controllers)
+      const file = join(dir, 'limits.sh')
+      writeFileSync(file, moved)
+      const result = spawnSync(shell, [file], {
+        cwd: broken,
+        encoding: 'utf8',
+        timeout: 30_000,
+        env: { PATH: `${bin}${delimiter}/usr/bin${delimiter}/bin`, FAKE_LOG: log, FAKE_UID: '0', FAKE_UNAME_S: 'Linux' }
+      })
       expect(result.status).toBe(1)
-      expect(result.stderr).toContain('is running, so it already took jobs without these limits')
-      expect(result.stderr).toContain('sudo ./svc.sh stop')
-      expect(result.stderr).toContain('sudo ./svc.sh start')
-      nothingWritten()
-      expect(systemctlCalls()).toEqual([`is-active --quiet ${UNIT}`])
+      expect(result.stderr).toContain('has a line break in its name: nothing was written')
+      expect(readdirSync(units)).toEqual([UNIT])
+      expect(systemctlCalls()).toEqual([])
     })
+  })
+
+  it.each(['inactive', 'failed', 'unknown'])('writes under a service that is %s: it takes no job', (state) => {
+    expect(run({ FAKE_STATE: state }).status).toBe(0)
+    expect(readFileSync(dropIn(), 'utf8')).toBe(`${dropInBody(limits)}\n`)
+  })
+
+  it('says what was written, and what to do, when the reload fails after the file is written, and does not say the limits are in place', () => {
+    const result = run({ FAKE_RELOAD_FAILS: '1' })
+    expect(result.status).toBe(1)
+    expect(readFileSync(dropIn(), 'utf8')).toBe(`${dropInBody(limits)}\n`)
+    expect(result.stderr).toContain(`the limits file ${dropIn()} was written, but systemctl daemon-reload failed, so systemd has not read it and the service is not limited`)
+    expect(result.stderr).toContain('Do not start the service')
+    expect(result.stderr).toContain('sudo systemctl daemon-reload yourself')
+    expect(result.stderr).toContain(`sudo rm ${dropIn()}`)
+    expect(result.stdout).not.toContain('Limits written')
+    expect(result.stdout).not.toContain('Start the service now')
   })
 
   it('never prints a token and reads no environment variable of the registration', () => {

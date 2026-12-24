@@ -133,6 +133,9 @@ export const MACOS_PROBES: readonly Probe[] = [
  *   runner of a machine that was never started may not be), which the engine reports as such.
  * - `units` and `drop-ins` read the folder of the unit files and of the limits drop-in, which is what the machine has written even when the service is not loaded.
  * - `cgroup` reads the files of the kernel that hold the limits of the running service: what systemd asked for is one thing, what the kernel applies is the other.
+ * - `listener` reads the `Runner.Listener` processes (`ps` selects them by name, and prints a number, a niceness and a cgroup: no argument and no other process).
+ *   `Nice=` is applied by systemd when the service starts, so the unit cannot say what runs: the process can. A runner started by hand is in the cgroup of no
+ *   service, which the same answer shows.
  */
 const SERVICE_PATTERN = 'actions.runner.*.service'
 const SERVICE_PROPERTIES = [
@@ -140,11 +143,13 @@ const SERVICE_PROPERTIES = [
   'LoadState',
   'ActiveState',
   'SubState',
+  'Result',
   'NeedDaemonReload',
   'DropInPaths',
   'CPUQuotaPerSecUSec',
   'MemoryMax',
   'MemorySwapMax',
+  'OOMPolicy',
   'TasksMax',
   'Nice',
   'CPUWeight',
@@ -174,6 +179,12 @@ export const VERIFY_PROBES: readonly Probe[] = [
     id: 'cgroup',
     command: `grep -H "" ${CGROUP_FILES.map((file) => `/sys/fs/cgroup/system.slice/actions.runner.*.service/${file}`).join(' ')}`,
     what: 'the limits the kernel applies to the running services of runners (their cgroup files)',
+    slow: false
+  },
+  {
+    id: 'listener',
+    command: 'ps -ww -C Runner.Listener -o pid=,ni=,cgroup=',
+    what: 'the number, the niceness and the cgroup of the processes named Runner.Listener (the runner itself: never their arguments, which can hold secrets, and no other process)',
     slow: false
   }
 ]

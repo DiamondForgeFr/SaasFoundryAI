@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { systemLimitsOf } from '../../../ci/machine/limits'
 import type { RemoteResult, RemoteRunner } from '../../../ci/machine/remote'
 import { machineStorePath, updateMachineLocal } from '../../../ci/machine/store'
+import type { GithubRepository } from '../../../lines/protection'
 import { runMachineVerify, verifyConsentJson, verifyConsentLines, VERIFY_VERSION, type MachineVerifyDeps, type MachineVerifyOptions } from '../../../ci/machine/verify-run'
 import { plannedVerifyCommands } from '../../../ci/machine/probes'
 import { CiPlacementError } from '../../../ci/placement-record'
@@ -37,7 +38,7 @@ const IN_EFFECT: Record<string, string> = {
   cgroup2: '',
   systemd: 'systemd 255 (255.4-1ubuntu8)',
   units: `/etc/systemd/system/${UNIT}`,
-  'drop-ins': ['[Service]', 'CPUQuota=200%', 'MemoryMax=4096M', 'MemorySwapMax=0', 'TasksMax=4096', 'Nice=19', 'CPUWeight=1', 'IOSchedulingClass=idle']
+  'drop-ins': ['[Service]', 'CPUQuota=200%', 'MemoryMax=4096M', 'MemorySwapMax=0', 'OOMPolicy=continue', 'TasksMax=4096', 'Nice=19', 'CPUWeight=1', 'IOSchedulingClass=idle']
     .map((line) => `/etc/systemd/system/${UNIT}.d/saasfoundry-limits.conf:${line}`)
     .join('\n'),
   show: [
@@ -45,11 +46,13 @@ const IN_EFFECT: Record<string, string> = {
     'LoadState=loaded',
     'ActiveState=active',
     'SubState=running',
+    'Result=success',
     'NeedDaemonReload=no',
     `DropInPaths=/etc/systemd/system/${UNIT}.d/saasfoundry-limits.conf`,
     'CPUQuotaPerSecUSec=2s',
     'MemoryMax=4294967296',
     'MemorySwapMax=0',
+    'OOMPolicy=continue',
     'TasksMax=4096',
     'Nice=19',
     'CPUWeight=1',
@@ -57,7 +60,8 @@ const IN_EFFECT: Record<string, string> = {
   ].join('\n'),
   cgroup: Object.entries({ 'cpu.max': '200000 100000', 'memory.max': '4294967296', 'memory.swap.max': '0', 'pids.max': '4096', 'cpu.weight': '1' })
     .map(([file, value]) => `/sys/fs/cgroup/system.slice/${UNIT}/${file}:${value}`)
-    .join('\n')
+    .join('\n'),
+  listener: `   4242  19 0::/system.slice/${UNIT}`
 }
 
 interface Machine extends RemoteRunner {
@@ -88,6 +92,8 @@ interface Run {
   interactive?: boolean
   answer?: boolean
   machine?: RemoteRunner
+  /** The push remote of the checkout: by default the repository the unit of `UNIT` is named after. `null`: it is not a GitHub repository; `'throws'`: it cannot be read. */
+  repository?: GithubRepository | null | 'throws'
 }
 
 describe('runMachineVerify (#1423)', () => {
@@ -119,6 +125,10 @@ describe('runMachineVerify (#1423)', () => {
         return input.answer ?? false
       },
       out: (text) => out.push(text),
+      readRepository: async () => {
+        if (input.repository === 'throws') throw new Error('no remote')
+        return input.repository === undefined ? { host: 'github.com', owner: 'example', repo: 'project' } : input.repository
+      },
       runner: (alias) => {
         built.push(alias)
         return transport
@@ -241,10 +251,115 @@ describe('runMachineVerify (#1423)', () => {
 
     it('says a service that was installed and never started is not in effect: the step that was skipped is the start', async () => {
       const root = project(resources([machine()]))
-      const result = await run(root, { options: { ssh: ALIAS, yes: true }, machine: machineThat({ show: '', cgroup: '' }) })
+      const result = await run(root, { options: { ssh: ALIAS, yes: true }, machine: machineThat({ show: '', cgroup: '', listener: null }) })
       expect(result.error?.exitCode).toBe(2)
       expect(result.out).toContain('not loaded: it has not been started since the machine booted')
       expect(result.out).toContain('the limits file on the machine is as the commitment says')
+    })
+
+    it('verifies the service of THIS repository by its exact name: a capped runner of the same label for another repository is a homonym, information only, and the verdict is not in effect', async () => {
+      const root = project(resources([machine()]))
+      const homonym = 'actions.runner.example-second.build-box.service'
+      const answers = {
+        units: `/etc/systemd/system/${homonym}`,
+        'drop-ins': IN_EFFECT['drop-ins'].split(UNIT).join(homonym),
+        show: IN_EFFECT.show.split(UNIT).join(homonym),
+        cgroup: IN_EFFECT.cgroup.split(UNIT).join(homonym),
+        listener: IN_EFFECT.listener.split(UNIT).join(homonym)
+      }
+      const result = await run(root, { options: { ssh: ALIAS, yes: true }, machine: machineThat(answers) })
+      expect(result.error?.exitCode).toBe(2)
+      expect(result.out).toContain(`the commitment says the service ${UNIT}, installed and running; found none installed (1 other runner service found)`)
+      expect(result.out).toContain(
+        `For information, not a difference: ${homonym} carries the runner name build-box too, for another repository. It was not verified, and nothing is said of its limits.`
+      )
+      expect(result.out).not.toContain('are in effect on its runner service')
+      const asJson = await run(root, { options: { ssh: ALIAS, yes: true, json: true }, machine: machineThat(answers) })
+      expect(json(asJson)).toMatchObject({ status: 'differs', unit: UNIT, units: [], homonyms: [homonym], steps: ['sudo ./svc.sh install && sudo sh <the limits script> && sudo ./svc.sh start'] })
+    })
+
+    it('says the homonym beside the service that is in effect, as information', async () => {
+      const root = project(resources([machine()]))
+      const homonym = 'actions.runner.example-second.build-box.service'
+      const result = await run(root, { options: { ssh: ALIAS, yes: true }, machine: machineThat({ units: `/etc/systemd/system/${UNIT}\n/etc/systemd/system/${homonym}` }) })
+      expect(result.outcome).toBe('in-effect')
+      expect(result.out).toContain(`For information, not a difference: ${homonym} carries the runner name build-box too`)
+      const asJson = json(await run(root, { options: { ssh: ALIAS, yes: true, json: true }, machine: machineThat({ units: `/etc/systemd/system/${UNIT}\n/etc/systemd/system/${homonym}` }) }))
+      expect(asJson).toMatchObject({ status: 'in-effect', unit: UNIT, homonyms: [homonym], steps: [] })
+    })
+
+    it('says a service that was started before the limits, and then reloaded, is not in effect, whatever its unit says (exit 2)', async () => {
+      const root = project(resources([machine()]))
+      const result = await run(root, { options: { ssh: ALIAS, yes: true }, machine: machineThat({ listener: `   4242   0 0::/system.slice/${UNIT}` }) })
+      expect(result.error?.exitCode).toBe(2)
+      expect(result.out).toContain(
+        `  - nice-kernel of ${UNIT}: the commitment says 19; found 0 (kernel: the running Runner.Listener of the service, which started before the limits were written): restart the service`
+      )
+      expect(result.out).toContain('sudo ./svc.sh stop')
+    })
+
+    it('says a runner started by hand is not held by any limit (exit 2), and that the limits script does not put that right', async () => {
+      const root = project(resources([machine()]))
+      const result = await run(root, { options: { ssh: ALIAS, yes: true }, machine: machineThat({ listener: `${IN_EFFECT.listener}\n   9001   0 0::/user.slice/user-1000.slice/session-3.scope` }) })
+      expect(result.error?.exitCode).toBe(2)
+      expect(result.out).toContain('1 Runner.Listener process outside every runner service (process 9001)')
+      expect(result.out).toContain('The limits script does not put that right')
+      expect(result.out).not.toContain('sudo sh <the limits script>')
+    })
+
+    it('gives the limits step before the start for a service that is stopped and not limited, in the text and in the JSON, chained so that the start never follows a script that failed', async () => {
+      const root = project(resources([machine()]))
+      const stoppedAndUncapped = IN_EFFECT.show
+        .replace('ActiveState=active', 'ActiveState=inactive')
+        .replace('SubState=running', 'SubState=dead')
+        .replace('MemoryMax=4294967296', 'MemoryMax=infinity')
+        .replace('Nice=19', 'Nice=0')
+      const answers = { 'drop-ins': null, show: stoppedAndUncapped, cgroup: '', listener: null }
+      const result = await run(root, { options: { ssh: ALIAS, yes: true }, machine: machineThat(answers) })
+      expect(result.error?.exitCode).toBe(2)
+      expect(result.out).toContain('inactive (dead), so it takes no job: it is not limited yet, so put the limits in place first (the steps below), and start it after them, never before')
+      expect(result.out).not.toContain('start it with sudo ./svc.sh start')
+      expect(result.out).not.toContain('sudo ./svc.sh stop')
+      expect(result.out).toContain('sudo sh <the limits script> && sudo ./svc.sh start')
+      const asJson = json(await run(root, { options: { ssh: ALIAS, yes: true, json: true }, machine: machineThat(answers) }))
+      expect(asJson.steps).toEqual(['sudo sh <the limits script> && sudo ./svc.sh start'])
+      const first = (asJson.differences as Array<{ id: string; found: string }>).find((difference) => difference.id === 'service')
+      expect(first?.found).not.toContain('sudo ./svc.sh start')
+    })
+
+    it('says that a job passed the memory cap when the service failed in the oom-kill state with its limits in place, and gives the start alone, in the text and in the JSON', async () => {
+      const root = project(resources([machine()]))
+      const killed = IN_EFFECT.show.replace('ActiveState=active', 'ActiveState=failed').replace('SubState=running', 'SubState=failed').replace('Result=success', 'Result=oom-kill')
+      const answers = { show: killed, cgroup: '', listener: null }
+      const result = await run(root, { options: { ssh: ALIAS, yes: true }, machine: machineThat(answers) })
+      expect(result.error?.exitCode).toBe(2)
+      expect(result.out).toContain(
+        'failed (failed), so it takes no job: a job passed the memory cap and the kernel killed it (Result=oom-kill), and the service stopped with it; start it again with sudo ./svc.sh start'
+      )
+      expect(result.out).toContain('  sudo ./svc.sh start       (its limits are in place)')
+      expect(result.out).not.toContain('sudo sh <the limits script>')
+      const asJson = json(await run(root, { options: { ssh: ALIAS, yes: true, json: true }, machine: machineThat(answers) }))
+      expect(asJson.steps).toEqual(['sudo ./svc.sh start'])
+    })
+
+    it('says the unit does not continue after a job passed the memory cap, with the limits step first, when the oom-kill state comes with the default policy', async () => {
+      const root = project(resources([machine()]))
+      const killed = IN_EFFECT.show
+        .replace('ActiveState=active', 'ActiveState=failed')
+        .replace('SubState=running', 'SubState=failed')
+        .replace('Result=success', 'Result=oom-kill')
+        .replace('OOMPolicy=continue', 'OOMPolicy=stop')
+      const asJson = json(await run(root, { options: { ssh: ALIAS, yes: true, json: true }, machine: machineThat({ show: killed, cgroup: '', listener: null }) }))
+      expect(asJson.steps).toEqual(['sudo sh <the limits script> && sudo ./svc.sh start'])
+      const ids = (asJson.differences as Array<{ id: string }>).map((difference) => difference.id)
+      expect(ids).toEqual(['service', 'oom'])
+    })
+
+    it('tells a service that runs to stop first, and the JSON lists the steps in the same order', async () => {
+      const root = project(resources([machine()]))
+      const answers = { show: IN_EFFECT.show.replace('MemoryMax=4294967296', 'MemoryMax=infinity') }
+      const asJson = json(await run(root, { options: { ssh: ALIAS, yes: true, json: true }, machine: machineThat(answers) }))
+      expect(asJson.steps).toEqual(['sudo ./svc.sh stop', 'sudo sh <the limits script> && sudo ./svc.sh start'])
     })
 
     it('says a service that runs with no limit file is not in effect, whatever the rest says (the step that was skipped is the limits script)', async () => {
@@ -355,9 +470,38 @@ describe('runMachineVerify (#1423)', () => {
       const result = await run(root, { options: { ssh: ALIAS, yes: true } })
       expect(result.error).toBeUndefined()
       expect(result.outcome).toBe('nothing-to-verify')
-      expect(result.out).toContain('holds no cap and no priority, so no limit is applied to the service of its runner and there is nothing to verify. Nothing was contacted.')
+      expect(result.out).toContain(
+        'holds no cap and no priority, so it asks for no limit on the service of its runner and there is nothing to verify. Nothing was contacted, so what the machine holds is not known.'
+      )
+      // it does not say that no limit is applied: it did not read the machine, and a limits file written under an earlier commitment may still be there
+      expect(result.out).not.toContain('no limit is applied')
+      expect(result.out).toContain('A limits file written earlier, under a commitment that had a cap or a priority, may still limit the service.')
+      expect(result.out).toContain('sudo rm /etc/systemd/system/<service>.d/saasfoundry-limits.conf, then sudo systemctl daemon-reload, and restart the service')
+      expect(result.out).not.toMatch(/rm -r/)
       expect(result.built).toEqual([])
       expect(json(await run(root, { options: { json: true } }))).toEqual({ verifyVersion: 1, label: 'build-box', status: 'nothing-to-verify', contacted: false, kept: [] })
+    })
+
+    it.each([
+      ['not a GitHub repository', null],
+      ['not on github.com', { host: 'git.example.org', owner: 'example', repo: 'project' }],
+      ['unreadable', 'throws' as const]
+    ])('refuses (exit 2) when the push remote is %s: the name of the service of the runner is not known, so nothing can be verified, and nothing is contacted', async (_name, repository) => {
+      const root = project(resources([machine()]))
+      const result = await run(root, { options: { ssh: ALIAS, yes: true, json: true }, repository })
+      expect(result.error?.exitCode).toBe(2)
+      expect(result.error?.message).toContain('the push remote of this checkout is not a repository on github.com')
+      expect(json(result)).toEqual({ verifyVersion: 1, label: 'build-box', status: 'refused', reason: 'unsupported-repository', contacted: false, kept: [] })
+      expect(result.built).toEqual([])
+      expect((await run(root, { options: { dryRun: true }, repository })).error?.exitCode).toBe(2)
+    })
+
+    it('refuses (exit 1) a repository whose service would have a name that the runner shortens, before it connects', async () => {
+      const root = project(resources([machine()]))
+      const result = await run(root, { options: { ssh: ALIAS, yes: true }, repository: { host: 'github.com', owner: 'o'.repeat(39), repo: 'r'.repeat(100) } })
+      expect(result.error?.exitCode).toBe(1)
+      expect(result.error?.message).toContain('the service of the runner cannot be named')
+      expect(result.built).toEqual([])
     })
 
     it('refuses a commitment whose memory cap no runner starts inside (exit 1), before it connects', async () => {
@@ -446,18 +590,20 @@ describe('the consent text and the JSON of it', () => {
   const limits = systemLimitsOf({ maxCores: 2, maxMemoryGb: 4 })
 
   it('prints each command on a line of its own, the limits in words, and the dry-run line only for a dry run', () => {
-    const lines = verifyConsentLines('build-box', limits)
+    const lines = verifyConsentLines('build-box', UNIT, limits)
     for (const command of plannedVerifyCommands()) expect(lines).toContain(`  ${command}`)
     expect(lines.join('\n')).toContain('CPUQuota=200%  (at most this much CPU time, 100% being one core)')
+    expect(lines.join('\n')).toContain(`the service of its runner, ${UNIT} (the one service whose name is exactly that`)
     expect(lines.join('\n')).not.toContain('This is a dry run')
-    expect(verifyConsentLines('build-box', limits, 'passed', true).join('\n')).toContain('This is a dry run: it contacted nothing and kept nothing.')
+    expect(verifyConsentLines('build-box', UNIT, limits, 'passed', true).join('\n')).toContain('This is a dry run: it contacted nothing and kept nothing.')
   })
 
   it('says in the JSON that it is read-only, writes no manifest, contacted nothing and kept nothing', () => {
-    expect(verifyConsentJson('build-box', limits, 'dry-run')).toEqual({
+    expect(verifyConsentJson('build-box', UNIT, limits, 'dry-run')).toEqual({
       verifyVersion: 1,
       status: 'dry-run',
       label: 'build-box',
+      unit: UNIT,
       commands: plannedVerifyCommands(),
       expected: limits.map(({ key, value }) => ({ key, value })),
       aliasFrom: 'passed',

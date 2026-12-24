@@ -26,9 +26,9 @@ one already in `sf ci resources list` is recorded.
    `--protect blog:800`, `--site-url blog=<address>`, kept in the clone). Show the change and each value's source. A recorded value goes only through `--clear <key>`. `--trusted` is theirs to
    say. On their validation, the same with `--yes`: it writes the commitment and moves no work (that is `sf ci policy set`).
 6. `sf ci machine join <label> --as runner|executor --dry-run`. A Mac or a Windows machine joins as an executor only: `--as runner` exits `2`. A Linux runner prints a kit and, for caps, a second
-   script: show both as they are. The developer runs them on the machine (token from the runner settings, in `SF_RUNNER_TOKEN`): kit, `sudo ./svc.sh install`, `sudo sh <limits script>`,
-   `sudo ./svc.sh start`; you run nothing there. A public repository, or one whose visibility cannot be read, is refused (exit `2`): offer `--as executor`, never a way round. On their
-   validation, `--yes` records `via`, nothing else.
+   script: show both as they are. The developer runs them on the machine (token from the runner settings, in `SF_RUNNER_TOKEN`): the kit, then
+   `sudo ./svc.sh install && sudo sh <limits script> && sudo ./svc.sh start`, chained; you run nothing there. A public repository, or one whose visibility cannot be read, is refused (exit `2`):
+   offer `--as executor`, never a way round. On their validation, `--yes` records `via`, nothing else.
 7. `sf ci machine verify <label> --dry-run` prints its read-only commands; on their yes, `--ssh <alias> --yes` says "in effect" or the exact difference (exit `2`). Containers a job starts escape them.
 8. A runner stays registered on GitHub until removed, also after `--as executor`: pass on the CLI's removal steps; remove it before the repository goes public.
 

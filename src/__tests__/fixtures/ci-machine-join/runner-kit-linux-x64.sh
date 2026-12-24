@@ -89,6 +89,12 @@ kit_sha256_of() {
   fi
 }
 [ -n "${HOME:-}" ] && [ -d "$HOME" ] || kit_stop 'HOME is not set to a folder: the runner is unpacked in your home folder.'
+kit_nl='
+'
+# a line break in the name of the home folder gives the runner folder one, and the unit file of its service cannot name such a folder
+case "$HOME" in
+  *"$kit_nl"*) kit_stop 'the name of your home folder has a line break in it: the runner is unpacked there, and its service could not be installed. Nothing was done.' ;;
+esac
 kit_dir="$HOME/actions-runner-$KIT_LABEL"
 if [ -e "$kit_dir" ] || [ -L "$kit_dir" ]; then
   kit_stop "a folder named actions-runner-$KIT_LABEL is already there in your home folder: this kit never reuses or replaces one. See what it is, remove it yourself if it is an earlier attempt, and run the kit again."
