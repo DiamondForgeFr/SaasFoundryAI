@@ -323,6 +323,42 @@ describe('the delegation ledger (#1035)', () => {
   })
 
   // FR-AEX-017: the ledger format does not change, a version a host did not report is one more word in the list of evidence refs
+  // #1524, AC-4: an agent can stop several times, and a claim of a shared blocker can be early before it holds
+  describe('the verdict of an agent that was stopped by a shared blocker', () => {
+    const excused = (blocker = 41) => ({ outcome: undefined, evidenceRefs: [`shared-blocker:${blocker}`] })
+    const refused = (blocker = 41) => ({ outcome: 'fail', evidenceRefs: [`shared-blocker-unverified:${blocker}:not-filed`] })
+    const fold = (...stops: Partial<RunInput>[]) =>
+      foldLedger(
+        stops.map((stop, index) =>
+          buildRunRecord(run({ eventKey: `claude-code:${AGENT}:${index}`, agentId: AGENT, segment: { from: index * 10, to: (index + 1) * 10 }, at: at(index * 10), outcome: undefined, ...stop }))
+        )
+      ).runs.at(-1)!
+
+    it('takes the later excuse over an earlier failure on the same blocker: censored, the tier is not charged', () => {
+      expect(fold(refused(), excused())).toMatchObject({ effectiveOutcome: 'outcome-unknown', censored: true, decisive: false, blockerClaim: 'excused' })
+    })
+
+    it.each<[string, Partial<RunInput>[], string, string | null]>([
+      ['a success stays a success', [{ outcome: 'pass' }, excused()], 'success', null],
+      ['a failure that claimed nothing stays', [{ outcome: 'fail' }, excused()], 'validation-failed', null],
+      ['a failure put on another blocker stays', [refused(42), excused(41)], 'validation-failed', 'unverified'],
+      ['a failure after the excuse stays', [excused(), { outcome: 'fail' }], 'validation-failed', null],
+      ['a success after a refused claim is a success', [refused(), { outcome: 'pass' }], 'success', null],
+      ['an earlier failure is left out, the success before it is the verdict', [{ outcome: 'pass' }, refused(), excused()], 'success', null],
+      ['a stop with nothing to say leaves the excuse standing', [excused(), {}], 'outcome-unknown', 'excused']
+    ])('%s', (_what, stops, effectiveOutcome, blockerClaim) => {
+      expect(fold(...stops)).toMatchObject({ effectiveOutcome, blockerClaim })
+    })
+
+    it('says it on the last stop only, and on no other', () => {
+      const { runs } = foldLedger([
+        buildRunRecord(run({ eventKey: `claude-code:${AGENT}:0`, agentId: AGENT, segment: { from: 0, to: 10 }, ...excused() })),
+        buildRunRecord(run({ eventKey: `claude-code:${AGENT}:1`, agentId: AGENT, segment: { from: 10, to: 20 }, at: at(10), ...excused() }))
+      ])
+      expect(runs.map((stop) => stop.blockerClaim)).toEqual([null, 'excused'])
+    })
+  })
+
   describe('the version a run ran (#1517)', () => {
     const stop = (overrides: Partial<RunInput> = {}) => buildRunRecord(run({ eventKey: `claude-code:${AGENT}:100`, agentId: AGENT, segment: { from: 0, to: 100 }, ...overrides }))
     const detailOf = (model: string | null) => buildDetailRecord({ host: 'claude-code', agentId: AGENT, durationMs: 7_806, model, status: null, at: at(1) })

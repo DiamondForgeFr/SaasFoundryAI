@@ -654,6 +654,18 @@ describe('workflow-cli create-pr: the pull request goes to the line of its ticke
     expect(b.sfCalls()).toEqual([])
   })
 
+  // #1524: the fix of a shared blocker goes where the pull request it blocks goes, not on the line of its own ticket
+  it('takes the base of the blocked pull request as given, a release branch, whatever line the milestone of the fix is on', async () => {
+    b.milestone('v1.7.0')
+    b.report(reportOf(TRAIN))
+
+    const run = await b.run(['create-pr', '1434', '--draft', '--base', 'rc-1.5.1'])
+
+    expect(run.code).toBe(0)
+    expect(created()).toEqual(['create-pr 1434 --draft --base rc-1.5.1'])
+    expect(b.sfCalls()).toEqual([])
+  })
+
   it('never gives a release pull request a line: the release branch is its target, whatever milestone the ticket is in', async () => {
     b.milestone('v1.7.0')
     b.report(reportOf(TRAIN))

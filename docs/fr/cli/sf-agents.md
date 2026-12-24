@@ -801,15 +801,21 @@ SF-DELEGATION: fail route=0a1b2c3d4e5f60718293 checks=none blocker=1541
 ```
 
 `blocker=<ticket>` est vérifié, jamais cru seul. Il tient quand `sf security ticket` a écrit dans ce clone qu'il a créé ou trouvé ce ticket, **après** l'émission de la route de cette délégation, pour
-une demande de fusion qui livre le ticket de la route (sa branche ou ses lignes de fermeture), avec `shared` comme dernier verdict (il ne reste donc rien qui appartienne à la demande de fusion
-elle-même), et que le ticket n'est pas celui de la délégation. L'exécution est alors enregistrée sans résultat, **censurée** : ni un succès ni un échec, avec la référence de preuve
+une demande de fusion qui livre le ticket de la route (sa branche ou ses mots-clés de fermeture), avec `shared` comme dernier verdict écrit pour elle (il ne reste donc rien qui appartienne à la
+demande de fusion elle-même), et que le ticket n'est pas celui de la délégation. L'exécution est alors enregistrée sans résultat, **censurée** : ni un succès ni un échec, avec la référence de preuve
 `shared-blocker:<ticket>`. Un `sf agents outcome mark <ticket> rework` ou `human-defect` ultérieur, ou une nouvelle tentative avec `--retry-of`, la compte tout de même comme un échec. Une affirmation
-qui ne tient pas reste un échec et dit pourquoi dans `shared-blocker-unverified:<ticket>:<raison>` : `not-filed`, `other-delivery`, `before-route`, `own-advisories`, `own-blocker`, ou
-`no-delegation-ticket` quand aucune route ne nomme le ticket que la délégation sert. Sur un `pass`, la clé ne change rien. Le rapport de routage compte les deux.
+qui ne tient pas reste un échec et dit pourquoi dans `shared-blocker-unverified:<ticket>:<raison>` : `not-filed`, `other-delivery`, `before-route`, `own-advisories`, `no-longer-blocked` (un lancement
+ultérieur n'a plus trouvé d'avis bloquant la vérification), `no-longer-verifiable` (un lancement ultérieur a vu que la demande de fusion change le scan ou sa déclaration), `own-blocker`, ou
+`no-delegation-ticket` quand aucune route ne nomme le ticket que la délégation sert. Sur un `pass`, la clé ne change rien.
 
-Ce que cela ne vérifie pas : le registre ne relit aucune vérification de la demande de fusion, donc une autre vérification en rouge dans la même délégation est couverte par la même affirmation ; seul
-un outil de tickets qui enregistre le blocage (GitHub Projects aujourd'hui) peut faire tenir une affirmation ; et un blocage rencontré seulement dans une exécution locale, sans demande de fusion, ne
-peut pas être invoqué. Une délégation enregistrée à la main omet `--outcome` et passe `--evidence shared-blocker:<ticket>` ; elle ne déplace jamais le routage.
+Un agent repris est jugé sur son dernier verdict. Un échec dont l'affirmation n'a pas tenu est laissé de côté quand un arrêt ultérieur du même agent est excusé sur le même blocage : l'affirmation
+était trop tôt, pas fausse. Un succès et tout autre échec restent. Le rapport de routage compte chaque délégation une fois, sur ce résultat, et pas du tout une fois le blocage dépassé.
+
+Ce que cela ne vérifie pas : la capture ne lit rien sur le réseau. Elle croit la dernière ligne que ce clone a écrite : un changement de la demande de fusion sur lequel personne n'a relancé
+`sf security ticket`, ou que ce lancement n'a pas pu classer (limite de débit, réseau absent, vérification encore en cours), et un ticket fermé ou corrigé depuis, ne sont pas vus. Une autre
+vérification en rouge de la même délégation ne l'est pas non plus, la même affirmation la couvre. Seul un outil de tickets qui enregistre le blocage (GitHub Projects aujourd'hui) peut faire tenir une
+affirmation, et un blocage rencontré seulement dans une exécution locale, sans demande de fusion, ne peut pas être invoqué. Une délégation enregistrée à la main omet `--outcome` et passe
+`--evidence shared-blocker:<ticket>` ; elle ne déplace jamais le routage.
 
 ### Arrêts intermédiaires
 

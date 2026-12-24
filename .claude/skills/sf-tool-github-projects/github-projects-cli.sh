@@ -242,7 +242,8 @@ get_repo_owner_name() {
 # whole board. Emits a compact JSON object on stdout:
 #   { "title": "...", "state": "OPEN"|"CLOSED", "itemId": "..." | null, "status": "In progress" | null }
 # The itemId and status are null if the issue is not on the configured project
-# board (identified by PROJECT_NUMBER).
+# board (identified by PROJECT_NUMBER). "unreadable": true is added when GitHub
+# answered errors and no status of that board was read: null then says nothing.
 query_project_item() {
   local ticket=$1
   local repo owner name
@@ -282,6 +283,7 @@ query_project_item() {
 
   echo "$resp" | jq -c --arg p "$PROJECT_NUMBER" '
     (.data.repository.issue // null) as $issue
+    | ((.errors // []) | length) as $errors
     | if $issue == null then
         {title:"", state:"", itemId:null, status:null}
       else
@@ -292,6 +294,7 @@ query_project_item() {
             itemId: ($pi.id // null),
             status: ($pi.fieldValueByName.name // null)
           }
+        | if .status == null and $errors > 0 then . + {unreadable: true} else . end
       end
   '
 }
@@ -1074,6 +1077,16 @@ cmd_status() {
       exit 1
     fi
     echo -e "${ERR_RED}Error: Could not find issue #${ticket}${ERR_NC}" >&2
+    exit 1
+  fi
+
+  # An empty status of a board that was not read in full would read as "not on the board": fail instead
+  if [ "$(echo "$info" | jq -r '.unreadable // false')" = "true" ]; then
+    if [ "$json_mode" = 1 ]; then
+      jq -n --argjson t "$ticket" --arg title "$title" --arg state "$state" '{ticket:$t, title:$title, state:$state, status:"", labels:[], error:"unreadable"}'
+      exit 1
+    fi
+    echo -e "${ERR_RED}Error: the project board of #${ticket} could not be read (GitHub answered errors)${ERR_NC}" >&2
     exit 1
   fi
 

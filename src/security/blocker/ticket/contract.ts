@@ -112,9 +112,10 @@ export interface TicketAnswer {
   /** The column of the board `ticket` is in, as the ticket tool says it (#1524): `null` when it is on no column, when it could not be read, and when there is no ticket to work on. */
   ticketStatus: string | null
   /**
-   * Whether the fix of `ticket` is already being delivered (#1524): `true` when its column is In progress or a later one, `false` when it is an earlier one or none,
-   * `null` when that could not be told (no ticket to work on, the board could not be read, a column the workflow does not name). A session starts no second fix of a
-   * ticket that is under way, and reads the status itself before it starts one when this is `null`.
+   * Whether the fix of `ticket` is already being delivered (#1524): `true` when its column is In progress or a later one before the last, `false` when it is an
+   * earlier one, the last one (an open ticket there, with the check still red, is delivered by nobody) or none, `null` when that could not be told (no ticket to
+   * work on, the board could not be read, a column the workflow does not name). A session starts no second fix of a ticket that is under way, and reads the status
+   * itself before it starts one when this is `null`.
    */
   fixUnderWay: boolean | null
   /** The milestone a created ticket was put in, `null` when it was not created or the project names none being prepared. */

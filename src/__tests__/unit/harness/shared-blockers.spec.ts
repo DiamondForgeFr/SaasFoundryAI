@@ -2,7 +2,18 @@ import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'fs/p
 import { tmpdir } from 'os'
 import { join } from 'path'
 
-import { blockerClaimFault, readSharedBlockers, recordSharedBlocker, SHARED_BLOCKERS_FILE, ticketsDeliveredBy, type SharedBlockerRecord } from '../../../harness/shared-blockers'
+import {
+  blockerClaimFault,
+  readSharedBlockers,
+  recordSharedBlocker,
+  settledVerdict,
+  SHARED_BLOCKERS_FILE,
+  takenBack,
+  ticketsDeliveredBy,
+  type BlockerVerdict,
+  type SharedBlockerRecord
+} from '../../../harness/shared-blockers'
+import { NOT_CLASSIFIED_REASONS, type NotClassifiedReason, type Verdict } from '../../../security/blocker/contract'
 
 // #1524 — the record `sf security ticket` leaves in the clone for each shared blocker it files or finds, and the test a delegate's `blocker=<n>` claim is put to.
 
@@ -13,11 +24,15 @@ describe('the tickets a pull request delivers', () => {
     [{ headRef: 'feature/1524-delegate-fix', body: '' }, [1524]],
     [{ headRef: 'fix/7-x', body: '' }, [7]],
     [{ headRef: 'worktree-agent-abc', body: 'Resolves #12' }, [12]],
-    [{ headRef: null, body: 'Closes #3, and fixes: #4.\nPart of #5' }, [3, 4, 5]],
+    [{ headRef: null, body: 'Closes #3, and fixes: #4.' }, [3, 4]],
     [{ headRef: 'feature/9-a', body: 'Resolved #9' }, [9]],
     // a number that is no closing keyword names no ticket: a mention is not a delivery
     [{ headRef: 'main', body: 'See #8, related to #6 and the follow-up #2.' }, []],
-    [{ headRef: 'feature/x-1524', body: 'Closes owner/repo#4' }, []]
+    [{ headRef: 'feature/x-1524', body: 'Closes owner/repo#4' }, []],
+    // `Part of` closes nothing, so it links nothing: a partial delivery is the ticket of its branch, never a number any pull request writes
+    [{ headRef: 'main', body: 'Part of #5' }, []],
+    [{ headRef: 'feature/9-a', body: 'Part of #5' }, [9]],
+    [{ headRef: 'feature/9-a', body: 'Part of #9' }, [9]]
   ])('reads them from %j', (pullRequest, expected) => {
     expect(ticketsDeliveredBy(pullRequest, PATTERNS)).toEqual(expected)
   })
@@ -55,7 +70,7 @@ describe('the record of the shared blockers of a clone', () => {
   it('drops the lines it cannot read, and keeps the others', async () => {
     await mkdir(dir, { recursive: true })
     const good = JSON.stringify({ v: 1, ...entry })
-    const lines = ['not json', JSON.stringify({ v: 2, ...entry }), JSON.stringify({ v: 1, ...entry, ticket: '41' }), JSON.stringify({ v: 1, ...entry, verdict: 'own' }), good, '{"v":1']
+    const lines = ['not json', JSON.stringify({ v: 2, ...entry }), JSON.stringify({ v: 1, ...entry, ticket: '41' }), JSON.stringify({ v: 1, ...entry, verdict: 'not-scan' }), good, '{"v":1']
     await writeFile(join(dir, SHARED_BLOCKERS_FILE), lines.join('\n'))
     expect(await readSharedBlockers(dir)).toEqual([JSON.parse(good)])
   })
@@ -94,12 +109,67 @@ describe('the claim of a delegate', () => {
     ['it was filed for a pull request of another ticket', [record({ delivers: [7] })], claim, 'other-delivery'],
     ['it was filed before the delegation was routed', [record({ at: '2026-12-24T08:00:00.000Z' })], claim, 'before-route'],
     ['the pull request has advisories of its own too', [record({ verdict: 'split' })], claim, 'own-advisories'],
-    ['the last filing of the pull request says it has some of its own', [record(), record({ verdict: 'split', at: '2026-12-24T11:00:00.000Z' })], claim, 'own-advisories']
+    ['the last filing of the pull request says it has some of its own', [record(), record({ verdict: 'split', at: '2026-12-24T11:00:00.000Z' })], claim, 'own-advisories'],
+    ['a later run found every advisory to be its own', [record(), record({ verdict: 'own', at: '2026-12-24T11:00:00.000Z' })], claim, 'own-advisories'],
+    ['a later run found no advisory blocking the check any more', [record(), record({ verdict: 'not-blocked', at: '2026-12-24T11:00:00.000Z' })], claim, 'no-longer-blocked'],
+    ['a later run found that the pull request changed what is checked', [record(), record({ verdict: 'unverifiable', at: '2026-12-24T11:00:00.000Z' })], claim, 'no-longer-verifiable']
   ])('fails when %s', (_what, records, asked, fault) => {
     expect(blockerClaimFault(records, asked)).toBe(fault)
   })
 
   it('holds again once a later filing says every advisory is shared', () => {
     expect(blockerClaimFault([record({ verdict: 'split' }), record({ at: '2026-12-24T11:00:00.000Z' })], claim)).toBeUndefined()
+  })
+})
+
+// A run takes something back only when it says something about the pull request: one that could not tell, for a passing cause, says nothing of the blocker
+describe('what a run of the classification settles', () => {
+  it.each<[Verdict, NotClassifiedReason | null, BlockerVerdict]>([
+    ['shared', null, 'shared'],
+    ['split', null, 'split'],
+    ['own', null, 'own'],
+    ['not-classified', 'check-not-failing', 'not-blocked'],
+    ['not-classified', 'no-blocking-advisory', 'not-blocked'],
+    ['not-classified', 'scan-changed', 'unverifiable'],
+    ['not-classified', 'declaration-changed', 'unverifiable']
+  ])('reads %s (%s) as %s', (verdict, reason, settled) => {
+    expect(settledVerdict(verdict, reason)).toBe(settled)
+  })
+
+  it('reads nothing from another check, nor from any other reason a check was not classified', () => {
+    const settling = ['check-not-failing', 'no-blocking-advisory', 'scan-changed', 'declaration-changed']
+    expect(settledVerdict('not-scan', 'check-not-declared')).toBeUndefined()
+    for (const reason of NOT_CLASSIFIED_REASONS.filter((one) => !settling.includes(one))) expect([reason, settledVerdict('not-classified', reason)]).toEqual([reason, undefined])
+  })
+})
+
+// A verdict that is no longer `shared` takes back what an earlier run wrote, or the stale line excuses a failure that is the delegate's own
+describe('what a later verdict takes back', () => {
+  const at = '2026-12-24T11:00:00.000Z'
+  const record = (extra: Partial<SharedBlockerRecord> = {}): SharedBlockerRecord => ({
+    v: 1,
+    ticket: 41,
+    pullRequest: 12,
+    verdict: 'shared',
+    delivers: [1035],
+    at: '2026-12-24T10:00:00.000Z',
+    ...extra
+  })
+  const records = [record(), record({ ticket: 43, delivers: [1035, 7] }), record({ ticket: 44, pullRequest: 13 })]
+
+  it('is one line for each ticket this clone had written for the pull request, with what it delivered', () => {
+    expect(takenBack(records, { pullRequest: 12, verdict: 'own', at })).toEqual([
+      { ticket: 41, pullRequest: 12, verdict: 'own', delivers: [1035], at },
+      { ticket: 43, pullRequest: 12, verdict: 'own', delivers: [1035, 7], at }
+    ])
+  })
+
+  it('leaves out the ticket the run files, and writes nothing that already stands', () => {
+    expect(takenBack(records, { pullRequest: 12, verdict: 'split', at, except: 41 }).map((line) => line.ticket)).toEqual([43])
+    expect(takenBack([record(), record({ verdict: 'own', at })], { pullRequest: 12, verdict: 'own', at })).toEqual([])
+  })
+
+  it('is nothing for a pull request this clone wrote nothing for', () => {
+    expect(takenBack(records, { pullRequest: 99, verdict: 'own', at })).toEqual([])
   })
 })

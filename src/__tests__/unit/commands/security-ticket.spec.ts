@@ -9,9 +9,9 @@ import { registerSecurityCommands } from '../../../commands/security'
 import { securityTicketCommand, type SecurityTicketDeps, type SecurityTicketOptions } from '../../../commands/security-ticket'
 import { advisoriesOf } from '../../../security/blocker/ticket/body'
 import { TICKET_EXIT_CODES, TICKET_OUTCOMES } from '../../../security/blocker/ticket/contract'
-import { readSharedBlockers } from '../../../harness/shared-blockers'
+import { blockerClaimFault, readSharedBlockers } from '../../../harness/shared-blockers'
 import { harnessScanDeclaration } from '../../../security/scan-declaration'
-import { blockedReport, finding, REPOSITORY, scenario } from '../../helpers/blocker-forge'
+import { blockedReport, finding, MERGE_BASE, REPOSITORY, scenario } from '../../helpers/blocker-forge'
 import { memoryBoard, type MemoryBoard } from '../../helpers/memory-ticket-board'
 
 // #1523 — `sf security ticket`: the command around the decisions. It classifies the check in this process, files a shared blocker once, prints the versioned answer (JSON) or
@@ -144,7 +144,10 @@ describe('sf security ticket, the command (#1523)', () => {
     })
 
     it('says, as JSON and for a person, whether the fix of the ticket it reused is under way (#1524, AC-2)', async () => {
-      await manifest({ security: { scan: harnessScanDeclaration() }, workflow: { tool: 'github-projects', statuses: [{ name: 'Backlog' }, { name: 'In progress' }, { name: 'AI testing' }] } })
+      await manifest({
+        security: { scan: harnessScanDeclaration() },
+        workflow: { tool: 'github-projects', statuses: [{ name: 'Backlog' }, { name: 'In progress' }, { name: 'AI testing' }, { name: 'Done' }] }
+      })
       const board = memoryBoard()
       await run({ pr: '12', check: CHECK, json: true }, { board })
       expect(JSON.parse(stdout)).toMatchObject({ outcome: 'created', ticketStatus: 'Backlog', fixUnderWay: false })
@@ -170,6 +173,56 @@ describe('sf security ticket, the command (#1523)', () => {
         { v: 1, ticket: 1, pullRequest: 12, verdict: 'shared', delivers: [1035, 1036], at: '2026-12-23T12:00:00.000Z' },
         { v: 1, ticket: 1, pullRequest: 12, verdict: 'shared', delivers: [1035, 1036], at: '2026-12-23T12:00:00.000Z' }
       ])
+    })
+
+    // A run that finds something else than `shared` takes back what an earlier one wrote, or the stale line excuses the delegate's own failure
+    const filedThenAsked = async (later: NonNullable<Parameters<typeof scenario>[0]>, extra: { board?: MemoryBoard; check?: string; dryRun?: boolean } = {}) => {
+      await scanned()
+      const ledgerDir = join(root, 'ledger')
+      const deps = { ledgerDir: async () => ledgerDir }
+      const board = memoryBoard()
+      const headRef = 'feature/1035-thing'
+      await run({ pr: '12', check: CHECK, json: true }, { forge: scenario({ headRef }), board, deps })
+      await run({ pr: '12', check: extra.check ?? CHECK, json: true, dryRun: extra.dryRun }, { forge: scenario({ headRef, ...later }), board: extra.board ?? board, deps })
+      return readSharedBlockers(ledgerDir)
+    }
+
+    it.each([
+      ['the advisories are now the pull request own', { files: ['package-lock.json'] }, 'own', 'own-advisories'],
+      ['the check is no longer failing', { conclusion: 'success' }, 'not-blocked', 'no-longer-blocked'],
+      ['its report blocks on no advisory any more', { report: blockedReport([], (report) => Object.assign(report, { status: 'reported-only', exitCode: 0 })) }, 'not-blocked', 'no-longer-blocked'],
+      // the pull request changed what is checked: the excuse can no longer be verified
+      ['the pull request changes the scan', { files: ['.github/workflows/dependency-security.yml'] }, 'unverifiable', 'no-longer-verifiable'],
+      [
+        'the pull request changes the declaration of the scan',
+        { files: ['.saasfoundry.json'], contents: { [`${MERGE_BASE}:.saasfoundry.json`]: JSON.stringify({ security: { scan: { ...harnessScanDeclaration(), checks: ['Another / check'] } } }) } },
+        'unverifiable',
+        'no-longer-verifiable'
+      ]
+    ])('takes back what it wrote when %s', async (_what, later, verdict, fault) => {
+      const records = await filedThenAsked(later)
+      expect(records.map((record) => record.verdict)).toEqual(['shared', verdict])
+      expect(records[1]).toMatchObject({ ticket: 1, pullRequest: 12, delivers: [1035] })
+      expect(blockerClaimFault(records, { blocker: 1, ticket: 1035, since: null })).toBe(fault)
+    })
+
+    it('takes it back for a split verdict it could not file', async () => {
+      const report = blockedReport([finding({ id: 'GHSA-web', location: 'web' }), finding({ id: 'GHSA-api', location: 'api' })])
+      const board = memoryBoard({ capabilities: { ok: false, reason: 'no-contract', missing: ['find-tickets'] } })
+      const records = await filedThenAsked({ report, files: ['web/package-lock.json'] }, { board })
+      expect(records.map((record) => record.verdict)).toEqual(['shared', 'split'])
+    })
+
+    // a run that could not tell says nothing of the blocker
+    it.each([
+      ['a check that is not the declared scan', {}, { check: 'Lint' }],
+      ['a dry run', { files: ['package-lock.json'] }, { dryRun: true }],
+      ['a rate limit', { fail: { 'pulls/12': 'rate-limited' as const } }, {}],
+      ['no network', { fail: { 'pulls/12': 'no-network' as const } }, {}],
+      ['a check still running', { status: 'in_progress', conclusion: null }, {}],
+      ['a run that left no report', { artifacts: [] }, {}]
+    ])('keeps what stands on %s', async (_what, later, extra) => {
+      expect((await filedThenAsked(later, extra)).map((record) => record.verdict)).toEqual(['shared'])
     })
 
     it.each([
