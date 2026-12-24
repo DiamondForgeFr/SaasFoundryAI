@@ -482,8 +482,9 @@ describe('capturing a host event (#1035)', () => {
       await captureHostEvent('claude-code', await payload('claude-subagent-stop.json', join(transcripts, 'missing.jsonl'), {}, route.id), { now: NOW })
       const [run] = (await ledger()).runs
       expect(run).toMatchObject({ tokens: null, cost: null, durationMs: null, metering: 'unknown', outcome: 'success', taskKind: 'multi-file-feature' })
-      // The model is the configured one: the transcript is the only place the observed one would come from.
-      expect(run.candidate).toEqual({ model: 'claude-sonnet-5-5', effort: 'xhigh' })
+      // The model is the configured one, the family the tier names (#1516): the transcript is the only place the observed version would come from.
+      expect(run.candidate).toEqual({ model: 'sonnet', effort: 'xhigh' })
+      expect(run.evidenceRefs).toContain(VERSION_UNKNOWN_REF)
     })
 
     it('does not follow a transcript path that is a link', async () => {
@@ -551,6 +552,8 @@ describe('capturing a host event (#1035)', () => {
   // FR-AEX-017: a run is about the version the host says answered, as an Anthropic id; without one it is counted in no window
   describe('the version a run ran (#1517)', () => {
     const ALIAS_TIERS = { version: 4, agents: ['claude-code'], routing: { tiers: { build: { 'claude-code': { model: 'sonnet', effort: 'xhigh' } } } } }
+    /** A project that pins the version of its build tier on purpose (#1516, AC-4): the shipped grid names the family. */
+    const PINNED_BUILD = { version: 4, agents: ['claude-code'], routing: { tiers: { build: { 'claude-code': { model: 'claude-sonnet-5-5', effort: 'xhigh' } } } } }
     /** The transcript of the fixture, as another model answered it; `null`: a host that wrote no model at all. */
     const transcriptOf = async (model: string | null) => {
       const path = join(transcripts, 'versioned.jsonl')
@@ -608,6 +611,7 @@ describe('capturing a host event (#1035)', () => {
     })
 
     it('keeps the pinned id of a tier that pins one and whose host reported an ARN, next to the mark: it is that version no longer', async () => {
+      await manifest(PINNED_BUILD)
       const run = await capture('arn:aws:bedrock:us-east-1:123456789012:inference-profile/abcdef123')
       expect(run.candidate.model).toBe('claude-sonnet-5-5')
       expect(run.evidenceRefs).toContain(VERSION_UNKNOWN_REF)
@@ -622,6 +626,7 @@ describe('capturing a host event (#1035)', () => {
     })
 
     it('does not mark a run of a tier that pins a version when the host said nothing: it was that version, as it has always been taken', async () => {
+      await manifest(PINNED_BUILD)
       const run = await capture(null)
       expect(run.candidate).toEqual({ model: 'claude-sonnet-5-5', effort: 'xhigh' })
       expect(run.evidenceRefs).not.toContain(VERSION_UNKNOWN_REF)
@@ -1304,7 +1309,9 @@ describe('capturing a host event (#1035)', () => {
       it('escalated when the same stops were read as final, which is what the capture did before (control)', async () => {
         const decision = await replay([])
         expect(decision).toMatchObject({ action: 'escalate', from: 'fix', to: 'plan' })
-        expect(decision!.reason).toContain('3 failures in the last 10 rated runs')
+        // The seven passing stops carry no transcript: their host named no version, so they sit in no window (#1517), and the three failures
+        // are all the window of the version in use holds. The decision is the one the pinned grid took, on ten rated runs.
+        expect(decision!.reason).toContain('3 failures in the last 3 rated runs (threshold 3 of 10)')
       })
     })
   })

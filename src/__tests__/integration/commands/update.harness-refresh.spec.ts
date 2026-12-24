@@ -374,10 +374,56 @@ describe('updateCommand — harness deposits refresh (FLOW 1b)', () => {
     await updateCommand({ nonInteractive: true })
 
     const tier = await readFile(join(projectDir, '.claude/agents/sf-fix.md'), 'utf8')
-    expect(tier).toContain('model: claude-opus-5-5')
+    expect(tier).toContain('model: opus')
     expect(existsSync(join(projectDir, '.codex/agents'))).toBe(false)
     expect((await readManifest()).fileHashes['.claude/agents/sf-fix.md']).toBe(hashFileContent(tier))
     expect(await readFile(join(projectDir, 'AGENTS.md'), 'utf8')).toBe('Team instructions, no generated region.\n')
+  })
+
+  // #1516, AC-6: the Claude Code tier agents are the same files at the same paths with another text, so the refresh that every project
+  // already runs carries the alias: an untouched file is rewritten, an edited one keeps its edit and gets a sidecar, and nothing migrates
+  describe('a project whose Claude Code tier agents still pin a version (#1516)', () => {
+    /** What a CLI before #1516 deposited for a tier of that family: the version in `model:` and in the description. */
+    const asPinned = (content: string, family: string, version: string) => content.replace(`the latest release of the ${family} family`, version).replace(`model: ${family}\n`, `model: ${version}\n`)
+
+    it('rewrites an untouched tier agent with the alias, and leaves a sidecar next to an edited one', async () => {
+      const hashes = await installTrackedHarness()
+      const read = (path: string) => readFile(join(projectDir, path), 'utf8')
+      const fixPath = '.claude/agents/sf-fix.md'
+      const planPath = '.claude/agents/sf-plan.md'
+      const buildPath = '.claude/agents/sf-build.md'
+      const current = { fix: await read(fixPath), plan: await read(planPath), build: await read(buildPath) }
+      // sf-fix is what the earlier CLI wrote, untouched; sf-plan is that file with a line the team added; sf-build is already current
+      const fixOld = asPinned(current.fix, 'opus', 'claude-opus-5-5')
+      const planOld = asPinned(current.plan, 'opus', 'claude-opus-5-5')
+      expect(fixOld).toContain('model: claude-opus-5-5')
+      expect(fixOld).not.toBe(current.fix)
+      const edited = `${planOld}\nOur own rule: ask before touching the billing module.\n`
+      await writeFile(join(projectDir, fixPath), fixOld)
+      await writeFile(join(projectDir, planPath), edited)
+      hashes[fixPath] = hashFileContent(fixOld)
+      hashes[planPath] = hashFileContent(planOld)
+      const harness = { version: harnessInstallerMeta.currentVersion, managed: true, agents: ['claude-code'] as 'claude-code'[] }
+      await writeManifest({ modules: { harness }, workflow: { tool: 'none' }, fileHashes: hashes })
+
+      await updateCommand({ nonInteractive: true })
+
+      // Untouched: rewritten with the family alias, its description says the tier runs the latest release, and its baseline follows
+      expect(await read(fixPath)).toBe(current.fix)
+      expect(await read(fixPath)).toContain('model: opus')
+      expect(await read(fixPath)).toContain('the latest release of the opus family')
+      const manifest = await readManifest()
+      expect(manifest.fileHashes[fixPath]).toBe(hashFileContent(current.fix))
+      // Edited: the file is the team's, the alias is beside it
+      expect(await read(planPath)).toBe(edited)
+      expect(await read(`${planPath}.saasfoundry.new`)).toBe(current.plan)
+      expect(manifest.fileHashes[planPath]).toBe(hashFileContent(planOld))
+      // Current already: nothing to do
+      expect(await read(buildPath)).toBe(current.build)
+      expect(existsSync(join(projectDir, `${buildPath}.saasfoundry.new`))).toBe(false)
+      // No migration: the harness block stays what it was, at the version it was, and no module migration ran for it
+      expect(manifest.modules.harness).toEqual(harness)
+    })
   })
 
   // FR-MAH-022 — `sf update` refreshes the tier agents of every declared host, Kimi Code included, with their baselines in the manifest
@@ -396,7 +442,7 @@ describe('updateCommand — harness deposits refresh (FLOW 1b)', () => {
       expect(manifest.fileHashes[path]).toBe(hashFileContent(written))
     }
     expect(existsSync(join(projectDir, '.codex/agents'))).toBe(false)
-    expect(await readFile(join(projectDir, '.claude/agents/sf-fix.md'), 'utf8')).toContain('model: claude-opus-5-5')
+    expect(await readFile(join(projectDir, '.claude/agents/sf-fix.md'), 'utf8')).toContain('model: opus')
   })
 
   // #831 — the v1 harness deposited the stack's integration rules on every project

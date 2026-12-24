@@ -1,4 +1,5 @@
 import { agentsWith, getAgentProfile, type TierAgentFormat, type TierAgentsCapability } from './agent-registry'
+import { isFamilyAlias } from './model-versions'
 import { ROUTING_GRID_VERSION, isRoutingProvider, listTierAssignments, type AutoKinds, type RoutingOverrides, type RoutingProvider, type TaskKind, type TierAssignment } from './routing-grid'
 import type { HarnessAgent } from '../types'
 
@@ -154,11 +155,17 @@ export const TIER_AGENT_PATH = new RegExp(
     .join('|')})$`
 )
 
-/** What a tier is, in one sentence: the model and effort when the file carries them, otherwise how the model is chosen. */
+/**
+ * What a tier is, in one sentence: the model and effort when the file carries them, otherwise how the model is chosen. A file whose model is a
+ * **family alias** (`opus`, `sonnet`, `haiku`: Claude Code's tiers, #1516) says that the tier runs the latest release of the family, and names no
+ * version: the host resolves the alias, and which version ran is read from the ledger.
+ */
 function summary(assignment: TierAssignment, target: TierAgentsCapability): string {
-  return target.modelBinding === 'file'
-    ? `SaaSFoundry ${assignment.tier} tier: ${assignment.candidate.model} at ${assignment.candidate.effort} effort.`
-    : `SaaSFoundry ${assignment.tier} tier delegate. Pass the model alias that sf agents route names for the task.`
+  if (target.modelBinding !== 'file') return `SaaSFoundry ${assignment.tier} tier delegate. Pass the model alias that sf agents route names for the task.`
+  const { model, effort } = assignment.candidate
+  return isFamilyAlias(model)
+    ? `SaaSFoundry ${assignment.tier} tier: the latest release of the ${model} family at ${effort} effort.`
+    : `SaaSFoundry ${assignment.tier} tier: ${model} at ${effort} effort.`
 }
 
 /** The kinds a tier serves and the tier to use for the others. */

@@ -491,7 +491,7 @@ describe('the bounded trial of the cheaper tier (#1035, AC-5)', () => {
       tier: 'edit',
       effectiveTier: 'build',
       direction: 'down',
-      candidate: { model: 'claude-haiku-5-5', effort: 'high' }
+      candidate: { model: 'haiku', effort: 'high' }
     })
   })
 

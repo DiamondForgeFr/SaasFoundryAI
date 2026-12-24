@@ -7,7 +7,10 @@ import type { RoutingProvider, TaskKind } from '../../harness/routing-grid'
  */
 export const T0 = Date.parse('2026-10-01T08:00:00.000Z')
 
-/** The tiers of the shipped grid for Claude Code, as (model, effort). */
+/**
+ * The tiers of the shipped grid for Claude Code, as (version a host reports for its family, effort). The grid names the family since #1516
+ * (`sonnet` for build), and a run is recorded under the exact version it ran: these are the versions the specs' runs carry by default.
+ */
 export const TIERS = {
   light: { tier: 'light', model: 'claude-haiku-5-5', effort: 'medium' },
   edit: { tier: 'edit', model: 'claude-haiku-5-5', effort: 'high' },

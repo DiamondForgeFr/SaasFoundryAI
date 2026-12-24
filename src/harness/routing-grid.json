@@ -1,35 +1,35 @@
 {
   "gridVersion": 1,
-  "updated": "2026-11-21",
-  "rule": "The cheapest candidate within 5 points of the best measured score at no more than half its cost per task (NFR-AEX-004), compared within one source.",
+  "updated": "2026-12-24",
+  "rule": "The cheapest candidate within 5 points of the best measured score at no more than half its cost per task (NFR-AEX-004), compared within one source. A Claude Code candidate names a family alias (opus, sonnet, haiku), which the host resolves to the latest release it offers; Codex and Kimi Code candidates name a model.",
   "tiers": {
     "light": {
-      "claude-code": { "model": "claude-haiku-5-5", "effort": "medium" },
+      "claude-code": { "model": "haiku", "effort": "medium" },
       "codex": { "model": "gpt-6.1-sol", "effort": "low" },
       "kimi": { "model": "k3", "effort": "low" }
     },
     "edit": {
-      "claude-code": { "model": "claude-haiku-5-5", "effort": "high" },
+      "claude-code": { "model": "haiku", "effort": "high" },
       "codex": { "model": "gpt-6.1-sol", "effort": "medium" },
       "kimi": { "model": "k3", "effort": "high" }
     },
     "build": {
-      "claude-code": { "model": "claude-sonnet-5-5", "effort": "xhigh" },
+      "claude-code": { "model": "sonnet", "effort": "xhigh" },
       "codex": { "model": "gpt-6.1-sol", "effort": "medium" },
       "kimi": { "model": "k3.1-pro", "effort": "high" }
     },
     "fix": {
-      "claude-code": { "model": "claude-opus-5-5", "effort": "medium" },
+      "claude-code": { "model": "opus", "effort": "medium" },
       "codex": { "model": "gpt-6.1-sol", "effort": "medium" },
       "kimi": { "model": "k3.1-pro", "effort": "high" }
     },
     "plan": {
-      "claude-code": { "model": "claude-opus-5-5", "effort": "high" },
+      "claude-code": { "model": "opus", "effort": "high" },
       "codex": { "model": "gpt-6.1-sol", "effort": "medium" },
       "kimi": { "model": "k3.1-pro", "effort": "high" }
     },
     "terminal": {
-      "claude-code": { "model": "claude-opus-5-5", "effort": "xhigh" },
+      "claude-code": { "model": "opus", "effort": "xhigh" },
       "codex": { "model": "gpt-6.1-sol", "effort": "high" },
       "kimi": { "model": "k3.1-pro", "effort": "max" }
     }
@@ -103,7 +103,7 @@
     },
     "bug-fix": {
       "tier": "fix",
-      "excluded": [{ "provider": "claude-code", "model": "claude-haiku-5-5", "efforts": ["low"] }],
+      "excluded": [{ "provider": "claude-code", "model": "haiku", "efforts": ["low"] }],
       "evidence": {
         "claude-code": {
           "status": "measured",
@@ -137,7 +137,7 @@
     "multi-file-feature": {
       "tier": "build",
       "excluded": [
-        { "provider": "claude-code", "model": "claude-haiku-5-5", "efforts": ["low", "medium"] },
+        { "provider": "claude-code", "model": "haiku", "efforts": ["low", "medium"] },
         { "provider": "codex", "model": "gpt-6-luna" }
       ],
       "evidence": {
@@ -272,7 +272,7 @@
     "terminal-ci": {
       "tier": "terminal",
       "excluded": [
-        { "provider": "claude-code", "model": "claude-haiku-5-5" },
+        { "provider": "claude-code", "model": "haiku" },
         { "provider": "codex", "model": "gpt-6-luna" }
       ],
       "evidence": {

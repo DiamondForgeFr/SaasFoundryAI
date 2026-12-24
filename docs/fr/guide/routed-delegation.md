@@ -12,17 +12,22 @@ ne copie d'identifiant ni ne modifie les permissions de votre outil.
 
 Chaque tâche déléguée a un type. La grille livrée associe chaque type à un palier, et chaque palier à un candidat (un modèle et un effort) pour chaque agent pris en charge :
 
-| Type de tâche        | Palier     | Agent de palier (Claude Code) | Candidat livré pour Claude Code |
-| -------------------- | ---------- | ----------------------------- | ------------------------------- |
-| `exploration`        | `light`    | `sf-light`                    | claude-haiku-5-5, effort medium |
-| `prose`              | `light`    | `sf-light`                    | claude-haiku-5-5, effort medium |
-| `scoped-edit`        | `edit`     | `sf-edit`                     | claude-haiku-5-5, effort high   |
-| `multi-file-feature` | `build`    | `sf-build`                    | claude-sonnet-5-5, effort xhigh |
-| `tests`              | `build`    | `sf-build`                    | claude-sonnet-5-5, effort xhigh |
-| `bug-fix`            | `fix`      | `sf-fix`                      | claude-opus-5-5, effort medium  |
-| `review`             | `fix`      | `sf-fix`                      | claude-opus-5-5, effort medium  |
-| `planning`           | `plan`     | `sf-plan`                     | claude-opus-5-5, effort high    |
-| `terminal-ci`        | `terminal` | `sf-terminal`                 | claude-opus-5-5, effort xhigh   |
+| Type de tâche        | Palier     | Agent de palier (Claude Code) | Candidat livré pour Claude Code (famille, effort) |
+| -------------------- | ---------- | ----------------------------- | ------------------------------------------------- |
+| `exploration`        | `light`    | `sf-light`                    | `haiku`, effort medium                            |
+| `prose`              | `light`    | `sf-light`                    | `haiku`, effort medium                            |
+| `scoped-edit`        | `edit`     | `sf-edit`                     | `haiku`, effort high                              |
+| `multi-file-feature` | `build`    | `sf-build`                    | `sonnet`, effort xhigh                            |
+| `tests`              | `build`    | `sf-build`                    | `sonnet`, effort xhigh                            |
+| `bug-fix`            | `fix`      | `sf-fix`                      | `opus`, effort medium                             |
+| `review`             | `fix`      | `sf-fix`                      | `opus`, effort medium                             |
+| `planning`           | `plan`     | `sf-plan`                     | `opus`, effort high                               |
+| `terminal-ci`        | `terminal` | `sf-terminal`                 | `opus`, effort xhigh                              |
+
+Un candidat de Claude Code nomme une **famille**, jamais une version : `haiku`, `sonnet` ou `opus` est la dernière version de cette famille que votre Claude Code propose, si bien qu'une nouvelle
+version atteint chaque délégation sans release de ce CLI. Le routage continue de mesurer chaque version à part (voir [Ajustement borné](#ajustement-borne)). Ce que l'alias donne, sur l'API d'Anthropic
+et chez les fournisseurs cloud, et les réglages qui le changent, se trouvent dans [`sf agents`](/fr/cli/sf-agents#claude-code-un-alias-de-famille-jamais-une-version). Les candidats de Codex et de Kimi
+Code sont des modèles et restent fixés.
 
 Le tableau reflète la grille livrée avec cette version. La grille est versionnée et peut évoluer : demandez au CLI la réponse courante :
 
@@ -97,9 +102,9 @@ registre avant d'y enregistrer des délégations Kimi.
 ## Les agents de palier
 
 Pour chaque agent de développement déclaré que la grille route et dont le profil déclare des agents de palier, le harness écrit un sous-agent par palier. Pour Claude Code, ce sont les fichiers
-`.claude/agents/sf-<palier>.md`, avec le modèle et l'effort dans leur frontmatter ; pour Codex, ce sont `.codex/agents/sf-<palier>.toml` ; pour Kimi Code, ce sont `.kimi-code/agents/sf-<palier>.md`,
-qui ne nomment aucun modèle (l'appel passe [l'alias que la route nomme](#kimi-code)). Chaque description liste les types de tâches servis par le palier, afin que Claude Code choisisse le bon agent à
-partir de sa seule description ; un fichier Kimi les met dans `whenToUse`.
+`.claude/agents/sf-<palier>.md`, avec l'alias de famille (`model: sonnet`) et l'effort dans leur frontmatter, et une description qui dit que le palier fait tourner la dernière version de la famille ;
+pour Codex, ce sont `.codex/agents/sf-<palier>.toml` ; pour Kimi Code, ce sont `.kimi-code/agents/sf-<palier>.md`, qui ne nomment aucun modèle (l'appel passe [l'alias que la route nomme](#kimi-code)).
+Chaque description liste les types de tâches servis par le palier, afin que Claude Code choisisse le bon agent à partir de sa seule description ; un fichier Kimi les met dans `whenToUse`.
 
 Les agents routés, les efforts qu'un agent de palier peut porter, son dossier et son format de fichier ne sont pas décidés par le code du harness : chaque profil d'agent de développement les déclare
 dans son bloc `capabilities` ([`sf agents`](/fr/cli/sf-agents#le-bloc-de-capacites-d-un-profil)). Un outil dont le profil ne déclare aucun routage n'a ni route ni agent de palier, et une commande qui
@@ -200,16 +205,20 @@ La grille est un a priori. Les exécutions du projet la corrigent, dans des born
   n'est pas mesuré, donc un test de coût maintiendrait le type sur un palier qui échoue.
 - **Descendre.** Un type de tâche ne descend d'un palier qu'après 8 réussites du palier moins coûteux, sans aucun échec parmi les exécutions qui lui ont été proposées en essai, et à condition que la
   livraison du travail coûte moins cher en espérance, échecs compris. La bande de coût est de 10 %, et à égalité c'est la durée au p95 la plus courte qui décide.
-- **Essai.** Le palier moins coûteux est essayé sur 10 % au plus des exécutions évaluées du type. Un essai raté laisse ce palier tranquille pendant 14 jours.
-- **Planchers.** Un candidat que la grille exclut pour un type (Haiku pour le travail terminal et CI) n'est jamais choisi, et la règle vaut pour toute la famille du modèle qu'elle nomme.
+- **Essai.** Le palier moins coûteux est essayé sur 10 % au plus des exécutions évaluées du type. Une route émise et pas encore enregistrée garde sa place dans cette part jusqu'à ce qu'elle soit
+  enregistrée ou qu'elle expire, même si une autre version prend la main entre-temps. Un essai raté laisse ce palier tranquille pendant 14 jours, et ce délai suit la version qui a échoué, même quand
+  cette version part puis revient.
+- **Planchers.** Un candidat que la grille exclut pour un type (Haiku pour le travail terminal et CI) n'est jamais choisi. La règle nomme une famille (`haiku`) et vaut pour chacune de ses versions,
+  alias compris.
 - **Versions.** Les statistiques portent sur la version exacte que l'hôte dit avoir fait tourner. Un palier qui nomme une famille (`opus`, `sonnet`, `haiku`) repart d'une fenêtre vide chaque fois que
   la version en service change. Elle change après 3 exécutions de suite d'une même autre version, qu'elle soit jamais vue ou déjà vue (un retour en arrière) : la première version vue est en service
   dès sa première exécution, et la fenêtre de la nouvelle ne contient que ses propres exécutions, à partir de la première de ces 3. Une ou deux exécutions d'une autre version ne changent rien, et les
   échecs de la version précédente ne comptent pas contre celle qui a pris la main, ni une vieille mauvaise période contre celle qui revient. Tant que la nouvelle version n'a pas d'échecs à elle, un
   type reste où il est : il monte sur 3 échecs de cette version et ne descend que sur 8 réussites d'essai de sa part. Une exécution dont l'hôte n'a donné aucune version est conservée, ne compte dans
-  aucune fenêtre, ne compte pas dans les 3 et n'interrompt pas la série. Deux versions réellement utilisées côte à côte changent la version en service de temps en temps et chaque changement ouvre une
-  nouvelle fenêtre : un tel type reste le plus souvent en maintien, et le rapport montre les deux versions. Un palier qui fixe un modèle n'est pas concerné. Passer un palier d'un modèle fixé à sa
-  famille ne change rien : les exécutions déjà enregistrées restent celles de cette version, aucun essai ni aucune adoption n'en résulte.
+  aucune fenêtre, ne compte pas dans les 3 et n'interrompt pas la série. Deux limites sont acceptées. Deux versions réellement utilisées côte à côte, par blocs de trois exécutions ou plus, changent la
+  version en service de temps en temps et chaque changement ouvre une nouvelle fenêtre : une version qui échoue souvent dans un tel mélange peut ne jamais être traitée, et le type reste le plus
+  souvent en maintien ; le rapport montre les deux versions avec leurs échecs. Et les échecs d'une version antérieurs à son départ ne comptent pas quand elle revient. Un palier qui fixe un modèle
+  n'est pas concerné. Passer un palier d'un modèle fixé à sa famille ne change rien : les exécutions déjà enregistrées restent celles de cette version, aucun essai ni aucune adoption n'en résulte.
 
 Un déplacement reste local au clone et n'est jamais commité. Deux commandes agissent dessus :
 

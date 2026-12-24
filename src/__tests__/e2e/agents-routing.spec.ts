@@ -83,12 +83,12 @@ describe('compiled sf agents routing and the adjusted route (#1035)', () => {
     expect(route('--no-trial')).toMatchObject({
       tier: 'fix',
       source: 'auto',
-      candidate: { model: 'claude-opus-5-5' },
+      candidate: { model: 'opus' },
       trial: false,
       adjustment: { action: 'escalate', from: 'build', rule: '3 failures in the last 10 rated runs (threshold 3 of 10)' }
     })
     const text = sf(['route', '--task', 'multi-file-feature', '--provider', 'claude-code', '--no-trial'])
-    expect(text.stdout).toContain('multi-file-feature → fix (auto) claude-code: claude-opus-5-5, effort medium — escalate from build')
+    expect(text.stdout).toContain('multi-file-feature → fix (auto) claude-code: opus, effort medium — escalate from build')
 
     const promoted = sf(['routing', 'promote', 'multi-file-feature', '--json'])
     expect(promoted.status).toBe(0)
@@ -139,12 +139,16 @@ describe('compiled sf agents routing and the adjusted route (#1035)', () => {
   it('runs the adjustment after each captured delegation and says so, without ever failing the host', async () => {
     await seed('sssssssff')
     const issued = JSON.parse(sf(['route', '--task', 'multi-file-feature', '--provider', 'claude-code', '--ticket', '1035', '--record', '--no-trial', '--json']).stdout).routes[0]
+    // The tier names a family (#1516): a run counts in the window of the version its host says answered, so the transcript names it, as Claude Code's does.
+    // A stop whose transcript says no version is kept and counted in no window (#1517), which is what `missing.jsonl` would have meant here.
+    const transcript = join(project, 'tenth.jsonl')
+    await writeFile(transcript, await readFile(join(ROOT, 'src/__tests__/fixtures/delegation-capture/claude-subagent.jsonl'), 'utf8'))
     const payload = JSON.stringify({
       hook_event_name: 'SubagentStop',
       cwd: project,
       agent_id: 'tenth',
       agent_type: 'sf-build',
-      agent_transcript_path: join(project, 'missing.jsonl'),
+      agent_transcript_path: transcript,
       last_assistant_message: `SF-DELEGATION: fail route=${issued.routeId} checks=type-check`
     })
     const captured = sf(['outcome', 'capture', '--host', 'claude-code', '--json'], { input: payload })
@@ -156,11 +160,39 @@ describe('compiled sf agents routing and the adjusted route (#1035)', () => {
 
   it('answers the cheaper tier as a bounded trial and marks it, so the session records its outcome', async () => {
     await seed('sssssssss')
-    expect(route()).toMatchObject({ tier: 'edit', trial: true, effectiveTier: 'build', candidate: { model: 'claude-haiku-5-5', effort: 'high' }, routeId: null })
+    expect(route()).toMatchObject({ tier: 'edit', trial: true, effectiveTier: 'build', candidate: { model: 'haiku', effort: 'high' }, routeId: null })
     expect(route('--no-trial')).toMatchObject({ tier: 'build', trial: false })
     const text = sf(['route', '--task', 'multi-file-feature', '--provider', 'claude-code'])
     expect(text.stdout).toContain('multi-file-feature → edit (shipped, trial) claude-code')
     expect(text.stdout).toContain('trial of the tier below build')
+  })
+
+  // #1516, AC-5: the route names the family; the version of the last run of it comes from this clone's ledger alone
+  describe('the version the last run of a family resolved to (#1516)', () => {
+    it('names the family alone while the clone has no run of it, in the line and in the JSON', () => {
+      expect(route('--no-trial')).toMatchObject({ tier: 'build', candidate: { model: 'sonnet', effort: 'xhigh' } })
+      expect(route('--no-trial')).not.toHaveProperty('lastVersion')
+      const text = sf(['route', '--task', 'multi-file-feature', '--provider', 'claude-code', '--no-trial']).stdout
+      expect(text).toContain('claude-code: sonnet, effort xhigh')
+      expect(text).not.toMatch(/claude-(opus|sonnet|haiku)-\d/)
+    })
+
+    it('adds the version the last run resolved to, and follows a newer one', async () => {
+      await seed('ss')
+      expect(route('--no-trial')).toMatchObject({ tier: 'build', candidate: { model: 'sonnet' }, lastVersion: 'claude-sonnet-5-5' })
+      expect(sf(['route', '--task', 'multi-file-feature', '--provider', 'claude-code', '--no-trial']).stdout).toContain('claude-code: sonnet (last run on claude-sonnet-5-5), effort xhigh')
+      await seed('s', { model: 'claude-sonnet-5-6' })
+      expect(route('--no-trial')).toMatchObject({ candidate: { model: 'sonnet' }, lastVersion: 'claude-sonnet-5-6' })
+      // Another family never borrows it
+      expect(JSON.parse(sf(['route', '--task', 'bug-fix', '--provider', 'claude-code', '--json']).stdout).routes[0]).not.toHaveProperty('lastVersion')
+    })
+
+    it('keeps the version out of the route of a tier the project pinned: that id is the version', async () => {
+      await manifest({ version: 4, agents: ['claude-code'], routing: { tiers: { build: { 'claude-code': { model: 'claude-sonnet-5-5', effort: 'xhigh' } } } } })
+      await seed('ss')
+      expect(route('--no-trial')).toMatchObject({ tier: 'build', source: 'project', candidate: { model: 'claude-sonnet-5-5' } })
+      expect(route('--no-trial')).not.toHaveProperty('lastVersion')
+    })
   })
 
   describe('a route record, which the delegate echoes (Examine findings 4 and 12)', () => {
@@ -168,7 +200,7 @@ describe('compiled sf agents routing and the adjusted route (#1035)', () => {
       await seed('sssssssss')
       const first = sf(['route', '--task', 'multi-file-feature', '--provider', 'claude-code', '--ticket', '1035', '--complexity', 'complex', '--nature', 'user-facing', '--record'])
       expect(first.status).toBe(0)
-      expect(first.stdout).toMatch(/multi-file-feature → edit \(shipped, trial\) claude-code: claude-haiku-5-5, effort high — .* route=[0-9a-f]{20}\n$/)
+      expect(first.stdout).toMatch(/multi-file-feature → edit \(shipped, trial\) claude-code: haiku, effort high — .* route=[0-9a-f]{20}\n$/)
       // The reservation is held: the next ask, before the first delegation is recorded, is the routed tier
       const second = JSON.parse(sf(['route', '--task', 'multi-file-feature', '--provider', 'claude-code', '--record', '--json']).stdout)
       expect(second).toMatchObject({ routeVersion: 2, routes: [{ tier: 'build', trial: false, routeId: expect.stringMatching(/^[0-9a-f]{20}$/), expiresAt: expect.any(String) }] })

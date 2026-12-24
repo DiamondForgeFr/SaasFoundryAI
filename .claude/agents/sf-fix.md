@@ -1,7 +1,7 @@
 ---
 name: sf-fix
-description: "SaaSFoundry fix tier: claude-opus-5-5 at medium effort. Use for bug-fix (diagnosing and fixing a defect), review (reviewing a diff or a pull request). Do not use for exploration, prose (use sf-light); scoped-edit (use sf-edit); multi-file-feature, tests (use sf-build); planning (use sf-plan); terminal-ci (use sf-terminal)."
-model: claude-opus-5-5
+description: "SaaSFoundry fix tier: the latest release of the opus family at medium effort. Use for bug-fix (diagnosing and fixing a defect), review (reviewing a diff or a pull request). Do not use for exploration, prose (use sf-light); scoped-edit (use sf-edit); multi-file-feature, tests (use sf-build); planning (use sf-plan); terminal-ci (use sf-terminal)."
+model: opus
 effort: medium
 ---
 

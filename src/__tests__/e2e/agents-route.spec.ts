@@ -33,7 +33,10 @@ describe('compiled sf agents route (#930)', () => {
       ['codex', 'shipped'],
       ['kimi', 'shipped']
     ])
-    expect(output.routes[0]).toMatchObject({ tier: 'fix', candidate: { id: 'anthropic/claude-code/claude-opus-5-5/medium' }, evidence: { status: 'measured' } })
+    // Claude Code names a family, never a version (#1516, AC-1): nothing but the clone's ledger says a version, and this project has none
+    expect(output.routes[0]).toMatchObject({ tier: 'fix', candidate: { id: 'anthropic/claude-code/opus/medium', model: 'opus' }, evidence: { status: 'measured' } })
+    expect(output.routes[0]).not.toHaveProperty('lastVersion')
+    expect(JSON.stringify(output.routes[0])).not.toMatch(/claude-(opus|sonnet|haiku)-\d/)
     expect(output.routes[1]).toMatchObject({ tier: 'fix', candidate: { id: 'openai/codex/gpt-6.1-sol/medium' }, evidence: { status: 'measured' } })
   })
 
@@ -41,11 +44,18 @@ describe('compiled sf agents route (#930)', () => {
     await manifest({ version: 4, agents: ['claude-code'], routing: { kinds: { 'scoped-edit': { tier: 'build' } } } })
     const overridden = JSON.parse(run('--task', 'scoped-edit', '--json').stdout)
     expect(overridden.routes).toHaveLength(1)
-    expect(overridden.routes[0]).toMatchObject({ provider: 'claude-code', tier: 'build', source: 'project', candidate: { model: 'claude-sonnet-5-5' }, evidence: null })
+    expect(overridden.routes[0]).toMatchObject({ provider: 'claude-code', tier: 'build', source: 'project', candidate: { model: 'sonnet' }, evidence: null })
     expect(JSON.parse(run('--task', 'review', '--json').stdout).routes[0].source).toBe('shipped')
     const text = run('--task', 'scoped-edit')
     expect(text.status).toBe(0)
-    expect(text.stdout).toContain('scoped-edit → build (project) claude-code: claude-sonnet-5-5, effort xhigh — project choice, no shipped evidence')
+    expect(text.stdout).toContain('scoped-edit → build (project) claude-code: sonnet, effort xhigh — project choice, no shipped evidence')
+  })
+
+  // #1516, AC-4: a project that gives a tier a full model id pins it, and the route says that id
+  it('answers the version a project pinned on a tier, and the family on the others', async () => {
+    await manifest({ version: 4, agents: ['claude-code'], routing: { tiers: { fix: { 'claude-code': { model: 'claude-opus-5-5', effort: 'medium' } } } } })
+    expect(JSON.parse(run('--task', 'bug-fix', '--provider', 'claude-code', '--json').stdout).routes[0]).toMatchObject({ tier: 'fix', source: 'project', candidate: { model: 'claude-opus-5-5' } })
+    expect(JSON.parse(run('--task', 'planning', '--provider', 'claude-code', '--json').stdout).routes[0]).toMatchObject({ tier: 'plan', source: 'shipped', candidate: { model: 'opus' } })
   })
 
   it('warns when a project routes a kind to an excluded candidate, without refusing it', async () => {

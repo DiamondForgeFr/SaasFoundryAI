@@ -369,7 +369,7 @@ describe('the routing at work in a clone (#1035)', () => {
         // Without the link, the kind is routed to edit and a trial of the tier below it is due
         expect((await issueRoutes(await loadRoutingState(root), 'scoped-edit', ['claude-code'], { record: false, trial: true, now: NOW }))[0]).toMatchObject({ trial: true, tier: 'light' })
         const [retry] = await issueRoutes(await loadRoutingState(root), 'scoped-edit', ['claude-code'], { record: true, trial: true, retryOf: failed.id, now: NOW })
-        expect(retry).toMatchObject({ tier: 'build', trial: false, effectiveTier: null, retry: { of: failed.id, from: 'edit' }, candidate: { model: 'claude-sonnet-5-5' } })
+        expect(retry).toMatchObject({ tier: 'build', trial: false, effectiveTier: null, retry: { of: failed.id, from: 'edit' }, candidate: { model: 'sonnet' } })
         expect((await readLedger(ledger)).routes.find((route) => route.id === retry.routeId)).toMatchObject({ tier: 'build', trial: false, retryOf: failed.id })
       })
 
@@ -419,10 +419,53 @@ describe('the routing at work in a clone (#1035)', () => {
         trial: true,
         effectiveTier: 'build',
         source: 'shipped',
-        candidate: { model: 'claude-haiku-5-5', effort: 'high' }
+        candidate: { model: 'haiku', effort: 'high' }
       })
       expect(routeKind(state, 'multi-file-feature', 'claude-code', { now: NOW, trial: false })).toMatchObject({ tier: 'build', trial: false, effectiveTier: null })
       expect(routeKind(state, 'tests', 'claude-code', { now: NOW })).toMatchObject({ trial: false })
+    })
+  })
+
+  // #1516 AC-5: a route names the family, and the version the last run of that family resolved to when the clone's ledger knows one
+  describe('a route that names a family says which version its last run was on (#1516, AC-5)', () => {
+    it('names the family alone while the ledger has no run of it: nothing but the clone says a version', async () => {
+      const state = await loadRoutingState(root)
+      const route = routeKind(state, 'multi-file-feature', 'claude-code', { now: NOW, trial: false })
+      expect(route.candidate).toMatchObject({ model: 'sonnet', effort: 'xhigh' })
+      expect(route).not.toHaveProperty('lastVersion')
+    })
+
+    it('adds the version of the last run of the family, from the ledger only', async () => {
+      await record('ss')
+      const route = routeKind(await loadRoutingState(root), 'multi-file-feature', 'claude-code', { now: NOW, trial: false })
+      expect(route.candidate.model).toBe('sonnet')
+      expect(route.lastVersion).toBe('claude-sonnet-5-5')
+    })
+
+    it('follows the latest run: a newer version the host resolved to is the one named', async () => {
+      await record('ss')
+      await record('s', { model: 'claude-sonnet-5-6' } as Partial<RunInput>)
+      const route = routeKind(await loadRoutingState(root), 'multi-file-feature', 'claude-code', { now: NOW, trial: false })
+      expect(route.lastVersion).toBe('claude-sonnet-5-6')
+    })
+
+    it('says nothing of another family, nor of a tier that pins a version', async () => {
+      await record('ss', { taskKind: 'bug-fix', tier: 'fix' })
+      // The runs are Opus: a Sonnet route does not borrow their version
+      expect(routeKind(await loadRoutingState(root), 'multi-file-feature', 'claude-code', { now: NOW, trial: false })).not.toHaveProperty('lastVersion')
+      await manifest({ version: 4, agents: ['claude-code'], routing: { tiers: { build: { 'claude-code': { model: 'claude-sonnet-5-5', effort: 'xhigh' } } } } })
+      await record('ss')
+      expect(routeKind(await loadRoutingState(root), 'multi-file-feature', 'claude-code', { now: NOW, trial: false })).not.toHaveProperty('lastVersion')
+    })
+
+    it('says nothing for Codex, whose candidates are models', async () => {
+      await record('ss', { provider: 'codex', host: 'codex', model: 'gpt-6.1-sol', effort: 'medium' } as Partial<RunInput>)
+      expect(routeKind(await loadRoutingState(root), 'multi-file-feature', 'codex', { now: NOW, trial: false })).not.toHaveProperty('lastVersion')
+    })
+
+    it('does not count a run the host reported no version for: it names none', async () => {
+      await record('ss', { model: 'sonnet' } as Partial<RunInput>)
+      expect(routeKind(await loadRoutingState(root), 'multi-file-feature', 'claude-code', { now: NOW, trial: false })).not.toHaveProperty('lastVersion')
     })
   })
 

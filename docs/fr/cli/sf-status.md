@@ -137,9 +137,11 @@ devient `delegation: declined (local, <date>; shared team default: allowed)`, et
 Sur les mêmes projets, une ligne `routing:` (et un objet `routing` dans `--json`) indique où en est le routage dans ce clone (voir
 [`sf agents routing`](./sf-agents.md#delegations-mesurees-et-routage-ajuste)). Elle commence par la grille et ce que le projet y remplace :
 `grid v1, 2 overrides (multi-file-feature → plan; tier build for claude-code)` donne la version de la grille que ce CLI livre, puis une entrée par type que `modules.harness.routing` envoie vers un
-autre palier et une par palier auquel il donne d'autres candidats (`grid v1, 0 overrides` quand le projet garde le routage livré). `--json` les porte dans l'objet `routing` sous `gridVersion` et
-`overrides` (`{ kinds: [{ kind, tier }], tiers: [{ tier, providers }] }`), à côté de `tierAgents` ([plus bas](#agents-de-palier)). La ligne continue avec les déplacements que l'ajustement a faits et
-que personne n'a encore promus, pour qu'une session sache que la route qu'elle obtient n'est pas celle livrée, par exemple
+autre palier et une par palier auquel il donne d'autres candidats (`grid v1, 0 overrides` quand le projet garde le routage livré). Un palier qui nomme un identifiant de modèle complet pour un agent de
+code dont les candidats livrés nomment une famille (Claude Code : `haiku`, `sonnet`, `opus`) est **fixé** à cette version, pas à la dernière version de la famille, et la ligne le dit :
+`tier plan for claude-code (pinned to claude-opus-5-5)`. `--json` les porte dans l'objet `routing` sous `gridVersion` et `overrides`
+(`{ kinds: [{ kind, tier }], tiers: [{ tier, providers, pinned? }] }`, `pinned` valant `[{ provider, model }]`), à côté de `tierAgents` ([plus bas](#agents-de-palier)). La ligne continue avec les
+déplacements que l'ajustement a faits et que personne n'a encore promus, pour qu'une session sache que la route qu'elle obtient n'est pas celle livrée, par exemple
 `routing: grid v1, 0 overrides; 1 local automatic adjustment not promoted (multi-file-feature → fix for claude-code, escalate on 2026-10-20; sf agents routing report, promote or reset)`. Elle nomme un
 type que l'ajustement a examiné et ne peut pas déplacer (`terminal-ci (claude-code) held: top-of-ladder since 2026-10-20`) et compte ceux qui attendent seulement des preuves. Elle dit aussi, pour
 chaque agent de code déclaré, si les hooks qui enregistrent chaque délégation sont en place **et peuvent s'exécuter** : `claude-code capture enforced` seulement quand le hook est déclaré et que le CLI

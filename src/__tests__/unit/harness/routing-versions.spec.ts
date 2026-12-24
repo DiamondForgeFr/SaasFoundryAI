@@ -4,6 +4,7 @@ import {
   candidateId,
   currentOf,
   DECLARED_VERSIONS,
+  lastRunVersion,
   notBefore,
   runCandidateId,
   runEffort,
@@ -14,8 +15,9 @@ import {
 } from '../../../harness/routing-versions'
 
 import { T0 } from '../../helpers/ledger-runs'
+import { PINNED } from '../../helpers/pinned-grid'
 
-/** A grid whose Claude Code tiers name a family alias, injected as the project's own tiers: what the shipped grid will say once #1516 lands. */
+/** A grid whose Claude Code tiers name a family alias, injected as the project's own tiers: what the shipped grid says since #1516, spelled out. */
 const ALIASES: RoutingOverrides = {
   tiers: {
     light: { 'claude-code': { model: 'haiku', effort: 'medium' } },
@@ -80,11 +82,13 @@ describe('which version a statistic is about (#1517, FR-AEX-017)', () => {
 
     it('falls back to the model of its tier only when that tier pins one, as a run with no model always did', () => {
       const noModel = run({ model: null })
-      expect(runVersion(noModel, undefined)).toBe('claude-sonnet-5-5')
-      expect(runCandidateId(noModel, undefined)).toBe('claude-sonnet-5-5/xhigh')
-      // A tier that names a family says nothing about what ran
-      expect(runVersion(noModel, ALIASES)).toBeUndefined()
-      expect(runCandidateId(noModel, ALIASES)).toBeUndefined()
+      expect(runVersion(noModel, PINNED)).toBe('claude-sonnet-5-5')
+      expect(runCandidateId(noModel, PINNED)).toBe('claude-sonnet-5-5/xhigh')
+      // A tier that names a family says nothing about what ran, and the shipped grid names one for every Claude Code tier (#1516)
+      for (const shared of [undefined, ALIASES]) {
+        expect(runVersion(noModel, shared)).toBeUndefined()
+        expect(runCandidateId(noModel, shared)).toBeUndefined()
+      }
     })
 
     // A line written before the capture mapped cloud ids: read as the Anthropic id it names, it would fill the window of a candidate that never counted it
@@ -313,7 +317,7 @@ describe('which version a statistic is about (#1517, FR-AEX-017)', () => {
   describe('continuity: a tier that pinned a version and now names its family keeps its key (NFR-AEX-008)', () => {
     it('measures the alias under the key the pinned id had, from the runs that were recorded under the pinned id', () => {
       const history = Array.from({ length: 6 }, (_, index) => run({ model: 'claude-sonnet-5-5', minute: index }))
-      const pinned = versionResolverOf(history, undefined).candidateId('claude-code', { model: 'claude-sonnet-5-5', effort: 'xhigh' })
+      const pinned = versionResolverOf(history, PINNED).candidateId('claude-code', { model: 'claude-sonnet-5-5', effort: 'xhigh' })
       const alias = versionResolverOf(history, ALIASES).candidateId('claude-code', SONNET)
       expect(alias).toBe(pinned)
       for (const entry of history) expect(runCandidateId(entry, ALIASES)).toBe(alias)
@@ -355,6 +359,53 @@ describe('which version a statistic is about (#1517, FR-AEX-017)', () => {
     it('still takes a version for another version when a tier that pins one is given another: that is a new candidate, as it always was', () => {
       expect(sameLadderCandidate('claude-sonnet-5-5/xhigh', { model: 'claude-sonnet-5-6', effort: 'xhigh' })).toBe(false)
       expect(sameLadderCandidate('sonnet/xhigh', { model: 'claude-sonnet-5-5', effort: 'xhigh' })).toBe(false)
+    })
+  })
+
+  // #1516 AC-5: `sf agents route` says next to the alias which version its last run resolved to, from the clone's ledger alone
+  describe('the version the last run of a family resolved to (#1516)', () => {
+    it('is the version of the latest run of the family, whatever the tier or the effort it ran at', () => {
+      const all = [run({ model: 'claude-sonnet-5-5', minute: 1 }), run({ model: 'claude-sonnet-5-6', minute: 2, tier: 'edit', effort: 'high' })]
+      expect(lastRunVersion(all, undefined, 'claude-code', 'sonnet')).toBe('claude-sonnet-5-6')
+      expect(lastRunVersion([...all].reverse(), undefined, 'claude-code', 'sonnet')).toBe('claude-sonnet-5-6')
+    })
+
+    it('is not the version in use: it follows the last run, not the three that take a version over', () => {
+      const all = [...[1, 2, 3].map((minute) => run({ model: 'claude-sonnet-5-5', minute })), run({ model: 'claude-sonnet-5-6', minute: 4 })]
+      expect(versionResolverOf(all, ALIASES).currentVersion('claude-code', SONNET)).toBe('claude-sonnet-5-5')
+      expect(lastRunVersion(all, ALIASES, 'claude-code', 'sonnet')).toBe('claude-sonnet-5-6')
+    })
+
+    it('says nothing without a run of the family, and nothing of a run of another family', () => {
+      expect(lastRunVersion([], undefined, 'claude-code', 'sonnet')).toBeUndefined()
+      const opus = [run({ model: 'claude-opus-5-5', tier: 'fix', effort: 'medium', minute: 1 })]
+      expect(lastRunVersion(opus, undefined, 'claude-code', 'sonnet')).toBeUndefined()
+      expect(lastRunVersion(opus, undefined, 'claude-code', 'opus')).toBe('claude-opus-5-5')
+    })
+
+    it('puts a version nobody listed in the family of the tier it ran on, as the windows do', () => {
+      const all = [run({ model: 'claude-sonnet-9-9', minute: 1 })]
+      expect(lastRunVersion(all, undefined, 'claude-code', 'sonnet')).toBe('claude-sonnet-9-9')
+      expect(lastRunVersion(all, undefined, 'claude-code', 'opus')).toBeUndefined()
+    })
+
+    it.each([
+      ['a run whose host reported no version', { model: 'sonnet' }],
+      ['a run that carries the mark', { model: 'claude-sonnet-5-6', refs: [VERSION_UNKNOWN_REF] }],
+      ['a stored cloud id', { model: 'us.anthropic.claude-sonnet-5-6-v1:0' }],
+      ['a run recorded by hand', { host: 'manual' as const, model: 'claude-sonnet-5-6' }]
+    ])('does not name the version of %s', (_, spec) => {
+      const all = [run({ model: 'claude-sonnet-5-5', minute: 1 }), run({ ...spec, minute: 2 })]
+      expect(lastRunVersion(all, undefined, 'claude-code', 'sonnet')).toBe('claude-sonnet-5-5')
+    })
+
+    it('reads each coding agent apart', () => {
+      const all = [run({ model: 'gpt-6.1-sol', provider: 'codex', tier: 'build', minute: 1 })]
+      expect(lastRunVersion(all, undefined, 'claude-code', 'sonnet')).toBeUndefined()
+    })
+
+    it('counts a run no route attributed: it ran that version all the same', () => {
+      expect(lastRunVersion([run({ model: 'claude-sonnet-5-6', kind: null, minute: 1 })], undefined, 'claude-code', 'sonnet')).toBe('claude-sonnet-5-6')
     })
   })
 })

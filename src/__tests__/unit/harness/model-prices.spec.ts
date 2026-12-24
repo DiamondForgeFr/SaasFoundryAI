@@ -1,17 +1,30 @@
-import { costOfTokens, costOfUsage, getModelPriceCatalogue, modelPriceIssues, priceOverrideIssues, resolveModelPrice } from '../../../harness/model-prices'
+import { catalogueFamilies, costOfTokens, costOfUsage, getModelPriceCatalogue, modelPriceIssues, priceOverrideIssues, resolveModelPrice } from '../../../harness/model-prices'
 import { getRoutingGrid } from '../../../harness/routing-grid'
 
 const usage = (input: number, output: number, cacheRead = 0, cacheWrite = 0) => ({ input, output, cacheRead, cacheWrite })
 
 describe('model prices (#1035)', () => {
-  it('prices every Claude Code model the shipped grid routes to, with a dated source', () => {
+  // #1516: the shipped grid names a family for Claude Code, and the catalogue prices versions: every family the grid names has versions listed,
+  // each with a dated source. A run is priced once the host says which version answered (the version of a run no host named is not priced).
+  it('lists a priced version, with a dated source, for every Claude Code family the shipped grid routes to', () => {
     const grid = getRoutingGrid()
     const claudeModels = new Set(Object.values(grid.tiers).map((tier) => tier['claude-code'].model))
-    for (const model of claudeModels) {
-      const price = getModelPriceCatalogue().models[model]
-      expect(price).toBeDefined()
-      expect(price.url).toMatch(/^https:\/\//)
-      expect(price.date).toMatch(/^\d{4}-\d{2}-\d{2}$/)
+    expect([...claudeModels].sort()).toEqual(['haiku', 'opus', 'sonnet'])
+    for (const family of claudeModels) {
+      expect(catalogueFamilies()).toContain(family)
+      const versions = Object.entries(getModelPriceCatalogue().models).filter(([, price]) => price.family === family)
+      expect(versions.length).toBeGreaterThan(0)
+      for (const [, price] of versions) {
+        expect(price.url).toMatch(/^https:\/\//)
+        expect(price.date).toMatch(/^\d{4}-\d{2}-\d{2}$/)
+      }
+    }
+  })
+
+  it('does not price an alias: a family says no version, so a run that names no version has no cost until the host reports one', () => {
+    for (const alias of ['opus', 'sonnet', 'haiku']) {
+      expect(resolveModelPrice(alias)).toBeUndefined()
+      expect(costOfTokens(alias, usage(1_000_000, 1_000_000))).toBeNull()
     }
   })
 
