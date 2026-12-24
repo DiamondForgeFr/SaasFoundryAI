@@ -1,3 +1,4 @@
+import childProcess from 'child_process'
 import { mkdir, rm } from 'fs/promises'
 import { join } from 'path'
 import { tmpdir } from 'os'
@@ -43,11 +44,27 @@ describe('collectStatus', () => {
     expect(report.tools.find((t) => t.name === 'gh')).toBeUndefined()
   })
 
-  it('probes gh when --check-gh is requested', async () => {
-    const report = await collectStatus(tempDir, { checkGh: true })
-    const gh = report.tools.find((t) => t.name === 'gh')
-    expect(gh).toBeDefined()
-    expect(typeof gh?.available).toBe('boolean')
+  // A stand-in answers for gh, never the one of this computer (#1556); the other probes run for real.
+  it.each<[string, () => string, object]>([
+    ['installed', () => 'gh version 2.80.0 (2026-01-01)\nhttps://github.com/cli/cli/releases\n', { name: 'gh', available: true, version: 'gh version 2.80.0 (2026-01-01)' }],
+    [
+      'missing',
+      () => {
+        throw new Error('gh: command not found')
+      },
+      { name: 'gh', available: false }
+    ]
+  ])('probes gh when --check-gh is requested, and says it is %s', async (_, answer, expected) => {
+    const real = childProcess.execSync
+    const spy = jest
+      .spyOn(childProcess, 'execSync')
+      .mockImplementation(((command: string, options?: childProcess.ExecSyncOptions) => (command === 'gh --version' ? answer() : real(command, options))) as never)
+    try {
+      const report = await collectStatus(tempDir, { checkGh: true })
+      expect(report.tools.find((t) => t.name === 'gh')).toEqual(expected)
+    } finally {
+      spy.mockRestore()
+    }
   })
 
   it('reports git as unavailable for a non-git directory', async () => {

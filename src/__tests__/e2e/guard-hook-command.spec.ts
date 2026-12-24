@@ -1,4 +1,5 @@
 import { spawnSync } from '../helpers/bounded-child'
+import { hermeticPath } from '../helpers/hermetic-path'
 import { existsSync } from 'fs'
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'fs/promises'
 import { tmpdir } from 'os'
@@ -308,7 +309,7 @@ describe('the PreToolUse guard hook of .claude/settings.json, run through sh -c'
   })
 
   it('fails open, with an exit code of 0 and no output, when no CLI can be found', () => {
-    const result = hook(payload('SF_WORKFLOW_BYPASS_NATURE_GUARD=1 prog', empty), { CLAUDE_PROJECT_DIR: empty, PATH: '/usr/bin:/bin' }, empty)
+    const result = hook(payload('SF_WORKFLOW_BYPASS_NATURE_GUARD=1 prog', empty), { CLAUDE_PROJECT_DIR: empty, PATH: hermeticPath('/usr/bin:/bin') }, empty)
 
     expect(result.status).toBe(0)
     expect(result.stdout).toBe('')
@@ -323,7 +324,7 @@ describe('the PreToolUse guard hook of .claude/settings.json, run through sh -c'
       await mkdir(join(project, 'bin'))
       await writeFile(join(project, 'bin', 'saasfoundryai'), '#!/bin/sh\necho "error: unknown command \'guard\'" >&2\nexit 1\n', { mode: 0o755 })
 
-      const result = hook(payload('SF_WORKFLOW_BYPASS_NATURE_GUARD=1 prog', project), { CLAUDE_PROJECT_DIR: project, PATH: `${join(project, 'bin')}:/usr/bin:/bin` }, project)
+      const result = hook(payload('SF_WORKFLOW_BYPASS_NATURE_GUARD=1 prog', project), { CLAUDE_PROJECT_DIR: project, PATH: `${join(project, 'bin')}:${hermeticPath('/usr/bin:/bin')}` }, project)
 
       expect(result.status).toBe(0)
       expect(result.stdout).toBe('')

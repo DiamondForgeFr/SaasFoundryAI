@@ -1,5 +1,5 @@
 import { execFile } from 'child_process'
-import { existsSync, lstatSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from 'fs'
+import { existsSync, lstatSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import path from 'path'
 import { promisify } from 'util'
@@ -20,12 +20,16 @@ function files(dir: string): string[] {
 
 describe('skill check fixtures: the disposable projects of the replay', () => {
   let out: string
+  let bin: string
   let made: Record<string, { dir: string; removedEnvFiles: string[] }>
 
   beforeAll(async () => {
     out = mkdtempSync(path.join(tmpdir(), 'skill-check-fixtures-'))
+    // `sf new` asks gh which repository the project is in: a stand-in answers as gh does for a folder with no remote (#1556)
+    bin = mkdtempSync(path.join(tmpdir(), 'skill-check-bin-'))
+    writeFileSync(path.join(bin, 'gh'), '#!/bin/sh\necho "no git remotes found" >&2\nexit 1\n', { mode: 0o755 })
     const { stdout } = await execFileAsync(process.execPath, [RUN, 'fixtures', '--json', '--out', out, '--only', 'harness-solo,harness-srs,full-monorepo,poc-folder,dogfood'], {
-      env: { PATH: process.env.PATH, GH_TOKEN: TOKEN, GITHUB_TOKEN: TOKEN, SF_PROJECTS_TOKEN: TOKEN, NOTION_API_TOKEN: TOKEN },
+      env: { PATH: `${bin}${path.delimiter}${process.env.PATH ?? ''}`, GH_TOKEN: TOKEN, GITHUB_TOKEN: TOKEN, SF_PROJECTS_TOKEN: TOKEN, NOTION_API_TOKEN: TOKEN },
       maxBuffer: 64 * 1024 * 1024
     })
     made = JSON.parse(stdout)
@@ -33,6 +37,7 @@ describe('skill check fixtures: the disposable projects of the replay', () => {
 
   afterAll(() => {
     rmSync(out, { recursive: true, force: true })
+    rmSync(bin, { recursive: true, force: true })
   })
 
   it('generates each project with this checkout, in a folder of its own', () => {

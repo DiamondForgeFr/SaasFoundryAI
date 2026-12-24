@@ -17,6 +17,7 @@ import {
   type SystemLimit
 } from '../../../ci/machine/limits'
 import { spawnSync } from '../../helpers/bounded-child'
+import { hermeticPath } from '../../helpers/hermetic-path'
 
 // #1423 (FR-CIP-008, AC-1) — the limits of a Linux runner: the directives that the commitment of a lent machine gives the service of its runner, and the script that
 // the developer reads and runs with sudo to write them as a systemd drop-in. The rendering is pure (the same input is the same bytes, and the golden file is the
@@ -380,7 +381,7 @@ describeOnPosix.each(SHELLS)('the limits script, run under %s', (shell) => {
       cwd: runner,
       encoding: 'utf8',
       timeout: 30_000,
-      env: { PATH: `${bin}${delimiter}/usr/bin${delimiter}/bin`, FAKE_LOG: log, FAKE_UID: '0', FAKE_UNAME_S: 'Linux', ...extraEnv }
+      env: { PATH: `${bin}${delimiter}${hermeticPath('/usr/bin:/bin')}`, FAKE_LOG: log, FAKE_UID: '0', FAKE_UNAME_S: 'Linux', ...extraEnv }
     })
   }
 
@@ -531,7 +532,7 @@ describeOnPosix.each(SHELLS)('the limits script, run under %s', (shell) => {
         cwd: broken,
         encoding: 'utf8',
         timeout: 30_000,
-        env: { PATH: `${bin}${delimiter}/usr/bin${delimiter}/bin`, FAKE_LOG: log, FAKE_UID: '0', FAKE_UNAME_S: 'Linux' }
+        env: { PATH: `${bin}${delimiter}${hermeticPath('/usr/bin:/bin')}`, FAKE_LOG: log, FAKE_UID: '0', FAKE_UNAME_S: 'Linux' }
       })
       expect(result.status).toBe(1)
       expect(result.stderr).toContain('has a line break in its name: nothing was written')

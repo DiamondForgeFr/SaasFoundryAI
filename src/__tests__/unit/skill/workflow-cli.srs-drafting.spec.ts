@@ -114,9 +114,15 @@ echo "srs-cli: $*"
 
   // A ticket reaches AI testing with its work pushed (#1104): the sandbox is a checkout on the ticket branch, clean and on origin
   const repo = initPushedRepo(dir)
+  // The move also looks for the ticket's pull request: a gh that knows of none (#1556)
+  const binDir = path.join(dir, 'bin')
+  await mkdir(binDir)
+  writeFileSync(path.join(binDir, 'gh'), `#!/bin/bash\necho '[]'\n`)
+  chmodSync(path.join(binDir, 'gh'), 0o755)
   const env: NodeJS.ProcessEnv = {
     ...sandboxGitEnv(),
-    PWD: dir
+    PWD: dir,
+    PATH: `${binDir}${path.delimiter}${process.env.PATH ?? ''}`
   }
 
   return {

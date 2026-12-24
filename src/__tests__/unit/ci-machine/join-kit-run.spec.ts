@@ -6,6 +6,7 @@ import { delimiter, join } from 'node:path'
 import { KIT_TOKEN_VARIABLE, renderRunnerKit, type RunnerKitInput } from '../../../ci/machine/join-kit'
 import { RUNNER_RELEASE_ASSETS, type RunnerRelease } from '../../../ci/machine/runner-release'
 import { spawnSync } from '../../helpers/bounded-child'
+import { hermeticPath } from '../../helpers/hermetic-path'
 
 // #1420 (FR-CIP-006) — the kit is run for real, under a real shell, in a folder of its own: `uname`, `id` and `curl` are stand-ins first on the PATH (the system,
 // the user and the download), and the "runner" it unpacks is a script that records what it was given. Nothing reaches a network, no machine, no real runner and
@@ -165,7 +166,7 @@ describe.each(SHELLS)('the runner kit, run under %s (#1420)', (shell) => {
     writeFileSync(file, kit)
     const [system, hardware] = machine.uname ?? ['Linux', 'x86_64']
     const environment: NodeJS.ProcessEnv = {
-      PATH: `${bin}${delimiter}/usr/bin${delimiter}/bin`,
+      PATH: `${bin}${delimiter}${hermeticPath('/usr/bin:/bin')}`,
       HOME: home,
       TMPDIR: tmp,
       FAKE_LOG: log,

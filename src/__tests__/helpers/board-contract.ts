@@ -1,4 +1,5 @@
 import { execFileSync } from './bounded-child'
+import { hermeticPath } from './hermetic-path'
 import path from 'node:path'
 
 /**
@@ -25,7 +26,7 @@ export function githubContract(): BoardContract {
     const out = execFileSync('/bin/bash', [GITHUB_ADAPTER, 'capabilities', '--json'], {
       encoding: 'utf8',
       cwd: REPO_ROOT,
-      env: { ...process.env, PATH: '/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin' }
+      env: { ...process.env, PATH: hermeticPath('/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin') }
     })
     github = JSON.parse(out) as BoardContract
   }
