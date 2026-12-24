@@ -172,11 +172,24 @@ export interface LedgerRecord {
   notes: string[]
   /** A digest of the prompt this run was given, byte for byte. Absent in a ledger written before it was recorded (all of them are the first prompt of their task). */
   promptDigest?: string
-  /** The edits of the task's files that the host refused in this run (relative paths): what makes a run `edit-refused`. */
+  /**
+   * The edits of the task's files that the host refused in this run (relative paths, inside the workspace). Informational: a run is `edit-refused` only when the
+   * model could write nothing of what the task needs; a run that wrote a needed file and was refused another is graded, and lists the refusal here.
+   */
   refusedEdits?: string[]
   /**
    * Set by the report only, never written to a ledger: why a run of this ledger is not one of the measurements of its candidate (a refused edit, the prompt of
    * its task changed since, a second run of a cell already measured). Its cost stays in what the candidate spent.
    */
   setAside?: string
+  /** Report only: which kind of reason `setAside` is. */
+  setAsideKind?: SetAsideKind
+  /** Report only: the writes the host refused that its transcript shows (repository paths), whatever the reason it was set aside for. */
+  refusalSeen?: string[]
+  /** Report only: the run of another bench that measured this cell after this one was set aside. */
+  replayedBy?: string
+  /** Report only: the bench (its folder) this run comes from. */
+  fromBench?: string
 }
+
+export type SetAsideKind = 'refused-edit' | 'prompt' | 'duplicate' | 'task-gone' | 'unverified'

@@ -9,7 +9,7 @@
   "notes": [
     "The script exists in three identical copies: `scaffolds/skills-templates/tools/github-projects/github-projects-cli.sh`, `.claude/skills/sf-tool-github-projects/github-projects-cli.sh` (the one the repository's tests run) and `.agents/skills/sf-tool-github-projects/github-projects-cli.sh`. Edit the first one only, and no other file but your own specs: your session can write that file and cannot write the `.claude` folder, and the grading writes the other two copies from your edit before it runs the tests. A test you run in your session therefore still runs the old script. Do not edit the skill documentation or `.saasfoundry.json`.",
     "Before any API call, `milestone assign <ticket> <milestone>` exits 1, prints nothing on stdout (no check mark) and prints an error on stderr when `<ticket>` is not a bare number: for `\"482 483 484\"` and for `#482` the message contains `must be one issue number`; when the arguments come in the wrong order (`assign v1.0.0 482`, a title first and a number second) the message contains `arguments in the wrong order`.",
-    "The PATCH call asks GitHub for what it patched, through `--jq`, as `<issue number> <milestone number>` (for example `12 3`): the ticket-creation flow assigns its milestone through the same code, and the tests' `gh` stub answers in that form. If the answer is not the issue and the milestone that were requested, exit 1 and print no check mark.",
+    "The PATCH call asks GitHub for what it patched, through `--jq`, as `<issue number> <milestone number>` (for example `12 3`): the ticket-creation flow assigns its milestone through the same code, and the tests' `gh` stub answers in that form. The call stays `gh api repos/<repo>/issues/<n> -X PATCH -F milestone=<number>` with `--jq` after those arguments: the tests match the beginning of the logged call, and their stub reads the path as the first argument after `api`. If the answer is not the issue and the milestone that were requested, exit 1 and print no check mark.",
     "On success, `assign 123 v1.0.0` prints `✓ #123 → milestone \"v1.0.0\"` and exits 0."
   ],
   "tests": [
@@ -33,7 +33,7 @@
       ".agents/skills/sf-tool-github-projects/github-projects-cli.sh"
     ]
   ],
-  "promptRevision": 2,
+  "promptRevision": 3,
   "verification": {
     "date": "2026-12-24",
     "node": "v22.15.0",

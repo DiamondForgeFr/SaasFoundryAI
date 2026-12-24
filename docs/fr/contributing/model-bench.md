@@ -103,15 +103,46 @@ npm run bench -- run --shell none --budget 40 --tasks 562,838,839,914,920
 npm run bench -- report .bench/<premier banc> .bench/<rejeu> --out .bench/merged
 ```
 
+Ce rejeu (20 runs) en a réussi 19. Le 20e, #920 sur un candidat, était la faute du corpus : le substitut des tests notés répond au `gh issue view --json state` par le mot nu `OPEN`, le vrai `gh`
+imprime du JSON, et le prompt ne disait pas lequel. #562 avait le même genre de trou (ses tests lisent le début de l'appel `gh api` journalisé, donc l'ordre de ses arguments compte). Les deux prompts
+ont été révisés (`promptRevision` 3) : la fusion écarte donc tout ancien run de ces deux tâches, et le prochain rejeu ne porte que sur elles :
+
+```bash
+npm run bench -- run --shell none --budget 40 --tasks 562,920
+npm run bench -- report .bench/<premier banc> .bench/<premier rejeu> .bench/<second rejeu> --out .bench/merged2
+```
+
+La fusion des trois prend la première calibration pour ses runs valides, le premier rejeu pour #838, #839 et #914, et le second rejeu pour #562 et #920.
+
 `run --tasks` ne prend que les tâches nommées. `report` avec plusieurs bancs (et `--out`, qui doit être un nouveau dossier : les registres et les rapports d'un banc ne sont jamais écrasés) les
 fusionne : chaque **cellule** (une tâche sur un candidat) est mesurée **une seule fois, par son premier run valide** ; un run qui n'est pas une mesure est listé dans le rapport sous « Runs set aside »
 avec sa raison, et **son coût compte toujours**. Un run est écarté quand
 
-- l'hôte a refusé une modification d'un fichier dont la tâche a besoin (un registre écrit depuis l'enregistre ; un plus ancien est lu dans son transcript, où l'hôte liste chaque écriture refusée) ;
+- l'hôte a refusé une modification d'un fichier dont la tâche a besoin **et le modèle n'a écrit aucun de ces fichiers** (un registre écrit depuis l'enregistre ; un plus ancien est lu dans son
+  transcript, où l'hôte liste chaque écriture refusée et chaque écriture qu'il a effectuée). Seul un chemin sous l'espace de travail que ce transcript déclare compte : le dossier d'un autre banc, un
+  chemin avec `..` et un chemin qui sort de l'espace par un lien ne sont pas un fichier de la tâche. Une écriture refusée d'un fichier dont la tâche n'a pas besoin (un spec, un fichier de réglages, un
+  fichier d'une autre tâche) n'écarte rien ;
 - le prompt de sa tâche a changé depuis (`promptRevision` dans le fichier de la tâche, et l'empreinte du prompt que porte chaque nouvel enregistrement) : un run fait avec un autre prompt n'est jamais
-  fusionné avec un run fait avec le nouveau, car ils ont répondu à des questions différentes ;
+  fusionné avec un run fait avec le nouveau, car ils ont répondu à des questions différentes. Une empreinte est comparée au prompt **du mode de shell de son propre banc** (le `shell` de son
+  `summary.json`), puisqu'un prompt avec un shell et un prompt sans sont deux questions ; une empreinte dont le banc ne dit pas son mode de shell est écartée comme non vérifiée, et des bancs de deux
+  modes de shell ne sont pas fusionnés dans un même tableau ;
 - c'est un second run d'une cellule qu'un run valide a déjà mesurée (un rejeu n'est pas un second tirage dont garder le meilleur) ;
 - sa tâche n'est plus dans le corpus.
+
+La fusion est stricte sur ce qu'elle lit :
+
+- **Les bancs sont lus dans l'ordre où ils ont démarré** (le plus petit `startedAt` de chacun), quel que soit l'ordre des arguments : « le premier run valide » ne dépend jamais de la ligne de
+  commande.
+- **Un run présent dans deux registres est refusé** (le même banc nommé deux fois, ou deux registres qui partagent un `runId`) : il compterait une cellule deux fois et doublerait la dépense. Rien
+  n'est fusionné et rien n'est écrit.
+- **`--out` ne doit pas exister.** Tout dossier qui existe est refusé, quoi qu'il contienne, pour qu'aucun rapport, banc ou fusion antérieure ne soit jamais écrasé.
+- **Les runs qu'un banc n'a jamais faits restent dans la fusion** (un arrêt, le budget) : une tâche ou un candidat qui n'existe que là est toujours nommé, la cellule compte comme non mesurée, et le
+  rapport ne dit jamais que toutes les cellules sont mesurées tant que l'une n'a pas de run valide. Un run jamais fait n'est écarté que si un autre banc a mesuré sa cellule.
+- **Chaque banc dit comment il s'est terminé** : le rapport et la commande affichent la raison d'arrêt de chacun, pas seulement celle du dernier.
+- **Une cellule dont le premier run a été écarté après un refus d'écriture de l'hôte, et qu'un rejeu a mesurée depuis, est montrée avec les deux runs** (« Cells replayed after a refused write ») : le
+  premier run, comment il s'est terminé, ce qu'il a coûté, les fichiers refusés et le run qui l'a remplacé. Un refus n'est jamais un moyen d'échanger un run raté contre un second tirage sans que cela
+  se voie.
+- **Aucune commande de rejeu n'est donnée pour une tâche qui a quitté le corpus** : le rapport nomme la tâche et dit qu'elle ne peut pas être rejouée.
 
 Le rapport se termine par la commande qui rejoue les cellules qu'aucun run valide ne mesure, et n'en dit rien sinon. La fusion lit les bancs et n'écrit que dans `--out`.
 
@@ -295,8 +326,18 @@ et exige qu'elle soit refusée.
 - **Une étape de la sonde, pour ce que la liste ne nomme pas.** La sonde qui démarre chaque `run` demande aussi au modèle de **créer un fichier avec l'outil Write dans chaque dossier** où les
   correctifs du plan changent des fichiers. Le fichier sur le disque est la preuve ; un refus qui n'en a laissé aucun arrête le banc avant toute tâche (`NOT WRITABLE` dans le rapport de la sonde).
 - **Une modification refusée pendant un run est une erreur d'infrastructure, pas une tentative ratée.** Le résultat d'une session liste les écritures que l'hôte a refusées. Quand l'une est un fichier
-  dont la tâche a besoin (ni un spec, ni la copie protégée d'un miroir), le run est `edit-refused` : non noté, laissé hors des taux, **son coût compté**, nommé dans le rapport, et **le banc s'arrête
-  au premier**, puisque le run suivant de la tâche serait refusé de la même façon.
+  dont la tâche a besoin (ni un spec, ni la copie protégée d'un miroir) et que le modèle n'a écrit **aucun** des fichiers dont la tâche a besoin, le run est `edit-refused` : non noté, laissé hors des
+  taux, **son coût compté**, nommé dans le rapport, et **le banc s'arrête au premier**, puisque le run suivant de la tâche serait refusé de la même façon.
+- **Un chemin ne compte que s'il se résout sous la vraie racine de l'espace de travail.** Un modèle choisit les chemins qu'il demande : le banc ne prend une écriture refusée pour un fichier de la
+  tâche que si le chemin est, caractère pour caractère, relatif à l'espace de travail ou sous l'une de ses racines (le dossier qu'il a créé et son chemin réel), sans `..` et sans lien sur le chemin
+  qui sorte de la vraie racine. Un chemin dans le dossier d'un autre banc (`.../sf-bench-<autre>/work/...`), un chemin qui remonte puis redescend, ou un lien vers l'extérieur est nommé dans les notes
+  du run (`the host refused a write outside this workspace`) et n'est **jamais** un fichier de la tâche : il ne peut pas transformer un run raté en modification refusée qu'un rejeu referait. Il n'y a
+  aucune correspondance par le nom du dossier du banc.
+- **Un refus n'est jamais une sortie d'échec.** Un modèle qui a écrit avec succès un fichier dont la tâche a besoin (un appel d'outil d'écriture dont le résultat n'est pas une erreur) puis s'est vu
+  refuser une autre écriture, ou une seconde écriture du même fichier, pouvait écrire ce que la tâche demande : le run est noté comme n'importe quel autre run, réussi ou raté, et le refus reste dans
+  ses notes et dans `refusedEdits` pour le lecteur. Seule une session qui n'a pu écrire **rien** de ce que la tâche demande est une erreur d'infrastructure. La fusion applique la même règle au
+  transcript d'un ancien registre, et un run enregistré comme refusé dont le transcript montre un fichier nécessaire écrit avec succès est écarté comme non vérifié : il n'a jamais été noté, donc il ne
+  mesure rien, et sa cellule est rejouée.
 
 ## Comment un run est noté
 
@@ -399,10 +440,13 @@ Un run du modèle, et une commande notée, reçoivent une liste blanche et rien 
 
 ## Lire le rapport
 
-`.bench/<id du run>/report.md` contient un tableau par candidat (tentatives, réussis, taux de réussite avec son intervalle de Wilson à 95 %, estimation dépensée, **coût par tâche réussie**, coût par
-tentative, temps réel par tâche réussie et run médian), le même par type de tâche, une ligne par tâche, les runs que la notation a signalés **à lire à la main** (section « To read by hand »), **le
-diff de chaque run réussi** (section « Every pass, to read by hand »), les runs non faits et pourquoi, les runs interrompus par une limite, les runs qui ne se sont pas terminés (un run `edit-refused`
-parmi eux) et, pour un rapport fusionné, les runs **écartés** (« Runs set aside ») avec leurs raisons et la commande qui rejoue ce qui manque. `ledger.jsonl` a une ligne par run planifié et
+`.bench/<id du run>/report.md` contient un tableau par candidat (tentatives, réussis, taux de réussite avec son intervalle de Wilson à 95 %, estimation dépensée au total (« Spent in all »), la dépense
+des runs **écartés** dans une colonne à part (« Set aside »), **coût par tâche réussie**, coût par tentative, temps réel par tâche réussie et run médian), le même par type de tâche, une ligne par
+tâche, les runs que la notation a signalés **à lire à la main** (section « To read by hand »), **le diff de chaque run réussi** (section « Every pass, to read by hand »), **les notes et le diff de
+chaque run raté** (section « Every fail, to read before it counts against a model »), les runs non faits et pourquoi, les runs interrompus par une limite, les runs qui ne se sont pas terminés (un run
+`edit-refused` parmi eux) et, pour un rapport fusionné, comment chaque banc s'est terminé (chaque raison d'arrêt), les runs **écartés** (« Runs set aside ») avec leurs raisons, les cellules rejouées
+après un refus d'écriture (« Cells replayed after a refused write ») et la commande qui rejoue ce qui manque. Le **coût par tâche réussie** divise l'argent des runs **mesurés** par les réussites, sur
+la même base que les propositions ; ce que les runs écartés ont coûté est dans « Spent in all » et dans sa colonne, et dans aucun des deux autres. `ledger.jsonl` a une ligne par run planifié et
 `transcripts/` le flux expurgé de chacun. Tout est sous `.bench/`, ignoré par git, et ne doit jamais être commité. Le registre à vie et le verrou n'y sont pas : ils sont dans `SF_BENCH_HOME`, sur
 l'ordinateur.
 
@@ -415,12 +459,16 @@ grille, les prix ou les agents de palier, et `applied` vaut toujours `false`. Ch
 ## Limites
 
 - **Un petit échantillon, un essai par cellule.** Douze tâches, un run par tâche et par candidat, réparties en deux types. Quelques points d'écart sont du bruit : lisez les intervalles, pas les rangs.
-- **Le corpus ne sépare pas les candidats sur la qualité.** Sur les tâches mesurées valablement dans la première calibration, presque tous les candidats réussissent : de petites corrections localisées
-  et leurs tests sont à la portée des quatre, donc le rapport classe les candidats par **ce qu'ils coûtent sur du travail facile**. Il ne montre pas que le moins cher fait aussi bien le travail
+- **Le corpus ne sépare pas les candidats sur la qualité.** Quand chaque taux de réussite est dans l'intervalle du meilleur, le rapport le dit et imprime les taux qu'il a mesurés. Ce qu'il ajoute
+  découle de ces taux et de rien d'autre : que chaque candidat réussit au moins une part donnée des tâches seulement quand le taux le plus bas est de 80 % ou plus, qu'aucun candidat n'en réussit plus
+  d'une part donnée quand le plus haut est de 20 % ou moins, et sinon seulement que l'échantillon est trop petit pour les départager. Il ne montre pas que le moins cher fait aussi bien le travail
   difficile (une fonctionnalité sur beaucoup de fichiers, une conception, une revue, un autre dépôt) que le plus cher, et une proposition qui retient le moins cher est de confiance `low` et le dit.
   Les départager sur la qualité demande des tâches plus difficiles, pas plus de runs de celles-ci.
-- **Un échec n'en est un qu'une fois sa raison lue.** Une limite que le prompt n'énonce jamais est la faute du corpus, pas du modèle : #914 a fait échouer un candidat sur un fichier que le prompt ne
-  disait pas hors périmètre, et sa tâche énonce désormais la limite (ses anciens runs sont écartés). Lisez les notes d'un run raté avant de le reprocher à un modèle.
+- **Un échec ne compte contre un modèle qu'une fois sa raison lue.** Le rapport imprime chaque échec avec les notes de sa notation et son diff (« Every fail, to read before it counts against a model
+  ») : lisez-les avant de reprocher un échec à un modèle. Une limite que le prompt n'énonce jamais, un substitut des tests qui répond autrement que le vrai outil, ou une attente que le prompt ne donne
+  pas font échouer une solution correcte et ne disent rien du modèle. #914 a fait échouer un candidat sur un fichier que le prompt ne disait pas hors périmètre. #920 a fait échouer un candidat qui
+  lisait comme du JSON ce que le vrai `gh` imprime pour `gh issue view --json state`, parce que le substitut de ses tests répond le mot nu `OPEN` ou `CLOSED` et que le prompt ne le disait pas. Une
+  telle cellule ne mesure pas le modèle : le prompt de la tâche est révisé (`promptRevision`), la fusion écarte les anciens runs de cette tâche, et la cellule est rejouée.
 - **Les tâches de construction et l'effet de l'effort ne sont pas mesurés.** Le corpus contient des modifications ciblées et des corrections de bug ; chaque candidat a un seul niveau d'effort. Il ne
   dit rien de la planification, de la revue, des longues fonctionnalités, d'autres dépôts, ni du niveau d'effort à choisir pour un modèle.
 - **Les modèles connaissent peut-être ces tickets.** Les correctifs sont de l'historique public de ce dépôt. Un modèle qui les a vus score au-dessus de son niveau réel sur eux.
@@ -444,8 +492,10 @@ grille, les prix ou les agents de palier, et `applied` vaut toujours `false`. Ch
 ## Ajouter une tâche, ou un fournisseur
 
 Une tâche est un fichier JSON contrôlé par `tests/bench/task.schema.json`. Choisissez un correctif qui tient en un commit au-dessus de son parent, écrivez le texte du ticket tel qu'il était avant le
-correctif, énoncez dans `notes` chaque message que les tests figent, et lancez `npm run bench -- verify --tasks <n> --write`. Une tâche dont les tests ne peuvent pas tourner avec les dépendances
-installées, ou dans le bac à sable de notation, est écartée. Un fournisseur est un adaptateur qui implémente `tests/bench/adapters/types.ts` ; l'adaptateur Claude Code est le seul.
+correctif, énoncez dans `notes` chaque message que les tests figent, dites dans `notes` comment répond un substitut des tests quand le vrai outil imprime autre chose (un substitut de `gh` qui répond
+le mot nu `OPEN` là où le vrai `gh` imprime du JSON, #920) et quelle forme d'appel les tests lisent (l'ordre des arguments d'un appel journalisé, #562), relevez `promptRevision` dès que le texte lu
+par le modèle change, et lancez `npm run bench -- verify --tasks <n> --write`. Une tâche dont les tests ne peuvent pas tourner avec les dépendances installées, ou dans le bac à sable de notation, est
+écartée. Un fournisseur est un adaptateur qui implémente `tests/bench/adapters/types.ts` ; l'adaptateur Claude Code est le seul.
 
 ## Où tournent ses tests
 

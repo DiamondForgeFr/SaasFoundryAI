@@ -66,6 +66,16 @@ describe('the replay corpus', () => {
     expect(corpus.filter((task) => task.pinned.length === 0).map((task) => task.ticket)).toEqual([882])
   })
 
+  // The replay of 2026-12-24 failed #920 on a model that read `gh issue view --json state` as the JSON the real `gh` prints: the stand-in of the hidden spec prints a bare word, and the prompt never said so. That failure was the corpus's, not the model's.
+  it('says in the prompt of #920 that the stand-in answers a bare word, and in the prompt of #562 which call its stand-ins read', () => {
+    const view = renderPrompt(corpus.find((entry) => entry.ticket === 920) as BenchTask)
+    expect(view).toContain('`gh issue view <n> --json state --jq .state`')
+    expect(view).toContain('bare word `OPEN` or `CLOSED`')
+    expect(view).toContain('never a JSON object')
+    const patch = renderPrompt(corpus.find((entry) => entry.ticket === 562) as BenchTask)
+    expect(patch).toContain('`gh api repos/<repo>/issues/<n> -X PATCH -F milestone=<number>` with `--jq` after those arguments')
+  })
+
   it.each(CORPUS_TICKETS)('shows the model nothing of the fix in the prompt of #%i', (ticket) => {
     const task = corpus.find((entry) => entry.ticket === ticket) as BenchTask
     const prompt = renderPrompt(task)

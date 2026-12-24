@@ -94,11 +94,35 @@ export async function filesChangedByFix(repoRoot: string, task: Pick<BenchTask, 
 
 const isSpec = (path: string): boolean => path.startsWith('src/__tests__/')
 
+/** A path as the repository names a file: relative, with no `..` and no NUL. A model chooses the paths it asks for; this is what none of its tricks is. */
+const isPlainRelative = (path: string): boolean => path !== '' && !path.startsWith('/') && !path.split('/').includes('..') && !path.includes('\0')
+
 /**
- * Whether a refused write is one the task needs: a file of its scope that is not a spec of the model's own. A mirror is not one: the grading writes the
- * mirrors, so a model that asks for a protected copy and is refused has lost nothing as long as it edits the file of the scope.
+ * Whether a refused write is one the task needs: a file of its scope that is not a spec of the model's own, and a plain relative path of the workspace (no
+ * `..`, nothing absolute: the callers resolve a path against the real root first, and what does not resolve there is never a file of the task). A mirror is
+ * not one: the grading writes the mirrors, so a model that asks for a protected copy and is refused has lost nothing as long as it edits the file of the scope.
  */
-export const needsPath = (task: Pick<BenchTask, 'inScope'>, path: string): boolean => !isSpec(path) && task.inScope.some((glob) => globToRegExp(glob).test(path))
+export const needsPath = (task: Pick<BenchTask, 'inScope'>, path: string): boolean => isPlainRelative(path) && !isSpec(path) && task.inScope.some((glob) => globToRegExp(glob).test(path))
+
+export interface RefusalVerdict {
+  /** The files the task needs whose write the host refused. */
+  refused: string[]
+  /** The files the task needs that the session wrote with success. */
+  edited: string[]
+  /**
+   * The run measured the session and not the model: the host refused a file the task needs and the model wrote none of them. The safe rule for the other case,
+   * a model that wrote a needed file and was refused another, is that it is graded as any run: the session could write what the task needs, so the run cannot be
+   * told from a failed attempt that asks the host for something, and an infrastructure error must never be a way out of a failure. The refusal stays in the
+   * notes and the ledger, for the reader.
+   */
+  lost: boolean
+}
+
+export function refusalVerdict(task: Pick<BenchTask, 'inScope'>, session: { denied: readonly string[]; written: readonly string[] }): RefusalVerdict {
+  const refused = [...new Set(session.denied.filter((path) => needsPath(task, path)))].sort()
+  const edited = [...new Set(session.written.filter((path) => needsPath(task, path)))].sort()
+  return { refused, edited, lost: refused.length > 0 && edited.length === 0 }
+}
 
 /**
  * The files of a fix that the model has to write: the ones the fix changed and the scope allows, a spec of the fix apart (the graded ones are copied from

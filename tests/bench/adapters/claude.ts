@@ -14,14 +14,14 @@ import type { ModelUsageRow, PreflightReport, ProviderAdapter, ProviderRunOutcom
 import {
   checkInit,
   compareVersions,
-  deniedWritesOf,
   isHookEvent,
   isInit,
   isResult,
-  relativeToWorkspace,
   splitModels,
+  staysUnderRoot,
   StreamReader,
   summariseResult,
+  writesOfTranscript,
   type InitExpectation,
   type StreamMessage
 } from './claude-stream'
@@ -507,10 +507,14 @@ export function createClaudeAdapter(options: ClaudeAdapterOptions = {}): Provide
     if (!redacted.clean) notes.push('the transcript was not written: a token-shaped string survived the redaction')
     const summary = result ? summariseResult(result) : undefined
     const split = summary ? splitModels(summary.usage, request.candidate.model) : undefined
-    const workspaceRoots = [...new Set([request.cwd, existsSync(request.cwd) ? realpathSync(request.cwd) : request.cwd])]
-    const deniedWrites = result ? [...new Set(deniedWritesOf(result).map((write) => relativeToWorkspace(write.path, workspaceRoots)))].sort() : []
+    // The roots are the folder the bench made and its real path; a path counts only under one of them, with no `..` and no link that leads out of the real one.
+    const realRoot = existsSync(request.cwd) ? realpathSync(request.cwd) : request.cwd
+    const workspaceRoots = [...new Set([request.cwd, realRoot])]
+    const writes = writesOfTranscript(raw, { roots: workspaceRoots, confine: (relative) => staysUnderRoot(realRoot, relative) })
     const base = {
-      deniedWrites,
+      deniedWrites: writes.denied,
+      writtenFiles: writes.written,
+      deniedOutside: writes.outside,
       totalCostUsd: summary?.totalCostUsd ?? null,
       answeredModels: split?.answering ? [split.answering] : [],
       helperModels: split?.helpers ?? [],
@@ -527,6 +531,7 @@ export function createClaudeAdapter(options: ClaudeAdapterOptions = {}): Provide
     }
     if (reader.malformedLines > 0) notes.push(`${reader.malformedLines} line(s) of the stream were not JSON`)
     if (summary && summary.permissionDenials > 0) notes.push(`${summary.permissionDenials} tool call(s) were denied by the permission rules`)
+    if (writes.outside.length > 0) notes.push(`the host refused a write outside this workspace (${writes.outside.join(', ')}): not a file of the task, never an infrastructure error`)
     if (request.signal?.aborted) return { ...base, status: 'error', reason: 'the bench was interrupted while this run was live', aborted: true, chargeAtCap: true }
     if (isolation.length > 0) return { ...base, status: 'isolation-failed', reason: isolation.join('; '), chargeAtCap: hookRan }
     if (initRead && init) return { ...base, status: 'init-read', init: { ...init }, initProblems, reason: initProblems.length > 0 ? initProblems.join('; ') : undefined, chargeAtCap: hookRan }

@@ -67,8 +67,15 @@ export interface ProviderRunOutcome {
   chargeAtCap?: boolean
   /** The run was ended because the bench itself was interrupted. */
   aborted?: boolean
-  /** The files whose write (Edit, Write...) the host refused in this session, as repository paths. The runner decides which of them the task needs. */
+  /**
+   * The files of the workspace whose write (Edit, Write...) the host refused in this session, as repository paths. A path counts only when it is under the
+   * real root of the workspace, with no `..` and no link that leads out; the others are in `deniedOutside`. The runner decides which of them the task needs.
+   */
   deniedWrites?: string[]
+  /** The files of the workspace the session wrote with success (a write tool call whose result is not an error). */
+  writtenFiles?: string[]
+  /** Paths the host refused that are not paths of the workspace (another folder, a `..`): never a file of the task. */
+  deniedOutside?: string[]
   usage: Record<string, ModelUsageRow>
   wallClockMs: number
   apiDurationMs: number | null

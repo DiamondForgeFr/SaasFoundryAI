@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -29,7 +29,9 @@ import {
   refusePlugin,
   relativeToWorkspace,
   StreamReader,
-  summariseResult
+  staysUnderRoot,
+  summariseResult,
+  writesOfTranscript
 } from '../../../../tests/bench/adapters/claude-stream'
 import type { ProviderRunRequest } from '../../../../tests/bench/adapters/types'
 import type { Candidate } from '../../../../tests/bench/types'
@@ -353,21 +355,76 @@ describe('the writes the host refused', () => {
     expect(deniedWritesOf({ type: 'result' })).toEqual([])
   })
 
-  it("makes a path the repository's: from the workspace as the host spells it, or from a bench of another day", () => {
+  it("makes a path the repository's only when it is under the workspace the host reports: relative to it, or below one of its roots", () => {
     expect(relativeToWorkspace('/real/run/work/src/index.ts', ['/real/run/work'])).toBe('src/index.ts')
-    expect(relativeToWorkspace('/private/tmp/x/sf-bench-ab12/work/.claude/skills/a.sh', [])).toBe('.claude/skills/a.sh')
     expect(relativeToWorkspace('./src/index.ts', [])).toBe('src/index.ts')
     expect(relativeToWorkspace('src/index.ts', ['/real/run/work'])).toBe('src/index.ts')
   })
 
-  it('reads them from a recorded transcript, which is how the report reads a ledger that did not list them', () => {
+  // The model chooses the paths it asks for. Anything that is not, character for character, a path of THIS workspace is no file of the task: no regex fallback
+  // on the name of another bench's folder, no `..` that a person would resolve into the workspace.
+  it('does not take for a file of the workspace the folder of another bench, a `..`, a path outside the roots, or the root itself', () => {
+    const roots = ['/real/run/work']
+    expect(relativeToWorkspace('/private/tmp/x/sf-bench-ab12/work/src/config-engine/a.ts', roots)).toBeNull()
+    expect(relativeToWorkspace('/private/tmp/x/sf-bench-ab12/work/.claude/skills/a.sh', [])).toBeNull()
+    expect(relativeToWorkspace('src/config-engine/../../../../../etc/x', roots)).toBeNull()
+    expect(relativeToWorkspace('/real/run/work/src/../../elsewhere/x', roots)).toBeNull()
+    expect(relativeToWorkspace('/real/run/work-other/src/a.ts', roots)).toBeNull()
+    expect(relativeToWorkspace('/real/run/work', roots)).toBeNull()
+    expect(relativeToWorkspace('', roots)).toBeNull()
+  })
+
+  it('follows a link: a path that is inside lexically but leads out of the real root is not a file of the workspace', () => {
+    const base = realpathSync(mkdtempSync(join(tmpdir(), 'sf-bench-link-')))
+    try {
+      mkdirSync(join(base, 'work', 'src'), { recursive: true })
+      mkdirSync(join(base, 'elsewhere'))
+      symlinkSync(join(base, 'elsewhere'), join(base, 'work', 'linked'))
+      const real = join(base, 'work')
+      expect(staysUnderRoot(real, 'src/new-file.ts')).toBe(true)
+      expect(staysUnderRoot(real, 'src/deeper/new-file.ts')).toBe(true)
+      expect(staysUnderRoot(real, 'linked/file.ts')).toBe(false)
+      expect(staysUnderRoot(real, 'linked')).toBe(false)
+    } finally {
+      rmSync(base, { recursive: true, force: true })
+    }
+  })
+
+  it('reads them from a recorded transcript, which is how the report reads a ledger that did not list them: against the workspace that transcript reports', () => {
     const transcript = [
-      JSON.stringify({ type: 'system', subtype: 'init' }),
+      JSON.stringify({ type: 'system', subtype: 'init', cwd: '/tmp/a/sf-bench-0001/work' }),
       'not json at all',
       JSON.stringify(result({ tool_name: 'Edit', file_path: '/tmp/a/sf-bench-0001/work/.claude/skills/x.sh' }, { tool_name: 'Edit', file_path: '/tmp/a/sf-bench-0001/work/.claude/skills/x.sh' }))
     ].join('\n')
     expect(deniedWritesOfTranscript(transcript)).toEqual(['.claude/skills/x.sh'])
     expect(deniedWritesOfTranscript('')).toEqual([])
+    // The same denial in a transcript that reports no workspace, or another one, names a file of no workspace here.
+    const elsewhere = [
+      JSON.stringify({ type: 'system', subtype: 'init', cwd: '/tmp/b/sf-bench-0002/work' }),
+      JSON.stringify(result({ tool_name: 'Edit', file_path: '/tmp/a/sf-bench-0001/work/src/x.ts' }))
+    ].join('\n')
+    expect(deniedWritesOfTranscript(elsewhere)).toEqual([])
+    expect(writesOfTranscript(elsewhere).outside).toEqual(['/tmp/a/sf-bench-0001/work/src/x.ts'])
+  })
+
+  it('tells what the session wrote with success from what the host refused: a write tool call whose result is not an error', () => {
+    const call = (id: string, tool: string, file: string) => ({ type: 'assistant', message: { content: [{ type: 'tool_use', id, name: tool, input: { file_path: file } }] } })
+    const answer = (id: string, isError: boolean) => ({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id, content: 'x', ...(isError ? { is_error: true } : {}) }] } })
+    const transcript = [
+      { type: 'system', subtype: 'init', cwd: '/w' },
+      call('a', 'Edit', '/w/src/done.ts'),
+      answer('a', false),
+      call('b', 'Write', '/w/src/refused.ts'),
+      answer('b', true),
+      call('c', 'Read', '/w/src/read.ts'),
+      answer('c', false),
+      call('d', 'Edit', '/elsewhere/src/x.ts'),
+      answer('d', false),
+      result({ tool_name: 'Write', file_path: '/w/src/refused.ts' })
+    ]
+      .map((line) => JSON.stringify(line))
+      .join('\n')
+    expect(writesOfTranscript(transcript)).toEqual({ denied: ['src/refused.ts'], written: ['src/done.ts'], outside: [] })
   })
 })
 
@@ -463,6 +520,29 @@ describe('the Claude Code adapter against a stub binary', () => {
   it('lists no refused write for a session the host let write', async () => {
     const { adapter } = adapterFor({})
     expect((await adapter.run(request())).deniedWrites ?? []).toEqual([])
+  })
+
+  // A model chooses the paths it asks for: only a path under the real root of ITS workspace is a file of the task. The rest is named apart, never counted.
+  it('counts a refused write only when it is under the real root of the workspace: not the folder of another bench, not a `..`, not a link out', async () => {
+    const { adapter } = adapterFor({
+      denials: [
+        { tool: 'Edit', path: '{cwd}/src/config-engine/inside.ts' },
+        { tool: 'Edit', path: '/somewhere/sf-bench-other/work/src/config-engine/other.ts', raw: true },
+        { tool: 'Edit', path: 'src/config-engine/../../../../../etc/x', raw: true },
+        { tool: 'Edit', path: '{cwd}/src/../../elsewhere/x.ts', raw: true },
+        { tool: 'Edit', path: '{cwd}/linked/leaves.ts' }
+      ],
+      writes: [{ tool: 'Write', path: 'src/written.ts' }]
+    })
+    const outsideRequest = request()
+    mkdirSync(join(root, 'elsewhere'), { recursive: true })
+    symlinkSync(join(root, 'elsewhere'), join(outsideRequest.cwd, 'linked'))
+    const outcome = await adapter.run(outsideRequest)
+    expect(outcome.deniedWrites).toEqual(['src/config-engine/inside.ts'])
+    expect(outcome.writtenFiles).toEqual(['src/written.ts'])
+    expect(outcome.deniedOutside).toEqual(expect.arrayContaining(['/somewhere/sf-bench-other/work/src/config-engine/other.ts', 'src/config-engine/../../../../../etc/x']))
+    expect(outcome.deniedOutside).toHaveLength(4)
+    expect(outcome.notes.join('\n')).toContain('the host refused a write outside this workspace')
   })
 
   it('reads the cost, the answering model and the turns from the result', async () => {

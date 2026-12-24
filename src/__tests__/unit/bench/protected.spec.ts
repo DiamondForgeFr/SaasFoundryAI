@@ -66,13 +66,15 @@ describe('the paths the host refuses to write', () => {
   it('has the skill tasks edit the template copy, and leaves the protected copies to the grading', () => {
     const skills = loadCorpus().filter((task) => [562, 838, 839, 920].includes(task.ticket))
     expect(skills).toHaveLength(4)
+    // #562 and #920 were revised a third time, to say what the stand-ins of their tests answer (corpus.spec.ts).
+    const revisions: Record<number, number> = { 562: 3, 838: 2, 839: 2, 920: 3 }
     for (const task of skills) {
       expect(task.inScope).toHaveLength(1)
       expect(task.inScope[0]).toMatch(/^scaffolds\/skills-templates\//)
       // The group of mirrors holds the three copies, the template first, and the grading writes the two others from the model's edit.
       expect(task.mirrors[0][0]).toBe(task.inScope[0])
       expect(task.mirrors[0].filter((path) => protectedReason(path) !== null)).toHaveLength(1)
-      expect(task.promptRevision).toBe(2)
+      expect(task.promptRevision).toBe(revisions[task.ticket])
       // The prompt says so, without naming a fix: where to edit, and that the other copies are written by the grading.
       expect(task.notes[0]).toContain(`Edit the first one only`)
       expect(task.notes[0]).toContain('cannot write the `.claude` folder')
