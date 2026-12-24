@@ -2193,7 +2193,9 @@ FIND_TICKETS_PAGE_JQ="${FIND_TICKETS_LOGIN_JQ}"'
 # between two pages, though the list says it reached its end. A cursor holds its place, and the issues of GraphQL are never pull requests, which a repository
 # holds by the thousand and which the pages of the REST list count. The nodes are put in the shape of an issue of the REST list, which the jq above reads.
 FIND_TICKETS_OPEN_QUERY='query($owner: String!, $name: String!, $after: String, $since: DateTime) { repository(owner: $owner, name: $name) { issues(states: OPEN, first: 100, after: $after, orderBy: {field: CREATED_AT, direction: DESC}, filterBy: {since: $since}) { pageInfo { hasNextPage endCursor } nodes { number state stateReason title body authorAssociation author { login __typename } createdAt updatedAt } } } }'
-FIND_TICKETS_OPEN_JQ='[ .data.repository.issues.nodes[] | select(. != null) | {
+# A GraphQL answer that holds `errors`, or whose list says nothing about a next page, is no answer, even with exit 0: a part of the list would read as all of it.
+FIND_TICKETS_OPEN_JQ='if type != "object" or has("errors") or (.data.repository.issues.pageInfo.hasNextPage | type) != "boolean" then error("not an answer") else . end
+  | [ .data.repository.issues.nodes[] | select(. != null) | {
     number: .number, state: .state, state_reason: .stateReason, title: .title, body: .body, author_association: .authorAssociation,
     user: { login: (if (.author // null) == null then null else ((.author.login // "") + (if .author.__typename == "Bot" then "[bot]" else "" end)) end) },
     created_at: .createdAt, updated_at: .updatedAt } ]'
@@ -2213,7 +2215,7 @@ FIND_TICKETS_TMP=""
 # The account is not asked for: the command names none. The first save of a ticket is recorded twice, the second entry holding the body it replaced and the time
 # the ticket was created. A failed call, or an answer that holds none of this, is `null`.
 FIND_TICKETS_EDITS_QUERY='query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { issue(number: $number) { userContentEdits(first: 20) { nodes { createdAt editedAt diff } } } } }'
-FIND_TICKETS_EDITS_JQ='(.data.repository.issue.userContentEdits.nodes // null)
+FIND_TICKETS_EDITS_JQ='(if type != "object" or has("errors") then null else (.data.repository.issue.userContentEdits.nodes // null) end)
   | if . == null then null else [ .[] | { at: (.editedAt // .createdAt), diff: ((.diff // "") | tostring) } ] end'
 
 # The account the command runs as, or nothing when the forge does not say: a token of a GitHub App has no account.

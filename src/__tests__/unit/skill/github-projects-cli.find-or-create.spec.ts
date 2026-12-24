@@ -632,7 +632,13 @@ describe('github-projects-cli.sh find-tickets and close-duplicate, the capabilit
 
       it.each([
         ['an answer that holds no issues', { data: { repository: null } }],
-        ['an answer that is an error', { errors: [{ message: 'Resource not accessible' }] }]
+        ['an answer that is an error', { errors: [{ message: 'Resource not accessible' }] }],
+        // exit 0 and a part of the answer: a list cut short would read as the whole list, and a ticket would be created beside the one it left out
+        ['the issues beside an error', { ...openPage([node(3, { body: MARKER })], null), errors: [{ message: 'Resource limits exceeded' }] }],
+        ['the issues and an empty list of errors', { ...openPage([node(3, { body: MARKER })], null), errors: [] }],
+        ['issues with no pageInfo', { data: { repository: { issues: { nodes: [node(3, { body: MARKER })] } } } }],
+        ['issues with a pageInfo that says nothing about a next page', { data: { repository: { issues: { pageInfo: {}, nodes: [node(3, { body: MARKER })] } } } }],
+        ['a list and not an object', [openPage([], null)]]
       ])('fails when the forge gives %s', async (_what, answer) => {
         box.fixture('open-first.json', answer)
         const result = await box.run(['find-tickets', '--contains', 'x', '--state', 'open'])
@@ -733,7 +739,8 @@ describe('github-projects-cli.sh find-tickets and close-duplicate, the capabilit
     it.each([
       ['the forge does not answer', { GRAPHQL_FAILS: '1' }, undefined],
       ['the forge knows no such issue', {}, { data: { repository: { issue: null } } }],
-      ['the answer holds an error and no issue', {}, { errors: [{ message: 'Resource not accessible' }] }]
+      ['the answer holds an error and no issue', {}, { errors: [{ message: 'Resource not accessible' }] }],
+      ['the answer holds an error beside a part of the history', {}, { ...EDITS([{ createdAt: '2026-12-23T06:10:00Z', editedAt: null, diff: 'a part' }]), errors: [{ message: 'timeout' }] }]
     ])('answers the ticket, and null for the history, when %s', async (_what, env, edits) => {
       box.fixture('issue-7.json', issue(7, { body: MARKER }))
       if (edits !== undefined) box.fixture('edits.json', edits)

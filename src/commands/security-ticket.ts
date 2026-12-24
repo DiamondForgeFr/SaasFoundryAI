@@ -51,6 +51,13 @@ export async function workingMilestone(manifest: unknown): Promise<string | null
   return title === undefined || title === '' ? null : clean(title, 100)
 }
 
+/** The columns of the project's workflow, in their order: `workflow.statuses`, whose entries are names or `{ name }` objects. */
+function workflowColumns(manifest: SaaSFoundryManifest): string[] {
+  const statuses: unknown = manifest.workflow?.statuses
+  if (!Array.isArray(statuses)) return []
+  return statuses.map((status: unknown) => (typeof status === 'string' ? status : (status as { name?: unknown } | null)?.name)).filter((name): name is string => typeof name === 'string')
+}
+
 /**
  * `sf security ticket` (#1523, FR-WORKFLOW-10): one ticket per shared blocker, found or created through the ticket tool. It runs `sf security classify`
  * in this process (a verdict is never handed in), and for a shared blocker looks for the open ticket that already lists the advisories, adds to it what it
@@ -78,7 +85,8 @@ export async function securityTicketCommand(options: SecurityTicketOptions = {},
         board: deps.board ?? scriptBoard({ projectRoot: process.cwd(), tool: manifest.workflow?.tool }),
         milestone: deps.milestone ?? (() => workingMilestone(manifest)),
         sleep: deps.sleep ?? wait,
-        now: deps.now ?? Date.now
+        now: deps.now ?? Date.now,
+        statuses: workflowColumns(manifest)
       }
     )
     print(answer, options.json)

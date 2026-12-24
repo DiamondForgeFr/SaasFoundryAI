@@ -109,6 +109,14 @@ export interface TicketAnswer {
   verdict: string
   /** The ticket to read and to fix, or `null` when there is none. */
   ticket: number | null
+  /** The column of the board `ticket` is in, as the ticket tool says it (#1524): `null` when it is on no column, when it could not be read, and when there is no ticket to work on. */
+  ticketStatus: string | null
+  /**
+   * Whether the fix of `ticket` is already being delivered (#1524): `true` when its column is In progress or a later one, `false` when it is an earlier one or none,
+   * `null` when that could not be told (no ticket to work on, the board could not be read, a column the workflow does not name). A session starts no second fix of a
+   * ticket that is under way, and reads the status itself before it starts one when this is `null`.
+   */
+  fixUnderWay: boolean | null
   /** The milestone a created ticket was put in, `null` when it was not created or the project names none being prepared. */
   milestone: string | null
   added: TicketAdded
@@ -146,7 +154,7 @@ export const REASON_SENTENCES: Readonly<Record<UnsupportedReason | RefusedReason
   'missing-capability':
     'The adapter of the ticket tool does not declare the find-or-create capability (or a ticket command this flow needs): refresh it with sf update, or use a tool whose adapter does.',
   'search-incomplete':
-    'The ticket tool lists more issues than this command reads (the list of a repository is read to its end before a ticket is created), so a ticket for these advisories could be among the rest.',
+    'The ticket tool lists more open issues than this command reads (the open issues of a repository are read to their end before a ticket is created), so a ticket for these advisories could be among the rest.',
   'invalid-advisory': 'An advisory of the report has an id that is not an advisory id, so it is not written in a ticket.',
   'too-many-advisories': 'There are more shared advisories than one ticket holds: file them by hand, or fix the dependencies that bring them.',
   'ticket-full': 'The ticket already lists as many pull requests or advisories as a ticket body holds, so this run cannot add to it.',

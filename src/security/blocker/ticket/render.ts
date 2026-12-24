@@ -24,12 +24,16 @@ function advisoryLine(advisory: TicketAdvisory): string {
 
 const numbers = (list: number[]): string => list.map((number) => `#${number}`).join(', ')
 
+const fixLine = (underWay: boolean | null): string =>
+  underWay === null ? 'so whether its fix is under way cannot be told' : underWay ? 'a fix is under way: start no other one' : 'no fix under way yet'
+
 /** The lines of the answer, in the order a person reads them. */
 export function describeTicketAnswer(answer: TicketAnswer): string[] {
   const lines = [`Check "${answer.check}" of pull request #${answer.pullRequest}: ${HEADLINES[answer.outcome]}${answer.reason === null ? '' : ` (${answer.reason})`}`]
   lines.push(`  ${answer.message}`)
   if (answer.ticket !== null) lines.push(`  ticket: #${answer.ticket}${answer.milestone === null ? '' : `, milestone ${answer.milestone}`}`)
   else if (answer.milestone !== null) lines.push(`  milestone: ${answer.milestone}`)
+  if (answer.ticketStatus !== null || answer.fixUnderWay !== null) lines.push(`  board: ${answer.ticketStatus ?? 'no column'}, ${fixLine(answer.fixUnderWay)}`)
   if (answer.added.advisories.length > 0 || answer.added.pullRequest) {
     const what = [answer.added.advisories.length > 0 ? `advisories ${answer.added.advisories.join(', ')}` : '', answer.added.pullRequest ? `pull request #${answer.pullRequest}` : ''].filter(
       (part) => part !== ''

@@ -60,6 +60,8 @@ export interface TicketBoard {
    * which matters just before a write.
    */
   read(ticket: number, options?: { edits?: boolean }): Promise<FoundTicket | null>
+  /** The column of the board a ticket is in, `''` when it is on none (the core `status` command of the adapter). Throws `BoardError('search')` when it cannot be read. */
+  status(ticket: number): Promise<string>
   /** Create the bug. `complete` is `false` when the ticket exists but a step after its creation (milestone, label, board) failed. Throws `BoardError('create')` when no ticket exists. */
   create(input: { title: string; body: string; milestone: string | null }): Promise<{ ticket: number; complete: boolean }>
   /** Rewrite the body of a ticket. Throws `BoardError('write')`. */
@@ -116,6 +118,18 @@ export function withoutEscapeHatches(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv 
 
 const failedOutcome = (outcome: Outcome): boolean => outcome.kind !== 'exit' || outcome.code !== 0
 
+/** The column in the answer of `status <n> --json`, or `undefined` when that is no answer about this ticket. */
+export function parseStatus(text: string, ticket: number): string | undefined {
+  let answer: unknown
+  try {
+    answer = JSON.parse(text)
+  } catch {
+    return undefined
+  }
+  if (!isRecord(answer) || answer.ticket !== ticket || typeof answer.status !== 'string' || answer.status.length > 100) return undefined
+  return answer.status
+}
+
 /** The ticket tool of a project, through its scripts. */
 export function scriptBoard(options: ScriptBoardOptions): TicketBoard {
   const { projectRoot } = options
@@ -169,6 +183,14 @@ export function scriptBoard(options: ScriptBoardOptions): TicketBoard {
       const found = parseFound(outcome.stdout)
       if (found === undefined || found.tickets.length > 1) throw new BoardError('search')
       return found.tickets[0] ?? null
+    },
+
+    async status(ticket) {
+      const outcome = await run(adapterScript(), ['status', String(ticket), '--json'], WRITE_TIMEOUT_MS)
+      if (failedOutcome(outcome) || outcome.kind !== 'exit') throw new BoardError('search')
+      const column = parseStatus(outcome.stdout, ticket)
+      if (column === undefined) throw new BoardError('search')
+      return column
     },
 
     async create({ title, body, milestone }) {
