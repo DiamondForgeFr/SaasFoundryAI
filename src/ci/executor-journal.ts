@@ -26,21 +26,23 @@ import { printable } from './usage-core'
  * ```
  *
  * It stays at **version 1**, and a field that a later release adds is optional, so that a reader of version 1 still reads the line (a field it does not know is
- * ignored). Every line is hostile data: whoever can write to the Git directory of the clone can write one, and so can a program that is confused. **No address
- * goes through it**: a journal is shown on screens and in reports, so each text field is a name from a closed set, a label the project declares, or a name that
- * holds no address; what fails is replaced by `(withheld)`, counted, and never printed.
+ * ignored). Every line is hostile data: whoever can write to the Git directory of the clone can write one, and so can a program that is confused. **Nothing a
+ * line says is printed as it says it**: a journal is shown on screens and in reports, and no filter of the shapes an address can take is ever complete, so a text
+ * field is shown only when it **is** a name that the project itself declares (a label of `ci.resources`, a job of its workflows or of `.molten/project.json`), or
+ * one of a closed set. It is then shown in the spelling of the project, never in the journal's. What is neither is replaced by a neutral word, counted, and never
+ * printed.
  *
  * | key          | |
  * | ------------ | --- |
  * | `v`          | `1`. A line of another version is not read, and is counted. |
  * | `at`         | When it happened: an ISO 8601 instant **with its zone** (`2026-12-03T02:14:00Z`, `2026-12-03T04:14:00+02:00`). A date with no zone, a day that does not exist (`2026-02-30`) or any other spelling makes the line unreadable. An event dated in the future is flagged. |
- * | `machine`    | The label of a machine of `ci.resources.machines`. An event of another machine is not counted, and is counted as such. |
+ * | `machine`    | The label of a machine of `ci.resources.machines` (any case). An event of another machine is not counted, and is counted as such. It is shown as the project spells it. |
  * | `type`       | `breach` (the machine crossed a commitment), `suspension` (a job was suspended or sent elsewhere) or `incident` (a protected site crossed its threshold). |
  * | `commitment` | Optional. The commitment a breach crossed, one of `maxCores`, `maxMemoryGb`, `maxDiskGb`, `window`, `windows`, `load`, `maxLoadPerCore`. Any other name is withheld. |
  * | `site`       | Optional. The label of the protected site of an incident, as the machine lists it in `commitment.protect`. Any other text is withheld (its URL stays on the executor's computer). |
- * | `job`        | Optional. The job the event is about, as the executor names it, at most 80 characters. A name that holds a URL, an IP address, `user@host` or a path is withheld. |
+ * | `job`        | Optional. The job the event is about, **by the name the project declares** (a job of the workflow `sf ci generate` writes, of a workflow of the project, a job of `.molten/project.json` or a status of `workflow.localCi.requiredStatuses`). Any other name is shown as `a job this project does not declare`. |
  * | `action`     | Optional. What the executor did: `waited`, `suspended`, `resumed`, `rescheduled`, `cancelled` or `notified`. Any other word is not read. |
- * | `to`         | Optional, for a rescheduled job. The resource it went to: `github`, or the label of a machine. It names a place and never locates one. |
+ * | `to`         | Optional, for a rescheduled job. The resource it went to: `github`, or the label of a machine of the project. Any other text is not read. It names a place and never locates one. |
  * | `kind`       | Optional. The kind of work of the job: `agentTests`, `prReady`, `nightly` or `release`. |
  *
  * An empty journal is an executor that watched and saw nothing. A line that cannot be read is counted, and makes the totals a lower bound, and so does a journal
@@ -57,8 +59,10 @@ export const EXECUTOR_EVENT_ACTIONS = ['waited', 'suspended', 'resumed', 'resche
 export type ExecutorEventAction = (typeof EXECUTOR_EVENT_ACTIONS)[number]
 /** The commitments a breach or a suspension can name: a closed set, so that what an executor writes there is never an address or a sentence of its own. */
 export const EXECUTOR_COMMITMENTS = ['maxCores', 'maxMemoryGb', 'maxDiskGb', 'window', 'windows', 'load', 'maxLoadPerCore'] as const
-/** What stands in for a `commitment`, a `site` or a `job` that did not hold: a word that is no value, so that nothing of what was written is shown. */
+/** What stands in for a `commitment` or a `site` that did not hold: a word that is no value, so that nothing of what was written is shown. */
 export const EXECUTOR_WITHHELD = '(withheld)'
+/** What stands in for a `job` that the project does not declare, in the text and in the JSON: the name the journal gave is never shown. */
+export const EXECUTOR_UNDECLARED_JOB = 'a job this project does not declare'
 
 /** The most lines read (the last ones), the longest one and the most bytes (the last ones): a journal that is not what it says must not hold a command. */
 export const EXECUTOR_MAX_LINES = 500_000
@@ -66,7 +70,6 @@ export const EXECUTOR_MAX_LINE_LENGTH = 16_384
 export const EXECUTOR_MAX_BYTES = 256 * 1024 * 1024
 /** An event dated further ahead than this is flagged: a clock that is a little fast is not a forged date. */
 export const EXECUTOR_FUTURE_SKEW_MS = 5 * 60 * 1000
-const JOB_LENGTH = 80
 
 // ---- instants ---------------------------------------------------------------------------------------------------------------------------------
 
@@ -134,47 +137,43 @@ export async function executorJournalPath(root: string): Promise<string | undefi
 type DroppedField = 'action' | 'to' | 'kind' | 'commitment' | 'site' | 'job'
 const DROPPED_PHRASE: Readonly<Record<DroppedField, string>> = {
   action: 'an action that this version does not read: it is shown as not stated',
-  to: 'a target that this version does not read: it is shown as not stated',
+  to: 'a target that is neither github nor a machine of the project: it is shown as not stated',
   kind: 'a kind of work that this version does not read: it is shown as not stated',
   commitment: `a commitment that is none of ${EXECUTOR_COMMITMENTS.join(', ')}: it is shown as ${EXECUTOR_WITHHELD}`,
   site: `a site that the machine does not list in commitment.protect: it is shown as ${EXECUTOR_WITHHELD}`,
-  job: `a job name that holds a URL, an address, user@host or a path: it is shown as ${EXECUTOR_WITHHELD}`
+  job: `a job that this project does not declare: it is shown as "${EXECUTOR_UNDECLARED_JOB}"`
 }
 
-// A name that locates something. The journal is shown on screens and in reports of a public repository's clone: a job named after an address is an address.
-const URL_SCHEME = /[a-z][a-z0-9+.-]*:\/\//i
-const WWW = /(?:^|[^a-z0-9])www\./i
-const IPV4 = /(?:^|[^0-9])(?:\d{1,3}\.){3}\d{1,3}(?:$|[^0-9])/
-const ACCOUNT = /[^\s@]@[^\s@]/
-
-function isIpv6(word: string): boolean {
-  if (!/^[0-9a-f:.]+$/i.test(word)) return false
-  const colons = (word.match(/:/g) ?? []).length
-  return word.includes('::') || colons >= 7 || (colons >= 2 && /[a-f]/i.test(word))
-}
-
-/** Whether a job name holds a URL, an IP address, `user@host` or a path. A slash with a space on each side (`CI / Impact validation`) is how GitHub names a job, not a path. */
-export function looksLikeAddress(name: string): boolean {
-  if (URL_SCHEME.test(name) || WWW.test(name) || IPV4.test(name) || ACCOUNT.test(name)) return true
-  for (const token of name.split(/\s+/)) {
-    const word = token.replace(/^[([{"'`]+|[)\]},;"'`]+$/g, '')
-    if (word.length <= 1) continue
-    if (/^(~|\.{1,2})?\//.test(word) || /^[A-Za-z]:[\\/]/.test(word) || word.includes('\\')) return true
-    if (/[^\s/]\/[^\s/]/.test(word) && /[A-Za-z]/.test(word)) return true
-    if (isIpv6(word)) return true
-  }
-  return false
+/**
+ * The jobs a project declares, as the reader of the journal needs them: the name the project gives a job, for a name that the journal wrote. A name that is not
+ * one of the project's gives `undefined`, and is never shown: no filter of the shapes an address can take is ever complete, so what is shown is what the project
+ * itself named, in its spelling (`declared-jobs.ts` reads them).
+ */
+export interface DeclaredJobs {
+  resolve: (name: string) => string | undefined
+  /** Why no name, or not every name, can be shown: said in the note that counts the jobs left out. Absent: every place that declares jobs was read. */
+  why?: string
 }
 
 export interface EventContext {
   /** The protected sites a machine lists in `commitment.protect`, by the label the journal gives the machine (any case); `undefined` for a machine that is not declared. */
   sites?: (machine: string) => readonly string[] | undefined
+  /**
+   * The name the project gives a job that the journal names, or `undefined` for a job it does not declare. Absent: the project's jobs are not known, so no job is
+   * read (the caller shows none).
+   */
+  job?: (name: string) => string | undefined
+  /** The resource of the project that a name stands for (`github`, or a machine of the project, any case), spelled as the project does, or `undefined`. Absent: `github` only. */
+  resource?: (name: string) => string | undefined
 }
+
+const githubOnly = (name: string): string | undefined => (name.toLowerCase() === 'github' ? 'github' : undefined)
 
 /**
  * One line as an event, or `undefined` when it is not an event of this version: not JSON, not an object, another version, no instant, an instant that is not ISO
  * 8601 with a zone, no machine, a type outside the closed set, or longer than an event can be. An optional field that does not hold is left out and named in
- * `dropped`: the event is still one. A `commitment`, a `site` or a `job` that does not hold is replaced by `(withheld)`, and named in `dropped` too.
+ * `dropped`: the event is still one. A `commitment` or a `site` that does not hold is replaced by `(withheld)`, a `job` that the project does not declare by
+ * `a job this project does not declare`, and each is named in `dropped` too.
  */
 export function parseExecutorEvent(line: string, context: EventContext = {}): { event: ExecutorEvent; dropped: DroppedField[] } | undefined {
   if (line.length > EXECUTOR_MAX_LINE_LENGTH) return undefined
@@ -211,13 +210,16 @@ export function parseExecutorEvent(line: string, context: EventContext = {}): { 
       dropped.push('site')
     }
   }
+  // a job is shown only when it IS a name the project declares, and then in the project's spelling: what the journal wrote is never what is shown
   let job: string | undefined
   const worked = present(value.job)
-  if (worked !== undefined) {
-    if (looksLikeAddress(worked)) {
-      job = EXECUTOR_WITHHELD
+  if (worked !== undefined && context.job !== undefined) {
+    const declared = context.job(worked)
+    if (declared !== undefined) job = declared
+    else {
+      job = EXECUTOR_UNDECLARED_JOB
       dropped.push('job')
-    } else job = printable(worked, JOB_LENGTH)
+    }
   }
 
   let action: ExecutorEventAction | undefined
@@ -225,10 +227,11 @@ export function parseExecutorEvent(line: string, context: EventContext = {}): { 
     if ((EXECUTOR_EVENT_ACTIONS as readonly unknown[]).includes(value.action)) action = value.action as ExecutorEventAction
     else dropped.push('action')
   }
+  // a place is named, never located: only `github` or a machine the project declares is read, in the project's spelling
   let to: string | undefined
   if (value.to !== undefined) {
-    // a place is named, never located: a label is letters and digits, and has no dot, no slash and no space for an address to hide in
-    if (isMachineLabel(value.to)) to = value.to
+    const place = typeof value.to === 'string' ? (context.resource ?? githubOnly)(value.to.trim()) : undefined
+    if (place !== undefined) to = place
     else dropped.push('to')
   }
   let kind: CiKind | undefined
@@ -259,6 +262,11 @@ export interface JournalScanOptions {
   maxBytes?: number
   /** The protected sites each machine lists, by the label of the machine: an incident names one of them, or its site is withheld. Absent: any label is accepted. */
   sites?: ReadonlyMap<string, readonly string[]>
+  /**
+   * The jobs the project declares: a job of the journal is shown by the name the project gives it, or as `a job this project does not declare`. Absent: the
+   * caller shows no job (`sf ci report` counts none), so no job is read, and none is counted as undeclared.
+   */
+  jobs?: DeclaredJobs
   /** Epoch milliseconds that "now" is, to flag the events dated after it. */
   now?: number
 }
@@ -323,8 +331,9 @@ interface RawLine {
 }
 
 /**
- * The lines of a stream of bytes, one at a time and never more than one in memory: a line that goes on past the length of an event is dropped as it comes, so
- * that a file with no line feed in it, or with a line of a gigabyte, costs no more than one without. Only a line feed ends a line; a carriage return before it is
+ * The lines of a stream of bytes, one at a time and never more than one line of text in memory (what is remembered of the lines already read is a fingerprint
+ * each, in a table of a fixed size: `LineFingerprints`): a line that goes on past the length of an event is dropped as it comes, so that a file with no line feed
+ * in it, or with a line of a gigabyte, costs no more than one without. Only a line feed ends a line; a carriage return before it is
  * dropped, and one inside a line makes it unreadable. `skipFirst`: the stream starts inside a line, whose end is dropped.
  */
 async function* linesOf(source: AsyncIterable<Buffer | string> | Iterable<Buffer | string>, skipFirst: boolean): AsyncGenerator<RawLine> {
@@ -407,11 +416,19 @@ async function partOf(handle: FileHandle, size: number, maxLines: number, maxByt
   return { start: floor, skipFirst: before[0] !== 10, older: 'bytes' }
 }
 
-/** The label of each declared machine in lower case, and the sites each lists. */
-function siteResolver(labels: readonly string[], sites: JournalScanOptions['sites']): EventContext {
-  if (sites === undefined) return {}
-  const byLabel = new Map(labels.map((label) => [label.toLowerCase(), sites.get(label) ?? []]))
-  return { sites: (machine) => byLabel.get(machine.toLowerCase()) }
+/**
+ * What a line is read against: the machines the project declares (a place a job went to is `github` or one of them, in the project's spelling), the sites each
+ * lists, and the jobs the project declares.
+ */
+function contextOf(labels: readonly string[], options: JournalScanOptions): EventContext {
+  const machines = new Map(labels.map((label) => [label.toLowerCase(), label]))
+  const sites = options.sites
+  const jobs = options.jobs
+  return {
+    ...(sites === undefined ? {} : { sites: (machine: string) => (machines.has(machine.toLowerCase()) ? (sites.get(machines.get(machine.toLowerCase()) as string) ?? []) : undefined) }),
+    ...(jobs === undefined ? {} : { job: jobs.resolve }),
+    resource: (name) => githubOnly(name) ?? machines.get(name.toLowerCase())
+  }
 }
 
 /**
@@ -441,7 +458,7 @@ export async function scanExecutorJournal(
     const opened = await handle.stat()
     if (!opened.isFile()) return notAFile(opened)
     const part = await partOf(handle, opened.size, maxLines, maxBytes)
-    return await readPart(handle, opened.size, part, { labels, onEvent, maxLines, maxBytes, now, context: siteResolver(labels, options.sites) })
+    return await readPart(handle, opened.size, part, { labels, onEvent, maxLines, maxBytes, now, context: contextOf(labels, options), jobsWhy: options.jobs?.why })
   } catch (error) {
     return failed(error)
   } finally {
@@ -456,12 +473,62 @@ interface ReadSetup {
   maxBytes: number
   now: number
   context: EventContext
+  /** Why no job name, or not every one, can be shown (`DeclaredJobs.why`), said beside the count of the jobs left out. */
+  jobsWhy: string | undefined
+}
+
+/**
+ * The lines already read, remembered by a 64-bit fingerprint each, in a table of a fixed size: a line repeated exactly is one event. The table holds twice the
+ * lines the scan can read (8 MiB for the 500000 of the limit), whatever the journal is, and no line is kept. A line whose fingerprint is that of an earlier one
+ * is a repeat (the chance that two different lines share one is about one in 10^8 for 500000 lines); when the table is full (it cannot be, by the limit of
+ * lines) a line is read as new, never as a repeat, so that an event is never dropped for want of room.
+ */
+export class LineFingerprints {
+  private readonly slots: Uint32Array
+  private readonly mask: number
+  private readonly room: number
+  private used = 0
+
+  constructor(lines: number) {
+    let capacity = 16
+    while (capacity < lines * 2) capacity *= 2
+    this.slots = new Uint32Array(capacity * 2)
+    this.mask = capacity - 1
+    this.room = Math.floor(capacity * 0.75)
+  }
+
+  /** What the table costs, in bytes: fixed by the number of lines it is made for, and the same whatever the journal holds. */
+  get bytes(): number {
+    return this.slots.byteLength
+  }
+
+  /** `true` when a line with this text was seen before; otherwise the line is remembered. */
+  seen(text: string): boolean {
+    const digest = createHash('sha256').update(text).digest()
+    const high = digest.readUInt32LE(0)
+    // zero in both halves stands for an empty slot
+    const low = digest.readUInt32LE(4) || 1
+    let slot = high & this.mask
+    for (;;) {
+      const at = slot * 2
+      if (this.slots[at] === 0 && this.slots[at + 1] === 0) {
+        if (this.used < this.room) {
+          this.slots[at] = high
+          this.slots[at + 1] = low
+          this.used += 1
+        }
+        return false
+      }
+      if (this.slots[at] === high && this.slots[at + 1] === low) return true
+      slot = (slot + 1) & this.mask
+    }
+  }
 }
 
 async function readPart(handle: FileHandle, size: number, part: Part, setup: ReadSetup): Promise<JournalScan> {
   const { onEvent, maxLines, maxBytes, now, context } = setup
   const byLabel = new Map(setup.labels.map((label) => [label.toLowerCase(), label]))
-  const seen = new Set<string>()
+  const seen = new LineFingerprints(maxLines)
   const dropped = new Map<DroppedField, number>()
   let unreadable = 0
   let unknownMachine = 0
@@ -481,12 +548,10 @@ async function readPart(handle: FileHandle, size: number, part: Part, setup: Rea
       continue
     }
     // a line repeated exactly (an executor that writes it again after a crash) is one event
-    const digest = createHash('sha256').update(line.text).digest('base64').slice(0, 22)
-    if (seen.has(digest)) {
+    if (seen.seen(line.text)) {
       duplicates += 1
       continue
     }
-    seen.add(digest)
     const parsed = parseExecutorEvent(line.text, context)
     if (parsed === undefined) {
       // the last line of a file that has no end, and that is no longer than an event: an executor is appending it, or it was cut. It is not an event that was
@@ -515,7 +580,9 @@ async function readPart(handle: FileHandle, size: number, part: Part, setup: Rea
   if (older !== null) problems.push(olderText(older, maxLines, maxBytes))
   if (incomplete) problems.push('the last line of the journal of the executor is not complete (an executor may be writing it) and was not counted')
   // in the order of the fields, so that the same journal always gives the same notes
-  const notes = (Object.keys(DROPPED_PHRASE) as DroppedField[]).filter((field) => dropped.has(field)).map((field) => `${dropped.get(field)} event(s) carry ${DROPPED_PHRASE[field]}`)
+  const notes = (Object.keys(DROPPED_PHRASE) as DroppedField[])
+    .filter((field) => dropped.has(field))
+    .map((field) => `${dropped.get(field)} event(s) carry ${DROPPED_PHRASE[field]}${field === 'job' && setup.jobsWhy !== undefined ? ` (${setup.jobsWhy})` : ''}`)
   if (future > 0)
     notes.push(`${future} event(s) are dated in the future (the clock of the machine that wrote them is ahead, or the date is forged): sf ci events flags them, and sf ci report does not count them`)
   if (duplicates > 0) notes.push(`${duplicates} line(s) repeat an earlier line of the journal exactly and were counted once`)

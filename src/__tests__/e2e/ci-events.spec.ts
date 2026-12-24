@@ -30,6 +30,9 @@ describe('sf ci events through the compiled CLI (#1423)', () => {
   beforeEach(() => {
     // no remote: nothing here reaches GitHub, and `sf ci placement` reads no visibility
     sandbox = reportSandbox(CI, null)
+    // the jobs of the project: a journal names a job, and it is shown only when the project declares it
+    mkdirSync(join(sandbox.root, '.molten'), { recursive: true })
+    writeFileSync(join(sandbox.root, '.molten', 'project.json'), JSON.stringify({ ci: { jobs: ['unit', 'old', 'a', 'b', 'c'].map((name) => ({ name })) } }))
   })
   afterEach(() => sandbox.cleanup())
 
@@ -72,6 +75,37 @@ describe('sf ci events through the compiled CLI (#1423)', () => {
     expect(json.filters).toEqual({ machine: 'mac-mini', since: '2026-12-01T00:00:00.000Z', limit: 1 })
     expect(json.total).toBe(2)
     expect(json.events.map((one: { job: string }) => one.job)).toEqual(['c'])
+  })
+
+  it('shows a job that the project does not declare as such, and never as the journal wrote it, in the text and in the JSON (M2)', () => {
+    const hostile = ['build.example.com:22', 'localhost:8080', 'db.internal', '[::1]:22', 'fe80::1%en0', '10%2E0%2E0%2E1', 'lint/unit', 'release 1.0.0.1']
+    journal(event({ job: 'unit' }), ...hostile.map((job, index) => event({ job, at: `2026-12-0${index + 1}T00:00:00Z` })))
+    const text = sf('events')
+    const json = sf('events', '--json')
+    expect(text.status).toBe(0)
+    expect(json.status).toBe(0)
+    expect(text.stdout).toContain('job unit')
+    expect(text.stdout).toContain('a job this project does not declare')
+    expect(text.stdout).toContain('8 event(s) carry a job that this project does not declare')
+    for (const job of hostile) {
+      expect(text.stdout).not.toContain(job)
+      expect(json.stdout).not.toContain(job)
+    }
+    expect(JSON.parse(json.stdout).events.filter((one: { job: string }) => one.job === 'a job this project does not declare')).toHaveLength(8)
+  })
+
+  it('shows no text of the journal as it wrote it: a canary in every field appears nowhere, in the text and in the JSON', () => {
+    journal(
+      event({ commitment: 'CANARY-7f3a91', site: 'CANARY-7f3a91', job: 'CANARY-7f3a91', action: 'CANARY-7f3a91', to: 'CANARY-7f3a91', kind: 'CANARY-7f3a91', note: 'CANARY-7f3a91' }),
+      event({ machine: 'CANARY-7f3a91' }),
+      JSON.stringify({ v: 1, at: 'CANARY-7f3a91', machine: 'mac-mini', type: 'breach' }),
+      'CANARY-7f3a91'
+    )
+    for (const args of [['events'], ['events', '--json']]) {
+      const run = sf(...args)
+      expect(run.stdout).not.toContain('CANARY-7f3a91')
+      expect(run.stderr).not.toContain('CANARY-7f3a91')
+    }
   })
 
   it.each([

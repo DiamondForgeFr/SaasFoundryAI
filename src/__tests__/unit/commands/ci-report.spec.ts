@@ -6,6 +6,7 @@ import { CiPlacementError } from '../../../ci/placement-record'
 import { EXECUTOR_JOURNAL_FILE } from '../../../ci/usage-read'
 import { COMMITMENT_CHECK_STEP, COMMITMENT_GATE_JOB, COMMITMENT_REFUSE_STEP } from '../../../ci/usage-report'
 import { readUsageReport, usageReportCommand, type UsageReportDeps } from '../../../ci/usage-run'
+import { CANARY, canaryJournal } from '../../helpers/executor-canary'
 import { fakeForge, ghError, job, type FakeRun } from '../../helpers/fake-forge'
 import { MACHINES_CI, reportSandbox, withoutGitEnv, type ReportSandbox } from '../../helpers/report-sandbox'
 
@@ -149,6 +150,20 @@ describe('sf ci report', () => {
       expect(printed[0]).toContain('executor: 1 breach (maxCores 1), 1 suspension, 2 protected-site incidents (blog 2)')
       expect(printed[0]).toContain('executor: 0 breaches, 0 suspensions, no protected site crossed its threshold')
       expect(printed[0]).toContain('Executor measurements: 1 breach, 1 suspension, 2 protected-site incidents in all.')
+    })
+
+    it('prints nothing of what the journal says as it says it: a canary in every field of every line appears nowhere, in the text or in the JSON (M2)', async () => {
+      mkdirSync(join(sandbox.gitDir, 'saasfoundry'), { recursive: true })
+      writeFileSync(join(sandbox.gitDir, 'saasfoundry', EXECUTOR_JOURNAL_FILE), canaryJournal())
+
+      for (const json of [false, true]) {
+        printed.length = 0
+        await usageReportCommand(sandbox.root, { month: true, json }, deps(fakeForge(RUNS)))
+        expect(printed).toHaveLength(1)
+        expect(printed[0]).not.toContain(CANARY)
+        // the report still counts what it can: the three events of a machine the project declares
+        expect(printed[0]).toContain(json ? '"breaches": 1' : '1 breach')
+      }
     })
 
     it('counts a line that repeats an earlier one exactly once, and withholds a site that the machine does not list, saying both', async () => {
