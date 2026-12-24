@@ -179,56 +179,9 @@ The four level names are not discovered from the directory. They are repeated in
 | `scripts/detect-complexity.sh`                                             | The keyword scoring and the score thresholds that choose `bug`, `low`, `medium` or `complex`.        |
 | `workflow-cli.sh test`                                                     | Adversarial review is tied to the literal level `complex`.                                           |
 
-## Annotated example
+## Example
 
-`medium.yml`, with each key annotated by who reads it:
-
-```yaml
-name: medium # agent: must equal the file name and the label suffix
-label: '🟡 Medium Complexity' # agent: display only
-description: 'Standard feature with structured analysis and planning' # detect-complexity.sh: one line, either quote style
-
-skipStatuses: [] # agent: no status may be skipped
-
-steps:
-  analyze:
-    enabled: true # analyze.sh
-    depth: 'standard' # analyze.sh
-    agents: 3 # analyze.sh: 2-4 parallel agents
-    taskKind: exploration # agent: resolved with sf agents route --task exploration
-  plan:
-    enabled: true # plan.sh
-    depth: 'detailed' # plan.sh: file-by-file plan
-    approval: true # plan.sh: the user approves before implementation
-  subtasks:
-    enabled: true # agent: split into real subtask tickets
-    mandatory: true # agent
-  execute:
-    taskKind: multi-file-feature # agent: delivery of the whole ticket by a delegated agent, resolved with sf agents route --task multi-file-feature
-  examine:
-    enabled: false # agent: no adversarial review at this level
-  tests:
-    type: 'recommended' # agent
-    mandatory: false # agent: recommended, not forced
-
-testing:
-  unit: true # agent: unit tests for business logic
-  e2e: true # agent: end-to-end for user workflows
-  regression: true # agent
-  coverage: null # agent: no numeric target
-
-aiInstructions: | # agent: one paragraph per phase
-  This is a medium-complexity feature. Use a structured approach:
-
-  **Analyze Phase (STANDARD):**
-  - Launch 2-4 parallel exploration agents
-  ...
-```
-
-The other three profiles follow the same shape. What sets them apart is which steps are on: `bug` turns analyze, plan, subtasks and examine off and keeps a mandatory regression test; `low` keeps a
-minimal analyze and plan without approval; `complex` adds mandatory approval, mandatory granular subtasks, the adversarial review (3 agents, three checks) and an 80% coverage target. They also differ
-in `steps.execute.taskKind`, the task kind of a delegated delivery sized to the work: `bug-fix` (or `scoped-edit` through `scopedTaskKind` when the ticket or its triage already names two files or
-fewer) for `bug`, `scoped-edit` for `low`, `multi-file-feature` for `medium` and `complex`.
+`medium.yml` is the profile to read or copy: the table above says who reads each of its keys. The other three follow the same shape; "Adaptive Steps" above says what sets each apart.
 
 ## Adding or changing a profile
 
@@ -251,17 +204,4 @@ Changing a level's rigor is a workflow change: ticket by ticket, `retag` is the 
 
 ## Changing Complexity
 
-If a ticket's complexity changes during development:
-
-```bash
-/workflow retag {ticket-number} {new-complexity}
-```
-
-This adjusts remaining steps to match the new complexity level.
-
-## Quality Preservation
-
-- **Bug**: Fast triage, regression test
-- **Low**: Oneshot quality (minimal exploration, direct fix)
-- **Medium**: Structured quality (planned, no adversarial review)
-- **Complex**: Maximum rigor (deep analysis, adversarial review, comprehensive testing)
+A ticket whose complexity changes during development takes it with `workflow-cli.sh retag <ticket> <level>`: the remaining steps follow the new level.

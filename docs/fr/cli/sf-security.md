@@ -389,6 +389,20 @@ lancement et le diff de la pull request, n'écrit ni ticket, ni fichier, ni comm
    de `workflow.statuses` : quelqu'un livre alors déjà le correctif, et il ne fallait qu'ajouter la demande de fusion. Une colonne que le workflow ne nomme pas, ou un tableau illisible, laisse la
    valeur à `null`, avec un avertissement pour le second, et le ticket est lu avant que quiconque commence un correctif.
 
+### Qui le corrige
+
+La skill de workflow d'un projet le dit dans `reference/shared-blocker.md`, vers laquelle ses documents de statut renvoient quand une vérification est en rouge :
+
+- **Avec la délégation `allowed`**, la session ne demande rien au développeur. Elle passe le ticket à « In progress », route le correctif (`sf agents route --task bug-fix --ticket <n> --record`) et
+  démarre cet agent dans son propre worktree, tiré de la base de la demande de fusion bloquée. Un ticket que `fixUnderWay` dit en cours n'est pas délégué une seconde fois.
+- **Un agent délégué** qui rencontre le blocage ne le corrige pas dans sa demande de fusion et ne le délègue pas. Sur un `split`, il ne corrige que ses propres avis. Son compte rendu nomme le ticket,
+  et ajoute `blocker=<ticket>` à sa [ligne `SF-DELEGATION`](./sf-agents.md#un-blocage-partage-n-est-pas-un-echec) quand ce blocage seul l'empêche de satisfaire sa vérification.
+- **Avec la délégation `declined`**, ou sur un hôte qui ne sait pas déléguer, la session dit au développeur qu'elle construit le correctif elle-même et quand, et le dit dans le ticket.
+
+Pour que l'affirmation d'un délégué soit vérifiée et non crue sur parole, un lancement qui a créé ou réutilisé un ticket écrit une ligne dans le répertoire Git commun du clone
+(`saasfoundry/shared-blockers.jsonl`) : le ticket, la demande de fusion, le verdict (`shared` ou `split`), les tickets que la demande de fusion livre (d'après sa branche et ses lignes de fermeture) et
+l'heure. Une simulation n'écrit rien, un outil qui n'a rien enregistré ne laisse aucune ligne, et une ligne impossible à écrire est un avertissement de la réponse, jamais un échec de la commande.
+
 ### Le ticket
 
 Le corps contient un seul bloc généré, entre deux marqueurs de commentaire HTML. Une personne écrit autour : ce qui précède et suit les marqueurs n'est jamais touché, et ce qui est entre eux est

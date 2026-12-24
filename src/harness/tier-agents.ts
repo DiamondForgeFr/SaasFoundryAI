@@ -203,6 +203,14 @@ export const SUBTASK_ONLY_LINE =
   "An escape hatch, and the nature label of a ticket, are the developer's to apply: when a guard refuses, stop and report it."
 
 /**
+ * A red dependency check a delegate meets may block every pull request, not only its own (#1524): it neither fixes that in its pull request nor hands it on,
+ * and the reference it follows has its last line name the ticket, so the block is not counted as its failure.
+ */
+export const SHARED_BLOCKER_LINE =
+  'A red dependency check may not be yours: when `sf security classify` says `shared` or `split`, neither fix nor delegate the shared part, ' +
+  'and follow `reference/shared-blocker.md` of the workflow skill.'
+
+/**
  * What every tier agent ends its final message with (#1035). The host hooks know what a delegation cost;
  * only the delegate knows whether it did the job, so it says so in one line the harness parses. The kind,
  * ticket and trial come from the route record the id points to, not from the delegate. Kept short: it is
@@ -239,6 +247,7 @@ function instructions(assignment: TierAssignment, subtaskOnly: boolean): string 
     // below and the workflow skill's "Delegated ticket delivery" say the same thing. A host with no
     // worktree for its delegate hands it sub-tasks only.
     `- ${subtaskOnly ? SUBTASK_ONLY_LINE : WHOLE_TICKET_LINE}`,
+    `- ${SHARED_BLOCKER_LINE}`,
     '- Report back what you changed or found, with file:line references, and anything you could not finish.',
     `- ${BACKGROUND_WORK_LINE}`,
     `- ${DELEGATION_REPORT_LINE}`

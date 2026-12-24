@@ -57,7 +57,7 @@ The delivery task kind is sized to the work. The complexity profile declares it 
    one of several).
 3. **One agent per ticket.** Several tickets may be in flight, each with its own agent and worktree. A request outside the running ticket becomes a ticket of its own, handed to its own agent.
 4. **Hand-backs.** A defect reported in review or testing, or the AI work the validation leaves (non-regression tests, follow-ups), goes back to the same ticket's agent in the same worktree, which
-   returns the ticket to AI Testing when the change calls for retesting.
+   returns the ticket to AI Testing when the change calls for retesting. A `blocker=<ticket>`: [shared-blocker.md](shared-blocker.md).
 
 ## Measured delegations
 

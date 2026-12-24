@@ -62,6 +62,14 @@ export const BACKGROUND_WORK_REF = 'background-work-running'
 export const interimVerdictRef = (verdict: 'pass' | 'fail'): string => `interim-verdict-${verdict}`
 
 /**
+ * The evidence ref of a `fail` a shared blocker caused (#1524), `shared-blocker:<ticket>`, written only when the claim held against what this clone filed
+ * (`shared-blockers.ts`). The run is censored, never a failure; a claim that did not hold is `shared-blocker-unverified:<ticket>:<why>` and stays a failure.
+ */
+export const SHARED_BLOCKER_REF = 'shared-blocker:'
+export const isBlockerExcused = (run: Pick<DelegationRunRecord, 'evidenceRefs'>): boolean => run.evidenceRefs.some((ref) => ref.startsWith(SHARED_BLOCKER_REF))
+export const isBlockerClaimUnverified = (run: Pick<DelegationRunRecord, 'evidenceRefs'>): boolean => run.evidenceRefs.some((ref) => ref.startsWith('shared-blocker-unverified:'))
+
+/**
  * A `pass` or `fail` hand-back sent while background work the agent launched still ran (#1449): a monitor left armed
  * on `molten ci run` kept such an agent alive for hours after its hand-back, and the session had to stop it by hand.
  * The capture can tell only where the host lists its running tasks in the stop payload (Claude Code); a host that does
@@ -821,6 +829,8 @@ export function foldLedger(entries: readonly LedgerEntry[], skipped = 0): Ledger
     const retried = run.escalated || run.signals.length > 0
     if (run.interim) run.effectiveOutcome = 'outcome-unknown'
     run.effectiveOutcome = run.effectiveOutcome === 'success' && retried ? 'validation-failed' : run.effectiveOutcome
+    // A run excused by a shared blocker (#1524) is censored, until the session says its own work did not hold (a mark, or a retry)
+    if (retried && !run.interim && run.effectiveOutcome === 'outcome-unknown' && isBlockerExcused(run)) run.effectiveOutcome = 'validation-failed'
     run.censored = run.taskKind === null || run.superseded || !RATED_OUTCOMES.includes(run.effectiveOutcome)
     run.decisive = !run.censored && run.host !== 'manual'
   }

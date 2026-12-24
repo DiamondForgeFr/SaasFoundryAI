@@ -1,6 +1,16 @@
 import { CAPTURE_ERROR_WINDOW_DAYS, captureErrorWindowStart, readCaptureErrors, type CaptureErrorSummary } from './capture-errors'
 import { captureState, type CaptureProbe, type CaptureState } from './delegation-hooks'
-import { distinctEstimates, isLeftoverHandBack, reportsNoVersion, type Complexity, type LedgerRun, type Nature, type TicketStatusRecord } from './delegation-ledger'
+import {
+  distinctEstimates,
+  isBlockerClaimUnverified,
+  isBlockerExcused,
+  isLeftoverHandBack,
+  reportsNoVersion,
+  type Complexity,
+  type LedgerRun,
+  type Nature,
+  type TicketStatusRecord
+} from './delegation-ledger'
 import { describeEstimate, type PriceEstimate } from './model-prices'
 import type { AdjustPolicy } from './routing-adjust-config'
 import { featureCosts, formatCost, HOLD_TEXT, ladderRungs, nearestRank, windowStats, type HoldReason, type WindowStats } from './routing-adjust'
@@ -155,6 +165,9 @@ export interface RoutingReport {
     censored: number
     interim: number
     leftover: number
+    /** Delegations whose `fail` a shared blocker caused (#1524): censored. `blockerUnverified`: claims of one that did not hold, which stay failures. */
+    blockerExcused: number
+    blockerUnverified: number
     manual: number
     unattributed: number
     /** Delegations whose host reported no usable version (#1517): kept, and counted in no version's window. */
@@ -507,6 +520,8 @@ export async function buildRoutingReport(state: RoutingState, now: Date = new Da
       censored: runs.filter((run) => run.censored).length,
       interim: runs.filter((run) => run.interim).length,
       leftover: runs.filter((run) => run.interim && isLeftoverHandBack(run)).length,
+      blockerExcused: runs.filter((run) => run.censored && isBlockerExcused(run)).length,
+      blockerUnverified: runs.filter(isBlockerClaimUnverified).length,
       manual: runs.filter((run) => run.host === 'manual').length,
       unattributed: runs.filter((run) => run.taskKind === null).length,
       versionUnknown: runs.filter((run) => run.taskKind !== null && runVersion(run, state.project.routing) === undefined).length,
@@ -575,6 +590,14 @@ export function renderRoutingReport(report: RoutingReport): string {
   if (ledger.leftover)
     lines.push(
       `${ledger.leftover} of them handed back pass or fail while background work of its own still ran: a delegate stops its own jobs and monitors before its verdict, and the session stops the task of an agent that did not (Claude Code: TaskStop).`
+    )
+  if (ledger.blockerExcused)
+    lines.push(
+      `${ledger.blockerExcused} delegation${ledger.blockerExcused === 1 ? ' blocked by a shared blocker is' : 's blocked by a shared blocker are'} censored, not failed: the failure was not the delegate's.`
+    )
+  if (ledger.blockerUnverified)
+    lines.push(
+      `${ledger.blockerUnverified} claim${ledger.blockerUnverified === 1 ? ' of a shared blocker did not hold against what this clone filed, and stays a failure.' : 's of a shared blocker did not hold against what this clone filed, and stay failures.'}`
     )
   if (ledger.versionUnknown)
     lines.push(

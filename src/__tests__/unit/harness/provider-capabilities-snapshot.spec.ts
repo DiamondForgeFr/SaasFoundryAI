@@ -16,6 +16,8 @@ import { routingSummary } from '../../../status/render'
  *
  * #1516 recorded it again on purpose: the shipped Claude Code tiers name a family (`opus`, `sonnet`, `haiku`) instead of a version,
  * so the Claude Code routes, their tier agents and the exclusions moved. Nothing of Codex moved: its half of the file is the bytes it was.
+ *
+ * #1524 recorded it again on purpose: every tier agent of both hosts gained one instruction line, the one on a shared blocker. Nothing else moved.
  */
 const GOLDEN = join(__dirname, 'fixtures', 'provider-capabilities', 'claude-code-and-codex.json')
 

@@ -39,7 +39,7 @@ last child is `Done`.
 <!-- saasfoundry:ci-rules:end -->
 
 8. **Show progress on the PR** around every heavy run: `workflow-cli.sh ai-status <ticket> "<step>" pending "<what runs>"`, then `success` or `failure` with a one-line result.
-9. **Execute the test plan** step by step and document every failure. On failure: fix, commit, push, and restart from step 4.
+9. **Execute the test plan** step by step and document every failure. On failure: fix, commit, push, and restart from step 4. A red dependency check may be [a shared blocker](../reference/shared-blocker.md).
 10. **Complex only:** `.claude/skills/sf-workflow/scripts/examine.sh <ticket>` runs 3 parallel `review` delegations (security, logic, performance). Fix the Critical and High findings; when a fix is
     committed, restart from step 4.
 11. **A delegated agent stops here.** When the report is posted and every check is green, it ends with the ticket still in AI Testing and the PR still a draft. It never merges, never runs `ready-pr`

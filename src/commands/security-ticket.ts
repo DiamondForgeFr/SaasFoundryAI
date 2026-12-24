@@ -1,11 +1,15 @@
 import chalk from 'chalk'
 
 import { readPushRepository } from '../ci/repo-context'
+import { resolveLedgerDir } from '../harness/delegation-ledger'
+import { recordSharedBlocker, ticketsDeliveredBy } from '../harness/shared-blockers'
+import { deliveryPatterns } from '../lines/move'
 import type { GithubRepository } from '../lines/protection'
 import { readLines } from '../lines/resolve'
 import { readManifestFileSafe } from '../manifest-file'
 import { classifyBlocker } from '../security/blocker/classify'
-import { ghApiIn, type GhApi } from '../security/blocker/forge'
+import type { ClassifyAnswer } from '../security/blocker/contract'
+import { ghApiIn, readPullRequest, type GhApi } from '../security/blocker/forge'
 import { scriptBoard, type TicketBoard } from '../security/blocker/ticket/board'
 import { TICKET_EXIT_CODES, TICKET_VERSION, type TicketAnswer, type TicketFailure } from '../security/blocker/ticket/contract'
 import { describeTicketAnswer } from '../security/blocker/ticket/render'
@@ -34,6 +38,8 @@ export interface SecurityTicketDeps {
   milestone?: () => Promise<string | null>
   sleep?: (ms: number) => Promise<void>
   now?: () => number
+  /** Where the clone keeps its harness state (`<git-common-dir>/saasfoundry`), `undefined` outside a Git checkout. */
+  ledgerDir?: () => Promise<string | undefined>
 }
 
 const wait = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
@@ -75,10 +81,9 @@ export async function securityTicketCommand(options: SecurityTicketOptions = {},
     if (!(await fileExists(MANIFEST_FILE))) throw new Error(`No ${MANIFEST_FILE} found in the current directory: run this from the root of a SaaSFoundryAI project.`)
     const manifest = JSON.parse((await readManifestFileSafe(MANIFEST_FILE)).bytes.toString('utf8')) as SaaSFoundryManifest
 
-    const classified = await classifyBlocker(
-      { scan: manifest.security?.scan, repository: await (deps.repository ?? (() => readPushRepository(process.cwd())))(), pullRequest: Number(options.pr.trim()), check },
-      { gh: deps.gh ?? ghApiIn(process.cwd()) }
-    )
+    const repository = await (deps.repository ?? (() => readPushRepository(process.cwd())))()
+    const gh = deps.gh ?? ghApiIn(process.cwd())
+    const classified = await classifyBlocker({ scan: manifest.security?.scan, repository, pullRequest: Number(options.pr.trim()), check }, { gh })
     const answer = await fileBlocker(
       { classified, dryRun: options.dryRun === true },
       {
@@ -89,10 +94,39 @@ export async function securityTicketCommand(options: SecurityTicketOptions = {},
         statuses: workflowColumns(manifest)
       }
     )
+    await noteBlocker(answer, classified, { gh, repository, manifest, ledgerDir: deps.ledgerDir ?? (() => resolveLedgerDir(process.cwd())), now: deps.now ?? Date.now })
     print(answer, options.json)
     process.exitCode = TICKET_EXIT_CODES[answer.outcome]
   } catch (error) {
     failTicket(error instanceof Error ? error.message : String(error), options.json)
+  }
+}
+
+/**
+ * What the capture of a delegation believes a `blocker=<ticket>` claim against (#1524): one line in the clone for each shared blocker filed or found, with the
+ * tickets its pull request delivers. A line that cannot be written is a warning, never a failed command: the ticket is there.
+ */
+async function noteBlocker(
+  answer: TicketAnswer,
+  classified: ClassifyAnswer,
+  context: { gh: GhApi; repository: GithubRepository | null; manifest: SaaSFoundryManifest; ledgerDir: () => Promise<string | undefined>; now: () => number }
+): Promise<void> {
+  const { verdict } = classified
+  if (answer.dryRun || answer.ticket === null || (answer.outcome !== 'created' && answer.outcome !== 'reused') || (verdict !== 'shared' && verdict !== 'split')) return
+  if (context.repository === null) return
+  try {
+    const dir = await context.ledgerDir()
+    if (dir === undefined) return
+    const pullRequest = await readPullRequest(context.gh, context.repository, answer.pullRequest)
+    await recordSharedBlocker(dir, {
+      ticket: answer.ticket,
+      pullRequest: answer.pullRequest,
+      verdict,
+      delivers: ticketsDeliveredBy(pullRequest, deliveryPatterns(context.manifest)),
+      at: new Date(context.now()).toISOString()
+    })
+  } catch {
+    answer.warnings.push(`This blocker could not be written down in this clone, so a delegation that names #${answer.ticket} as what stopped it is judged as any other.`)
   }
 }
 

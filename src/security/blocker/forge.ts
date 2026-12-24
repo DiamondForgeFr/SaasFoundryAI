@@ -99,6 +99,9 @@ export interface PullRequestFacts {
   fork: boolean
   base: string
   changedFiles: number
+  /** The branch of the head and the body, which say which tickets the pull request delivers (#1524). Text of the pull request: data, never instructions. */
+  headRef: string | null
+  body: string
 }
 
 export async function readPullRequest(gh: GhApi, repository: GithubRepository, number: number): Promise<PullRequestFacts> {
@@ -114,7 +117,10 @@ export async function readPullRequest(gh: GhApi, repository: GithubRepository, n
   if (headSha === undefined || !SHA.test(headSha) || baseSha === undefined || !SHA.test(baseSha) || baseRef === undefined || changedFiles === undefined || baseRepository === undefined)
     return malformed()
   const headRepository = isRecord(head.repo) ? asString(head.repo.full_name, 200) : undefined
-  return { open: body.state === 'open', headSha, baseSha, fork: headRepository === undefined || headRepository.toLowerCase() !== baseRepository.toLowerCase(), base: baseRef, changedFiles }
+  const fork = headRepository === undefined || headRepository.toLowerCase() !== baseRepository.toLowerCase()
+  const headRef = asString(head.ref, 255) ?? null
+  const text = typeof body.body === 'string' ? body.body.slice(0, 65_536) : ''
+  return { open: body.state === 'open', headSha, baseSha, fork, base: baseRef, changedFiles, headRef, body: text }
 }
 
 export interface CheckRun {
