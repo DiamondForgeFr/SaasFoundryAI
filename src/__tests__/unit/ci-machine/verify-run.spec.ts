@@ -257,6 +257,111 @@ describe('runMachineVerify (#1423)', () => {
       expect(result.out).toContain('the limits file on the machine is as the commitment says')
     })
 
+    // an installed unit that was never started is "not loaded", and what its limits file holds says which step was skipped: the limits file in place leaves the start alone,
+    // and one that is absent or stale means the start would run the runner with no limit
+    describe('says what to do for a service that is installed and not loaded, from what its limits file holds', () => {
+      const notLoaded = { show: '', cgroup: '', listener: null }
+
+      it('gives the start alone when the limits file is the one of the commitment, in the text and in the JSON', async () => {
+        const root = project(resources([machine()]))
+        const result = await run(root, { options: { ssh: ALIAS, yes: true }, machine: machineThat(notLoaded) })
+        expect(result.out).toContain('(the limits file on the machine is as the commitment says), so it takes no job: start it with sudo ./svc.sh start')
+        expect(result.out).toContain('  sudo ./svc.sh start       (its limits are in place)')
+        expect(result.out).not.toContain('sudo sh <the limits script>')
+        const asJson = json(await run(root, { options: { ssh: ALIAS, yes: true, json: true }, machine: machineThat(notLoaded) }))
+        expect(asJson.steps).toEqual(['sudo ./svc.sh start'])
+      })
+
+      it.each([
+        ['absent', null, 'the limits file on the machine is absent'],
+        ['stale', IN_EFFECT['drop-ins'].replace('MemoryMax=4096M', 'MemoryMax=1024M'), 'the limits file on the machine is not what the commitment says']
+      ])('gives the limits script first, chained to the start, when the limits file is %s: the start alone would run the runner with no limit', async (state, dropIns, said) => {
+        const root = project(resources([machine()]))
+        const answers = { ...notLoaded, 'drop-ins': dropIns }
+        const result = await run(root, { options: { ssh: ALIAS, yes: true }, machine: machineThat(answers) })
+        expect(result.out).toContain(said)
+        expect(result.out).toContain('it is not limited yet, so put the limits in place first (the steps below), and start it after them, never before')
+        expect(result.out).toContain('sudo sh <the limits script> && sudo ./svc.sh start')
+        expect(result.out).not.toContain('(its limits are in place)')
+        expect(result.out).not.toContain('start it with sudo ./svc.sh start')
+        expect(result.out).not.toContain('sudo ./svc.sh stop')
+        const asJson = json(await run(root, { options: { ssh: ALIAS, yes: true, json: true }, machine: machineThat(answers) }))
+        expect(asJson.steps).toEqual(['sudo sh <the limits script> && sudo ./svc.sh start'])
+        expect((asJson.units as Array<{ dropIn: string }>)[0].dropIn).toBe(state === 'absent' ? 'absent' : 'differs')
+      })
+    })
+
+    // GitHub does not tell github.com/Example/Project from github.com/example/project: the remote of the checkout may spell the repository another way than the runner was
+    // registered with, and it is still the same service
+    it('verifies the service of the runner when the remote spells the repository in another case than the machine does, and names the service as the machine holds it', async () => {
+      const root = project(resources([machine()]))
+      const result = await run(root, { options: { ssh: ALIAS, yes: true }, repository: { host: 'github.com', owner: 'Example', repo: 'Project' } })
+      expect(result.error).toBeUndefined()
+      expect(result.outcome).toBe('in-effect')
+      expect(result.out).toContain(`${UNIT}: active (running)`)
+      const asJson = json(await run(root, { options: { ssh: ALIAS, yes: true, json: true }, repository: { host: 'github.com', owner: 'Example', repo: 'Project' } }))
+      expect(asJson).toMatchObject({ status: 'in-effect', unit: UNIT, homonyms: [] })
+    })
+
+    it('says in the consent text that the case of the owner and of the repository does not count', async () => {
+      const root = project(resources([machine()]))
+      const result = await run(root, { options: { ssh: ALIAS, dryRun: true } })
+      expect(result.out).toContain('whatever the case of the owner and of the repository, which GitHub does not tell apart')
+    })
+
+    describe('does not give the niceness paragraph when the commitment asks for no niceness', () => {
+      const READ = 'The niceness is read from the running Runner.Listener of the service'
+      const capsOnly = machine({ commitment: { maxCores: 2, maxMemoryGb: 4, windows: [NIGHT], timezone: 'Europe/Paris' } })
+
+      it('gives it, and says the I/O class is inferred and not read, when the commitment asks for a low priority', async () => {
+        const root = project(resources([machine()]))
+        const result = await run(root, { options: { ssh: ALIAS, yes: true } })
+        expect(result.out).toContain(READ)
+        expect(result.out).toContain('it is inferred, and not read, from the niceness')
+      })
+
+      it('leaves it out when only caps are asked', async () => {
+        const root = project(resources([capsOnly]))
+        const result = await run(root, { options: { ssh: ALIAS, yes: true } })
+        expect(result.outcome).toBe('in-effect')
+        expect(result.out).not.toContain(READ)
+        expect(result.out).not.toContain('I/O class')
+      })
+
+      it('marks in the JSON that the I/O class is inferred, and marks nothing when it is not asked', async () => {
+        const low = json(await run(project(resources([machine()])), { options: { ssh: ALIAS, yes: true, json: true } }))
+        expect(low.inferred).toEqual(['IOSchedulingClass'])
+        const caps = json(await run(project(resources([capsOnly])), { options: { ssh: ALIAS, yes: true, json: true } }))
+        expect(caps.inferred).toEqual([])
+      })
+    })
+
+    describe('a systemd before 243, which has no OOMPolicy', () => {
+      const old = { systemd: 'systemd 242 (242.0-1)', show: IN_EFFECT.show.replace('OOMPolicy=continue\n', '') }
+
+      it('says the limits script cannot fix it, and gives no step for it (exit 2)', async () => {
+        const root = project(resources([machine()]))
+        const result = await run(root, { options: { ssh: ALIAS, yes: true }, machine: machineThat(old) })
+        expect(result.error?.exitCode).toBe(2)
+        expect(result.out).toContain('systemd 242 is older than 243, which has no OOMPolicy')
+        expect(result.out).toContain('The limits script cannot fix it')
+        expect(result.out).toContain('The limits script does not put that right')
+        expect(result.out).not.toContain('sudo sh <the limits script>')
+        const asJson = json(await run(root, { options: { ssh: ALIAS, yes: true, json: true }, machine: machineThat(old) }))
+        expect(asJson.steps).toEqual([])
+        expect((asJson.differences as Array<{ id: string }>).map((difference) => difference.id)).toEqual(['oom-version'])
+      })
+
+      it('still gives the steps for the other differences, and starts a stopped service whose limits are in place with the start alone', async () => {
+        const root = project(resources([machine()]))
+        const wrong = json(await run(root, { options: { ssh: ALIAS, yes: true, json: true }, machine: machineThat({ ...old, show: old.show.replace('MemoryMax=4294967296', 'MemoryMax=infinity') }) }))
+        expect(wrong.steps).toEqual(['sudo ./svc.sh stop', 'sudo sh <the limits script> && sudo ./svc.sh start'])
+        const stopped = old.show.replace('ActiveState=active', 'ActiveState=inactive').replace('SubState=running', 'SubState=dead')
+        const asJson = json(await run(root, { options: { ssh: ALIAS, yes: true, json: true }, machine: machineThat({ ...old, show: stopped, cgroup: '', listener: null }) }))
+        expect(asJson.steps).toEqual(['sudo ./svc.sh start'])
+      })
+    })
+
     it('verifies the service of THIS repository by its exact name: a capped runner of the same label for another repository is a homonym, information only, and the verdict is not in effect', async () => {
       const root = project(resources([machine()]))
       const homonym = 'actions.runner.example-second.build-box.service'
@@ -302,7 +407,7 @@ describe('runMachineVerify (#1423)', () => {
       const root = project(resources([machine()]))
       const result = await run(root, { options: { ssh: ALIAS, yes: true }, machine: machineThat({ listener: `${IN_EFFECT.listener}\n   9001   0 0::/user.slice/user-1000.slice/session-3.scope` }) })
       expect(result.error?.exitCode).toBe(2)
-      expect(result.out).toContain('1 Runner.Listener process outside every runner service (process 9001)')
+      expect(result.out).toContain("1 Runner.Listener process outside every runner service (process 9001): started by hand, in a container, or another project's runner.")
       expect(result.out).toContain('The limits script does not put that right')
       expect(result.out).not.toContain('sudo sh <the limits script>')
     })
@@ -593,7 +698,7 @@ describe('the consent text and the JSON of it', () => {
     const lines = verifyConsentLines('build-box', UNIT, limits)
     for (const command of plannedVerifyCommands()) expect(lines).toContain(`  ${command}`)
     expect(lines.join('\n')).toContain('CPUQuota=200%  (at most this much CPU time, 100% being one core)')
-    expect(lines.join('\n')).toContain(`the service of its runner, ${UNIT} (the one service whose name is exactly that`)
+    expect(lines.join('\n')).toContain(`the service of its runner, ${UNIT} (the one service whose name is that, whatever the case of the owner and of the repository`)
     expect(lines.join('\n')).not.toContain('This is a dry run')
     expect(verifyConsentLines('build-box', UNIT, limits, 'passed', true).join('\n')).toContain('This is a dry run: it contacted nothing and kept nothing.')
   })

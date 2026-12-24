@@ -17,7 +17,8 @@ import type { AnalysisConsent } from './analysis'
  *
  * **What the machine says is data.** The command that finds the service is a pattern, so no name ever enters a command; the services named in the answer are the
  * ones whose name has the shape of a runner's service (`actions.runner.<repository>.<runner name>.service`, a closed charset). **The service that is verified is the
- * one whose name is exactly the one this repository gives the runner of the label** (`runnerServiceName`, the name the limits script was rendered for): a runner of
+ * one whose name is the one this repository gives the runner of the label** (`runnerServiceName`, the name the limits script was rendered for, matched by its exact
+ * spelling first and, failing that, without regard to the case of its letters, which GitHub does not tell apart): a runner of
  * the same label that belongs to another repository has another name, is never verified and never makes a pass; it is reported as information (`homonyms`). Every
  * value is parsed to a number or to a word of a small vocabulary; free text is never kept.
  *
@@ -26,8 +27,10 @@ import type { AnalysisConsent } from './analysis'
  * `Runner.Listener` of the service (a descendant of its main process, so it inherits what systemd applied), found by its name and its cgroup; one that carries
  * another niceness, or none that can be found, is a difference that asks for a restart. The I/O class has no reading that names no process (`ionice` takes a
  * process number, which would have to enter a command), so it is inferred from the niceness, which the same drop-in sets at the same moment: the docs say so.
- * A runner started by hand (`./run.sh`) is outside every service and so outside every limit: a `Runner.Listener` that is in the cgroup of no runner service is a
- * difference of its own. The processes are the ones the account of the SSH session can see (a machine that hides the processes of others hides them from it).
+ * A runner outside every service is outside every limit: a `Runner.Listener` that is in the cgroup of no runner service is a difference of its own, whether it was
+ * started by hand (`./run.sh`), runs in a container (the host sees the processes of its containers), or is another project's runner: the machine does not say which, and
+ * neither does the report. The processes are the ones the account of the SSH session can see (a machine that hides the processes of others hides them from it), and
+ * more than 64 of them is not read.
  */
 
 export type VerifyFailure = RemoteFailure | 'timeout' | 'no-answer'
@@ -319,7 +322,7 @@ const SERVICE_CGROUP = /^0::\/system\.slice\/(actions\.runner\.[A-Za-z0-9._-]{1,
 /**
  * The `Runner.Listener` processes the machine runs: `pid, niceness, cgroup` per line. `ps` selects by name, so a process that is not one is never in the answer, and
  * it exits `1` with nothing printed when there is none, which is an answer. A line that is not in that shape is no answer at all (`null`): a format this release does
- * not know is never read as another.
+ * not know is never read as another. More than 64 of them is not read either: a difference, never a list cut short.
  */
 export function parseListeners(frame: Frame | undefined): ListenerProcess[] | null {
   if (frame === undefined) return null
@@ -331,9 +334,10 @@ export function parseListeners(frame: Frame | undefined): ListenerProcess[] | nu
     if (line.trim() === '') continue
     const match = LISTENER_LINE.exec(line)
     if (match === null) return null
+    // more processes than this release holds is an answer that was cut: what is not kept cannot be said to be in a service, so nothing is read
+    if (found.length >= MAX_LISTENERS) return null
     const unit = SERVICE_CGROUP.exec(match[3])?.[1]
     found.push({ pid: Number(match[1]), nice: match[2] === '-' ? null : Number(match[2]), unit: unit !== undefined && runnerNameOf(unit) !== null ? unit : null })
-    if (found.length >= MAX_LISTENERS) break
   }
   return found
 }
@@ -398,8 +402,14 @@ function directiveNumber(limit: SystemLimit): number {
   return Number.parseInt(limit.value, 10)
 }
 
-/** The differences between one directive and what systemd holds for the service. */
-function compareShown(limit: SystemLimit, shown: ShownUnit): Difference | undefined {
+/** The first version of systemd that has `OOMPolicy=` (systemd.service(5): "Added in version 243"). */
+const OOM_POLICY_SINCE = 243
+
+/** The id of the difference that a systemd without `OOMPolicy` gives: the only one the limits script is no remedy for, besides the machine's own (`cgroup2`, `listener`). */
+export const OOM_VERSION_ID = 'oom-version'
+
+/** The differences between one directive and what systemd holds for the service. `systemd` is the version the machine runs, when it was read. */
+function compareShown(limit: SystemLimit, shown: ShownUnit, systemd: number | null): Difference | undefined {
   const base = { id: KEY_ID[limit.key], unit: shown.unit, expected: expectedText(limit) }
   const miss = (value: Quantity | 'idle' | 'other' | undefined): Difference => ({ ...base, found: `${foundText(limit.key, value)} (systemd)` })
   switch (limit.key) {
@@ -410,13 +420,20 @@ function compareShown(limit: SystemLimit, shown: ShownUnit): Difference | undefi
     case 'MemorySwapMax':
       return quantityMeets(0, shown.memorySwapMax) ? undefined : miss(shown.memorySwapMax)
     case 'OOMPolicy':
-      // systemd shows the default (stop) for a unit that sets none; a systemd older than 243 prints no such property, which is "not read"
-      return shown.oomPolicy === 'continue'
-        ? undefined
-        : {
-            ...base,
-            found: `${shown.oomPolicy ?? NOT_READ} (systemd)${shown.oomPolicy === undefined ? '' : ': a job past the memory cap would stop the whole service until somebody starts it again by hand'}`
-          }
+      if (shown.oomPolicy === 'continue') return undefined
+      // a systemd older than 243 has no such setting: it ignores the line of the drop-in, a job past the memory cap stops the whole service, and no script of ours changes that
+      if (shown.oomPolicy === undefined && systemd !== null && systemd < OOM_POLICY_SINCE) {
+        return {
+          ...base,
+          id: OOM_VERSION_ID,
+          found: `not available: systemd ${systemd} is older than ${OOM_POLICY_SINCE}, which has no OOMPolicy, so a job past the memory cap stops the whole service until somebody starts it again by hand. The limits script cannot fix it: update systemd, or lend this machine through an executor`
+        }
+      }
+      // systemd shows the default (stop) for a unit that sets none; a version that is not known, or a property that was not printed, is "not read"
+      return {
+        ...base,
+        found: `${shown.oomPolicy ?? NOT_READ} (systemd)${shown.oomPolicy === undefined ? '' : ': a job past the memory cap would stop the whole service until somebody starts it again by hand'}`
+      }
     case 'TasksMax':
       return quantityMeets(directiveNumber(limit), shown.tasksMax) ? undefined : miss(shown.tasksMax)
     case 'Nice':
@@ -504,11 +521,11 @@ export function observe(frames: readonly Frame[]): Observed {
 }
 
 /**
- * The comparison: pure, so that a spec drives every case with typed readings. The one service that is verified is `unit`, by its exact name, from the unit files and
- * from what systemd has loaded; it must be in effect for the machine to be. A machine that does not have it is a difference, never a pass, whatever other runner
+ * The comparison: pure, so that a spec drives every case with typed readings. The one service that is verified is `wanted`, by its name (the exact one, or the one that
+ * differs from it only by case, which GitHub does not tell apart), from the unit files and from what systemd has loaded; it must be in effect for the machine to be. A machine that does not have it is a difference, never a pass, whatever other runner
  * services it has: one of the same label that belongs to another repository is listed as information (`homonyms`), and nothing is said of its limits.
  */
-export function compareLimits(label: string, unit: string, expected: readonly SystemLimit[], seen: Observed): VerifyReport {
+export function compareLimits(label: string, wanted: string, expected: readonly SystemLimit[], seen: Observed): VerifyReport {
   const differences: Difference[] = []
   if (seen.cgroup2 !== true) {
     differences.push({
@@ -518,16 +535,28 @@ export function compareLimits(label: string, unit: string, expected: readonly Sy
     })
   }
   const known = new Set([...(seen.installed ?? []), ...(seen.shown ?? []).map((entry) => entry.unit)])
-  const present = known.has(unit)
-  const homonyms = [...known].filter((name) => name !== unit && runnerNameOf(name) === label).sort()
+  // GitHub does not tell an owner or a repository by the case of its name (github.com/Acme/App and github.com/acme/app are one repository), and the service carries the case
+  // the runner was registered with: the name is matched as it is first, and without regard to case when that finds one service. Two services that differ only by case are
+  // not told apart: nothing says which is this repository's.
+  const sameName = [...known].filter((name) => name.toLowerCase() === wanted.toLowerCase()).sort()
+  const exact = sameName.includes(wanted)
+  const ambiguous = !exact && sameName.length > 1
+  const held = exact ? wanted : sameName.length === 1 ? sameName[0] : undefined
+  const present = held !== undefined
+  const homonyms = [...known].filter((name) => !sameName.includes(name) && runnerNameOf(name) === label).sort()
   if (!present) {
     differences.push({
       id: 'service',
-      expected: `the service ${unit}, installed and running`,
-      found: seen.installed === null && seen.shown === null ? NOT_READ : `none installed (${known.size} other runner service${known.size === 1 ? '' : 's'} found)`
+      expected: `the service ${wanted}, installed and running`,
+      found: ambiguous
+        ? `${sameName.length} services that differ only by the case of their name (${sameName.join(', ')}): nothing says which one is this repository's, so none was verified`
+        : seen.installed === null && seen.shown === null
+          ? NOT_READ
+          : `none installed (${known.size} other runner service${known.size === 1 ? '' : 's'} found)`
     })
   }
-  // a runner started by hand is in the cgroup of no service, so no limit of a service holds it
+  // a Runner.Listener that is in the cgroup of no runner service is held by none of these limits: started by hand, in a container (the host sees its processes), or the
+  // runner of another project. The machine cannot tell which of them it is, and the report does not guess
   const outside = seen.listeners?.filter((process) => process.unit === null) ?? []
   if (seen.listeners === null || outside.length > 0) {
     differences.push({
@@ -536,11 +565,13 @@ export function compareLimits(label: string, unit: string, expected: readonly Sy
       found:
         seen.listeners === null
           ? NOT_READ
-          : `${outside.length} Runner.Listener process${outside.length === 1 ? '' : 'es'} outside every runner service (process ${outside.map((process) => process.pid).join(', ')}): a runner started by hand is held by none of these limits, so stop it and run the runner only as a service`
+          : `${outside.length} Runner.Listener process${outside.length === 1 ? '' : 'es'} outside every runner service (process ${outside.map((process) => process.pid).join(', ')}): started by hand, in a container, or another project's runner. None of these limits holds it: if it is the runner of this machine, stop it and run the runner only as a service`
     })
   }
   const units: VerifiedUnit[] = []
-  if (present) {
+  if (held !== undefined) {
+    // from here on, the service is the one the machine holds, by the name it holds it under
+    const unit = held
     const shown = seen.shown?.find((entry) => entry.unit === unit)
     const kernel = seen.kernel?.find((entry) => entry.unit === unit)
     const dropIn = dropInState(expected, seen.dropIns.get(unit))
@@ -550,7 +581,9 @@ export function compareLimits(label: string, unit: string, expected: readonly Sy
         id: 'service',
         unit,
         expected: 'loaded and running, with the limits',
-        found: `not loaded: it has not been started since the machine booted, or systemd does not know it (the limits file on the machine is ${dropIn === 'matches' ? 'as the commitment says' : dropIn === 'differs' ? 'not what the commitment says' : 'absent'})`
+        found: `not loaded: it has not been started since the machine booted, or systemd does not know it (the limits file on the machine is ${dropIn === 'matches' ? 'as the commitment says' : dropIn === 'differs' ? 'not what the commitment says' : 'absent'}), so it takes no job: ${
+          dropIn === 'matches' ? 'start it with sudo ./svc.sh start' : 'it is not limited yet, so put the limits in place first (the steps below), and start it after them, never before'
+        }`
       })
     } else {
       // what systemd holds is read first: a service that does not run and holds no limit must not be told to start before the limits are in place
@@ -564,7 +597,7 @@ export function compareLimits(label: string, unit: string, expected: readonly Sy
         })
       }
       for (const limit of expected) {
-        const difference = compareShown(limit, shown)
+        const difference = compareShown(limit, shown, seen.systemd)
         if (difference !== undefined) gap.push(difference)
       }
       if (shown.load !== 'loaded') found.push({ id: 'service', unit, expected: 'loaded', found: shown.load === undefined ? NOT_READ : shown.load })
@@ -577,7 +610,7 @@ export function compareLimits(label: string, unit: string, expected: readonly Sy
           unit,
           expected: 'running, because limits are applied to a service that runs',
           found: `${shown.active ?? NOT_READ}${shown.sub === undefined ? '' : ` (${shown.sub})`}, so it takes no job: ${killed}${
-            gap.length > 0
+            gap.some((difference) => difference.id !== OOM_VERSION_ID)
               ? 'it is not limited yet, so put the limits in place first (the steps below), and start it after them, never before'
               : shown.result === 'oom-kill'
                 ? 'start it again with sudo ./svc.sh start'
@@ -601,7 +634,7 @@ export function compareLimits(label: string, unit: string, expected: readonly Sy
       differences: found
     })
   }
-  return { label, unit, expected: [...expected], systemd: seen.systemd, units, homonyms, differences: [...differences, ...units.flatMap((entry) => entry.differences)] }
+  return { label, unit: held ?? wanted, expected: [...expected], systemd: seen.systemd, units, homonyms, differences: [...differences, ...units.flatMap((entry) => entry.differences)] }
 }
 
 /**

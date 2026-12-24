@@ -11,7 +11,7 @@ import { LimitsError, limitsLines, limitsRemovalSteps, runnerServiceName, SERVIC
 import { plannedVerifyCommands } from './probes'
 import type { RemoteRunner } from './remote'
 import { machineLocalOf } from './store'
-import { verifyMachine, type Difference, type VerifiedUnit, type VerifyFailure, type VerifyOutcome, type VerifyReport } from './verify'
+import { OOM_VERSION_ID, verifyMachine, type Difference, type VerifiedUnit, type VerifyFailure, type VerifyOutcome, type VerifyReport } from './verify'
 
 /**
  * `sf ci machine verify <label>` (#1423, FR-CIP-008, AC-1): is what the owner committed to in effect on the runner's service? Reads the machine over SSH, with the
@@ -24,8 +24,10 @@ import { verifyMachine, type Difference, type VerifiedUnit, type VerifyFailure, 
  * script writes (`limits.ts`). A Mac or a Windows machine has none to verify (it joins through an executor), a machine an executor drives has no service of a
  * runner, and a commitment that holds only windows, a load limit or sites to protect has nothing a service holds: each is said before anything connects.
  *
- * **Which service.** The one whose name is exactly `actions.runner.<owner>-<repository>.<label>.service` for the push remote of this checkout (the name the limits
- * script was rendered for): a runner of the same label for another repository is a homonym, reported as information and never verified. The push remote is read
+ * **Which service.** The one whose name is `actions.runner.<owner>-<repository>.<label>.service` for the push remote of this checkout (the name the limits script was
+ * rendered for), by its exact spelling first and, when the machine has none, by the one that differs from it only by the case of its letters (GitHub does not tell an owner
+ * or a repository by its case, and the service keeps the case the runner was registered with): a runner of the same label for another repository is a homonym, reported
+ * as information and never verified. The push remote is read
  * once, locally, before anything is contacted; a remote that is not a github.com repository is a refusal.
  *
  * Exit codes: `0` when the limits are in effect (and when the commitment has no limit to verify, and for `--dry-run` and a "no" at the prompt), `2` when it says no
@@ -70,7 +72,7 @@ export function verifyConsentLines(label: string, unit: string, expected: readon
     '',
     ...plannedVerifyCommands().map((command) => `  ${command}`),
     '',
-    `It compares what they print with the limits the commitment of ${label} gives the service of its runner, ${unit} (the one service whose name is exactly that: a runner of the same label for another repository is not verified):`,
+    `It compares what they print with the limits the commitment of ${label} gives the service of its runner, ${unit} (the one service whose name is that, whatever the case of the owner and of the repository, which GitHub does not tell apart: a runner of the same label for another repository is not verified):`,
     ...limitsLines(expected),
     'It installs, writes, starts and stops nothing on the machine, asks for no password (it uses the login your SSH agent and configuration already give) and never accepts a host key on its own. The machine records the SSH login in its own logs.',
     'What the machine answers is read as data, never run and never followed.',
@@ -119,19 +121,24 @@ function differenceLines(report: VerifyReport): string[] {
 
 const START_STEP = 'sudo ./svc.sh start'
 
+/** The differences that the limits script is no remedy for: what the difference itself says is what to do. */
+const NOT_PUT_RIGHT_BY_THE_SCRIPT: ReadonlySet<string> = new Set(['listener', 'cgroup2', OOM_VERSION_ID])
+
 /**
  * What puts the limits in effect, in the order they must run, as commands. A service that does not exist yet starts with the install (the three steps of the join, in
  * one line); one that exists is stopped first when it is not inactive (the script refuses to write under a service that runs, starts or stops), and the limits come
  * **before** the start, which is chained to them so that it never runs after a script that failed. The same list is the text and the `steps` of the JSON.
  */
 export function remedySteps(report: VerifyReport): string[] {
-  // a runner started by hand, and a machine without cgroup v2, are not put right by the limits script: what the difference says is what to do
-  if (report.differences.every((difference) => difference.id === 'listener' || difference.id === 'cgroup2')) return []
+  // a runner outside every service, a machine without cgroup v2 and a systemd older than 243 (which has no OOMPolicy) are not put right by the limits script: what the
+  // difference says is what to do
+  if (report.differences.every((difference) => NOT_PUT_RIGHT_BY_THE_SCRIPT.has(difference.id))) return []
   const unit = report.units[0]
   if (unit === undefined) return [SERVICE_STEPS_CHAIN]
-  // the only thing that differs is that the service does not run (it stopped, failed, or was never started: after a job passed the memory cap, for one): its limits are in
-  // place, so the start is all that is left, and the script is not run again
-  if (report.differences.every((difference) => difference.id === 'service' || difference.id === 'listener')) return [START_STEP]
+  // the only thing that differs is that the service does not run (it stopped, failed, or was never started: after a job passed the memory cap, for one), and the limits file
+  // on the machine is the one the commitment gives: the start is all that is left, and the script is not run again. When that file is absent or stale (a unit that was
+  // installed and never started is "not loaded" too, whatever its limits file holds), the limits come first and the start after them, never before.
+  if (unit.dropIn === 'matches' && report.differences.every((difference) => difference.id === 'service' || NOT_PUT_RIGHT_BY_THE_SCRIPT.has(difference.id))) return [START_STEP]
   const idle = unit.state !== null && (unit.state.active === 'inactive' || unit.state.active === 'failed')
   return [...(unit.state === null || idle ? [] : ['sudo ./svc.sh stop']), 'sudo sh <the limits script> && sudo ./svc.sh start']
 }
@@ -166,12 +173,20 @@ function homonymLines(report: VerifyReport): string[] {
       ]
 }
 
+/** What the verification cannot read, as a person reads it: only said when the commitment asks for the niceness, which is what makes it matter. */
+function nicenessLines(report: VerifyReport): string[] {
+  if (!report.expected.some((limit) => limit.key === 'Nice')) return []
+  return [
+    'The niceness is read from the running Runner.Listener of the service, because systemd applies Nice and the I/O class when the service starts and the unit alone cannot say what runs. The I/O class has no reading that names no process: it is inferred, and not read, from the niceness (the same limits file sets both at the same moment), so it holds when the niceness does. Restart the service after any change to the limits.'
+  ]
+}
+
 function inEffectLines(report: VerifyReport): string[] {
   return [
     `The limits of the commitment of ${report.label} are in effect on its runner service${report.systemd === null ? '' : ` (systemd ${report.systemd})`}.`,
     ...report.units.map((unit) => `  ${unit.unit}: ${MEANING_OF_STATE(unit)}. The service holds these (systemd, and the kernel for the ones that are cgroup limits):`),
     ...limitsLines(report.expected),
-    'The niceness is read from the running Runner.Listener of the service, because systemd applies Nice and the I/O class when the service starts and the unit alone cannot say what runs. The I/O class has no reading that names no process: it is set by the same limits file at the same moment, so it holds when the niceness does. Restart the service after any change to the limits.',
+    ...nicenessLines(report),
     ...homonymLines(report),
     COVERAGE,
     'Nothing was changed on the machine, and nothing was kept in this clone.'
@@ -201,6 +216,8 @@ export function verifyJson(outcome: Extract<VerifyOutcome, { report: VerifyRepor
     kept: [],
     systemd: report.systemd,
     expected: report.expected.map(({ key, value }) => ({ key, value })),
+    // the directives that are inferred and not read: the I/O class has no reading that names no process, so it is taken from the niceness of the same limits file
+    inferred: report.expected.filter((limit) => limit.key === 'IOSchedulingClass').map((limit) => limit.key),
     units: report.units.map((unit) => ({ unit: unit.unit, state: unit.state, dropIn: unit.dropIn, differences: unit.differences })),
     homonyms: report.homonyms,
     differences: report.differences,

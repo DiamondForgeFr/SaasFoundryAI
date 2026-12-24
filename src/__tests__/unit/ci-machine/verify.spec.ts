@@ -418,9 +418,11 @@ describe('what the machine said, as typed values', () => {
       expect(parseListeners(frame('listener', text))?.map((entry) => entry.unit)).toEqual([null, null, null])
     })
 
-    it('holds at most 64 processes', () => {
-      const text = Array.from({ length: 100 }, (_, index) => listenerLines(UNIT, 19, index + 1)).join('\n')
-      expect(parseListeners(frame('listener', text))).toHaveLength(64)
+    it('holds 64 processes, and reads no answer at all past that: a list that was cut short cannot say that no runner is outside a service', () => {
+      const many = (count: number) => Array.from({ length: count }, (_, index) => listenerLines(UNIT, 19, index + 1)).join('\n')
+      expect(parseListeners(frame('listener', many(64)))).toHaveLength(64)
+      expect(parseListeners(frame('listener', many(65)))).toBeNull()
+      expect(parseListeners(frame('listener', many(100)))).toBeNull()
     })
   })
 })
@@ -460,6 +462,27 @@ describe('the comparison with the commitment', () => {
     ])('when the policy toward a job killed for lack of memory is %s, and says what it costs', (policy, found) => {
       const report = compare({ show: shownBlock(UNIT, { OOMPolicy: policy }) })
       expect(report.differences).toEqual([{ id: 'oom', unit: UNIT, expected: 'continue (a job past the memory cap is killed alone, and the service stays up)', found }])
+    })
+
+    // systemd.service(5): OOMPolicy= was added in version 243. An older systemd ignores the line the drop-in holds, whatever the script wrote, and prints no such property
+    it.each([
+      [219, 'systemd 219\n+PAM'],
+      [242, 'systemd 242 (242.0-1)\n+PAM']
+    ])('says a systemd %s has no OOMPolicy, so a job past the memory cap stops the whole service, and that the limits script cannot fix it', (version, text) => {
+      const report = compare({ systemd: text, show: shownBlock(UNIT, { OOMPolicy: null }) })
+      expect(report.differences).toEqual([
+        {
+          id: 'oom-version',
+          unit: UNIT,
+          expected: 'continue (a job past the memory cap is killed alone, and the service stays up)',
+          found: `not available: systemd ${version} is older than 243, which has no OOMPolicy, so a job past the memory cap stops the whole service until somebody starts it again by hand. The limits script cannot fix it: update systemd, or lend this machine through an executor`
+        }
+      ])
+    })
+
+    it('keeps "not read" for a policy that was not printed by a systemd that has one, or whose version was not read', () => {
+      expect(compare({ systemd: 'systemd 243\n+PAM', show: shownBlock(UNIT, { OOMPolicy: null }) }).differences[0]).toMatchObject({ id: 'oom', found: 'not read (systemd)' })
+      expect(compare({ systemd: 'nothing', show: shownBlock(UNIT, { OOMPolicy: null }) }).differences[0]).toMatchObject({ id: 'oom', found: 'not read (systemd)' })
     })
 
     it('and only that one: the other properties are in effect', () => {
@@ -559,15 +582,21 @@ describe('the comparison with the commitment', () => {
       const report = compare({ show: '', cgroup: '' })
       expect(report.differences).toHaveLength(1)
       expect(report.differences[0]).toMatchObject({ id: 'service', unit: UNIT })
-      expect(report.differences[0].found).toBe('not loaded: it has not been started since the machine booted, or systemd does not know it (the limits file on the machine is as the commitment says)')
+      expect(report.differences[0].found).toBe(
+        'not loaded: it has not been started since the machine booted, or systemd does not know it (the limits file on the machine is as the commitment says), so it takes no job: start it with sudo ./svc.sh start'
+      )
       expect(report.units[0]).toMatchObject({ state: null, dropIn: 'matches' })
     })
 
-    it('says the limits file is absent, or not what the commitment says, for a service that is not loaded', () => {
-      expect(compare({ show: '', dropIns: '' }).differences[0].found).toContain('the limits file on the machine is absent')
+    it('says the limits file is absent, or not what the commitment says, for a service that is not loaded, and to put the limits in place before the start, never the start alone', () => {
+      const absent = compare({ show: '', dropIns: '' }).differences[0].found
+      expect(absent).toContain('the limits file on the machine is absent')
+      expect(absent).toContain('it is not limited yet, so put the limits in place first (the steps below), and start it after them, never before')
+      expect(absent).not.toContain('start it with sudo ./svc.sh start')
       const smaller = dropInLines(UNIT, systemLimitsOf({ maxCores: 1 }))
       const report = compare({ show: '', dropIns: smaller })
       expect(report.differences[0].found).toContain('the limits file on the machine is not what the commitment says')
+      expect(report.differences[0].found).toContain('put the limits in place first')
       expect(report.units[0].dropIn).toBe('differs')
     })
 
@@ -686,12 +715,78 @@ describe('the comparison with the commitment', () => {
       expect(report.differences).toEqual([])
     })
 
-    it('matches the name exactly: a name that differs by its case, or by a suffix of the runner name, is not it', () => {
-      for (const near of ['actions.runner.Example-project.builder.service', 'actions.runner.example-project.builder2.service']) {
+    it('matches the whole name: a name that differs by a suffix of the runner name, or by anything but the case of its letters, is not it', () => {
+      for (const near of ['actions.runner.example-project.builder2.service', 'actions.runner.example-projects.builder.service', 'actions.runner.example_project.builder.service']) {
         const report = compare({ units: `/etc/systemd/system/${near}`, show: shownBlock(near), cgroup: cgroupLines(near), listener: listenerLines(near) })
         expect(ids(report)).toEqual(['service'])
         expect(report.units).toEqual([])
       }
+    })
+
+    // GitHub does not tell github.com/Example/Project from github.com/example/project, and a runner keeps the case it was registered with: the remote of the checkout and
+    // the service may spell the repository differently, and it is still the one
+    describe('does not tell the case of the owner and of the repository, which GitHub does not tell either', () => {
+      const SPELLED = 'actions.runner.Example-Project.builder.service'
+      const spelled = (name: string, extra: Partial<Machine> = {}) =>
+        compare({ units: `/etc/systemd/system/${name}`, show: shownBlock(name), dropIns: dropInLines(name), cgroup: cgroupLines(name), listener: listenerLines(name), ...extra })
+
+      it('verifies the service of the machine under the name the machine holds, and says it in the report', () => {
+        const report = spelled(SPELLED)
+        expect(report.differences).toEqual([])
+        expect(report.unit).toBe(SPELLED)
+        expect(report.units.map((unit) => unit.unit)).toEqual([SPELLED])
+        expect(report.homonyms).toEqual([])
+      })
+
+      it('reads what is wrong with it, by the name the machine holds, and not under the spelling of the remote', () => {
+        const report = spelled(SPELLED, { show: shownBlock(SPELLED, { MemoryMax: '2147483648' }) })
+        expect(report.differences).toEqual([{ id: 'memory', unit: SPELLED, expected: '4096 MiB', found: '2048 MiB (systemd)' }])
+      })
+
+      it('prefers the service that has exactly the name over one that differs by its case, and lists the other as nothing', () => {
+        const both = `/etc/systemd/system/${SPELLED}\n/etc/systemd/system/${UNIT}`
+        const report = compare({
+          units: both,
+          show: `${shownBlock(UNIT)}\n\n${shownBlock(SPELLED, { MemoryMax: '1' })}`,
+          cgroup: `${cgroupLines(UNIT)}\n${cgroupLines(SPELLED)}`,
+          listener: `${listenerLines(UNIT)}\n${listenerLines(SPELLED, 19, 5)}`
+        })
+        expect(report.units.map((unit) => unit.unit)).toEqual([UNIT])
+        expect(report.differences).toEqual([])
+        expect(report.homonyms).toEqual([])
+      })
+
+      it("verifies none, and says why, when several services differ only by case and none is exactly the name: nothing says which is the repository's", () => {
+        const a = 'actions.runner.Example-Project.builder.service'
+        const b = 'actions.runner.EXAMPLE-project.builder.service'
+        const report = compare({
+          units: `/etc/systemd/system/${a}\n/etc/systemd/system/${b}`,
+          show: `${shownBlock(a)}\n\n${shownBlock(b)}`,
+          cgroup: `${cgroupLines(a)}\n${cgroupLines(b)}`,
+          listener: listenerLines(a)
+        })
+        expect(report.units).toEqual([])
+        expect(report.differences).toEqual([
+          {
+            id: 'service',
+            expected: `the service ${UNIT}, installed and running`,
+            found: `2 services that differ only by the case of their name (${b}, ${a}): nothing says which one is this repository's, so none was verified`
+          }
+        ])
+      })
+
+      it('still lists a runner of the same label for another repository as information, and never the one of this repository', () => {
+        const other = 'actions.runner.example-second.builder.service'
+        const report = compare({
+          units: `/etc/systemd/system/${SPELLED}\n/etc/systemd/system/${other}`,
+          show: `${shownBlock(SPELLED)}\n\n${shownBlock(other)}`,
+          dropIns: dropInLines(SPELLED),
+          cgroup: `${cgroupLines(SPELLED)}\n${cgroupLines(other)}`,
+          listener: `${listenerLines(SPELLED)}\n${listenerLines(other, 19, 6)}`
+        })
+        expect(report.homonyms).toEqual([other])
+        expect(report.units.map((unit) => unit.unit)).toEqual([SPELLED])
+      })
     })
   })
 
@@ -752,8 +847,25 @@ describe('the comparison with the commitment', () => {
         {
           id: 'listener',
           expected: 'every runner process runs inside the service of a runner, which is what the limits hold',
-          found: '1 Runner.Listener process outside every runner service (process 9001): a runner started by hand is held by none of these limits, so stop it and run the runner only as a service'
+          found:
+            "1 Runner.Listener process outside every runner service (process 9001): started by hand, in a container, or another project's runner. None of these limits holds it: if it is the runner of this machine, stop it and run the runner only as a service"
         }
+      ])
+    })
+
+    it('does not say it was started by hand: a container, or the runner of another project, is outside every service too', () => {
+      const report = compare({ listener: `${listenerLines(UNIT)}\n    9001   0 0::/system.slice/docker-0123abcd.scope` })
+      expect(report.differences).toHaveLength(1)
+      expect(report.differences[0].found).toContain('started by hand, in a container, or another project')
+      expect(report.differences[0].found).not.toContain('a runner started by hand is held by none')
+    })
+
+    it('is a difference, not read, when more than 64 processes were listed: a list cut short could hide the one that is outside', () => {
+      const text = Array.from({ length: 65 }, (_, index) => listenerLines(UNIT, 19, index + 1)).join('\n')
+      const report = compare({ listener: text })
+      expect(report.differences).toEqual([
+        { id: 'listener', expected: 'every runner process runs inside the service of a runner, which is what the limits hold', found: 'not read' },
+        { id: 'nice-kernel', unit: UNIT, expected: '19', found: 'not read (kernel: the processes were not read), so nothing proves it: restart the service' }
       ])
     })
 

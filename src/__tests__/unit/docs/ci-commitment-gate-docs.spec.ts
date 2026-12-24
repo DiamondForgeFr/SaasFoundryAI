@@ -58,7 +58,12 @@ describe.each([
       readOnce: 'The load and the disk are read once, by the commitment job when the run starts',
       update: '`sf update` renders the same workflow from the placement',
       notFork: 'A pull request from a fork is not that case',
-      forkToken: 'the token of a pull request from a fork is read-only'
+      forkToken: 'the token of a pull request from a fork is read-only',
+      noDetailsUrl: 'sends no `details_url`',
+      checkPage: '<server>/<owner>/<repo>/runs/<check id>',
+      toolReads: '`external_id`, which is what a tool reads',
+      summaryLinks: 'the summary links to the page of the run',
+      staleLink: 'its link opens the page of the run'
     }
   },
   {
@@ -85,7 +90,12 @@ describe.each([
       readOnce: "La charge et le disque sont lus une fois, par le job d'engagement au démarrage du run",
       update: '`sf update` rend le même workflow à partir du placement',
       notFork: "Une PR depuis un fork n'est pas ce cas",
-      forkToken: "le jeton d'une PR depuis un fork est en lecture seule"
+      forkToken: "le jeton d'une PR depuis un fork est en lecture seule",
+      noDetailsUrl: "n'envoie pas de `details_url`",
+      checkPage: '<serveur>/<propriétaire>/<dépôt>/runs/<id de la vérification>',
+      toolReads: '`external_id`, ce que lit un outil',
+      summaryLinks: 'le résumé renvoie vers la page du run',
+      staleLink: 'son lien ouvre la page du run'
     }
   }
 ])('$name', ({ file, heading, anchor, guide, github, words }) => {
@@ -130,9 +140,21 @@ describe.each([
   })
 
   it('gives the fields of the check, so that whoever reads the checks of a pull request can tell what they hold', () => {
-    for (const field of ['`name`', '`head_sha`', '`status: completed`', '`conclusion: action_required`', '`details_url`', '`external_id`', '`output.title`', '`output.summary`'])
-      expect(section).toContain(field)
+    for (const field of ['`name`', '`head_sha`', '`status: completed`', '`conclusion: action_required`', '`external_id`', '`output.title`', '`output.summary`']) expect(section).toContain(field)
     expect(section).toContain('/actions/runs/')
+  })
+
+  // GitHub replaces the details_url of a check run made with the token of a run by the page of the check itself, so the run is told by external_id and by the summary
+  it('says the check carries no details_url, why, and where the run is: external_id and a link in the summary', async () => {
+    const template = await readValidationWorkflowTemplate()
+    expect(template).not.toMatch(/details_url\s*:/)
+    expect(template).toContain('external_id: String(context.runId)')
+    expect(section).toContain(words.noDetailsUrl)
+    expect(section).toContain(words.checkPage)
+    expect(section).toContain(words.toolReads)
+    expect(section).toContain(words.summaryLinks)
+    expect(section).not.toContain(words.staleLink)
+    expect(section).not.toContain("the URL of the integrator's site")
   })
 
   it('says a refusal blocks the pull request and never reads as a pass, a skip or a green gate, and that a real failure stays one', () => {

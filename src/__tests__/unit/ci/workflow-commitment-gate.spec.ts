@@ -308,7 +308,7 @@ async function gate(commitment: Record<string, unknown>, machine: Machine, env: 
   const run = new Function('core', 'process', 'require', 'Date', `return (async () => {${body}})()`)
   await run(
     core,
-    { env: { COMMITMENT: JSON.stringify(commitment), RUNNER_WORKSPACE: `${WORK}/app`, GITHUB_RUN_ID: '4242', ...env } },
+    { env: { COMMITMENT: JSON.stringify(commitment), RUNNER_WORKSPACE: `${WORK}/app`, GITHUB_RUN_ID: '4242', GITHUB_REPOSITORY: 'acme/app', ...env } },
     (name: string) => modules[name],
     machineClock(machine.utc, machine.offset)
   )
@@ -337,6 +337,18 @@ describe('the window', () => {
     expect(run.outputs.summary).toContain(run.outputs.reason)
     expect(run.outputs.summary).toContain('Re-run the failed jobs of this run once the window opens (mon 20:00)')
     expect(run.outputs.summary).toContain('gh run rerun 4242 --failed')
+  })
+
+  // GitHub gives the check it publishes the page of the check, which does not name the run: the summary is where a person gets to the run
+  it('links the summary to the page of the run, on the server the run is on, and says no more than "this run" when it cannot know the page', async () => {
+    const closed = { utc: '2026-12-26T13:12:00Z' }
+    const github = await gate(WINDOWED, closed)
+    expect(github.outputs.summary).toContain('open [the page of the run](https://github.com/acme/app/actions/runs/4242), Re-run jobs, Re-run failed jobs, or gh run rerun 4242 --failed')
+    const enterprise = await gate(WINDOWED, closed, { GITHUB_SERVER_URL: 'https://ghe.example' })
+    expect(enterprise.outputs.summary).toContain('[the page of the run](https://ghe.example/acme/app/actions/runs/4242)')
+    const unknown = await gate(WINDOWED, closed, { GITHUB_REPOSITORY: '' })
+    expect(unknown.outputs.summary).not.toContain('](')
+    expect(unknown.outputs.summary).toContain('Actions, this run, Re-run jobs, Re-run failed jobs, or gh run rerun 4242 --failed')
   })
 
   it('reads the clock of the machine itself when the commitment names no zone', async () => {
@@ -554,7 +566,11 @@ describe('what the gate says when several commitments refuse, and what it never 
       { utc: '2026-12-26T13:12:00Z', cores: 2, load: 4, du: `${50 * 1024 * 1024}\t${WORK}\n` },
       { GITHUB_REPOSITORY: 'acme/app', RUNNER_NAME: 'build-box' }
     )
-    for (const field of ['reason', 'summary', 'title']) expect(run.outputs[field]).not.toMatch(/\/runner-home|acme|@|https?:/)
+    for (const field of ['reason', 'title']) expect(run.outputs[field]).not.toMatch(/\/runner-home|acme|@|https?:/)
+    // the one address the summary carries is the page of the run, in the repository the check is published in (which is not the machine's): nothing else
+    const page = 'https://github.com/acme/app/actions/runs/4242'
+    expect(run.outputs.summary.match(/https?:[^\s)]+/g)).toEqual([page])
+    expect(run.outputs.summary.replace(`(${page})`, '')).not.toMatch(/\/runner-home|acme|@|https?:/)
   })
 })
 
@@ -763,7 +779,7 @@ describe('the check CI / Commitment that says a refusal is action required', () 
     })
   })
 
-  it('creates the check as action required on the head commit, with a title, the reason, what to do, and the page of the run', async () => {
+  it('creates the check as action required on the head commit, with a title, the reason, what to do, and the run it is about in external_id', async () => {
     const run = await publish(REFUSED_ENV)
     expect(run.checks.update).not.toHaveBeenCalled()
     expect(run.checks.create).toHaveBeenCalledTimes(1)
@@ -775,11 +791,24 @@ describe('the check CI / Commitment that says a refusal is action required', () 
       status: 'completed',
       conclusion: 'action_required',
       completed_at: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T[\d:.]+Z$/),
-      details_url: 'https://github.com/acme/app/actions/runs/4242',
       external_id: '4242',
       output: { title: REFUSED_ENV.TITLE, summary: REFUSED_ENV.SUMMARY }
     })
     expect(run.core.setFailed).not.toHaveBeenCalled()
+  })
+
+  // GitHub REPLACES the details_url of a check run made with the token of a run by the page of the check itself (measured on a real pull request): sending one says
+  // something that is not so, and the page of the run is in the summary instead
+  it('sends no details_url, on the server of github.com or any other: GitHub would replace it by the page of the check', async () => {
+    for (const serverUrl of [undefined, 'https://ghe.example']) {
+      const run = await publish(REFUSED_ENV, { serverUrl })
+      expect((run.checks.create.mock.calls as unknown[][])[0][0]).not.toHaveProperty('details_url')
+    }
+    const update = await publish(REFUSED_ENV, { existing: [own(7, 'action_required')] })
+    expect((update.checks.update.mock.calls as unknown[][])[0][0]).not.toHaveProperty('details_url')
+    const success = await publish(ALLOWED_ENV, { existing: [own(7, 'action_required')] })
+    expect((success.checks.update.mock.calls as unknown[][])[0][0]).not.toHaveProperty('details_url')
+    expect((success.checks.update.mock.calls as unknown[][])[0][0]).toMatchObject({ external_id: '4242' })
   })
 
   it.each(['VALIDATE', 'LIFECYCLE'])('publishes the refusal of the %s job, which read the window again when it started and refused after the commitment job allowed the run', async (job) => {
@@ -811,11 +840,6 @@ describe('the check CI / Commitment that says a refusal is action required', () 
     expect(run.checks.listForRef).toHaveBeenCalledWith({ owner: 'acme', repo: 'app', ref: SHA, check_name: 'CI / Commitment', filter: 'latest', per_page: 100 })
   })
 
-  it('points to the page of the run on the server the run is on', async () => {
-    const run = await publish(REFUSED_ENV, { serverUrl: 'https://ghe.example' })
-    expect(run.checks.create).toHaveBeenCalledWith(expect.objectContaining({ details_url: 'https://ghe.example/acme/app/actions/runs/4242' }))
-  })
-
   it('updates the check it published, and does not add another, when the machine refuses the next run of the same commit too', async () => {
     const run = await publish(REFUSED_ENV, { existing: [own(7, 'action_required'), own(3, 'action_required')] })
     expect(run.checks.create).not.toHaveBeenCalled()
@@ -837,7 +861,7 @@ describe('the check CI / Commitment that says a refusal is action required', () 
         check_run_id: 7,
         status: 'completed',
         conclusion: 'success',
-        details_url: 'https://github.com/acme/app/actions/runs/4242',
+        external_id: '4242',
         output: { title: 'build-box is within its commitment', summary: expect.stringContaining('no longer applies') }
       })
     )

@@ -286,11 +286,12 @@ time zone that the machine's Node.js does not know is a failure and not a refusa
 **A refusal is action required, and never reads as a pass.** When the machine refuses, the job `CI / Commitment gate` fails with the code, the heavy jobs are skipped, `CI / Validation result` fails
 and so does `CI / Required gate`, the only check branch protection requires: the pull request stays blocked. Next to them the workflow publishes a check named `CI / Commitment`, whose conclusion is
 `action_required`: its title says which machine is concerned, its summary says the reason (the window and when it opens next, the load, the disk) and what to do (re-run the failed jobs once the
-machine allows the run, from the page of the run, **Re-run failed jobs**, or `gh run rerun <run id> --failed`), and its link opens the page of the run. A job cannot end as `action_required`: GitHub
-jobs end as `success`, `failure`, `cancelled` or `skipped`. A check run made through the API can, so `CI / Validation result` publishes it with the token of the run. It is the one job of the workflow
-that holds `checks: write`, and the commitment job holds no permission at all. A re-run that is within the commitment turns the check into a success, so a refusal does not stay on a commit that was
-validated since, and a gate that crashed instead of refusing publishes nothing. A token that cannot write a check publishes none, whatever the reason, and the verdict says it in its annotation. A pull
-request from a fork is not that case: it runs on GitHub-hosted runners, where no commitment is checked and no check is published.
+machine allows the run, from the page of the run, **Re-run failed jobs**, or `gh run rerun <run id> --failed`), and the summary links to the page of the run. The link of the check itself does not:
+GitHub gives it the page of the check, which does not say which run it is about (see the fields below). A job cannot end as `action_required`: GitHub jobs end as `success`, `failure`, `cancelled` or
+`skipped`. A check run made through the API can, so `CI / Validation result` publishes it with the token of the run. It is the one job of the workflow that holds `checks: write`, and the commitment
+job holds no permission at all. A re-run that is within the commitment turns the check into a success, so a refusal does not stay on a commit that was validated since, and a gate that crashed instead
+of refusing publishes nothing. A token that cannot write a check publishes none, whatever the reason, and the verdict says it in its annotation. A pull request from a fork is not that case: it runs on
+GitHub-hosted runners, where no commitment is checked and no check is published.
 
 **Why the gate itself stays red.** `CI / Required gate` is a job, so it cannot end as `action_required` either: it fails, and its message names the commitment as the cause instead of a plain failure
 of the validation. This is deliberate: "Successful check statuses are `success`, `skipped`, and `neutral`"
@@ -300,11 +301,13 @@ not become one: it exists only when the machine refuses, and a required check th
 GitHub's own pages do not say more about a required check that ends as `action_required` than which statuses pass, which is why the gate is a failure and the check is not what protects the branch. A
 real failure of the tests stays a failure, with no `CI / Commitment` check.
 
-The check is a check run created through the API: its fields are `name`, `head_sha` (the head commit of the pull request), `status: completed`, `conclusion: action_required`, `details_url` (the page
-of the run, `<server>/<owner>/<repo>/actions/runs/<run id>`), `external_id` (the run id) and `output.title` and `output.summary`. GitHub documents `details_url` as "the URL of the integrator's site
-that has the full details of the check", and `action_required` among the conclusions of a check run ([Check runs](https://docs.github.com/en/rest/checks/runs)); the permission is `checks: write`,
-which "permits an action to create a check run" ([Workflow syntax](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax)), and the workflow grants it to one job only. A
-permission that a job lists replaces the default of the workflow for it: the other permissions of that job are `none`, and it needs no more.
+The check is a check run created through the API: its fields are `name`, `head_sha` (the head commit of the pull request), `status: completed`, `conclusion: action_required`, `external_id` (the run
+id) and `output.title` and `output.summary`. The workflow sends no `details_url`: GitHub replaces the one of a check run made with the token of a run by the page of the check itself
+(`<server>/<owner>/<repo>/runs/<check id>`, app `github-actions`), which was measured on a real pull request and is not documented. That page does not say which run the check is about, so the run is
+in `external_id`, which is what a tool reads, and in the summary, which links to the page of the run (`<server>/<owner>/<repo>/actions/runs/<run id>`) and gives `gh run rerun <run id> --failed`.
+GitHub documents `action_required` among the conclusions of a check run ([Check runs](https://docs.github.com/en/rest/checks/runs)); the permission is `checks: write`, which "permits an action to
+create a check run" ([Workflow syntax](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax)), and the workflow grants it to one job only. A permission that a job lists
+replaces the default of the workflow for it: the other permissions of that job are `none`, and it needs no more.
 
 **Re-running.** "Re-run failed jobs" runs again the failed jobs and the jobs that depend on them, and keeps what succeeded
 ([Re-running workflows and jobs](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs): "Jobs that aren't included keep their outputs from the previous attempt").
@@ -675,11 +678,11 @@ sf ci machine join <label> --as runner|executor [--yes] [--dry-run] [--json]
   drop-in lives under `/etc/systemd/system`, which only root writes. The script takes no token, reads nothing and writes nothing on the network, and does one thing: it writes the file
   `/etc/systemd/system/<service>.d/saasfoundry-limits.conf` for the service of the runner and runs `systemctl daemon-reload`. It **never starts, stops, enables or disables a service**, and it changes
   nothing in the unit file that `svc.sh` wrote. It stops, and writes nothing, unless it runs as root on Linux with systemd and the unified cgroup hierarchy (cgroup v2), from the folder of the runner,
-  where `svc.sh install` left the file `.service` that names the unit: the name must be the one it was rendered for, the unit file must be installed and run from that folder, that folder must have no
-  line break in its name, and the service must be neither running, nor starting, nor stopping (a service in one of those states takes jobs, or is about to, without the limits; only `inactive`,
-  `failed` and `unknown` let it write). If `systemctl daemon-reload` fails once the file is written, it says what was written and what to do (run the reload yourself, or remove the file), and the
-  service must not be started. This is the safest shape for a CLI that holds no administrator rights: nothing here runs on its own, and nothing in it was run for you. The directives come from the
-  commitment, and nothing else is written:
+  where `svc.sh install` left the file `.service` that names the unit: the name must be the one it was rendered for (whatever the case of its letters, which GitHub does not tell apart: it then works
+  on the name the file holds), the unit file must be installed and run from that folder, that folder must have no line break in its name, and the service must be neither running, nor starting, nor
+  stopping (a service in one of those states takes jobs, or is about to, without the limits; only `inactive`, `failed` and `unknown` let it write). If `systemctl daemon-reload` fails once the file is
+  written, it says what was written and what to do (run the reload yourself, or remove the file), and the service must not be started. This is the safest shape for a CLI that holds no administrator
+  rights: nothing here runs on its own, and nothing in it was run for you. The directives come from the commitment, and nothing else is written:
 
   | The commitment                   | The drop-in                                                                                                                                                              |
   | -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -803,20 +806,28 @@ alias, not the result.
   `Result` only), for a service that runs, the files the kernel applies them through (`cpu.max`, `memory.max`, `memory.swap.max`, `pids.max` and `cpu.weight` of its cgroup) and the processes named
   `Runner.Listener` (`ps -ww -C Runner.Listener -o pid=,ni=,cgroup=`: a number, a niceness and a cgroup, never an argument and never another process). It shows every command before it runs any of
   them.
-- **Which service.** The one whose name is exactly the name the runner gives its service: `actions.runner.<owner>-<repository>.<label>.service`, built from the push remote of this clone (which must be
-  a github.com repository: any other is refused with exit `2`, and so is a name the runner would cut, with exit `1`). A runner of the same label for **another** repository (the same label, another
-  `<owner>-<repository>`) is a homonym: it is listed as information, never verified and never counted as the answer, in either direction.
+- **Which service.** The one whose name is the name the runner gives its service: `actions.runner.<owner>-<repository>.<label>.service`, built from the push remote of this clone (which must be a
+  github.com repository: any other is refused with exit `2`, and so is a name the runner would cut, with exit `1`). GitHub does not tell an owner or a repository by the case of its name (`Acme/App`
+  and `acme/app` are one repository), and the service keeps the case the runner was registered with: the exact spelling is looked for first and, when the machine has none, the one service that differs
+  from it only by the case of its letters (the report names the service as the machine holds it). Several that differ only by case, and none exactly, are a difference: nothing says which is this
+  repository's. The limits script follows the same rule for the name it reads in the file `.service` of the runner folder. A runner of the same label for **another** repository (the same label,
+  another `<owner>-<repository>`) is a homonym: it is listed as information, never verified and never counted as the answer, in either direction.
 - **What it compares.** The directives of the commitment, each in the unit (systemd) and, for the ones that are cgroup limits, in the kernel. **A value it did not read, or did not understand, is never
   in effect**: it is a difference. A service that is installed and never started is reported as not loaded, with what its drop-in file holds. `Nice` is read from the running `Runner.Listener` of the
   service, not from the unit: systemd applies `Nice` and the I/O class when the service starts, so a service that was started and then only reloaded still shows the new value in its unit and runs with
   the old one. A listener that carries another niceness, or that cannot be found, is a difference that asks for a restart. The I/O class has no reading that names no process (the kernel has no file
-  for it): it is written by the same limits file at the same moment as `Nice`, so it is taken as in effect when the niceness is, and the report says so. `OOMPolicy` is read from systemd and must be
-  `continue`. A service that failed with `Result=oom-kill` is reported as one that stopped because a job passed the memory cap, with the start to run again (and the limits first when the policy is not
-  `continue`).
+  for it): it is written by the same limits file at the same moment as `Nice`, so it is taken as in effect when the niceness is. The report says so, in its text and with `inferred` in the JSON, and
+  says nothing of the niceness when the commitment asks for no low priority. `OOMPolicy` is read from systemd and must be `continue`. A systemd older than 243 has no `OOMPolicy`: a job past the memory
+  cap stops the whole service whatever the limits file says, which is a difference of its own (`oom-version`), and the limits script cannot fix it (update systemd, or lend the machine through an
+  executor). A service that failed with `Result=oom-kill` is reported as one that stopped because a job passed the memory cap, with the start to run again (and the limits first when the policy is not
+  `continue`). A service that is installed and never started is not loaded: the start alone is what is left only when its limits file is the one of the commitment, and the limits script comes first,
+  chained to the start, when that file is absent or stale.
 - **What it does not read.** The containers a job starts run outside the cgroup of the service, and the limits do not hold them: they are not read, and the report says it. The windows, the load and
-  the disk are checked by the workflow when a job starts, not by the machine. A runner started by hand (`./run.sh`) is held by none of these limits: when `ps` sees a `Runner.Listener` that is in the
-  cgroup of no runner service, it is a difference (and the limits script does not put it right: stop it and run the runner as a service). `ps` sees only what the session sees: a runner under another
-  process name, or in a container or another namespace, is not seen, and this is not a check that none runs.
+  the disk are checked by the workflow when a job starts, not by the machine. A `Runner.Listener` that is in the cgroup of no runner service is held by none of these limits, and `ps` sees it: it may
+  have been started by hand (`./run.sh`), run in a container (the host sees the processes of its containers, in the cgroup of the container), or be the runner of another project. The report names the
+  three, because the machine does not say which it is. It is a difference, and the limits script does not put it right: if it is the runner of this machine, stop it and run the runner as a service.
+  `ps` sees only what the session sees: a runner under another process name, or one that the account of the session may not see (a machine can hide the processes of others), is not seen, and this is
+  not a check that none runs. More than 64 `Runner.Listener` processes are not read, and that is a difference too, not a list cut short.
 - **Your consent comes first, and it is given to the command.** Without `--yes` it prints the exact commands it would run, connects to nothing and exits `2`; at a terminal it asks instead. `--json`
   never asks. `--dry-run` prints the commands and connects to nothing, whatever else is passed, and needs no alias. The alias is the one you pass with `--ssh`, or the one `analyze` kept in the clone
   for that label, and it is never printed. A coding agent shows you the commands and passes `--yes` only on your answer; the guard hook refuses a real run to a delegated agent (`ci-machine-verify`),
@@ -828,9 +839,10 @@ alias, not the result.
 - **Exit codes.** `0` when the limits are in effect, when there is nothing to verify, for a dry run and for a "no" at the prompt; `2` when they are not in effect (the difference is printed first),
   when no consent was given and when the machine cannot be verified by design; `1` when it cannot be done as given (an alias or an option that does not hold, a runner service whose name the runner
   would cut, a machine that could not be reached or read, a session that ended early).
-- **The output as data.** `--json` prints `verifyVersion`, `label`, `unit` (the service it verified), `status`, `systemd`, the `expected` directives, the `units` with their state, the `homonyms` (the
-  services of the same label for another repository), the `differences` (each with its `id`, `unit`, `expected` and `found`) and the `steps`: the commands that put the limits in effect, in the order
-  they run, and none when they are in effect or when what differs is not put right by the limits script (a runner started by hand).
+- **The output as data.** `--json` prints `verifyVersion`, `label`, `unit` (the service it verified, as the machine holds its name), `status`, `systemd`, the `expected` directives, `inferred` (the
+  directives that were inferred and not read: `["IOSchedulingClass"]` when the commitment asks for a low priority, an empty list otherwise), the `units` with their state, the `homonyms` (the services
+  of the same label for another repository), the `differences` (each with its `id`, `unit`, `expected` and `found`) and the `steps`: the commands that put the limits in effect, in the order they run,
+  and none when they are in effect or when what differs is not put right by the limits script (a runner outside every service, a machine without cgroup v2, a systemd before 243).
 
 ```bash
 sf ci machine verify build-box --ssh builder --yes
@@ -849,7 +861,7 @@ The limits of the commitment of build-box are in effect on its runner service (s
   Nice=19  (lowest scheduling priority)
   CPUWeight=1  (the lowest share of the CPU when the machine is busy (the default is 100))
   IOSchedulingClass=idle  (disk access only when nothing else asks for it)
-The niceness is read from the running Runner.Listener of the service, because systemd applies Nice and the I/O class when the service starts and the unit alone cannot say what runs. The I/O class has no reading that names no process: it is set by the same limits file at the same moment, so it holds when the niceness does. Restart the service after any change to the limits.
+The niceness is read from the running Runner.Listener of the service, because systemd applies Nice and the I/O class when the service starts and the unit alone cannot say what runs. The I/O class has no reading that names no process: it is inferred, and not read, from the niceness (the same limits file sets both at the same moment), so it holds when the niceness does. Restart the service after any change to the limits.
 Not covered, and not read: a container that a job starts runs under the Docker daemon, outside the cgroup of this service, so these limits do not hold it. The windows, the load and the disk are checked by the workflow, when a job starts.
 Nothing was changed on the machine, and nothing was kept in this clone.
 ```

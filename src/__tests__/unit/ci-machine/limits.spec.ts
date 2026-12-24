@@ -426,6 +426,19 @@ describeOnPosix.each(SHELLS)('the limits script, run under %s', (shell) => {
     expect(readFileSync(dropIn(), 'utf8')).not.toContain('MemoryMax')
   })
 
+  it('works on the name the machine holds when the service was registered with another case than the one it was rendered for: GitHub does not tell them apart', () => {
+    const held = 'actions.runner.Example-Project.builder.service'
+    rmSync(join(units, UNIT))
+    writeFileSync(join(runner, '.service'), held)
+    writeFileSync(join(units, held), `[Service]\nExecStart=${runner}/runsvc.sh\nWorkingDirectory=${runner}\n`)
+    const result = run()
+    expect(result.status).toBe(0)
+    expect(readFileSync(join(units, `${held}.d`, DROP_IN_FILE), 'utf8')).toBe(`${dropInBody(limits)}\n`)
+    expect(readdirSync(units).sort()).toEqual([held, `${held}.d`])
+    expect(systemctlCalls()).toEqual([`is-active ${held}`, 'daemon-reload'])
+    expect(result.stdout).toContain(`Limits written for ${held}`)
+  })
+
   describe('stops and writes nothing', () => {
     it('when it does not run as root, and says to use sudo', () => {
       const result = run({ FAKE_UID: '501' })
