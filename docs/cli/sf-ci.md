@@ -12,6 +12,11 @@ executor drives, and verifies that the limits of a runner are in effect. An exec
 [Resources](#resources), [For an executor](#for-an-executor), [Lending a machine](#lending-a-machine), [Joining a machine](#joining-a-machine),
 [Verifying the limits of a runner](#verifying-the-limits-of-a-runner), [Usage report](#usage-report) and [Executor events](#executor-events).
 
+**With a coding agent you can do all of it in conversation, in a plain terminal**: ask it to set up your CI, and it follows `reference/ci-flow.json` of the `tool-saasfoundry` skill, which names each
+`sf ci` command with its preview, what the agent asks you, what each exit code means and where only your own validation lets it go on. You go from no placement to a validated one with a machine, then
+to a generated workflow, a held job, the usage report and the removal of a machine. [`sf ci executor`](#is-an-executor-there) says whether an executor with an interface is on this computer, so the
+agent can point you to it. Nothing depends on one.
+
 Several agents build tickets at once, each in its own worktree of the same clone. Each one runs the full suites at the end of its AI testing, and two or three full suites on one computer fight for
 every core and slow each other down. `sf ci queue` makes the runs wait in line: at most N of them go at once in the clone, the heavy local validation before the suites, first in first out within each
 stage.
@@ -30,6 +35,7 @@ sf ci machine verify <label> [--ssh <alias>] [--yes] [--dry-run] [--json]
 sf ci machine remove <label> [--move <kind=resource>]... [--yes] [--dry-run] [--json]
 sf ci report [--month [YYYY-MM]] [--json]
 sf ci events [--machine <label>] [--since <date>] [--limit <n>] [--json]
+sf ci executor [--json]
 sf ci queue run [--ticket <n>] [--stage local-ci|suites] [--wait <minutes>] [--no-wait] [--no-reuse] -- <command...>
 sf ci queue status [--json]
 sf ci queue limit <n|default>
@@ -52,6 +58,7 @@ sf ci queue limit <n|default>
 | `machine remove`  | Shows where each kind of work runs with a machine you lend and without it, names the kinds that would have nowhere to run, and removes the machine and what names it from `ci.resources.machines` after you validate it. Runs nothing on the machine or on GitHub                  | Asks, and the guard hook refuses a real run to a delegated agent |
 | `report`          | Reports the hours each machine you lend ran in a month, from the forge, and what an executor measured. `--json` gives the same as a versioned object                                                                                                                               | Asks: it reads GitHub                                            |
 | `events`          | Tells what an executor recorded about the machines you lend, one event at a time: the machine, the job, the commitment it crossed, what was done and what is left to do. It reads the journal of the clone and the manifest only. `--json` gives the same as a versioned object    | Allowed                                                          |
+| `executor`        | Says whether an executor with an interface (MoltenTerm) is on this computer. Changes nothing, and nothing in the CI depends on the answer. `--json` gives the same as a versioned object                                                                                           | Asks: it runs `molten`                                           |
 | `queue run`       | Waits for a slot, runs the command, releases the slot and exits with the command's code                                                                                                                                                                                            | Asks: it runs any command                                        |
 | `queue status`    | Prints the limit and where it comes from, the holders, the line in order and the last green runs. `--json` gives the same as a versioned object                                                                                                                                    | Allowed                                                          |
 | `queue limit`     | Records N in `modules.harness.tests.maxConcurrentFullRuns` of `.saasfoundry.json`. `default` removes the key, which means one run at a time                                                                                                                                        | Asks, and the guard hook refuses it to a delegated agent         |
@@ -104,7 +111,8 @@ refuses until it is fixed. See [The pull-request-ready gate](/workflow/github-in
 this computer), each kind with its reason (its `resource` is `null` when no resource can take it) and `allowed` (the resources the constraints accept for it, in fallback order: see
 [For an executor](#for-an-executor)), `forkPullRequests` (where the pull requests from a fork run, or `null`, with its own `allowed`), the overflow and the issues. It is what the pull-request-ready
 gate of the harness reads, rather than `ci.placement` in the manifest. `allowed` was added to version 1 without changing it: nothing that was there changes meaning or type, and the gate reads
-`kinds[].resource` and the issues, one field at a time.
+`kinds[].resource` and the issues, one field at a time. `gate` was added the same way: the gate of the pull-request-ready check as resolved (`resource`, `mode`, and `summary`, the line the text prints
+beside that kind), so that an interface derives nothing.
 
 ## Constraints
 
@@ -461,6 +469,9 @@ CI resources (recorded in .saasfoundry.json)
 No machine is lent to the CI.
 ```
 
+`--json` is versioned (`resourcesVersion`). `machines` is what the manifest records, and `machineViews` says for each one how it is driven (`via`, the default applied), what an executor does with a
+job when it is over a commitment (`whenBusy`, `null` for a runner, which GitHub queues) and `summary`, the line the text prints, so that an interface derives nothing.
+
 [`sf ci machine analyze` and `sf ci machine commit`](#lending-a-machine) add a machine to this list after you have read it and validated what is recorded, and
 [`sf ci machine remove`](#removing-a-machine) takes one out again, with what names it, after showing where each kind of work runs without it. A teammate's connection to a machine that is already
 recorded has no command yet.
@@ -546,6 +557,21 @@ runs, from the manifest and the constraints, **without ever reading the journal*
 
 **What it tells back.** An executor writes what it does to a journal in the Git directory of the clone, one JSON object per line, and nothing else: [Usage report](#usage-report) has its file and its
 keys, and [Executor events](#executor-events) how it is read. The journal is the one thing an executor writes here. It never edits `.saasfoundry.json`, which stays yours.
+
+### Is an executor there
+
+`sf ci executor` says whether an executor with an interface is on this computer, so that a session can point you to it. The one it looks for is MoltenTerm. It runs `molten version` with the `molten`
+command of the `PATH` of this terminal, then `molten help`, which MoltenTerm answers only in one of its own terminals. A `molten` in the checkout, in a `node_modules` folder, behind a relative entry
+of the `PATH` or behind a link into the checkout is never run, since a project could ship its own.
+
+```text
+Executor: none detected, no molten command is on the PATH of this terminal.
+Nothing in the CI depends on it: the manifest, the placement and every sf ci command are the same without it.
+```
+
+`--json` is versioned (`executorVersion`) and carries `detected`, `name`, `version`, `terminal` (this terminal is one of the executor's) and `reason` (why none is detected, or `null`). It changes
+nothing, exits `0` for any answer and `1` outside a Git checkout. It says that an application is there, not that it drives your machines: an executor's machine runs no job until an executor drives it,
+and SaaSFoundryAI starts none.
 
 ## Lending a machine
 
@@ -638,8 +664,9 @@ To record a commitment for mac-mini: sf ci machine commit mac-mini --from-analys
 ```
 
 The proposal is a starting point, not a decision: the three questions are the ones only you can answer, and `commit` takes your answers as flags. `--json` prints the same report as a versioned object
-(`analysisVersion`). The next step it prints is one that works: a machine that looks like shared hosting gets no `--from-analysis` step (nothing is proposed for it), but the one that gives your own
-values and `--terms-allow-ci`; an analysis that ended early gets the advice to run it again. A word after the label, or after `--`, is refused (exit `1`), never read as a flag.
+(`analysisVersion`), with the sentence that ends the text as `nextStep` (`null` when the report could not be kept). The next step it prints is one that works: a machine that looks like shared hosting
+gets no `--from-analysis` step (nothing is proposed for it), but the one that gives your own values and `--terms-allow-ci`; an analysis that ended early gets the advice to run it again. A word after
+the label, or after `--`, is refused (exit `1`), never read as a flag.
 
 ### Commit what you lend
 

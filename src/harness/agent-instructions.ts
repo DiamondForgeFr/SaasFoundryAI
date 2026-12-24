@@ -225,8 +225,7 @@ which never authorizes deleting existing instructions, skills, hooks or settings
  */
 export const STATUS_OUTPUT_INSTRUCTIONS = `## Reading the project status
 
-The report of \`sf status --agent-friendly --no-network\` states facts; these are the rules for acting
-on it:
+The report of \`sf status --agent-friendly --no-network\` states facts. Act on them:
 
 - A \`fail\` precondition is resolved before any project action: read its remediation.
 - A \`warn\` precondition can block a specific flow (workflow transitions, SRS drafters): treat its
@@ -237,9 +236,10 @@ on it:
 - A \`harness\` or \`stack\` project that can become \`full\` reports a full-profile preview: run it
   (\`sf update --target-profile full --dry-run --json\`) and read \`flows/update.md\` of the
   \`tool-saasfoundry\` skill. \`sf new --profile full\` never runs inside an existing repository.
+- For the CI (where it runs, a lent machine), follow \`reference/ci-flow.json\` of the \`tool-saasfoundry\`
+  skill.
 - Write every artefact in the \`output language\` the report gives: SRS pages, tickets and their comments,
-  code comments, commit messages. The language of the conversation is not the signal: a session held in
-  French still produces English artefacts when the project says \`en\`.
+  code comments, commit messages. The language of the conversation is not the signal.
 `
 
 /**
