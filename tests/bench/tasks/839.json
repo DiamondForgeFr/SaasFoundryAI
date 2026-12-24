@@ -22,8 +22,9 @@
   "inScope": [".claude/skills/sf-workflow/workflow-cli.sh"],
   "mirrors": [[".claude/skills/sf-workflow/workflow-cli.sh", "scaffolds/skills-templates/workflow/workflow-cli.sh", ".agents/skills/sf-workflow/workflow-cli.sh"]],
   "verification": {
-    "date": "2026-12-23",
+    "date": "2026-12-24",
     "node": "v22.15.0",
+    "sandboxed": true,
     "before": {
       "executed": 19,
       "failed": 2

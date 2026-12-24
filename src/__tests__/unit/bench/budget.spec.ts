@@ -1,4 +1,4 @@
-import { BudgetGate, DEFAULT_RESERVE } from '../../../../tests/bench/budget'
+import { BudgetGate, DEFAULT_RESERVE, HARD_CEILING_USD } from '../../../../tests/bench/budget'
 import { add, display, scale, text, usd, zero } from '../../../../tests/bench/money'
 
 // #934 — `--budget` is a hard ceiling checked before every run with that run's own cap, overshoot reserve included.
@@ -52,6 +52,42 @@ describe('the budget gate of the replay bench', () => {
     expect(() => usd('-1')).toThrow('Not an amount of money')
     expect(() => usd(Number.NaN)).toThrow('Not an amount of money')
     expect(() => new BudgetGate('abc')).toThrow('Not an amount of money')
+  })
+})
+
+describe('the lifetime budget of the replay bench', () => {
+  it('counts what the bench already spent on this computer: the budget is a ceiling on everything, not on this run', () => {
+    const gate = new BudgetGate('40', '0', '9.50')
+    expect(gate.startedFrom).toBe('9.5')
+    expect(gate.spent).toBe('9.5')
+    expect(gate.remaining).toBe('30.5')
+    expect(gate.check('30.50').ok).toBe(true)
+    expect(gate.check('30.51').ok).toBe(false)
+    gate.record('2', '2')
+    expect(gate.spent).toBe('11.5')
+    expect(gate.spentSinceStart).toBe('2')
+  })
+
+  it('refuses a run the earlier pilot already used the money of', () => {
+    const gate = new BudgetGate('10', '0.25', '9.00')
+    const decision = gate.check('1.00')
+    expect(decision.ok).toBe(false)
+    expect(decision.remaining).toBe('1')
+    expect(decision.reason).toContain('overshoot reserve')
+  })
+
+  it('has a hard ceiling of 40 written in the code, that a flag can lower and never raise', () => {
+    expect(HARD_CEILING_USD).toBe('40')
+    expect(() => new BudgetGate('40')).not.toThrow()
+    expect(() => new BudgetGate('25')).not.toThrow()
+    expect(() => new BudgetGate('40.01')).toThrow('above the hard ceiling of $40')
+    expect(() => new BudgetGate('100')).toThrow('can lower it, never raise it')
+  })
+
+  it('stops a bench that has spent the whole ceiling, whatever the flag says', () => {
+    const gate = new BudgetGate('40', '0', '40')
+    expect(gate.check('0.01').ok).toBe(false)
+    expect(gate.remaining).toBe('0')
   })
 })
 

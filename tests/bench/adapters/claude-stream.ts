@@ -164,3 +164,27 @@ export function summariseResult(result: StreamMessage): ResultSummary {
     permissionDenials: Array.isArray(result.permission_denials) ? result.permission_denials.length : 0
   }
 }
+
+const baseModel = (model: string): string => model.replace(/\[[^\]]*\]$/, '').replace(/-\d{8}$/, '')
+
+export interface ModelSplit {
+  /** The model that answered the main turns: the one that cost the most (the most output tokens when nothing was priced). */
+  answering: string | null
+  /** The others: Claude Code's own small requests (a title, a summary). Their cost is in the run's total. */
+  helpers: string[]
+  /** Whether the answering model is the one that was asked for. */
+  matches: boolean
+}
+
+/**
+ * `modelUsage` lists every model the session called, helpers included. A run is judged on the model that carried the
+ * conversation, not on every name in the table: a helper request must not stop the bench, a fallback that carries the
+ * conversation must.
+ */
+export function splitModels(usage: Record<string, ModelUsageRow>, requested: string): ModelSplit {
+  const rows = Object.entries(usage)
+  if (rows.length === 0) return { answering: null, helpers: [], matches: false }
+  const weight = (row: ModelUsageRow): number => (row.costUsd > 0 ? row.costUsd : row.output)
+  const [answering] = rows.reduce((best, current) => (weight(current[1]) > weight(best[1]) ? current : best))
+  return { answering, helpers: rows.map(([model]) => model).filter((model) => model !== answering), matches: baseModel(answering) === requested }
+}

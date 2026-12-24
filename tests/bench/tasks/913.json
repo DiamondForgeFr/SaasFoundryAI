@@ -21,8 +21,9 @@
   "inScope": ["src/prompts/workflow.board-view.ts", "src/prompts/workflow.prompts.ts"],
   "mirrors": [],
   "verification": {
-    "date": "2026-12-23",
+    "date": "2026-12-24",
     "node": "v22.15.0",
+    "sandboxed": true,
     "before": {
       "executed": 8,
       "failed": 3

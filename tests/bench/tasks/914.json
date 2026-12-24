@@ -26,8 +26,9 @@
   "inScope": ["src/commands/new.options.ts", "src/config-engine/**"],
   "mirrors": [],
   "verification": {
-    "date": "2026-12-23",
+    "date": "2026-12-24",
     "node": "v22.15.0",
+    "sandboxed": true,
     "before": {
       "executed": 57,
       "failed": 4

@@ -21,8 +21,9 @@
   "inScope": ["src/commands/new.summary.ts"],
   "mirrors": [],
   "verification": {
-    "date": "2026-12-23",
+    "date": "2026-12-24",
     "node": "v22.15.0",
+    "sandboxed": true,
     "before": {
       "executed": 36,
       "failed": 2

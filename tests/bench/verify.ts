@@ -1,7 +1,8 @@
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 
-import { runGradedTests } from './grade'
+import { runGradedTests, type GradeToolchain } from './grade'
+import { seatbeltRunner, type ToolRunner } from './tool'
 import type { BenchTask, TaskVerification } from './types'
 import { copyFromRevision, createWorkspace, hasCommit } from './workspace'
 
@@ -29,7 +30,17 @@ async function fixText(repoRoot: string, task: BenchTask): Promise<string> {
   return parts.join('\n')
 }
 
-export async function verifyTask(repoRoot: string, task: BenchTask, log: (line: string) => void = () => undefined): Promise<VerifyResult> {
+export interface VerifyOptions {
+  log?: (line: string) => void
+  /** How the graded tests start. Defaults to the Seatbelt profile of a real grading; only the specs pass another. */
+  runner?: ToolRunner
+  toolchain?: GradeToolchain
+  dependencies?: 'clone' | 'none'
+}
+
+export async function verifyTask(repoRoot: string, task: BenchTask, options: VerifyOptions = {}): Promise<VerifyResult> {
+  const log = options.log ?? (() => undefined)
+  const runner = options.runner ?? seatbeltRunner({ readPaths: options.toolchain?.readPaths, allowLoopback: task.needsLoopback })
   const problems: string[] = []
   for (const rev of [task.preFix, task.fix]) {
     if (!(await hasCommit(repoRoot, rev))) problems.push(`commit ${rev.slice(0, 8)} is not in this checkout (a shallow clone?)`)
@@ -40,10 +51,10 @@ export async function verifyTask(repoRoot: string, task: BenchTask, log: (line: 
   for (const pinned of task.pinned) if (!text.includes(pinned)) problems.push(`${JSON.stringify(pinned)} is listed as pinned but no fix test file contains it`)
 
   const measure = async (rev: string): Promise<{ executed: number; failed: number; verdict: string; notes: string[] }> => {
-    const workspace = await createWorkspace({ repoRoot, rev, dependencies: 'clone' })
+    const workspace = await createWorkspace({ repoRoot, rev, dependencies: options.dependencies ?? 'clone' })
     try {
       for (const file of task.fixFiles) await copyFromRevision(repoRoot, task.fix, file, workspace.dir)
-      return await runGradedTests(workspace, task)
+      return await runGradedTests(workspace, task, options.toolchain, runner)
     } finally {
       await workspace.dispose()
     }
@@ -61,6 +72,7 @@ export async function verifyTask(repoRoot: string, task: BenchTask, log: (line: 
   const verification: TaskVerification = {
     date: new Date().toISOString().slice(0, 10),
     node: process.version,
+    sandboxed: options.runner === undefined,
     before: { executed: before.executed, failed: before.failed },
     after: { executed: after.executed, failed: after.failed }
   }

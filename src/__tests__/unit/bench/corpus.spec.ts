@@ -51,6 +51,11 @@ describe('the replay corpus', () => {
     expect(verification?.before.executed).toBe(verification?.after.executed)
   })
 
+  it.each(CORPUS_TICKETS)('keeps #%i only because its graded tests were proven inside the grading sandbox, not outside it', (ticket) => {
+    const { verification } = corpus.find((task) => task.ticket === ticket) as BenchTask
+    expect(verification?.sandboxed).toBe(true)
+  })
+
   it.each(CORPUS_TICKETS)('states in the prompt of #%i every message its tests pin', (ticket) => {
     const task = corpus.find((entry) => entry.ticket === ticket) as BenchTask
     const prompt = renderPrompt(task)

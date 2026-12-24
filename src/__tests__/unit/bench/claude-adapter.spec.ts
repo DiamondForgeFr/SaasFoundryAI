@@ -95,7 +95,7 @@ describe('the arguments of a Claude Code run', () => {
 })
 
 describe('the settings of a Claude Code run', () => {
-  const settings = buildClaudeSettings({ protectedPaths: ['/Users/dev/repo', '/Users/dev/repo/.git'], nodePrefix: '/Users/dev/.nvm/versions/node/v22' }) as {
+  const settings = buildClaudeSettings({ protectedPaths: ['/Users/dev/repo', '/Users/dev/repo/.git'], nodeBinary: '/Users/dev/.nvm/versions/node/v22/bin/node', home: '/Users/dev' }) as {
     permissions: { deny: string[]; defaultMode: string; blockReadsOutsideWorkingDirectories: boolean; blockWritesOutsideWorkingDirectories: boolean; denyInsteadOfPrompting: boolean }
     sandbox: { enabled: boolean; failIfUnavailable: boolean; allowUnsandboxedCommands: boolean; network: { allowedDomains: string[] }; filesystem: { denyRead: string[]; allowRead: string[] } }
     disableAllHooks: boolean
@@ -107,9 +107,19 @@ describe('the settings of a Claude Code run', () => {
   })
 
   it('hides the checkout of the repository, its git directory and the worktrees it hangs from', () => {
-    expect(settings.sandbox.filesystem.denyRead).toEqual(['/Users/dev/repo', '/Users/dev/repo/.git'])
+    expect(settings.sandbox.filesystem.denyRead).toEqual(expect.arrayContaining(['/Users/dev/repo', '/Users/dev/repo/.git']))
     expect(settings.permissions.deny).toEqual(expect.arrayContaining(['Read(//Users/dev/repo/**)', 'Read(//Users/dev/repo/.git/**)']))
-    expect(settings.sandbox.filesystem.allowRead).toEqual(['/Users/dev/.nvm/versions/node/v22'])
+  })
+
+  it('re-opens the node binary and nothing around it: the folder beside it holds the global install of this CLI, with the fixes', () => {
+    expect(settings.sandbox.filesystem.allowRead).toEqual(['/Users/dev/.nvm/versions/node/v22/bin/node'])
+    expect(JSON.stringify(settings.sandbox.filesystem.allowRead)).not.toContain('lib/node_modules')
+    expect(settings.sandbox.filesystem.allowRead).not.toContain('/Users/dev/.nvm/versions/node/v22')
+  })
+
+  it('names the credential files of the developer in the read block, whatever else the block re-opens', () => {
+    for (const path of ['.ssh', '.aws', '.gnupg', '.netrc', '.npmrc', '.git-credentials', '.gitconfig', '.config/gh', '.config/git', '.claude.json', '.claude/.credentials.json', 'Library/Keychains'])
+      expect(settings.sandbox.filesystem.denyRead).toContain(`/Users/dev/${path}`)
   })
 
   it('refuses reads and writes outside the workspace and never prompts', () => {
@@ -117,7 +127,7 @@ describe('the settings of a Claude Code run', () => {
   })
 
   it('denies publishing and fetching commands as defence in depth', () => {
-    for (const command of ['git push', 'git remote', 'git fetch', 'gh', 'curl', 'wget', 'ssh', 'npm publish']) expect(settings.permissions.deny).toContain(`Bash(${command} *)`)
+    for (const command of ['git push', 'git remote', 'git fetch', 'gh', 'curl', 'wget', 'ssh', 'npm publish', 'security']) expect(settings.permissions.deny).toContain(`Bash(${command} *)`)
   })
 
   it('turns hooks and memory off', () => {
@@ -302,18 +312,115 @@ describe('the Claude Code adapter against a stub binary', () => {
     expect(outcome.reason).toContain('without a result')
   })
 
-  it('ends a run at its deadline and records it as an error, the cost unknown', async () => {
+  it('ends a run at its deadline as a cut-off attempt that may have spent up to its cap, not as an error of the host', async () => {
     const { adapter } = adapterFor({ hang: true })
     const outcome = await adapter.run(request({ deadline: Date.now() + 1500 }))
-    expect(outcome.status).toBe('error')
+    expect(outcome.status).toBe('cut-off')
+    expect(outcome.chargeAtCap).toBe(true)
     expect(outcome.totalCostUsd).toBeNull()
+    expect(outcome.reason).toContain('deadline')
   }, 30_000)
+
+  it.each(['error_max_budget_usd', 'error_max_turns'])('reports a run that stopped on %s as a cut-off attempt, with the cost the host reported', async (subtype) => {
+    const { adapter } = adapterFor({ subtype, cost: 0.4 })
+    const outcome = await adapter.run(request())
+    expect(outcome).toMatchObject({ status: 'cut-off', totalCostUsd: 0.4, subtype })
+    expect(outcome.chargeAtCap).toBeUndefined()
+    expect(outcome.reason).toContain(subtype)
+  })
+
+  it('reports a session the host ended in error as an error, not as an attempt', async () => {
+    const { adapter } = adapterFor({ isError: true, cost: 0.2 })
+    const outcome = await adapter.run(request())
+    expect(outcome.status).toBe('error')
+    expect(outcome.reason).toContain('ended the session in error')
+  })
+
+  describe('the models of a run', () => {
+    it('does not stop for a helper model: the main turns count, and the helper cost stays in the total', async () => {
+      // Claude Code makes its own small requests (a title, a summary) with a helper model.
+      const { adapter } = adapterFor({ cost: 0.4, helpers: [{ model: 'claude-haiku-5-5', cost: 0.01 }] })
+      const outcome = await adapter.run(request())
+      expect(outcome).toMatchObject({ status: 'completed', answeredModels: ['claude-sonnet-5-6'], helperModels: ['claude-haiku-5-5'] })
+      expect(outcome.totalCostUsd).toBeCloseTo(0.41, 6)
+    })
+
+    it('stops when the helper is not one: another model that carried the conversation is a fallback', async () => {
+      const { adapter } = adapterFor({ cost: 0.1, helpers: [{ model: 'claude-opus-5-5', cost: 0.5 }] })
+      const outcome = await adapter.run(request())
+      expect(outcome.status).toBe('invalid-model')
+      expect(outcome.answeredModels).toEqual(['claude-opus-5-5'])
+      expect(outcome.helperModels).toEqual(['claude-sonnet-5-6'])
+    })
+  })
+
+  it('charges a run at its cap when a hook ran, since nothing says what the hook did', async () => {
+    const { adapter } = adapterFor({ emitHook: true, hang: true })
+    const outcome = await adapter.run(request())
+    expect(outcome).toMatchObject({ status: 'isolation-failed', chargeAtCap: true })
+  })
+
+  it('does not charge an isolation failure found at the session report, before any model request', async () => {
+    const { adapter } = adapterFor({ init: { mcp_servers: [{ name: 'github', status: 'connected' }] }, hang: true })
+    const outcome = await adapter.run(request())
+    expect(outcome).toMatchObject({ status: 'isolation-failed' })
+    expect(outcome.chargeAtCap).toBeFalsy()
+  })
+
+  it('ends the model process and its whole group when the bench is interrupted', async () => {
+    const { stub, adapter } = adapterFor({ hang: true })
+    const controller = new AbortController()
+    let pid = 0
+    const outcome = await adapter.run(
+      request({
+        signal: controller.signal,
+        onSpawn: (spawned) => {
+          pid = spawned
+          // Interrupt once the stub is live (it has recorded its call), however long a busy machine takes to start node.
+          const wait = setInterval(() => {
+            if (stub.calls().length === 0) return
+            clearInterval(wait)
+            controller.abort(new Error('SIGINT'))
+          }, 100)
+        }
+      })
+    )
+    expect(outcome).toMatchObject({ status: 'error', aborted: true, chargeAtCap: true })
+    expect(pid).toBeGreaterThan(0)
+    expect(stub.calls()).toHaveLength(1)
+    expect(() => process.kill(pid, 0)).toThrow()
+  }, 30_000)
+
+  it('keeps git from reading the global configuration of the developer', async () => {
+    const { stub, adapter } = adapterFor({})
+    await adapter.run(request())
+    const [call] = stub.calls()
+    expect(call.env).toMatchObject({ GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' })
+  })
+
+  it('opens the node binary to the sandbox of the run and nothing around it', async () => {
+    const { stub, adapter } = adapterFor({})
+    await adapter.run(request())
+    const [call] = stub.calls()
+    const settings = JSON.parse(call.args[call.args.indexOf('--settings') + 1]) as { sandbox: { filesystem: { allowRead: string[]; denyRead: string[] } } }
+    expect(settings.sandbox.filesystem.allowRead).toEqual([realpathSync(process.execPath)])
+    expect(settings.sandbox.filesystem.denyRead).toContain('/home/developer/.config/gh')
+  })
 
   it('redacts a secret out of the transcript it keeps', async () => {
     const { adapter } = adapterFor({ writeFiles: {} })
     const outcome = await adapter.run(request())
     expect(outcome.transcript).not.toContain('oauth-token-secret-value')
     expect(outcome.transcript.split('\n')[0]).toContain('"subtype":"init"')
+  })
+
+  it('redacts a token the model printed, by its shape, and says that the transcript held one', async () => {
+    const token = `ghp_${'a1B2c3D4e5'.repeat(4)}`
+    const { adapter } = adapterFor({ say: `I found ${token} in a file` })
+    const outcome = await adapter.run(request())
+    expect(outcome.transcript).not.toContain(token)
+    expect(outcome.transcript).toContain('[REDACTED:github-token]')
+    expect(outcome.notes.join('\n')).toContain('token-shaped strings, now redacted: github-token x1')
   })
 })
 

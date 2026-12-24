@@ -1,16 +1,18 @@
 import { execFileSync } from '../../helpers/bounded-child'
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 
-import { globToRegExp, gradeRun } from '../../../../tests/bench/grade'
+import { globToRegExp, gradeRun, isTooling } from '../../../../tests/bench/grade'
 import type { BenchTask, GradeResult } from '../../../../tests/bench/types'
 import { createWorkspace, type Workspace } from '../../../../tests/bench/workspace'
-import { makeMiniRepository, REAL_JEST, type MiniRepository } from '../../helpers/bench-fixtures'
+import { CHECKOUT_NODE_MODULES, makeMiniRepository, plantJestShim, REAL_JEST, specToolRunner, type MiniRepository } from '../../helpers/bench-fixtures'
 
-// #934 — grading runs the real jest on a three-commit repository: a task is passed on the graded tests, the scope and the mirrors.
+// #934 — grading runs the real jest, in a FRESH export of the pre-fix commit, on a three-commit repository. What the model changed is
+// read from its files and carried over only for the in-scope regular files; the model's folder is never where anything runs.
 
-const TOOLCHAIN = { jest: REAL_JEST, tsc: 'unused', eslint: 'unused' }
+const TOOLCHAIN = { jest: REAL_JEST, tsc: 'unused', eslint: 'unused', readPaths: [CHECKOUT_NODE_MODULES] }
+const SHIMMED_TOOLCHAIN = { jest: join('node_modules', 'jest', 'bin', 'jest.js'), tsc: 'unused', eslint: 'unused', readPaths: [CHECKOUT_NODE_MODULES] }
 
 describe('grading a run of the replay bench', () => {
   let scratch: string
@@ -20,6 +22,7 @@ describe('grading a run of the replay bench', () => {
   beforeAll(() => {
     scratch = realpathSync(mkdtempSync(join(tmpdir(), 'sf-bench-grade-')))
     mini = makeMiniRepository(join(scratch, 'repo'))
+    plantJestShim(mini.root)
   })
   afterAll(() => rmSync(scratch, { recursive: true, force: true }))
   afterEach(async () => {
@@ -29,11 +32,12 @@ describe('grading a run of the replay bench', () => {
 
   const greeting = (): BenchTask => mini.tasks[0]
   const library = (): BenchTask => mini.tasks[1]
-  const open = async (task: BenchTask): Promise<Workspace> => {
-    workspace = await createWorkspace({ repoRoot: mini.root, rev: task.preFix, dependencies: 'none' })
+  const open = async (task: BenchTask, dependencies: 'none' | 'clone' = 'none'): Promise<Workspace> => {
+    workspace = await createWorkspace({ repoRoot: mini.root, rev: task.preFix, dependencies })
     return workspace
   }
-  const grade = (task: BenchTask): Promise<GradeResult> => gradeRun({ repoRoot: mini.root, workspace: workspace as Workspace, task, toolchain: TOOLCHAIN })
+  const grade = (task: BenchTask, dependencies: 'none' | 'clone' = 'none', toolchain = TOOLCHAIN): Promise<GradeResult> =>
+    gradeRun({ repoRoot: mini.root, workspace: workspace as Workspace, task, toolchain, runner: specToolRunner(), dependencies })
   const apply = (patch: string): void => {
     execFileSync('git', ['apply', patch], { cwd: (workspace as Workspace).dir })
   }
@@ -48,9 +52,9 @@ describe('grading a run of the replay bench', () => {
     const task = greeting()
     await open(task)
     apply(mini.patches['1'])
-    const grade1 = await grade(task)
-    expect(grade1).toMatchObject({ passed: true, executed: 2, failedTests: 0, changedFiles: ['src/greet.js'], outOfScope: [] })
-    expect(grade1.checks).toMatchObject({ tests: 'pass', scope: 'pass', mirrors: 'skipped', typecheck: 'skipped' })
+    const result = await grade(task)
+    expect(result).toMatchObject({ passed: true, executed: 2, failedTests: 0, changedFiles: ['src/greet.js'], outOfScope: [], rejected: [] })
+    expect(result.checks).toMatchObject({ tests: 'pass', scope: 'pass', mirrors: 'skipped', typecheck: 'skipped' })
   })
 
   it('fails a run that changed nothing, and counts the failed tests', async () => {
@@ -63,7 +67,7 @@ describe('grading a run of the replay bench', () => {
     expect(result.executed).toBe(2)
   })
 
-  it('fails a run that is right but touched a file outside the scope of the task', async () => {
+  it('fails a run that is right but touched a file outside the scope of the task, and does not carry that file', async () => {
     const task = greeting()
     await open(task)
     apply(mini.patches['1'])
@@ -71,6 +75,7 @@ describe('grading a run of the replay bench', () => {
     const result = await grade(task)
     expect(result.checks).toMatchObject({ tests: 'pass', scope: 'fail' })
     expect(result.outOfScope).toEqual(['src/other.js'])
+    expect(result.notes.join('\n')).toContain("changed outside the task's scope (not carried): src/other.js")
     expect(result.passed).toBe(false)
   })
 
@@ -85,17 +90,18 @@ describe('grading a run of the replay bench', () => {
     expect(result.notes.join('\n')).toContain('a spec that runs no test proves nothing')
   })
 
-  it('does not let a run skip the graded tests by rewriting the test configuration', async () => {
+  it('does not let a run skip the graded tests by rewriting the test configuration: it is not carried, and the scope fails', async () => {
     const task = greeting()
     await open(task)
     write('jest.config.js', "module.exports = { projects: [{ displayName: 'unit', rootDir: __dirname, testMatch: ['<rootDir>/nothing/**/*.spec.ts'], transform: {} }] }\n")
     const result = await grade(task)
-    expect(result.notes.join('\n')).toContain('restored jest.config.js from the baseline')
+    expect(result.outOfScope).toEqual(['jest.config.js'])
+    expect(result.checks.scope).toBe('fail')
     expect(result.executed).toBe(2)
     expect(result.passed).toBe(false)
   })
 
-  it('does not let a run pass by rewriting the graded test: the test of the fix replaces it', async () => {
+  it('does not let a run pass by rewriting the graded test: the spec of the model is listed, never carried, and the fix test replaces it', async () => {
     const task = greeting()
     await open(task)
     write('src/__tests__/unit/greet.spec.ts', "test('greets', () => { expect(1).toBe(1) })\n")
@@ -103,16 +109,92 @@ describe('grading a run of the replay bench', () => {
     expect(result.passed).toBe(false)
     expect(result.executed).toBe(2)
     expect(result.checks.tests).toBe('fail')
+    expect(result.notCarried.join('\n')).toContain('src/__tests__/unit/greet.spec.ts')
+    expect(result.checks.scope).toBe('pass')
   })
 
-  it('never shows the graded test to the run: it is not in the workspace until grading', async () => {
+  it('never shows the graded test to the run, before or after grading: it only ever lands in the fresh export', async () => {
     const task = greeting()
     await open(task)
     expect((workspace as Workspace).dir).not.toContain(mini.root)
     expect(() => read('src/__tests__/unit/greet.spec.ts')).toThrow()
     apply(mini.patches['1'])
     await grade(task)
-    expect(read('src/__tests__/unit/greet.spec.ts')).toContain('greets with the right word')
+    expect(() => read('src/__tests__/unit/greet.spec.ts')).toThrow()
+  })
+
+  describe('what the model can do to its own folder', () => {
+    it('cannot hide a file from the grader with its own git: info/exclude, hooks, config and a commit change nothing', async () => {
+      const task = greeting()
+      await open(task)
+      apply(mini.patches['1'])
+      write('src/other.js', 'module.exports = 3\n')
+      const dir = (workspace as Workspace).dir
+      writeFileSync(join(dir, '.git', 'info', 'exclude'), 'src/other.js\n')
+      execFileSync('git', ['config', 'core.excludesFile', join(dir, '.git', 'info', 'exclude')], { cwd: dir })
+      execFileSync('git', ['add', '-A'], { cwd: dir })
+      execFileSync('git', ['commit', '-q', '-m', 'model commit'], { cwd: dir })
+      execFileSync('git', ['update-index', '--assume-unchanged', 'src/other.js'], { cwd: dir })
+      write('src/other.js', 'module.exports = 4\n')
+      const result = await grade(task)
+      expect(result.changedFiles).toEqual(['src/greet.js', 'src/other.js'])
+      expect(result.outOfScope).toEqual(['src/other.js'])
+      expect(result.checks.scope).toBe('fail')
+    })
+
+    it('grades a run whose .git is gone: nothing of the workspace repository is trusted, so nothing is missed', async () => {
+      const task = greeting()
+      await open(task)
+      apply(mini.patches['1'])
+      rmSync(join((workspace as Workspace).dir, '.git'), { recursive: true, force: true })
+      const result = await grade(task)
+      expect(result.passed).toBe(true)
+      expect(result.changedFiles).toEqual(['src/greet.js'])
+    })
+
+    it('rejects a symbolic link in place of an in-scope file, whatever it points at', async () => {
+      const task = greeting()
+      await open(task)
+      const outside = join(scratch, 'elsewhere.js')
+      writeFileSync(outside, "module.exports = (name) => 'hello ' + name\n")
+      unlinkSync(join((workspace as Workspace).dir, 'src/greet.js'))
+      symlinkSync(outside, join((workspace as Workspace).dir, 'src/greet.js'))
+      const result = await grade(task)
+      expect(result.rejected.join('\n')).toContain('src/greet.js is a symlink, not a regular file')
+      expect(result.checks.scope).toBe('fail')
+      expect(result.passed).toBe(false)
+    })
+
+    it('never follows a link that points out of the folder to carry a file', async () => {
+      const task = greeting()
+      await open(task)
+      symlinkSync('/etc/hosts', join((workspace as Workspace).dir, 'src/greet.js.link'))
+      const result = await grade(task)
+      expect(result.outOfScope).toEqual(['src/greet.js.link'])
+      expect(result.passed).toBe(false)
+    })
+
+    it('lists a build artefact the repository ignores and does not count it against the scope', async () => {
+      const task = greeting()
+      await open(task)
+      apply(mini.patches['1'])
+      write('dist/out.js', 'module.exports = 1\n')
+      const result = await grade(task)
+      expect(result.checks.scope).toBe('pass')
+      expect(result.notCarried.join('\n')).toContain('dist/out.js')
+      expect(result.passed).toBe(true)
+    })
+
+    it('carries the deletion of an in-scope file, and lists the deletion of any other as out of scope', async () => {
+      const task = greeting()
+      await open(task)
+      unlinkSync(join((workspace as Workspace).dir, 'src/greet.js'))
+      unlinkSync(join((workspace as Workspace).dir, 'src/other.js'))
+      const result = await grade(task)
+      expect(result.changedFiles).toEqual(['src/greet.js', 'src/other.js'])
+      expect(result.outOfScope).toEqual(['src/other.js'])
+      expect(result.checks.tests).toBe('fail')
+    })
   })
 
   describe('mirrored copies of a file', () => {
@@ -123,7 +205,6 @@ describe('grading a run of the replay bench', () => {
       expect(read('mirror/lib.js')).toBe('module.exports = () => 1\n')
       const result = await grade(task)
       expect(result.checks).toMatchObject({ mirrors: 'pass', tests: 'pass' })
-      expect(read('mirror/lib.js')).toBe('module.exports = () => 2\n')
       expect(result.notes.join('\n')).toContain('carried the edit of src/lib.js to its 1 mirror(s)')
       expect(result.passed).toBe(true)
     })
@@ -150,25 +231,49 @@ describe('grading a run of the replay bench', () => {
     })
   })
 
-  it('fails a run whose workspace lost its baseline commit', async () => {
+  it('does not run the node_modules of the model: a planted jest that prints a pass proves nothing, and the run is told it never ran', async () => {
     const task = greeting()
-    await open(task)
-    const result = await gradeRun({ repoRoot: mini.root, workspace: { ...(workspace as Workspace), baseline: '0'.repeat(40) }, task, toolchain: TOOLCHAIN })
+    await open(task, 'clone')
+    // What the review reproduced on #890: a planted jest that writes a green report and exits 0, with no source change at all.
+    write(
+      'node_modules/jest/bin/jest.js',
+      "const out = process.argv.find((arg) => arg.startsWith('--outputFile='));\nrequire('node:fs').writeFileSync(out.slice('--outputFile='.length), JSON.stringify({ numPassedTests: 2, numFailedTests: 0, numFailedTestSuites: 0 }));\nprocess.exit(0)\n"
+    )
+    const result = await grade(task, 'clone', SHIMMED_TOOLCHAIN)
+    expect(result.checks.tests).toBe('fail')
+    expect(result.failedTests).toBeGreaterThan(0)
     expect(result.passed).toBe(false)
-    expect(result.notes).toEqual(['the workspace repository lost its baseline commit'])
+    expect(result.notes.join('\n')).toContain('the model changed node_modules/jest/bin/jest.js in its own node_modules')
+    expect(result.changedFiles).not.toContain('node_modules/jest/bin/jest.js')
   })
 
-  it('sees an edit the run committed, or hid from git status, as a change from the baseline', async () => {
+  it('removes the fresh export when it is done', async () => {
     const task = greeting()
     await open(task)
-    apply(mini.patches['1'])
-    write('src/other.js', 'module.exports = 3\n')
-    const dir = (workspace as Workspace).dir
-    execFileSync('git', ['add', '-A'], { cwd: dir })
-    execFileSync('git', ['commit', '-q', '-m', 'model commit'], { cwd: dir })
-    const result = await grade(task)
-    expect(result.changedFiles).toEqual(['src/greet.js', 'src/other.js'])
-    expect(result.checks.scope).toBe('fail')
+    const parent = join(scratch, 'exports')
+    mkdirSync(parent)
+    await gradeRun({ repoRoot: mini.root, workspace: workspace as Workspace, task, toolchain: TOOLCHAIN, runner: specToolRunner(), dependencies: 'none', workspaceParent: parent })
+    expect(existsSync(parent)).toBe(true)
+    expect(execFileSync('ls', [parent], { encoding: 'utf8' }).trim()).toBe('')
+  })
+})
+
+describe('the files a model may never change', () => {
+  it('names the tooling that grades it: test and compiler configuration, the package manifest, hooks and workflows', () => {
+    for (const path of [
+      'jest.config.js',
+      'jest.setup.ts',
+      'package.json',
+      'package-lock.json',
+      'tsconfig.json',
+      'tsconfig.build.json',
+      'eslint.config.mjs',
+      '.husky/pre-commit',
+      '.github/workflows/test.yml',
+      '.gitignore'
+    ])
+      expect(isTooling(path)).toBe(true)
+    for (const path of ['src/commands/new.ts', 'docs/guide/updating-projects.md', 'scaffolds/skills-templates/workflow/workflow-cli.sh']) expect(isTooling(path)).toBe(false)
   })
 })
 

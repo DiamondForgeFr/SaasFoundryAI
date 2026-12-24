@@ -26,6 +26,10 @@ export interface ProviderRunRequest {
   deadline: number
   /** The folders that hold the repository's history, which the model must not read. */
   protectedPaths: string[]
+  /** Aborting it ends the model's whole process group at once: the bench was interrupted. */
+  signal?: AbortSignal
+  /** Called with the pid of the model's process as soon as it exists, so the lifetime ledger can end it if the bench itself dies. */
+  onSpawn?: (pid: number) => void
 }
 
 export interface ModelUsageRow {
@@ -38,14 +42,22 @@ export interface ModelUsageRow {
   priceBasis: string
 }
 
-export type ProviderRunStatus = 'completed' | 'isolation-failed' | 'invalid-model' | 'error'
+/** `cut-off`: the run reached its deadline, its cost cap or its turn limit. A failed attempt, not an error of the host. */
+export type ProviderRunStatus = 'completed' | 'cut-off' | 'isolation-failed' | 'invalid-model' | 'error'
 
 export interface ProviderRunOutcome {
   status: ProviderRunStatus
   reason?: string
   /** The host's own estimate for the run (`total_cost_usd`), null when it reported none. */
   totalCostUsd: number | null
+  /** The model that answered the main turns. A helper model never appears here. */
   answeredModels: string[]
+  /** Other models of the usage table: the host's own small requests. Their cost is in the total. */
+  helperModels: string[]
+  /** The run may have spent up to its cap although the host reported nothing (a hook ran, the session was cut): the runner charges the cap. */
+  chargeAtCap?: boolean
+  /** The run was ended because the bench itself was interrupted. */
+  aborted?: boolean
   usage: Record<string, ModelUsageRow>
   wallClockMs: number
   apiDurationMs: number | null

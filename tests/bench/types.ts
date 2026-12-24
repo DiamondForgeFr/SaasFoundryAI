@@ -20,6 +20,8 @@ export interface TaskTest {
 export interface TaskVerification {
   date: string
   node: string
+  /** The graded tests ran under the OS sandbox profile of `sandbox.ts`, the one the grading of a real run uses. A ticket that cannot be graded inside it leaves the corpus. */
+  sandboxed?: boolean
   /** The graded tests at the pre-fix commit, with the fix's test files copied in: they must fail. */
   before: { executed: number; failed: number }
   /** The graded tests at the fix commit: they must pass. */
@@ -46,6 +48,11 @@ export interface BenchTask {
   inScope: string[]
   /** Groups of files that are byte-identical copies at `preFix`: a change to one is carried to the others at grading. */
   mirrors: string[][]
+  /**
+   * The graded tests connect to a server they start themselves on the loopback interface. Their grading then allows loopback
+   * and nothing else of the network. Absent for a task whose tests need no connection, which is every task of the corpus today.
+   */
+  needsLoopback?: boolean
   verification?: TaskVerification
 }
 
@@ -76,6 +83,10 @@ export interface GradeResult {
   failedTests: number
   changedFiles: string[]
   outOfScope: string[]
+  /** Changes the grader refused to carry: a link, a file that is not a regular one, one too large. */
+  rejected: string[]
+  /** Everything else the model changed and the grading did not use: its own specs, build artefacts. Listed, never run. */
+  notCarried: string[]
   notes: string[]
 }
 
@@ -86,8 +97,15 @@ export type RunStatus =
   | 'invalid-model'
   /** Isolation could not be proven: nothing was graded and the bench stopped. */
   | 'isolation-failed'
-  /** The host failed before or during the run (no result, a deadline, a crash): spend counted, not graded. */
+  /**
+   * The run reached its wall-clock deadline, its cost cap or its turn limit. It is a FAILED ATTEMPT of the candidate, with its
+   * cost: it stays in every denominator and in the cost per passed task. It is not graded.
+   */
+  | 'cut-off'
+  /** An infrastructure error (no session, no result, a crash): its cost counts, the task is left out of the candidate's rate and the report counts it. */
   | 'error'
+  /** The bench itself was interrupted (a signal, an uncaught error) while this run was live: charged at its cap, left out of the rates. */
+  | 'interrupted'
   /** The budget did not leave room for the run's cap: not run. */
   | 'skipped-budget'
   /** The bench stopped before this run. */
@@ -115,6 +133,8 @@ export interface LedgerRecord {
   reason?: string
   /** The exact model ids that answered, from the host's own report. */
   answeredModels: string[]
+  /** Other models of `modelUsage`: Claude Code's own small requests. Their cost is in the run's cost; they never decide which model answered. */
+  helperModels: string[]
   cost: RunCost | null
   /** Wall-clock time of the whole run in milliseconds, workspace set-up and grading excluded. */
   wallClockMs: number | null

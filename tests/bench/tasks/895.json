@@ -21,8 +21,9 @@
   "inScope": ["src/commands/**", "src/index.ts", "docs/cli/sf-new.md"],
   "mirrors": [],
   "verification": {
-    "date": "2026-12-23",
+    "date": "2026-12-24",
     "node": "v22.15.0",
+    "sandboxed": true,
     "before": {
       "executed": 44,
       "failed": 3
