@@ -165,6 +165,10 @@ applied). It exits `1` when it cannot be used (no `.saasfoundry.json`, a `--pr` 
 `{ "securityTicketVersion": 1, "error": "<what is wrong>" }` under `--json`) and when a call to the ticket tool failed (`failed`: the search, the creation, or a write), the answer then saying which
 ticket was created or written before it, or that a ticket may exist. The remediation of a `2` is in the answer (`reason`, `missing`, `message`), never an escape hatch: the command applies none.
 
+`sf security unblock list` and `verify` (#1525) exit `0` for every answer they give, whatever it says of the pull requests (`ready`, `not-ready`, `merged`, `evaluated`, `not-merged`), `2` when they
+say no on purpose (`refused`: a ticket or a fix pull request that is not the one of a shared blocker, or a record that cannot be written into the body; `unsupported`: the forge or the ticket tool) and
+`1` when they cannot be used or a call to GitHub or to the ticket tool failed. Neither merges, pushes or re-runs anything, and `verify` writes one record in the ticket and nothing else.
+
 ## Rules for new CLIs
 
 1. **Prefer `2` for "the CLI said no on purpose"** — reserve `1` for actual errors. This lets agents recognise a rule refusal and try the remediation path (e.g. add `--bypass-srs <reason>`) without

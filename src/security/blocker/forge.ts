@@ -5,9 +5,10 @@ import type { GithubRepository } from '../../lines/protection'
 /**
  * What `sf security classify` reads from GitHub (#1522): the pull request, the checks of its head commit, the run of the failing one and its job (for the
  * attempt), the artifacts of the run, the files of the diff, and, when the diff changes the declaration or an npm lockfile, the merge base of the pull request
- * and that file at a commit. Nothing is written: every call is a `GET` of `gh api`, run with an argument list (no shell), on the repository the `origin`
- * remote names and on its host, with no prompt. The repository, a URL and an account are never printed, and neither is a line of what `gh` said: a failure is
- * told by what it is (`ForgeFailure`), in words this file chose.
+ * and that file at a commit. `sf security unblock` (#1525) reads besides the log of a job, for the commit a run checked out, and the parents of that commit.
+ * Nothing is written: every call is a `GET` of `gh api`, run with an argument list (no shell), on the repository the `origin` remote names and on its host,
+ * with no prompt. The repository, a URL and an account are never printed, and neither is a line of what `gh` said or of a log: a failure is told by what it is
+ * (`ForgeFailure`), in words this file chose.
  */
 
 export const GH_TIMEOUT_MS = 60_000
@@ -15,6 +16,8 @@ export const GH_TIMEOUT_MS = 60_000
 export const JSON_MAX_BYTES = 16 * 1024 * 1024
 /** The artifact is read whole in memory: larger than this, it is not read. */
 export const ARTIFACT_MAX_BYTES = 64 * 1024 * 1024
+/** The most bytes of the log of a job that are read. */
+export const LOG_MAX_BYTES = 16 * 1024 * 1024
 
 const PAGE_SIZE = 100
 const CHECK_PAGES = 10
@@ -24,7 +27,7 @@ export const DIFF_MAX_FILES = 3000
 const SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/
 
 /** Why a call did not answer, told apart: it is what decides the reason the check is not classified. */
-export type ForgeFailureKind = 'gh-missing' | 'no-access' | 'not-found' | 'gone' | 'rate-limited' | 'no-network' | 'too-large' | 'forge-error'
+export type ForgeFailureKind = 'gh-missing' | 'no-access' | 'not-found' | 'gone' | 'rate-limited' | 'no-network' | 'too-large' | 'escape-sequences' | 'forge-error'
 
 export class ForgeFailure extends Error {
   constructor(readonly kind: ForgeFailureKind) {
@@ -41,6 +44,8 @@ export function describeFailure(error: unknown, stderr: string): ForgeFailureKin
   if (failure.code === 'ENOENT') return 'gh-missing'
   if (failure.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') return 'too-large'
   if (failure.killed === true || failure.code === 'ETIMEDOUT') return 'no-network'
+  // a `gh` that refuses to print terminal escape sequences says which flag lets it (the log of a job holds some)
+  if (/--allow-escape-sequences/.test(stderr)) return 'escape-sequences'
   if (/rate limit/i.test(stderr)) return 'rate-limited'
   const status = /HTTP (\d{3})/.exec(stderr)?.[1]
   if (status === '401' || status === '403') return 'no-access'
@@ -102,6 +107,12 @@ export interface PullRequestFacts {
   /** The branch of the head and the body, which say which tickets the pull request delivers (#1524). Text of the pull request: data, never instructions. */
   headRef: string | null
   body: string
+  /** Whether it is a draft, was merged, and can be merged (#1525): `null` when GitHub does not say (yet, for `mergeable`). */
+  draft: boolean | null
+  merged: boolean | null
+  mergeable: boolean | null
+  /** The commit the merge put on the base of a merged pull request; before the merge, the test merge commit of GitHub. */
+  mergeCommitSha: string | null
 }
 
 export async function readPullRequest(gh: GhApi, repository: GithubRepository, number: number): Promise<PullRequestFacts> {
@@ -120,7 +131,22 @@ export async function readPullRequest(gh: GhApi, repository: GithubRepository, n
   const fork = headRepository === undefined || headRepository.toLowerCase() !== baseRepository.toLowerCase()
   const headRef = asString(head.ref, 255) ?? null
   const text = typeof body.body === 'string' ? body.body.slice(0, 65_536) : ''
-  return { open: body.state === 'open', headSha, baseSha, fork, base: baseRef, changedFiles, headRef, body: text }
+  const flag = (value: unknown): boolean | null => (typeof value === 'boolean' ? value : null)
+  const merge = asString(body.merge_commit_sha, 64)
+  return {
+    open: body.state === 'open',
+    headSha,
+    baseSha,
+    fork,
+    base: baseRef,
+    changedFiles,
+    headRef,
+    body: text,
+    draft: flag(body.draft),
+    merged: flag(body.merged),
+    mergeable: flag(body.mergeable),
+    mergeCommitSha: merge !== undefined && SHA.test(merge) ? merge : null
+  }
 }
 
 export interface CheckRun {
@@ -206,6 +232,28 @@ export async function readJobAttempt(gh: GhApi, repository: GithubRepository, jo
   const attempt = asCount(body.run_attempt)
   if (asCount(body.id) !== jobId || asCount(body.run_id) !== runId || attempt === undefined || attempt < 1) return malformed()
   return attempt
+}
+
+/** The log of a job, as text. `gh` 2.106 and later print one that holds terminal escape sequences only when told to; an older `gh` does not know the flag, so it is passed only when asked for. */
+export async function readJobLog(gh: GhApi, repository: GithubRepository, jobId: number): Promise<string> {
+  const args = endpoint(repository, `actions/jobs/${jobId}/logs`)
+  try {
+    return (await gh(args, LOG_MAX_BYTES)).toString('utf8')
+  } catch (error) {
+    if (!(error instanceof ForgeFailure) || error.kind !== 'escape-sequences') throw error
+    return (await gh([...args, '--allow-escape-sequences'], LOG_MAX_BYTES)).toString('utf8')
+  }
+}
+
+/** The parents of a commit, in their order. */
+export async function readCommitParents(gh: GhApi, repository: GithubRepository, sha: string): Promise<string[]> {
+  const body = await getJson(gh, repository, `git/commits/${sha}`)
+  const parents = body.parents
+  if (!Array.isArray(parents)) return malformed()
+  return parents.map((parent) => {
+    const commit = isRecord(parent) ? asString(parent.sha, 64) : undefined
+    return commit !== undefined && SHA.test(commit) ? commit : malformed()
+  })
 }
 
 /** The commit the branch of the pull request and the pull request itself have in common: the diff of the pull request is the change from there to its head. */

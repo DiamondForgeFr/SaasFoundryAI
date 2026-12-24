@@ -24,6 +24,8 @@ describe('what sf security classify reads from GitHub (#1522)', () => {
       [{}, 'error connecting to api.github.com\ncheck your internet connection or https://githubstatus.com', 'no-network'],
       [{}, 'dial tcp: lookup api.github.com: no such host', 'no-network'],
       [{}, 'gh: Server Error (HTTP 500)', 'forge-error'],
+      // gh 2.106 and later refuse to print a log that holds terminal escape sequences unless told to (#1525)
+      [{}, 'the response contains terminal escape sequences; pass --allow-escape-sequences to output it anyway', 'escape-sequences'],
       [{}, '', 'forge-error']
     ] as const)('%j with %j is %s', (error, stderr, kind) => {
       expect(describeFailure(error, stderr)).toBe(kind)

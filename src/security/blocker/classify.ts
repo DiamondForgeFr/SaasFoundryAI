@@ -1,5 +1,3 @@
-import { posix } from 'node:path'
-
 import type { GithubRepository } from '../../lines/protection'
 import { declarationProblems, parseDeclaration } from '../scan-declaration'
 import {
@@ -15,27 +13,11 @@ import {
   type NotClassifiedReason,
   type NotScanReason
 } from './contract'
-import {
-  ARTIFACT_MAX_BYTES,
-  downloadArtifact,
-  ForgeFailure,
-  readArtifacts,
-  readCheckRuns,
-  readDiff,
-  readFileAt,
-  readJobAttempt,
-  readMergeBase,
-  readPullRequest,
-  readRun,
-  type ForgeFailureKind,
-  type GhApi,
-  type WorkflowRun
-} from './forge'
+import { ForgeFailure, readCheckRuns, readDiff, readFileAt, readMergeBase, readPullRequest, readRun, type ForgeFailureKind, type GhApi, type WorkflowRun } from './forge'
 import { compareNpmPackage, LOCKFILE_MAX_BYTES, readNpmLockfile, type NpmLockfile } from './npm-lockfile'
 import { classifyOwnership, tidy, type OwnedAdvisory } from './ownership'
-import { readScanReport, REPORT_MAX_BYTES } from './report'
-import { checkMatcher, clean, globMatcher, normalizeCheck } from './text'
-import { readZipEntry } from './zip'
+import { couldBeBare, FAILING, readReportOfRun, SEPARATOR } from './scan-runs'
+import { checkMatcher, clean, normalizeCheck } from './text'
 
 /**
  * `sf security classify` (#1522, FR-WORKFLOW-09): for a failing check of a pull request, is it the declared dependency scan, and if so which of the
@@ -91,12 +73,8 @@ interface Context {
   report: ClassifyAnswer['report']
 }
 
-/** The checks that are red: a run that failed, ran out of time or never started. A cancelled run (the next push cancels the last) is not a verdict. */
-const FAILING = new Set(['failure', 'timed_out', 'startup_failure'])
 /** What the pull request writes after the name of a check: the event that ran it. */
 const EVENT_SUFFIX = /\s+\((?:pull_request|pull_request_target|push|workflow_dispatch|schedule|merge_group|workflow_run|release|repository_dispatch)\)\s*$/i
-
-const SEPARATOR = ' / '
 
 /** The most bytes of `.saasfoundry.json` this command reads at the merge base. */
 const MANIFEST_MAX_BYTES = 1024 * 1024
@@ -109,15 +87,8 @@ const isRecord = (value: unknown): value is Record<string, unknown> => typeof va
 const canonical = (value: unknown): string =>
   JSON.stringify(value, (_, inner: unknown) => (isRecord(inner) ? Object.fromEntries(Object.entries(inner).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) : inner))
 
-/** Is the artifact the one of this attempt? The harness's scan names it `<prefix>-<run number>-<run attempt>`; a name that says neither is the run's only when the run has only ever had one attempt. */
-function isOfAttempt(name: string, run: WorkflowRun, attempt: number): boolean {
-  const suffix = /-(\d{1,9})-(\d{1,9})$/.exec(name)
-  if (suffix !== null) return Number(suffix[1]) === run.runNumber && Number(suffix[2]) === attempt
-  return attempt === 1 && run.runAttempt === 1
-}
-
 /** The reason a failed call gives. A `404` is "no access" for a repository GitHub does not tell a person who may not read it from one that does not exist. */
-function failureReason(kind: ForgeFailureKind): NotClassifiedReason {
+export function failureReason(kind: ForgeFailureKind): 'gh-missing' | 'no-access' | 'rate-limited' | 'no-network' | 'forge-error' {
   switch (kind) {
     case 'gh-missing':
       return 'gh-missing'
@@ -131,15 +102,6 @@ function failureReason(kind: ForgeFailureKind): NotClassifiedReason {
     default:
       return 'forge-error'
   }
-}
-
-/** Could a bare job name be the end of one of the checks `workflow / job` that the declaration names? Only then is the workflow of the job worth asking for. */
-function couldBeBare(patterns: string[], name: string): boolean {
-  return patterns.some((pattern) => {
-    const normal = normalizeCheck(pattern)
-    const at = normal.lastIndexOf(SEPARATOR)
-    return checkMatcher(at < 0 ? normal : normal.slice(at + SEPARATOR.length))(name)
-  })
 }
 
 function answerOf(
@@ -260,43 +222,13 @@ async function classify(input: ClassifyInput, deps: ClassifyDeps, context: Conte
   if (run === undefined) throw new Stop('not-an-actions-job')
   if (run.headSha !== pullRequest.headSha) throw new Stop('run-not-for-head')
 
-  // 4. the report of the run, from its artifact, of the attempt that produced the failing check: a re-run leaves an artifact for each attempt, and the one of
-  // an earlier attempt says nothing about the check that failed in this one
+  // 4. the report of the run, from its artifact, of the attempt that produced the failing check
   const report = checkReport()
   const jobId = failing[0].check.jobId
   if (jobId === null) throw new Stop('not-an-actions-job')
-  let attempt: number
-  try {
-    attempt = await readJobAttempt(gh, repository, jobId, run.id)
-  } catch (error) {
-    if (error instanceof ForgeFailure && error.kind === 'not-found') throw new Stop('not-an-actions-job')
-    throw error
-  }
-  const matchesArtifact = globMatcher(report.artifact.trim())
-  const declared = (await readArtifacts(gh, repository, run.id)).filter((candidate) => matchesArtifact(candidate.name))
-  if (declared.length === 0) throw new Stop('no-report')
-  const artifacts = declared.filter((candidate) => isOfAttempt(candidate.name, run, attempt)).sort((a, b) => b.createdAt - a.createdAt || b.id - a.id)
-  if (artifacts.length === 0) throw new Stop('report-not-for-attempt')
-  const artifact = artifacts[0]
-  if (artifact.headSha !== null && artifact.headSha !== pullRequest.headSha) throw new Stop('run-not-for-head')
-  if (artifact.expired) throw new Stop('report-expired')
-  if (artifact.size > ARTIFACT_MAX_BYTES) throw new Stop('report-too-large')
-  let archive: Buffer
-  try {
-    archive = await downloadArtifact(gh, repository, artifact.id, artifact.size)
-  } catch (error) {
-    if (!(error instanceof ForgeFailure)) throw error
-    if (error.kind === 'gone') throw new Stop('report-expired')
-    if (error.kind === 'not-found') throw new Stop('no-report')
-    if (error.kind === 'too-large') throw new Stop('report-too-large')
-    throw error
-  }
-  const file = tidy(posix.normalize((report.file ?? '').trim() || 'report.json'))
-  const entry = readZipEntry(archive, file, REPORT_MAX_BYTES)
-  if (!entry.ok) throw new Stop(entry.reason === 'too-large' ? 'report-too-large' : 'report-unreadable')
-  const read = readScanReport(entry.data)
+  const read = await readReportOfRun(gh, repository, report, run, jobId, pullRequest.headSha)
   if (!read.ok) throw new Stop(read.reason)
-  context.report = { status: read.report.status, generatedAt: read.report.generatedAt, run: run.id, artifact: clean(artifact.name, 200) }
+  context.report = { status: read.report.status, generatedAt: read.report.generatedAt, run: run.id, artifact: read.artifact }
 
   // 5. what the report says
   if (read.report.status === 'scanner-input-failure') throw new Stop('scanner-input-failure')

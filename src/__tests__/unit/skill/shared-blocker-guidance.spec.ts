@@ -69,6 +69,15 @@ describe.each(RED_CHECK_DOCUMENTS)('the shared-blocker guidance — %s', (_label
     expect(reference).toContain('**`false`, delegation `declined` or no way to delegate:** tell the developer you build the fix yourself and when, and comment the same on the ticket.')
   })
 
+  // FR-WORKFLOW-12 (#1525): the message before the merge, which stays the developer's, and the reading of the blocked pull requests after it
+  it('has the session mark the green fix ready, give the merge message, never merge, and read the pull requests again after the merge (#1525)', () => {
+    expect(reference).toContain(
+      '**The fix is green:** the session runs `ready-pr`, then `sf security unblock list --ticket <ticket> --fix <pr>`, and on `ready` tells the developer its `message`; it never merges.'
+    )
+    expect(reference).toContain('After the merge, `verify`, same options, records each pull request in the ticket')
+    expect(reference).toContain('ask first for a branch you do not deliver')
+  })
+
   it('sends the session from the hand-backs of the delegation reference to it', () => {
     expect(read(skillDir, 'reference/delegation.md')).toContain('A `blocker=<ticket>`: [shared-blocker.md](shared-blocker.md).')
   })
