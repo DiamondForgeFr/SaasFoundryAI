@@ -14,6 +14,7 @@ import { runMachineAnalysis, type MachineAnalyzeOptions } from '../ci/machine/an
 import { runMachineCommit, type MachineCommitOptions } from '../ci/machine/commit'
 import { runMachineJoin, TOKEN_OPTION_NAMES, type MachineJoinOptions } from '../ci/machine/join'
 import { createSshRunner } from '../ci/machine/remote'
+import { runMachineRemove, type MachineRemoveOptions } from '../ci/machine/remove'
 import { runMachineVerify, type MachineVerifyOptions } from '../ci/machine/verify-run'
 import { readCiPlacement } from '../ci/placement'
 import { prReadyGateSummary, resolvePrReadyGate } from '../ci/pr-ready-gate'
@@ -45,6 +46,9 @@ import { usageReportCommand, type UsageReportOptions } from '../ci/usage-run'
  * as well: `2` when the limits are not in effect or no consent was given, `1` when the machine could not be read. The logic is in `src/ci/machine/` (`analyze-run.ts`, `commit.ts`,
  * `join.ts`, `verify-run.ts`, `store.ts`). `sf ci events` (#1423) tells what an executor recorded in its journal, and only reads: `0` for any reading (a journal that is not there
  * included, which is a degradation and never an error), `1` for a machine the project does not declare, a `--since` or a `--limit` that does not hold, and no checkout or manifest.
+ * `sf ci machine remove` (#1421) follows the same convention: `2` for a machine nobody recorded, a `ci` block that does not hold, a kind of work that would have nowhere to run (named before
+ * anything is asked), a `--move` that the constraints refuse, and a removal nobody validated; `1` for a label or an option that does not hold, a block that changed since the preview, and a
+ * write that failed; `0` for a preview, a "no" at the prompt and a removal. The logic is in `src/ci/machine/remove.ts` and `remove-plan.ts`.
  */
 
 export interface QueueRunCliOptions {
@@ -264,6 +268,24 @@ export async function machineCommitCommand(label: string, options: MachineCommit
 }
 
 /**
+ * `sf ci machine remove <label>`: take a machine you lend out of `ci.resources.machines`, with what names it, after showing where each kind of work runs without it and
+ * naming the kinds that would have nowhere to run; writes only after you validate it, and runs nothing on the machine or on GitHub (#1421).
+ */
+export async function machineRemoveCommand(label: string, options: MachineRemoveOptions = {}): Promise<void> {
+  const root = await checkoutRoot()
+  await runMachineRemove(
+    { root, label, options },
+    {
+      interactive: isInteractive(),
+      confirm: confirmWith,
+      out: (text) => console.log(text),
+      // the remote is read locally, to name the service of a runner in the steps that remove it; nothing is asked of GitHub
+      readRepository: () => readPushRepository(root)
+    }
+  )
+}
+
+/**
  * `sf ci machine join <label> --as runner|executor`: render the kit that registers a machine you lend as a GitHub self-hosted runner (the developer runs it on the
  * machine; this command runs nothing there and never sees a token), or record that an executor drives it; records `via` only after you validate it (#1420).
  */
@@ -333,7 +355,7 @@ export function registerCiCommands(ci: Command): Command {
     .action((options: { json?: boolean }) => runCiCli('sf ci resources list', () => resourcesListCommand(options)))
   const machine = ci
     .command('machine')
-    .description('Onboard a machine you lend to the CI: analyse it (read-only, with your consent), record what you commit, join it, and verify the limits of its runner')
+    .description('Onboard a machine you lend to the CI: analyse it (read-only, with your consent), record what you commit, join it, verify the limits of its runner, and remove it again')
   machine
     .command('analyze')
     .description(
@@ -417,6 +439,23 @@ export function registerCiCommands(ci: Command): Command {
     .option('--dry-run', 'Show the commands that would run and connect to nothing')
     .option('--json', 'Output the versioned report (never prompts: without --yes it shows the commands and refuses)')
     .action((label: string, options: MachineVerifyOptions) => runCiCli('sf ci machine verify', () => machineVerifyCommand(label, options)))
+  machine
+    .command('remove')
+    .description(
+      'Remove a machine you lend from ci.resources.machines, with what names it: shows where each kind of work runs without it, names the kinds that would have nowhere to run, and writes only after you validate it. Runs nothing on the machine or on GitHub'
+    )
+    .argument('<label>', 'the label of the machine, as recorded by sf ci machine commit (a name, never an address)')
+    // nothing after the label is read as anything else: a word that nobody asked for is a mistake to refuse, not a flag that was not seen (`-- --dry-run`)
+    .allowExcessArguments(false)
+    .option(
+      '--move <kind=resource>',
+      'where a kind of work that ran on the machine goes, as nightly=github (repeat it); the constraints must accept it. --yes never places a kind that has nowhere to run',
+      collect
+    )
+    .option('--yes', "Validate the removal shown, and write it (an agent passes it only on the developer's answer)")
+    .option('--dry-run', 'Show the removal and write nothing')
+    .option('--json', 'Output the versioned preview and result (never prompts: without --yes it shows the removal and refuses)')
+    .action((label: string, options: MachineRemoveOptions) => runCiCli('sf ci machine remove', () => machineRemoveCommand(label, options)))
   ci.command('report')
     .description('Report the hours of CI each machine you lend ran in a month, from the forge, and what an executor measured')
     .option('--month [month]', 'the month as YYYY-MM, UTC (the current month, to date, without a value)')

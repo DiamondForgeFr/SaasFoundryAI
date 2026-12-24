@@ -14,6 +14,7 @@ import {
   machineLocalOf,
   machineStorePath,
   readMachineStore,
+  removeMachineLocal,
   siteUrlOf,
   storedAnalysisOf,
   updateMachineLocal,
@@ -259,6 +260,53 @@ describe('the clone-local store of the machines (#1420)', () => {
       writeFileSync(path, '{ nope', { mode: 0o600 })
       await expect(updateMachineLocal(path, 'mac-mini', () => ({ ssh: ALIAS }))).rejects.toBeInstanceOf(MachineStoreError)
       expect(readFileSync(path, 'utf8')).toBe('{ nope')
+    })
+
+    // #1421: what a clone keeps of a machine goes with the machine, and nothing else of the store does
+    describe('forgetting one', () => {
+      it('removes the alias, the sites and the analysis of one machine, whatever the case of its label, and keeps the others', async () => {
+        await writeMachineStore(path, store({ 'mac-mini': { ssh: ALIAS, sites: { blog: 'https://example.com/health' } }, builder: { ssh: 'builder-two' } }))
+        expect(await removeMachineLocal(path, 'Mac-Mini')).toBe(true)
+        const reading = await readMachineStore(path)
+        expect(reading.ok && reading.store.machines).toEqual({ builder: { ssh: 'builder-two' } })
+        expect(POSIX ? statSync(path).mode & 0o777 : 0o600).toBe(0o600)
+      })
+
+      it('says nothing was removed for a machine the store does not keep, and does not write the store', async () => {
+        await writeMachineStore(path, store())
+        const before = readFileSync(path, 'utf8')
+        expect(await removeMachineLocal(path, 'builder')).toBe(false)
+        expect(readFileSync(path, 'utf8')).toBe(before)
+      })
+
+      it('says nothing was removed when there is no store yet, and creates none', async () => {
+        expect(await removeMachineLocal(path, 'mac-mini')).toBe(false)
+        expect((await readMachineStore(path)).ok).toBe(true)
+      })
+
+      it('leaves a store with no machine in it when it was the last one', async () => {
+        await writeMachineStore(path, store())
+        expect(await removeMachineLocal(path, 'mac-mini')).toBe(true)
+        const reading = await readMachineStore(path)
+        expect(reading.ok && reading.store).toEqual({ v: MACHINE_STORE_VERSION, machines: {} })
+      })
+
+      it('refuses a store that does not hold, says nothing was removed, and leaves it as it is', async () => {
+        mkdirSync(join(path, '..'), { recursive: true, mode: 0o700 })
+        writeFileSync(path, '{ nope', { mode: 0o600 })
+        const error = await removeMachineLocal(path, 'mac-mini').catch((caught: Error) => caught)
+        expect(error).toBeInstanceOf(MachineStoreError)
+        expect((error as Error).message).toContain('nothing was removed from this clone')
+        expect(readFileSync(path, 'utf8')).toBe('{ nope')
+      })
+
+      it('takes the same lock as every other change of the store: several removals at once leave the others', async () => {
+        const labels = Array.from({ length: 8 }, (_unused, index) => `box-${index}`)
+        await writeMachineStore(path, store(Object.fromEntries(labels.map((label) => [label, { ssh: `alias-${label}` }]))))
+        await Promise.all(labels.slice(0, 4).map((label) => removeMachineLocal(path, label)))
+        const reading = await readMachineStore(path)
+        expect(reading.ok && Object.keys(reading.store.machines).sort()).toEqual(labels.slice(4).sort())
+      })
     })
 
     // a label is a name, and the names of the properties of every object are names: only what the store holds under a label is found under it
