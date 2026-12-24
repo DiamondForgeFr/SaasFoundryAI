@@ -473,6 +473,13 @@ les candidats** (`separates: false` : l'intervalle à 95 % d'aucun candidat n'es
 qui a réussi, pas un candidat dont on a montré qu'il fait aussi bien un travail plus difficile. **Rien n'applique une proposition.** Il n'y a aucune commande `apply`, le banc n'écrit jamais dans la
 grille, les prix ou les agents de palier, et `applied` vaut toujours `false`. Changer la grille est un ticket à part, avec ce fichier pour preuve.
 
+**Une proposition nomme une famille, et dit la version qu'elle a mesurée.** Le banc mesure une version exacte (`claude-opus-5-6`), alors qu'une entrée Claude Code de la grille nomme un alias de
+famille (`opus`) que Claude Code résout en une version de la famille, normalement la plus récente. Une proposition nomme donc la famille et l'effort (`opus` à `medium`) et porte `measuredOn`, la
+version mesurée par le banc ; l'entrée de la grille porte `resolvesTo`, la version que l'alias donne aujourd'hui (la version la plus récente de la famille que le catalogue de prix liste), et
+`measuredOn`, la version sur laquelle sa preuve a été mesurée. Une proposition est `unchanged` (« what the grid has ») seulement quand la famille et l'effort sont ceux de la grille **et** que la
+version mesurée est celle que l'alias donne aujourd'hui : un résultat sur une version plus ancienne n'est pas un résultat pour l'entrée telle qu'elle tourne, et la raison le dit. Une version à
+laquelle aucun catalogue ne donne de famille (et tout modèle Codex ou Kimi Code) est nommée telle quelle, et une version épinglée dans la grille n'est la même entrée que pour la même version.
+
 ## Limites
 
 - **Un petit échantillon, un essai par cellule.** Douze tâches, un run par tâche et par candidat, réparties en deux types. Quelques points d'écart sont du bruit : lisez les intervalles, pas les rangs.
