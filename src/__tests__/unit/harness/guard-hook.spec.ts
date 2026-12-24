@@ -318,7 +318,16 @@ describe('the filter of the hook line lets through every call the guard refuses 
 
   /** The calls each rule refuses, in the forms an agent writes them: a rule with no sample here is a type error, so a new rule brings its own. */
   const REFUSED: Record<GuardRule, string[]> = {
-    'bypass-variable': ['SF_WORKFLOW_BYPASS_COMPLEXITY_GUARD=1 echo hi', 'SF_WORKFLOW_BYPASS_PR_MERGED_GUARD=1 SF_WORKFLOW_BYPASS_REASON="hotfix" git status'],
+    'bypass-variable': [
+      'SF_WORKFLOW_BYPASS_COMPLEXITY_GUARD=1 echo hi',
+      'SF_WORKFLOW_BYPASS_PR_MERGED_GUARD=1 SF_WORKFLOW_BYPASS_REASON="hotfix" git status',
+      // #1543 — the wrappers a hatch hides behind, and the builtins that set a variable without writing NAME=value
+      'script -q /dev/null env SF_WORKFLOW_BYPASS_NATURE_GUARD=1 prog',
+      'watch -n 5 env SF_WORKFLOW_BYPASS_NATURE_GUARD=1 prog',
+      'arch -arm64 env SF_WORKFLOW_BYPASS_NATURE_GUARD=1 prog',
+      'printf -v SF_WORKFLOW_BYPASS_PUSHED_GUARD 1',
+      'read -r SF_WORKFLOW_BYPASS_PUSHED_GUARD <<< 1'
+    ],
     // #1543 — the marker by which workflow-cli.sh tells the board script that the rules of ticket creation ran: set by hand, it is the same call without them
     'routing-marker': [
       'SF_WORKFLOW_ROUTED=create-ticket .claude/skills/sf-tool-github-projects/github-projects-cli.sh create-ticket task "T"',
@@ -326,7 +335,12 @@ describe('the filter of the hook line lets through every call the guard refuses 
       'export SF_WORKFLOW_ROUTED=create-epic',
       'env SF_WORKFLOW_ROUTED=create-epic .claude/skills/sf-tool-github-projects/github-projects-cli.sh create-epic "T"',
       'SF_WORKFLOW_ROUTED+=create-ticket .claude/skills/sf-tool-github-projects/github-projects-cli.sh create-ticket task "T"',
-      "bash -c 'SF_WORKFLOW_ROUTED=create-ticket .claude/skills/sf-tool-github-projects/github-projects-cli.sh create-ticket task T'"
+      "bash -c 'SF_WORKFLOW_ROUTED=create-ticket .claude/skills/sf-tool-github-projects/github-projects-cli.sh create-ticket task T'",
+      'script -q /dev/null env SF_WORKFLOW_ROUTED=create-epic .claude/skills/sf-tool-github-projects/github-projects-cli.sh create-epic "T"',
+      'watch -n 5 env SF_WORKFLOW_ROUTED=create-epic .claude/skills/sf-tool-github-projects/github-projects-cli.sh create-epic "T"',
+      'arch -arm64 env SF_WORKFLOW_ROUTED=create-epic .claude/skills/sf-tool-github-projects/github-projects-cli.sh create-epic "T"',
+      'printf -v SF_WORKFLOW_ROUTED create-ticket',
+      'read SF_WORKFLOW_ROUTED <<< create-ticket'
     ],
     'skip-local-ci': [
       '.claude/skills/sf-workflow/workflow-cli.sh update-status 42 "Human testing" --skip-local-ci x',

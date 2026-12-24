@@ -57,7 +57,28 @@ export interface ShapeOptions {
 }
 
 /** Programs that run another program given as their arguments. */
-export const WRAPPERS = new Set(['env', 'sudo', 'doas', 'command', 'exec', 'nohup', 'nice', 'ionice', 'stdbuf', 'setsid', 'timeout', 'xargs', 'builtin', 'caffeinate', 'unbuffer', 'time', 'xcrun'])
+export const WRAPPERS = new Set([
+  'env',
+  'sudo',
+  'doas',
+  'command',
+  'exec',
+  'nohup',
+  'nice',
+  'ionice',
+  'stdbuf',
+  'setsid',
+  'timeout',
+  'xargs',
+  'builtin',
+  'caffeinate',
+  'unbuffer',
+  'time',
+  'xcrun',
+  'script',
+  'watch',
+  'arch'
+])
 export const SHELLS = new Set(['bash', 'sh', 'zsh', 'dash', 'ksh'])
 
 /** The escapes of an ANSI-C string that stand for one character. */
@@ -174,6 +195,7 @@ export function unwrap(words: string[], throughQueue = false, depth = 0): { prog
   }
   skip()
   while (i < words.length && WRAPPERS.has(basename(words[i]))) {
+    const typescript = basename(words[i]) === 'script'
     i++
     while (i < words.length) {
       const word = words[i]
@@ -184,6 +206,8 @@ export function unwrap(words: string[], throughQueue = false, depth = 0): { prog
       else if (DURATION.test(word)) i++
       else break
     }
+    // `script [options] file command…` names the file of its typescript before the command (`script -q /dev/null npm test`)
+    if (typescript && i < words.length) i++
     skip()
   }
   if (i >= words.length) return undefined

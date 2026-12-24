@@ -152,6 +152,37 @@ describe('the board adapter alone: a creation that did not come through workflow
     expect(result.stderr).toContain('Run: .claude/skills/sf-workflow/workflow-cli.sh create-ticket')
     expect(calls(box.ghLog)).toEqual([])
   })
+
+  // A project that holds the board skill alone has no workflow-cli.sh: naming `.claude/skills/sf-workflow/workflow-cli.sh` would send the caller to a file
+  // that does not exist. The refusal says what to install, and the command that does it.
+  it.each(CREATIONS)('says that the workflow skill is to be installed, and by which command, when this tool skill stands alone: %s', async (command, args) => {
+    const box = project()
+    rmSync(path.join(box.dir, '.claude/skills/sf-workflow'), { recursive: true, force: true })
+
+    const result = await run(box, box.board, args)
+
+    expect(result.code).toBe(2)
+    expect(result.stderr).toContain(`✗ ${command} is not run on the board script`)
+    expect(result.stderr).toContain('The workflow skill is not installed next to this tool skill')
+    expect(result.stderr).toContain('Install it with `sf update`')
+    expect(result.stderr).toContain(`workflow-cli.sh ${command}`)
+    expect(result.stderr).not.toContain('Run: ')
+    expect(result.stderr).not.toContain('.claude/skills/sf-workflow/workflow-cli.sh')
+    expect(wroteTheBoard(box.ghLog)).toBe(false)
+  })
+
+  it('says the same of the Codex layout, whose own workflow folder is missing', async () => {
+    const box = project()
+    const agents = path.join(box.dir, '.agents/skills/sf-tool-github-projects')
+    mkdirSync(agents, { recursive: true })
+    copyFileSync(path.join(REPO_ROOT, BOARD_SCRIPT), path.join(agents, 'github-projects-cli.sh'))
+
+    const result = await run(box, path.join(agents, 'github-projects-cli.sh'), ['create-epic', 'Exports - v1'])
+
+    expect(result.code).toBe(2)
+    expect(result.stderr).toContain('The workflow skill is not installed next to this tool skill')
+    expect(result.stderr).not.toContain('Run: ')
+  })
 })
 
 describe('workflow-cli.sh applies the rules, whatever it is called from and whatever the environment says (#1543)', () => {
@@ -182,6 +213,90 @@ describe('workflow-cli.sh applies the rules, whatever it is called from and what
     expect(result.stderr).toContain('✗ Rule 8: this project has SRS enabled (tools.srs.backend=notion).')
     expect(result.stderr).toContain('stop and ask the developer')
     expect(wroteTheBoard(box.ghLog)).toBe(false)
+  })
+
+  // The refusal names the files next to the copy that runs: .claude/skills for Claude Code, .agents/skills for Codex and Kimi
+  describe('names the skill files next to the copy that runs', () => {
+    const SIBLINGS: [string, string[], string][] = [
+      ['create-ticket', ['create-ticket', 'story', 'Export the list as CSV'], 'sf-workflow/SKILL.md → Critical rule 8.'],
+      ['create-epic', ['create-epic', 'Exports - v1'], 'sf-workflow/SKILL.md → Critical rule 8.'],
+      ['create-subtask', ['create-subtask', '42', 'Export the list as CSV'], 'sf-srs/scripts/srs-cli.sh spawn --ticket <parent> --epic <page-url>']
+    ]
+
+    it.each(SIBLINGS)('%s, from the Claude Code copy', async (_command, args, tail) => {
+      const box = project()
+
+      const result = await run(box, box.workflow, args)
+
+      expect(result.code).toBe(2)
+      expect(result.stderr).toContain(`.claude/skills/${tail}`)
+      expect(result.stderr).not.toContain('.agents/skills/sf-')
+    })
+
+    it.each(SIBLINGS)('%s, from the Codex and Kimi copy', async (_command, args, tail) => {
+      const box = project()
+      const agents = path.join(box.dir, '.agents/skills/sf-workflow')
+      mkdirSync(agents, { recursive: true })
+      for (const file of ['workflow-cli.sh', 'ticket-rules.sh', 'escape-hatches.md']) {
+        copyFileSync(path.join(REPO_ROOT, '.claude/skills/sf-workflow', file), path.join(agents, file))
+      }
+
+      const result = await run(box, path.join(agents, 'workflow-cli.sh'), args)
+
+      expect(result.code).toBe(2)
+      expect(result.stderr).toContain(`.agents/skills/${tail}`)
+      expect(result.stderr).not.toContain(`.claude/skills/${tail}`)
+      expect(wroteTheBoard(box.ghLog)).toBe(false)
+    })
+  })
+
+  // --bypass-srs=<reason> is the same hatch as --bypass-srs <reason> in the three commands: the rules and the board script read both forms alike
+  describe.each([
+    ['create-ticket', ['create-ticket', 'task', 'Bootstrap the repository']],
+    ['create-subtask', ['create-subtask', '42', 'Wire the export', '--type', 'task']],
+    ['create-epic', ['create-epic', 'Exports - v1']]
+  ])('%s reads --bypass-srs=<reason> as --bypass-srs <reason>', (_command, base) => {
+    it.each<[string, (words: string[]) => string[]]>([
+      ['with a space', (words) => [...words, '--bypass-srs', 'meta-srs-tooling']],
+      ['with an equals sign', (words) => [...words, '--bypass-srs=meta-srs-tooling']],
+      ['with an equals sign right after the command', (words) => [words[0], '--bypass-srs=meta-srs-tooling', ...words.slice(1)]]
+    ])('creates the ticket and records the reason, %s', async (_form, withFlag) => {
+      const box = project()
+      const args = withFlag(base)
+
+      const result = await run(box, box.workflow, args)
+
+      expect({ args, code: result.code, stderr: result.stderr }).toEqual({ args, code: 0, stderr: expect.not.stringContaining('Rule 8') })
+      expect(result.stdout).toContain('(bypassing rule 8 — reason: meta-srs-tooling)')
+      expect(calls(box.ghLog).some((call) => call.startsWith('issue create'))).toBe(true)
+      expect(calls(box.ghLog).some((call) => call.startsWith('issue comment') && call.includes('Reason: meta-srs-tooling'))).toBe(true)
+      // the body of an epic and the title of a ticket are not the flag
+      expect(
+        calls(box.ghLog)
+          .filter((call) => call.startsWith('issue create'))
+          .join('\n')
+      ).not.toContain('--bypass-srs')
+    })
+
+    it('refuses an empty reason after the equals sign with exit 1, and creates nothing', async () => {
+      const box = project()
+
+      const result = await run(box, box.workflow, [...base, '--bypass-srs='])
+
+      expect(result.code).toBe(1)
+      expect(result.stderr).toContain('--bypass-srs= requires a reason')
+      expect(wroteTheBoard(box.ghLog)).toBe(false)
+    })
+
+    it('still refuses without it, with rule 8', async () => {
+      const box = project()
+
+      const result = await run(box, box.workflow, base)
+
+      expect(result.code).toBe(2)
+      expect(result.stderr).toContain('Rule 8')
+      expect(wroteTheBoard(box.ghLog)).toBe(false)
+    })
   })
 })
 
@@ -317,6 +432,23 @@ describe('an adapter with no rules of its own is still refused by rule 8 (#1543)
 
     expect(result.code).toBe(0)
     expect(calls(stubLog)).toEqual(['milestone of 42', 'create-subtask 42 Bump the harness --type task --internal ROUTED=create-subtask EXEMPT=internal-task MILESTONE=v1.6.0'])
+  })
+
+  // `#42` names the same ticket as `42`: the milestone is asked of 42, once, and only a single leading hash goes. A key of another tool is never assumed numeric.
+  it.each([
+    ['#42', '42'],
+    ['42', '42'],
+    ['PROJ-7', 'PROJ-7'],
+    ['#PROJ-7', 'PROJ-7'],
+    ['##42', '#42']
+  ])('asks the milestone of a parent written %s as %s, and hands the adapter the arguments as they were written', async (parent, asked) => {
+    const box = project({ manifest: STUB_MANIFEST(undefined) })
+    const stubLog = installStubAdapter(box)
+
+    const result = await run(box, box.workflow, ['create-subtask', parent, 'Wire the export'])
+
+    expect(result.code).toBe(0)
+    expect(calls(stubLog)).toEqual([`milestone of ${asked}`, `create-subtask ${parent} Wire the export ROUTED=create-subtask EXEMPT= MILESTONE=v1.6.0`])
   })
 
   it('asks nothing about the parent when the child names its milestone, and hands none over', async () => {

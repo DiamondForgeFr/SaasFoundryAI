@@ -42,7 +42,7 @@ case "$1 $2" in
   "repo view") echo "FakeOrg/FakeRepo" ;;
   "issue view")
     case "$3" in
-      42) out "\${FAKE_PARENT}" ;;
+      42 | "#42") out "\${FAKE_PARENT}" ;;
       *) out '{"id":"I_CHILD","url":"https://github.com/FakeOrg/FakeRepo/issues/999"}' ;;
     esac ;;
   "issue create") echo "https://github.com/FakeOrg/FakeRepo/issues/999" ;;
@@ -61,9 +61,9 @@ esac
   return { dir, env, logPath, workflow, cleanup: () => rm(dir, { recursive: true, force: true }) }
 }
 
-async function run(box: Sandbox, args: string[]): Promise<{ stdout: string; stderr: string; code: number }> {
+async function run(box: Sandbox, args: string[], parent = '42'): Promise<{ stdout: string; stderr: string; code: number }> {
   return new Promise((resolve) => {
-    execFile(BASH, [box.workflow, 'create-subtask', '42', 'Child', ...args], { cwd: box.dir, env: box.env }, (error, stdout, stderr) => {
+    execFile(BASH, [box.workflow, 'create-subtask', parent, 'Child', ...args], { cwd: box.dir, env: box.env }, (error, stdout, stderr) => {
       resolve({ stdout, stderr, code: error ? Number(error.code) || 1 : 0 })
     })
   })
@@ -83,6 +83,20 @@ describe('create-subtask puts the child on a milestone (#617)', () => {
       expect(res.code).toBe(0)
       expect(patched(box)).toBe(true)
       expect(res.stdout).toContain('✓ #999 → milestone "v1.0.1" (inherited from #42)')
+    } finally {
+      await box.cleanup()
+    }
+  })
+
+  // gh takes `#42` for 42, and so did the adapter when it read the parent itself: the rules of the workflow skill ask the adapter for the milestone of `42`
+  it.each(['#42', '42'])('inherits the milestone of a parent written %s', async (parent) => {
+    const box = await sandbox(parentOn('v1.0.1'))
+    try {
+      const res = await run(box, [], parent)
+      expect(res.code).toBe(0)
+      expect(log(box)).toContain('api repos/FakeOrg/FakeRepo/issues/42')
+      expect(patched(box)).toBe(true)
+      expect(res.stdout).toContain('(inherited from #')
     } finally {
       await box.cleanup()
     }
