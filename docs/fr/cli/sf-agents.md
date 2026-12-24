@@ -792,6 +792,25 @@ prompt les liste, car un délégué à qui on ne les donne pas écrit du texte l
 aussi longue, et rien après), quelle que soit la longueur du message : un exemple cité plus haut ou un long bloc de code ne peut pas décider du verdict. Toute autre clé de la ligne (`kind=`,
 `ticket=`, `trial=`) est ignorée. Un message sans cette ligne est un résultat inconnu, et le délégué la réclame une fois (section suivante).
 
+#### Un blocage partagé n'est pas un échec
+
+Un délégué dont la vérification reste en rouge uniquement à cause d'un [blocage partagé](./sf-security.md#qui-le-corrige) le dit sur la même ligne :
+
+```text
+SF-DELEGATION: fail route=0a1b2c3d4e5f60718293 checks=none blocker=1541
+```
+
+`blocker=<ticket>` est vérifié, jamais cru seul. Il tient quand `sf security ticket` a écrit dans ce clone qu'il a créé ou trouvé ce ticket, **après** l'émission de la route de cette délégation, pour
+une demande de fusion qui livre le ticket de la route (sa branche ou ses lignes de fermeture), avec `shared` comme dernier verdict (il ne reste donc rien qui appartienne à la demande de fusion
+elle-même), et que le ticket n'est pas celui de la délégation. L'exécution est alors enregistrée sans résultat, **censurée** : ni un succès ni un échec, avec la référence de preuve
+`shared-blocker:<ticket>`. Un `sf agents outcome mark <ticket> rework` ou `human-defect` ultérieur, ou une nouvelle tentative avec `--retry-of`, la compte tout de même comme un échec. Une affirmation
+qui ne tient pas reste un échec et dit pourquoi dans `shared-blocker-unverified:<ticket>:<raison>` : `not-filed`, `other-delivery`, `before-route`, `own-advisories`, `own-blocker`, ou
+`no-delegation-ticket` quand aucune route ne nomme le ticket que la délégation sert. Sur un `pass`, la clé ne change rien. Le rapport de routage compte les deux.
+
+Ce que cela ne vérifie pas : le registre ne relit aucune vérification de la demande de fusion, donc une autre vérification en rouge dans la même délégation est couverte par la même affirmation ; seul
+un outil de tickets qui enregistre le blocage (GitHub Projects aujourd'hui) peut faire tenir une affirmation ; et un blocage rencontré seulement dans une exécution locale, sans demande de fusion, ne
+peut pas être invoqué. Une délégation enregistrée à la main omet `--outcome` et passe `--evidence shared-blocker:<ticket>` ; elle ne déplace jamais le routage.
+
 ### Arrêts intermédiaires
 
 Un délégué qui termine un tour pendant qu'une tâche qu'il a lancée en arrière-plan tourne encore (une suite de tests, un hook de commit, `molten ci run`) n'a pas fini : l'hôte le réveille quand la
@@ -1035,17 +1054,18 @@ pour que les mêmes exécutions ne le déplacent pas de nouveau à la prochaine 
 
 `sf agents routing report [--json]` est en lecture seule. Il montre, par type de tâche et palier, les délégations, le nombre censuré, le taux de succès, le coût et la durée p95 et le coût attendu de
 livraison, puis les mêmes exécutions **par version** (dans l'ordre où les versions sont apparues, celle en service marquée `(current)` et, quand elle a pris la main à une autre, `window since <date>`,
-les exécutions de `version unknown` en dernier, et leur nombre dans les totaux du registre), et, par ticket selon la complexité (et la nature), la médiane et le p95 du coût, du **temps actif** des
-délégations, et du temps **entre le premier In progress et le premier Human testing** (In review pour un ticket qui le saute), tiré des transitions de statut que `workflow-cli.sh` a enregistrées. Un
-ticket qui a une délégation sans coût est une borne basse : il est compté à part des médianes et du p95, comme un ticket dont le coût repose sur un
-[prix estimé](#un-prix-estime-pour-une-version-que-la-table-ne-liste-pas). Un agent repris est une seule délégation, et le rapport dit combien d'arrêts supplémentaires il a comptés. Il nomme aussi les
-versions valorisées comme une autre version (`Estimated:`), les délégations revalorisées aux prix de ce CLI (`Repriced:`), les modèles sans prix, l'état de la capture de chaque agent, les erreurs de
-capture des 7 derniers jours (`Capture errors: 2 in 7 days (last 2026-11-06, ledger: …)`, ou `none`), les maintiens et les déplacements locaux que personne n'a promus. `--json` est versionné
-(`reportVersion: 3` : chaque ligne de palier a gagné `currentVersion` et `versions`, chaque version un `windowSince` (l'instant où sa fenêtre commence, `null` pour la première version d'un palier), et
-les totaux du registre `versionUnknown`). Le coût attendu de livraison d'un palier est celui de sa version en service, sur sa fenêtre. Les preuves d'un déplacement, que `promote` copie dans son entrée
-de journal, nomment la version exacte, jamais la famille ; ce que `promote` écrit dans le manifeste est un nom de palier. `sf status` porte une ligne `routing:` avec la version de la grille et les
-surcharges du projet, les déplacements non promus, les maintiens notables et l'état de la capture, et une précondition `tierAgents` pour les agents de palier présents sur le disque (voir
-[`sf status`](./sf-status.md#agents-de-palier)).
+les exécutions de `version unknown` en dernier, et leur nombre dans les totaux du registre), les délégations
+qu'[un blocage partagé a empêchées de compter comme échecs](#un-blocage-partage-n-est-pas-un-echec) et les affirmations qui n'ont pas tenu (`blockerExcused` et `blockerUnverified` dans les totaux du
+registre), et, par ticket selon la complexité (et la nature), la médiane et le p95 du coût, du **temps actif** des délégations, et du temps **entre le premier In progress et le premier Human testing**
+(In review pour un ticket qui le saute), tiré des transitions de statut que `workflow-cli.sh` a enregistrées. Un ticket qui a une délégation sans coût est une borne basse : il est compté à part des
+médianes et du p95, comme un ticket dont le coût repose sur un [prix estimé](#un-prix-estime-pour-une-version-que-la-table-ne-liste-pas). Un agent repris est une seule délégation, et le rapport dit
+combien d'arrêts supplémentaires il a comptés. Il nomme aussi les versions valorisées comme une autre version (`Estimated:`), les délégations revalorisées aux prix de ce CLI (`Repriced:`), les modèles
+sans prix, l'état de la capture de chaque agent, les erreurs de capture des 7 derniers jours (`Capture errors: 2 in 7 days (last 2026-11-06, ledger: …)`, ou `none`), les maintiens et les déplacements
+locaux que personne n'a promus. `--json` est versionné (`reportVersion: 3` : chaque ligne de palier a gagné `currentVersion` et `versions`, chaque version un `windowSince` (l'instant où sa fenêtre
+commence, `null` pour la première version d'un palier), et les totaux du registre `versionUnknown`). Le coût attendu de livraison d'un palier est celui de sa version en service, sur sa fenêtre. Les
+preuves d'un déplacement, que `promote` copie dans son entrée de journal, nomment la version exacte, jamais la famille ; ce que `promote` écrit dans le manifeste est un nom de palier. `sf status`
+porte une ligne `routing:` avec la version de la grille et les surcharges du projet, les déplacements non promus, les maintiens notables et l'état de la capture, et une précondition `tierAgents` pour
+les agents de palier présents sur le disque (voir [`sf status`](./sf-status.md#agents-de-palier)).
 
 Le rapport dit ce qu'il ne voit pas : les jetons que la session dépense à planifier, discuter et relire ne sont mesurés par aucun hook d'hôte, donc le coût d'un ticket est le coût de ses délégations.
 Un ticket est compté dès qu'il a une délégation enregistrée ; le rapport ne sait pas s'il est arrivé à Done, et le temps d'un ticket suppose que les transitions aient été enregistrées dans ce clone.

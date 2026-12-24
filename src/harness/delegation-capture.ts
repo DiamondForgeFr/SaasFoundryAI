@@ -16,6 +16,7 @@ import {
   INTERIM_STOP_REF,
   interimVerdictRef,
   LEDGER_DIR,
+  SHARED_BLOCKER_REF,
   type AppendResult,
   type DelegationRunRecord,
   type FoundRoute,
@@ -29,6 +30,7 @@ import type { TokenUsage } from './model-prices'
 import { readProjectRouting, type ProjectRouting } from './project-routing'
 import { resolveAdjustPolicy } from './routing-adjust-config'
 import { resolveTierCandidate } from './routing-grid'
+import { blockerClaimFault, readSharedBlockers } from './shared-blockers'
 import { CHECKS } from '../execution/calibration'
 
 /**
@@ -70,11 +72,14 @@ export interface DelegationReport {
   checks: string[]
   /** Keys the line carried that the ledger does not read (a delegate's own claim of kind, ticket or trial is among them). */
   ignored: string[]
+  /** `blocker=<ticket>`: the shared blocker the delegate says kept its check red (#1524). Checked against what this clone filed, never believed alone. */
+  blocker?: number
 }
 
 const DELEGATION_LINE = /^[\s*_`-]*SF-DELEGATION:[ \t]*(pass|fail|pending)(?![A-Za-z0-9_])(.*)$/i
 const FENCE = /^\s*(`{3,}|~{3,})(.*)$/
 const ROUTE_ID = /^[0-9a-f]{20}$/
+const BLOCKER_ID = /^#?([1-9]\d{0,8})$/
 
 /**
  * The delegate's closing line: the last non-empty line of the message outside a code fence. A line quoted
@@ -119,11 +124,13 @@ export function parseDelegationLine(message: unknown): DelegationReport | undefi
     .split(',')
     .map((entry) => entry.trim())
     .filter((entry) => (CHECKS as readonly string[]).includes(entry))
+  const blocker = BLOCKER_ID.exec(fields.get('blocker') ?? '')?.[1]
   return {
     verdict: match[1].toLowerCase() as DelegationReport['verdict'],
     route: ROUTE_ID.test(route) ? route : null,
     checks: [...new Set(checks)],
-    ignored: [...fields.keys()].filter((key) => key !== 'route' && key !== 'checks')
+    ignored: [...fields.keys()].filter((key) => key !== 'route' && key !== 'checks' && key !== 'blocker'),
+    ...(blocker ? { blocker: Number(blocker) } : {})
   }
 }
 
@@ -154,7 +161,7 @@ export interface HookDecision {
 export function missingLineReason(route: string | null): string {
   return [
     'Your final message has no SF-DELEGATION line, so this delegation cannot be measured. Do not redo any work.',
-    `Reply with only this line, as plain text outside a code block, with your real verdict and the checks you actually ran (codes: ${CHECKS.join(', ')}; checks=none when you ran no check):`,
+    `Reply with only this line, as plain text outside a code block, with your real verdict and the checks you actually ran (codes: ${CHECKS.join(', ')}; checks=none when you ran no check; add blocker=<ticket> after them only when a shared blocker alone kept you from your check):`,
     `SF-DELEGATION: <pass|fail> route=${route ?? '<the id from your brief, if it gave one>'} checks=<codes>`
   ].join('\n')
 }
@@ -571,6 +578,11 @@ export async function captureHostEvent(host: CaptureHost, payload: unknown, opti
   }
   const attributed = route !== undefined && reasons.length === 0
 
+  // A `fail` caused only by a shared blocker is not counted as one (#1524), when what this clone filed says so for the ticket of the route
+  const claim = verdict?.verdict === 'fail' ? verdict.blocker : undefined
+  const fault = claim === undefined ? undefined : blockerClaimFault(await readSharedBlockers(dir), { blocker: claim, ticket: attributed ? route!.ticket : null, since: attributed ? route!.at : null })
+  const excused = claim !== undefined && fault === undefined
+
   // The version that ran is the one the host reports, as the Anthropic id it names (#1517). When the host reports none, or one that cannot be
   // mapped (an ARN), the run keeps the model of its tier next to a `version-unknown` mark: for a tier that names a family that model is the
   // alias, which is no version; for a tier that pins a version it is that version, as it has always been when a host said nothing.
@@ -601,7 +613,7 @@ export async function captureHostEvent(host: CaptureHost, payload: unknown, opti
     durationMs: summary?.activeMs ?? null,
     tokens: summary?.tokens ?? null,
     calls: summary?.calls ?? null,
-    outcome: verdict ? (verdict.verdict === 'fail' ? 'fail' : passed ? 'pass' : null) : null,
+    outcome: verdict ? (verdict.verdict === 'fail' ? (excused ? null : 'fail') : passed ? 'pass' : null) : null,
     checks: verdict?.checks ?? [],
     evidenceRefs: [
       agentId ? `agent:${agentId}` : undefined,
@@ -613,6 +625,7 @@ export async function captureHostEvent(host: CaptureHost, payload: unknown, opti
       interim && report && report.verdict !== 'pending' ? interimVerdictRef(report.verdict) : undefined,
       ask ? ASKED_FOR_LINE_REF : undefined,
       verdict?.verdict === 'pass' && !passed ? 'pass-without-check' : undefined,
+      excused ? `${SHARED_BLOCKER_REF}${claim}` : claim === undefined ? undefined : `shared-blocker-unverified:${claim}:${fault}`,
       slice?.truncated ? 'transcript-truncated' : undefined,
       versionUnknown ? VERSION_UNKNOWN_REF : undefined,
       ...reasons,

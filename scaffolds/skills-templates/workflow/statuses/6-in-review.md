@@ -26,7 +26,7 @@ Code review with a mandatory green CI.
    exits non-zero when no open, non-draft PR has a head branch matching `feature/<N>-…` or `fix/<N>-…`, and a PR opened from a differently-named branch is the one case for an escape hatch, which is
    the developer's (escape-hatches.md). Investigate a listener error instead of bypassing a guard.
 3. **Monitor CI.** Readiness starts the complete applicable suite and later non-draft pushes rerun it; a draft-skipped check is not a validation. On red, read the logs, fix, commit, push, wait for
-   green.
+   green. A red dependency check may be [a shared blocker](../reference/shared-blocker.md).
 4. **Monitor the review:** answer questions and implement the requested changes. When the reviewer asks for extra tests, create them, run them locally, commit, push, wait for green CI and resolve the
    conversation.
 5. **Human retesting needed:** `workflow-cli.sh draft-pr <ticket>` returns the PR to draft and cancels obsolete CI under the configured policy; fix and rerun AI Testing before the ticket returns to

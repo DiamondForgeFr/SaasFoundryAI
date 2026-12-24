@@ -9,6 +9,7 @@ import { registerSecurityCommands } from '../../../commands/security'
 import { securityTicketCommand, type SecurityTicketDeps, type SecurityTicketOptions } from '../../../commands/security-ticket'
 import { advisoriesOf } from '../../../security/blocker/ticket/body'
 import { TICKET_EXIT_CODES, TICKET_OUTCOMES } from '../../../security/blocker/ticket/contract'
+import { readSharedBlockers } from '../../../harness/shared-blockers'
 import { harnessScanDeclaration } from '../../../security/scan-declaration'
 import { blockedReport, finding, REPOSITORY, scenario } from '../../helpers/blocker-forge'
 import { memoryBoard, type MemoryBoard } from '../../helpers/memory-ticket-board'
@@ -155,6 +156,42 @@ describe('sf security ticket, the command (#1523)', () => {
       expect(JSON.parse(stdout)).toMatchObject({ outcome: 'reused', ticket: 1, ticketStatus: 'AI testing', fixUnderWay: true })
       await run({ pr: '12', check: CHECK }, { board })
       expect(output()).toContain('board: AI testing, a fix is under way: start no other one')
+    })
+
+    // #1524: what the capture of a delegation believes a `blocker=<n>` claim against
+    it('leaves in the clone the blocker it filed, the pull request, its verdict and the tickets the pull request delivers', async () => {
+      await scanned()
+      const ledgerDir = join(root, 'ledger')
+      const deps = { ledgerDir: async () => ledgerDir }
+      const forge = scenario({ headRef: 'feature/1035-thing', prBody: 'Resolves #1036' })
+      await run({ pr: '12', check: CHECK, json: true }, { forge, deps })
+      await run({ pr: '12', check: CHECK, json: true }, { forge, deps })
+      expect(await readSharedBlockers(ledgerDir)).toEqual([
+        { v: 1, ticket: 1, pullRequest: 12, verdict: 'shared', delivers: [1035, 1036], at: '2026-12-23T12:00:00.000Z' },
+        { v: 1, ticket: 1, pullRequest: 12, verdict: 'shared', delivers: [1035, 1036], at: '2026-12-23T12:00:00.000Z' }
+      ])
+    })
+
+    it.each([
+      ['a dry run', { dryRun: true }, {}],
+      ['a check that is no shared blocker', { check: 'Lint' }, {}],
+      ['a ticket tool that cannot file it', {}, { board: () => memoryBoard({ capabilities: { ok: false, reason: 'no-contract', missing: ['find-tickets'] } }) }]
+    ])('leaves no blocker for %s', async (_what, options, extra: { board?: () => MemoryBoard }) => {
+      await scanned()
+      const ledgerDir = join(root, 'ledger')
+      await run({ pr: '12', check: CHECK, json: true, ...options }, { board: extra.board?.(), deps: { ledgerDir: async () => ledgerDir } })
+      expect(await readSharedBlockers(ledgerDir)).toEqual([])
+    })
+
+    it('still answers, and warns, when the blocker cannot be written down', async () => {
+      await scanned()
+      const file = join(root, 'not-a-folder')
+      await writeFile(file, '')
+      await run({ pr: '12', check: CHECK, json: true }, { deps: { ledgerDir: async () => join(file, 'saasfoundry') } })
+      const answer = JSON.parse(stdout)
+      expect(answer).toMatchObject({ outcome: 'created', ticket: 1 })
+      expect(answer.warnings.join(' ')).toContain('could not be written down in this clone')
+      expect(process.exitCode).toBe(0)
     })
 
     it('prints no character a terminal acts on, whatever the check was called', async () => {

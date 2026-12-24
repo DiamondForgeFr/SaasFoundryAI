@@ -379,6 +379,20 @@ pull request, writes no ticket, no file and no comment, and the harness allows i
    `workflow.statuses`: then somebody is already delivering the fix, and only the pull request was to be added. A column the workflow does not name, or a board that cannot be read, leaves it `null`
    with a warning for the second, and the ticket is read before anybody starts a fix.
 
+### Who fixes it
+
+The workflow skill of a project says it in `reference/shared-blocker.md`, which its status documents point to when a check is red:
+
+- **With delegation `allowed`**, the session asks the developer nothing. It moves the ticket to In progress, routes the fix (`sf agents route --task bug-fix --ticket <n> --record`) and starts that
+  agent in a worktree of its own, cut from the base of the blocked pull request. A ticket that `fixUnderWay` says is under way is not delegated again.
+- **A delegated agent** that meets the block neither fixes it in its own pull request nor delegates it. On a `split` it fixes its own advisories only. Its hand-back names the ticket, and adds
+  `blocker=<ticket>` to its [`SF-DELEGATION` line](./sf-agents.md#a-shared-blocker-is-not-a-failure) when the block alone keeps it from its check.
+- **With delegation `declined`**, or on a host that cannot delegate, the session tells the developer that it builds the fix itself and when, and says so in the ticket.
+
+So that a delegate's claim is checked rather than believed, a run that created or reused a ticket writes one line in the Git common directory of the clone (`saasfoundry/shared-blockers.jsonl`): the
+ticket, the pull request, the verdict (`shared` or `split`), the tickets the pull request delivers (from its branch and its closing lines) and the time. A dry run writes nothing, a tool that filed
+nothing leaves no line, and a line that cannot be written is a warning of the answer, never a failure of the command.
+
 ### The ticket
 
 The body holds one generated block, between two HTML comment markers. A person writes around it: what is before and after the markers is never touched, and what is between them is rewritten.

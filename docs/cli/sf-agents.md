@@ -737,6 +737,25 @@ are tracked over the **whole message** from its first line (a fence closes only 
 or a long fenced block cannot decide the verdict. Any other key on the line (`kind=`, `ticket=`, `trial=`) is ignored. A message without the line is an unknown outcome, and the delegate is asked for
 it once (next section).
 
+#### A shared blocker is not a failure
+
+A delegate whose check stays red only because of a [shared blocker](./sf-security.md#who-fixes-it) says so on the same line:
+
+```text
+SF-DELEGATION: fail route=0a1b2c3d4e5f60718293 checks=none blocker=1541
+```
+
+`blocker=<ticket>` is checked, never believed alone. It holds when `sf security ticket` wrote down in this clone that it filed or found that ticket, **after** the route of this delegation was issued,
+for a pull request that delivers the ticket of the route (its branch or its closing lines), with `shared` as the latest verdict there (so nothing of the pull request's own is left), and the ticket is
+not the delegation's own. The run is then recorded with no outcome, **censored**: neither a success nor a failure, with the evidence reference `shared-blocker:<ticket>`. A later
+`sf agents outcome mark <ticket> rework` or `human-defect`, or a retry with `--retry-of`, still counts it as a failure. A claim that does not hold stays a failure and says why in
+`shared-blocker-unverified:<ticket>:<reason>`: `not-filed`, `other-delivery`, `before-route`, `own-advisories`, `own-blocker`, or `no-delegation-ticket` when no route names the ticket the delegation
+serves. On a `pass` the key changes nothing. The routing report counts both.
+
+What this does not check: the ledger reads no check of the pull request again, so another red check in the same delegation is covered by the same claim; only a ticket tool that files the blocker
+(GitHub Projects today) can make a claim hold; and a block met only in a local run, with no pull request, cannot be claimed. A delegation recorded by hand leaves out `--outcome` and passes
+`--evidence shared-blocker:<ticket>`; it never moves the routing.
+
 ### Interim stops
 
 A delegate that ends a turn while a job it started in the background still runs (a test suite, a commit hook, `molten ci run`) is not done: the host wakes it when the job reports, and the delegation
@@ -959,7 +978,8 @@ override is not changed.
 
 `sf agents routing report [--json]` is read-only. It shows, per task kind and tier, the delegations, the censored count, the success rate, the p95 cost and duration and the expected feature cost, then
 the same runs **by version** (in the order the versions first appeared, the one in use marked `(current)` and, when it took over from another, `window since <date>`, the runs of a `version unknown`
-last, and their count in the ledger totals), and, per ticket by complexity (and nature), the median and p95 of the cost, of the **active time** of the delegations, and of the time **from the first In
+last, and their count in the ledger totals), the delegations [a shared blocker kept from failing](#a-shared-blocker-is-not-a-failure) and the claims that did not hold (`blockerExcused` and
+`blockerUnverified` in the ledger totals), and, per ticket by complexity (and nature), the median and p95 of the cost, of the **active time** of the delegations, and of the time **from the first In
 progress to the first Human testing** (to In review for a ticket that skips it), taken from the status transitions `workflow-cli.sh` recorded. A ticket with a delegation that has no cost is a lower
 bound: it is counted apart from the medians and the p95, and so is a ticket whose cost stands on an [estimated price](#an-estimated-price-for-a-version-the-table-does-not-list). A resumed agent is one
 delegation, and the report says how many further stops it counted. It also names the versions priced as another version (`Estimated:`), the delegations priced again at the prices of this CLI

@@ -19,8 +19,9 @@ import {
   summarizeCodexTranscript,
   type HookDecision
 } from '../../../harness/delegation-capture'
-import { agentToken, buildRouteRecord, isLeftoverHandBack, readLedger, reportsNoVersion, transact, VERSION_UNKNOWN_REF } from '../../../harness/delegation-ledger'
+import { agentToken, buildRouteRecord, buildSignalRecord, isLeftoverHandBack, readLedger, reportsNoVersion, transact, VERSION_UNKNOWN_REF } from '../../../harness/delegation-ledger'
 import { issueRoutes, loadRoutingState, runAdjustment } from '../../../harness/routing-runtime'
+import { recordSharedBlocker } from '../../../harness/shared-blockers'
 
 const exec = promisify(execFile)
 // A commit hook exports GIT_* variables: a fixture repository must never inherit them.
@@ -64,6 +65,20 @@ describe('the delegate line (#1035)', () => {
       checks: ['type-check'],
       ignored: ['kind', 'ticket', 'trial']
     })
+  })
+
+  // A delegate stopped only by a shared blocker names its ticket (#1524): an older CLI reads the same line and ignores the field
+  it('reads the ticket of the shared blocker a delegate names, with or without the hash', () => {
+    expect(parseDelegationLine('SF-DELEGATION: fail route=0123456789abcdef0123 checks=type-check blocker=1541')).toEqual({
+      verdict: 'fail',
+      route: '0123456789abcdef0123',
+      checks: ['type-check'],
+      ignored: [],
+      blocker: 1541
+    })
+    expect(parseDelegationLine('SF-DELEGATION: fail checks=none blocker=#1541.')).toMatchObject({ blocker: 1541 })
+    for (const value of ['', 'none', '0', '-4', '1.5', '12345678901']) expect(parseDelegationLine(`SF-DELEGATION: fail blocker=${value}`)).not.toHaveProperty('blocker')
+    expect(parseDelegationLine('SF-DELEGATION: fail checks=none')).not.toHaveProperty('blocker')
   })
 
   it('takes the last line when the message quotes an earlier one', () => {
@@ -516,6 +531,58 @@ describe('capturing a host event (#1035)', () => {
       const [run] = (await ledger()).runs
       expect(run).toMatchObject({ outcome: 'outcome-unknown', censored: true })
       expect(run.evidenceRefs).toContain('pass-without-check')
+    })
+
+    // #1524, AC-4: the outcome of a delegation blocked by a shared blocker is not a failure, when the claim can be checked
+    describe('a failure a delegate says a shared blocker caused', () => {
+      const filed = (extra: object = {}) => recordSharedBlocker(ledgerDir(), { ticket: 1541, pullRequest: 12, verdict: 'shared', delivers: [1035], at: NOW().toISOString(), ...extra })
+      const stop = async (verdict: string, blocker: string, extra: Partial<Parameters<typeof buildRouteRecord>[0]> = {}) => {
+        const route = await issue(extra)
+        const message = `Blocked.\nSF-DELEGATION: ${verdict} route=${route.id} checks=type-check ${blocker}`
+        await captureHostEvent('claude-code', await payload('claude-subagent-stop.json', undefined, { last_assistant_message: message }, route.id), { now: NOW })
+        return (await ledger()).runs[0]
+      }
+
+      it('is censored, never a failure, when this clone filed that ticket for a pull request of the delegation', async () => {
+        await filed()
+        const run = await stop('fail', 'blocker=1541')
+        expect(run).toMatchObject({ outcome: 'outcome-unknown', effectiveOutcome: 'outcome-unknown', censored: true, decisive: false })
+        expect(run.evidenceRefs).toContain('shared-blocker:1541')
+      })
+
+      it.each([
+        ['the ticket was never filed', {}, 'blocker=1542', 'not-filed'],
+        ['the filing was for another ticket', { delivers: [999] }, 'blocker=1541', 'other-delivery'],
+        ['the pull request has advisories of its own', { verdict: 'split' }, 'blocker=1541', 'own-advisories'],
+        ['the filing is older than the route', { at: '2026-10-19T08:00:00.000Z' }, 'blocker=1541', 'before-route']
+      ])('stays a failure when %s, and keeps the reason', async (_what, extra, claim, fault) => {
+        await filed(extra)
+        const run = await stop('fail', claim)
+        expect(run).toMatchObject({ outcome: 'validation-failed', censored: false })
+        expect(run.evidenceRefs).toContain(`shared-blocker-unverified:${claim.split('=')[1]}:${fault}`)
+      })
+
+      it('stays a failure without a route that says which ticket the delegation serves', async () => {
+        await filed()
+        await captureHostEvent('claude-code', await payload('claude-subagent-stop.json', undefined, { last_assistant_message: 'SF-DELEGATION: fail checks=none blocker=1541' }), { now: NOW })
+        const [run] = (await ledger()).runs
+        expect(run).toMatchObject({ outcome: 'validation-failed', censored: true })
+        expect(run.evidenceRefs).toContain('shared-blocker-unverified:1541:no-delegation-ticket')
+      })
+
+      it('leaves a pass as it is, claim or not', async () => {
+        await filed()
+        const run = await stop('pass', 'blocker=1541')
+        expect(run).toMatchObject({ outcome: 'success', censored: false })
+        expect(run.evidenceRefs.some((ref) => ref.startsWith('shared-blocker'))).toBe(false)
+      })
+
+      it('counts as a failure again once the session says the delegate has to be reworked', async () => {
+        await filed()
+        await stop('fail', 'blocker=1541')
+        await transact(ledgerDir(), ({ append }) => append(buildSignalRecord({ target: { ticket: 1035, taskKind: null }, signal: 'rework', at: '2026-10-20T09:00:00.000Z' })))
+        expect((await ledger()).runs[0]).toMatchObject({ effectiveOutcome: 'validation-failed', censored: false })
+      })
     })
 
     it('records a declared failure as a failed validation', async () => {
@@ -1091,6 +1158,8 @@ describe('capturing a host event (#1035)', () => {
       expect(missingLineReason(null)).toContain('route=<the id from your brief, if it gave one> checks=<codes>')
       expect(missingLineReason('0123456789abcdef0123')).toContain('SF-DELEGATION: <pass|fail> route=0123456789abcdef0123 checks=<codes>')
       expect(missingLineReason(null).split('\n')).toHaveLength(3)
+      // #1524: the answer of a blocked delegate has to carry the ticket, or its block counts as its failure
+      expect(missingLineReason(null)).toContain('add blocker=<ticket> after them only when a shared blocker alone kept you from your check')
     })
   })
 

@@ -150,6 +150,9 @@ export interface Scenario {
   report?: unknown
   zip?: Buffer
   head?: string
+  /** The branch of the pull request and its body, which say which tickets it delivers. */
+  headRef?: string
+  prBody?: string
   prState?: 'open' | 'closed'
   fork?: boolean
   /** The name of the check, and what it concluded. */
@@ -214,7 +217,8 @@ export function scenario(options: Scenario = {}): FakeForge {
       return {
         state: options.prState ?? 'open',
         changed_files: options.changedFiles ?? files.length,
-        head: { sha: pullReads > 1 && options.movedHead ? options.movedHead : head, repo: { full_name: options.fork ? 'someone/app' : 'acme/app' } },
+        head: { sha: pullReads > 1 && options.movedHead ? options.movedHead : head, ref: options.headRef, repo: { full_name: options.fork ? 'someone/app' : 'acme/app' } },
+        body: options.prBody ?? null,
         base: { ref: 'develop', sha: BASE, repo: { full_name: 'acme/app' } }
       }
     }

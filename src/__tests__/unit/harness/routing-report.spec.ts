@@ -258,6 +258,45 @@ describe('sf agents routing report (#1035, AC-3)', () => {
     })
   })
 
+  // #1524: a failure a shared blocker caused is censored, and the report says how many, and how many claims did not hold
+  describe('the failures a shared blocker caused', () => {
+    const run = (agent: string, evidenceRefs: string[], outcome: string | null) =>
+      buildRunRecord({
+        host: 'claude-code',
+        provider: 'claude-code',
+        tier: 'build',
+        taskKind: 'multi-file-feature',
+        model: 'claude-sonnet-5-5',
+        effort: 'xhigh',
+        eventKey: `blocked-${agent}`,
+        agentId: agentToken(agent),
+        segment: { from: 0, to: 10 },
+        at: NOW.toISOString(),
+        outcome,
+        evidenceRefs
+      })
+
+    it('counts them apart from the claims that did not hold, which stay failures', async () => {
+      const fold = foldLedger([
+        run('excused', ['shared-blocker:41'], null),
+        run('excused-too', ['shared-blocker:41'], null),
+        run('claimed', ['shared-blocker-unverified:42:not-filed'], 'fail'),
+        run('plain', [], 'fail')
+      ])
+      const report = await buildRoutingReport({ ...state(fold.runs), ledger: fold }, NOW, { probe: probe(true) })
+      expect(report.ledger).toMatchObject({ rated: 2, censored: 2, blockerExcused: 2, blockerUnverified: 1 })
+      const text = renderRoutingReport(report)
+      expect(text).toContain('2 delegations blocked by a shared blocker are censored, not failed')
+      expect(text).toContain('1 claim of a shared blocker did not hold against what this clone filed, and stays a failure')
+    })
+
+    it('says nothing of them when there are none', async () => {
+      const report = await buildRoutingReport(state([]), NOW, { probe: probe(true) })
+      expect(report.ledger).toMatchObject({ blockerExcused: 0, blockerUnverified: 0 })
+      expect(renderRoutingReport(report)).not.toContain('shared blocker')
+    })
+  })
+
   describe('per ticket, by complexity', () => {
     const ticket = (number: number, complexity: 'bug' | 'low' | 'medium' | 'complex', costs: (string | null)[], extra: RunSpec = {}) =>
       costs.map((cost, index) => one({ ticket: number, complexity, cost, durationMs: 60_000, at: new Date(T0 + (number * 1000 + index) * 60_000).toISOString(), ...extra }))

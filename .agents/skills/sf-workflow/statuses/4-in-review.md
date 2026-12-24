@@ -24,7 +24,7 @@ change warrants it. Make that review effortless: a clear PR description, a compl
    plan and the tests created. If a draft is still open, run `workflow-cli.sh ready-pr <ticket>` first: a draft-skipped CI check is no validation.
 2. **Move the ticket:** `workflow-cli.sh update-status <ticket> "In review"`. It exits non-zero when no open PR has a head branch matching `feature/<N>-…` or `fix/<N>-…`; a PR opened from a
    differently-named branch is the one case for an escape hatch, and the hatch is the developer's (escape-hatches.md).
-3. **Monitor CI:** on red, read the logs, fix, commit, push, wait for green.
+3. **Monitor CI:** on red, read the logs, fix, commit, push, wait for green. A red dependency check may be [a shared blocker](../reference/shared-blocker.md).
 4. **Monitor the review:** answer questions and implement the requested changes. When the reviewer asks for extra tests, create them, run them locally, commit, push, wait for green CI and resolve the
    conversation.
 5. **Delegated ticket:** a defect found in review, a red CI or a requested change goes back to the ticket's own agent, in the same worktree and on the same branch; the session answers the reviewer and
