@@ -81,7 +81,7 @@ describe.each(PAGES)('sf ci report in $name', ({ file, heading, toDate, results,
       partial: false,
       problems: []
     }
-    const executor: ExecutorReading = { available: false, reason: 'no executor has recorded anything in this clone (the journal is not there)' }
+    const executor: ExecutorReading = { available: false, reason: 'no executor has recorded anything in this clone (the journal is not there)', cause: 'not-there' }
     const level = chalk.level
     chalk.level = 0
     try {

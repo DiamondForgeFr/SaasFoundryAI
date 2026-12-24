@@ -3,7 +3,7 @@ import { readPushRepository, type GhRunner } from './repo-context'
 import { readCiResources } from './resources'
 import { usagePeriod } from './usage-core'
 import { buildUsageReport, usageJson, usageLines, type UsageReport } from './usage-report'
-import { executorJournalPath, ghRunnerIn, readExecutorJournal, readForgeJobs, type ExecutorReading, type ForgeReading } from './usage-read'
+import { executorJournalPath, ghRunnerIn, protectedSites, readExecutorJournal, readForgeJobs, type ExecutorReading, type ForgeReading } from './usage-read'
 import { issueLines } from './placement-view'
 
 /**
@@ -50,7 +50,8 @@ export async function readUsageReport(root: string, options: UsageReportOptions 
   const executor: ExecutorReading = await readExecutorJournal(
     journal,
     period,
-    resources.machines.map((machine) => machine.label)
+    resources.machines.map((machine) => machine.label),
+    { sites: protectedSites(resources.machines), now: now.getTime() }
   )
 
   // a block that does not hold may have dropped a machine: the report says so, and `sf ci resources list` says which

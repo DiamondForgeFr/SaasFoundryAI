@@ -421,7 +421,9 @@ function readMachine(entry: unknown, index: number, seen: Set<string>, issues: C
  * and not to `problems`: the machine stays usable without it, as for a key of the machine itself.
  */
 function readCommitment(value: unknown, path: string, problems: CiConfigIssue[], issues: CiConfigIssue[]): CiCommitment | undefined {
-  const unusable = (at: string, issue: string, remediation: string) => problems.push({ path: at, issue: `${issue}: this machine is not used.`, remediation })
+  // a commitment that does not hold drops the machine whole, and the message says what that means: nothing is lent from it, not even with the part that holds
+  const unusable = (at: string, issue: string, remediation: string) =>
+    problems.push({ path: at, issue: `${issue}: this machine is not used at all until its commitment holds, and is never lent with only the part of it that does.`, remediation })
   if (!isObject(value)) {
     unusable(path, `${path} is ${shown(value)}, which is not an object`, `Make ${path} an object such as { "maxCores": 4 } in .saasfoundry.json, or remove it.`)
     return undefined
@@ -485,7 +487,7 @@ function readCommitment(value: unknown, path: string, problems: CiConfigIssue[],
       unusable(
         `${path}.whenBusy`,
         `${path}.whenBusy is ${shown(value.whenBusy)}, which is not ${CI_WHEN_BUSY.join(' or ')}`,
-        `Set ${path}.whenBusy to ${CI_WHEN_BUSY.join(' (the default) or ')} in .saasfoundry.json, or remove it (the executor then waits).`
+        `Set ${path}.whenBusy to ${CI_WHEN_BUSY.join(' (the default) or ')} in .saasfoundry.json, or remove it (the machine then waits when busy, as it did before the key existed).`
       )
   }
   return problems.length > before ? undefined : commitment

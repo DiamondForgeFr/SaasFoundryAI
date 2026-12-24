@@ -37,7 +37,7 @@ const read = (jobs: ForgeJob[], extra: Partial<Extract<ForgeReading, { status: '
   ...extra
 })
 const usage = (extra: Partial<ExecutorUsage> = {}): ExecutorUsage => ({ breaches: 0, suspensions: 0, incidents: 0, byCommitment: {}, bySite: {}, ...extra })
-const none: ExecutorReading = { available: false, reason: 'no executor has recorded anything in this clone (the journal is not there)' }
+const none: ExecutorReading = { available: false, reason: 'no executor has recorded anything in this clone (the journal is not there)', cause: 'not-there' }
 /** The steps of the job `CI / Commitment gate` when the machine said no: the check completed, and the step that refuses failed. */
 const refused = [
   { name: COMMITMENT_CHECK_STEP, conclusion: 'success' },
@@ -91,7 +91,9 @@ describe('usageLines', () => {
           ['builder', usage()]
         ]),
         problems: [],
-        partial: false
+        partial: false,
+        notes: [],
+        older: null
       })
     )
     expect(december).toContain('  mac-mini  14 h over 1 job')

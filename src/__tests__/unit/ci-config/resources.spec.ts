@@ -856,6 +856,20 @@ describe('the commitment of a machine — a time zone, a load threshold and the 
       })
     })
 
+    it('says what a commitment that does not hold costs: the machine is not used at all, and never with the part of it that holds', () => {
+      const reading = committed({ maxCores: 2, whenBusy: 'later' })
+      expect(reading.issues[0].issue).toBe(
+        'ci.resources.machines[0].commitment.whenBusy is "later", which is not wait or next: this machine is not used at all until its commitment holds, and is never lent with only the part of it that does.'
+      )
+      expect(reading.issues[0].remediation).toBe(
+        'Set ci.resources.machines[0].commitment.whenBusy to wait (the default) or next in .saasfoundry.json, or remove it (the machine then waits when busy, as it did before the key existed).'
+      )
+      // the same words for any value of a commitment that does not hold
+      expect(committed({ maxCores: 0 }).issues[0].issue).toMatch(/: this machine is not used at all until its commitment holds, and is never lent with only the part of it that does\.$/)
+      expect(committed({ windows: [] }).issues[0].issue).toMatch(/never lent with only the part of it that does\.$/)
+      expect(committed({ protect: [] }).issues[0].issue).toMatch(/never lent with only the part of it that does\.$/)
+    })
+
     it('keeps the key on a machine registered as a runner, and says that nothing reads it, without refusing the machine', () => {
       const reading = read(machines(machine({ via: 'runner', platform: 'linux', commitment: { maxCores: 2, whenBusy: 'next' } })))
       expect(reading.machines[0].commitment).toEqual({ maxCores: 2, whenBusy: 'next' })

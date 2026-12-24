@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { usagePeriod } from '../../../ci/usage-core'
-import { EXECUTOR_JOURNAL_FILE, EXECUTOR_MAX_KEYS, EXECUTOR_MAX_LINES, executorJournalPath, readExecutorJournal, type ExecutorReading } from '../../../ci/usage-read'
+import { EXECUTOR_JOURNAL_FILE, EXECUTOR_MAX_KEYS, EXECUTOR_MAX_LINES, executorJournalPath, protectedSites, readExecutorJournal, type ExecutorReading } from '../../../ci/usage-read'
 import { reportSandbox, withoutGitEnv } from '../../helpers/report-sandbox'
 
 // #1424 (FR-CIP-009, AC-2) — the journal an executor keeps in the clone, which the report reads for the breaches of a commitment, the suspensions and the
@@ -38,16 +38,16 @@ describe('readExecutorJournal', () => {
   it('is unavailable, and not zero, when no executor wrote a journal', async () => {
     const reading = await readExecutorJournal(journal, period, machines)
 
-    expect(reading).toEqual({ available: false, reason: 'no executor has recorded anything in this clone (the journal is not there)' })
+    expect(reading).toEqual({ available: false, cause: 'not-there', reason: 'no executor has recorded anything in this clone (the journal is not there)' })
   })
 
   it('is unavailable outside a Git checkout, where a clone has no place to keep one', async () => {
-    expect(await readExecutorJournal(undefined, period, machines)).toEqual({ available: false, reason: 'this is not a Git checkout, so there is no journal of an executor' })
+    expect(await readExecutorJournal(undefined, period, machines)).toEqual({ available: false, cause: 'not-a-checkout', reason: 'this is not a Git checkout, so there is no journal of an executor' })
   })
 
-  it('is unavailable when what is there is not a file', async () => {
+  it('is unavailable when what is there is not a file, and says what it is', async () => {
     await mkdir(journal)
-    expect(await readExecutorJournal(journal, period, machines)).toEqual({ available: false, reason: 'the journal of the executor is not a file' })
+    expect(await readExecutorJournal(journal, period, machines)).toEqual({ available: false, cause: 'folder', reason: 'the journal of the executor is a folder, not a file' })
   })
 
   it('is unavailable, with the reason, when the journal cannot be read', async () => {
@@ -59,7 +59,7 @@ describe('readExecutorJournal', () => {
     const reading = await readExecutorJournal(journal, period, machines)
 
     expect(reading.available).toBe(false)
-    expect(reading.available === false && reading.reason).toBe('the journal of the executor cannot be read (EACCES)')
+    expect(reading.available === false && reading.reason).toBe('the journal of the executor is there, but the system refuses to read it (EACCES)')
   })
 
   it('reads an empty journal as an executor that watched and saw nothing: zero, and measured', async () => {
@@ -106,7 +106,19 @@ describe('readExecutorJournal', () => {
       event({ at: '2026-12-15T12:00:00+02:00' })
     )
 
-    expect(counted(await readExecutorJournal(journal, period, machines)).machines.get('mac-mini')?.breaches).toBe(3)
+    // the clock is told, since the last of these events is dated at the end of the month and the real clock may not have reached it
+    const reading = counted(await readExecutorJournal(journal, period, machines, { now: Date.parse('2027-01-02T00:00:00Z') }))
+    expect(reading.machines.get('mac-mini')?.breaches).toBe(3)
+  })
+
+  it('does not count an event dated in the future, and says so in a note: it has not happened yet', async () => {
+    await write(event({ at: '2026-12-10T00:00:00Z' }), event({ at: '2026-12-30T00:00:00Z' }))
+
+    const reading = counted(await readExecutorJournal(journal, period, machines, { now: Date.parse('2026-12-22T00:00:00Z') }))
+
+    expect(reading.machines.get('mac-mini')?.breaches).toBe(1)
+    expect(reading.notes).toEqual([expect.stringContaining('1 event(s) are dated in the future')])
+    expect(reading.partial).toBe(false)
   })
 
   it('matches a machine without regard to case, as the labels are compared everywhere, and says that an event of an undeclared machine was not counted', async () => {
@@ -150,13 +162,32 @@ describe('readExecutorJournal', () => {
     expect(reading.partial).toBe(true)
   })
 
-  it('keeps no control character of what the journal says: a commitment or a site is shown, and it is shown plain', async () => {
+  it('shows no text of the journal that is not a name of a closed set or a label of the project: a commitment or a site with a control character is withheld, and counted', async () => {
     await write(event({ commitment: 'max\u001b[2JCores' }), event({ type: 'incident', site: 'blog\u202egpj.exe' }))
 
-    const usage = counted(await readExecutorJournal(journal, period, machines)).machines.get('mac-mini')
+    const reading = counted(await readExecutorJournal(journal, period, machines))
+    const usage = reading.machines.get('mac-mini')
 
-    expect(Object.keys(usage?.byCommitment ?? {})).toEqual(['max?[2JCores'])
-    expect(Object.keys(usage?.bySite ?? {})).toEqual(['blog?gpj.exe'])
+    expect(Object.keys(usage?.byCommitment ?? {})).toEqual(['(withheld)'])
+    expect(Object.keys(usage?.bySite ?? {})).toEqual(['(withheld)'])
+    expect(reading.notes).toHaveLength(2)
+    expect(JSON.stringify(reading.notes) + JSON.stringify([...reading.machines])).not.toMatch(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e]|gpj|2JCores/)
+  })
+
+  it('counts the sites that the machine lists, and withholds the others, with the protected sites that the project gives', async () => {
+    await write(
+      event({ type: 'incident', site: 'blog' }),
+      event({ type: 'incident', site: 'blog', at: '2026-12-04T00:00:00Z' }),
+      event({ type: 'incident', site: 'https://shop.example.com/', at: '2026-12-05T00:00:00Z' }),
+      event({ type: 'incident', site: 'shop', at: '2026-12-06T00:00:00Z' })
+    )
+
+    const reading = counted(
+      await readExecutorJournal(journal, period, machines, { sites: protectedSites([{ label: 'mac-mini', commitment: { protect: [{ label: 'blog' }] } }, { label: 'builder' }]) })
+    )
+
+    expect(reading.machines.get('mac-mini')?.bySite).toEqual({ blog: 2, '(withheld)': 2 })
+    expect(JSON.stringify(reading)).not.toContain('example.com')
   })
 
   it('reads a breach that names no commitment, and an incident that names no site, as not stated', async () => {
@@ -168,24 +199,29 @@ describe('readExecutorJournal', () => {
     expect(usage?.bySite).toEqual({ 'not stated': 1 })
   })
 
-  it('folds the commitments past the limit into other, so that a program cannot make the report as long as it likes', async () => {
-    await write(...Array.from({ length: EXECUTOR_MAX_KEYS + 5 }, (_, index) => event({ commitment: `c${index}` })))
+  it('folds the sites past the limit into other, so that a program cannot make the report as long as it likes', async () => {
+    await write(...Array.from({ length: EXECUTOR_MAX_KEYS + 5 }, (_, index) => event({ type: 'incident', site: `site-${index}` })))
 
+    // no list of sites is given: a label is taken as it is, and there are more of them than a report holds
     const usage = counted(await readExecutorJournal(journal, period, machines)).machines.get('mac-mini')
 
-    expect(Object.keys(usage?.byCommitment ?? {})).toHaveLength(EXECUTOR_MAX_KEYS + 1)
-    expect(usage?.byCommitment.other).toBe(5)
-    expect(usage?.breaches).toBe(EXECUTOR_MAX_KEYS + 5)
+    expect(Object.keys(usage?.bySite ?? {})).toHaveLength(EXECUTOR_MAX_KEYS + 1)
+    expect(usage?.bySite.other).toBe(5)
+    expect(usage?.incidents).toBe(EXECUTOR_MAX_KEYS + 5)
   })
 
-  it('stops at the line limit, and says only the first lines were read', async () => {
-    await writeFile(journal, `${event({})}\n`.repeat(25))
+  it('stops at the line limit, reads the last lines, and says that the older ones were not read, with the oldest date read', async () => {
+    await write(...Array.from({ length: 25 }, (_, index) => event({ at: `2026-12-${String(index + 1).padStart(2, '0')}T00:00:00Z` })))
 
-    const reading = counted(await readExecutorJournal(journal, period, machines, { maxLines: 20 }))
+    const reading = counted(await readExecutorJournal(journal, period, machines, { maxLines: 20, now: Date.parse('2027-01-02T00:00:00Z') }))
 
+    // the 20 last of 25: from the 6th of December
     expect(reading.machines.get('mac-mini')?.breaches).toBe(20)
     expect(reading.partial).toBe(true)
-    expect(reading.problems).toEqual(['the journal of the executor has more than 20 lines: the first 20 were read'])
+    expect(reading.problems).toEqual([
+      'the journal of the executor has more than 20 lines: only its last 20 were read, so its older events were not read (the oldest event read is dated 2026-12-06T00:00Z)'
+    ])
+    expect(reading.older).toEqual({ oldest: Date.UTC(2026, 11, 6), limit: 'lines' })
   })
 
   it('limits a journal to half a million lines unless it is told otherwise', () => {

@@ -1,6 +1,6 @@
 import { readCiResources } from '../../../ci/resources'
 import { usagePeriod } from '../../../ci/usage-core'
-import { buildUsageReport, COMMITMENT_CHECK_STEP, COMMITMENT_GATE_JOB, COMMITMENT_HEAVY_JOBS, COMMITMENT_REFUSE_STEP, commitmentOutcome, whereRan } from '../../../ci/usage-report'
+import { buildUsageReport, COMMITMENT_CHECK_STEP, COMMITMENT_GATE_JOB, COMMITMENT_HEAVY_JOBS, COMMITMENT_REFUSE_STEP, commitmentOutcome, usageLines, whereRan } from '../../../ci/usage-report'
 import type { ExecutorReading, ExecutorUsage, ForgeJob, ForgeReading } from '../../../ci/usage-read'
 import { MACHINES_CI } from '../../helpers/report-sandbox'
 
@@ -38,7 +38,7 @@ const read = (jobs: ForgeJob[], extra: Partial<Extract<ForgeReading, { status: '
 })
 const unavailable = (reason = 'gh is not installed'): ForgeReading => ({ status: 'unavailable', reason })
 const NO_EXECUTOR = 'no executor has recorded anything in this clone (the journal is not there)'
-const noExecutor: ExecutorReading = { available: false, reason: NO_EXECUTOR }
+const noExecutor: ExecutorReading = { available: false, reason: NO_EXECUTOR, cause: 'not-there' }
 const usage = (extra: Partial<ExecutorUsage> = {}): ExecutorUsage => ({ breaches: 0, suspensions: 0, incidents: 0, byCommitment: {}, bySite: {}, ...extra })
 
 const report = (forge: ForgeReading, executor: ExecutorReading = noExecutor) => buildUsageReport({ period: december, machines, forge, executor, now: NOW })
@@ -307,11 +307,24 @@ describe('the jobs the commitment of a machine held back (#1423, AC-1)', () => {
 
     expect(built.skipped.available).toBe(true)
     expect(built.skipped.jobs).toEqual([
-      { machine: 'mac-mini', job: COMMITMENT_GATE_JOB, run: 7, at: '2026-12-03T01:00:09.000Z', url: 'https://github.com/example/project/actions/runs/7/job/1', stage: 'gate' },
-      { machine: 'builder', job: COMMITMENT_HEAVY_JOBS[0], run: 9, at: '2026-12-04T01:00:07.000Z', url: null, stage: 'job' }
+      { machine: 'mac-mini', job: COMMITMENT_GATE_JOB, run: 7, attempt: 1, at: '2026-12-03T01:00:09.000Z', url: 'https://github.com/example/project/actions/runs/7/job/1', stage: 'gate' },
+      { machine: 'builder', job: COMMITMENT_HEAVY_JOBS[0], run: 9, attempt: 1, at: '2026-12-04T01:00:07.000Z', url: null, stage: 'job' }
     ])
     expect(machineOf(built, 'mac-mini').skipped).toBe(1)
     expect(machineOf(built, 'builder').skipped).toBe(1)
+  })
+
+  it('tells the attempt of each refusal: a run re-run after a refusal is refused again, and the two refusals are not the same line', () => {
+    const built = report(
+      read([forgeJob('2026-12-03T01:00:00Z', '2026-12-03T01:00:09Z', gate({ runId: 7, attempt: 1 })), forgeJob('2026-12-03T02:00:00Z', '2026-12-03T02:00:09Z', gate({ runId: 7, attempt: 2 }))])
+    )
+    expect(built.skipped.jobs.map((job) => [job.run, job.attempt])).toEqual([
+      [7, 1],
+      [7, 2]
+    ])
+    const said = usageLines(built).join('\n')
+    expect(said).toContain(`${COMMITMENT_GATE_JOB} (run 7)`)
+    expect(said).toContain(`${COMMITMENT_GATE_JOB} (run 7, attempt 2)`)
   })
 
   it('counts a refusal as no hour of CI and no job of the machine: the seconds it took to say no are not the machine working for the CI', () => {
@@ -399,7 +412,7 @@ describe('what an executor adds (AC-2)', () => {
   it('says the executor measurements are unavailable, and not zero, when there is no executor: the baseline works without one', () => {
     const built = report(read([]))
 
-    expect(built.executor).toEqual({ available: false, reason: NO_EXECUTOR, partial: false, problems: [], totals: null })
+    expect(built.executor).toEqual({ available: false, reason: NO_EXECUTOR, partial: false, problems: [], notes: [], older: null, totals: null })
     for (const machine of built.machines) expect(machine.executor).toBeNull()
   })
 
@@ -411,14 +424,16 @@ describe('what an executor adds (AC-2)', () => {
         ['builder', usage({ breaches: 1, byCommitment: { window: 1 } })]
       ]),
       problems: [],
-      partial: false
+      partial: false,
+      notes: [],
+      older: null
     }
 
     const built = report(read([]), executor)
 
     expect(machineOf(built, 'mac-mini').executor).toEqual({ breaches: 2, suspensions: 1, incidents: 3, byCommitment: { maxCores: 2 }, bySite: { blog: 3 } })
     expect(machineOf(built, 'builder').executor).toMatchObject({ breaches: 1, suspensions: 0, incidents: 0 })
-    expect(built.executor).toEqual({ available: true, partial: false, problems: [], totals: { breaches: 3, suspensions: 1, incidents: 3 } })
+    expect(built.executor).toEqual({ available: true, partial: false, problems: [], notes: [], older: null, totals: { breaches: 3, suspensions: 1, incidents: 3 } })
   })
 
   it('says zero when an executor watched and saw nothing: a measurement, which is not the same as no measurement', () => {
@@ -429,7 +444,9 @@ describe('what an executor adds (AC-2)', () => {
         ['builder', usage()]
       ]),
       problems: [],
-      partial: false
+      partial: false,
+      notes: [],
+      older: null
     }
 
     const built = report(read([]), executor)
@@ -446,7 +463,9 @@ describe('what an executor adds (AC-2)', () => {
         ['builder', usage()]
       ]),
       problems: [],
-      partial: false
+      partial: false,
+      notes: [],
+      older: null
     }
 
     const built = report(unavailable(), executor)
@@ -462,13 +481,52 @@ describe('what an executor adds (AC-2)', () => {
         ['builder', usage()]
       ]),
       problems: ['2 line(s) of the journal of the executor are not events of version 1 and were not counted'],
-      partial: true
+      partial: true,
+      notes: [],
+      older: null
     }
 
     const built = report(read([]), executor)
 
     expect(built.partial).toBe(true)
     expect(built.executor.problems).toHaveLength(1)
+  })
+
+  describe('a journal longer than the limits, of which the most recent part was read', () => {
+    const older: ExecutorReading = {
+      available: true,
+      machines: new Map([
+        ['mac-mini', usage({ breaches: 1, byCommitment: { maxCores: 1 } })],
+        ['builder', usage()]
+      ]),
+      problems: ['the journal of the executor has more than 500000 lines: only its last 500000 were read, so its older events were not read (the oldest event read is dated 2026-12-03T02:14Z)'],
+      partial: true,
+      notes: ['2 line(s) repeat an earlier line of the journal exactly and were counted once'],
+      older: { oldest: Date.UTC(2026, 11, 3, 2, 14), limit: 'lines' }
+    }
+
+    it('says in the JSON that the older events were not read, with the oldest date that was, and that the totals are a lower bound', () => {
+      const built = report(read([]), older)
+      expect(built.partial).toBe(true)
+      expect(built.executor).toMatchObject({
+        available: true,
+        partial: true,
+        older: { oldest: '2026-12-03T02:14:00.000Z', limit: 'lines' },
+        notes: ['2 line(s) repeat an earlier line of the journal exactly and were counted once']
+      })
+    })
+
+    it('says it in the text, in the lines that give the reasons, and prints the notes', () => {
+      const said = usageLines(report(read([]), older)).join('\n')
+      expect(said).toContain('PARTIAL')
+      expect(said).toContain('the oldest event read is dated 2026-12-03T02:14Z')
+      expect(said).toContain('2 line(s) repeat an earlier line of the journal exactly and were counted once')
+    })
+
+    it('says that no event of the part read has a date as a null, and never as a date', () => {
+      const built = report(read([]), { ...older, older: { oldest: null, limit: 'bytes' } })
+      expect(built.executor.older).toEqual({ oldest: null, limit: 'bytes' })
+    })
   })
 })
 

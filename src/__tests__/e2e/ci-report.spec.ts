@@ -125,14 +125,24 @@ describe('sf ci report through the compiled CLI (#1424)', () => {
     expect(calls.some((call) => call.startsWith(`${ROUTE}/1/jobs?filter=all`))).toBe(true)
   })
 
-  it('adds the measurements of an executor from the journal in the Git directory (AC-2)', () => {
+  /** The same project, where `builder` also lists the site `blog` among those it protects (a site is shown only under the label its machine declares). */
+  const protectBlog = () => {
+    const [mac, builder] = MACHINES_CI.resources.machines
+    const ci = { resources: { ...MACHINES_CI.resources, machines: [mac, { ...builder, commitment: { protect: [{ label: 'blog', maxResponseMs: 800 }] } }] } }
+    writeFileSync(join(sandbox.root, '.saasfoundry.json'), `${JSON.stringify({ version: '1.0.0', structure: 'cli', projectName: 'external', manifestVersion: 5, ci }, null, 2)}\n`)
+  }
+  const journalOf = (events: Record<string, unknown>[]) => {
     mkdirSync(join(sandbox.gitDir, 'saasfoundry'), { recursive: true })
-    const events = [
+    writeFileSync(join(sandbox.gitDir, 'saasfoundry', EXECUTOR_JOURNAL_FILE), `${events.map((event) => JSON.stringify(event)).join('\n')}\n`)
+  }
+
+  it('adds the measurements of an executor from the journal in the Git directory (AC-2)', () => {
+    protectBlog()
+    journalOf([
       { v: 1, at: '2026-12-03T02:14:00Z', machine: 'mac-mini', type: 'breach', commitment: 'maxCores' },
       { v: 1, at: '2026-12-04T02:14:00Z', machine: 'mac-mini', type: 'suspension' },
       { v: 1, at: '2026-12-05T02:14:00Z', machine: 'builder', type: 'incident', site: 'blog' }
-    ]
-    writeFileSync(join(sandbox.gitDir, 'saasfoundry', EXECUTOR_JOURNAL_FILE), `${events.map((event) => JSON.stringify(event)).join('\n')}\n`)
+    ])
 
     const run = report('--month', '2026-12', '--json')
 
@@ -141,6 +151,27 @@ describe('sf ci report through the compiled CLI (#1424)', () => {
     expect(json.executor).toMatchObject({ available: true, totals: { breaches: 1, suspensions: 1, incidents: 1 } })
     expect(json.machines[0]).toMatchObject({ label: 'mac-mini', hours: 14.2, executor: { breaches: 1, suspensions: 1, incidents: 0, byCommitment: { maxCores: 1 } } })
     expect(json.machines[1]).toMatchObject({ label: 'builder', executor: { incidents: 1, bySite: { blog: 1 } } })
+  })
+
+  it('prints no address that the journal carries: a site the machine does not list is withheld, in the text and in the JSON (M2)', () => {
+    protectBlog()
+    journalOf([
+      { v: 1, at: '2026-12-05T02:14:00Z', machine: 'builder', type: 'incident', site: 'blog' },
+      { v: 1, at: '2026-12-05T03:14:00Z', machine: 'builder', type: 'incident', site: 'https://10.0.0.5/admin' },
+      { v: 1, at: '2026-12-05T04:14:00Z', machine: 'mac-mini', type: 'breach', commitment: 'ssh://10.0.0.5' }
+    ])
+
+    for (const args of [
+      ['--month', '2026-12'],
+      ['--month', '2026-12', '--json']
+    ]) {
+      const run = report(...args)
+      expect(run.status).toBe(0)
+      expect(run.stdout).not.toContain('10.0.0.5')
+      expect(run.stdout).not.toContain('admin')
+      expect(run.stdout).toContain('(withheld)')
+      expect(run.stderr).toBe('')
+    }
   })
 
   it('exits 1 and gives no hours when GitHub cannot be read, and the JSON says available false and not zero', () => {
