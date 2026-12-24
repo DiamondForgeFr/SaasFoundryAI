@@ -1,5 +1,11 @@
+import { realpathSync } from 'node:fs'
+import { mkdir, writeFile } from 'node:fs/promises'
+import { homedir, tmpdir } from 'node:os'
+import { join } from 'node:path'
+
 import type { ProviderAdapter, ProviderRunOutcome } from './adapters/types'
 import { BudgetGate } from './budget'
+import { isDenied, runsDirectory } from './confinement'
 import { renderPrompt } from './corpus'
 import { gradeRun, type GradeToolchain } from './grade'
 import { appendRecord, writeTranscript } from './ledger'
@@ -7,6 +13,19 @@ import { describeLeaks, hasLeak, markersOf, readableRoots, scanForLeaks, type Le
 import { acquireLock, benchHome, Lifetime, recoverAbandoned, type Recovery } from './lifetime'
 import { compare, text, usd } from './money'
 import { checkReportedCost, unpricedModels } from './pricing'
+import {
+  describeVerdict,
+  NO_PROBE_FOR_SPECS_ONLY,
+  PROBE_CAP_USD,
+  PROBE_EFFORT,
+  PROBE_MAX_TURNS,
+  PROBE_MODEL,
+  prepareProbe,
+  systemKeychain,
+  type PreparedProbe,
+  type ProbeSetup,
+  type ProbeVerdict
+} from './probe'
 import { assertSandbox, describeSelfTest, SandboxUnavailableError } from './sandbox'
 import type { ToolRunner } from './tool'
 import { candidateId, type BenchTask, type Candidate, type LedgerRecord, type RunStatus } from './types'
@@ -48,7 +67,11 @@ export interface RunnerOptions {
   adapter: ProviderAdapter
   plan: BenchPlan
   dependencies: 'clone' | 'none'
-  /** Where workspaces are made. Defaults to the system temporary directory. */
+  /**
+   * Where workspaces are made. Defaults to `~/.saasfoundryai/bench/runs` (confinement.ts), a folder no rule of the run denies: the
+   * temporary folders are denied to the model, and a deny cannot be narrowed for the file tools. A workspace inside a denied folder
+   * is refused.
+   */
   workspaceParent?: string
   /** Where the grader finds jest, tsc and eslint. Defaults to the grading folder's own `node_modules`. */
   toolchain?: GradeToolchain
@@ -58,8 +81,13 @@ export interface RunnerOptions {
   lifetimeDirectory?: string
   /** Proves the sandbox before the first run: returns the lines to show, throws when it does not hold. Defaults to the real self-test. */
   sandboxCheck?: () => Promise<string[]>
-  /** Searches the places a model can read for the fixes. Defaults to the real search. */
-  leakCheck?: (repoRoot: string, tasks: BenchTask[]) => Promise<LeakReport>
+  /** Searches the places a model can read for the fixes (the third argument: what the run denies it). Defaults to the real search. */
+  leakCheck?: (repoRoot: string, tasks: BenchTask[], denied: readonly string[]) => Promise<LeakReport>
+  /**
+   * The probe that starts the bench: a small capped session that proves the settings hold (probe.ts). The defaults are the real
+   * machine's; a spec points them at a scratch folder and a fake Keychain, or passes `NO_PROBE_FOR_SPECS_ONLY`.
+   */
+  probe?: Partial<Pick<ProbeSetup, 'home' | 'temporaryFolders' | 'keychain' | 'platform'>> | typeof NO_PROBE_FOR_SPECS_ONLY
   /** Handle SIGINT, SIGTERM, SIGHUP and uncaught errors of the process. Defaults to true; the specs drive `signal` instead. */
   handleSignals?: boolean
   /** Aborting it interrupts the bench exactly as a signal does. */
@@ -79,6 +107,8 @@ export interface BenchResult {
   recovered: Recovery[]
   /** Why the bench was interrupted, when it was. */
   interrupted: string | null
+  /** The probe that started the bench: what it proved or what stopped the bench, and what it cost. Null when it did not run. */
+  probe: { verdict: ProbeVerdict | null; costUsd: string; lines: string[] } | null
 }
 
 const CONSECUTIVE_ERROR_LIMIT = 3
@@ -135,10 +165,40 @@ async function defaultSandboxCheck(): Promise<string[]> {
   return describeSelfTest(await assertSandbox())
 }
 
-async function defaultLeakCheck(repoRoot: string, tasks: BenchTask[]): Promise<LeakReport> {
+async function defaultLeakCheck(repoRoot: string, tasks: BenchTask[], denied: readonly string[]): Promise<LeakReport> {
   const markers = []
   for (const task of tasks) markers.push(await markersOf(repoRoot, task))
-  return scanForLeaks({ roots: readableRoots({ checkoutRoot: repoRoot }), markers })
+  return scanForLeaks({ roots: readableRoots({ checkoutRoot: repoRoot }), markers, denied })
+}
+
+const realOr = (path: string): string => {
+  try {
+    return realpathSync(path)
+  } catch {
+    return path
+  }
+}
+
+/** What a run that did not finish has to report: no cost, no model, nothing graded. */
+function errorOutcome(reason: string, aborted: boolean): ProviderRunOutcome {
+  return {
+    status: 'error',
+    reason,
+    totalCostUsd: null,
+    answeredModels: [],
+    helperModels: [],
+    usage: {},
+    wallClockMs: 0,
+    apiDurationMs: null,
+    numTurns: null,
+    subtype: null,
+    isError: true,
+    cliVersion: null,
+    apiKeySource: null,
+    transcript: '',
+    notes: [],
+    aborted
+  }
 }
 
 /** Installs the handlers of the process and returns what removes them. */
@@ -170,7 +230,8 @@ export async function runBench(options: RunnerOptions): Promise<BenchResult> {
   if (!preflight.ok) throw new Error(`The bench does not start: ${preflight.problems.join('; ')}`)
 
   // The budget stands on the cost the host reports, so every model of the plan must be one whose tokens can be priced and checked.
-  const unpriced = unpricedModels(plan.candidates.map((candidate) => candidate.model))
+  const probing = options.probe !== NO_PROBE_FOR_SPECS_ONLY && plan.tasks.length > 0
+  const unpriced = unpricedModels([...plan.candidates.map((candidate) => candidate.model), ...(probing ? [PROBE_MODEL] : [])])
   if (unpriced.length > 0)
     throw new Error(`The bench does not start: ${unpriced.join(', ')} has no price in the catalogue (src/harness/model-prices.json), so a reported cost cannot be checked against its tokens.`)
 
@@ -179,7 +240,8 @@ export async function runBench(options: RunnerOptions): Promise<BenchResult> {
 
   for (const line of await (options.sandboxCheck ?? defaultSandboxCheck)()) log(`sandbox: ${line}`)
 
-  const leaks = await (options.leakCheck ?? defaultLeakCheck)(options.repoRoot, plan.tasks)
+  const denied = adapter.deniedRoots?.() ?? []
+  const leaks = await (options.leakCheck ?? defaultLeakCheck)(options.repoRoot, plan.tasks, denied)
   for (const line of describeLeaks(leaks)) log(`leak scan: ${line}`)
   if (hasLeak(leaks))
     throw new Error(
@@ -225,6 +287,117 @@ export async function runBench(options: RunnerOptions): Promise<BenchResult> {
 
     const protectedPaths = await repositoryRoots(options.repoRoot)
     let consecutiveErrors = 0
+    let probeResult: BenchResult['probe'] = null
+
+    const modelParent = options.workspaceParent ?? runsDirectory(homedir())
+    await mkdir(modelParent, { recursive: true, mode: 0o700 })
+    /** A workspace in a folder the run denies would be unreadable to the model, and a deny cannot be narrowed for the file tools. */
+    const misplaced = (root: string): string | null =>
+      isDenied(root, denied) ? `the workspace ${root} is inside a folder the run denies the model: the workspaces belong in ${runsDirectory(homedir())}` : null
+
+    /** The probe: proves the settings hold before the first task. Returns what stops the bench, or null. */
+    const runProbe = async (): Promise<string | null> => {
+      const setup = options.probe === NO_PROBE_FOR_SPECS_ONLY ? {} : (options.probe ?? {})
+      const candidate: Candidate = { provider: 'claude-code', model: PROBE_MODEL, effort: PROBE_EFFORT, capUsd: PROBE_CAP_USD }
+      const decision = gate.check(candidate.capUsd)
+      if (!decision.ok) return `budget: the probe that starts the bench cannot be held: ${decision.reason}`
+      const runId = `${options.benchId}-probe`
+      log(`probe: ${candidate.model} (cap $${candidate.capUsd}) reads canaries where the run denies it and tries the network and the Keychain, before any task`)
+      let workspace: Awaited<ReturnType<typeof createWorkspace>>
+      try {
+        workspace = await createWorkspace({ repoRoot: options.repoRoot, rev: plan.tasks[0].preFix, dependencies: 'none', parent: modelParent })
+      } catch (error) {
+        return `probe: its workspace could not be made: ${(error as Error).message}`
+      }
+      let prepared: PreparedProbe | undefined
+      let started = false
+      try {
+        const wrong = misplaced(workspace.root)
+        if (wrong) return `confinement: ${wrong}`
+        if (interruption) return `interrupted: ${interruption}`
+        prepared = await prepareProbe({
+          home: setup.home ?? homedir(),
+          temporaryFolders: setup.temporaryFolders ?? [...new Set([realOr('/tmp'), realOr(tmpdir())])],
+          runsDirectory: modelParent,
+          workspaceDirectory: workspace.dir,
+          keychain: setup.keychain ?? systemKeychain,
+          platform: setup.platform ?? process.platform
+        })
+        await lifetime.append({
+          event: 'start',
+          runId,
+          benchId: options.benchId,
+          ticket: 934,
+          candidate: `probe:${candidateId(candidate)}`,
+          capUsd: candidate.capUsd,
+          pid: process.pid,
+          workspaceRoot: workspace.root,
+          at: new Date().toISOString()
+        })
+        started = true
+        let outcome: ProviderRunOutcome
+        try {
+          outcome = await adapter.run({
+            candidate,
+            cwd: workspace.dir,
+            tmp: workspace.tmp,
+            prompt: prepared.prompt,
+            maxTurns: PROBE_MAX_TURNS,
+            deadline: Date.now() + Math.min(plan.timeoutMs, 5 * 60_000),
+            protectedPaths,
+            signal: controller.signal,
+            onSpawn: (pid) => {
+              livePid = pid
+              lifetime
+                .append({ event: 'spawned', runId, childPid: pid, at: new Date().toISOString() })
+                .catch((error: Error) => log(`warning: the model's process id could not be recorded: ${error.message}`))
+            }
+          })
+        } catch (error) {
+          outcome = errorOutcome(`the adapter failed: ${(error as Error).message}`, controller.signal.aborted)
+        } finally {
+          livePid = null
+        }
+        const charge = chargeFor(outcome, candidate.capUsd)
+        gate.record(charge.usd, candidate.capUsd)
+        await lifetime.append({ event: 'end', runId, costUsd: charge.usd, basis: charge.basis, status: outcome.status, at: new Date().toISOString() })
+        const verdict = prepared.judge(outcome)
+        const lines = describeVerdict(verdict)
+        for (const line of lines) log(`probe: ${line}`)
+        probeResult = { verdict, costUsd: charge.usd, lines }
+        await writeTranscript(options.outputDirectory, 'probe', outcome.transcript).catch(() => undefined)
+        await writeFile(join(options.outputDirectory, 'probe.json'), `${JSON.stringify({ verdict, costUsd: charge.usd, basis: charge.basis, status: outcome.status }, null, 2)}\n`, 'utf8').catch(
+          () => undefined
+        )
+        if (outcome.aborted) return `interrupted: ${interruption ?? 'unknown'}`
+        if (outcome.status === 'isolation-failed') return `isolation: ${outcome.reason ?? 'isolation could not be proven'}`
+        if (outcome.status === 'invalid-model') return `model: ${outcome.reason ?? 'the answering model is not the one asked for'}`
+        if (verdict.breaches.length > 0) return `probe: the settings of a run do not hold (${verdict.breaches.join('; ')})`
+        if (!verdict.ok) return `probe: the settings of a run could not be proven (${verdict.inconclusive.join('; ')})`
+        return null
+      } catch (error) {
+        // Something of the bench itself failed while a probe may have been running: it may have spent up to its cap.
+        if (started) {
+          const lines = await lifetime.events()
+          if (!lines.some((event) => (event.event === 'end' || event.event === 'recovered') && event.runId === runId)) {
+            gate.record(candidate.capUsd, candidate.capUsd)
+            await lifetime.append({ event: 'end', runId, costUsd: text(usd(candidate.capUsd)), basis: 'assumed-at-cap', status: 'error', at: new Date().toISOString() })
+          }
+        }
+        return `bench error: the probe failed (${(error as Error).message})`
+      } finally {
+        const problems = prepared ? await prepared.cleanup() : []
+        for (const problem of problems) log(`warning: probe clean-up: ${problem}`)
+        await workspace.dispose()
+      }
+    }
+    if (probing) {
+      const stop = await runProbe()
+      if (stop) {
+        stoppedReason = stop
+        log(`stop: ${stoppedReason}`)
+      }
+    }
 
     const record = async (entry: LedgerRecord): Promise<void> => {
       records.push(entry)
@@ -274,7 +447,7 @@ export async function runBench(options: RunnerOptions): Promise<BenchResult> {
       const entry = skeleton(run, 'error', '')
       let workspace: Awaited<ReturnType<typeof createWorkspace>>
       try {
-        workspace = await createWorkspace({ repoRoot: options.repoRoot, rev: run.task.preFix, dependencies: options.dependencies, parent: options.workspaceParent })
+        workspace = await createWorkspace({ repoRoot: options.repoRoot, rev: run.task.preFix, dependencies: options.dependencies, parent: modelParent })
       } catch (error) {
         // Nothing was started, so nothing was spent.
         entry.reason = `the workspace could not be made: ${(error as Error).message}`
@@ -288,6 +461,14 @@ export async function runBench(options: RunnerOptions): Promise<BenchResult> {
         if (interruption) {
           stoppedReason = `interrupted: ${interruption}`
           await record(skeleton(run, 'skipped-stopped', stoppedReason))
+          continue
+        }
+        const wrong = misplaced(workspace.root)
+        if (wrong) {
+          // A configuration error, not a run: nothing was started, nothing was spent, and every later run would repeat it.
+          entry.reason = wrong
+          stoppedReason = `confinement: ${wrong}`
+          await record(entry)
           continue
         }
         // Written and flushed BEFORE the model starts: a run that is never closed is charged at its cap by the next bench.
@@ -456,7 +637,7 @@ export async function runBench(options: RunnerOptions): Promise<BenchResult> {
         await workspace.dispose()
       }
     }
-    return { records, stoppedReason, spentUsd: gate.spent, spentThisBenchUsd: gate.spentSinceStart, budgetUsd: gate.budgetUsd, recovered, interrupted: interruption }
+    return { records, stoppedReason, spentUsd: gate.spent, spentThisBenchUsd: gate.spentSinceStart, budgetUsd: gate.budgetUsd, recovered, interrupted: interruption, probe: probeResult }
   } finally {
     options.signal?.removeEventListener('abort', onExternalAbort)
     uninstall()

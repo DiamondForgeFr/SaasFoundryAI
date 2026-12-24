@@ -76,4 +76,9 @@ export interface ProviderAdapter {
   /** Free checks only: no model call. */
   preflight(): Promise<PreflightReport>
   run(request: ProviderRunRequest): Promise<ProviderRunOutcome>
+  /**
+   * The folders the adapter's runs are not allowed to read (temporary folders, global package folders, caches): the leak scan looks only
+   * at what stays readable, and the runner refuses a workspace made inside one of them.
+   */
+  deniedRoots?(): readonly string[]
 }

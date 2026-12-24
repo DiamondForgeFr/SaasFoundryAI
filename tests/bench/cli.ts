@@ -6,12 +6,13 @@ import { createClaudeAdapter } from './adapters/claude'
 import type { ProviderAdapter } from './adapters/types'
 import { DEFAULT_RESERVE, HARD_CEILING_USD } from './budget'
 import { loadCorpus, selectTasks, TASKS_DIRECTORY } from './corpus'
-import { estimatePlan } from './estimate'
+import { estimatePlan, guaranteedTasks } from './estimate'
 import { describeLeaks, markersOf, readableRoots, scanForLeaks } from './leak'
 import { readLedger } from './ledger'
 import { benchHome, Lifetime } from './lifetime'
 import { add, compare, display, positiveDifference, scale, text, usd, zero } from './money'
 import { unpricedModels } from './pricing'
+import { PROBE_CAP_USD, PROBE_MODEL } from './probe'
 import { buildReport, type GridSnapshot } from './report'
 import { planRuns, runBench, type BenchPlan } from './runner'
 import { describeSelfTest, selfTest } from './sandbox'
@@ -161,18 +162,25 @@ async function printPlan(plan: BenchPlan, io: CliIo, command: string, usedDefaul
       ? 'The caps added exceed what is left of the budget: the bench stops at the first run it cannot hold and records what it did not run. Because the order is one task on every candidate before the next, what it stops after is a set of complete rows.'
       : 'Every run fits in what is left of the budget.'
   )
+  const guarantee = guaranteedTasks({ candidates: plan.candidates, tasks: plan.tasks.length, budget: plan.budget, reserve, alreadySpent: spent, probeCapUsd: PROBE_CAP_USD })
+  io.out(`The run starts with a probe (${PROBE_MODEL}, cap $${PROBE_CAP_USD}, counted in the ledger): it proves the confinement of a run before any task, and any success of it stops the bench.`)
+  io.out(
+    guarantee.holdsAll
+      ? `At the caps the budget is sure to pay all ${guarantee.tasks} task(s), every candidate on each (${guarantee.spentAtCapsUsd} USD spent at the caps, probe included).`
+      : `At the caps the budget is sure to pay ${guarantee.completeTasks} complete task(s) of ${guarantee.tasks}, every candidate on each (${guarantee.spentAtCapsUsd} USD spent at the caps, probe included)${guarantee.partialRuns > 0 ? `; the next task would get ${guarantee.partialRuns} of its ${plan.candidates.length} run(s) before the bench stops` : ''}. The order is kept, so a stop leaves complete rows; real costs under the caps pay for more.`
+  )
   for (const line of estimatePlan(plan.candidates, plan.tasks.length, await lifetime.realCosts()).lines) io.out(line)
   io.out(`Amounts are Claude Code's estimate at list price (total_cost_usd), not a bill: the runs use your subscription login.`)
   if (command === 'plan') io.out('Nothing was run: `plan` calls no model. Use `run` with the same flags to start.')
 }
 
 /** Free checks that a run repeats before it spends anything: the sandbox self-test, then the search for fixes a model could read. */
-async function printSafetyChecks(plan: BenchPlan, io: CliIo): Promise<boolean> {
+async function printSafetyChecks(plan: BenchPlan, io: CliIo, denied: readonly string[]): Promise<boolean> {
   const sandbox = await selfTest()
   for (const line of describeSelfTest(sandbox)) io.out(`sandbox: ${line}`)
   const markers = []
   for (const task of plan.tasks) markers.push(await markersOf(REPOSITORY_ROOT, task))
-  const leaks = await scanForLeaks({ roots: readableRoots({ checkoutRoot: REPOSITORY_ROOT }), markers })
+  const leaks = await scanForLeaks({ roots: readableRoots({ checkoutRoot: REPOSITORY_ROOT }), markers, denied })
   for (const line of describeLeaks(leaks)) io.out(`leak scan: ${line}`)
   const leaking = leaks.blocking.length > 0 || leaks.unsearched.some((entry) => entry.blocking)
   if (!sandbox.ok) io.err('The sandbox self-test failed: the bench would refuse to run.')
@@ -235,7 +243,7 @@ export async function main(argv: string[], io: CliIo = { out: console.log, err: 
           const preflight = await adapter.preflight()
           for (const proof of preflight.proofs) io.out(`preflight ok: ${proof}`)
           for (const problem of preflight.problems) io.err(`preflight FAILED: ${problem}`)
-          const safe = await (io.safetyChecks ?? printSafetyChecks)(plan, io)
+          const safe = await (io.safetyChecks ?? ((checked, out) => printSafetyChecks(checked, out, adapter.deniedRoots?.() ?? [])))(plan, io)
           return preflight.ok && safe ? 0 : 1
         }
         const benchId = `${new Date().toISOString().replace(/[-:]/g, '').slice(0, 15)}-${randomBytes(2).toString('hex')}`
@@ -250,7 +258,8 @@ export async function main(argv: string[], io: CliIo = { out: console.log, err: 
           spentThisBenchUsd: result.spentThisBenchUsd,
           stoppedReason: result.stoppedReason,
           interrupted: result.interrupted,
-          recovered: result.recovered
+          recovered: result.recovered,
+          probe: result.probe
         }
         const report = buildReport({
           benchId,

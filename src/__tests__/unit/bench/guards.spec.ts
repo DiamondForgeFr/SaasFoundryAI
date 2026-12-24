@@ -91,7 +91,30 @@ describe('the bench never runs or grades unsandboxed, and never lets a flag or a
     const cli = source('cli.ts')
     const call = /runBench\(\{([^}]*)\}\)/.exec(cli)?.[1] ?? ''
     expect(call).toContain('repoRoot')
-    for (const override of ['toolRunner', 'sandboxCheck', 'leakCheck', 'handleSignals', 'signal', 'lifetimeDirectory', 'toolchain']) expect(call).not.toContain(override)
+    for (const override of ['toolRunner', 'sandboxCheck', 'leakCheck', 'handleSignals', 'signal', 'lifetimeDirectory', 'toolchain', 'probe', 'workspaceParent', 'deniedRoots'])
+      expect(call).not.toContain(override)
+  })
+
+  it('names the bench without a probe nowhere but in the probe module, the runner that reads it and the specs', () => {
+    for (const file of sourcesOf(BENCH)) {
+      if (file.endsWith('probe.ts') || file.endsWith('runner.ts')) continue
+      expect(readFileSync(file, 'utf8')).not.toContain('NO_PROBE_FOR_SPECS_ONLY')
+    }
+    expect(source('runner.ts')).toMatch(/options\.probe !== NO_PROBE_FOR_SPECS_ONLY/)
+  })
+
+  it('does not hand the adapter of the run command a list of denied folders of its own: the policy of confinement.ts is the only one', () => {
+    const call = /createClaudeAdapter\(\{([^}]*)\}\)/.exec(source('cli.ts'))?.[1] ?? ''
+    expect(call).toContain('claudeBin')
+    expect(call).not.toContain('deniedRoots')
+    expect(source('adapters/claude.ts')).toMatch(/options\.deniedRoots \?\? deniedRootsOf\(confinement\)/)
+  })
+
+  it('denies the temporary folders to the shell and to the file tools in the settings every run gets', () => {
+    const adapter = source('adapters/claude.ts')
+    expect(adapter).toMatch(/\.\.\.input\.deniedRoots\.map\(\(path\) => `Read\(\$\{absoluteRule\(path\)\}\)`\)/)
+    expect(adapter).toMatch(/denyRead: \[\.\.\.input\.protectedPaths, \.\.\.input\.deniedRoots,/)
+    for (const folder of ["'/tmp'", "'/private/tmp'", "'/private/var/folders'", "'/var/tmp'"]) expect(source('confinement.ts')).toContain(folder)
   })
 
   it('has no flag that skips the sandbox, the leak scan, the lock or the ceiling', () => {
@@ -137,6 +160,25 @@ describe('the documentation of the bench states what it does, in both languages'
     expect(pages.en).toMatch(/Build tasks[^.]*not measured/)
     expect(pages.fr).toContain('un essai par cellule')
     expect(pages.fr).toMatch(/tâches de construction[^.]*ne sont pas mesurées/i)
+  })
+
+  it.each(Object.entries(pages))('says in %s what the model cannot read, how a deny and a narrower allow combine (with the page), and what the probe proves', (_language, page) => {
+    for (const needle of [
+      'confinement.ts',
+      'settings-reference#sandbox-filesystem-allowread',
+      'settings-reference#sandbox-path-prefixes',
+      'sandbox-reference#what-runs-outside-the-sandbox',
+      'permissions#what-read-and-edit-rules-cover',
+      '`/private/var/folders`',
+      '`~/.npm/_cacache`',
+      'OrbStack',
+      'probe.json',
+      '1.1.1.1:443',
+      'sf-bench-canary'
+    ])
+      expect(page).toContain(needle)
+    expect(page).toMatch(/\$0\.10|0,10 \$/)
+    expect(page).toMatch(/5 complete tasks of 12|5 tâches complètes sur 12/)
   })
 
   it('does not claim a cost per run it has not measured', () => {
@@ -233,6 +275,10 @@ describe('the command line of the bench', () => {
       expect(text).toContain('Candidates: the default calibration set')
       expect(text).toContain('Every cap added: $87.00')
       expect(text).toContain('The caps added exceed what is left of the budget')
+      // The gate of the runner replayed at the caps, the probe first: 5 rows of 7.25 and one run of the sixth fit in 40 with the 25 % reserve.
+      expect(text).toContain('At the caps the budget is sure to pay 5 complete task(s) of 12, every candidate on each')
+      expect(text).toContain('the next task would get 1 of its 4 run(s) before the bench stops')
+      expect(text).toContain('The run starts with a probe (claude-haiku-5-5, cap $0.10, counted in the ledger)')
       expect(text).toContain('No real cost is known yet: no estimate is given')
       expect(text).not.toMatch(/per run|per task of about/)
     })

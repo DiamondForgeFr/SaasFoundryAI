@@ -1,5 +1,48 @@
+import { BudgetGate } from './budget'
 import { add, display, usd, zero } from './money'
 import { candidateId, type Candidate } from './types'
+
+export interface Guarantee {
+  /** Tasks whose every candidate the budget is sure to pay, runs made in the order of the plan, each at its cap. */
+  completeTasks: number
+  /** Runs of the next task the budget would still hold before it stops (0 when the plan fits whole). */
+  partialRuns: number
+  tasks: number
+  /** What the runs counted above add up to at their caps, the probe included. */
+  spentAtCapsUsd: string
+  /** Whether the budget holds the whole plan. */
+  holdsAll: boolean
+}
+
+/**
+ * How many complete tasks the budget is SURE to pay: the gate of the runner, replayed on the plan with every run (the probe first)
+ * costing exactly its cap, which is the most a run is charged. Each run needs its cap plus the overshoot reserve free, so a stop
+ * can come before the budget is spent. The order is one task on every candidate before the next, so a stop leaves complete rows.
+ */
+export function guaranteedTasks(options: { candidates: readonly Candidate[]; tasks: number; budget: string; reserve?: string; alreadySpent?: string; probeCapUsd?: string }): Guarantee {
+  const gate = new BudgetGate(options.budget, options.reserve, options.alreadySpent)
+  let stopped = false
+  if (options.probeCapUsd) {
+    if (gate.check(options.probeCapUsd).ok) gate.record(options.probeCapUsd, options.probeCapUsd)
+    else stopped = true
+  }
+  let completeTasks = 0
+  let partialRuns = 0
+  for (let task = 0; task < options.tasks && !stopped; task += 1) {
+    let made = 0
+    for (const candidate of options.candidates) {
+      if (!gate.check(candidate.capUsd).ok) {
+        stopped = true
+        break
+      }
+      gate.record(candidate.capUsd, candidate.capUsd)
+      made += 1
+    }
+    if (made === options.candidates.length) completeTasks += 1
+    else partialRuns = made
+  }
+  return { completeTasks, partialRuns, tasks: options.tasks, spentAtCapsUsd: gate.spentSinceStart, holdsAll: completeTasks === options.tasks }
+}
 
 /**
  * What a plan is expected to cost (#934). Before any real run there is NO estimate: the only figures are the caps, which are

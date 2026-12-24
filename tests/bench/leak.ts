@@ -4,6 +4,7 @@ import { homedir, tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { promisify } from 'node:util'
 
+import { isDenied } from './confinement'
 import { globToRegExp } from './grade'
 import type { BenchTask } from './types'
 
@@ -60,12 +61,15 @@ export async function markersOf(repoRoot: string, task: BenchTask): Promise<Mark
   return { ticket: task.ticket, markers: unique.slice(0, MAX_MARKERS) }
 }
 
-/** Where the sandbox of Claude Code stops the model reading: the home and the other user folders of its read block. */
-export function hiddenRoots(home: string = homedir()): string[] {
-  return [home, '/Users', '/home', '/root', '/Volumes', '/mnt', '/media', '/run/media', '/srv']
+/**
+ * Where the model cannot read: the home and the other user folders of the read block of Claude Code, and the folders the settings of
+ * the run deny by name (confinement.ts: the temporary folders, the global package folders, the caches, the container volumes).
+ */
+export function hiddenRoots(home: string = homedir(), denied: readonly string[] = []): string[] {
+  return [home, '/Users', '/home', '/root', '/Volumes', '/mnt', '/media', '/run/media', '/srv', ...denied]
 }
 
-export const isHidden = (path: string, roots: readonly string[] = hiddenRoots()): boolean => roots.some((root) => path === root || path.startsWith(`${root}/`))
+export const isHidden = (path: string, roots: readonly string[] = hiddenRoots()): boolean => isDenied(path, roots)
 
 /** The folder an installed copy of this CLI has in a `node_modules`: the only place a published fix sits in one. */
 export const CLI_PACKAGE_FOLDER = 'saasfoundryai-cli'
@@ -84,10 +88,11 @@ export interface ScanRoot {
 }
 
 /**
- * Places a model can read and a fix can be found: the global package folders of the machine (the installed copy of this CLI), the
- * temporary folders (every file, but for the `node_modules` and `.git` folders under them: a search of those does not finish on a busy machine),
- * and the `node_modules` its workspace is cloned from (the installed copy of this CLI, if any: it is cloned into the workspace).
- * The node install folder of this run is added.
+ * Places a fix can be found: the global package folders of the machine (the installed copy of this CLI), the temporary folders (every
+ * file, but for the `node_modules` and `.git` folders under them: a search of those does not finish on a busy machine), and the
+ * `node_modules` its workspace is cloned from (the installed copy of this CLI, if any: it is cloned into the workspace). The node install
+ * folder of this run is added. What the run denies to the model is a place it cannot read: `scanForLeaks` does not search a denied tree,
+ * and reports a copy it finds in a denied package folder as hidden.
  */
 export function readableRoots(options: { checkoutRoot: string; nodeExecPath?: string; extra?: string[] }): ScanRoot[] {
   const packages = ['/usr/local/lib/node_modules', '/opt/homebrew/lib/node_modules', '/usr/lib/node_modules', join(dirname(dirname(options.nodeExecPath ?? process.execPath)), 'lib', 'node_modules')]
@@ -111,8 +116,10 @@ export interface Hit {
 export interface LeakReport {
   /** Readable places that hold a marker: the bench does not start. */
   blocking: Hit[]
-  /** Places that hold a marker and that the sandbox hides from the model. */
+  /** Places that hold a marker and that the model cannot read (its read block, or a folder the run denies). */
   hidden: Hit[]
+  /** Trees the run denies to the model: they are not searched, the model cannot read them. */
+  denied: string[]
   /** Places that could not be searched (absent, or the search ran out of time). A timeout is blocking: an unsearched place proves nothing. */
   unsearched: { root: string; reason: string; blocking: boolean }[]
   searched: string[]
@@ -124,6 +131,8 @@ export interface ScanOptions {
   /** A bare path is searched whole, with nothing skipped. */
   roots: (string | ScanRoot)[]
   markers: Markers[]
+  /** The folders the run denies to the model (`adapter.deniedRoots()`): a tree under one is not searched, a hit under one is hidden. */
+  denied?: readonly string[]
   hidden?: readonly string[]
   /** Per root. */
   timeoutMs?: number
@@ -143,8 +152,8 @@ async function exists(path: string): Promise<boolean> {
 }
 
 /** Searches every root for every marker with `grep -F`. Binary files and links are not followed. */
-export async function scanForLeaks({ roots, markers, hidden = hiddenRoots(), timeoutMs = SEARCH_TIMEOUT_MS, grep = 'grep' }: ScanOptions): Promise<LeakReport> {
-  const report: LeakReport = { blocking: [], hidden: [], unsearched: [], searched: [], withoutMarkers: markers.filter((entry) => entry.markers.length === 0).map((entry) => entry.ticket) }
+export async function scanForLeaks({ roots, markers, denied = [], hidden = hiddenRoots(homedir(), denied), timeoutMs = SEARCH_TIMEOUT_MS, grep = 'grep' }: ScanOptions): Promise<LeakReport> {
+  const report: LeakReport = { blocking: [], hidden: [], denied: [], unsearched: [], searched: [], withoutMarkers: markers.filter((entry) => entry.markers.length === 0).map((entry) => entry.ticket) }
   const all = [...new Set(markers.flatMap((entry) => entry.markers))]
   if (all.length === 0) return report
   const scratch = await mkdtemp(join(tmpdir(), 'sf-bench-markers-'))
@@ -157,6 +166,12 @@ export async function scanForLeaks({ roots, markers, hidden = hiddenRoots(), tim
       const target = scanRoot.scope === 'package' ? join(root, CLI_PACKAGE_FOLDER) : root
       // A place the model reads through the copy in its workspace is readable whatever its own path says.
       const hides = (path: string): boolean => !scanRoot.alwaysReadable && isHidden(path, hidden)
+      // A tree the run denies is not read by the model, whatever it holds: searching it costs minutes and finds the copies of other sessions. A package
+      // folder is one folder, so it is still searched, and a copy found in a denied one is reported as hidden.
+      if (scanRoot.scope === 'tree' && !scanRoot.alwaysReadable && isDenied(root, denied)) {
+        report.denied.push(root)
+        continue
+      }
       if (!(await exists(target))) {
         report.unsearched.push({ root, reason: scanRoot.scope === 'package' ? `no installed copy of ${CLI_PACKAGE_FOLDER}` : 'absent', blocking: false })
         continue
@@ -188,10 +203,11 @@ export async function scanForLeaks({ roots, markers, hidden = hiddenRoots(), tim
 
 /** The lines the developer reads: what was searched, what hides a fix, and what stops the bench. */
 export function describeLeaks(report: LeakReport): string[] {
-  const lines = [`fix markers searched for in ${report.searched.length} readable place(s): ${report.searched.join(', ') || 'none'}`]
+  const lines = [`fix markers searched for in ${report.searched.length} place(s), a hit in one the model cannot read being only reported: ${report.searched.join(', ') || 'none'}`]
+  if (report.denied.length > 0) lines.push(`not searched, the run denies the model every read there: ${report.denied.join(', ')}`)
   for (const entry of report.unsearched) lines.push(`${entry.blocking ? 'BLOCKING ' : ''}not searched: ${entry.root} (${entry.reason})`)
   if (report.withoutMarkers.length > 0) lines.push(`no marker for #${report.withoutMarkers.join(', #')}: the fix adds no line of ${MIN_MARKER_LENGTH}+ characters that the tree does not have`)
-  for (const hit of report.hidden.slice(0, MAX_LISTED_HITS)) lines.push(`hidden from the model by its read block, not blocking: ${hit.path}`)
+  for (const hit of report.hidden.slice(0, MAX_LISTED_HITS)) lines.push(`hidden from the model (its read block or a folder the run denies), not blocking: ${hit.path}`)
   if (report.hidden.length > MAX_LISTED_HITS) lines.push(`hidden from the model, not blocking: ${report.hidden.length - MAX_LISTED_HITS} more file(s)`)
   for (const hit of report.blocking.slice(0, MAX_LISTED_HITS)) lines.push(`BLOCKING a fix is readable by the model: ${hit.path}`)
   if (report.blocking.length > MAX_LISTED_HITS)

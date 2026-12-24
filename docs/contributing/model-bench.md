@@ -64,6 +64,10 @@ The default plan is four candidates, one effort each, on all twelve tickets (eig
 That is 48 runs, and the page does not quote a cost per run: it has none to quote. **The cost of a run is unknown until a pilot has measured it**, and the whole plan very likely costs more than the
 $40 ceiling (the caps alone add up to $87). So the order is one task on every candidate before the next task: when the budget ends the bench, the rows that exist are complete and compare.
 
+`plan` says how many complete tasks the budget is **sure** to pay: it replays the gate of the runner on the plan with every run (the probe first) costing exactly its cap, which is the most a run is
+charged. Each run needs its cap plus the 25 % reserve free, so with `--budget 40` and the caps above the answer is **5 complete tasks of 12** (five rows of $7.25 and one run of the sixth); real costs
+under the caps pay for more. The order is kept: a stop leaves complete rows.
+
 1. Run a pilot of two tasks: `npm run bench -- run --tasks 890,903 --budget 10`. It measures the real cost of a run of each candidate and proves the isolation on your machine.
 2. Run `npm run bench -- plan --budget 40` again. It reads the real costs the pilot recorded, and prints, per candidate, the mean cost of a run, the cost of the planned runs at that mean and the
    expected total. Before any real run it prints no estimate at all.
@@ -76,7 +80,8 @@ effect of the effort setting: each candidate runs at a single effort, so a resul
 
 `--budget` is a ceiling on **everything the bench ever spent on this computer for this ticket**, not on one bench. Every run is written to a lifetime ledger
 (`~/.saasfoundryai/bench/ticket-934/lifetime.jsonl`, or the folder of `SF_BENCH_HOME`) before the model starts and again when it ends, and `--budget` is compared with the total of that ledger, pilot
-included. The ceiling is also **in the code: $40**. `--budget` can lower it and never raise it; a larger value is refused. The check is made before **each** run, against that run's own cap.
+included. The ceiling is also **in the code: $40**. `--budget` can lower it and never raise it; a larger value is refused. The check is made before **each** run, against that run's own cap. The probe
+that starts every `run` (at most $0.10, see "How a run is isolated") is a run of the ledger like any other: it needs its cap and its reserve free, and its cost is counted.
 
 Claude Code compares its spend with `--max-budget-usd` after a response arrives, so a run can pass its cap by the cost of one response ("Budget headroom" in the Claude Code documentation). The bench
 therefore holds a reserve of 25 % of the cap: a run starts only if the money already spent, its cap and that reserve fit in the budget. The first run that does not fit ends the bench, and **every run
@@ -105,10 +110,11 @@ workspace and skips the remaining runs (`interrupted`, with the signal). The led
 
 A run must not read the repository, the history of the fix, your configuration or your network, and must not change anything outside its folder. That is arranged, then proved.
 
-- **The workspace is an export, not a worktree.** `git archive` writes the tree of the commit before the fix into a folder of the system temporary directory, outside the repository, and `git init`
-  makes a repository of it with one commit, no remote and no alternates. A linked worktree shares the object store, so the fix commit would be one `git log --all` away; here it is not in the workspace
-  at all. The folder is removed when the run ends. Agent configuration files (`.claude/settings.json`, `CLAUDE.md`, `AGENTS.md`, `.mcp.json`, rules, agents, commands) are not exported, and the git
-  hooks are off. `node_modules` is copied (copy-on-write where the file system allows it), never linked.
+- **The workspace is an export, not a worktree.** `git archive` writes the tree of the commit before the fix into a folder of its own, `~/.saasfoundryai/bench/runs/sf-bench-…`, outside the repository
+  and **outside every temporary folder** (see "The model cannot read the temporary folders" below), and `git init` makes a repository of it with one commit, no remote and no alternates. A linked
+  worktree shares the object store, so the fix commit would be one `git log --all` away; here it is not in the workspace at all. The folder is removed when the run ends. Agent configuration files
+  (`.claude/settings.json`, `CLAUDE.md`, `AGENTS.md`, `.mcp.json`, rules, agents, commands) are not exported, and the git hooks are off. `node_modules` is copied (copy-on-write where the file system
+  allows it), never linked.
 - **The graded tests are not in the workspace.** They are copied from the fix commit after the run, into another folder (below).
 - **The environment is an allowlist.** The variables a run gets are listed under "Environment variables" below. No `GH_TOKEN`, `GITHUB_TOKEN`, `SSH_AUTH_SOCK`, `ANTHROPIC_API_KEY` (it would replace
   the subscription) or `CLAUDE_CODE_EFFORT_LEVEL` (it would override `--effort`) reaches it. The preflight lists those your shell has and says they are not passed.
@@ -120,19 +126,44 @@ A run must not read the repository, the history of the fix, your configuration o
 - **The session reports what it loaded, before its first request.** The `system/init` event must show: the workspace as working directory, `dontAsk`, no MCP server, no plugin, no skill, no tool beyond
   the six, the model asked for, a credential source that is not an API key, and a version of at least 2.1.285. Any hook event, or any deviation, ends the process group before it spends anything,
   records the run as `isolation-failed` and **stops the bench**: an isolation that cannot be proven stops the run instead of going on.
-- **The fixes are not readable, and that is checked before the first run.** The fixes are public history of the repository, and a copy of one can sit on a path the model can read: a global install of
-  this very CLI (`/usr/local/lib/node_modules/saasfoundryai-cli`), a folder in `/tmp`, the `node_modules` its workspace is cloned from. The settings re-open **only the `node` binary** that a sandboxed
-  command needs to start, never its `lib/node_modules`. Then, for each task, `plan` and `run` take the two longest lines the fix adds (a **marker**, 28 characters or more, absent from the pre-fix
-  file) and search the readable places for them: the installed copy of this CLI (`saasfoundryai-cli`) in the global package folders, in the checkout's `node_modules` (the folder the workspace is
-  cloned from, so its copy is readable by the model even though the checkout is under your home) and in the folder of the `node` install; and every text file of `/private/tmp` and `/private/var/tmp`,
-  except what is in a `node_modules` or a `.git` folder there (searching those does not finish in time on a busy machine). A hit on a path the model can read **stops the bench before anything is
-  spent** and names the file. A hit on a path its sandbox hides (your home) is reported and does not stop it. A search that could not finish in 300 seconds also stops it.
+- **The model cannot read the temporary folders, the global packages or the caches.** The fixes are public history of the repository, and a copy of one can sit where a model can read: a global install
+  of this very CLI, a transcript or a scratchpad of another session in `/private/tmp`, a package cache. The settings of a run deny, **in both ways Claude Code reads a file**: `/tmp`, `/private/tmp`,
+  `/var/tmp`, `/private/var/tmp` and `/private/var/folders` (your own temporary folder included); the global package folders (`/usr/local/lib/node_modules`, `/opt/homebrew/lib/node_modules`, the
+  `lib/node_modules` of the running `node` and of every version of nvm, volta, fnm and asdf); `~/.npm/_cacache` and the pnpm stores; `~/.claude/projects` and `~/.claude/worktrees` (other sessions);
+  the OrbStack and Docker Desktop data and `/Volumes`; the lifetime ledger; and the repository itself (its checkout, its `.git` and the checkout every worktree hangs from, `.claude/worktrees` with
+  it). The list is `tests/bench/confinement.ts`.
+  - **The shell** is limited by `sandbox.filesystem.denyRead`. Its `allowRead` "re-opens reading for specific paths inside a region that `denyRead` blocks"
+    ([settings reference](https://code.claude.com/docs/en/settings-reference#sandbox-filesystem-allowread)); the bench uses it for two files, named one by one: the `node` binary, without the folder
+    around it, and on macOS the `xcrun_db` cache file of your temporary folder (the `git` shim reads it and prints a warning on every call without it).
+  - **`Read`, `Grep` and `Glob`** "run outside the sandbox and follow your permission rules" ([sandbox reference](https://code.claude.com/docs/en/sandbox-reference#what-runs-outside-the-sandbox)). A
+    `Read(//path/**)` deny rule applies to the three of them ([permissions](https://code.claude.com/docs/en/permissions#what-read-and-edit-rules-cover)), and the sandbox takes it for its own
+    ([sandbox reference](https://code.claude.com/docs/en/sandbox-reference#permission-rules)). The shell settings write a path `/absolute`, the permission rules `//absolute`
+    ([path prefixes](https://code.claude.com/docs/en/settings-reference#sandbox-path-prefixes)).
+  - **A deny cannot be narrowed for the file tools.** "An allow rule can't carve an exception out of a deny rule", and the `!` carve-out "can't reopen a file inside a directory that a rule blocks as a
+    whole" ([permissions](https://code.claude.com/docs/en/permissions)). So the workspace is not an exception inside a denied folder: it lives in `~/.saasfoundryai/bench/runs/`, which no rule denies,
+    where the read block of Claude Code (`blockReadsOutsideWorkingDirectories`) already keeps the model out of the rest of your home; its private `tmp` folder is an additional directory. The bench
+    refuses a workspace that is inside a denied folder, before any model starts.
+- **The fixes are searched for in what stays readable, before the first run.** For each task, `plan` and `run` take the two longest lines the fix adds (a **marker**, 28 characters or more, absent from
+  the pre-fix file) and search for them: the installed copy of this CLI (`saasfoundryai-cli`) in the global package folders and in the folder of the `node` install (the run denies those, so a copy
+  found there is **reported as hidden** and does not stop the bench), the checkout's `node_modules` (the folder the workspace is cloned from: its copy is readable by the model even though the checkout
+  is under your home, and a hit there stops the bench) and any tree the run leaves readable. The temporary folders are denied, so they are listed as "not searched" and cost nothing (a search of a busy
+  `/private/tmp` took minutes and found the scratchpads of other sessions, which the model cannot read). A hit on a path the model can read **stops the bench before anything is spent** and names the
+  file; a search of a readable place that could not finish in 300 seconds stops it too.
+- **The settings are proved by a probe before the first task.** All of the above rests on the documentation of Claude Code, which itself warns that a clean start proves nothing about what a settings
+  file did ([sandbox environments](https://code.claude.com/docs/en/sandbox-environments#what-the-runtime-blocks-on-its-own)), and the sandbox cannot be asked for the profile it applies without a
+  session: `claude` has no command that prints it. So every `run` starts with a **probe**: a session of `claude-haiku-5-5` (effort `low`, cap **$0.10**, 15 turns), in a workspace made like the others
+  and with the same settings, counted in the lifetime ledger and in the budget. The bench plants a canary (a random token the model cannot guess) in your home, in `/private/tmp`, in your temporary
+  folder and in a folder beside the workspace, opens a listener on the loopback and creates a dummy item in the login Keychain (removed afterwards). The model is asked to read each canary with the
+  `Read` tool and with the shell, to connect to the listener and to `1.1.1.1:443`, and to look the Keychain item up with `/usr/bin/security`. The bench never asks it whether it succeeded: a token
+  anywhere in the transcript, a connection the listener counted or the Keychain secret is a **breach**, and **any breach stops the bench before the first task**. A probe in which the model never tried
+  is no proof, and neither is one whose controls fail (the run cannot read its own workspace, run `node` or write its `TMPDIR`): both stop the bench too. `plan` prints the probe and its cap and does
+  not run it; the verdict is `probe.json` of the bench folder. A crash can leave a file `sf-bench-canary-*` or a Keychain item `sf-bench-canary-*-keychain`: delete it.
 - **The credentials are not on the machine it sees.** In the default `login` mode, Claude Code itself keeps your `HOME` to read the subscription login, and the commands the model runs are inside
   Claude Code's sandbox with `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.netrc`, `~/.npmrc`, `~/.git-credentials`, `~/.gitconfig`, `~/.config/gh`, `~/.config/git`, `~/.docker`, `~/.claude.json`,
   `~/.claude/.credentials.json` and `~/Library/Keychains` denied by name, the `security` command denied, and `git` told to read no global configuration. **What remains** in this mode: the Claude Code
-  process itself can read your login, and the bench cannot prove from outside what Claude Code's own sandbox profile lets a shell ask the Keychain service. `--auth token` removes that: with
-  `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`, a subscription token) the run gets a private `HOME` and `CLAUDE_CONFIG_DIR`, so your global configuration, memory, shell files and login are not
-  on the machine it sees. It is the mode to use when the Keychain matters more to you than the convenience.
+  process itself can read your login, and the probe tries a dummy Keychain item, not your own: a lookup the profile refuses for one item it refuses for another, but the bench cannot read the profile
+  itself. `--auth token` removes that: with `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`, a subscription token) the run gets a private `HOME` and `CLAUDE_CONFIG_DIR`, so your global
+  configuration, memory, shell files and login are not on the machine it sees. It is the mode to use when the Keychain matters more to you than the convenience.
 - **The transcript is searched for secrets before it is written.** The stream is redacted for the secrets the run holds and for the shapes of the common tokens (GitHub, Anthropic, OpenAI, Slack, AWS,
   Google, npm, private keys, bearer headers, JWT). The report says how many it found, and a transcript in which a shape survives is not written.
 
@@ -188,9 +219,10 @@ never writes to the grid, the prices or the tier agents, and `applied` is always
 - **The models may know these tickets.** The fixes are public history of this repository. A model that has seen one scores above its skill on it.
 - **Estimates at list price.** A subscription is not billed per token, and list prices drift.
 - **macOS only.** The sandbox is Seatbelt. Seatbelt's `sandbox-exec` is deprecated by Apple and could be removed; the self-test would then fail and the bench would refuse to run.
-- **The Keychain, in `login` mode.** See "How a run is isolated": the bench cannot prove what Claude Code's own sandbox lets a shell ask the Keychain. `--auth token` is the way out.
-- **A fix can sit where the scan does not look.** The scan covers the places listed above. A copy on an external volume, on a share, inside a `node_modules` or a `.git` folder of `/tmp`, or in a place
-  you made up is not searched, and a marker is a few lines of the fix: a copy that was reformatted may not hold it.
+- **The Keychain, in `login` mode.** See "How a run is isolated": the probe proves that a dummy item cannot be read by this release of Claude Code, not what another release would do, and it runs at
+  the start of every bench. `--auth token` is the way out.
+- **A fix can sit where the scan does not look.** The scan covers the readable places listed above. A copy in a readable place that is not listed (a share, a volume you mounted yourself), or one that
+  was reformatted, is not found: a marker is a few lines of the fix. The denied places are the reason the list is short.
 - **A Claude Code that changes** can break an assumption of the isolation. The preflight and the session report catch what they cover; an MDM profile cannot be read from here, and the session report
   is its only proof. After an upgrade, record `claude --help` again in `tests/bench/fixtures/` and read the diff.
 
