@@ -83,11 +83,16 @@ function gridSummary(routing: StatusRoutingState): string {
  */
 export function routingSummary(routing: StatusRouting): string {
   if ('error' in routing) return `unreadable (${routing.error})`
-  const moves = routing.adjustments.length
-    ? `${routing.adjustments.length} local automatic adjustment${routing.adjustments.length === 1 ? '' : 's'} not promoted (${routing.adjustments
-        .map((entry) => `${entry.kind} → ${entry.tier} for ${entry.provider}, ${entry.action} on ${entry.at.slice(0, 10)}`)
-        .join('; ')}; sf agents routing report, promote or reset)`
-    : 'shipped grid and shared overrides, no local adjustment'
+  const named = (entry: (typeof routing.adjustments)[number]) => `${entry.kind} → ${entry.tier} for ${entry.provider}, ${entry.action} on ${entry.at.slice(0, 10)}`
+  // A lapsed move routes nothing: it is said apart, so the count is of the moves a route can come from.
+  const applied = routing.adjustments.filter((entry) => !entry.lapsed)
+  const lapsed = routing.adjustments.filter((entry) => entry.lapsed)
+  const moves = [
+    applied.length
+      ? `${applied.length} local automatic adjustment${applied.length === 1 ? '' : 's'} not promoted (${applied.map(named).join('; ')}; sf agents routing report, promote or reset)`
+      : 'shipped grid and shared overrides, no local adjustment',
+    ...(lapsed.length ? [`${lapsed.length} lapsed, its tiers run other candidates now (${lapsed.map(named).join('; ')}; sf agents routing reset clears it)`] : [])
+  ].join('; ')
   const capture = routing.capture.map((entry) => `${entry.agent} ${CAPTURE_TEXT[entry.state](entry)}`).join('; ')
   return `${gridSummary(routing)}; ${moves}${holdsSummary(routing.holds ?? [])}; ${capture}${guardSummary(routing.guard, routing.shellShape)}${captureErrorsSummary(routing.captureErrors)}${versionlessSummary(routing.versionless)}${estimatedPricesSummary(routing.estimatedPrices)}${notEstimatedPricesSummary(routing.notEstimatedPrices)}${routing.adjustment === 'off' ? '; automatic adjustment off' : ''}`
 }

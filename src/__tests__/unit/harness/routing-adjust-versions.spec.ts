@@ -6,14 +6,11 @@ import { excludedBy, resolveRoute, ROUTING_PROVIDERS, TASK_KINDS, type RoutingOv
 import { autoKindsFor, emptyLocalRouting, type LocalLadderEntry, type LocalRouting } from '../../../harness/routing-local'
 import { routeRetry, type RoutingState } from '../../../harness/routing-runtime'
 
-import { history, one as runOn, pending, runs as runsOn, sequence as sequenceOn, type RunSpec } from '../../helpers/ledger-runs'
+import { history, one, pending, runs, sequence, type RunSpec } from '../../helpers/ledger-runs'
 import { PINNED } from '../../helpers/pinned-grid'
 
-// `ALIASES` and `PINNED` name Haiku on the edit tier, as the grid did up to #1520: an edit run of these specs is a Haiku one unless it says otherwise.
-const onHaiku = (spec: RunSpec): RunSpec => (spec.tier === 'edit' ? { model: 'claude-haiku-5-5', ...spec } : spec)
-const one = (spec: RunSpec = {}) => runOn(onHaiku(spec))
-const runs = (count: number, spec: RunSpec = {}) => runsOn(count, onHaiku(spec))
-const sequence = (pattern: string, spec: RunSpec = {}) => sequenceOn(pattern, onHaiku(spec))
+// The grid these specs were written on, whatever the shipped allocation is now (frozen-grid.ts)
+jest.mock('../../../harness/routing-grid.json', () => jest.requireActual('../../helpers/frozen-grid').frozenGrid())
 
 /**
  * The shipped grid names the family of each Claude Code tier since #1516 (`ALIASES` below says it out loud, as a project's own tiers).
@@ -477,7 +474,7 @@ describe('statistics by version (#1517, FR-AEX-017)', () => {
 
     it('honours a move recorded before the alias, and its boundary of evidence', () => {
       const moved = adjustRouting(context(sequence('sssssssfff'), { shared: PINNED }))
-      expect(resolveRoute('multi-file-feature', 'claude-code', ALIASES, autoKindsFor(moved.local, 'claude-code'))).toMatchObject({ tier: 'fix' })
+      expect(resolveRoute('multi-file-feature', 'claude-code', ALIASES, autoKindsFor(moved.local, 'claude-code', ALIASES))).toMatchObject({ tier: 'fix' })
       // The three runs after the move are fewer than a trial needs: the history before the boundary counts for nothing
       const after = { ...context(runs(3), { shared: ALIASES, local: moved.local }), now: new Date(NOW.getTime() + 86_400_000) }
       expect(selectTrial('multi-file-feature', 'claude-code', after)).toBeUndefined()

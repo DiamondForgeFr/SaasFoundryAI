@@ -46,7 +46,9 @@ import { ExactRational, exactCostEvidence } from '../execution/exact-cost'
  * measured history of a candidate that did not change and starts a fresh window for one that did. A
  * candidate that first appears on a **neighbouring** rung is tried by itself, within the same share as
  * a cheaper tier, and adopted by the same expected-cost rule. A candidate that replaces another under the
- * same tier name takes that tier at once: a tier agent runs one candidate, so the previous one cannot stay.
+ * same tier name takes that tier at once: a tier agent runs one candidate, so the previous one cannot stay. A local move made from or to a tier
+ * that was replaced has **lapsed** (`replacedCandidates`): the kind is evaluated on the tier the project or the grid gives it, on the runs of what
+ * that tier runs now.
  *
  * Only decisive runs count: rated, recorded by a host hook (a run recorded by hand asks nothing of the
  * routing), and, for a descent, only the runs the routing itself offered as a trial.
@@ -379,29 +381,6 @@ export function isNewCandidate(local: LocalRouting, provider: RoutingProvider, t
   return now.getTime() - Date.parse(entry.since) < NEW_CANDIDATE_DAYS * DAY_MS
 }
 
-/** A tier of a recorded move that runs another candidate now than when the move was made. */
-export interface ReplacedCandidate {
-  tier: string
-  was: string
-  now: string
-}
-
-/**
- * The tiers of a move that no longer run what they ran when it was made, after a grid change or a project change (FR-AEX-020): the move stays,
- * and the failures or successes behind it are not those of the candidate there now, so whoever reads it is told. A tier that now names the
- * family of the version it pinned runs the same candidate. Empty when nothing was replaced, or when the move recorded no candidate to compare.
- */
-export function replacedCandidates(entry: LocalAdjustment, provider: RoutingProvider, shared: RoutingOverrides | undefined): ReplacedCandidate[] {
-  return [entry.evidence.from, entry.evidence.to].flatMap((side) => {
-    if (typeof side?.tier !== 'string' || typeof side.candidate !== 'string') return []
-    const current = resolveTierCandidate(side.tier, provider, shared)
-    return current && !sameLadderCandidate(side.candidate, current) ? [{ tier: side.tier, was: side.candidate, now: candidateId(current) }] : []
-  })
-}
-
-/** `edit ran claude-haiku-5-5/high then and runs sonnet/high now`, for each tier of a move that was given another candidate. */
-export const describeReplaced = (replaced: readonly ReplacedCandidate[]): string => replaced.map((entry) => `${entry.tier} ran ${entry.was} then and runs ${entry.now} now`).join(', ')
-
 type Comparison = 'cheaper' | 'tie-faster' | 'tie-not-faster' | 'costs-more' | 'unknown'
 
 /** The candidate against the incumbent on expected feature cost; inside the band, the faster p95 wins. */
@@ -418,7 +397,7 @@ const proven = (policy: AdjustPolicy, trial: WindowStats): boolean => trial.succ
 
 /** What the adjustment would do for one kind and provider, from the ledger and the local layer. Pure: nothing is written. */
 export function evaluateKind(kind: TaskKind, provider: RoutingProvider, ctx: AdjustContext): Decision {
-  const route = resolveRoute(kind, provider, ctx.shared, autoKindsFor(ctx.local, provider))
+  const route = resolveRoute(kind, provider, ctx.shared, autoKindsFor(ctx.local, provider, ctx.shared))
   const tier = route.tier
   // The developer's choice is never changed automatically, and an automatic move never hides it.
   if (ctx.shared?.kinds?.[kind]) return hold(kind, provider, tier, 'developer-override')
@@ -579,7 +558,7 @@ function pendingRoutes(ctx: AdjustContext, kind: TaskKind, provider: RoutingProv
  * issued and not yet recorded** holds its share until it expires, across a takeover.
  */
 export function selectTrial(kind: TaskKind, provider: RoutingProvider, ctx: AdjustContext): TrialOffer | undefined {
-  const route = resolveRoute(kind, provider, ctx.shared, autoKindsFor(ctx.local, provider))
+  const route = resolveRoute(kind, provider, ctx.shared, autoKindsFor(ctx.local, provider, ctx.shared))
   const policy = ctx.policy
   if (!policy.enabled || ctx.shared?.kinds?.[kind] || tierRank(route.tier) < 0) return undefined
   const versions = versionResolverOf(ctx.runs, ctx.shared)

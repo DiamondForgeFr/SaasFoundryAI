@@ -89,16 +89,16 @@ describe('compiled sf agents outcome record | mark (#1035)', () => {
       '--outcome',
       'pass',
       '--model',
-      'claude-sonnet-5-7',
+      'claude-opus-5-7',
       '--input-tokens',
       '1000000',
       '--output-tokens',
       '100000'
     )
     expect(result.status).toBe(0)
-    // No duration was given: the tokens are whole, and that decides the cost. 1M x 2.00 + 100K x 10.00, the price of claude-sonnet-5-6
+    // No duration was given: the tokens are whole, and that decides the cost. 1M x 4.00 + 100K x 20.00, the price of claude-opus-5-6
     expect(result.stdout).toContain(
-      'outcome success, no cost stored; the report estimates ~$3.00000000, claude-sonnet-5-7 priced as claude-sonnet-5-6 (sonnet) (the price table does not list claude-sonnet-5-7; the estimate is shown apart).'
+      'outcome success, no cost stored; the report estimates ~$6.00000000, claude-opus-5-7 priced as claude-opus-5-6 (opus) (the price table does not list claude-opus-5-7; the estimate is shown apart).'
     )
     expect(result.stdout).not.toContain('unpriced model')
     // The line of the ledger is what it was: no cost
@@ -117,7 +117,7 @@ describe('compiled sf agents outcome record | mark (#1035)', () => {
       '--outcome',
       'pass',
       '--model',
-      'claude-opus-5-7',
+      'claude-sonnet-5-7',
       '--input-tokens',
       '1000000',
       '--output-tokens',
@@ -126,7 +126,7 @@ describe('compiled sf agents outcome record | mark (#1035)', () => {
       '60000'
     )
     expect(result.status).toBe(0)
-    expect(result.stdout).toContain('unpriced model (claude-opus-5-7 is of the opus family, not the sonnet one its tier names, so the report does not estimate it')
+    expect(result.stdout).toContain('unpriced model (claude-sonnet-5-7 is of the sonnet family, not the opus one its tier names, so the report does not estimate it')
     expect(result.stdout).not.toContain('estimates ~$')
   })
 

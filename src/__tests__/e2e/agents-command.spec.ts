@@ -94,9 +94,12 @@ describe('compiled sf agents commands', () => {
     expect(run('enable', 'claude-code', '--scope', 'shared').status).toBe(0)
     const editPath = join(project, '.claude/agents/sf-edit.md')
     const current = await readFile(editPath, 'utf8')
-    expect(current).toContain('model: sonnet\neffort: high\n')
+    expect(current).toContain('model: sonnet\neffort: medium\n')
     // What a CLI before #1520 deposited, with the baseline it recorded for it: an untouched file of an earlier release
-    const old = current.replace('the version of the sonnet family', 'the version of the haiku family').replace('model: sonnet\n', 'model: haiku\n')
+    const old = current
+      .replace('the version of the sonnet family that Claude Code resolves, at medium effort', 'the version of the haiku family that Claude Code resolves, at high effort')
+      .replace('model: sonnet\neffort: medium\n', 'model: haiku\neffort: high\n')
+    expect(old).toContain('model: haiku\neffort: high\n')
     const manifestPath = join(project, '.saasfoundry.json')
     const manifest = JSON.parse(await readFile(manifestPath, 'utf8'))
     manifest.fileHashes['.claude/agents/sf-edit.md'] = hashFileContent(old)

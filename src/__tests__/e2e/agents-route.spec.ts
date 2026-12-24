@@ -47,10 +47,8 @@ describe('compiled sf agents route (#930)', () => {
   it('says on which version the shown evidence was measured, in the text and nowhere else on the line', async () => {
     await manifest({ version: 4, agents: ['claude-code'] })
     const text = run('--task', 'multi-file-feature', '--provider', 'claude-code', '--no-trial').stdout
-    expect(text).toContain(
-      'multi-file-feature → build (shipped) claude-code: sonnet, effort xhigh (provisional, bench #934) — measured on claude-sonnet-5-5: CursorBench 4.0, score 53.1, $2.81 per task'
-    )
-    expect(text.replace(/measured on claude-sonnet-5-5/, '')).not.toMatch(/claude-sonnet-\d/)
+    expect(text).toContain('multi-file-feature → build (shipped) claude-code: opus, effort low — measured on claude-opus-5-6: CursorBench 4.1 (multi-file tasks), score 58.9, $2.27 per task')
+    expect(text.replace(/measured on claude-opus-5-6/, '')).not.toMatch(/claude-opus-\d/)
     // The evidence of Codex carries no such claim: nothing was changed for it
     expect(run('--task', 'multi-file-feature', '--provider', 'codex', '--no-trial').stdout).toMatch(/— measured: /)
   })
@@ -59,11 +57,11 @@ describe('compiled sf agents route (#930)', () => {
     await manifest({ version: 4, agents: ['claude-code'], routing: { kinds: { 'scoped-edit': { tier: 'build' } } } })
     const overridden = JSON.parse(run('--task', 'scoped-edit', '--json').stdout)
     expect(overridden.routes).toHaveLength(1)
-    expect(overridden.routes[0]).toMatchObject({ provider: 'claude-code', tier: 'build', source: 'project', candidate: { model: 'sonnet' }, evidence: null })
+    expect(overridden.routes[0]).toMatchObject({ provider: 'claude-code', tier: 'build', source: 'project', candidate: { model: 'opus', effort: 'low' }, evidence: null })
     expect(JSON.parse(run('--task', 'review', '--json').stdout).routes[0].source).toBe('shipped')
     const text = run('--task', 'scoped-edit')
     expect(text.status).toBe(0)
-    expect(text.stdout).toContain('scoped-edit → build (project) claude-code: sonnet, effort xhigh — project choice, no shipped evidence')
+    expect(text.stdout).toContain('scoped-edit → build (project) claude-code: opus, effort low — project choice, no shipped evidence')
   })
 
   // #1516, AC-4: a project that gives a tier a full model id pins it, and the route says that id

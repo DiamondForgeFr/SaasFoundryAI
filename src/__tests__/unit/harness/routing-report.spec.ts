@@ -13,11 +13,15 @@ import type { RoutingState } from '../../../harness/routing-runtime'
 import { history, one, runs, sequence, T0, type RunSpec } from '../../helpers/ledger-runs'
 import { PINNED } from '../../helpers/pinned-grid'
 
+// The report of the mechanism, on a ladder of six different candidates (frozen-grid.ts)
+jest.mock('../../../harness/routing-grid.json', () => jest.requireActual('../../helpers/frozen-grid').frozenGrid())
+
 const NOW = new Date('2026-10-20T08:00:00.000Z')
 const evidence = {
   rule: '3 failures in the last 10 rated runs (threshold 3 of 10)',
-  from: { tier: 'build', candidate: 'a/b' },
-  to: { tier: 'fix', candidate: 'c/d' },
+  // What the two tiers of the move run on the ladder below: a move naming anything else has lapsed (#1520)
+  from: { tier: 'build', candidate: 'sonnet/xhigh' },
+  to: { tier: 'fix', candidate: 'opus/medium' },
   window: { rated: 10, successes: 7, failures: 3 },
   expectedFeatureCost: { from: '1.428572', to: null, currency: 'USD' as const },
   durationP95Ms: { from: null, to: null },
@@ -459,15 +463,9 @@ describe('sf agents routing report (#1035, AC-3)', () => {
           at: NOW.toISOString(),
           rule: evidence.rule,
           expectedFeatureCost: { from: '1.428572', to: null },
-          estimatedCosts: [],
-          // The recorded candidates are not the ones the tiers run now (FR-AEX-020): the report says so
-          replaced: [
-            { tier: 'build', was: 'a/b', now: 'sonnet/xhigh' },
-            { tier: 'fix', was: 'c/d', now: 'opus/medium' }
-          ]
+          estimatedCosts: []
         }
       ])
-      expect(renderRoutingReport(report)).toContain('Made on other candidates: build ran a/b then and runs sonnet/xhigh now, fix ran c/d then and runs opus/medium now.')
       expect(report.staleTierAgents).toHaveLength(6)
     })
 

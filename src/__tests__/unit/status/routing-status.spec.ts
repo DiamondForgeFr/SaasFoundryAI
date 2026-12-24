@@ -22,6 +22,9 @@ const exec = promisify(execFile)
 const cleanEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_')))
 const AT = '2026-10-20T08:00:00.000Z'
 const move = { kind: 'multi-file-feature', provider: 'claude-code', tier: 'fix', from: 'build', action: 'escalate', at: AT }
+// The routing at work, on the ladder the mechanism specs share (frozen-grid.ts)
+jest.mock('../../../harness/routing-grid.json', () => jest.requireActual('../../helpers/frozen-grid').frozenGrid())
+
 const runnable: CaptureProbe = async () => true
 const notRunnable: CaptureProbe = async () => false
 const sha = (content: string) => createHash('sha256').update(content).digest('hex')
@@ -69,6 +72,16 @@ describe('the automatic routing in sf status (#1035)', () => {
       expect(summary).toContain('2 local automatic adjustments not promoted (multi-file-feature → fix for claude-code, escalate on 2026-10-20; prose → edit for codex, deescalate on 2026-10-20;')
       expect(summary).toContain('sf agents routing report, promote or reset')
       expect(routingSummary(routingState({ adjustments: [move] }))).toContain('1 local automatic adjustment not promoted')
+    })
+
+    // #1520: a move whose tiers run other candidates now routes nothing, so it is never counted among the moves a route can come from
+    it('says a lapsed move apart, and that no adjustment applies when every move lapsed', () => {
+      const lapsed = { ...move, kind: 'scoped-edit', tier: 'build', from: 'edit', lapsed: true }
+      expect(routingSummary(routingState({ adjustments: [move, lapsed] }))).toContain(
+        'sf agents routing report, promote or reset); 1 lapsed, its tiers run other candidates now (scoped-edit → build for claude-code, escalate on 2026-10-20; sf agents routing reset clears it)'
+      )
+      expect(routingSummary(routingState({ adjustments: [lapsed] }))).toContain('shipped grid and shared overrides, no local adjustment; 1 lapsed, its tiers run other candidates now (')
+      expect(routingSummary(routingState({ adjustments: [lapsed] }))).not.toContain('not promoted')
     })
 
     it('names a kind the adjustment cannot move, and counts the ones that are only waiting for evidence', () => {

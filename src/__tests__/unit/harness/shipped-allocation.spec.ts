@@ -1,11 +1,12 @@
 import grid from '../../../harness/routing-grid.json'
-import { REPLAY_BENCH, TASK_KINDS, resolveRoute, validateRoutingGrid, type TaskKind } from '../../../harness/routing-grid'
+import { ROUTING_PROVIDERS, TASK_KINDS, TIER_LADDER, resolveRoute, validateRoutingGrid, type RoutingProvider, type TaskKind } from '../../../harness/routing-grid'
+import { ladderRungs, nextRung } from '../../../harness/routing-adjust'
 import { familyOf } from '../../../harness/model-versions'
 
 type Fixture = Record<string, any> // eslint-disable-line @typescript-eslint/no-explicit-any
 const clone = (): Fixture => JSON.parse(JSON.stringify(grid))
 
-/** FR-AEX-020: Opus thinks, Sonnet executes. The Claude Code family of each kind whose role the developer decided. */
+/** FR-AEX-020: the Claude Code family of each kind whose role the developer decided. */
 const ROLE_FAMILY: [TaskKind, 'opus' | 'sonnet'][] = [
   ['planning', 'opus'],
   ['review', 'opus'],
@@ -14,34 +15,33 @@ const ROLE_FAMILY: [TaskKind, 'opus' | 'sonnet'][] = [
   ['tests', 'sonnet']
 ]
 
-/**
- * The kinds that run outside the family of their role with nothing to justify it. One thing justifies a departure: a Claude Code evidence entry
- * of that kind that the replay bench measured (`measuredBy`), on a version of the family the kind now runs. A note that mentions the bench, an
- * external benchmark, a developer decision or a measurement of another family justify nothing.
- */
-function unjustifiedDepartures(data: Fixture): TaskKind[] {
-  return ROLE_FAMILY.flatMap(([kind, family]) => {
-    const entry = data.kinds[kind]
-    const model: string = data.tiers[entry.tier]['claude-code'].model
-    if (familyOf(model) === family) return []
-    const evidence = entry.evidence['claude-code']
-    const justified = evidence.status === 'measured' && evidence.measuredBy === REPLAY_BENCH && familyOf(evidence.measuredOn) === familyOf(model)
-    return justified ? [] : [kind]
-  })
+const modelOf = (data: Fixture, kind: TaskKind): string => data.tiers[data.kinds[kind].tier]['claude-code'].model
+
+/** A Claude Code entry that carries a figure of the family the kind runs: the only thing that speaks for a candidate. */
+const speaksFor = (data: Fixture, kind: TaskKind): boolean => {
+  const evidence = data.kinds[kind].evidence['claude-code']
+  return evidence.status === 'measured' && familyOf(evidence.measuredOn ?? '') === familyOf(modelOf(data, kind))
 }
 
-/** What the replay bench would write on a kind it measured on `model`: its effort is then measured too. */
-const benchMeasurement = (model: string): Fixture => ({
+/**
+ * The kinds that run outside the family of their role with nothing to justify it. One thing justifies a departure: a Claude Code evidence entry
+ * of that kind that is `measured`, on a version of the family the kind now runs. A provisional entry, a note, or a measurement of another family
+ * justify nothing.
+ */
+const unjustifiedDepartures = (data: Fixture): TaskKind[] => ROLE_FAMILY.filter(([kind, family]) => familyOf(modelOf(data, kind)) !== family && !speaksFor(data, kind)).map(([kind]) => kind)
+
+const measurement = (model: string): Fixture => ({
   status: 'measured',
-  source: 'Replay bench',
-  url: 'https://example.test/bench',
+  source: 'Fixture benchmark',
+  url: 'https://example.test/benchmark',
   date: '2027-01-01',
   score: 90,
   costPerTaskUsd: '1.00',
   note: 'Fixture.',
-  measuredOn: model,
-  measuredBy: REPLAY_BENCH
+  measuredOn: model
 })
+
+const provisional = (note: string): Fixture => ({ status: 'provisional', source: 'Fixture', url: 'https://example.test/proxy', date: '2027-01-01', score: null, costPerTaskUsd: null, note })
 
 /** A copy of the shipped grid with one change, which the loader accepts: the loader is not what holds the split. */
 function mutated(change: (data: Fixture) => void): Fixture {
@@ -53,65 +53,111 @@ function mutated(change: (data: Fixture) => void): Fixture {
 
 const tierModel = (tier: string, model: string) => (data: Fixture) => (data.tiers[tier]['claude-code'].model = model)
 const kindTier = (kind: TaskKind, tier: string) => (data: Fixture) => (data.kinds[kind].tier = tier)
+const kindEvidence = (kind: TaskKind, evidence: Fixture) => (data: Fixture) => (data.kinds[kind].evidence['claude-code'] = evidence)
 
-describe('the shipped allocation: Opus thinks, Sonnet executes (FR-AEX-020, #1520)', () => {
-  it('keeps every thinking kind on opus and every executing kind on sonnet, unless the replay bench measured otherwise', () => {
+describe('the shipped allocation and the role of each kind (FR-AEX-020, #1520)', () => {
+  it('ships each kind on its candidate, with the figures that candidate was measured with', () => {
+    const shipped = TASK_KINDS.map((kind) => {
+      const { candidate, evidence } = resolveRoute(kind, 'claude-code')
+      const figures = evidence!.status === 'measured' ? `${evidence!.measuredOn} ${evidence!.score} $${evidence!.costPerTaskUsd}` : 'provisional'
+      return [kind, `${candidate.model} ${candidate.effort}`, figures]
+    })
+    expect(shipped).toEqual([
+      ['exploration', 'haiku medium', 'provisional'],
+      ['scoped-edit', 'sonnet medium', 'claude-sonnet-5-6 51.1 $0.92'],
+      ['bug-fix', 'opus medium', 'claude-opus-5-5 54.6 $0.80'],
+      ['multi-file-feature', 'opus low', 'claude-opus-5-6 58.9 $2.27'],
+      ['tests', 'opus low', 'claude-opus-5-6 58.9 $2.27'],
+      ['review', 'opus medium', 'provisional'],
+      ['planning', 'opus high', 'claude-opus-5-5 54 $1.82'],
+      ['terminal-ci', 'opus high', 'provisional'],
+      ['prose', 'haiku medium', 'provisional']
+    ])
+  })
+
+  it('lets a measured Claude Code figure speak only for the family its kind runs', () => {
+    const measured = TASK_KINDS.filter((kind) => resolveRoute(kind, 'claude-code').evidence!.status === 'measured')
+    expect(measured.filter((kind) => !speaksFor(grid as Fixture, kind))).toEqual([])
+  })
+
+  it('keeps every thinking and executing kind on the family of its role, unless a measurement of the kind justifies another', () => {
     expect(unjustifiedDepartures(grid as Fixture)).toEqual([])
   })
 
-  it('routes each kind to the family shipped today, the open ones to the family they had', () => {
-    expect(Object.fromEntries(TASK_KINDS.map((kind) => [kind, resolveRoute(kind, 'claude-code').candidate.model]))).toEqual({
-      exploration: 'haiku',
-      'scoped-edit': 'sonnet',
-      'bug-fix': 'opus',
-      'multi-file-feature': 'sonnet',
-      tests: 'sonnet',
-      review: 'opus',
-      planning: 'opus',
-      'terminal-ci': 'opus',
-      prose: 'haiku'
-    })
+  it('ships two departures, each resting on its own measurement: features and tests run on opus', () => {
+    expect(ROLE_FAMILY.filter(([kind, family]) => familyOf(modelOf(grid as Fixture, kind)) !== family).map(([kind]) => kind)).toEqual(['multi-file-feature', 'tests'])
   })
 
   it.each<[string, (data: Fixture) => void, TaskKind[]]>([
-    ['planning moves to the build tier', kindTier('planning', 'build'), ['planning']],
-    ['review moves to the build tier', kindTier('review', 'build'), ['review']],
+    ['planning moves to the edit tier, on sonnet', kindTier('planning', 'edit'), ['planning']],
+    ['review moves to the light tier, on haiku', kindTier('review', 'light'), ['review']],
     ['the plan tier names sonnet', tierModel('plan', 'sonnet'), ['planning']],
     ['the fix tier names sonnet', tierModel('fix', 'sonnet'), ['review']],
     ['scoped-edit moves to the light tier, on haiku', kindTier('scoped-edit', 'light'), ['scoped-edit']],
+    ['scoped-edit moves to the build tier, on opus, with a figure of sonnet', kindTier('scoped-edit', 'build'), ['scoped-edit']],
     ['the edit tier goes back to haiku, the seed of before', tierModel('edit', 'haiku'), ['scoped-edit']],
     ['the edit tier pins a haiku version', tierModel('edit', 'claude-haiku-5-5'), ['scoped-edit']],
-    ['multi-file-feature moves to the fix tier', kindTier('multi-file-feature', 'fix'), ['multi-file-feature']],
     ['tests moves to the light tier', kindTier('tests', 'light'), ['tests']],
-    ['the build tier names opus', tierModel('build', 'opus'), ['multi-file-feature', 'tests']]
+    ['multi-file-feature loses its measurement', kindEvidence('multi-file-feature', provisional('Opus was chosen.')), ['multi-file-feature']],
+    ['the figure of tests is one of sonnet', kindEvidence('tests', measurement('claude-sonnet-5-6')), ['tests']]
   ])('fails when %s', (_, change, kinds) => {
     expect(unjustifiedDepartures(mutated(change))).toEqual(kinds)
   })
 
   // The departure used below: scoped-edit back on haiku, with another evidence on the kind
-  const onHaiku = (evidence: (current: Fixture) => Fixture) =>
+  const onHaiku = (evidence?: Fixture) =>
     mutated((data) => {
       tierModel('edit', 'haiku')(data)
-      data.kinds['scoped-edit'].evidence['claude-code'] = evidence(data.kinds['scoped-edit'].evidence['claude-code'])
+      if (evidence) kindEvidence('scoped-edit', evidence)(data)
     })
 
-  it.each<[string, (current: Fixture) => Fixture]>([
-    ['the developer decision it shipped with', (current) => current],
-    ['a note that says the replay bench agrees', (current) => ({ ...current, status: 'provisional', note: 'The replay bench (#934) found Haiku good enough.' })],
-    ['an external benchmark of the new family', () => ({ ...benchMeasurement('claude-haiku-5-5'), measuredBy: undefined })],
-    ['a bench measurement of another family', () => benchMeasurement('claude-sonnet-5-5')]
+  it.each<[string, Fixture | undefined]>([
+    ['the measurement of sonnet it shipped with', undefined],
+    ['a provisional entry that argues for haiku', provisional('Haiku is good enough for small edits.')],
+    ['a measurement of opus', measurement('claude-opus-5-6')]
   ])('is not justified by %s', (_, evidence) => {
-    const data = onHaiku((current) => JSON.parse(JSON.stringify(evidence(current))))
-    expect(unjustifiedDepartures(data)).toEqual(['scoped-edit'])
+    expect(unjustifiedDepartures(onHaiku(evidence))).toEqual(['scoped-edit'])
   })
 
-  it('is justified by a replay bench measurement of the family the kind moves to, for that kind alone', () => {
-    expect(unjustifiedDepartures(onHaiku(() => benchMeasurement('claude-haiku-5-5')))).toEqual([])
-    // build serves two kinds: measuring one does not move the other
-    const build = mutated((data) => {
-      tierModel('build', 'opus')(data)
-      data.kinds['multi-file-feature'].evidence['claude-code'] = benchMeasurement('claude-opus-5-5')
-    })
-    expect(unjustifiedDepartures(build)).toEqual(['tests'])
+  it('is justified by a measured entry of the family the kind moves to', () => {
+    expect(unjustifiedDepartures(onHaiku(measurement('claude-haiku-5-5')))).toEqual([])
+  })
+})
+
+/** How strong a shipped candidate is: the model first, the effort of one model second. */
+const MODEL_RANK: Record<string, number> = { haiku: 0, sonnet: 1, opus: 2, 'gpt-6.1-sol': 0, k3: 0, 'k3.1-pro': 1 }
+const EFFORT_RANK = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']
+const strength = (provider: RoutingProvider, tier: string): number => {
+  const { model, effort } = grid.tiers[tier as keyof typeof grid.tiers][provider]
+  return MODEL_RANK[model] * 10 + EFFORT_RANK.indexOf(effort)
+}
+
+// An escalation goes one rung up the ladder, so the order the grid declares its tiers in has to be an order of strength
+describe('the shipped ladder (FR-AEX-014, #1520)', () => {
+  it.each(ROUTING_PROVIDERS)('never orders a weaker %s candidate above a stronger one', (provider) => {
+    const strengths = TIER_LADDER.map((tier) => strength(provider, tier))
+    expect(strengths).toEqual([...strengths].sort((left, right) => left - right))
+  })
+
+  it.each(ROUTING_PROVIDERS)('escalates every %s route to a strictly stronger candidate, or nowhere', (provider) => {
+    for (const kind of TASK_KINDS)
+      for (const tier of TIER_LADDER) {
+        const up = nextRung('up', tier, kind, provider, undefined)
+        if (up) expect({ kind, tier, stronger: strength(provider, up.tier) > strength(provider, tier) }).toEqual({ kind, tier, stronger: true })
+      }
+  })
+
+  it('climbs Claude Code from haiku to opus high, the terminal tier being the candidate of the plan tier', () => {
+    expect(ladderRungs('exploration', 'claude-code', undefined).map((rung) => `${rung.tier} ${rung.id}`)).toEqual([
+      'light haiku/medium',
+      'edit sonnet/medium',
+      'build opus/low',
+      'fix opus/medium',
+      'plan opus/high'
+    ])
+    // One candidate under two names: nothing is above it, from either, and a descent from terminal work goes to the fix tier
+    expect(nextRung('up', 'plan', 'planning', 'claude-code', undefined)).toBeUndefined()
+    expect(nextRung('up', 'terminal', 'terminal-ci', 'claude-code', undefined)).toBeUndefined()
+    expect(nextRung('down', 'terminal', 'terminal-ci', 'claude-code', undefined)).toMatchObject({ tier: 'fix' })
   })
 })

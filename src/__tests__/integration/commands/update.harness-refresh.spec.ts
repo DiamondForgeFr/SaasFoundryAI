@@ -430,17 +430,20 @@ describe('updateCommand — harness deposits refresh (FLOW 1b)', () => {
   // #1520, FR-AEX-020 AC-5: the new allocation reaches a project as the same file at the same path with another text, so no migration
   describe('a project whose edit tier agent still names haiku (#1520)', () => {
     const editPath = '.claude/agents/sf-edit.md'
-    /** What a CLI before #1520 deposited for the edit tier: haiku in `model:` and in the description. */
+    /** What a CLI before #1520 deposited for the edit tier: haiku at high effort, in the frontmatter and in the description. */
     const asHaiku = (content: string) =>
-      content.replace('the version of the sonnet family that Claude Code resolves', 'the version of the haiku family that Claude Code resolves').replace('model: sonnet\n', 'model: haiku\n')
+      content
+        .replace('the version of the sonnet family that Claude Code resolves, at medium effort', 'the version of the haiku family that Claude Code resolves, at high effort')
+        .replace('model: sonnet\neffort: medium\n', 'model: haiku\neffort: high\n')
     const read = (path: string) => readFile(join(projectDir, path), 'utf8')
     /** A project on that file, with `extra` added by the team since it was deposited. */
     async function onHaiku(extra: string): Promise<{ current: string; old: string; onDisk: string }> {
       const hashes = await installTrackedHarness()
       const current = await read(editPath)
-      expect(current).toContain('model: sonnet\neffort: high\n')
+      expect(current).toContain('model: sonnet\neffort: medium\n')
       const old = asHaiku(current)
       expect(old).toContain('model: haiku\neffort: high\n')
+      expect(old).toContain('the version of the haiku family that Claude Code resolves, at high effort')
       await writeFile(join(projectDir, editPath), old + extra)
       hashes[editPath] = hashFileContent(old)
       await writeManifest({ modules: { harness: { version: harnessInstallerMeta.currentVersion, managed: true, agents: ['claude-code'] } }, workflow: { tool: 'none' }, fileHashes: hashes })

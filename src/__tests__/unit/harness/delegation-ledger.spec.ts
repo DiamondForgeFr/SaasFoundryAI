@@ -33,6 +33,9 @@ import {
 import { getModelPriceCatalogue, type PriceTable } from '../../../harness/model-prices'
 import type { RoutingOverrides } from '../../../harness/routing-grid'
 
+// The ledger, on the ladder the mechanism specs share (frozen-grid.ts): what a run of a tier is priced as follows the family the tier names
+jest.mock('../../../harness/routing-grid.json', () => jest.requireActual('../../helpers/frozen-grid').frozenGrid())
+
 const exec = promisify(execFile)
 // A commit hook exports GIT_* variables: a fixture repository must never inherit them.
 const cleanEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_')))

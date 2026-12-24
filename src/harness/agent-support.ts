@@ -42,7 +42,7 @@ import { isQueueLimit, QUEUE_LIMIT_DEFAULT, validateTestsConfig, type HarnessTes
 import type { ShellShapeMode } from './tool-call-guard'
 import { summarizeHarnessSettings, syncHarnessSettings, syncScaffoldSettingsTemplates } from './harness-settings'
 import { parseRoutingProvider, parseTaskKind, ROUTING_PROVIDERS, routingOverrideIssues, TASK_KINDS, type RoutingProvider, type TaskKind } from './routing-grid'
-import { updateLocalRouting, withLogEntry } from './routing-local'
+import { describeReplaced, replacedCandidates, updateLocalRouting, withLogEntry } from './routing-local'
 import { renderTierAgents, TIER_AGENT_PATH } from './tier-agents'
 import { harnessInstallerMeta } from '../installers/harness.installer'
 import { NoSrsBackendError, recordedSrsExempt, srsTicketGateOf, type SrsExemptKind, type SrsTicketGateState } from '../srs/ticket-gate'
@@ -386,9 +386,16 @@ export async function promoteLocalRouting(params: { targetPath: string; kind?: s
         skipped.push({ kind, reason: `modules.harness.routing already overrides ${kind}: the shared choice wins, remove it first to promote the move` })
         continue
       }
-      const chosen = providerFilter ? entries.filter((entry) => entry.provider === providerFilter) : entries
-      if (!chosen.length) {
+      const asked = providerFilter ? entries.filter((entry) => entry.provider === providerFilter) : entries
+      if (!asked.length) {
         skipped.push({ kind, reason: `there is no automatic move of ${providerFilter} to promote` })
+        continue
+      }
+      // A lapsed move rests on candidates its tiers no longer run: sharing it would pin the team to a tier nothing measured.
+      const chosen = asked.filter((entry) => !replacedCandidates(entry.entry, entry.provider, routing).length)
+      if (!chosen.length) {
+        const why = asked.map((entry) => `${entry.provider}: ${describeReplaced(replacedCandidates(entry.entry, entry.provider, routing))}`).join('; ')
+        skipped.push({ kind, reason: `the automatic move lapsed (${why}): there is nothing to promote, sf agents routing reset ${kind} clears it` })
         continue
       }
       const tiers = [...new Set(chosen.map((entry) => entry.entry.tier))]

@@ -18,7 +18,7 @@ import { newerListedVersion } from '../harness/model-prices'
 import { readProjectRouting } from '../harness/project-routing'
 import { declaredVersionKey, familyOf, isFamilyAlias } from '../harness/model-versions'
 import { isRoutingProvider, ROUTING_GRID_VERSION, shipsFamilyAliases, type RoutingOverrides } from '../harness/routing-grid'
-import { emptyLocalRouting, listLocalAdjustments, listLocalHolds, readLocalRouting } from '../harness/routing-local'
+import { emptyLocalRouting, listLocalAdjustments, listLocalHolds, readLocalRouting, replacedCandidates } from '../harness/routing-local'
 import { pricingOf } from '../harness/routing-runtime'
 import { estimatedPrices, notEstimatedPrices, versionlessRuns, type EstimatedPrice, type NotEstimatedPrice } from '../harness/routing-versions'
 import { type LocalCiGateResult, resolveLocalCiGate } from '../local-ci-gate'
@@ -177,7 +177,8 @@ export interface StatusRoutingState {
   /** Why `tierAgents` is empty although agents are declared: overrides that do not render, or an unreadable private inventory. */
   tierAgentsIssue?: string
   adjustment: 'on' | 'off'
-  adjustments: { kind: string; provider: string; tier: string; from: string; action: string; at: string }[]
+  /** The automatic moves of this clone; `lapsed` marks one whose tiers run other candidates now, which is not applied. */
+  adjustments: { kind: string; provider: string; tier: string; from: string; action: string; at: string; lapsed?: boolean }[]
   /** Kinds the adjustment looked at and left where they are, with the reason (also in the log of the local layer). */
   holds: { kind: string; provider: string; reason: string; since: string }[]
   /** Each declared agent's capture hook, and the CLI it reaches when one resolves (#1228). */
@@ -567,7 +568,8 @@ async function collectRouting(
         tier: adjustment.tier,
         from: adjustment.from,
         action: adjustment.action,
-        at: adjustment.at
+        at: adjustment.at,
+        ...(replacedCandidates(adjustment, provider, harness.routing).length ? { lapsed: true } : {})
       })),
       holds: listLocalHolds(local).map(({ kind, provider, hold }) => ({ kind, provider, reason: hold.reason, since: hold.since })),
       // The CLI each hook reaches is compared with the version that last updated the project (#1228).
