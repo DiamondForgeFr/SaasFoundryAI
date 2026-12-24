@@ -1,0 +1,204 @@
+diff --git a/src/harness/claude-md-migration.ts b/src/harness/claude-md-migration.ts
+index 24b44aa2..31fd6fad 100644
+--- a/src/harness/claude-md-migration.ts
++++ b/src/harness/claude-md-migration.ts
+@@ -53,9 +53,18 @@ const CLAUDE_CODE_RULE_TEMPLATE = join(skillsTemplatesPath, 'harness/claude-code
+ 
+ export type SectionAction = 'move' | 'refresh' | 'drop' | 'keep-for-review'
+ 
++/** A reference to a removed CLAUDE.md that was pointed at the AGENTS.md beside it: the line it stood on in CLAUDE.md, the path as written and as it now reads. */
++export interface PointedReference {
++  line: number
++  from: string
++  to: string
++}
++
+ export interface SectionMove {
+   heading?: string
+   action: SectionAction
++  /** The references of this section to a CLAUDE.md the migration removes, in the order of the file. */
++  pointed?: PointedReference[]
+ }
+ 
+ export interface InstructionDirectoryPlan {
+@@ -134,6 +143,54 @@ const isShippedAnywhere = (section: MarkdownSection): boolean => (Object.keys(SH
+ /** Keep a block separated from the next one by a blank line, as it was in CLAUDE.md. */
+ const block = (text: string): string => `${text.trimEnd()}\n\n`
+ 
++/**
++ * A path that ends in `CLAUDE.md`, with the character before it (or the start of a line): its directories, optionally anchored on `~/` or `/`.
++ * A name that something is glued to is another file (`MYCLAUDE.md`, `CLAUDE.mdx`, `CLAUDE.md.saasfoundry.new`, a URL), and `CLAUDE.local.md` is not a match at all.
++ */
++const CLAUDE_MD_PATH = /(^|[^\w@~./:-])((?:~\/|\/)?(?:[\w@.-]+\/)*)CLAUDE\.md(?![\w-]|\.\w)/gm
++
++/** The project-relative path of the CLAUDE.md that `directories` names from a file in `dir`, or undefined when it is outside the project or under a home or root anchor. */
++function claudeMdNamedFrom(dir: string, directories: string): string | undefined {
++  if (/^[~/]/.test(directories)) return undefined
++  const path = posix.normalize(posix.join(dir, directories, 'CLAUDE.md'))
++  return path.startsWith('..') ? undefined : path
++}
++
++/**
++ * Point the references of `text` to a CLAUDE.md in `removed` at the AGENTS.md beside it, whatever the surrounding syntax (prose, inline code,
++ * link, fenced block), and change nothing else. `dir` is where the text is going to be written, `firstLine` the line of its first character in CLAUDE.md.
++ */
++function pointAtAgentsMd(text: string, dir: string, removed: ReadonlySet<string>, firstLine: number): { text: string; pointed: PointedReference[] } {
++  const pointed: PointedReference[] = []
++  const out = text.replace(CLAUDE_MD_PATH, (whole: string, before: string, directories: string, offset: number) => {
++    const named = claudeMdNamedFrom(dir, directories)
++    if (named === undefined || !removed.has(named)) return whole
++    const from = `${directories}CLAUDE.md`
++    const to = `${directories}AGENTS.md`
++    const start = offset + before.length
++    pointed.push({ line: firstLine + text.slice(0, start).split('\n').length - 1, from, to })
++    return `${before}${to}`
++  })
++  return { text: out, pointed }
++}
++
++/** The CLAUDE.md files this migration removes, known for every directory before a section of any is read: the files of the other directories are named by this one's sections. */
++async function removedClaudeFiles(projectDir: string, manifest: SaaSFoundryManifest): Promise<Set<string>> {
++  const removed = new Set<string>()
++  for (const { dir } of instructionDirs(manifest)) {
++    const claude = await readRegular(join(projectDir, dir, 'CLAUDE.md'))
++    if (claude === undefined) continue
++    if (isBridgeOfKind('claudeBridge', claude)) {
++      removed.add(rel(dir, 'CLAUDE.md'))
++      continue
++    }
++    // beside an AGENTS.md the user wrote, it stays: the proposal goes to a sidecar
++    const agents = await readRegular(join(projectDir, dir, 'AGENTS.md'))
++    if (agents === undefined || isGeneratedBridge(agents, manifest.fileHashes?.[rel(dir, 'AGENTS.md')])) removed.add(rel(dir, 'CLAUDE.md'))
++  }
++  return removed
++}
++
+ /**
+  * A generated AGENTS.md bridge: one of the current bridges, the bytes a published release wrote (#935),
+  * or the bytes the CLI recorded when it wrote one.
+@@ -144,7 +201,14 @@ function isGeneratedBridge(content: string, recordedHash: string | undefined): b
+   return BRIDGE_HEADINGS.includes(firstLine) && recordedHash === hashFileContent(Buffer.from(content))
+ }
+ 
+-async function planDirectory(projectDir: string, manifest: SaaSFoundryManifest, dir: string, kind: TemplateKind, region: boolean): Promise<InstructionDirectoryPlan | undefined> {
++async function planDirectory(
++  projectDir: string,
++  manifest: SaaSFoundryManifest,
++  dir: string,
++  kind: TemplateKind,
++  region: boolean,
++  removed: ReadonlySet<string>
++): Promise<InstructionDirectoryPlan | undefined> {
+   const claude = await readRegular(join(projectDir, dir, 'CLAUDE.md'))
+   const localShadow = existsSync(join(projectDir, dir, 'CLAUDE.local.md'))
+   if (claude === undefined) return localShadow ? { dir, outcome: 'migrate', sections: [], mustContain: [], localShadow } : undefined
+@@ -157,21 +221,36 @@ async function planDirectory(projectDir: string, manifest: SaaSFoundryManifest,
+   const placed: string[] = []
+   const kept: string[] = []
+   const verbatim: string[] = []
++  // where each section starts in CLAUDE.md, to number the references it holds
++  let searchFrom = 0
++  const startLineOf = (text: string): number => {
++    const at = Math.max(claude.indexOf(text, searchFrom), 0)
++    searchFrom = at + text.length
++    return claude.slice(0, at).split('\n').length
++  }
+   for (const section of splitSections(claude)) {
++    const firstLine = startLineOf(section.text)
+     if (!section.text.trim()) continue
+     if (section.heading && REGION_HEADINGS.includes(section.heading)) {
+       if (isShippedAnywhere(section)) moves.push({ heading: section.heading, action: 'drop' })
+       else {
+-        moves.push({ heading: section.heading, action: 'keep-for-review' })
+-        kept.push(section.text)
+-        verbatim.push(section.text.trimEnd())
++        const { text, pointed } = pointAtAgentsMd(section.text, dir, removed, firstLine)
++        moves.push({ heading: section.heading, action: 'keep-for-review', ...(pointed.length ? { pointed } : {}) })
++        kept.push(text)
++        verbatim.push(text.trimEnd())
+       }
+       continue
+     }
+     const refreshed = section.heading && isShipped(kind, section) ? template.get(section.heading) : undefined
+-    moves.push({ heading: section.heading, action: refreshed ? 'refresh' : 'move' })
+-    placed.push(refreshed ?? section.text)
+-    if (!refreshed) verbatim.push(section.text.trimEnd())
++    if (refreshed) {
++      moves.push({ heading: section.heading, action: 'refresh' })
++      placed.push(refreshed)
++      continue
++    }
++    const { text, pointed } = pointAtAgentsMd(section.text, dir, removed, firstLine)
++    moves.push({ heading: section.heading, action: 'move', ...(pointed.length ? { pointed } : {}) })
++    placed.push(text)
++    verbatim.push(text.trimEnd())
+   }
+ 
+   let body = placed.map(block).join('')
+@@ -191,8 +270,9 @@ async function planDirectory(projectDir: string, manifest: SaaSFoundryManifest,
+ /** Read-only: what the migration would do. Empty when no directory holds a CLAUDE.md. */
+ export async function planClaudeMdMigration(projectDir: string, manifest: SaaSFoundryManifest): Promise<ClaudeMdMigrationPlan> {
+   const dirs: InstructionDirectoryPlan[] = []
++  const removed = await removedClaudeFiles(projectDir, manifest)
+   for (const { dir, kind, region } of instructionDirs(manifest)) {
+-    const plan = await planDirectory(projectDir, manifest, dir, kind, region)
++    const plan = await planDirectory(projectDir, manifest, dir, kind, region, removed)
+     if (plan) dirs.push(plan)
+   }
+   const agents = manifest.modules?.harness?.agents
+@@ -218,7 +298,16 @@ export function previewClaudeMdMigration(plan: ClaudeMdMigrationPlan): ModuleMig
+     if (dirPlan.outcome === 'remove-bridge') entries.push({ action: 'delete', source: claude, reason: 'generated bridge to AGENTS.md; it would hide AGENTS.md from Claude Code' })
+     const target = dirPlan.outcome === 'sidecar' ? `${agents}${SIDECAR_SUFFIX}` : agents
+     for (const move of dirPlan.sections) {
+-      entries.push({ action: move.action, source: `${claude}#${move.heading ?? '(preamble)'}`, ...(move.action === 'drop' ? {} : { target }), reason: REASONS[move.action] })
++      const source = `${claude}#${move.heading ?? '(preamble)'}`
++      entries.push({ action: move.action, source, ...(move.action === 'drop' ? {} : { target }), reason: REASONS[move.action] })
++      entries.push(
++        ...(move.pointed ?? []).map((reference) => ({
++          action: 'rewrite',
++          source,
++          target,
++          reason: `${claude} line ${reference.line}: ${reference.from} → ${reference.to}; the file it names is removed by this migration`
++        }))
++      )
+     }
+     if (dirPlan.agentsContent !== undefined && dirPlan.outcome === 'migrate') entries.push({ action: 'delete', source: claude, reason: 'every section is placed in AGENTS.md' })
+     if (dirPlan.outcome === 'sidecar')
+@@ -236,11 +325,13 @@ export interface ClaudeMdMigrationResult {
+   removedBridges: string[]
+   keptForReview: string[]
+   localShadows: string[]
++  /** The AGENTS.md files in which references to a removed CLAUDE.md were pointed at its replacement, with how many. */
++  pointed: { path: string; count: number }[]
+ }
+ 
+ /** Apply a plan. Idempotent: once CLAUDE.md is gone, a new plan has nothing left to move. */
+ export async function applyClaudeMdMigration(projectDir: string, manifest: SaaSFoundryManifest, plan: ClaudeMdMigrationPlan): Promise<ClaudeMdMigrationResult> {
+-  const result: ClaudeMdMigrationResult = { migrated: [], sidecars: [], removedBridges: [], keptForReview: [], localShadows: [] }
++  const result: ClaudeMdMigrationResult = { migrated: [], sidecars: [], removedBridges: [], keptForReview: [], localShadows: [], pointed: [] }
+   const hashes = manifest.fileHashes
+   for (const dirPlan of plan.dirs) {
+     const claudePath = join(projectDir, dirPlan.dir, 'CLAUDE.md')
+@@ -280,6 +371,8 @@ export async function applyClaudeMdMigration(projectDir: string, manifest: SaaSF
+     }
+     result.migrated.push(rel(dirPlan.dir, 'CLAUDE.md'))
+     if (dirPlan.sections.some((move) => move.action === 'keep-for-review')) result.keptForReview.push(rel(dirPlan.dir, 'AGENTS.md'))
++    const count = dirPlan.sections.flatMap((move) => move.pointed ?? []).length
++    if (count > 0) result.pointed.push({ path: rel(dirPlan.dir, 'AGENTS.md'), count })
+   }
+ 
+   if (plan.claudeRule && result.migrated.length > 0) {
+diff --git a/src/installers/harness.migrations.ts b/src/installers/harness.migrations.ts
+index 0f8f9177..cc0eeace 100644
+--- a/src/installers/harness.migrations.ts
++++ b/src/installers/harness.migrations.ts
+@@ -146,6 +146,9 @@ export const moveClaudeMdToAgentsMd: ModuleMigration = {
+   up: async (projectDir, manifest) => {
+     const result = await applyClaudeMdMigration(projectDir, manifest, await planClaudeMdMigration(projectDir, manifest))
+     for (const path of result.migrated) console.log(chalk.gray(`  Moved ${path} into ${path.replace(/CLAUDE\.md$/, 'AGENTS.md')}, the instruction file every agent reads, and removed it.`))
++    for (const { path, count } of result.pointed) {
++      console.log(chalk.gray(`  Pointed ${count} reference(s) in ${path} at the AGENTS.md file that replaces the CLAUDE.md they named.`))
++    }
+     for (const path of result.removedBridges) console.log(chalk.gray(`  Removed ${path}: a generated bridge to AGENTS.md, which Claude Code now reads directly.`))
+     for (const path of result.keptForReview)
+       console.log(chalk.yellow(`  ${path}: sections you had edited are kept under "Kept from CLAUDE.md for review" — merge what you still need, then delete them.`))

@@ -387,6 +387,63 @@ export function whatTheRatesSay(attempted: readonly CandidateStats[]): string {
   return `The pass rates run from ${percent(lowest)} to ${percent(highest)} on a sample too small to tell them apart, so the report ranks the candidates by what they cost on it.`
 }
 
+/** The efforts of a model, lowest first: the order the side-by-side table reads in. An effort this list does not know follows the others, by name. */
+const EFFORT_ORDER = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max']
+const effortRank = (effort: string): number => {
+  const rank = EFFORT_ORDER.indexOf(effort)
+  return rank < 0 ? EFFORT_ORDER.length : rank
+}
+
+export interface ModelEfforts {
+  provider: string
+  model: string
+  /** One entry per effort the model ran at, from the lowest effort to the highest. */
+  efforts: CandidateStats[]
+}
+
+/** The models that ran at two efforts or more, each with its candidates side by side: a model that ran at one effort has nothing to set against itself. */
+export function effortsByModel(stats: readonly CandidateStats[]): ModelEfforts[] {
+  const groups = new Map<string, ModelEfforts>()
+  for (const stat of stats) {
+    const key = `${stat.provider}/${stat.model}`
+    const group = groups.get(key) ?? { provider: stat.provider, model: stat.model, efforts: [] }
+    group.efforts.push(stat)
+    groups.set(key, group)
+  }
+  return [...groups.values()]
+    .map((group) => ({ ...group, efforts: [...group.efforts].sort((a, b) => effortRank(a.effort) - effortRank(b.effort) || a.effort.localeCompare(b.effort)) }))
+    .filter((group) => group.efforts.length > 1)
+}
+
+const joined = (items: readonly string[]): string => (items.length > 1 ? `${items.slice(0, -1).join(', ')} and ${items[items.length - 1]}` : items.join(''))
+
+/**
+ * What the numbers of one model at several efforts allow the report to say: the best pass rate, the cheapest cost per passed task, and whether the efforts
+ * are told apart on quality at all (some effort whose 95% interval lies wholly below the best one's). Nothing about which effort to pick: that is a decision.
+ */
+export function whatTheEffortsSay(efforts: readonly CandidateStats[]): string {
+  const attempted = efforts.filter((stat) => stat.attempts > 0)
+  if (attempted.length < 2) return 'Fewer than two of these efforts have an attempt, so there is nothing to set side by side.'
+  const sentences: string[] = []
+  if (new Set(attempted.map((stat) => stat.attempts)).size > 1)
+    sentences.push('The efforts did not attempt the same number of tasks, so their rates are not over the same sample: read them with care.')
+  const best = Math.max(...attempted.map((stat) => stat.passRate as number))
+  const top = attempted.filter((stat) => stat.passRate === best).map((stat) => stat.effort)
+  sentences.push(top.length === attempted.length ? `Every effort has the same pass rate, ${percent(best)}.` : `The best pass rate, ${percent(best)}, is that of ${joined(top)}.`)
+  const priced = attempted.filter((stat): stat is CandidateStats & { costPerPassed: Usd } => stat.costPerPassed !== null)
+  if (priced.length === 0) sentences.push('No effort passed a task, so none has a cost per passed task.')
+  else {
+    const cheapest = priced.reduce((least, stat) => (compare(stat.costPerPassed, least.costPerPassed) < 0 ? stat : least))
+    sentences.push(`The lowest cost per passed task is ${cheapest.effort}'s, ${display(cheapest.costPerPassed)}.`)
+  }
+  sentences.push(
+    separates([...attempted])
+      ? 'At least one effort lies wholly below the best one on its 95% interval: the sample tells these efforts apart on quality.'
+      : 'No effort lies wholly below the best one on its 95% interval: this sample does not tell the efforts apart on quality, and the cheapest one is only the cheapest.'
+  )
+  return sentences.join(' ')
+}
+
 /** One run in a line of the report: its id, the bench it comes from when the report merges several, how it ended and what it cost. */
 const describeRun = (record: LedgerRecord): string => {
   const outcome = record.status === 'graded' ? (record.grade?.passed ? 'graded as passed' : 'graded as failed') : record.status
@@ -479,6 +536,30 @@ export function buildReport(input: ReportInput): { markdown: string; proposals: 
       lines.push(
         `| ${candidate} | ${stat.attempts} | ${stat.passed} | ${percent(stat.passRate)} | ${stat.costPerPassed ? display(stat.costPerPassed) : 'no pass'} | ${seconds(stat.wallClockPerPassedMs)} |`
       )
+    }
+  }
+  // A model that ran at several efforts: its efforts side by side, over everything it attempted (the per-kind tables above hold each candidate by kind).
+  const models = effortsByModel(stats)
+  if (models.length > 0) {
+    lines.push(
+      '',
+      '## Efforts of one model, side by side',
+      '',
+      'Each table sets the efforts one model ran at against each other, from the lowest to the highest, on the tasks it attempted at each: the pass rate, what a passed task cost (the money of every measured run of the effort, failures included, over the tasks it passed) and the wall-clock time per passed task. Whether an effort is worth its price is for a person to say; the sentence under each table says only what its numbers support.'
+    )
+    for (const group of models) {
+      lines.push('', `### ${group.provider} / ${group.model}`, '')
+      lines.push(
+        '| Effort | Attempts | Passed | Pass rate (95% interval) | Cost per passed task | Per attempt | Wall-clock per passed | Median run |',
+        '| --- | ---: | ---: | --- | ---: | ---: | ---: | ---: |'
+      )
+      for (const stat of group.efforts) {
+        const interval = stat.interval ? ` (${percent(stat.interval[0])} to ${percent(stat.interval[1])})` : ''
+        lines.push(
+          `| ${stat.effort} | ${stat.attempts}${stat.cutOff ? ` (${stat.cutOff} cut off)` : ''} | ${stat.passed} | ${percent(stat.passRate)}${interval} | ${stat.costPerPassed ? display(stat.costPerPassed) : 'no pass'} | ${stat.costPerAttempt ? display(stat.costPerAttempt) : 'n/a'} | ${seconds(stat.wallClockPerPassedMs)} | ${seconds(stat.medianWallClockMs)} |`
+        )
+      }
+      lines.push('', whatTheEffortsSay(group.efforts))
     }
   }
   const tickets = [...new Set(records.map((record) => record.ticket))].sort((a, b) => a - b)
@@ -618,6 +699,20 @@ export function buildReport(input: ReportInput): { markdown: string; proposals: 
           `- **The corpus does not separate the candidates on quality.** On the ${measuredTasks} task(s) that were measured validly the pass rates are ${attempted.map((stat) => `${stat.candidate} ${percent(stat.passRate)}`).join(', ')}, and each one lies within the interval of the best. ${whatTheRatesSay(attempted)} It does not show that the cheapest one does hard work (a feature across many files, a design, a review, another codebase) as well as the dearest, and no proposal above says so.`
         ]
       : []
+  // What the kinds and the efforts of this report let it say: the default is the corpus of scoped edits and bug fixes with one effort per candidate, which measures neither build work nor effort.
+  const featureTasks = new Set(records.filter((record) => record.kind === 'multi-file-feature').map((record) => record.ticket)).size
+  const kindsLimit =
+    featureTasks === 0 && models.length === 0
+      ? '- **Two kinds, one effort per candidate.** The corpus has scoped edits and bug fixes of one project. **Build tasks (multi-file features, tests) are not measured, and neither is the effect of the effort setting**: each candidate runs at one effort. The report says nothing about planning, review, long features or other codebases, and nothing about which effort a model should use.'
+      : `- **${models.length > 0 ? 'Some candidates run at several efforts' : 'One effort per candidate'}, a few kinds of task of one project.** ${
+          featureTasks > 0
+            ? `Build tasks are measured by ${featureTasks} multi-file feature task(s) only, a handful, and tests are not measured`
+            : 'Build tasks (multi-file features, tests) are not measured'
+        }${
+          models.length > 0
+            ? `; the effect of the effort setting is measured only for ${joined(models.map((group) => group.model))}, on the tasks of this report`
+            : ', and neither is the effect of the effort setting: each candidate runs at one effort'
+        }. The report says nothing about planning, review, long features or other codebases, and nothing about which effort a model should use: it sets the numbers side by side and leaves the choice to a person.`
   lines.push(
     '',
     '## Limits',
@@ -626,7 +721,7 @@ export function buildReport(input: ReportInput): { markdown: string; proposals: 
     `- **Small sample.** The corpus holds ${tickets.length} task(s) in this run${setAside.length > 0 ? `, ${measuredTasks} of them measured validly` : ''}, with one trial per task and candidate (one cell per task and model). A cell is one draw of a model that does not answer the same way twice: differences of a few points are noise; the intervals above show how wide it is.`,
     '- **Tickets this repository fixed may be known to the models.** A model that has seen the fix scores above its real skill on them.',
     '- **Estimates, not bills.** `total_cost_usd` is computed by the client at list price. A subscription is not billed per token, and the estimate can drift from the price lists. A run whose reported cost does not match its tokens is counted at its cap.',
-    '- **Two kinds, one effort per candidate.** The corpus has scoped edits and bug fixes of one project. **Build tasks (multi-file features, tests) are not measured, and neither is the effect of the effort setting**: each candidate runs at one effort. The report says nothing about planning, review, long features or other codebases, and nothing about which effort a model should use.',
+    kindsLimit,
     '- **Cut-off runs count as failures.** A run that reached its deadline, its cost cap or its turn limit is a failed attempt with its cost; only an infrastructure error (a refused edit of a file the task needs included) or a run set aside is left out of the rates.',
     "- **A pass is a pass once its diff is read, and a fail counts against a model once its reason is read.** The report prints each pass with its diff, and each fail with the notes of its grading and its diff: read them before holding a fail against a model. A fail can be the corpus's: a stand-in of the tests that answers otherwise than the real tool, or an expectation or a limit the prompt never states, fails a correct solution (#920 failed a model that parsed the JSON the real `gh` prints, where the stand-in answered a bare word the prompt never mentioned; #914 failed one on a file the prompt never said was out of scope). That cell does not measure the model: the task's prompt is revised, the merge sets the run aside, and the cell is replayed.",
     '- **A proposal is not a decision.** It compares candidates inside this bench only, with the rule of the grid; a person weighs it against the grid before any change.',

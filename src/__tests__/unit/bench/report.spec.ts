@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 import { text, type Usd } from '../../../../tests/bench/money'
-import { buildProposals, buildReport, separates, statsOf, type GridSnapshot } from '../../../../tests/bench/report'
+import { buildProposals, buildReport, effortsByModel, separates, statsOf, whatTheEffortsSay, type GridSnapshot } from '../../../../tests/bench/report'
 import { candidateId, type LedgerRecord, type RunStatus, type TaskKind } from '../../../../tests/bench/types'
 import { getModelPriceCatalogue, newestListedOf } from '../../../harness/model-prices'
 import { isFamilyAlias } from '../../../harness/model-versions'
@@ -421,7 +421,7 @@ describe('the proposals of a bench', () => {
   // The grid moves (#1551 changes the edit tier next): this holds the relation between the grid and the proposals, not one value of the grid.
   it('reads the grid of the repository as it is: what an alias gives today is what the grid has, any other version is not', () => {
     const grid = JSON.parse(readFileSync(join(__dirname, '../../../harness/routing-grid.json'), 'utf8')) as GridSnapshot
-    for (const kind of ['bug-fix', 'scoped-edit'] as const) {
+    for (const kind of ['bug-fix', 'scoped-edit', 'multi-file-feature'] as const) {
       const tier = grid.kinds[kind].tier
       const entry = grid.tiers[tier]['claude-code']
       const proposalOf = (model: string, effort = entry.effort) => buildProposals('bench-1', [record({ ticket: 1, kind, model, effort })], grid).proposals[0]
@@ -724,5 +724,117 @@ describe('a bench whose runs were not all measurements', () => {
     expect(markdown).toContain('## To replay')
     expect(markdown).toContain(replay)
     expect(build([record({ ticket: 1, model: 'opus' })]).markdown).not.toContain('## To replay')
+  })
+})
+
+// The hard tasks (feature/934-hard-tasks) are run at several efforts of one model, to see whether an effort earns its price: the report sets them side by side.
+describe('one model at several efforts, side by side', () => {
+  /** One model at one effort on tasks 1..total: it passes the first `passes` of them, each run costing `cost` and taking a minute. */
+  const atEffort = (model: string, effort: string, passes: number, total: number, cost: string, kind: TaskKind = 'bug-fix'): LedgerRecord[] =>
+    Array.from({ length: total }, (_, index) => record({ ticket: index + 1, kind, model, effort, cost, passed: index < passes }))
+  const build = (rows: LedgerRecord[], grid: GridSnapshot | null = GRID) => buildReport({ benchId: 'bench-1', records: rows, budgetUsd: '40', spentUsd: '1', stoppedReason: null, grid })
+  const statsOfAll = (rows: LedgerRecord[]) => [...new Set(rows.map((row) => row.candidate.id))].map((candidate) => statsOf(candidate, rows))
+  const opus = (): LedgerRecord[] => [...atEffort('opus', 'high', 4, 4, '0.50'), ...atEffort('opus', 'low', 1, 4, '0.20'), ...atEffort('opus', 'medium', 3, 4, '0.30')]
+
+  it('groups the efforts of a model from the lowest to the highest, whatever the order they ran in, and leaves a model that ran at one effort out', () => {
+    const groups = effortsByModel(statsOfAll([...opus(), ...atEffort('haiku', 'high', 4, 4, '0.01')]))
+
+    expect(groups.map((group) => `${group.provider}/${group.model}`)).toEqual(['claude-code/opus'])
+    expect(groups[0].efforts.map((stat) => stat.effort)).toEqual(['low', 'medium', 'high'])
+  })
+
+  it('puts an effort it does not know after the known ones', () => {
+    const rows = [...atEffort('opus', 'max', 4, 4, '0.9'), ...atEffort('opus', 'turbo', 4, 4, '0.9'), ...atEffort('opus', 'low', 4, 4, '0.1')]
+
+    expect(effortsByModel(statsOfAll(rows))[0].efforts.map((stat) => stat.effort)).toEqual(['low', 'max', 'turbo'])
+  })
+
+  it('prints the rate, the cost per passed task and the time per passed task of each effort, in one table per model', () => {
+    const { markdown } = build([...opus(), ...atEffort('haiku', 'high', 4, 4, '0.01')])
+
+    expect(markdown).toContain('## Efforts of one model, side by side')
+    expect(markdown).toContain('### claude-code / opus')
+    // a model that ran at one effort has nothing to be set against
+    expect(markdown).not.toContain('### claude-code / haiku')
+    const table = markdown
+      .split('### claude-code / opus')[1]
+      .split('\n## ')[0]
+      .split('\n')
+      .filter((line) => line.startsWith('| '))
+    expect(table[0]).toContain('| Effort | Attempts | Passed | Pass rate (95% interval) | Cost per passed task | Per attempt | Wall-clock per passed | Median run |')
+    expect(
+      table.slice(2).map((line) =>
+        line
+          .split('|')
+          .slice(1, 8)
+          .map((cell) => cell.trim())
+      )
+    ).toEqual([
+      ['low', '4', '1', '25% (5% to 70%)', '$0.80', '$0.20', '240 s'],
+      ['medium', '4', '3', '75% (30% to 95%)', '$0.40', '$0.30', '80 s'],
+      ['high', '4', '4', '100% (51% to 100%)', '$0.50', '$0.50', '60 s']
+    ])
+  })
+
+  it('says only what the numbers support: the best rate, the lowest cost per passed task, and that these four tasks do not tell the efforts apart', () => {
+    const { markdown } = build(opus())
+
+    expect(markdown).toContain("The best pass rate, 100%, is that of high. The lowest cost per passed task is medium's, $0.40.")
+    expect(markdown).toContain('No effort lies wholly below the best one on its 95% interval: this sample does not tell the efforts apart on quality, and the cheapest one is only the cheapest.')
+  })
+
+  it('says when the efforts are told apart, and when every effort has the same rate', () => {
+    const apart = [...atEffort('opus', 'low', 0, 8, '0.20'), ...atEffort('opus', 'high', 8, 8, '0.50')]
+    const stats = ['low', 'high'].map((effort) => statsOf(id('opus', effort), apart))
+    expect(whatTheEffortsSay(stats)).toContain('At least one effort lies wholly below the best one on its 95% interval')
+    expect(whatTheEffortsSay(stats)).toContain('The best pass rate, 100%, is that of high.')
+
+    const same = [...atEffort('opus', 'low', 4, 4, '0.10'), ...atEffort('opus', 'high', 4, 4, '0.30')]
+    expect(whatTheEffortsSay(['low', 'high'].map((effort) => statsOf(id('opus', effort), same)))).toContain('Every effort has the same pass rate, 100%.')
+  })
+
+  it('says when no effort passed a task, and when the efforts did not attempt as many tasks', () => {
+    const none = [...atEffort('opus', 'low', 0, 3, '0.10'), ...atEffort('opus', 'high', 0, 3, '0.30')]
+    expect(whatTheEffortsSay(['low', 'high'].map((effort) => statsOf(id('opus', effort), none)))).toContain('No effort passed a task, so none has a cost per passed task.')
+
+    const uneven = [...atEffort('opus', 'low', 2, 2, '0.10'), ...atEffort('opus', 'high', 3, 3, '0.30')]
+    expect(whatTheEffortsSay(['low', 'high'].map((effort) => statsOf(id('opus', effort), uneven)))).toContain('did not attempt the same number of tasks')
+    expect(whatTheEffortsSay([statsOf(id('opus', 'low'), uneven)])).toContain('nothing to set side by side')
+  })
+
+  it('has no such section when no model ran at more than one effort', () => {
+    const { markdown } = build([...atEffort('opus', 'high', 3, 3, '0.4'), ...atEffort('haiku', 'high', 2, 3, '0.01')])
+
+    expect(markdown).not.toContain('Efforts of one model')
+    // the limit of the corpus stays as it was: no effort effect is measured
+    expect(markdown).toContain('**Two kinds, one effort per candidate.**')
+    expect(markdown).toContain('neither is the effect of the effort setting')
+  })
+
+  it('does not call the effect of the effort unmeasured once a model ran at several, nor build work unmeasured once there is a multi-file feature', () => {
+    const rows = [...atEffort('opus', 'low', 1, 2, '0.20', 'multi-file-feature'), ...atEffort('opus', 'high', 2, 2, '0.50', 'multi-file-feature')]
+    const { markdown } = build(rows, {
+      ...GRID,
+      tiers: { ...GRID.tiers, build: { 'claude-code': { model: 'claude-sonnet-5-6', effort: 'xhigh' } } },
+      kinds: { ...GRID.kinds, 'multi-file-feature': { tier: 'build' } }
+    })
+
+    expect(markdown).not.toContain('**Two kinds, one effort per candidate.**')
+    expect(markdown).toContain('Some candidates run at several efforts')
+    expect(markdown).toContain('Build tasks are measured by 2 multi-file feature task(s) only')
+    expect(markdown).toContain('the effect of the effort setting is measured only for opus')
+    expect(markdown).toContain('### multi-file-feature')
+  })
+
+  it('proposes for the multi-file-feature kind with the build tier of the grid as what the grid has', () => {
+    const grid: GridSnapshot = {
+      ...GRID,
+      tiers: { ...GRID.tiers, build: { 'claude-code': { model: 'claude-sonnet-5-6', effort: 'xhigh' } } },
+      kinds: { ...GRID.kinds, 'multi-file-feature': { tier: 'build' } }
+    }
+    const { proposals } = buildProposals('bench-1', atEffort('opus', 'high', 2, 2, '0.50', 'multi-file-feature'), grid)
+
+    expect(proposals).toHaveLength(1)
+    expect(proposals[0]).toMatchObject({ kind: 'multi-file-feature', current: { tier: 'build', model: 'claude-sonnet-5-6', effort: 'xhigh' } })
   })
 })

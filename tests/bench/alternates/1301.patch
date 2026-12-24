@@ -1,0 +1,145 @@
+diff --git a/src/commands/new.options.ts b/src/commands/new.options.ts
+index 23c3d56b..299d1895 100644
+--- a/src/commands/new.options.ts
++++ b/src/commands/new.options.ts
+@@ -1,6 +1,6 @@
+ import { Command } from 'commander'
+ import { DEFAULT_OUTPUT_LANGUAGE } from '../language'
+-import { getAgentIds, isHarnessAgent } from '../harness/agent-registry'
++import { didYouMean, getAgentIds, isHarnessAgent } from '../harness/agent-registry'
+ import { assertGitBranchName } from '../run'
+ import { findTool, ToolCategory, toolsByCategory } from '../tools/catalogue'
+ import { Answers, DbCredentials, HarnessAgent, S3Credentials } from '../types'
+@@ -395,7 +395,7 @@ export function parseAgentsOption(value: string): HarnessAgent[] {
+   if (agents.length === 0) throw new Error('The --agents option requires at least one registered coding-agent profile.')
+   const unsupported = agents.filter((agent) => !isHarnessAgent(agent))
+   if (unsupported.length > 0) {
+-    throw new Error(`Unknown coding agent '${unsupported[0]}'. Supported profiles: ${getAgentIds().join(', ')}. Model names and providers are separate.`)
++    throw new Error(`Unknown coding agent '${unsupported[0]}'.${didYouMean(unsupported[0])} Supported profiles: ${getAgentIds().join(', ')}. Model names and providers are separate.`)
+   }
+   return agents as HarnessAgent[]
+ }
+diff --git a/src/harness/agent-adoption.ts b/src/harness/agent-adoption.ts
+index c1acf56d..9678838c 100644
+--- a/src/harness/agent-adoption.ts
++++ b/src/harness/agent-adoption.ts
+@@ -4,7 +4,7 @@ import { join, resolve } from 'path'
+ 
+ import { inspectInstructionSource, AgentInstructionPlan } from './agent-instructions'
+ import { enableAgents, replaceAgents, AgentSupportResult, AgentSelectionMode } from './agent-support'
+-import { agentsWith, getAgentIds, getAgentProfile, isHarnessAgent } from './agent-registry'
++import { agentsWith, getAgentIds, getAgentProfile, isHarnessAgent, refusedNamesSentence } from './agent-registry'
+ import type { HarnessAgent } from '../types'
+ 
+ export interface AgentAdoptionPlan {
+@@ -72,7 +72,10 @@ async function buildAdoptionPlan(params: AdoptionParams, capture?: (plan: AgentI
+   const root = resolve(params.targetPath)
+   const rootStat = await lstat(root)
+   if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) throw new Error('Adoption requires a regular project directory.')
+-  if (!params.agents.length || params.agents.some((agent) => !isHarnessAgent(agent))) throw new Error(`Choose coding agents from the registered tool profiles: ${getAgentIds().join(', ')}.`)
++  if (!params.agents.length || params.agents.some((agent) => !isHarnessAgent(agent))) {
++    const refused = refusedNamesSentence(params.agents)
++    throw new Error(`${refused ? `${refused} ` : ''}Choose coding agents from the registered tool profiles: ${getAgentIds().join(', ')}.`)
++  }
+   if (params.scope !== undefined && !['local', 'shared'].includes(params.scope)) throw new Error('Agent scope must be local (default) or shared.')
+   if (params.mode !== undefined && !['add', 'replace'].includes(params.mode)) throw new Error('Agent selection mode must be add (default) or replace.')
+   const requestedAgents = getAgentIds().filter((agent) => params.agents.includes(agent))
+diff --git a/src/harness/agent-registry.ts b/src/harness/agent-registry.ts
+index 787dc34a..c74e44c5 100644
+--- a/src/harness/agent-registry.ts
++++ b/src/harness/agent-registry.ts
+@@ -277,8 +277,49 @@ export function isHarnessAgent(value: unknown): value is HarnessAgent {
+   return typeof value === 'string' && Object.prototype.hasOwnProperty.call(profiles, value)
+ }
+ 
++/** A name reduced to the lower-case letters and digits it is made of: `Kimi Code`, `kimi-code` and `kimi_code` read the same. */
++const letters = (value: string): string => value.toLowerCase().replace(/[^a-z0-9]/g, '')
++
++/** Whether two reduced names are the same or one letter apart (one inserted, left out or replaced): the edit distance, bounded by one. */
++function oneLetterApart(a: string, b: string): boolean {
++  if (Math.abs(a.length - b.length) > 1) return false
++  let previous = Array.from({ length: b.length + 1 }, (_, column) => column)
++  for (let row = 1; row <= a.length; row++) {
++    const current = [row]
++    for (let column = 1; column <= b.length; column++) {
++      current[column] = Math.min(previous[column] + 1, current[column - 1] + 1, previous[column - 1] + (a[row - 1] === b[column - 1] ? 0 : 1))
++    }
++    previous = current
++  }
++  return previous[b.length] <= 1
++}
++
++/**
++ * The registered agent a refused name most likely meant: it spells the id or the display name of one apart from case and punctuation, or with a
++ * single typo. Only ever a hint (FR-MAH-021): the name stays refused, and a name that is registered, not a string or too short to say anything has none.
++ */
++export function closeAgentId(name: unknown): HarnessAgent | undefined {
++  if (typeof name !== 'string' || isHarnessAgent(name)) return undefined
++  const wanted = letters(name)
++  if (wanted.length < 4) return undefined
++  return getAgentIds().find((id) => [id, profiles[id].displayName].some((label) => oneLetterApart(wanted, letters(label))))
++}
++
++/** ` Did you mean kimi?` for a refused name that is close to a registered agent, and nothing for any other. */
++export const didYouMean = (name: unknown): string => {
++  const id = closeAgentId(name)
++  return id ? ` Did you mean ${id}?` : ''
++}
++
++/** One sentence per refused name of a request, each once and in the order given, each with its hint: empty when every name is registered. */
++export function refusedNamesSentence(requested: unknown): string {
++  const refused = new Set<string>()
++  for (const name of Array.isArray(requested) ? requested : [requested]) if (typeof name === 'string' && !isHarnessAgent(name)) refused.add(name)
++  return [...refused].map((name) => `'${name}' is not a registered coding agent.${didYouMean(name)}`).join(' ')
++}
++
+ export function getAgentProfile(id: string): AgentProfile {
+-  if (!isHarnessAgent(id)) throw new Error(`Unknown coding agent '${id}'. Supported profiles: ${getAgentIds().join(', ')}. Model names and providers are separate.`)
++  if (!isHarnessAgent(id)) throw new Error(`Unknown coding agent '${id}'.${didYouMean(id)} Supported profiles: ${getAgentIds().join(', ')}. Model names and providers are separate.`)
+   const profile = profiles[id]
+   return {
+     ...profile,
+diff --git a/src/harness/agent-support.ts b/src/harness/agent-support.ts
+index 1b1f9dd0..4016d253 100644
+--- a/src/harness/agent-support.ts
++++ b/src/harness/agent-support.ts
+@@ -20,7 +20,7 @@ import {
+ } from './agent-instructions'
+ import { inspectGitAgentScope, configureLocalAgentExcludes, removeLocalAgentExcludes, NotGitRepositoryError, GitAgentScope } from './git-agent-scope'
+ import { safeWriteAgentFile } from './agent-file-writer'
+-import { getAgentIds, isHarnessAgent, getSharedAgentEntrypoints } from './agent-registry'
++import { getAgentIds, isHarnessAgent, getSharedAgentEntrypoints, refusedNamesSentence } from './agent-registry'
+ import {
+   clearLocalDelegation,
+   DELEGATION_SCOPES,
+@@ -95,7 +95,10 @@ const isObject = (value: unknown): value is Record<string, unknown> => typeof va
+ 
+ function validateAgents(agents: unknown): asserts agents is HarnessAgent[] {
+   if (!Array.isArray(agents) || agents.length === 0 || agents.some((agent) => !isHarnessAgent(agent))) {
+-    throw new Error(`Choose coding agents from the registered tool profiles: ${AGENTS.join(', ')}. Use sf agents catalog for profiles. Model/provider names are not tool identifiers.`)
++    const refused = refusedNamesSentence(agents)
++    throw new Error(
++      `${refused ? `${refused} ` : ''}Choose coding agents from the registered tool profiles: ${AGENTS.join(', ')}. Use sf agents catalog for profiles. Model/provider names are not tool identifiers.`
++    )
+   }
+ }
+ 
+diff --git a/src/harness/routing-grid.ts b/src/harness/routing-grid.ts
+index 9cbff5e3..ede7daf5 100644
+--- a/src/harness/routing-grid.ts
++++ b/src/harness/routing-grid.ts
+@@ -1,4 +1,4 @@
+-import { agentsWith, capabilityLimitation, findAgentProfile, getAgentProfile, hasCapability, type RoutingProvider } from './agent-registry'
++import { agentsWith, capabilityLimitation, didYouMean, findAgentProfile, getAgentProfile, hasCapability, type RoutingProvider } from './agent-registry'
+ import { adjustConfigIssues, type RoutingAdjustConfig } from './routing-adjust-config'
+ import gridData from './routing-grid.json'
+ import { createExecutionCandidateId } from '../execution/catalogue'
+@@ -292,7 +292,7 @@ const routedAgents = (): string => `Routed coding agents: ${ROUTING_PROVIDERS.jo
+  */
+ export function routingUnavailableReason(id: string): string {
+   const profile = findAgentProfile(id)
+-  if (!profile) return `'${id}' is not a registered coding agent.`
++  if (!profile) return `'${id}' is not a registered coding agent.${didYouMean(id)}`
+   return `${id} (${profile.displayName}) cannot be routed: ${capabilityLimitation(id, 'routing') ?? 'its profile declares no routing.'}`
+ }
+ 

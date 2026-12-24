@@ -1,0 +1,53 @@
+{
+  "ticket": 1445,
+  "title": "a patch of an srs:update ticket is not safe to apply twice: a position names another entry once an entry before it is removed",
+  "kind": "bug-fix",
+  "preFix": "6777c99f6d3ac5aa49959ec00970b50cd3a25116",
+  "fix": "ffd7ace73bb0ff36876c12ba3245b1c653b4e30c",
+  "issue": "A patch of an `srs:update` ticket changes the acceptance criteria of a functional requirement through `mergeList` (`src/srs/update-fr.ts`). When a write stops midway, the failure hint promises that applying the same patch again finishes it. That promise does not hold.\n\nA criterion addressed by its position names another entry once an entry before it is removed. A patch that replaces `AC-4` and removes `b` from `[a, b, c, d, e]` gives `[a, c, D2, e]` on the first run, and on the second run `AC-4` is `e`: the entry that moved there is rewritten. A replacement by text cannot be repeated either: the old text is gone, so the second run is refused with `is not in the list`.\n\nThe same family has smaller faults. A criterion that is replaced is recorded under the id it had before the patch, though the list that results from the patch numbers it differently. A replacement that opens with another label than the entry it replaces makes it another criterion, and what the patch records about it names the wrong one. An entry removed twice, by its text and then by its label, or an entry added twice, is treated as two changes. And `ticketRefsOf` (`src/builders/srs/templates/pages/epic.tpl.ts`) reads every `(#N)` of a \"What changed\" line, also the ones the text quotes, so it takes the number of a ticket the line only mentions for the ticket that made the change.\n\nExpected: the patch can be applied again and then changes nothing, or it is refused before anything is written, with a message that says what to do.",
+  "pinned": [
+    "entry 4 is replaced by its position while an entry before it is removed",
+    "applying it again would replace another entry",
+    "entry 3 is replaced by its position",
+    "acceptance criteria: \"d\" is already replaced by \"D2\", so it is left as it is",
+    "acceptance criteria: \"b\" is not in the list, so nothing was removed",
+    "replacement of AC-2 opens with the label AC-5",
+    "replacement of AC-2 opens with the label AC-7"
+  ],
+  "notes": [
+    "A replacement of `mergeList` addresses an entry by `match` (its text), by `id` (`AC-<n>`: the label the entry carries, or, for an entry that carries no label, its position) or by `index` (its position). An entry is addressed by its position when it is addressed by `index`, or by an `id` while the entry carries no label. When such an entry is replaced and, in the same change, an entry before it is removed (by its text or by its label), the change is refused with a `RefusedChange` before anything is merged: `<label>: entry <n> is replaced by its position while an entry before it is removed, so its position changes with the patch and applying it again would replace another entry. Replace it by its text (\"match\"), or in a patch of its own`, where `<n>` is its 1-based position in the list before the patch (for `[a, b, c, d, e]`, `AC-4` replaced and `b` removed: `acceptance criteria: entry 4 is replaced by its position while an entry before it is removed, ...`). The removal may name its entry by label too: in `[AC1: a, b, c]`, replacing `AC-3` (the entry `c`, which carries no label) while `AC-1` is removed gives `entry 3 is replaced by its position ...`. Not refused: an entry addressed by its `match` or by the label it carries (`AC-3` of `[AC1: a, AC2: b, AC3: c]` while `AC-1` is removed gives `[AC2: b, AC3: C2]`), and a removal that comes after the replaced entry.",
+    "A replacement by `match` whose `match` is no longer in the list is not an error when the list already holds the replacement: the entry is left as it is, nothing is recorded for it, and `mergeList` adds the warning `<label>: \"<match>\" is already replaced by \"<text>\", so it is left as it is`. The list holds the replacement when an entry reads exactly as the new text, or, for an entry that carries a label, as the label followed by the new text (a replacement that does not open with a label keeps the label of the entry it replaces). So the patch `{ replace: [{ match: 'd', text: 'D2' }], remove: ['b'] }` on `[a, b, c, d, e]` gives `[a, c, D2, e]`, and applied again to that result gives the same list, no edit, and the warnings `acceptance criteria: \"d\" is already replaced by \"D2\", so it is left as it is` then `acceptance criteria: \"b\" is not in the list, so nothing was removed` (the warnings of the replacements come before those of the removals). A `match` that is neither in the list nor already replaced is refused with `is not in the list`, as before.",
+    "The edits that `mergeList` returns for the acceptance criteria (the fourth parameter, `byId`, is true) name each criterion as the list reads after the patch for a replaced one, in the order replaced, removed, added: for `[a, b, c]`, `c` replaced by `C2` (by `match`) and `a` removed, the list is `[b, C2]` and the edits are `{ id: 'AC-2', kind: 'replaced' }` then `{ id: 'AC-1', kind: 'removed', was: 'a' }`; a removed criterion keeps the id it had before the patch, with `was` its text without the label. When the acceptance criteria are addressed by id (`byId` true), a replacement whose own text opens with a label (`AC<n>:`) that is not the label of the entry it replaces is refused: `<label>: the replacement of <id> opens with the label <its label>, which would make it another criterion; drop the label, or keep <id>` (`AC-2` replaced by `AC5: b2` gives `... the replacement of AC-2 opens with the label AC-5 ...`, also when the entry carries no label: `AC-2` of `[one, two]` replaced by `AC7: two` gives `... the replacement of AC-2 opens with the label AC-7 ...`). The same label as the entry's is fine (`AC2: b2` for `AC2: b`). A list that is not addressed by id (`byId` false) has no label to confuse: `{ index: 1, text: 'AC5: a2' }` gives `['AC5: a2']`.",
+    "An entry that the patch removes more than once is removed once, whether it is named twice by its text, twice by its label, or by its text and then by its label (`remove: ['AC1: x', { id: 'AC-1' }, { id: 'AC-1' }]` on `[AC1: x, AC2: y]` gives `[AC2: y]` and the single edit `{ id: 'AC-1', kind: 'removed', was: 'x' }`), and `remove: ['a', 'a']` on `[a, b]` gives `[b]`. An `add` entry that the list already holds (after the replacements and removals) is not appended again and is not recorded as added, and an entry named twice in `add` is appended once: `{ add: ['one', 'two', 'two'] }` on `[one]` gives `[one, two]` and the edit `{ id: 'AC-2', kind: 'added' }`; `{ add: ['one', 'two'] }` on `[one, two]` records no edit.",
+    "`ticketRefsOf(line)` returns the ticket numbers of the `(#N)` marks that end the line, in order, and nothing else: `Amends FR-1 (#12) (#2964)` gives `['12', '2964']`, `Replaces the rule of (#44) with a limit (#2964)` gives `['2964']`, `Reworked the (#44) rule` and `Amends FR-1 (#44) wording` give `[]`, and a bare `see #77` is no mark."
+  ],
+  "tests": [
+    {
+      "project": "unit",
+      "file": "src/__tests__/unit/srs/update-fr.spec.ts",
+      "minExecuted": 73
+    },
+    {
+      "project": "unit",
+      "file": "src/__tests__/unit/srs/templates/epic.tpl.spec.ts",
+      "minExecuted": 31
+    }
+  ],
+  "fixFiles": ["src/__tests__/unit/srs/update-fr.spec.ts", "src/__tests__/unit/srs/templates/epic.tpl.spec.ts"],
+  "inScope": ["src/srs/**", "src/builders/srs/**"],
+  "needed": ["src/builders/srs/acceptance-criteria.ts", "src/builders/srs/templates/pages/epic.tpl.ts", "src/srs/change-lines.ts", "src/srs/update-fr.ts"],
+  "mirrors": [],
+  "verification": {
+    "date": "2026-12-24",
+    "node": "v22.15.0",
+    "sandboxed": true,
+    "before": {
+      "executed": 104,
+      "failed": 10
+    },
+    "after": {
+      "executed": 104,
+      "failed": 0
+    }
+  }
+}

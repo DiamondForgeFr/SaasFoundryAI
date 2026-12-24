@@ -1,0 +1,55 @@
+{
+  "ticket": 1301,
+  "title": "a refused coding-agent name that is close to a registered id gets a hint, in every command that refuses it",
+  "kind": "multi-file-feature",
+  "preFix": "7c2573daf762e206c3e27694bb39223bbd6e7d27",
+  "fix": "19f1dc6ac903947993b1666f11f366c200e5b0a6",
+  "issue": "A Kimi Code session ran `sf agents route --provider kimi-code` and was refused with no hint of the registered id `kimi`. The refusal is right: an agent is only ever its registered id, never an alias and never an inference from a look-alike name. But it should help the developer. When the name that was refused is close to a registered agent, every command that refuses an unregistered agent name adds `Did you mean kimi?`. A name with no close match gets no hint. The name stays refused: it is never read as the id it resembles.\n\nA name is refused in several places today: `sf agents route --provider`, `sf agents enable` and `sf agents replace`, the agents a manifest declares (`sf agents list` reads them), the adoption of agents in an existing project, `sf new --agents` and the lookup of a profile. The refusals of enable, replace, the manifest and the adoption do not even name the name they refused.",
+  "pinned": [
+    "'kimi-code' is not a registered coding agent. Did you mean kimi? Choose coding agents",
+    " is not a registered coding agent. Did you mean kimi? Choose coding agents from the registered tool profiles: claude-code, codex, kimi,",
+    " is not a registered coding agent. Choose coding agents",
+    " is not a registered coding agent. Did you mean kimi? Routed coding agents: claude-code, codex, kimi.",
+    " is not a registered coding agent. Routed coding agents: claude-code, codex, kimi."
+  ],
+  "notes": [
+    "A name is close to a registered agent when, once both are reduced to their lower-case letters and digits, they are equal or differ by exactly one letter inserted, left out or replaced. The name is compared with the id of each agent and with its display name (`kimi` is shown as `Kimi Code`), so `kimi-code`, `Kimi`, `kimi_code` and `KIMI CODE` are all close to `kimi`, `claudecode` to `claude-code` and `codx` to `codex`. Two edits are not close: `kimi-k3`, `moonshot`, `k3`, `gpt-5` and `claude-code-kimi` get no hint. A reduced name shorter than four characters is close to nothing. When several agents are close, the first in registry order is named. An id that is registered is never refused, so it never gets a hint.",
+    "`sf agents enable`, `sf agents replace`, a manifest that declares an unregistered agent (`sf agents list`) and the adoption of agents in an existing project start their refusal with one sentence per unregistered name, then the refusal they already had, after one space and unchanged: `'kimi-code' is not a registered coding agent. Did you mean kimi? Choose coding agents from the registered tool profiles: claude-code, codex, kimi, ...` and, for a name with no close match, `'moonshot' is not a registered coding agent. Choose coding agents from the registered tool profiles: ...`. Several unregistered names give one sentence each, in the order given and a name given twice once, separated by a space. A refusal that has no unregistered name to say (an empty list, a value that is not a string) keeps its message with no sentence in front. Nothing is written when an agent is refused.",
+    "`sf agents route --provider kimi-code` (`parseRoutingProvider`) says `'kimi-code' is not a registered coding agent. Did you mean kimi? Routed coding agents: claude-code, codex, kimi.`; a name with no close match gets the sentence it has today, `'moonshot' is not a registered coding agent. Routed coding agents: claude-code, codex, kimi.` The name is still no agent: `findAgentProfile('kimi-code')` stays undefined and `hasCapability('kimi-code', 'routing')` stays false.",
+    "`sf new --agents kimi-code` and the lookup of a profile refuse with `Unknown coding agent 'kimi-code'. Did you mean kimi? Supported profiles: ...`: the hint goes between the first sentence and `Supported profiles`."
+  ],
+  "tests": [
+    {
+      "project": "unit",
+      "file": "src/__tests__/unit/harness/agent-adoption.spec.ts",
+      "minExecuted": 21
+    },
+    {
+      "project": "unit",
+      "file": "src/__tests__/unit/harness/agent-support.spec.ts",
+      "minExecuted": 40
+    },
+    {
+      "project": "unit",
+      "file": "src/__tests__/unit/harness/provider-capabilities.spec.ts",
+      "minExecuted": 38
+    }
+  ],
+  "fixFiles": ["src/__tests__/unit/harness/agent-adoption.spec.ts", "src/__tests__/unit/harness/agent-support.spec.ts", "src/__tests__/unit/harness/provider-capabilities.spec.ts"],
+  "inScope": ["src/harness/**", "src/commands/**"],
+  "needed": ["src/commands/new.options.ts", "src/harness/agent-adoption.ts", "src/harness/agent-registry.ts", "src/harness/agent-support.ts", "src/harness/routing-grid.ts"],
+  "mirrors": [],
+  "verification": {
+    "date": "2026-12-24",
+    "node": "v22.15.0",
+    "sandboxed": true,
+    "before": {
+      "executed": 99,
+      "failed": 12
+    },
+    "after": {
+      "executed": 99,
+      "failed": 0
+    }
+  }
+}

@@ -21,7 +21,7 @@ import { buildReport, type GridSnapshot } from './report'
 import { planRuns, runBench, type BenchPlan } from './runner'
 import { describeSelfTest, selfTest } from './sandbox'
 import type { Candidate } from './types'
-import { verifyTask } from './verify'
+import { alternatePatchOf, verifyAlternate, verifyTask } from './verify'
 
 /**
  * `npm run bench -- <command>`: the replay bench of #934, a maintainer tool that is never shipped.
@@ -29,6 +29,7 @@ import { verifyTask } from './verify'
  *   list                      the corpus
  *   selftest                  free: proves the OS sandbox of the grading (a canary it must not read, a write it must refuse...)
  *   verify [--tasks 890,903]  free: the graded tests fail before each fix and pass after it, inside the grading sandbox
+ *   verify --alternates       also grades the second solution of a task (tests/bench/alternates/<ticket>.patch), as a model's run is graded
  *   init-report [--shell ...] starts the real host once and ends it at its session report, before any request ($0.01 in the ledger)
  *   plan   <run flags>        free: preflight, sandbox self-test, leak scan, the runs in order and what they can cost; no model is called
  *   run    <run flags>        spends the subscription: runs the plan, writes the ledger, the report and the proposals
@@ -63,7 +64,7 @@ export interface CliIo {
 }
 
 const FLAGS_WITH_VALUE = ['--candidates', '--tasks', '--budget', '--run-cap', '--reserve', '--max-turns', '--timeout-min', '--auth', '--shell', '--claude', '--out', '--provider']
-const BOOLEAN_FLAGS = ['--no-deps', '--write']
+const BOOLEAN_FLAGS = ['--no-deps', '--write', '--alternates']
 
 interface Parsed {
   command: string
@@ -367,6 +368,17 @@ export async function main(argv: string[], io: CliIo = { out: console.log, err: 
               const path = join(TASKS_DIRECTORY, `${task.ticket}.json`)
               await writeFile(path, `${JSON.stringify({ ...task, verification: result.verification }, null, 2)}\n`, 'utf8')
             }
+            // The second solution of a task, when there is one on file: graded as a run is, and not the reference fix again.
+            const patch = parsed.switches.has('--alternates') ? alternatePatchOf(task.ticket) : null
+            if (patch) {
+              io.out(`#${task.ticket}: second solution ${basename(patch)}`)
+              const alternate = await verifyAlternate(REPOSITORY_ROOT, task, patch, { log: io.out })
+              if (alternate.ok) io.out(`#${task.ticket}: second solution passes (changed: ${alternate.changedFiles.join(', ')})`)
+              else {
+                failed += 1
+                io.err(`#${task.ticket}: the second solution is NOT sound\n  - ${alternate.problems.join('\n  - ')}`)
+              }
+            } else if (parsed.switches.has('--alternates')) io.out(`#${task.ticket}: no second solution on file`)
           } else {
             failed += 1
             io.err(`#${task.ticket}: NOT verified\n  - ${result.problems.join('\n  - ')}`)
