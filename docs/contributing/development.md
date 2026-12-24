@@ -288,6 +288,7 @@ The trusted publisher entry stays bound to `publish-stable.yml`, so one workflow
 - [`AGENTS.md`](https://github.com/DiamondForgeFr/SaasFoundryAI/blob/develop/AGENTS.md) — the agents' session prompt; mirrors most of this page in operational form
 - [Workflow skill](/skills/core-skills) — full reference for the workflow CLI and status transitions
 - [Module system](/guide/module-system) — user-facing view (what modules are and how to add them to a project)
+- [Model replay bench](/contributing/model-bench) — the maintainer tool that measures models on real fixed tickets of this repository (`npm run bench`)
 - [Architecture: modules](https://github.com/DiamondForgeFr/SaasFoundryAI/blob/develop/.claude/docs/architecture-modules.md) — internal reference for adding new modules
 - [Architecture: skills](https://github.com/DiamondForgeFr/SaasFoundryAI/blob/develop/.claude/docs/architecture-skills.md) — internal reference for adding new skills, and the writing standard for
   agent-facing documents

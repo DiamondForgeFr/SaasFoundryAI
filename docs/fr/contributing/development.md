@@ -320,6 +320,7 @@ et propose le nouveau à côté d'un listener modifié, sous le nom `pr-review-s
 - [`AGENTS.md`](https://github.com/DiamondForgeFr/SaasFoundryAI/blob/develop/AGENTS.md)
 - [Compétences principales](/fr/skills/core-skills)
 - [Système de modules](/fr/guide/module-system)
+- [Banc de rejeu des modèles](/fr/contributing/model-bench) : l'outil de mainteneur qui mesure les modèles sur de vrais tickets corrigés de ce dépôt (`npm run bench`)
 - [Architecture des modules](https://github.com/DiamondForgeFr/SaasFoundryAI/blob/develop/.claude/docs/architecture-modules.md)
 - [Architecture des compétences](https://github.com/DiamondForgeFr/SaasFoundryAI/blob/develop/.claude/docs/architecture-skills.md) et standard d'écriture des documents destinés aux agents
 - [Framework de migration](https://github.com/DiamondForgeFr/SaasFoundryAI/blob/develop/.claude/docs/migration-framework.md)
