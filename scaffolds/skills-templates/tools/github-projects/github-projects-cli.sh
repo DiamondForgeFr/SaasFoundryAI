@@ -2145,6 +2145,179 @@ cmd_edit_ticket() {
 }
 
 # ───────────────────────────────────────────────────────────────────────────
+# Commands: find-tickets, close-duplicate — the capability "find-or-create" (#1523)
+#   find-tickets (--contains <text> [--since <ISO-8601 UTC>] | --ticket <n>)
+#   close-duplicate <ticket> --of <ticket> [--comment <text>]
+# `sf security ticket` files one ticket per shared blocker: it looks for the ticket that already lists an advisory
+# (a marker line in its body) before it creates one, and closes the one it created if a concurrent run created an
+# earlier one. Both read the list of issues itself (REST, newest first, never the search index, which lags behind a
+# creation by seconds and would let two runs each see nothing).
+# ───────────────────────────────────────────────────────────────────────────
+
+# The tickets of a repository as the contract reads them, one JSON object per ticket, never a pull request.
+FIND_TICKETS_JQ='
+  [ .[] | select((has("pull_request") | not))
+    | { number: .number,
+        state: ((.state // "") | ascii_downcase),
+        stateReason: (if ((.state_reason // "") == "") then null else (.state_reason | ascii_downcase) end),
+        title: (.title // ""),
+        body: (.body // ""),
+        authorAssociation: (if ((.author_association // "") == "") then null else .author_association end),
+        createdAt: .created_at,
+        updatedAt: .updated_at } ]'
+
+# One page of issues holds at most 100; the walk stops after this many pages (4000 issues) and says it did not reach the end.
+FIND_TICKETS_MAX_PAGES=40
+
+cmd_find_tickets() {
+  local usage="Usage: $0 find-tickets (--contains <text> [--since <YYYY-MM-DDTHH:MM:SSZ>] | --ticket <number>)"
+  local needle="" since="" ticket="" has_needle=0
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --contains)
+        [ "$#" -ge 2 ] || { echo "$usage" >&2; exit 1; }
+        needle=$2
+        has_needle=1
+        shift 2
+        ;;
+      --since)
+        [ "$#" -ge 2 ] || { echo "$usage" >&2; exit 1; }
+        since=$2
+        shift 2
+        ;;
+      --ticket)
+        [ "$#" -ge 2 ] || { echo "$usage" >&2; exit 1; }
+        ticket=$2
+        shift 2
+        ;;
+      *)
+        echo "$usage" >&2
+        exit 1
+        ;;
+    esac
+  done
+  if [ "$has_needle" -eq 1 ] && [ -n "$ticket" ]; then
+    echo "$usage" >&2
+    exit 1
+  fi
+  if [ "$has_needle" -eq 0 ] && [ -z "$ticket" ]; then
+    echo "$usage" >&2
+    exit 1
+  fi
+  if [ -n "$ticket" ] && { [[ ! "$ticket" =~ ^[1-9][0-9]{0,8}$ ]] || [ -n "$since" ]; }; then
+    echo "$usage" >&2
+    exit 1
+  fi
+  if [ "$has_needle" -eq 1 ] && { [ -z "$needle" ] || [ "${#needle}" -gt 200 ]; }; then
+    echo -e "${ERR_RED}Error: --contains needs a text of 1 to 200 characters${ERR_NC}" >&2
+    exit 1
+  fi
+  if [ -n "$since" ] && [[ ! "$since" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]]; then
+    echo -e "${ERR_RED}Error: --since needs a UTC time as YYYY-MM-DDTHH:MM:SSZ${ERR_NC}" >&2
+    exit 1
+  fi
+
+  local repo
+  repo=$(get_repo_owner_name)
+  if [ -z "$repo" ]; then
+    echo -e "${ERR_RED}Error: could not resolve the repository (gh repo view failed)${ERR_NC}" >&2
+    exit 1
+  fi
+
+  if [ -n "$ticket" ]; then
+    # One ticket, read fresh. A pull request is no ticket and a missing number is no ticket: both answer an empty list.
+    local one one_err
+    one_err=$(mktemp)
+    if ! one=$(gh api "repos/${repo}/issues/${ticket}" 2>"$one_err"); then
+      if grep -q "HTTP 404" "$one_err"; then
+        rm -f "$one_err"
+        echo '{"complete":true,"tickets":[]}'
+        return 0
+      fi
+      rm -f "$one_err"
+      echo -e "${ERR_RED}Error: could not read #${ticket}${ERR_NC}" >&2
+      exit 1
+    fi
+    rm -f "$one_err"
+    echo "[$one]" | jq -c "{complete: true, tickets: (${FIND_TICKETS_JQ})}" || {
+      echo -e "${ERR_RED}Error: invalid issue response for #${ticket}${ERR_NC}" >&2
+      exit 1
+    }
+    return 0
+  fi
+
+  local query="state=all&sort=created&direction=desc&per_page=100"
+  [ -n "$since" ] && query="${query}&since=${since}"
+  local found="[]" page=1 complete=false page_json count kept
+  while [ "$page" -le "$FIND_TICKETS_MAX_PAGES" ]; do
+    page_json=$(gh api "repos/${repo}/issues?${query}&page=${page}") || {
+      echo -e "${ERR_RED}Error: could not list the issues of ${repo} (page ${page})${ERR_NC}" >&2
+      exit 1
+    }
+    count=$(echo "$page_json" | jq 'length') || count=""
+    if [[ ! "$count" =~ ^[0-9]+$ ]]; then
+      echo -e "${ERR_RED}Error: invalid issue list response (page ${page})${ERR_NC}" >&2
+      exit 1
+    fi
+    kept=$(echo "$page_json" | jq -c --arg needle "$needle" "${FIND_TICKETS_JQ} | map(select(.body | contains(\$needle)))") || {
+      echo -e "${ERR_RED}Error: invalid issue list response (page ${page})${ERR_NC}" >&2
+      exit 1
+    }
+    found=$(jq -cn --argjson a "$found" --argjson b "$kept" '$a + $b')
+    if [ "$count" -lt 100 ]; then
+      complete=true
+      break
+    fi
+    page=$((page + 1))
+  done
+  jq -cn --argjson complete "$complete" --argjson tickets "$found" '{complete: $complete, tickets: $tickets}'
+}
+
+cmd_close_duplicate() {
+  local usage="Usage: $0 close-duplicate <ticket> --of <ticket> [--comment <text>]"
+  if [ "$#" -lt 3 ]; then
+    echo "$usage" >&2
+    exit 1
+  fi
+  local ticket=$1 of="" comment="" has_comment=0
+  shift
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --of)
+        [ "$#" -ge 2 ] || { echo "$usage" >&2; exit 1; }
+        of=$2
+        shift 2
+        ;;
+      --comment)
+        [ "$#" -ge 2 ] || { echo "$usage" >&2; exit 1; }
+        comment=$2
+        has_comment=1
+        shift 2
+        ;;
+      *)
+        echo "$usage" >&2
+        exit 1
+        ;;
+    esac
+  done
+  if [[ ! "$ticket" =~ ^[1-9][0-9]{0,8}$ ]] || [[ ! "$of" =~ ^[1-9][0-9]{0,8}$ ]] || [ "$ticket" = "$of" ]; then
+    echo "$usage" >&2
+    exit 1
+  fi
+  if [ "$has_comment" -eq 1 ] && { [ -z "$comment" ] || [ "${#comment}" -gt 2000 ]; }; then
+    echo -e "${ERR_RED}Error: --comment needs a text of 1 to 2000 characters${ERR_NC}" >&2
+    exit 1
+  fi
+  local args=(issue close "$ticket" --duplicate-of "$of")
+  [ "$has_comment" -eq 1 ] && args+=(--comment "$comment")
+  gh "${args[@]}" >/dev/null || {
+    echo -e "${ERR_RED}Error: could not close #${ticket} as a duplicate of #${of}${ERR_NC}" >&2
+    exit 1
+  }
+  echo -e "${GREEN}✓ #${ticket} closed as a duplicate of #${of}${NC}"
+}
+
+# ───────────────────────────────────────────────────────────────────────────
 # Commands: create-pr, ready-pr, draft-pr, local-ci-gate — forwarding shims (#1513)
 # ───────────────────────────────────────────────────────────────────────────
 
@@ -3034,7 +3207,8 @@ cmd_capabilities() {
     "ui": ["set-ui", "clear-ui", "record-ui-validation", "get-ui-validation"],
     "label": ["ensure-label"],
     "issue-types": ["ensure-issue-types", "assign-type", "delete-issue-type"],
-    "pull-request": ["create-pr", "ready-pr", "draft-pr", "local-ci-gate"]
+    "pull-request": ["create-pr", "ready-pr", "draft-pr", "local-ci-gate"],
+    "find-or-create": ["find-tickets", "close-duplicate"]
   }
 }
 JSON
@@ -3093,6 +3267,11 @@ print_usage() {
   echo "                                           (labels, board status, comments with their author association)"
   echo "  edit-ticket <ticket> [--title <t>] [--body-file <f|->]"
   echo "                                           Rewrite the title and/or the body of an issue; nothing else of it changes"
+  echo "  find-tickets (--contains <text> [--since <ISO-8601 UTC>] | --ticket <n>)"
+  echo "                                           The tickets whose body holds the text, as JSON {complete, tickets[]} (REST, never a pull request,"
+  echo "                                           with the author association of each); --ticket reads one ticket fresh (find-or-create)"
+  echo "  close-duplicate <ticket> --of <ticket> [--comment <text>]"
+  echo "                                           Close a ticket as a duplicate of another, with a comment (find-or-create)"
   echo "  The four pull request commands below moved to the workflow skill (sf-workflow/github-pr-cli.sh, #1513): here they only forward to it,"
   echo "  for one release. Use workflow-cli.sh, which routes to it."
   echo "  create-pr <ticket> [--draft] [--head <branch>] [--base <branch>]"
@@ -3147,6 +3326,8 @@ case "$COMMAND" in
   get-issue-type)     cmd_get_issue_type "$@" ;;
   get-ticket)         cmd_get_ticket "$@" ;;
   edit-ticket)        cmd_edit_ticket "$@" ;;
+  find-tickets)       cmd_find_tickets "$@" ;;
+  close-duplicate)    cmd_close_duplicate "$@" ;;
   create-pr)          cmd_create_pr "$@" ;;
   ready-pr)           cmd_ready_pr "$@" ;;
   draft-pr)           cmd_draft_pr "$@" ;;
@@ -3165,7 +3346,7 @@ case "$COMMAND" in
     ;;
   *)
     echo -e "${RED}Error: Unknown command '${COMMAND}'${NC}"
-    echo "Available: help, capabilities, create-ticket, create-subtask, create-epic, comment, status, update-status, add-to-project, set-complexity, get-complexity, get-labels, ensure-label, set-ui, clear-ui, record-ui-validation, get-ui-validation, list-incomplete-children, inspect-srs-tickets, link-subtask, unlink-subtask, get-parent, get-issue-type, get-ticket, edit-ticket, create-pr, ready-pr, draft-pr, local-ci-gate, list, cache-clear, ensure-issue-types, assign-type, delete-issue-type, milestone"
+    echo "Available: help, capabilities, create-ticket, create-subtask, create-epic, comment, status, update-status, add-to-project, set-complexity, get-complexity, get-labels, ensure-label, set-ui, clear-ui, record-ui-validation, get-ui-validation, list-incomplete-children, inspect-srs-tickets, link-subtask, unlink-subtask, get-parent, get-issue-type, get-ticket, edit-ticket, find-tickets, close-duplicate, create-pr, ready-pr, draft-pr, local-ci-gate, list, cache-clear, ensure-issue-types, assign-type, delete-issue-type, milestone"
     exit 1
     ;;
 esac

@@ -1,0 +1,370 @@
+import { copyFileSync, mkdirSync, readFileSync } from 'node:fs'
+import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
+
+import { Command } from 'commander'
+
+import { registerSecurityCommands } from '../../../commands/security'
+import { securityTicketCommand, type SecurityTicketDeps, type SecurityTicketOptions } from '../../../commands/security-ticket'
+import { advisoriesOf } from '../../../security/blocker/ticket/body'
+import { TICKET_EXIT_CODES, TICKET_OUTCOMES } from '../../../security/blocker/ticket/contract'
+import { harnessScanDeclaration } from '../../../security/scan-declaration'
+import { blockedReport, finding, REPOSITORY, scenario } from '../../helpers/blocker-forge'
+import { memoryBoard, type MemoryBoard } from '../../helpers/memory-ticket-board'
+
+// #1523 — `sf security ticket`: the command around the decisions. It classifies the check in this process, files a shared blocker once, prints the versioned answer (JSON) or
+// the same answer for a person, and exits 0 for an answer, 2 when a rule or the ticket tool says no, 1 when the command cannot be used or a call failed. No real ticket is
+// read, created, edited or closed here: the ticket tool is in memory, and the one spec that runs the project's scripts runs them in a folder of its own.
+
+const CHECK = 'Dependency security / Dependency security'
+
+describe('sf security ticket, the command (#1523)', () => {
+  let root: string
+  let originalCwd: string
+  let logSpy: jest.SpyInstance
+  let errorSpy: jest.SpyInstance
+  let stdoutSpy: jest.SpyInstance
+  let stdout: string
+
+  const manifest = (extra: object = {}) =>
+    writeFile(join(root, '.saasfoundry.json'), `${JSON.stringify({ version: '1.5.0', projectName: 'acme', structure: 'cli', generatedAt: '2026-12-07T00:00:00Z', ...extra }, null, 2)}\n`)
+  const scanned = () => manifest({ security: { scan: harnessScanDeclaration() }, workflow: { tool: 'github-projects' } })
+  const output = () => logSpy.mock.calls.flat().join('\n')
+
+  beforeEach(async () => {
+    root = await realpath(await mkdtemp(join(tmpdir(), 'sf-security-ticket-')))
+    originalCwd = process.cwd()
+    process.chdir(root)
+    process.exitCode = undefined
+    stdout = ''
+    logSpy = jest.spyOn(console, 'log').mockImplementation(() => {})
+    errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {})
+    stdoutSpy = jest.spyOn(process.stdout, 'write').mockImplementation(((chunk: string) => {
+      stdout += chunk
+      return true
+    }) as never)
+  })
+  afterEach(async () => {
+    process.exitCode = undefined
+    logSpy.mockRestore()
+    errorSpy.mockRestore()
+    stdoutSpy.mockRestore()
+    process.chdir(originalCwd)
+    await rm(root, { recursive: true, force: true })
+  })
+
+  const run = async (options: SecurityTicketOptions, extra: { forge?: ReturnType<typeof scenario>; board?: MemoryBoard; deps?: SecurityTicketDeps } = {}) => {
+    const forge = extra.forge ?? scenario()
+    const board = extra.board ?? memoryBoard()
+    let time = Date.parse('2026-12-23T12:00:00Z')
+    await securityTicketCommand(options, {
+      gh: forge.gh,
+      repository: async () => REPOSITORY,
+      board,
+      milestone: async () => 'v1.6.0',
+      sleep: async (ms) => {
+        time += ms
+      },
+      now: () => time,
+      ...extra.deps
+    })
+    return { forge, board }
+  }
+
+  describe('the answer (AC-7)', () => {
+    it('creates the ticket of a shared blocker and prints its number and that it was created, as versioned JSON, exit 0', async () => {
+      await scanned()
+      const { board } = await run({ pr: '12', check: CHECK, json: true })
+      const answer = JSON.parse(stdout)
+      expect(answer).toMatchObject({
+        securityTicketVersion: 1,
+        pullRequest: 12,
+        outcome: 'created',
+        ticket: 1,
+        milestone: 'v1.6.0',
+        verdict: 'shared',
+        dryRun: false,
+        added: { advisories: ['GHSA-aaaa-bbbb-cccc'], pullRequest: true }
+      })
+      expect(stdout.endsWith('\n')).toBe(true)
+      expect(process.exitCode).toBe(0)
+      expect(logSpy).not.toHaveBeenCalled()
+      expect(board.creations).toHaveLength(1)
+      expect(advisoriesOf(board.creations[0].body)).toEqual(['GHSA-aaaa-bbbb-cccc'])
+    })
+
+    it('says it reused the ticket the second time, and creates no other', async () => {
+      await scanned()
+      const board = memoryBoard()
+      await run({ pr: '12', check: CHECK, json: true }, { board })
+      stdout = ''
+      await run({ pr: '12', check: CHECK, json: true }, { board })
+      expect(JSON.parse(stdout)).toMatchObject({ outcome: 'reused', ticket: 1, added: { advisories: [], pullRequest: false } })
+      expect(board.creations).toHaveLength(1)
+      expect(process.exitCode).toBe(0)
+    })
+
+    it('says the ticket, and whether it was created or reused, for a person', async () => {
+      await scanned()
+      await run({ pr: '12', check: CHECK })
+      expect(output()).toContain('Check "Dependency security / Dependency security" of pull request #12: created the ticket of the shared blocker')
+      expect(output()).toContain('ticket: #1, milestone v1.6.0')
+      expect(output()).toContain('added: advisories GHSA-aaaa-bbbb-cccc; pull request #12')
+      expect(output()).toContain('GHSA-aaaa-bbbb-cccc  lodash@4.17.20 (.; fixed in 4.17.21; shipped-runtime)')
+      expect(stdout).toBe('')
+    })
+
+    it('keeps the keys of the answer in the order of the contract', async () => {
+      await scanned()
+      await run({ pr: '12', check: CHECK, json: true })
+      expect(Object.keys(JSON.parse(stdout))).toEqual([
+        'securityTicketVersion',
+        'pullRequest',
+        'check',
+        'dryRun',
+        'outcome',
+        'reason',
+        'message',
+        'verdict',
+        'ticket',
+        'milestone',
+        'added',
+        'linked',
+        'duplicate',
+        'others',
+        'ignored',
+        'advisories',
+        'missing',
+        'warnings'
+      ])
+    })
+
+    it('prints no character a terminal acts on, whatever the check was called', async () => {
+      await scanned()
+      await run({ pr: '12', check: 'Evil\u001b]0;x\u0007\u001b[2J\u202e' })
+      expect(output()).not.toMatch(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u202a-\u202e]/)
+      expect(output()).toContain('Evil?')
+    })
+  })
+
+  describe('it classifies the check itself, and files only a shared blocker', () => {
+    it('asks nothing of the ticket tool for a check that is not the declared scan, and exits 0', async () => {
+      await scanned()
+      const { board } = await run({ pr: '12', check: 'Lint', json: true })
+      expect(JSON.parse(stdout)).toMatchObject({ outcome: 'not-shared', reason: 'check-not-declared', verdict: 'not-scan', ticket: null })
+      expect(board.calls).toEqual([])
+      expect(process.exitCode).toBe(0)
+    })
+
+    it("asks nothing of the ticket tool for the pull request's own defect", async () => {
+      await scanned()
+      const { board } = await run({ pr: '12', check: CHECK, json: true }, { forge: scenario({ files: ['package-lock.json'] }) })
+      expect(JSON.parse(stdout)).toMatchObject({ outcome: 'not-shared', verdict: 'own', reason: 'own' })
+      expect(board.calls).toEqual([])
+    })
+
+    it('asks nothing of the ticket tool for a scan it could not classify, and says to go on as for an ordinary red check', async () => {
+      await scanned()
+      const { board } = await run({ pr: '12', check: CHECK, json: true }, { forge: scenario({ artifacts: [] }) })
+      expect(JSON.parse(stdout)).toMatchObject({ outcome: 'not-shared', verdict: 'not-classified', reason: 'no-report' })
+      expect(JSON.parse(stdout).message).toContain('ordinary red check')
+      expect(board.calls).toEqual([])
+    })
+
+    it('files the shared advisories of a split verdict, and not the pull request own', async () => {
+      await scanned()
+      const report = blockedReport([finding({ id: 'GHSA-web', location: 'web' }), finding({ id: 'GHSA-api', location: 'api' })])
+      const { board } = await run({ pr: '12', check: CHECK, json: true }, { forge: scenario({ report, files: ['web/package-lock.json'] }) })
+      expect(JSON.parse(stdout)).toMatchObject({ outcome: 'created', verdict: 'split' })
+      expect(advisoriesOf(board.creations[0].body)).toEqual(['GHSA-api'])
+    })
+
+    it('says nothing is filed, and writes nothing, in a project that declares no scan', async () => {
+      await manifest({ workflow: { tool: 'github-projects' } })
+      const { board, forge } = await run({ pr: '12', check: CHECK, json: true })
+      expect(JSON.parse(stdout)).toMatchObject({ outcome: 'not-shared', reason: 'no-scan-declared' })
+      expect(board.calls).toEqual([])
+      expect(forge.calls).toEqual([])
+    })
+  })
+
+  describe('--dry-run', () => {
+    it('says what it would do and writes nothing', async () => {
+      await scanned()
+      const { board } = await run({ pr: '12', check: CHECK, json: true, dryRun: true })
+      expect(JSON.parse(stdout)).toMatchObject({ outcome: 'would-create', dryRun: true, ticket: null, milestone: 'v1.6.0' })
+      expect(board.creations).toEqual([])
+      expect(process.exitCode).toBe(0)
+    })
+
+    it('says, for a person, that it would create, and does not say it did', async () => {
+      await scanned()
+      await run({ pr: '12', check: CHECK, dryRun: true })
+      expect(output()).toContain('would create the ticket of the shared blocker')
+      expect(output()).toContain('would add: advisories GHSA-aaaa-bbbb-cccc; pull request #12')
+      expect(output()).not.toContain('created the ticket')
+    })
+  })
+
+  describe('the exit code says whether it could', () => {
+    it('exits 2, creates nothing and lists the advisories when the ticket tool lacks the capability (AC-6)', async () => {
+      await scanned()
+      const board = memoryBoard({ capabilities: { ok: false, reason: 'missing-capability', missing: ['find-tickets', 'close-duplicate'] } })
+      await run({ pr: '12', check: CHECK, json: true }, { board })
+      expect(JSON.parse(stdout)).toMatchObject({
+        outcome: 'unsupported',
+        reason: 'missing-capability',
+        missing: ['find-tickets', 'close-duplicate'],
+        advisories: [{ id: 'GHSA-aaaa-bbbb-cccc', package: 'lodash', version: '4.17.20', fixedVersion: '4.17.21' }],
+        ticket: null
+      })
+      expect(process.exitCode).toBe(2)
+      expect(board.creations).toEqual([])
+    })
+
+    it('says which commands the tool lacks, for a person', async () => {
+      await scanned()
+      const board = memoryBoard({ capabilities: { ok: false, reason: 'missing-capability', missing: ['find-tickets'] } })
+      await run({ pr: '12', check: CHECK }, { board })
+      expect(output()).toContain('the ticket tool cannot file it: nothing was created (missing-capability)')
+      expect(output()).toContain('the ticket tool lacks: find-tickets')
+      expect(output()).toContain('GHSA-aaaa-bbbb-cccc')
+      expect(process.exitCode).toBe(2)
+    })
+
+    it('exits 2 when the search did not reach the end of the list', async () => {
+      await scanned()
+      await run({ pr: '12', check: CHECK, json: true }, { board: memoryBoard({ incomplete: true }) })
+      expect(JSON.parse(stdout)).toMatchObject({ outcome: 'refused', reason: 'search-incomplete' })
+      expect(process.exitCode).toBe(2)
+    })
+
+    it('exits 1 when a call to the ticket tool failed', async () => {
+      await scanned()
+      await run({ pr: '12', check: CHECK, json: true }, { board: memoryBoard({ fail: { find: true } }) })
+      expect(JSON.parse(stdout)).toMatchObject({ outcome: 'failed', reason: 'search-failed' })
+      expect(process.exitCode).toBe(1)
+    })
+
+    it('has one exit code per outcome, and every outcome has one', () => {
+      expect(Object.keys(TICKET_EXIT_CODES).sort()).toEqual([...TICKET_OUTCOMES].sort())
+      expect(TICKET_EXIT_CODES).toMatchObject({ created: 0, reused: 0, 'would-create': 0, 'would-reuse': 0, 'not-shared': 0, unsupported: 2, refused: 2, failed: 1 })
+    })
+  })
+
+  describe('a command that cannot be used exits 1, and asks nothing', () => {
+    it.each(['', 'abc', '0', '-1', '1.5', '12 13', '9999999999', '1e3', '0x10'])('refuses --pr %j', async (pr) => {
+      await scanned()
+      const { board, forge } = await run({ pr, check: CHECK, json: true })
+      expect(JSON.parse(stdout).error).toContain('--pr takes the number of a pull request')
+      expect(process.exitCode).toBe(1)
+      expect(board.calls).toEqual([])
+      expect(forge.calls).toEqual([])
+    })
+
+    it('says which version of the answer it belongs to when --json fails', async () => {
+      await scanned()
+      await run({ pr: 'abc', check: CHECK, json: true })
+      expect(JSON.parse(stdout)).toEqual({ securityTicketVersion: 1, error: expect.stringContaining('--pr takes the number of a pull request') })
+      expect(process.exitCode).toBe(1)
+    })
+
+    it.each([
+      ['a blank check', { pr: '12', check: '  ', json: true }],
+      ['a check of more than 500 characters', { pr: '12', check: 'x'.repeat(501), json: true }],
+      ['no check', { pr: '12', json: true }],
+      ['no pull request', { check: CHECK, json: true }]
+    ])('refuses %s', async (_label, options) => {
+      await scanned()
+      const { board } = await run(options)
+      expect(JSON.parse(stdout)).toEqual({ securityTicketVersion: 1, error: expect.any(String) })
+      expect(process.exitCode).toBe(1)
+      expect(board.calls).toEqual([])
+    })
+
+    it('says so, for a person, on the error stream', async () => {
+      await scanned()
+      await run({ pr: 'abc', check: CHECK })
+      expect(errorSpy.mock.calls.flat().join('\n')).toContain('--pr takes the number of a pull request')
+      expect(process.exitCode).toBe(1)
+    })
+
+    it('refuses a folder with no manifest', async () => {
+      const { board } = await run({ pr: '12', check: CHECK, json: true })
+      expect(JSON.parse(stdout).error).toContain('.saasfoundry.json')
+      expect(process.exitCode).toBe(1)
+      expect(board.calls).toEqual([])
+    })
+  })
+
+  describe('the ticket tool of the project, when the command is given none (AC-6)', () => {
+    const install = (tool: string, template: string) => {
+      const target = join(root, '.claude', 'skills', `sf-tool-${tool}`, `${tool}-cli.sh`)
+      mkdirSync(dirname(target), { recursive: true })
+      copyFileSync(resolve(__dirname, '../../../..', 'scaffolds/skills-templates/tools', template), target)
+    }
+
+    it.each(['jira', 'linear', 'notion'])('creates nothing with %s, whose adapter declares no contract, lists the advisories and says why', async (tool) => {
+      await manifest({ security: { scan: harnessScanDeclaration() }, workflow: { tool } })
+      install(tool, `${tool}/${tool}-cli.sh`)
+      const forge = scenario()
+      await securityTicketCommand({ pr: '12', check: CHECK, json: true }, { gh: forge.gh, repository: async () => REPOSITORY })
+      expect(JSON.parse(stdout)).toMatchObject({ outcome: 'unsupported', reason: 'no-contract', ticket: null, advisories: [{ id: 'GHSA-aaaa-bbbb-cccc' }] })
+      expect(JSON.parse(stdout).missing).toEqual(expect.arrayContaining(['find-tickets', 'close-duplicate']))
+      expect(process.exitCode).toBe(2)
+    })
+
+    it('creates nothing in a project that has no ticket tool', async () => {
+      await manifest({ security: { scan: harnessScanDeclaration() }, workflow: { tool: 'none' } })
+      const forge = scenario()
+      await securityTicketCommand({ pr: '12', check: CHECK, json: true }, { gh: forge.gh, repository: async () => REPOSITORY })
+      expect(JSON.parse(stdout)).toMatchObject({ outcome: 'unsupported', reason: 'no-ticket-tool' })
+      expect(process.exitCode).toBe(2)
+    })
+
+    it('says the adapter is not installed when the project has none, without running anything', async () => {
+      await scanned()
+      const forge = scenario()
+      await securityTicketCommand({ pr: '12', check: CHECK, json: true }, { gh: forge.gh, repository: async () => REPOSITORY })
+      expect(JSON.parse(stdout)).toMatchObject({ outcome: 'unsupported', reason: 'adapter-not-installed' })
+      expect(process.exitCode).toBe(2)
+    })
+  })
+
+  describe('it is a command of sf security', () => {
+    const security = () => {
+      const program = new Command()
+      const group = program.command('security')
+      registerSecurityCommands(group)
+      return group.commands.find((command) => command.name() === 'ticket')
+    }
+
+    it('takes the pull request and the check, both required, and --dry-run and --json', () => {
+      const ticket = security()
+      expect(ticket).toBeDefined()
+      const options = ticket?.options.map((option) => [option.long, option.required, option.mandatory]) ?? []
+      expect(options).toEqual([
+        ['--pr', true, true],
+        ['--check', true, true],
+        ['--dry-run', false, false],
+        ['--json', false, false]
+      ])
+    })
+
+    it('says in its description what it writes, and what the exit codes mean', () => {
+      const description = security()?.description() ?? ''
+      expect(description).toContain('Writes tickets')
+      expect(description).toContain('exits 0')
+      expect(description).toContain('2')
+    })
+  })
+
+  it('names the manifest it reads, and never a path of this machine, in what it prints', async () => {
+    await scanned()
+    await run({ pr: '12', check: CHECK, json: true })
+    expect(stdout).not.toContain(root)
+    expect(stdout).not.toMatch(/https?:\/\//)
+    expect(readFileSync(join(root, '.saasfoundry.json'), 'utf8')).toContain('security')
+  })
+})

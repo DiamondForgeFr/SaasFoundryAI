@@ -31,7 +31,7 @@ guards were absent. The adapter now declares what it implements, and `workflow-c
 `<tool>-cli.sh capabilities [--json]` prints the declaration, locally (no `gh`, no network, no manifest): `{"contract": 1, "commands": [...], "optional": {"<capability>": [...]}}`. `contract` is the
 version of the declaration, `commands` the core (the commands a guard or a rule of `workflow-cli.sh` reads through: `status`, `update-status`, `get-labels`, `get-issue-type`, `get-parent`,
 `list-incomplete-children`), and `optional` every other command the adapter implements, grouped by capability (`ticket`, `complexity`, `hierarchy`, `srs`, `milestone`, `ui`, `label`, `issue-types`,
-`pull-request`). `workflow-cli.sh` reads it once per run:
+`pull-request`, `find-or-create`, which `sf security ticket` reads: `find-tickets` and `close-duplicate`, #1523). `workflow-cli.sh` reads it once per run:
 
 | What `workflow-cli.sh` finds                                                                                                                                                                                                          | Exit      | What it does                                                                                                                                                                                                                                                    |
 | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -140,6 +140,14 @@ reads it), exit `1`, and nothing is written.
 `sf ci events` (#1423) only reads the manifest and the journal of an executor in the Git directory of the clone. It exits `0` for any reading, a journal that is not there ("No executor has recorded
 anything here") or only partly readable included: that is a degradation and not an error. It exits `1` when it cannot be used as given: a `--machine` the project does not declare, a `--since` that is
 neither a day nor an instant with its zone, a `--limit` outside 1 to 500, or no Git checkout or no readable `.saasfoundry.json`. It never exits `2`: it asks nothing and refuses nothing on purpose.
+
+`sf security ticket` (#1523) files a shared blocker once, through the ticket tool, and it exits `0` for every answer it gives: a ticket `created` or `reused` (or that it `would-create` or
+`would-reuse` with `--dry-run`), and a check that is `not-shared`, whatever its reason. It exits `2` when it says no on purpose, and creates or changes nothing: `unsupported` (the project has no
+ticket tool, its adapter is not installed, declares no contract or one it cannot read, or does not declare the capability `find-or-create` or a ticket command the flow sends, and the answer names what
+is missing and lists the advisories to file by hand) and `refused` (the search of the tickets did not reach the end of the list, an advisory has an id that is not an advisory id, there are more
+advisories than a ticket holds, or the ticket to reuse is full). It exits `1` when it cannot be used (no `.saasfoundry.json`, a `--pr` that is not the number of a pull request, a `--check` that is
+empty or longer than 500 characters, with `{ "securityTicketVersion": 1, "error": "<what is wrong>" }` under `--json`) and when a call to the ticket tool failed (`failed`: the search, the creation, or
+a write), the answer then saying what was done before it. The remediation of a `2` is in the answer (`reason`, `missing`, `message`), never an escape hatch: the command applies none.
 
 ## Rules for new CLIs
 

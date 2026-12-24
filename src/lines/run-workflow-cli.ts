@@ -28,6 +28,8 @@ export interface RunOptions {
   timeoutMs: number
   /** What the call answers, for the message of an answer that is too large: "the milestone list". */
   what: string
+  /** What the script reads on its standard input (a ticket body, a comment); none by default, and then the input is closed. */
+  input?: string
 }
 
 /**
@@ -38,10 +40,15 @@ export function runWorkflowCli(script: string, args: string[], options: RunOptio
   return new Promise<Outcome>((resolve) => {
     let child: ReturnType<typeof spawn>
     try {
-      child = spawn('bash', [script, ...args], { cwd: options.cwd, env: options.env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] })
+      child = spawn('bash', [script, ...args], { cwd: options.cwd, env: options.env, detached: true, stdio: [options.input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'] })
     } catch (error) {
       resolve({ kind: 'error', message: error instanceof Error ? error.message : String(error) })
       return
+    }
+    if (options.input !== undefined) {
+      // a script that exits before it reads its input closes the pipe: that is its answer, not an error of ours
+      child.stdin?.on('error', () => undefined)
+      child.stdin?.end(options.input)
     }
     let stdout = ''
     let stderr = ''

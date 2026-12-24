@@ -1,0 +1,102 @@
+import chalk from 'chalk'
+
+import { readPushRepository } from '../ci/repo-context'
+import type { GithubRepository } from '../lines/protection'
+import { readLines } from '../lines/resolve'
+import { readManifestFileSafe } from '../manifest-file'
+import { classifyBlocker } from '../security/blocker/classify'
+import { ghApiIn, type GhApi } from '../security/blocker/forge'
+import { scriptBoard, type TicketBoard } from '../security/blocker/ticket/board'
+import { TICKET_EXIT_CODES, TICKET_VERSION, type TicketAnswer, type TicketFailure } from '../security/blocker/ticket/contract'
+import { describeTicketAnswer } from '../security/blocker/ticket/render'
+import { fileBlocker } from '../security/blocker/ticket/run'
+import { clean } from '../security/blocker/text'
+import type { SaaSFoundryManifest } from '../types'
+import { fileExists } from '../utils'
+
+const MANIFEST_FILE = '.saasfoundry.json'
+
+export interface SecurityTicketOptions {
+  /** The pull request, as the text of its number. */
+  pr?: string
+  /** The failing check, as the pull request shows it. */
+  check?: string
+  /** Say what would be created or changed, and write nothing. */
+  dryRun?: boolean
+  json?: boolean
+}
+
+/** What the command reads and writes outside the project: `gh`, the repository `origin` names, the ticket tool, the milestone, the clock. The specs stand in for all of them. */
+export interface SecurityTicketDeps {
+  gh?: GhApi
+  repository?: () => Promise<GithubRepository | null>
+  board?: TicketBoard
+  milestone?: () => Promise<string | null>
+  sleep?: (ms: number) => Promise<void>
+  now?: () => number
+}
+
+const wait = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
+
+/** The title of the milestone being prepared (the active milestone of the working line), or `null`: no line, no milestone, no answer from the forge. */
+async function workingMilestone(manifest: unknown): Promise<string | null> {
+  const read = await readLines({ projectRoot: process.cwd(), manifest, distances: false })
+  if (!read.ok) return null
+  const title = read.report.lines.find((line) => line.kind === 'working')?.milestone?.title
+  return title === undefined || title === '' ? null : clean(title, 100)
+}
+
+/**
+ * `sf security ticket` (#1523, FR-WORKFLOW-10): one ticket per shared blocker, found or created through the ticket tool. It runs `sf security classify`
+ * in this process (a verdict is never handed in), and for a shared blocker looks for the open ticket that already lists the advisories, adds to it what it
+ * lacks, or creates one bug in the milestone being prepared. See `security/blocker/ticket/run.ts` for the rules, and `contract.ts` for the answer.
+ *
+ * The exit code is `0` for an answer (created, reused, would-*, not a shared blocker), `2` when a rule or the ticket tool says no (a tool that lacks the
+ * capability, a search that did not reach the end, an advisory that is not one, too many advisories) and `1` when the command cannot be used (no manifest, a
+ * `--pr` or a `--check` that is not valid) or a call to the ticket tool failed (.claude/docs/exit-codes.md).
+ */
+export async function securityTicketCommand(options: SecurityTicketOptions = {}, deps: SecurityTicketDeps = {}): Promise<void> {
+  try {
+    if (options.pr === undefined || !/^[1-9]\d{0,8}$/.test(options.pr.trim())) throw new Error('--pr takes the number of a pull request, for example --pr 123.')
+    const check = options.check?.trim() ?? ''
+    if (check === '' || check.length > 500) throw new Error('--check takes the name of a check, as the pull request shows it, for example --check "Dependency security / Dependency security".')
+    if (!(await fileExists(MANIFEST_FILE))) throw new Error(`No ${MANIFEST_FILE} found in the current directory: run this from the root of a SaaSFoundryAI project.`)
+    const manifest = JSON.parse((await readManifestFileSafe(MANIFEST_FILE)).bytes.toString('utf8')) as SaaSFoundryManifest
+
+    const classified = await classifyBlocker(
+      { scan: manifest.security?.scan, repository: await (deps.repository ?? (() => readPushRepository(process.cwd())))(), pullRequest: Number(options.pr.trim()), check },
+      { gh: deps.gh ?? ghApiIn(process.cwd()) }
+    )
+    const answer = await fileBlocker(
+      { classified, dryRun: options.dryRun === true },
+      {
+        board: deps.board ?? scriptBoard({ projectRoot: process.cwd(), tool: manifest.workflow?.tool }),
+        milestone: deps.milestone ?? (() => workingMilestone(manifest)),
+        sleep: deps.sleep ?? wait,
+        now: deps.now ?? Date.now
+      }
+    )
+    print(answer, options.json)
+    process.exitCode = TICKET_EXIT_CODES[answer.outcome]
+  } catch (error) {
+    failTicket(error instanceof Error ? error.message : String(error), options.json)
+  }
+}
+
+function print(answer: TicketAnswer, json: boolean | undefined): void {
+  if (json) {
+    process.stdout.write(`${JSON.stringify(answer, null, 2)}\n`)
+    return
+  }
+  for (const line of describeTicketAnswer(answer)) console.log(line)
+}
+
+/** The command cannot be used: exit `1`. With `--json` the failure is a document too, and it says which version of the answer it belongs to; its text is cleaned like every other one. */
+function failTicket(message: string, json: boolean | undefined): void {
+  const text = clean(message, 400)
+  if (json) {
+    const failure: TicketFailure = { securityTicketVersion: TICKET_VERSION, error: text }
+    process.stdout.write(`${JSON.stringify(failure)}\n`)
+  } else console.error(chalk.red(`Error: ${text}`))
+  process.exitCode = 1
+}

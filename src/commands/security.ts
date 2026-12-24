@@ -21,6 +21,7 @@ import { collectDependencyScan } from '../status/collect'
 import { dependencyScanSummary } from '../status/render'
 import type { SaaSFoundryManifest } from '../types'
 import { fileExists } from '../utils'
+import { securityTicketCommand, type SecurityTicketOptions } from './security-ticket'
 
 const MANIFEST_FILE = '.saasfoundry.json'
 
@@ -434,4 +435,14 @@ export function registerSecurityCommands(security: Command): void {
     .requiredOption('--check <name>', 'The failing check, as the pull request shows it: "<workflow> / <job>", or the name of the job')
     .option('--json', 'Output the versioned answer as JSON (securityClassifyVersion)')
     .action((options: SecurityClassifyOptions) => securityClassifyCommand(options))
+  security
+    .command('ticket')
+    .description(
+      "File a shared blocker once: classify the failing check of a pull request and, for a shared blocker, add the advisories and the pull request to the open ticket that already lists them, or create one bug in the milestone being prepared. Writes tickets through the project's ticket tool; exits 0 with an answer, 2 when the tool cannot or a rule says no"
+    )
+    .requiredOption('--pr <number>', 'The pull request whose check failed')
+    .requiredOption('--check <name>', 'The failing check, as the pull request shows it: "<workflow> / <job>", or the name of the job')
+    .option('--dry-run', 'Say what would be created or changed, write nothing')
+    .option('--json', 'Output the versioned answer as JSON (securityTicketVersion)')
+    .action((options: SecurityTicketOptions) => securityTicketCommand(options))
 }
