@@ -5,8 +5,9 @@ import chalk from 'chalk'
 
 import { readCiResources } from '../../../ci/resources'
 import { usagePeriod } from '../../../ci/usage-core'
-import { buildUsageReport, PRE_JOB_STEP_NAME, usageLines, USAGE_REPORT_VERSION } from '../../../ci/usage-report'
+import { buildUsageReport, COMMITMENT_CHECK_STEP, COMMITMENT_GATE_JOB, COMMITMENT_HEAVY_JOBS, COMMITMENT_REFUSE_STEP, usageLines, USAGE_REPORT_VERSION } from '../../../ci/usage-report'
 import {
+  EXECUTOR_EVENT_ACTIONS,
   EXECUTOR_EVENT_TYPES,
   EXECUTOR_EVENT_VERSION,
   EXECUTOR_JOURNAL_FILE,
@@ -110,17 +111,32 @@ describe.each(PAGES)('sf ci report in $name', ({ file, heading, toDate, results,
     expect(text).toContain('**PARTIAL**')
   })
 
-  it('names the reader contracts: the step of the pre-job, its predicate, the journal, its file, its version and its types', () => {
+  // #1423: what the report reads of a refusal is what the shipped workflow gives, by the names the template writes (a spec of its own renders the workflow and pins them)
+  it('names the reader contracts: the commitment gate (its job, its two steps), the journal, its file, its version, its types and its actions', () => {
     const text = section().replace(/\s+/g, ' ')
-    expect(text).toContain(`\`${PRE_JOB_STEP_NAME}\``)
-    expect(text).toContain('`skippedByPreJob`')
+    expect(text).toContain(`\`${COMMITMENT_GATE_JOB}\``)
+    for (const job of COMMITMENT_HEAVY_JOBS) expect(text).toContain(`\`${job}\``)
+    expect(text).toContain(`\`${COMMITMENT_CHECK_STEP}\``)
+    expect(text).toContain(`\`${COMMITMENT_REFUSE_STEP}\``)
+    expect(text).not.toContain('sf-ci pre-job')
+    expect(text).not.toContain('skippedByPreJob')
     expect(text).toContain('src/ci/usage-report.ts')
     expect(text).toContain(`.git/saasfoundry/${EXECUTOR_JOURNAL_FILE}`)
     expect(text).toContain('`readExecutorJournal`')
     expect(text).toContain('src/ci/usage-read.ts')
+    expect(text).toContain('src/ci/executor-journal.ts')
     expect(text).toContain(`"v": ${EXECUTOR_EVENT_VERSION}`)
     for (const type of EXECUTOR_EVENT_TYPES) expect(text).toContain(`\`${type}\``)
+    for (const action of EXECUTOR_EVENT_ACTIONS) expect(text).toContain(`\`${action}\``)
     expect(text).toContain('FR-CIP-008')
+  })
+
+  it('says that a refusal of the commitment is no hour of CI and no failed test, and lists where it happened', () => {
+    const text = section().replace(/\s+/g, ' ')
+    expect(text).toContain('`stage`')
+    expect(text).toContain('`gate`')
+    expect(text).toContain('`job`')
+    expect(text).toContain('`sf ci events`')
   })
 
   it('says that what is not known is unavailable and never zero, and that an executor is a degradation when absent', () => {
@@ -170,10 +186,10 @@ describe('the two pages of sf ci report say the same', () => {
       return page
         .slice(from)
         .split('\n')
-        .filter((line) => /^\| `(v|at|machine|type|commitment|site|job`, `action)` /.test(line))
+        .filter((line) => /^\| `(v|at|machine|type|commitment|site|job|action|to|kind)` /.test(line))
         .map((line) => line.split('|')[1].trim())
     }
     expect(keys(read('docs/fr/cli/sf-ci.md'), "## Rapport d'usage")).toEqual(keys(read('docs/cli/sf-ci.md'), '## Usage report'))
-    expect(keys(read('docs/cli/sf-ci.md'), '## Usage report')).toEqual(['`v`', '`at`', '`machine`', '`type`', '`commitment`', '`site`', '`job`, `action`'])
+    expect(keys(read('docs/cli/sf-ci.md'), '## Usage report')).toEqual(['`v`', '`at`', '`machine`', '`type`', '`commitment`', '`site`', '`job`', '`action`', '`to`', '`kind`'])
   })
 })

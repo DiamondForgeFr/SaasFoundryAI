@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 
 import { CI_KINDS, CI_KIND_LABELS, DEFAULT_CI_PLACEMENT } from '../../../ci/placement'
-import { CI_COMMITMENT_KEYS, CI_GITHUB_PLANS, CI_MACHINE_KEYS, CI_MACHINE_LABEL_MAX_LENGTH, CI_PROTECT_KEYS, readCiResources } from '../../../ci/resources'
+import { CI_COMMITMENT_KEYS, CI_GITHUB_PLANS, CI_MACHINE_KEYS, CI_MACHINE_LABEL_MAX_LENGTH, CI_PROTECT_KEYS, CI_WHEN_BUSY, CI_WHEN_BUSY_DEFAULT, readCiResources } from '../../../ci/resources'
 
 // #1415 (FR-CIP-001) — the placement of the CI is documented where a person looks for it: the CLI page of `sf ci`, the manifest schema page (the one
 // the harness installs and the one the scaffold ships), the exit codes page and the migration playbook, in English and in French where the docs have
@@ -23,7 +23,8 @@ describe.each([
     mandatory: 'The manifest names a machine, it never locates or unlocks it.',
     shape: `at most ${CI_MACHINE_LABEL_MAX_LENGTH} letters and digits`,
     dayRule: ['**A window belongs to the day it opens.**', 'covers Friday from 20:00 and Saturday until 07:00'],
-    siteRule: ['The URL or host name of a site resolves to the machine, so it never enters the manifest', 'keyed by the same label']
+    siteRule: ['The URL or host name of a site resolves to the machine, so it never enters the manifest', 'keyed by the same label'],
+    whenBusyRule: ['**Only an executor reads it**', 'refuses `--when-busy` for such a machine (exit `1`)', 'to the next resource that `kinds[].allowed`']
   },
   {
     name: 'the French CLI page of sf ci',
@@ -34,9 +35,10 @@ describe.each([
     mandatory: 'Le manifeste nomme une machine, il ne la localise ni ne la déverrouille jamais.',
     shape: `au plus ${CI_MACHINE_LABEL_MAX_LENGTH} lettres et chiffres`,
     dayRule: ["**Une fenêtre appartient au jour où elle s'ouvre.**", "couvre le vendredi à partir de 20:00 et le samedi jusqu'à 07:00"],
-    siteRule: ["L'URL ou le nom d'hôte d'un site mène à la machine : il n'entre donc jamais dans le manifeste", 'indexé par le même label']
+    siteRule: ["L'URL ou le nom d'hôte d'un site mène à la machine : il n'entre donc jamais dans le manifeste", 'indexé par le même label'],
+    whenBusyRule: ['**Seul un exécuteur la lit**', 'refuse `--when-busy` pour une telle machine (sortie `1`)', 'à la ressource suivante que `kinds[].allowed`']
   }
-])('$name', ({ file, headings, refusal, hook, mandatory, shape, dayRule, siteRule }) => {
+])('$name', ({ file, headings, refusal, hook, mandatory, shape, dayRule, siteRule, whenBusyRule }) => {
   const page = read(file)
   const text = flat(file)
 
@@ -88,7 +90,15 @@ describe.each([
   it('says what each key of a commitment is, that a window belongs to the day it opens, and that the address of a protected site never enters the manifest', () => {
     for (const key of [...CI_COMMITMENT_KEYS, ...CI_PROTECT_KEYS]) expect(page).toContain(`\`${key}\``)
     for (const sentence of [...dayRule, ...siteRule]) expect(text).toContain(sentence)
-    expect(text).not.toContain('whenBusy')
+  })
+
+  // #1423 (FR-CIP-008): `whenBusy` was left undecided by #1420 and is decided here, so the page says what it is, who reads it and what it never does
+  it('says what whenBusy is: wait or next, the default, that only an executor reads it, and where next goes', () => {
+    expect(page).toContain('`whenBusy`')
+    for (const word of CI_WHEN_BUSY) expect(text).toContain(`\`${word}\``)
+    for (const word of ['kinds[].allowed', '--when-busy']) expect(text).toContain(word)
+    expect(CI_WHEN_BUSY_DEFAULT).toBe('wait')
+    for (const sentence of whenBusyRule) expect(text).toContain(sentence)
   })
 
   it('documents the exit codes of policy set: 2 for a refusal on purpose, 1 for a command that cannot be used', () => {

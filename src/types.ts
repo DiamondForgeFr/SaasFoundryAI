@@ -306,8 +306,15 @@ export interface CiProtectedSite {
 }
 
 /**
+ * What an executor does with a job when the machine it was meant for is busy (#1423, D9): `wait` (the default) keeps the job for that machine, `next`
+ * sends it to the next resource that `sf ci placement --json` lists for its kind (`kinds[].allowed`), never to another one, and says so in its journal.
+ */
+export type CiWhenBusy = 'wait' | 'next'
+
+/**
  * What the owner of a machine lends to the CI (#1415, #1420). Every key is optional: absence means no limit of that kind, and a manifest that
- * holds none of the keys of #1420 (`timezone`, `maxLoadPerCore`, `protect`) reads and prints as it did before them, without a migration.
+ * holds none of the keys of #1420 (`timezone`, `maxLoadPerCore`, `protect`) or of #1423 (`whenBusy`) reads and prints as it did before them, without a
+ * migration.
  */
 export interface CiCommitment {
   maxCores?: number
@@ -322,6 +329,11 @@ export interface CiCommitment {
   maxLoadPerCore?: number
   /** The sites the machine serves and the CI must not slow down, each with its response-time threshold. Absent: none to protect. */
   protect?: CiProtectedSite[]
+  /**
+   * What an executor does when the machine is busy: `wait` or `next`. Absent: `wait`. Only an executor reads it: a machine registered as a self-hosted runner
+   * is queued by GitHub, which no executor reschedules, so the reader reports the key there and ignores it.
+   */
+  whenBusy?: CiWhenBusy
 }
 
 /**

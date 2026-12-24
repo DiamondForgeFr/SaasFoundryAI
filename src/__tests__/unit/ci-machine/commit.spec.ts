@@ -179,6 +179,50 @@ describe('runMachineCommit (#1420)', () => {
       expect(machinesOf(root)[0].commitment).toEqual({ maxDiskGb: 40, timezone: 'Europe/Paris', lowPriority: true, maxLoadPerCore: 0.7 })
     })
 
+    // #1423 (D9): what an executor does with a job when the machine is busy, which only an executor reads
+    describe('--when-busy', () => {
+      it.each(['wait', 'next'])('records %s in the commitment of a machine an executor drives, and shows it', async (how) => {
+        const root = project()
+        const result = await run(root, { options: { platform: 'linux', maxCores: '2', whenBusy: how, yes: true } })
+        expect(result.error).toBeUndefined()
+        expect(machinesOf(root)[0].commitment).toEqual({ maxCores: 2, whenBusy: how })
+        if (how === 'next') expect(result.out).toContain('when busy, work goes to the next resource its kind may run on')
+      })
+
+      it('leaves a recorded value alone when the flag is left out, and replaces it when it is given', async () => {
+        const root = project(resources([machine({ platform: 'linux', arch: undefined, commitment: { whenBusy: 'next' } })]))
+        await run(root, { options: { maxCores: '2', yes: true } })
+        expect(machinesOf(root)[0].commitment).toEqual({ whenBusy: 'next', maxCores: 2 })
+        await run(root, { options: { whenBusy: 'wait', yes: true } })
+        expect(machinesOf(root)[0].commitment).toEqual({ whenBusy: 'wait', maxCores: 2 })
+      })
+
+      it('says it in the JSON of the preview, with what it was and where it comes from', async () => {
+        const root = project(resources([machine({ platform: 'linux', arch: undefined, commitment: { whenBusy: 'wait' } })]))
+        const result = await run(root, { options: { whenBusy: 'next', json: true, dryRun: true } })
+        const json = JSON.parse(result.out)
+        expect(json.change.fields).toContainEqual({ field: 'whenBusy', before: 'wait', after: 'next' })
+        expect(json.provenance.fields).toContainEqual({ field: 'whenBusy', source: 'passed', replaces: 'wait' })
+      })
+
+      it('refuses it on a machine recorded as a self-hosted runner, exit 1: GitHub queues its jobs and no executor reschedules them', async () => {
+        const root = project(resources([machine({ platform: 'linux', arch: undefined, via: 'runner' })]))
+        const before = manifestText(root)
+        const result = await run(root, { options: { whenBusy: 'next', yes: true } })
+        expect(result.error?.exitCode).toBe(1)
+        expect(result.error?.message).toBe('--when-busy does not apply to a machine recorded as a self-hosted runner.')
+        expect(result.error?.remediation).toContain('sf ci machine join mac-mini --as executor')
+        expect(manifestText(root)).toBe(before)
+      })
+
+      it('lets a runner keep every other value it records', async () => {
+        const root = project(resources([machine({ platform: 'linux', arch: undefined, via: 'runner' })]))
+        const result = await run(root, { options: { maxCores: '2', yes: true } })
+        expect(result.error).toBeUndefined()
+        expect(machinesOf(root)[0].commitment).toEqual({ maxCores: 2 })
+      })
+    })
+
     it('records the sites to protect by label and threshold, and the address of each in the store of the clone only', async () => {
       const root = project()
       const result = await run(root, { options: { platform: 'linux', protect: ['blog:800', 'shop:500'], siteUrl: [`blog=${SITE}`], yes: true } })
@@ -835,7 +879,8 @@ describe('runMachineCommit (#1420)', () => {
       timezone: 'Europe/Paris',
       lowPriority: true,
       maxLoadPerCore: 0.7,
-      protect: [{ label: 'blog', maxResponseMs: 800 }]
+      protect: [{ label: 'blog', maxResponseMs: 800 }],
+      whenBusy: 'next'
     }
     const FULL = machine({ platform: 'linux', arch: undefined, commitment: FULL_COMMITMENT })
     const commitmentOf = (root: string) => (machinesOf(root)[0].commitment ?? {}) as Record<string, unknown>
@@ -848,7 +893,8 @@ describe('runMachineCommit (#1420)', () => {
       ['timezone', 'timezone'],
       ['windows', 'windows'],
       ['protect', 'protect'],
-      ['low-priority', 'lowPriority']
+      ['low-priority', 'lowPriority'],
+      ['when-busy', 'whenBusy']
     ])('removes %s from the machine, shows it going, and keeps every other value', async (word, key) => {
       const root = project(resources([FULL]))
       const result = await run(root, { options: { clear: [word], yes: true } })
@@ -862,7 +908,7 @@ describe('runMachineCommit (#1420)', () => {
 
     it('removes several at once, and every key if it is told to, leaving a machine with no commitment', async () => {
       const root = project(resources([FULL]))
-      const all = ['max-cores', 'max-memory-gb', 'max-disk-gb', 'max-load-per-core', 'timezone', 'windows', 'protect', 'low-priority']
+      const all = ['max-cores', 'max-memory-gb', 'max-disk-gb', 'max-load-per-core', 'timezone', 'windows', 'protect', 'low-priority', 'when-busy']
       const result = await run(root, { options: { clear: all, yes: true } })
       expect(result.error).toBeUndefined()
       expect(machinesOf(root)[0]).toEqual({ label: 'mac-mini', platform: 'linux', trusted: false })
@@ -933,7 +979,8 @@ describe('runMachineCommit (#1420)', () => {
         ['timezone', { timezone: 'UTC' }],
         ['windows', { window: ['daily 01:00-02:00'] }],
         ['protect', { protect: ['shop:100'] }],
-        ['low-priority', { lowPriority: false }]
+        ['low-priority', { lowPriority: false }],
+        ['when-busy', { whenBusy: 'wait' }]
       ]
       for (const [word, flag] of pairs) {
         const result = await run(root, { options: { clear: [word], ...flag, yes: true } })
@@ -1225,6 +1272,7 @@ describe('runMachineCommit (#1420)', () => {
       ['a window that is no window', 'mac-mini', { platform: 'linux', window: ['whenever'] }],
       ['a window with a day that does not exist', 'mac-mini', { platform: 'linux', window: ['funday 01:00-02:00'] }],
       ['a time zone that does not exist', 'mac-mini', { platform: 'linux', timezone: 'Not/AZone' }],
+      ['a way of waiting that is neither wait nor next', 'mac-mini', { platform: 'linux', whenBusy: 'elsewhere' }],
       ['a site with no threshold', 'mac-mini', { platform: 'linux', protect: ['blog'] }],
       ['a site with a threshold that is not a number', 'mac-mini', { platform: 'linux', protect: ['blog:slow'] }],
       ['a site named by an address', 'mac-mini', { platform: 'linux', protect: ['example.com:800'] }],

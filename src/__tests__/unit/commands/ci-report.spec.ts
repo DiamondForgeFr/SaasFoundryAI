@@ -4,7 +4,7 @@ import { join } from 'node:path'
 
 import { CiPlacementError } from '../../../ci/placement-record'
 import { EXECUTOR_JOURNAL_FILE } from '../../../ci/usage-read'
-import { PRE_JOB_STEP_NAME } from '../../../ci/usage-report'
+import { COMMITMENT_CHECK_STEP, COMMITMENT_GATE_JOB, COMMITMENT_REFUSE_STEP } from '../../../ci/usage-report'
 import { readUsageReport, usageReportCommand, type UsageReportDeps } from '../../../ci/usage-run'
 import { fakeForge, ghError, job, type FakeRun } from '../../helpers/fake-forge'
 import { MACHINES_CI, reportSandbox, withoutGitEnv, type ReportSandbox } from '../../helpers/report-sandbox'
@@ -69,26 +69,31 @@ describe('sf ci report', () => {
       expect(process.exitCode).toBeUndefined()
     })
 
-    it('says the executor measurements are unavailable and the jobs of the pre-job step too, until something can say them', async () => {
+    it('says the executor measurements are unavailable and the jobs the commitment held back too, until something can say them', async () => {
       await usageReportCommand(sandbox.root, { month: true }, deps(fakeForge(RUNS)))
 
       expect(printed[0]).toContain('Executor measurements (breaches, suspensions, protected-site incidents): unavailable, no executor has recorded anything in this clone')
-      expect(printed[0]).toContain('Jobs skipped by the pre-job step: unavailable, no job that ran on a lent machine carries the pre-job step')
+      expect(printed[0]).toContain('Jobs held back by the commitment of a machine: unavailable, no job that ran on a lent machine carries the commitment gate')
     })
 
-    it('lists the jobs the pre-job step skipped once a job of a lent machine carries the step', async () => {
+    it('lists the jobs the commitment held back once a job of a lent machine carries the gate, and counts none of their time', async () => {
       const steps = [
-        { name: PRE_JOB_STEP_NAME, conclusion: 'success' },
-        { name: 'Test', conclusion: 'skipped' }
+        { name: COMMITMENT_CHECK_STEP, conclusion: 'success' },
+        { name: COMMITMENT_REFUSE_STEP, conclusion: 'failure' }
       ]
       const runs: FakeRun[] = [
-        { id: 2, created_at: '2026-12-04T01:00:00Z', jobs: [job(21, '2026-12-04T01:00:00Z', '2026-12-04T01:00:08Z', { labels: ['self-hosted', 'mac-mini'], name: 'unit', steps })] }
+        {
+          id: 2,
+          created_at: '2026-12-04T01:00:00Z',
+          jobs: [job(21, '2026-12-04T01:00:00Z', '2026-12-04T01:00:08Z', { labels: ['self-hosted', 'mac-mini'], name: COMMITMENT_GATE_JOB, conclusion: 'failure', steps })]
+        }
       ]
 
       await usageReportCommand(sandbox.root, { month: true }, deps(fakeForge(runs)))
 
-      expect(printed[0]).toContain('Jobs skipped by the pre-job step: 1')
-      expect(printed[0]).toContain('  2026-12-04 01:00Z  mac-mini  unit (run 2)')
+      expect(printed[0]).toContain(`Jobs held back by the commitment of a machine (${COMMITMENT_GATE_JOB}): 1`)
+      expect(printed[0]).toContain(`  2026-12-04 01:00Z  mac-mini  ${COMMITMENT_GATE_JOB} (run 2)`)
+      expect(printed[0]).toContain('  mac-mini  0 s over 0 jobs')
     })
 
     it('reads the month it is given, and the current month to date when it is not given one', async () => {

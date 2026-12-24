@@ -1,11 +1,11 @@
 import { readCiResources } from '../../../ci/resources'
 import { usagePeriod } from '../../../ci/usage-core'
-import { buildUsageReport, PRE_JOB_STEP_NAME, skippedByPreJob, whereRan } from '../../../ci/usage-report'
+import { buildUsageReport, COMMITMENT_CHECK_STEP, COMMITMENT_GATE_JOB, COMMITMENT_HEAVY_JOBS, COMMITMENT_REFUSE_STEP, commitmentOutcome, whereRan } from '../../../ci/usage-report'
 import type { ExecutorReading, ExecutorUsage, ForgeJob, ForgeReading } from '../../../ci/usage-read'
 import { MACHINES_CI } from '../../helpers/report-sandbox'
 
-// #1424 (FR-CIP-009) — the reading of the facts: where a job ran, how many seconds of it fall in the month, what the pre-job step skipped, and the
-// difference between a figure that is zero and a figure that is not known.
+// #1424 (FR-CIP-009) — the reading of the facts: where a job ran, how many seconds of it fall in the month, what the commitment of a machine held back (#1423),
+// and the difference between a figure that is zero and a figure that is not known.
 
 const NOW = new Date('2026-12-22T14:03:00Z')
 const december = usagePeriod('2026-12', NOW)
@@ -238,105 +238,160 @@ describe('the hours of each machine, from the timings of the forge (AC-1)', () =
   })
 })
 
-describe('the jobs the pre-job step skipped (AC-1)', () => {
+describe('the jobs the commitment of a machine held back (#1423, AC-1)', () => {
   const step = (name: string, conclusion: string | null) => ({ name, conclusion })
-  const skippedJob = [
+  /** What the jobs API gives of the job `CI / Commitment gate` when the machine said no: the check completed, and the step that refuses failed. */
+  const refusedGate = [step('Set up job', 'success'), step(COMMITMENT_CHECK_STEP, 'success'), step(COMMITMENT_REFUSE_STEP, 'failure'), step('Complete job', 'success')]
+  /** The same job when the machine said yes: the refusing step was skipped. */
+  const allowedGate = [step('Set up job', 'success'), step(COMMITMENT_CHECK_STEP, 'success'), step(COMMITMENT_REFUSE_STEP, 'skipped'), step('Complete job', 'success')]
+  /** A heavy job that read the window again when it started, and was refused: its first steps are the same two, and nothing after them ran. */
+  const refusedHeavy = [
     step('Set up job', 'success'),
-    step('Run actions/checkout@v4', 'success'),
-    step(PRE_JOB_STEP_NAME, 'success'),
-    step('Install', 'skipped'),
+    step(COMMITMENT_CHECK_STEP, 'success'),
+    step(COMMITMENT_REFUSE_STEP, 'failure'),
+    step('Run actions/checkout@v4', 'skipped'),
     step('Test', 'skipped'),
-    step('Post Run actions/checkout@v4', 'skipped'),
     step('Complete job', 'success')
   ]
+  const gate = (extra: Partial<ForgeJob> = {}): Partial<ForgeJob> => ({ name: COMMITMENT_GATE_JOB, steps: refusedGate, conclusion: 'failure', ...extra })
 
-  describe('skippedByPreJob', () => {
-    it('says a job that carries no pre-job step says nothing: not that it was kept, and not that it was skipped', () => {
-      expect(skippedByPreJob({ steps: [step('Test', 'success')] })).toBeUndefined()
-      expect(skippedByPreJob({ steps: [] })).toBeUndefined()
+  describe('commitmentOutcome', () => {
+    it('reads a refusal from the step that refuses, and where it happened', () => {
+      expect(commitmentOutcome({ name: COMMITMENT_GATE_JOB, steps: refusedGate })).toEqual({ refused: true, stage: 'gate' })
+      for (const name of COMMITMENT_HEAVY_JOBS) expect(commitmentOutcome({ name, steps: refusedHeavy })).toEqual({ refused: true, stage: 'job' })
     })
 
-    it('says a job was skipped when the step completed and every step the workflow wrote after it was skipped', () => {
-      expect(skippedByPreJob({ steps: skippedJob })).toBe(true)
+    it('reads a machine that said yes as asked and not refused', () => {
+      expect(commitmentOutcome({ name: COMMITMENT_GATE_JOB, steps: allowedGate })).toEqual({ refused: false, stage: 'gate' })
+      expect(commitmentOutcome({ name: COMMITMENT_HEAVY_JOBS[0], steps: [step(COMMITMENT_CHECK_STEP, 'success'), step(COMMITMENT_REFUSE_STEP, 'skipped'), step('Test', 'success')] })).toEqual({
+        refused: false,
+        stage: 'job'
+      })
     })
 
-    it('says a job was not skipped when something after the step ran', () => {
-      const ran = skippedJob.map((candidate) => (candidate.name === 'Test' ? step('Test', 'success') : candidate))
-      expect(skippedByPreJob({ steps: ran })).toBe(false)
-      expect(skippedByPreJob({ steps: [step(PRE_JOB_STEP_NAME, 'success'), step('Test', 'failure')] })).toBe(false)
+    it('says nothing of a job the workflow did not ask the machine in: a gate that was skipped, and a job with no such step', () => {
+      expect(commitmentOutcome({ name: COMMITMENT_GATE_JOB, steps: [step(COMMITMENT_CHECK_STEP, 'skipped'), step(COMMITMENT_REFUSE_STEP, 'skipped')] })).toBeUndefined()
+      expect(commitmentOutcome({ name: COMMITMENT_HEAVY_JOBS[1], steps: [step('Test', 'success')] })).toBeUndefined()
+      expect(commitmentOutcome({ name: COMMITMENT_GATE_JOB, steps: [] })).toBeUndefined()
     })
 
-    it('says a job was not skipped by the step when the step itself failed or never ran', () => {
-      expect(skippedByPreJob({ steps: [step(PRE_JOB_STEP_NAME, 'failure'), step('Test', 'skipped')] })).toBe(false)
-      expect(skippedByPreJob({ steps: [step(PRE_JOB_STEP_NAME, 'skipped'), step('Test', 'skipped')] })).toBe(false)
+    it('says nothing of a gate that failed instead of answering: a time zone the machine does not know is a failure, not a refusal', () => {
+      expect(commitmentOutcome({ name: COMMITMENT_GATE_JOB, steps: [step(COMMITMENT_CHECK_STEP, 'failure'), step(COMMITMENT_REFUSE_STEP, 'skipped')] })).toBeUndefined()
     })
 
-    it('says a job was not skipped when the step is the last one: nothing was held back', () => {
-      expect(skippedByPreJob({ steps: [step('Set up job', 'success'), step(PRE_JOB_STEP_NAME, 'success'), step('Complete job', 'success')] })).toBe(false)
+    it('says nothing of a refusal that did not complete (cancelled, or still running), and of a step whose conclusion is not known', () => {
+      expect(commitmentOutcome({ name: COMMITMENT_GATE_JOB, steps: [step(COMMITMENT_CHECK_STEP, 'success'), step(COMMITMENT_REFUSE_STEP, 'cancelled')] })).toBeUndefined()
+      expect(commitmentOutcome({ name: COMMITMENT_GATE_JOB, steps: [step(COMMITMENT_CHECK_STEP, 'success'), step(COMMITMENT_REFUSE_STEP, null)] })).toBeUndefined()
     })
 
-    it('reads the name of the step exactly: another step is not it', () => {
-      expect(skippedByPreJob({ steps: [step('sf-ci pre-job check', 'success'), step('Test', 'skipped')] })).toBeUndefined()
+    it('reads the names exactly: a job or a step that is only like them is not them', () => {
+      expect(commitmentOutcome({ name: 'Commitment gate', steps: refusedGate })).toBeUndefined()
+      expect(commitmentOutcome({ name: 'CI / Commitment gate 2', steps: refusedGate })).toBeUndefined()
+      expect(commitmentOutcome({ name: 'unit', steps: refusedGate })).toBeUndefined()
+      expect(commitmentOutcome({ name: COMMITMENT_GATE_JOB, steps: [step('Check the commitment', 'success'), step(COMMITMENT_REFUSE_STEP, 'failure')] })).toBeUndefined()
+      expect(commitmentOutcome({ name: COMMITMENT_GATE_JOB, steps: [step(COMMITMENT_CHECK_STEP, 'success'), step('Refuse the run now', 'failure')] })).toBeUndefined()
+    })
+
+    it('does not read the pre-job step that never shipped', () => {
+      expect(commitmentOutcome({ name: COMMITMENT_GATE_JOB, steps: [step('sf-ci pre-job', 'success'), step('Test', 'skipped')] })).toBeUndefined()
     })
   })
 
-  it('lists the jobs it skipped, with the machine and the run, and counts them for each machine', () => {
+  it('lists a refusal with the machine, the run and where it happened, counts it for the machine, and says nothing of a test that failed', () => {
     const built = report(
       read([
-        forgeJob('2026-12-03T01:00:00Z', '2026-12-03T01:00:09Z', { runId: 7, name: 'unit', steps: skippedJob, url: 'https://github.com/example/project/actions/runs/7/job/1' }),
-        forgeJob('2026-12-03T02:00:00Z', '2026-12-03T02:20:00Z', { runId: 8, steps: [step(PRE_JOB_STEP_NAME, 'success'), step('Test', 'success')] }),
-        forgeJob('2026-12-04T01:00:00Z', '2026-12-04T01:00:07Z', { runId: 9, labels: ['self-hosted', 'builder'], steps: skippedJob })
+        forgeJob('2026-12-03T01:00:00Z', '2026-12-03T01:00:09Z', gate({ runId: 7, url: 'https://github.com/example/project/actions/runs/7/job/1' })),
+        forgeJob('2026-12-04T01:00:00Z', '2026-12-04T01:00:07Z', { runId: 9, labels: ['self-hosted', 'builder'], name: COMMITMENT_HEAVY_JOBS[0], steps: refusedHeavy, conclusion: 'failure' })
       ])
     )
 
     expect(built.skipped.available).toBe(true)
     expect(built.skipped.jobs).toEqual([
-      { machine: 'mac-mini', job: 'unit', run: 7, at: '2026-12-03T01:00:09.000Z', url: 'https://github.com/example/project/actions/runs/7/job/1' },
-      { machine: 'builder', job: 'unit', run: 9, at: '2026-12-04T01:00:07.000Z', url: null }
+      { machine: 'mac-mini', job: COMMITMENT_GATE_JOB, run: 7, at: '2026-12-03T01:00:09.000Z', url: 'https://github.com/example/project/actions/runs/7/job/1', stage: 'gate' },
+      { machine: 'builder', job: COMMITMENT_HEAVY_JOBS[0], run: 9, at: '2026-12-04T01:00:07.000Z', url: null, stage: 'job' }
     ])
     expect(machineOf(built, 'mac-mini').skipped).toBe(1)
     expect(machineOf(built, 'builder').skipped).toBe(1)
   })
 
-  it('says none was skipped when jobs carry the step and kept every one: zero, because the step was there to say so', () => {
-    const built = report(read([forgeJob('2026-12-03T02:00:00Z', '2026-12-03T02:20:00Z', { steps: [step(PRE_JOB_STEP_NAME, 'success'), step('Test', 'success')] })]))
-    expect(built.skipped).toEqual({ available: true, jobs: [] })
-    expect(machineOf(built, 'mac-mini').skipped).toBe(0)
+  it('counts a refusal as no hour of CI and no job of the machine: the seconds it took to say no are not the machine working for the CI', () => {
+    const built = report(
+      read([
+        forgeJob('2026-12-03T01:00:00Z', '2026-12-03T01:00:09Z', gate({ runId: 7 })),
+        forgeJob('2026-12-03T22:00:00Z', '2026-12-03T23:30:00Z', {
+          runId: 8,
+          name: COMMITMENT_HEAVY_JOBS[0],
+          steps: [step(COMMITMENT_CHECK_STEP, 'success'), step(COMMITMENT_REFUSE_STEP, 'skipped'), step('Test', 'success')]
+        })
+      ])
+    )
+    expect(machineOf(built, 'mac-mini')).toMatchObject({ jobs: 1, seconds: 5400, hours: 1.5, reruns: 0, skipped: 1 })
   })
 
-  it('says the jobs it skipped are unavailable, and not none, while no job of a lent machine carries the step', () => {
+  it('counts a refusal in no rerun either: a re-run attempt that is refused is a refusal, and not time the machine spent', () => {
+    const built = report(read([forgeJob('2026-12-03T01:00:00Z', '2026-12-03T01:00:09Z', gate({ attempt: 2 }))]))
+    expect(machineOf(built, 'mac-mini')).toMatchObject({ jobs: 0, seconds: 0, reruns: 0, skipped: 1 })
+  })
+
+  it('counts a gate that said yes as the job it is: asked is not refused', () => {
+    const built = report(read([forgeJob('2026-12-03T01:00:00Z', '2026-12-03T01:00:30Z', gate({ steps: allowedGate, conclusion: 'success' }))]))
+    expect(machineOf(built, 'mac-mini')).toMatchObject({ jobs: 1, seconds: 30, skipped: 0 })
+    expect(built.skipped).toEqual({ available: true, jobs: [] })
+  })
+
+  it('says none was held back when jobs carry the gate and every one said yes: zero, because the gate was there to say so', () => {
+    const built = report(read([forgeJob('2026-12-03T02:00:00Z', '2026-12-03T02:20:00Z', gate({ steps: allowedGate, conclusion: 'success' }))]))
+    expect(built.skipped).toEqual({ available: true, jobs: [] })
+    expect(machineOf(built, 'mac-mini').skipped).toBe(0)
+    // a machine whose jobs do not carry the gate has nothing that says it was ever asked
+    expect(machineOf(built, 'builder').skipped).toBeNull()
+  })
+
+  it('says the refusals are unavailable, and not none, while no job of a lent machine carries the gate', () => {
     const built = report(read([forgeJob('2026-12-03T02:00:00Z', '2026-12-03T02:20:00Z', { steps: [step('Test', 'success')] })]))
 
     expect(built.skipped.available).toBe(false)
-    expect(built.skipped.reason).toContain('no job that ran on a lent machine carries the pre-job step (sf-ci pre-job)')
-    expect(built.skipped.reason).toContain('FR-CIP-008')
+    expect(built.skipped.reason).toContain(`no job that ran on a lent machine carries the commitment gate (the step "${COMMITMENT_CHECK_STEP}" of the job ${COMMITMENT_GATE_JOB})`)
+    expect(built.skipped.reason).not.toContain('pre-job')
     expect(machineOf(built, 'mac-mini').skipped).toBeNull()
   })
 
-  it('does not take the step of a GitHub-hosted job as proof that the lent machines have it', () => {
-    const built = report(read([forgeJob('2026-12-03T02:00:00Z', '2026-12-03T02:20:00Z', { labels: ['ubuntu-latest'], steps: skippedJob })]))
+  it('does not take the gate of a GitHub-hosted job as proof that the lent machines have it', () => {
+    const built = report(read([forgeJob('2026-12-03T02:00:00Z', '2026-12-03T02:20:00Z', gate({ labels: ['ubuntu-latest'] }))]))
     expect(built.skipped.available).toBe(false)
+    expect(built.githubHosted).toMatchObject({ jobs: 1 })
   })
 
-  it('does not list a skipped job whose time is in another month', () => {
+  it('does not take a refusal of a job that a job-level condition skipped: it never reached a runner', () => {
+    const built = report(read([forgeJob('2026-12-03T02:00:00Z', '2026-12-03T02:00:00Z', { name: COMMITMENT_GATE_JOB, conclusion: 'skipped', steps: [] })]))
+    expect(built.skipped.available).toBe(false)
+    expect(machineOf(built, 'mac-mini').jobs).toBe(0)
+  })
+
+  it('does not list a refusal whose time is in another month', () => {
     const built = report(
-      read([
-        forgeJob('2026-11-03T01:00:00Z', '2026-11-03T01:00:09Z', { steps: skippedJob }),
-        forgeJob('2026-12-03T02:00:00Z', '2026-12-03T02:20:00Z', { steps: [step(PRE_JOB_STEP_NAME, 'success'), step('Test', 'success')] })
-      ])
+      read([forgeJob('2026-11-03T01:00:00Z', '2026-11-03T01:00:09Z', gate()), forgeJob('2026-12-03T02:00:00Z', '2026-12-03T02:20:00Z', gate({ steps: allowedGate, conclusion: 'success' }))])
     )
     expect(built.skipped).toEqual({ available: true, jobs: [] })
+    expect(machineOf(built, 'mac-mini')).toMatchObject({ jobs: 1, skipped: 0 })
+  })
+
+  it('does not count a refusal that is not finished: the job that has not completed is not counted as anything', () => {
+    const built = report(read([forgeJob('2026-12-03T01:00:00Z', null, gate({ conclusion: null }))]))
+    expect(built.skipped.jobs).toEqual([])
+    expect(built.forge.notCounted).toBe(1)
   })
 
   it('is unavailable when the forge could not be read', () => {
     expect(report(unavailable()).skipped).toEqual({ available: false, reason: 'the forge could not be read', jobs: [] })
   })
 
-  it('prints the name of a job it lists with no control character, bidirectional override or escape in it', () => {
-    const built = report(read([forgeJob('2026-12-03T01:00:00Z', '2026-12-03T01:00:09Z', { name: 'unit\u001b[31m\u202egpj.exe\n\u0007', steps: skippedJob })]))
-
-    expect(built.skipped.jobs[0].job).toBe('unit?[31m?gpj.exe??')
+  it('prints a job it lists with no control character, and takes the name of the job only from the workflow: a hostile name is no refusal', () => {
+    const built = report(read([forgeJob('2026-12-03T01:00:00Z', '2026-12-03T01:00:09Z', gate())]))
     for (const unsafe of ['\u001b', '\u202e', '\u0007', '\n']) expect(built.skipped.jobs[0].job).not.toContain(unsafe)
+    const hostile = report(read([forgeJob('2026-12-03T01:00:00Z', '2026-12-03T01:00:09Z', { name: 'unit\u001b[31m\u202egpj.exe\n\u0007', steps: refusedGate, conclusion: 'failure' })]))
+    expect(hostile.skipped.jobs).toEqual([])
+    expect(JSON.stringify(hostile)).not.toContain('\u001b')
   })
 })
 

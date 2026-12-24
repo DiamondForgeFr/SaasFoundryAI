@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from 'node:util'
 
-import type { CiArch, CiCommitment, CiDay, CiMachine, CiPlatform, CiProtectedSite, CiWindow } from '../../types'
+import type { CiArch, CiCommitment, CiDay, CiMachine, CiPlatform, CiProtectedSite, CiWhenBusy, CiWindow } from '../../types'
 import { isObject } from '../config-issue'
 import type { LocalPlatform } from '../constraints'
 import { readCiPlacement, type CiPlacementReading } from '../placement'
@@ -16,6 +16,7 @@ import {
   CI_MAX_RESPONSE_MS_MAX,
   CI_MAX_RESPONSE_MS_MIN,
   CI_PLATFORMS,
+  CI_WHEN_BUSY,
   CI_WINDOW_TIME_PATTERN,
   isMachineLabel,
   isTimeZone
@@ -71,6 +72,8 @@ export interface MachineCommitOptions {
   maxLoadPerCore?: string
   /** `blog:800`, repeatable: the sites to protect, by label and threshold in milliseconds. They replace the ones recorded. */
   protect?: string[]
+  /** `wait` or `next`: what an executor does with a job when the machine is busy (#1423, D9). Only an executor reads it. */
+  whenBusy?: string
   /** `blog=https://example.com/health`, repeatable: the address of a protected site, kept in the clone and never in the manifest. */
   siteUrl?: string[]
   /** The developer says that the terms of the host of a machine that looks like shared hosting allow CI jobs. Not recorded. */
@@ -178,7 +181,8 @@ const CLEARABLE: Readonly<Record<string, { key: keyof CiCommitment; flag: string
   timezone: { key: 'timezone', flag: '--timezone' },
   windows: { key: 'windows', flag: '--window' },
   protect: { key: 'protect', flag: '--protect' },
-  'low-priority': { key: 'lowPriority', flag: '--low-priority or --no-low-priority' }
+  'low-priority': { key: 'lowPriority', flag: '--low-priority or --no-low-priority' },
+  'when-busy': { key: 'whenBusy', flag: '--when-busy' }
 }
 
 /** Whether an object has a key of its own: a word typed by the developer may be the name of a property of every object (`constructor`). */
@@ -226,6 +230,10 @@ function parseFlags(options: MachineCommitOptions): Flags {
   if (options.lowPriority !== undefined) flags.commitment.lowPriority = options.lowPriority
   if (maxLoadPerCore !== undefined) flags.commitment.maxLoadPerCore = maxLoadPerCore
   if (options.protect !== undefined && options.protect.length > 0) flags.commitment.protect = options.protect.map(protectOf)
+  if (options.whenBusy !== undefined) {
+    if (!(CI_WHEN_BUSY as readonly string[]).includes(options.whenBusy)) throw bad('--when-busy does not hold.', `--when-busy takes ${CI_WHEN_BUSY.join(' (the default) or ')}.`)
+    flags.commitment.whenBusy = options.whenBusy as CiWhenBusy
+  }
   for (const text of options.siteUrl ?? []) {
     const site = siteOf(text)
     flags.sites[machineKey(site.label)] = site.url
@@ -352,6 +360,14 @@ export async function runMachineCommit(params: { root: string; label: string; op
     trusted: flags.trusted ?? existing?.trusted ?? false,
     ...(commitment === undefined ? {} : { commitment }),
     ...(existing?.via === undefined ? {} : { via: existing.via })
+  }
+
+  // what an executor does when the machine is busy is the executor's: a machine recorded as a self-hosted runner is queued by GitHub, which nothing reschedules
+  if (flags.commitment.whenBusy !== undefined && candidate.via === 'runner') {
+    throw bad(
+      '--when-busy does not apply to a machine recorded as a self-hosted runner.',
+      `GitHub queues the jobs of a runner, and no executor reschedules them. Drive the machine through an executor first (sf ci machine join ${candidate.label} --as executor), or leave --when-busy out.`
+    )
   }
 
   // what is written must read back, through the reader of the block, as exactly this machine, and add no issue: checked before anything is shown or written

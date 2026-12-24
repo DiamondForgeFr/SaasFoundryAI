@@ -54,7 +54,7 @@ const PAGES = [
 
 const ANALYZE_USAGE = 'sf ci machine analyze <label> [--ssh <alias>] [--window <minutes>] [--yes] [--dry-run] [--json]'
 const COMMIT_USAGE =
-  'sf ci machine commit <label> [--from-analysis] [--platform <platform>] [--arch <arch>] [--trusted|--not-trusted] [--max-cores <n>] [--max-memory-gb <n>] [--max-disk-gb <n>] [--window <window>]... [--timezone <zone>] [--low-priority|--no-low-priority] [--max-load-per-core <n>] [--protect <site>]... [--site-url <site=address>]... [--terms-allow-ci] [--clear <key>]... [--yes] [--dry-run] [--json]'
+  'sf ci machine commit <label> [--from-analysis] [--platform <platform>] [--arch <arch>] [--trusted|--not-trusted] [--max-cores <n>] [--max-memory-gb <n>] [--max-disk-gb <n>] [--window <window>]... [--timezone <zone>] [--low-priority|--no-low-priority] [--max-load-per-core <n>] [--protect <site>]... [--when-busy <wait|next>] [--site-url <site=address>]... [--terms-allow-ci] [--clear <key>]... [--yes] [--dry-run] [--json]'
 
 describe('sf ci machine in the documentation (#1420)', () => {
   let restoreEnv: () => void
@@ -175,6 +175,7 @@ describe('sf ci machine in the documentation (#1420)', () => {
         '--no-low-priority',
         '--max-load-per-core',
         '--protect',
+        '--when-busy',
         '--site-url',
         '--terms-allow-ci',
         '--clear',
@@ -186,7 +187,7 @@ describe('sf ci machine in the documentation (#1420)', () => {
 
     it('says what the review of the first slice found: a dry run needs no alias, a value goes only through --clear, the caps are held against the machine, the terms come first', () => {
       const text = flat(section())
-      for (const key of ['max-cores', 'max-memory-gb', 'max-disk-gb', 'max-load-per-core', 'timezone', 'windows', 'protect', 'low-priority']) expect(text).toContain(`\`${key}\``)
+      for (const key of ['max-cores', 'max-memory-gb', 'max-disk-gb', 'max-load-per-core', 'timezone', 'windows', 'protect', 'when-busy', 'low-priority']) expect(text).toContain(`\`${key}\``)
       expect(text).toContain('`provenance`')
       expect(text).toContain(old)
       expect(text).toContain('`--from-analysis`')

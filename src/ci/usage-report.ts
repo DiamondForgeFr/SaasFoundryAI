@@ -3,7 +3,7 @@ import chalk from 'chalk'
 import type { CiMachine, CiMachineVia } from '../types'
 import { machineText } from './placement-view'
 import { CI_MACHINE_VIA_DEFAULT } from './resources'
-import { formatDuration, overlapSeconds, plural, printable, type UsagePeriod } from './usage-core'
+import { formatDuration, inPeriod, overlapSeconds, plural, printable, type UsagePeriod } from './usage-core'
 import type { ExecutorReading, ExecutorUsage, ForgeJob, ForgeReading } from './usage-read'
 
 /**
@@ -33,23 +33,35 @@ import type { ExecutorReading, ExecutorUsage, ForgeJob, ForgeReading } from './u
  * for the part that fell in each month. A job that has not finished (queued, waiting, running) is not counted, and said so. Every attempt of a run
  * counts (a re-run is time the machine spent), and `reruns` says how many of the counted jobs were one.
  *
- * ## The jobs the pre-job step skipped
+ * ## The jobs the commitment of a machine held back
  *
- * **The generated workflows do not have a pre-job step yet** (FR-CIP-008, #1423), so what makes a job "skipped by the pre-job step" is defined here, as
- * the smallest reader contract, and it is what that ticket has to honor, or to change in `skippedByPreJob` alone: the pre-job step is the step named
- * `PRE_JOB_STEP_NAME`, and a job it skipped is one that ran on a lent machine, completed that step, and then had every later step skipped (the
- * runner's own bookkeeping steps aside). A job that carries no such step says nothing about the pre-job step, so a report in which **no job of a lent
- * machine carries it** gives the skipped jobs as unavailable and never as none.
+ * The generated workflow of a project that lends a self-hosted runner with a commitment the workflow can check (a window, a load per core or a disk limit)
+ * has a job `CI / Commitment gate` that runs on the machine and asks it whether the run may start, and the two heavy jobs (`CI / Impact validation` and
+ * `CI / Lifecycle validation`) ask again, with the very same steps, before anything of the repository is fetched (#1423, `scaffolds/shared/validation/
+ * test.workflow.yml`). The report reads what the jobs API of the forge gives of them, by the names of the job and of its steps, and nothing else:
+ *
+ * - the step `COMMITMENT_CHECK_STEP` completed (`success`): the machine was asked, so the job **carries the gate**;
+ * - then the step `COMMITMENT_REFUSE_STEP` failed (`failure`): the machine said no, and the job is a **refusal**; that step skipped is a machine that said yes.
+ *
+ * A refusal is the machine declining to work for the CI, so it is **no hour of CI** (the seconds the job took to say no are not added to the machine) and
+ * **no test that failed**: the report never counts a failed job as a failure of the tests, and a refusal is listed apart, with the machine and the run, as a
+ * job that was held back. A job the workflow did not ask (the check step skipped), or whose check step failed (a time zone the machine does not know is a
+ * failure of the gate and not a refusal), says nothing about the commitment: it is an hour of CI like any other. A machine that **no job carries the gate
+ * of** gives the refusals as unavailable and never as none: nothing says that its commitment was ever asked.
  */
 
 export const USAGE_REPORT_VERSION = 1
 
-/** The name of the pre-job step of the generated workflows, as the jobs API of the forge lists it among the steps of a job. */
-export const PRE_JOB_STEP_NAME = 'sf-ci pre-job'
+/** The job of the generated workflow that asks a lent machine whether it allows the run (`name:` of the job `commitment`). */
+export const COMMITMENT_GATE_JOB = 'CI / Commitment gate'
+/** The heavy jobs of the workflow, which read the window again as their first steps: the name of each is the `name:` of its job. */
+export const COMMITMENT_HEAVY_JOBS: readonly string[] = ['CI / Impact validation', 'CI / Lifecycle validation']
+/** The step that asks the machine, as the jobs API of the forge lists it. It completes when the machine answered, whatever the answer. */
+export const COMMITMENT_CHECK_STEP = 'Check the commitment of the machine'
+/** The step that fails when the machine said no: the one thing that is a refusal. */
+export const COMMITMENT_REFUSE_STEP = 'Refuse the run'
 
 const SELF_HOSTED_LABEL = 'self-hosted'
-/** The steps the runner adds around the ones the workflow writes. */
-const RUNNER_STEP = /^(Set up job|Complete job|Post .*)$/
 
 export interface Bucket {
   jobs: number
@@ -68,7 +80,7 @@ export interface MachineUsage {
   reruns: number | null
   seconds: number | null
   hours: number | null
-  /** The jobs the pre-job step skipped. `null`: unavailable. */
+  /** The jobs the commitment of the machine held back: refusals, not hours and not failures of the tests. `null`: unavailable. */
   skipped: number | null
   /** What the executor measured. `null`: unavailable. */
   executor: ExecutorUsage | null
@@ -80,6 +92,8 @@ export interface SkippedJob {
   run: number
   at: string
   url: string | null
+  /** Where the machine said no: `gate` is the job `CI / Commitment gate`, which opens the run, `job` a heavy job that read the window again when it started. */
+  stage: 'gate' | 'job'
 }
 
 export interface UsageReport {
@@ -136,15 +150,19 @@ export function whereRan(job: Pick<ForgeJob, 'labels'>, machines: readonly Pick<
 }
 
 /**
- * Whether the pre-job step skipped a job: `undefined` when the job carries no such step (it says nothing), `true` when the step completed and every
- * later step the workflow wrote was skipped, `false` otherwise (the step failed or was itself skipped, or something after it ran).
+ * What the commitment of a machine said to a job: `undefined` when the job says nothing about it (not a job of the workflow that asks, a machine that was not
+ * asked, a check that failed instead of answering), otherwise `refused` or not, and where (`stage`). The names are the ones of the generated workflow
+ * (`COMMITMENT_*`), and a spec renders that workflow and compares them, so that this reading follows it.
  */
-export function skippedByPreJob(job: Pick<ForgeJob, 'steps'>): boolean | undefined {
-  const index = job.steps.findIndex((step) => step.name === PRE_JOB_STEP_NAME)
-  if (index < 0) return undefined
-  if (job.steps[index].conclusion !== 'success') return false
-  const after = job.steps.slice(index + 1).filter((step) => !RUNNER_STEP.test(step.name))
-  return after.length > 0 && after.every((step) => step.conclusion === 'skipped')
+export function commitmentOutcome(job: Pick<ForgeJob, 'name' | 'steps'>): { refused: boolean; stage: SkippedJob['stage'] } | undefined {
+  const stage = job.name === COMMITMENT_GATE_JOB ? 'gate' : COMMITMENT_HEAVY_JOBS.includes(job.name) ? 'job' : undefined
+  if (stage === undefined) return undefined
+  // the machine answered when the check completed: skipped is a job that was not asked, failed is a gate that could not read (a time zone the machine does not know)
+  if (job.steps.find((step) => step.name === COMMITMENT_CHECK_STEP)?.conclusion !== 'success') return undefined
+  const refusal = job.steps.find((step) => step.name === COMMITMENT_REFUSE_STEP)?.conclusion
+  if (refusal === 'failure') return { refused: true, stage }
+  if (refusal === 'skipped') return { refused: false, stage }
+  return undefined
 }
 
 interface Tally {
@@ -152,10 +170,10 @@ interface Tally {
   reruns: number
   seconds: number
   skipped: number
-  carriesPreJob: boolean
+  carriesGate: boolean
 }
 
-const newTally = (): Tally => ({ jobs: 0, reruns: 0, seconds: 0, skipped: 0, carriesPreJob: false })
+const newTally = (): Tally => ({ jobs: 0, reruns: 0, seconds: 0, skipped: 0, carriesGate: false })
 const hoursOf = (seconds: number): number => Math.round((seconds / 3600) * 100) / 100
 const bucketOf = (tally: Tally): Bucket => ({ jobs: tally.jobs, seconds: tally.seconds, hours: hoursOf(tally.seconds) })
 
@@ -181,6 +199,19 @@ export function buildUsageReport(input: UsageInputs): UsageReport {
         notCounted += 1
         continue
       }
+      // what the commitment of the machine said to this job, from the names of the job and of its steps
+      const outcome = where.kind === 'machine' ? commitmentOutcome(job) : undefined
+      if (where.kind === 'machine' && outcome?.refused) {
+        // a refusal is the machine declining to work for the CI: it is no hour of CI (the seconds it took to say no are not added) and no failed test, and it is
+        // told apart, in the month it ended in
+        if (inPeriod(ended, period)) {
+          const tally = tallies.get(where.label) as Tally
+          tally.carriesGate = true
+          tally.skipped += 1
+          skippedJobs.push({ machine: where.label, job: printable(job.name), run: job.runId, at: new Date(ended).toISOString(), url: job.url, stage: outcome.stage })
+        }
+        continue
+      }
       const seconds = overlapSeconds(started, ended, period)
       // a job with no time in the month belongs to another month; one of no length at all belongs to the month it started in
       if (seconds === 0 && !(started === ended && started >= period.from.getTime() && started < period.to.getTime())) continue
@@ -188,21 +219,14 @@ export function buildUsageReport(input: UsageInputs): UsageReport {
       tally.jobs += 1
       tally.seconds += seconds
       if (job.attempt > 1) tally.reruns += 1
-      if (where.kind !== 'machine') continue
-      const skipped = skippedByPreJob(job)
-      if (skipped === undefined) continue
-      tally.carriesPreJob = true
-      if (skipped) {
-        tally.skipped += 1
-        skippedJobs.push({ machine: where.label, job: printable(job.name), run: job.runId, at: new Date(ended).toISOString(), url: job.url })
-      }
+      if (outcome !== undefined) tally.carriesGate = true
     }
   }
   skippedJobs.sort((a, b) => a.at.localeCompare(b.at) || a.run - b.run)
 
   const forgeRead = forge.status === 'read'
-  const preJobSeen = [...tallies.values()].some((tally) => tally.carriesPreJob)
-  const skippedAvailable = forgeRead && preJobSeen
+  const gateSeen = [...tallies.values()].some((tally) => tally.carriesGate)
+  const skippedAvailable = forgeRead && gateSeen
   const executorRead = executor.available
 
   const rows: MachineUsage[] = machines.map((machine) => {
@@ -215,7 +239,8 @@ export function buildUsageReport(input: UsageInputs): UsageReport {
       reruns: forgeRead ? tally.reruns : null,
       seconds: forgeRead ? tally.seconds : null,
       hours: forgeRead ? hoursOf(tally.seconds) : null,
-      skipped: skippedAvailable ? tally.skipped : null,
+      // known only for a machine whose jobs carry the gate: for another, nothing says that its commitment was ever asked
+      skipped: forgeRead && tally.carriesGate ? tally.skipped : null,
       executor: executor.available ? (executor.machines.get(machine.label) ?? null) : null
     }
   })
@@ -248,7 +273,7 @@ export function buildUsageReport(input: UsageInputs): UsageReport {
 function skippedReason(forgeRead: boolean, machineCount: number): string {
   if (!forgeRead) return 'the forge could not be read'
   if (machineCount === 0) return 'no machine is lent to the CI'
-  return `no job that ran on a lent machine carries the pre-job step (${PRE_JOB_STEP_NAME}): the generated workflows get it with the machine commitments (FR-CIP-008)`
+  return `no job that ran on a lent machine carries the commitment gate (the step "${COMMITMENT_CHECK_STEP}" of the job ${COMMITMENT_GATE_JOB}): the generated workflow has it for a runner whose commitment holds a window, a load per core or a disk limit (sf ci generate)`
 }
 
 // ---- what is printed -----------------------------------------------------------------------------------------------------------------------------
@@ -314,7 +339,7 @@ export function usageLines(report: UsageReport): string[] {
     for (const machine of report.machines) {
       lines.push(`  ${machine.label.padEnd(width)}  ${machineHours(machine)}`)
       lines.push(`  ${' '.repeat(width)}  commitment: ${machine.commitment}`)
-      if (machine.skipped !== null) lines.push(`  ${' '.repeat(width)}  skipped by the pre-job step: ${plural(machine.skipped, 'job')}`)
+      if (machine.skipped !== null) lines.push(`  ${' '.repeat(width)}  held back by its commitment: ${plural(machine.skipped, 'job')} (no hour of CI, no failed test)`)
       if (machine.executor !== null) lines.push(`  ${' '.repeat(width)}  executor: ${executorText(machine.executor)}`)
     }
   }
@@ -324,15 +349,16 @@ export function usageLines(report: UsageReport): string[] {
 
   lines.push('')
   if (report.skipped.available) {
-    lines.push(`Jobs skipped by the pre-job step: ${report.skipped.jobs.length}`)
+    lines.push(`Jobs held back by the commitment of a machine (${COMMITMENT_GATE_JOB}): ${report.skipped.jobs.length}`)
     for (const job of report.skipped.jobs.slice(0, MAX_SKIPPED_SHOWN)) lines.push(`  ${minute(job.at)}Z  ${job.machine}  ${job.job} (run ${job.run})`)
     if (report.skipped.jobs.length > MAX_SKIPPED_SHOWN) lines.push(`  and ${report.skipped.jobs.length - MAX_SKIPPED_SHOWN} more (--json lists them all)`)
   } else {
-    lines.push(chalk.yellow(`Jobs skipped by the pre-job step: unavailable, ${report.skipped.reason ?? 'no reason given'}.`))
+    lines.push(chalk.yellow(`Jobs held back by the commitment of a machine: unavailable, ${report.skipped.reason ?? 'no reason given'}.`))
   }
   if (report.executor.available && report.executor.totals !== null) {
     const { breaches, suspensions, incidents } = report.executor.totals
     lines.push(`Executor measurements: ${plural(breaches, 'breach', 'breaches')}, ${plural(suspensions, 'suspension')}, ${plural(incidents, 'protected-site incident')} in all.`)
+    if (breaches + suspensions + incidents > 0) lines.push('sf ci events tells each of them: the machine, the job, what the executor did and what is left to do.')
   } else {
     lines.push(chalk.yellow(`Executor measurements (breaches, suspensions, protected-site incidents): unavailable, ${report.executor.reason ?? 'no reason given'}.`))
   }

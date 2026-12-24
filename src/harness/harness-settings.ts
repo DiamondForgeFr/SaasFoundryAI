@@ -81,6 +81,10 @@ export const HARNESS_ALLOWED_COMMANDS: readonly string[] = [
   'Bash(sf ci placement --json*)',
   'Bash(sf ci resources list)',
   'Bash(sf ci resources list *)',
+  // What an executor recorded about the machines the project lends (#1423): the journal of this clone and the manifest are read, nothing is written and the network is
+  // never reached. `sf ci events` has no verb under it, so it is allowed whole; `sf ci report` reads the forge and still asks.
+  'Bash(sf ci events)',
+  'Bash(sf ci events *)',
   // Reading the declared dependency scan and the developer's scan choice changes nothing (#1386, #1387). The commands that record the
   // choice, or the answer to a difference in `.molten/project.json`, are the developer's: they are in HARNESS_ASK_COMMANDS.
   'Bash(sf security status)',

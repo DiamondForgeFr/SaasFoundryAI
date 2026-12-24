@@ -26,6 +26,8 @@ import {
   CI_RESOURCES_KEYS,
   CI_TIMEZONE_MAX_LENGTH,
   CI_TIMEZONE_PATTERN,
+  CI_WHEN_BUSY,
+  CI_WHEN_BUSY_DEFAULT,
   CI_WINDOW_KEYS,
   CI_WINDOW_TIME_PATTERN
 } from '../../../ci/resources'
@@ -934,7 +936,12 @@ describe('saasfoundry-manifest.schema.json — the CI resources, the placement a
       ['a protected site with a threshold as a string', { protect: [{ label: 'blog', maxResponseMs: '800' }] }],
       ['a protected site that carries a url', { protect: [{ label: 'blog', maxResponseMs: 800, url: 'https://blog.example.com' }] }],
       ['a protected site that carries a host', { protect: [{ label: 'blog', maxResponseMs: 800, host: 'blog.example.com' }] }],
-      ['whenBusy, which is not decided', { whenBusy: 'wait' }]
+      // #1423: what an executor does with a job when the machine is busy: wait (the default) or next, and nothing else
+      ['whenBusy that is neither wait nor next', { whenBusy: 'later' }],
+      ['whenBusy with another case', { whenBusy: 'Wait' }],
+      ['whenBusy as a boolean', { whenBusy: true }],
+      ['whenBusy as a list', { whenBusy: ['next'] }],
+      ['an empty whenBusy', { whenBusy: '' }]
     ])('refuses a commitment with %s', (_, commitment) => {
       expect(validate(withCommitment(commitment))).toBe(false)
     })
@@ -1030,6 +1037,10 @@ describe('saasfoundry-manifest.schema.json — the CI resources, the placement a
       expect(maxResponseMs.type).toBe('integer')
       expect(maxResponseMs.minimum).toBe(CI_MAX_RESPONSE_MS_MIN)
       expect(maxResponseMs.maximum).toBe(CI_MAX_RESPONSE_MS_MAX)
+      // #1423: the same two words, with no default written in the schema: an absent key is the default, and the schema says which
+      expect(definitions.ciCommitment.properties.whenBusy.enum).toEqual([...CI_WHEN_BUSY])
+      expect(definitions.ciCommitment.properties.whenBusy.type).toBe('string')
+      expect(definitions.ciCommitment.properties.whenBusy.description).toContain(CI_WHEN_BUSY_DEFAULT)
       expect(definitions.ciCommitment.properties.protect.minItems).toBe(1)
       expect(definitions.ciCommitment.properties.protect.items).toEqual({ $ref: '#/definitions/ciProtectedSite' })
     })
@@ -1155,7 +1166,12 @@ describe('saasfoundry-manifest.schema.json — the CI resources, the placement a
       ['a commitment that protects a site with a fractional threshold', withCommitment({ protect: [{ label: 'blog', maxResponseMs: 800.5 }] })],
       ['a commitment that protects a site that carries a url', withCommitment({ protect: [{ label: 'blog', maxResponseMs: 800, url: 'https://blog.example.com' }] })],
       ['a commitment that protects a site with no threshold', withCommitment({ protect: [{ label: 'blog' }] })],
-      ['a commitment with a key that is not decided (whenBusy)', withCommitment({ maxCores: 2, whenBusy: 'wait' })],
+      // #1423: whenBusy, the last key of a commitment
+      ['a commitment that waits when busy', withCommitment({ maxCores: 2, whenBusy: 'wait' })],
+      ['a commitment that goes to the next resource when busy', withCommitment({ maxCores: 2, whenBusy: 'next' })],
+      ['a commitment with a way of being busy that is neither', withCommitment({ maxCores: 2, whenBusy: 'later' })],
+      ['a commitment with whenBusy as a boolean', withCommitment({ whenBusy: true })],
+      ['a commitment with a key that no release declares', withCommitment({ maxCores: 2, onBusy: 'wait' })],
       ['a fixed policy', withPolicy({ mode: 'fixed' })],
       ['a policy on github', withPolicy({ mode: 'fixed', resource: 'github' })],
       ['a policy with no mode', withPolicy({ resource: 'github' })],
@@ -1217,6 +1233,8 @@ describe('saasfoundry-manifest.schema.json — the CI resources, the placement a
           })
         ],
         ['the auto mode, which the CLI refuses until a later release', withPolicy({ mode: 'auto' })],
+        // #1423: whenBusy is an executor's: a schema cannot say that a machine is a runner, which is the one case where nothing reads it
+        ['whenBusy on a machine registered as a self-hosted runner', withMachine({ via: 'runner', platform: 'linux', commitment: { whenBusy: 'next' } })],
         // #1416: a schema cannot say that a need is met by a resource that is declared, so the reader is the only one to say that a kind has no resource
         ['a release that needs secrets, with no resource that may hold them', withNeeds({ release: { secrets: true } })],
         [

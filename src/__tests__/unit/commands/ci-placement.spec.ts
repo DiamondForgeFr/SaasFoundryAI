@@ -220,10 +220,10 @@ describe('sf ci placement --json', () => {
       context: { visibility: 'private', visibilitySource: 'github', localPlatform: { platform: 'linux', arch: 'x64' } },
       forkPullRequests: null,
       kinds: [
-        { kind: 'agentTests', label: 'agent tests while coding', resource: 'local', reason: { type: 'default', detail: 'as before the placement existed' } },
-        { kind: 'prReady', label: 'pull-request-ready check', resource: 'local', reason: { type: 'default', detail: 'as before the placement existed' } },
-        { kind: 'nightly', label: 'nightly full suites', resource: 'github', reason: { type: 'default', detail: 'as before the placement existed' } },
-        { kind: 'release', label: 'release builds', resource: 'github', reason: { type: 'default', detail: 'as before the placement existed' } }
+        { kind: 'agentTests', label: 'agent tests while coding', resource: 'local', reason: { type: 'default', detail: 'as before the placement existed' }, allowed: ['github'] },
+        { kind: 'prReady', label: 'pull-request-ready check', resource: 'local', reason: { type: 'default', detail: 'as before the placement existed' }, allowed: ['github'] },
+        { kind: 'nightly', label: 'nightly full suites', resource: 'github', reason: { type: 'default', detail: 'as before the placement existed' }, allowed: ['github'] },
+        { kind: 'release', label: 'release builds', resource: 'github', reason: { type: 'default', detail: 'as before the placement existed' }, allowed: ['github'] }
       ],
       overflow: { to: 'github', when: 'loaded' },
       issues: []
@@ -250,9 +250,11 @@ describe('sf ci placement --json', () => {
       kind: 'prReady',
       label: 'from a fork',
       resource: 'github',
-      reason: { type: 'constraint', detail: `fork-pr-public: ${FORK_RULE}, visibility not read: treated as public; moved from mac-mini` }
+      reason: { type: 'constraint', detail: `fork-pr-public: ${FORK_RULE}, visibility not read: treated as public; moved from mac-mini` },
+      allowed: ['github']
     })
-    expect(json.kinds.find((one) => one.kind === 'release')).toMatchObject({ resource: null, reason: { type: 'unplaced' } })
+    // a kind no resource can take accepts none: the list is what the constraints accept, never a wish
+    expect(json.kinds.find((one) => one.kind === 'release')).toMatchObject({ resource: null, reason: { type: 'unplaced' }, allowed: [] })
     expect(json.issues.filter((issue) => issue.kind === 'state').map((issue) => issue.path)).toEqual(['ci.placement.release'])
   })
 

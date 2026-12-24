@@ -42,7 +42,7 @@ export const windowText = (window: { days: string[]; from: string; to: string })
 
 /**
  * A machine on one line: its platform, architecture and trust, then what its owner commits. A commitment that holds none of the keys of #1420
- * (`timezone`, `maxLoadPerCore`, `protect`) prints as it always did. The sites to protect are shown by label and threshold: their addresses are not in
+ * (`timezone`, `maxLoadPerCore`, `protect`) or `whenBusy` set to `next` (#1423) prints as it always did. The sites to protect are shown by label and threshold: their addresses are not in
  * the manifest.
  */
 export function machineText(machine: CiMachine): string {
@@ -59,6 +59,8 @@ export function machineText(machine: CiMachine): string {
   if (commitment?.lowPriority) parts.push('low priority')
   if (commitment?.maxLoadPerCore !== undefined) parts.push(`no job above a load of ${commitment.maxLoadPerCore} per core`)
   if (commitment?.protect !== undefined) parts.push(`protects ${commitment.protect.map((site) => `${site.label} (under ${site.maxResponseMs} ms)`).join(' and ')}`)
+  // waiting is what an executor does unless it is told otherwise (#1423): only the other way is worth a word, and only where an executor reads it
+  if (commitment?.whenBusy === 'next' && machine.via !== 'runner') parts.push('when busy, work goes to the next resource its kind may run on')
   return parts.join(', ')
 }
 
@@ -134,10 +136,19 @@ export function issueLines(issues: readonly CiConfigIssue[]): string[] {
 
 const kindJson = ({ kind, label, resource, reason }: PlacedKind) => ({ kind, label, resource, reason })
 
+/** A kind of `sf ci placement --json`: where it runs and why, then the resources the constraints accept for it, in fallback order (#1423). */
+const placedKindJson = (placed: PlacedKind, allowed: readonly string[]) => ({ ...kindJson(placed), allowed })
+
 /**
  * The versioned JSON of `sf ci placement`. `placementVersion` stays 1 (#1416): `needs`, `context` and `forkPullRequests` are added, and a kind's
  * `resource` may be `null` (reason `unplaced`); no field changes meaning. `context` says what the constraints were read against: the visibility
  * GitHub answered (`null` when it was not read, which the fork rule reads as public) and the platform of the computer that read the placement.
+ *
+ * #1423 adds one field to each kind and to the fork row, `allowed`: the resources the constraints accept for it, in fallback order (`allowedResources`,
+ * `placement.ts`), so that an executor whose machine says `whenBusy: next` chooses among them and invents none. This is an addition of a field that no reader
+ * of version 1 reads (the shell gate of the harness takes `kinds[].resource` and the issues, one jq field at a time), and nothing that was there changes
+ * meaning or type, which is what version 1 allows (`placementVersion` stays 1). The journal of an executor is never read to build it: a job that an executor
+ * rescheduled does not move a kind, and `sf ci events` is where such a job is told.
  */
 export function placementJson(reading: CiPlacementReading, facts?: RepositoryFacts): Record<string, unknown> {
   return {
@@ -147,8 +158,8 @@ export function placementJson(reading: CiPlacementReading, facts?: RepositoryFac
     resources: resourcesJson(reading.resources),
     needs: reading.needs,
     context: { visibility: facts?.visibility ?? null, visibilitySource: facts?.source ?? 'unknown', localPlatform: facts?.localPlatform ?? null },
-    kinds: reading.kinds.map(kindJson),
-    forkPullRequests: reading.forkPullRequests === null ? null : kindJson(reading.forkPullRequests),
+    kinds: reading.kinds.map((placed) => placedKindJson(placed, reading.allowed[placed.kind])),
+    forkPullRequests: reading.forkPullRequests === null ? null : placedKindJson(reading.forkPullRequests, reading.forkPullRequestsAllowed ?? []),
     overflow: reading.overflow,
     issues: reading.issues
   }

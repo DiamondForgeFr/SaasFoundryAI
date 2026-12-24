@@ -8,7 +8,7 @@ import { issueLines } from './placement-view'
 
 /**
  * `sf ci report [--month [YYYY-MM]] [--json]` (#1424, FR-CIP-009): per machine the project lends, the hours of CI the forge's job timings give, the
- * jobs the pre-job step skipped, and, when an executor recorded them, its breaches, suspensions and protected-site incidents. It reads the forge
+ * jobs the commitment of the machine held back (#1423), and, when an executor recorded them, its breaches, suspensions and protected-site incidents. It reads the forge
  * and the clone and writes nothing, in the project or on GitHub. This file wires the readers together; the reading of the facts is
  * `usage-report.ts`, and what each reader contracts to give is in `usage-read.ts`.
  *

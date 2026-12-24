@@ -54,7 +54,9 @@ const FIELDS: ReadonlyArray<{ field: string; label: string; read: FieldReader }>
     field: 'protect',
     label: 'protected sites',
     read: (machine) => machine.commitment?.protect?.map((site) => `${site.label} (under ${site.maxResponseMs} ms)`).join(' and ')
-  }
+  },
+  // what an executor does with a job when the machine is busy (#1423): `wait` is the default, but a value that is recorded is shown as it is
+  { field: 'whenBusy', label: 'when busy', read: (machine) => machine.commitment?.whenBusy }
 ]
 
 const FIELD_LABELS: Readonly<Record<string, string>> = Object.fromEntries(FIELDS.map(({ field, label }) => [field, label]))

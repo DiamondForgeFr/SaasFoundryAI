@@ -8,8 +8,10 @@ demande pas de réécrire des workflows à la main. Quatre contraintes dures le 
 aller, un travail ne tourne que sur une plateforme où il existe, et un Mac ou une machine Windows n'est jamais un runner auto-hébergé, parce que rien n'y tient la machine à ce que vous engagez.
 `sf ci generate` écrit ensuite le workflow GitHub à partir de ce placement, de sorte qu'une vérification tourne à un seul endroit et jamais à deux. `sf ci machine` intègre une machine que vous prêtez
 : il la lit avec votre consentement, enregistre ce que vous en engagez, la fait rejoindre la CI comme runner auto-hébergé (une machine Linux) ou comme machine qu'un exécuteur pilote, et vérifie que
-les limites d'un runner sont en vigueur. Voir [Placement](#placement), [Contraintes](#contraintes), [Politique](#politique), [Définitions](#definitions), [Ressources](#ressources),
-[Prêter une machine](#preter-une-machine), [Rejoindre la CI](#rejoindre-la-ci) et [Vérifier les limites d'un runner](#verifier-les-limites-d-un-runner).
+les limites d'un runner sont en vigueur. Un exécuteur (comme MoltenTerm) lit ce que vous engagez dans [la déclaration que lit un exécuteur](#pour-un-executeur), et `sf ci events` dit ce qu'il a
+enregistré quand une machine a franchi un engagement. Voir [Placement](#placement), [Contraintes](#contraintes), [Politique](#politique), [Définitions](#definitions), [Ressources](#ressources),
+[Pour un exécuteur](#pour-un-executeur), [Prêter une machine](#preter-une-machine), [Rejoindre la CI](#rejoindre-la-ci), [Vérifier les limites d'un runner](#verifier-les-limites-d-un-runner),
+[Rapport d'usage](#rapport-d-usage) et [Événements de l'exécuteur](#evenements-de-l-executeur).
 
 Plusieurs agents construisent des tickets en même temps, chacun dans son worktree du même clone. Chacun lance les suites complètes à la fin de son test IA, et deux ou trois suites complètes sur un
 même ordinateur se disputent chaque cœur et se ralentissent mutuellement. `sf ci queue` fait attendre les exécutions dans une file : au plus N vont en même temps dans le clone, la validation locale
@@ -23,10 +25,11 @@ sf ci policy set fixed <resource> [--yes] [--dry-run] [--json]
 sf ci generate [--dry-run] [--json]
 sf ci resources list [--json]
 sf ci machine analyze <label> [--ssh <alias>] [--window <minutes>] [--yes] [--dry-run] [--json]
-sf ci machine commit <label> [--from-analysis] [--platform <platform>] [--arch <arch>] [--trusted|--not-trusted] [--max-cores <n>] [--max-memory-gb <n>] [--max-disk-gb <n>] [--window <window>]... [--timezone <zone>] [--low-priority|--no-low-priority] [--max-load-per-core <n>] [--protect <site>]... [--site-url <site=address>]... [--terms-allow-ci] [--clear <key>]... [--yes] [--dry-run] [--json]
+sf ci machine commit <label> [--from-analysis] [--platform <platform>] [--arch <arch>] [--trusted|--not-trusted] [--max-cores <n>] [--max-memory-gb <n>] [--max-disk-gb <n>] [--window <window>]... [--timezone <zone>] [--low-priority|--no-low-priority] [--max-load-per-core <n>] [--protect <site>]... [--when-busy <wait|next>] [--site-url <site=address>]... [--terms-allow-ci] [--clear <key>]... [--yes] [--dry-run] [--json]
 sf ci machine join <label> --as runner|executor [--yes] [--dry-run] [--json]
 sf ci machine verify <label> [--ssh <alias>] [--yes] [--dry-run] [--json]
 sf ci report [--month [YYYY-MM]] [--json]
+sf ci events [--machine <label>] [--since <date>] [--limit <n>] [--json]
 sf ci queue run [--ticket <n>] [--stage local-ci|suites] [--wait <minutes>] [--no-wait] [--no-reuse] -- <command...>
 sf ci queue status [--json]
 sf ci queue limit <n|default>
@@ -47,6 +50,7 @@ sf ci queue limit <n|default>
 | `machine join`    | Affiche le kit qui enregistre une machine Linux comme runner auto-hébergé et le script de ses limites (ils ne lancent rien et ne voient jamais de jeton), ou dit ce qu'un exécuteur déclare, et enregistre `via` une fois que vous l'avez validé. Un Mac ou une machine Windows rejoint la CI par un exécuteur seulement | Demande, et le hook de garde refuse l'exécution réelle à un agent délégué |
 | `machine verify`  | Lit, avec votre consentement, en SSH et en lecture seule, ce que le service d'un runner Linux a vraiment, et dit que les limites de l'engagement sont en vigueur ou la différence exacte                                                                                                                                 | Demande, et le hook de garde refuse l'exécution réelle à un agent délégué |
 | `report`          | Rapporte les heures de CI de chaque machine prêtée sur un mois, d'après le forge, et ce que l'exécuteur a mesuré. `--json` donne la même chose sous forme d'objet versionné                                                                                                                                              | Demande : il lit GitHub                                                   |
+| `events`          | Dit ce qu'un exécuteur a enregistré sur les machines que vous prêtez, événement par événement : la machine, le job, l'engagement franchi, ce qui a été fait et ce qui reste à faire. Il lit le journal du clone et le manifeste seulement. `--json` donne la même chose sous forme d'objet versionné                     | Autorisé                                                                  |
 | `queue run`       | Attend un créneau, lance la commande, libère le créneau et sort avec le code de la commande                                                                                                                                                                                                                              | Demande : elle lance n'importe quelle commande                            |
 | `queue status`    | Affiche la limite et son origine, les occupants, la file dans l'ordre et les dernières exécutions vertes. `--json` donne la même chose sous forme d'objet versionné                                                                                                                                                      | Autorisé                                                                  |
 | `queue limit`     | Enregistre N dans `modules.harness.tests.maxConcurrentFullRuns` de `.saasfoundry.json`. `default` retire la clé, ce qui signifie une exécution à la fois                                                                                                                                                                 | Demande, et le hook de garde la refuse à un agent délégué                 |
@@ -97,8 +101,10 @@ Un placement que la porte ne peut pas utiliser montre les statuts locaux et dit 
 et ce que nomme un refus. `sf status` et `sf workflow show` affichent la même ligne.
 
 `--json` est versionné (`placementVersion`) et porte la politique, les ressources, les `needs` (besoins), ce que les contraintes ont lu (`context` : la visibilité et d'où elle vient, la plateforme de
-cet ordinateur), chaque sorte avec sa raison (sa `resource` vaut `null` quand aucune ressource ne peut la prendre), `forkPullRequests` (où tournent les PR d'un fork, ou `null`), le dépassement et les
-problèmes. C'est ce que lit la porte de la pull request prête du harnais, plutôt que `ci.placement` dans le manifeste.
+cet ordinateur), chaque sorte avec sa raison (sa `resource` vaut `null` quand aucune ressource ne peut la prendre) et `allowed` (les ressources que les contraintes acceptent pour elle, dans l'ordre de
+repli : voir [Pour un exécuteur](#pour-un-executeur)), `forkPullRequests` (où tournent les PR d'un fork, ou `null`, avec son propre `allowed`), le dépassement et les problèmes. C'est ce que lit la
+porte de la pull request prête du harnais, plutôt que `ci.placement` dans le manifeste. `allowed` a été ajouté à la version 1 sans la changer : rien de ce qui y était ne change de sens ni de type, et
+la porte lit `kinds[].resource` et les problèmes, un champ à la fois.
 
 ## Contraintes
 
@@ -414,7 +420,8 @@ qu'on en sait : le plan du propriétaire du dépôt (`free`, `pro`, `team` ou `e
         "timezone": "Europe/Paris",
         "lowPriority": true,
         "maxLoadPerCore": 0.7,
-        "protect": [{ "label": "blog", "maxResponseMs": 800 }]
+        "protect": [{ "label": "blog", "maxResponseMs": 800 }],
+        "whenBusy": "wait"
       },
       "via": "executor"
     }
@@ -427,8 +434,8 @@ tourné, `runner` quand elle est enregistrée comme runner auto-hébergé du dé
 statuts locaux et la seconde comme les vérifications obligatoires de GitHub. Un `via` qui n'est ni l'un ni l'autre écarte la machine, et l'ajouter ne demande aucune migration.
 
 **L'engagement** est ce que le propriétaire prête. Chaque clé est facultative, et une clé absente veut dire aucune limite de cette sorte : `maxCores`, `maxMemoryGb` et `maxDiskGb` (les plafonds),
-`windows` (quand la CI peut tourner), `timezone`, `lowPriority`, `maxLoadPerCore` et `protect`. Une valeur qui ne tient pas écarte la machine entière, comme un plafond qui ne tient pas : une machine
-n'est jamais utilisée au-delà de ce que son propriétaire engage.
+`windows` (quand la CI peut tourner), `timezone`, `lowPriority`, `maxLoadPerCore`, `protect` et `whenBusy`. Une valeur qui ne tient pas écarte la machine entière, comme un plafond qui ne tient pas :
+une machine n'est jamais utilisée au-delà de ce que son propriétaire engage.
 
 - **Une fenêtre appartient au jour où elle s'ouvre.** `{ "days": ["fri"], "from": "20:00", "to": "07:00" }` couvre le vendredi à partir de 20:00 et le samedi jusqu'à 07:00 : le samedi à 03:00 est
   dedans, le vendredi à 03:00 et le samedi à 20:30 n'y sont pas, puisque le samedi n'ouvre rien. `from` est dans la fenêtre et `to` n'y est pas. Une fenêtre dont `to` précède `from` passe minuit, et
@@ -442,6 +449,11 @@ n'est jamais utilisée au-delà de ce que son propriétaire engage.
 - **`protect`** liste les sites que la machine sert aussi et que la CI ne doit pas ralentir, chacun un `label` et un `maxResponseMs`, comme dans `{ "label": "blog", "maxResponseMs": 800 }` : un label
   de la forme d'un label de machine (sans point, jamais uniquement des chiffres, aucun en double quelle que soit la casse) et un temps de réponse de 50 à 60000 millisecondes. L'URL ou le nom d'hôte
   d'un site mène à la machine : il n'entre donc jamais dans le manifeste, il reste sur votre ordinateur, dans la configuration locale du clone, indexé par le même label.
+- **`whenBusy`** (`sf ci machine commit <label> --when-busy wait|next`) dit ce qu'un exécuteur fait d'un job quand cette machine dépasse un engagement : `wait` (par défaut quand la clé est absente)
+  laisse le job dans la file de cette machine, et `next` l'envoie à la ressource suivante que `kinds[].allowed` de `sf ci placement --json` liste pour sa sorte, et à aucune hors de cette liste (voir
+  [Pour un exécuteur](#pour-un-executeur)). **Seul un exécuteur la lit** : GitHub met en file les jobs d'une machine enregistrée comme runner auto-hébergé et aucun exécuteur ne les replanifie, si bien
+  que la clé y est signalée par un problème de genre `state` qui ne bloque jamais rien (« elle est ignorée »), que `sf ci machine commit` refuse `--when-busy` pour une telle machine (sortie `1`), et
+  que le texte de `sf ci resources list` ne l'affiche pas (le JSON donne la clé telle qu'elle est enregistrée).
 
 Ces clés sont facultatives avec une valeur par défaut égale à ce qui tenait avant elles : un manifeste qui n'en porte aucune se lit et s'affiche exactement comme avant, et les ajouter ne demande
 aucune migration. Un lecteur qui ne les liste pas encore les signale par leur nom, comme toute clé qu'il ne connaît pas.
@@ -469,6 +481,85 @@ No machine is lent to the CI.
 [`sf ci machine analyze` et `sf ci machine commit`](#preter-une-machine) ajoutent une machine à cette liste une fois que vous l'avez lue et que vous avez validé ce qui est enregistré. Retirer une
 machine, et la connexion d'un coéquipier à une machine déjà enregistrée, n'ont pas encore de commande : en attendant, une entrée se retire à la main dans `.saasfoundry.json`, et `sf workflow validate`
 la vérifie.
+
+## Pour un exécuteur
+
+Un exécuteur est un programme qui pilote en SSH les machines que vous prêtez et qui tient ce que vous leur engagez : MoltenTerm en est un. Cette section est le contrat entre la CLI et un tel
+programme, pour que rien de ce qui concerne un engagement ne vive seulement dans la tête de quelqu'un. **SaaSFoundryAI ne lance jamais d'exécuteur, n'écrit jamais son journal et ne contacte jamais une
+machine pour lui** : il déclare ce que vous engagez, et relit ce que l'exécuteur dit avoir fait.
+
+**La déclaration.** Un exécuteur la lit dans `sf ci resources list --json` (la liste `machines` ; `.saasfoundry.json` porte la même sous `ci.resources.machines`), et nulle part ailleurs. Une machine
+qui prend tous les engagements qu'un engagement peut porter se lit ainsi :
+
+```json
+{
+  "label": "mac-mini",
+  "platform": "macos",
+  "arch": "arm64",
+  "trusted": true,
+  "commitment": {
+    "maxCores": 4,
+    "maxMemoryGb": 8,
+    "maxDiskGb": 40,
+    "windows": [{ "days": ["mon", "tue", "wed", "thu", "fri"], "from": "20:00", "to": "07:00" }],
+    "timezone": "Europe/Paris",
+    "lowPriority": true,
+    "maxLoadPerCore": 0.7,
+    "protect": [{ "label": "blog", "maxResponseMs": 800 }],
+    "whenBusy": "next"
+  },
+  "via": "executor"
+}
+```
+
+Toute clé sauf `label`, `platform` et `trusted` est facultative, et une clé absente veut dire aucune limite de cette sorte. `resourcesVersion` et `placementVersion` restent à `1` : une clé est
+ajoutée, aucune ne change de sens.
+
+| Clé                                    | Ce que l'exécuteur en fait                                                                                                                                                                                                               |
+| -------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `maxCores`, `maxMemoryGb`, `maxDiskGb` | Ne laisse jamais la CI utiliser plus de la machine que cela, et suspend le job qui le ferait                                                                                                                                             |
+| `windows`, `timezone`                  | Ne démarre un job que dans une fenêtre, lue dans la zone (l'horloge de la machine quand il n'y en a pas). Une fenêtre appartient au jour où elle s'ouvre, comme le dit [Ressources](#ressources) ; `from` est dedans et `to` n'y est pas |
+| `lowPriority`                          | Lance les jobs à basse priorité                                                                                                                                                                                                          |
+| `maxLoadPerCore`                       | Ne démarre aucun job tant que la charge moyenne sur une minute par cœur logique est au-dessus                                                                                                                                            |
+| `protect`                              | Surveille chaque site, par son label (l'adresse d'un site reste dans la configuration propre de l'exécuteur : le manifeste ne la porte jamais), et suspend le job quand un site est plus lent que son `maxResponseMs`                    |
+| `trusted`                              | N'envoie à la machine les jobs qui utilisent des secrets (certificats de signature, clés) que si elle vaut `true`                                                                                                                        |
+| `via`                                  | Un exécuteur pilote une machine dont `via` vaut `executor` ou est absent. Une machine enregistrée comme `runner` est mise en file par GitHub : l'exécuteur n'y touche pas                                                                |
+| `whenBusy`                             | `wait` (par défaut quand la clé est absente) ou `next`, ci-dessous                                                                                                                                                                       |
+
+**Quand la machine est occupée.** Une machine est occupée quand l'exécuteur ne peut pas y démarrer un job maintenant : une fenêtre fermée, une charge au-dessus de sa limite, un plafond atteint, un
+site protégé ralenti.
+
+- `wait` garde le job dans la file de cette machine, et il démarre quand elle le permet. C'est ce que fait un exécuteur pour une machine qui ne dit rien.
+- `next` envoie le job à la **ressource suivante que `kinds[].allowed` de `sf ci placement --json` liste pour sa sorte** : la première entrée après cette machine que l'exécuteur pilote (une machine
+  dont `via` vaut `executor` ou est absent, ou `github`) et qui n'est pas elle-même occupée. Il ne va à aucune ressource hors de cette liste, jamais sur cet ordinateur, et jamais en remontant la liste
+  ; quand la machine est la dernière de la liste ou que rien après elle n'est libre, le job attend comme pour `wait`. Quel que soit le choix, l'exécuteur l'enregistre dans le journal : un job qu'il a
+  envoyé ailleurs est un événement `rescheduled`.
+
+`kinds[].allowed` est ce que les contraintes dures acceptent pour une sorte, dans l'ordre de repli : les machines dans l'ordre de `ci.resources.machines`, puis `github`, chacune seulement quand aucune
+contrainte ne la refuse pour cette sorte (une sorte qui a besoin de secrets laisse de côté les machines qui ne sont pas de confiance, une sorte liée à une plateforme laisse de côté les machines d'une
+autre, et ainsi de suite), et **jamais `local`** : rien ne déplace du travail vers l'ordinateur sur lequel travaillent les agents. Une sorte qu'aucune ressource ne peut prendre a une liste vide. Elle
+liste ce qui est accepté, et non où la sorte tourne, ce qui reste `kinds[].resource` :
+
+```json
+{
+  "kinds": [
+    { "kind": "agentTests", "resource": "local", "allowed": ["mac-mini", "builder", "github"] },
+    { "kind": "prReady", "resource": "mac-mini", "allowed": ["mac-mini", "builder", "github"] },
+    { "kind": "nightly", "resource": "github", "allowed": ["mac-mini", "builder", "github"] },
+    { "kind": "release", "resource": "mac-mini", "allowed": ["mac-mini"] }
+  ]
+}
+```
+
+Cet extrait est ce que donne `sf ci placement --json` pour un projet qui prête `mac-mini` (de confiance, piloté par un exécuteur) et `builder` (sans confiance, une machine Linux) et dont les builds de
+release ont besoin de secrets, alors que GitHub ne les garde pas. Les PR d'un fork ont leur propre `allowed` dans `forkPullRequests`, qui vaut `["github"]` sous la règle du fork.
+
+**Un job envoyé ailleurs n'est pas un déplacement.** Un job qu'un exécuteur a envoyé à une autre ressource y a tourné une fois : la sorte n'a pas bougé, le placement est inchangé, et `sf ci placement`
+dit où tourne chaque sorte, d'après le manifeste et les contraintes, **sans jamais lire le journal** (une spécification le tient). `sf ci events` dit chacun de ces jobs, et le dit.
+
+**Ce qu'il raconte en retour.** Un exécuteur écrit ce qu'il fait dans un journal du répertoire Git du clone, un objet JSON par ligne, et rien d'autre : [Rapport d'usage](#rapport-d-usage) en donne le
+fichier et les clés, et [Événements de l'exécuteur](#evenements-de-l-executeur) la lecture. Le journal est la seule chose qu'un exécuteur écrit ici. Il ne modifie jamais `.saasfoundry.json`, qui reste
+à vous.
 
 ## Prêter une machine
 
@@ -575,22 +666,23 @@ sf ci machine commit <label> [--from-analysis] [options] [--yes] [--dry-run] [--
 ```
 
 `commit` enregistre la machine dans `ci.resources.machines` sous son label : la plateforme, si les secrets peuvent y aller, et l'engagement (les plafonds, les fenêtres, la priorité, la limite de
-charge et les sites à protéger). Il construit l'entrée clé par clé, à partir de ce qui est déjà enregistré, puis de la proposition de la dernière analyse quand `--from-analysis` est passé, puis de vos
-options, qui l'emportent.
+charge, les sites à protéger et ce que fait un exécuteur quand la machine est occupée). Il construit l'entrée clé par clé, à partir de ce qui est déjà enregistré, puis de la proposition de la dernière
+analyse quand `--from-analysis` est passé, puis de vos options, qui l'emportent.
 
-| Option                                            | Ce qu'elle enregistre                                                                                                                                                       |
-| ------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `--platform`, `--arch`                            | `linux`, `macos` ou `windows`, et `x64` ou `arm64`. La plateforme est obligatoire pour une machine qui n'a pas été analysée ; `--from-analysis` la prend de l'analyse       |
-| `--trusted`, `--not-trusted`                      | Si les secrets (certificats de signature, clés) peuvent aller sur la machine. Une nouvelle machine n'est pas de confiance tant que vous ne le dites pas                     |
-| `--max-cores`, `--max-memory-gb`, `--max-disk-gb` | Les plafonds de ce que la CI peut utiliser. Un plafond absent veut dire aucune limite de cette sorte                                                                        |
-| `--window "mon-fri 20:00-07:00"` (à répéter)      | Quand la machine est prêtée : des jours (`mon-fri`, `sat,sun`, `daily`) et une plage horaire, qui peut passer minuit. Elle remplace les fenêtres déjà enregistrées          |
-| `--timezone`                                      | La zone IANA dans laquelle les fenêtres sont lues, comme `Europe/Paris`                                                                                                     |
-| `--low-priority`, `--no-low-priority`             | Si les jobs tournent en basse priorité                                                                                                                                      |
-| `--max-load-per-core`                             | Aucun job ne démarre au-dessus de cette charge moyenne sur une minute par cœur                                                                                              |
-| `--protect blog:800` (à répéter)                  | Un site que la machine sert et que la CI ne doit pas ralentir : son label et un temps de réponse en millisecondes                                                           |
-| `--site-url blog=<address>` (à répéter)           | L'adresse d'un site protégé. Elle reste dans ce clone, jamais dans le manifeste, et c'est la seule chose ici qui porte une adresse                                          |
-| `--terms-allow-ci`                                | Seulement pour une machine qui ressemble à un hébergement mutualisé : vous avez vérifié que les conditions de son hébergeur autorisent des jobs de CI. N'est pas enregistré |
-| `--clear <key>` (à répéter)                       | Retire une valeur enregistrée : `max-cores`, `max-memory-gb`, `max-disk-gb`, `max-load-per-core`, `timezone`, `windows`, `protect` ou `low-priority`                        |
+| Option                                            | Ce qu'elle enregistre                                                                                                                                                                 |
+| ------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--platform`, `--arch`                            | `linux`, `macos` ou `windows`, et `x64` ou `arm64`. La plateforme est obligatoire pour une machine qui n'a pas été analysée ; `--from-analysis` la prend de l'analyse                 |
+| `--trusted`, `--not-trusted`                      | Si les secrets (certificats de signature, clés) peuvent aller sur la machine. Une nouvelle machine n'est pas de confiance tant que vous ne le dites pas                               |
+| `--max-cores`, `--max-memory-gb`, `--max-disk-gb` | Les plafonds de ce que la CI peut utiliser. Un plafond absent veut dire aucune limite de cette sorte                                                                                  |
+| `--window "mon-fri 20:00-07:00"` (à répéter)      | Quand la machine est prêtée : des jours (`mon-fri`, `sat,sun`, `daily`) et une plage horaire, qui peut passer minuit. Elle remplace les fenêtres déjà enregistrées                    |
+| `--timezone`                                      | La zone IANA dans laquelle les fenêtres sont lues, comme `Europe/Paris`                                                                                                               |
+| `--low-priority`, `--no-low-priority`             | Si les jobs tournent en basse priorité                                                                                                                                                |
+| `--max-load-per-core`                             | Aucun job ne démarre au-dessus de cette charge moyenne sur une minute par cœur                                                                                                        |
+| `--protect blog:800` (à répéter)                  | Un site que la machine sert et que la CI ne doit pas ralentir : son label et un temps de réponse en millisecondes                                                                     |
+| `--site-url blog=<address>` (à répéter)           | L'adresse d'un site protégé. Elle reste dans ce clone, jamais dans le manifeste, et c'est la seule chose ici qui porte une adresse                                                    |
+| `--when-busy wait\|next`                          | Ce que fait un exécuteur d'un job quand la machine dépasse un engagement : l'attendre (par défaut) ou aller à la ressource suivante que sa sorte peut utiliser. Refusé pour un runner |
+| `--terms-allow-ci`                                | Seulement pour une machine qui ressemble à un hébergement mutualisé : vous avez vérifié que les conditions de son hébergeur autorisent des jobs de CI. N'est pas enregistré           |
+| `--clear <key>` (à répéter)                       | Retire une valeur enregistrée : `max-cores`, `max-memory-gb`, `max-disk-gb`, `max-load-per-core`, `timezone`, `windows`, `protect`, `when-busy` ou `low-priority`                     |
 
 - **Une valeur ne disparaît que si vous le dites.** Une option que vous omettez garde sa valeur enregistrée ; `--clear <key>` est le seul moyen d'en retirer une, et l'aperçu la montre comme tout autre
   changement (`cores 2 -> none`). Elle l'emporte sur une proposition de l'analyse, et elle est refusée (sortie `1`) avec l'option qui fixe la même clé. Retirer `protect` laisse les adresses gardées
@@ -965,7 +1057,7 @@ Machines
 
 GitHub-hosted runners (no machine you lend): 3 h over 1 job
 
-Jobs skipped by the pre-job step: unavailable, no job that ran on a lent machine carries the pre-job step (sf-ci pre-job): the generated workflows get it with the machine commitments (FR-CIP-008).
+Jobs held back by the commitment of a machine: unavailable, no job that ran on a lent machine carries the commitment gate (the step "Check the commitment of the machine" of the job CI / Commitment gate): the generated workflow has it for a runner whose commitment holds a window, a load per core or a disk limit (sf ci generate).
 Executor measurements (breaches, suspensions, protected-site incidents): unavailable, no executor has recorded anything in this clone (the journal is not there).
 
 The hours are the forge's: a machine driven by an executor (via executor, the default) shows the jobs the forge saw, not the ones the executor ran itself over SSH.
@@ -994,11 +1086,16 @@ requête échoue, que la limite de débit est atteinte, que GitHub répond dans 
 connecté, pas d'accès, un remote de push qui n'est pas un dépôt GitHub), aucune heure n'est donnée : les machines affichent `unavailable`, `forge.available` vaut `false` dans le JSON, et le code de
 sortie est `1`.
 
-**Les jobs que l'étape pré-job a sautés.** Les workflows générés ne portent pas encore d'étape pré-job : elle arrive avec les engagements de machine (FR-CIP-008). Pour que le rapport sache la lire,
-voici ce que cette étape doit respecter, et le seul endroit qui le décide est `skippedByPreJob` dans `src/ci/usage-report.ts` : l'étape s'appelle `sf-ci pre-job`, et un job qu'elle a sauté est un job
-qui a tourné sur une machine prêtée, dans lequel cette étape s'est terminée (`success`) et après laquelle toutes les étapes écrites par le workflow ont été sautées (hors les étapes propres au runner,
-`Set up job`, `Post ...` et `Complete job`). Tant qu'aucun job d'une machine prêtée ne porte l'étape, les jobs sautés sont **unavailable**, jamais aucun ; dès qu'un en porte une, une machine sans job
-sauté affiche `0`. Le JSON liste chaque job sauté avec sa machine, son exécution et l'heure où il s'est terminé.
+**Les jobs que l'engagement d'une machine a retenus.** Un runner qui s'engage sur une fenêtre, une charge par cœur ou une limite de disque reçoit, dans le workflow qu'écrit `sf ci generate`, le job
+`CI / Commitment gate`, et les jobs lourds (`CI / Impact validation` et `CI / Lifecycle validation`) commencent par les deux mêmes étapes
+([L'engagement d'une machine prêtée](#l-engagement-d-une-machine-pretee)). Le rapport lit ce que l'API des jobs du forge en donne, par ces noms et par rien d'autre (`src/ci/usage-report.ts`) : l'étape
+`Check the commitment of the machine` s'est terminée (`success`), donc la machine a été interrogée, puis l'étape `Refuse the run` a échoué, donc la machine a dit non. C'est un **refus**. Le rapport ne
+compte pas un refus comme des heures de CI (les secondes qu'un job a mises à être refusé ne sont pas la machine qui travaille pour vous) et ne le compte pas comme un test qui a échoué (le rapport ne
+compte aucun échec de test) : il le liste à part, avec la machine, l'exécution, l'endroit où cela s'est produit (`gate` pour le job `CI / Commitment gate`, `job` pour un job lourd qui a relu la
+fenêtre) et l'heure où il s'est terminé. Un job à qui le workflow n'a pas demandé l'avis de la machine (la vérification sautée), et une porte qui a échoué au lieu de répondre (un fuseau horaire que la
+machine ne connaît pas), ne sont pas un refus : ce sont une heure de CI comme une autre. Tant qu'aucun job d'une machine prêtée ne porte la porte, les refus sont **unavailable**, jamais aucun ; dès
+qu'un en porte une, une machine dont la porte a laissé passer tous les jobs affiche `0`. Une machine dont les jobs ne portent pas de porte ne dit rien de ses refus. Les noms sont ceux du modèle de
+workflow, et une spécification rend ce workflow et y tient le rapport, pour que renommer une étape casse une spécification et non un rapport qui ne compte rien.
 
 **Ce qu'ajoute un exécuteur.** Un exécuteur qui applique les engagements (FR-CIP-008) consigne ce qu'il mesure dans un journal du répertoire Git du clone, où rien n'est commité
 (`.git/saasfoundry/ci-executor-events.jsonl`) : un objet JSON par ligne.
@@ -1007,27 +1104,86 @@ sauté affiche `0`. Le JSON liste chaque job sauté avec sa machine, son exécut
 { "v": 1, "at": "2026-12-03T02:14:00Z", "machine": "mac-mini", "type": "breach", "commitment": "maxCores", "job": "unit", "action": "suspended" }
 ```
 
-| Clé             | Ce qu'elle dit                                                                                                                                                                 |
-| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `v`             | `1`. Une ligne d'une autre version n'est pas lue, et est comptée                                                                                                               |
-| `at`            | Quand cela s'est produit, un instant ISO 8601                                                                                                                                  |
-| `machine`       | Le label d'une machine de `ci.resources.machines`. Un événement d'une autre machine n'est pas compté, et le rapport dit qu'il est laissé de côté                               |
-| `type`          | `breach` (la machine a franchi un engagement), `suspension` (un job a été suspendu ou envoyé ailleurs) ou `incident` (un site protégé a franchi son seuil de temps de réponse) |
-| `commitment`    | Facultatif. Ce qu'un `breach` a franchi (`maxCores`, `window`, `load`...), compté par nom dans le rapport                                                                      |
-| `site`          | Facultatif. Le label du site protégé d'un incident, compté par nom : son URL reste sur l'ordinateur de l'exécuteur                                                             |
-| `job`, `action` | Facultatifs, pour qui lit la ligne : le rapport les compte et ne les affiche pas                                                                                               |
+| Clé          | Ce qu'elle dit                                                                                                                                                                                             |
+| ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `v`          | `1`. Une ligne d'une autre version n'est pas lue, et est comptée                                                                                                                                           |
+| `at`         | Quand cela s'est produit, un instant ISO 8601                                                                                                                                                              |
+| `machine`    | Le label d'une machine de `ci.resources.machines`. Un événement d'une autre machine n'est pas compté, et le rapport dit qu'il est laissé de côté                                                           |
+| `type`       | `breach` (la machine a franchi un engagement), `suspension` (un job a été suspendu ou envoyé ailleurs) ou `incident` (un site protégé a franchi son seuil de temps de réponse)                             |
+| `commitment` | Facultatif. Ce qu'un `breach` a franchi (`maxCores`, `window`, `load`...), compté par nom dans le rapport. Texte brut, 40 caractères au plus                                                               |
+| `site`       | Facultatif. Le label du site protégé d'un incident, compté par nom : son URL reste sur l'ordinateur de l'exécuteur. Texte brut, 40 caractères au plus                                                      |
+| `job`        | Facultatif. Le job dont parle l'événement, tel que l'exécuteur le nomme. Texte brut, 80 caractères au plus                                                                                                 |
+| `action`     | Facultatif. Ce que l'exécuteur a fait : `waited`, `suspended`, `resumed`, `rescheduled`, `cancelled` ou `notified`. Tout autre mot n'est pas lu, et l'événement est montré sans action                     |
+| `to`         | Facultatif, pour un job `rescheduled`. La ressource où il est allé : `github`, ou le label d'une machine. Il nomme un lieu et ne le localise jamais : une adresse, un nom d'hôte ou un chemin n'est pas lu |
+| `kind`       | Facultatif. La sorte de travail du job : `agentTests`, `prReady`, `nightly` ou `release`. Tout autre mot n'est pas lu                                                                                      |
+
+Le journal reste en **version 1**. `job`, `action`, `to` et `kind` y sont ajoutés, chacun facultatif, pour qu'une ligne écrite avant eux se lise comme elle l'a toujours été, et qu'un champ qu'un
+lecteur ne connaît pas soit ignoré. **Un seul analyseur le lit** (`src/ci/executor-journal.ts`) : `sf ci report` compte ce qu'il rend (`readExecutorJournal` dans `src/ci/usage-read.ts`), et
+`sf ci events` le dit. **Chaque ligne est une donnée hostile**, parce que qui peut écrire dans le répertoire Git du clone peut en écrire une : une ligne de plus de 16384 caractères est écartée au fil
+de la lecture et jamais gardée, un journal est lu jusqu'à 500000 lignes et 256 MiB au plus, pas plus d'une ligne n'est en mémoire à la fois, une ligne d'une autre version, une ligne qui n'est pas un
+événement et un événement d'une machine que le projet ne déclare pas sont comptés et non lus (l'orthographe du journal pour une machine n'est jamais affichée), un champ texte est affiché en clair (un
+caractère de contrôle, une séquence d'échappement ou un forçage de sens d'écriture devient `?`) et coupé, et un lien, un dossier ou un fichier qui ne peut pas être lu est un journal indisponible. Une
+dernière ligne qui n'a pas encore de fin (un exécuteur est en train de l'ajouter) n'est pas comptée, et le rapport le dit : ce n'est pas une ligne refusée, c'est une ligne qui n'est pas encore là.
 
 Le rapport compte les événements du mois pour chaque machine. Sans journal, les mesures de l'exécuteur sont **unavailable**, ce qui est une dégradation et non une erreur (la base n'a pas besoin
-d'exécuteur), et jamais zéro, puisque zéro dirait que quelqu'un surveillait. Un journal vide est un exécuteur qui a surveillé et n'a rien vu : zéro. Une ligne illisible, ou un événement d'une machine
-non déclarée, rend les chiffres une borne basse et le rapport le dit. **Aucun exécuteur n'écrit encore ce journal** : c'est l'interface que l'exécuteur doit respecter, et `readExecutorJournal` dans
-`src/ci/usage-read.ts` est la seule fonction qui le lit.
+d'exécuteur), et jamais zéro, puisque zéro dirait que quelqu'un surveillait. Un journal vide est un exécuteur qui a surveillé et n'a rien vu : zéro. Une ligne illisible, un événement d'une machine non
+déclarée et une dernière ligne incomplète rendent les chiffres une borne basse et le rapport le dit. **SaaSFoundryAI n'écrit pas ce journal** : c'est l'interface qu'un exécuteur doit respecter, et
+l'écrire est le travail de l'exécuteur.
 
-Tout ce que le rapport affiche et que d'autres ont écrit (un nom de job, un site, un engagement) est affiché en clair : un caractère de contrôle, une séquence d'échappement ou un forçage de sens
-d'écriture devient `?`. Un nom est coupé à 80 caractères.
+Tout ce que le rapport affiche et que d'autres ont écrit (un site, un engagement) est affiché en clair : un caractère de contrôle, une séquence d'échappement ou un forçage de sens d'écriture devient
+`?`. Un nom est coupé à 80 caractères.
 
 Le JSON est versionné (`reportVersion` : 1) et est le rapport lui-même : `period`, `forge` (ce qui a été lu, `available`, `partial` et `problems`), `machines` (pour chacune : `commitment`, `via`,
-`jobs`, `reruns`, `seconds`, `hours`, `skipped`, `executor`), `githubHosted`, `unclaimed`, `skipped`, `executor`, `partial` et `warnings`. Un chiffre inconnu y vaut `null`, et s'affiche `unavailable`
-dans le texte.
+`jobs`, `reruns`, `seconds`, `hours`, `skipped`, `executor`), `githubHosted`, `unclaimed`, `skipped` (`available`, et `jobs`, chacun avec `machine`, `job`, `run`, `at`, `url` et `stage`), `executor`,
+`partial` et `warnings`. Un chiffre inconnu y vaut `null`, et s'affiche `unavailable` dans le texte. `reportVersion` reste à `1` : `skipped` garde son nom et gagne `stage`, qu'aucun lecteur de la
+version 1 ne lit.
+
+## Événements de l'exécuteur
+
+`sf ci events` dit ce qu'un exécuteur a enregistré sur les machines que vous prêtez, événement par événement : quelle machine, quel job, quel engagement a été franchi, ce que l'exécuteur en a fait, et
+ce qui reste à faire pour vous. Il **ne fait que lire** : le journal de ce clone (celui que compte `sf ci report`, lu par le même analyseur) et le manifeste. Il n'écrit rien, n'atteint aucun réseau,
+et ne dit rien à aucun exécuteur, ce qui explique qu'un agent puisse le lancer sans demander.
+
+```bash
+sf ci events [--machine <label>] [--since <date>] [--limit <n>] [--json]
+```
+
+| Option      | Ce qu'elle fait                                                                                                                                                                                     |
+| ----------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--machine` | Seulement les événements de cette machine, orthographiée comme `ci.resources.machines` l'orthographie (quelle que soit la casse). Une machine que le projet ne déclare pas est refusée (sortie `1`) |
+| `--since`   | Seulement les événements depuis un jour (minuit UTC, comme `2026-12-01`) ou depuis un instant avec sa zone (`2026-12-01T08:00:00Z`). Tout autre forme est refusée (sortie `1`)                      |
+| `--limit`   | Les événements les plus récents à montrer, un entier de 1 à 500 (20 par défaut). La commande dit combien d'anciens elle ne montre pas                                                               |
+| `--json`    | L'objet versionné ci-dessous, avec les mêmes faits                                                                                                                                                  |
+
+```text
+Executor events: 2 shown of 2, the most recent last
+
+2026-12-03 02:14Z  mac-mini  breach of maxCores, job unit (agent tests while coding)
+  done:   the executor rescheduled the job to github.
+  The placement is unchanged: this is one job sent elsewhere, not a move of its kind. sf ci placement still says where each kind of work runs.
+  to do:  Nothing to change in the manifest. To have the jobs wait for mac-mini instead, record it: sf ci machine commit mac-mini --when-busy wait.
+
+2026-12-04 03:00Z  builder  protected site blog crossed its threshold
+  done:   the journal does not say what the executor did.
+  to do:  Look at the protected site blog and at what the CI ran on builder then (sf ci resources list shows what it protects).
+```
+
+**Ce qu'il dit quand il n'y a rien à lire.** Un journal qui n'est pas là donne `No executor has recorded anything here: ...`, ce qui dit qu'aucun exécuteur n'a écrit dans ce clone, et **rien de ce qui
+s'est passé sur les machines que vous prêtez** : un exécuteur qui ne tient pas un tel journal n'y laisse aucune trace. C'est une dégradation et non une erreur (sortie `0`), et la commande ne dit
+jamais que rien ne s'est passé. Un journal qui est là et ne contient aucun événement est un exécuteur qui a surveillé et n'en a enregistré aucun. Une ligne illisible, un événement d'une machine que le
+projet ne déclare pas et une dernière ligne incomplète sont comptés et dits sous **PARTIAL** : la liste est alors ce qui a été lu, non tout ce qu'il y a.
+
+**Une replanification n'est pas un déplacement.** Un événement dont l'action est `rescheduled` dit, sous lui, que le placement est inchangé. `sf ci placement` ne lit jamais le journal (une
+spécification le tient : il n'importe rien qui le lise), si bien qu'un job qu'un exécuteur a envoyé ailleurs ne change jamais où tourne une sorte. La commande avertit aussi quand la cible est une
+ressource que les contraintes n'acceptent pas pour la sorte (`kinds[].allowed`, et cet ordinateur n'en est jamais une), et quand la machine dit `wait` (c'est le défaut) et que l'exécuteur a replanifié
+malgré tout : un exécuteur qui fait l'un ou l'autre ne suit pas la déclaration.
+
+Le JSON est versionné (`eventsVersion` : 1) : `journal` (`available`, `reason`, `partial`, `problems` et `notes`), `filters` (`machine`, `since`, `limit`), `total` (les événements qui correspondent,
+`null` quand le journal est indisponible) et `events` (pour chacun : `at`, `machine`, `type`, `crossed`, `job`, `action`, `to`, `kind`, `done`, `todo`, `placementUnchanged`, `outsideAllowed` et
+`againstDeclaration`). Un champ que le journal n'a pas donné, ou que cette version n'a pas pu lire, vaut `null`. Tout texte qu'un autre a écrit est affiché en clair et coupé.
+
+Codes de sortie : `0` pour toute lecture, un journal absent compris ; `1` quand la commande ne peut pas être utilisée (pas de dépôt Git, pas de `.saasfoundry.json` ou pas du JSON, une machine que le
+projet ne déclare pas, un `--since` ou un `--limit` qui ne tient pas).
 
 ## La file des exécutions complètes
 
@@ -1137,9 +1293,10 @@ la signalent. C'est documenté dans [le système de workflow](../guide/workflow-
 | `2`  | `policy set` a dit non volontairement : une ressource non déclarée, un mode qui n'est pas `fixed`, un bloc `ci` qui n'est pas valide, une sorte qu'aucune ressource ne peut prendre, ou un placement que personne n'a validé (pas de `--yes`, et pas de terminal ou `--json`) ; `generate` a refusé : le placement n'est pas valide, rien n'a été écrit ; `machine analyze` a refusé : personne n'a consenti aux commandes (pas de `--yes`, et pas de terminal ou `--json`), rien ne s'est donc connecté ; `machine commit` a refusé : une machine que personne n'a validée, un bloc `ci` qui n'est pas valide, ou une machine qui ressemble à un hébergement mutualisé sans `--terms-allow-ci` (dit en premier, avant tout aperçu), rien n'a donc été écrit ; `machine join` a refusé : une machine sans engagement enregistré, un runner pour un dépôt public ou dont la visibilité n'a pas pu être lue, un Mac ou une machine Windows comme runner (elle rejoint la CI par un exécuteur seulement), un remote de push qui n'est pas sur github.com, ou un rattachement que personne n'a validé, rien n'a donc été écrit ; `machine verify` a dit non : les limites ne sont pas en vigueur (la différence est affichée en premier), personne n'a consenti aux commandes, un Mac ou une machine Windows, une machine qu'un exécuteur pilote, une machine que personne n'a enregistrée, ou un remote de push qui n'est pas sur github.com |
 | `1`  | La commande ne peut pas servir : pas un checkout Git, pas de `.saasfoundry.json` ou pas du JSON, un répertoire de file non inscriptible, un argument invalide, pas de commande après `--`, ou un bloc `ci` modifié depuis l'aperçu ; pour `machine` : un label, un alias, une option ou une valeur qui ne tient pas, un mot que personne n'a demandé après le label, un plafond au-dessus de ce que la machine a, une analyse interrompue ou d'une autre plateforme, un magasin du clone qui est un lien, lisible par d'autres, invalide, verrouillé trop longtemps ou verrouillé par quelque chose qui n'est pas un fichier de verrou (contrôlé avant toute connexion), une machine qui ne peut pas être jointe (le rapport dit pourquoi), ou une écriture qui a échoué (pour `analyze`, après l'affichage du rapport) ; pour `machine join` : un `--as` absent ou qui n'est ni `runner` ni `executor`, un jeton d'enregistrement passé en option (il n'est pas lu), ou une valeur que le kit ne peut pas porter ; pour `machine verify` : un label, un alias ou une option qui ne tient pas, aucun alias connu pour la machine, un service de runner dont le nom serait coupé par le runner, une machine qui ne peut pas être jointe ou qui termine sa session avant d'avoir tout répondu (une machine qu'on ne peut pas lire n'est jamais « en vigueur »)                                                                              |
 
-`sf ci placement` et `sf ci resources list` sortent avec `0` même quand le bloc a des problèmes : le défaut est lu et les problèmes sont affichés. `machine analyze`, `machine commit`, `machine join`
-et `machine verify` sortent avec `0` pour un rapport, un `--dry-run`, une machine déjà enregistrée comme montrée, et un « non » tapé à l'invite ; `machine verify` sort aussi avec `0` quand les limites
-sont en vigueur, et quand l'engagement ne porte ni plafond ni priorité (il n'y a rien à vérifier, et rien n'est contacté).
+`sf ci placement` et `sf ci resources list` sortent avec `0` même quand le bloc a des problèmes : le défaut est lu et les problèmes sont affichés. `sf ci events` sort avec `0` pour toute lecture, un
+journal absent ou seulement en partie lisible compris, et avec `1` pour une machine que le projet ne déclare pas, un `--since` ou un `--limit` qui ne tient pas, et pas de checkout ni de manifeste.
+`machine analyze`, `machine commit`, `machine join` et `machine verify` sortent avec `0` pour un rapport, un `--dry-run`, une machine déjà enregistrée comme montrée, et un « non » tapé à l'invite ;
+`machine verify` sort aussi avec `0` quand les limites sont en vigueur, et quand l'engagement ne porte ni plafond ni priorité (il n'y a rien à vérifier, et rien n'est contacté).
 
 ## Exemples
 
@@ -1236,4 +1393,14 @@ sf ci queue status
 ```bash
 # Les heures que chaque machine prêtée a fait tourner en novembre, d'après le forge, et ce qu'un exécuteur a mesuré
 sf ci report --month 2026-11
+```
+
+```bash
+# Faire aller les jobs de ce Mac vers la ressource suivante que sa sorte peut utiliser quand il est occupé, au lieu de l'attendre (un exécuteur le lit ; un runner n'en a pas)
+sf ci machine commit mac-mini --when-busy next --dry-run
+```
+
+```bash
+# Ce qu'un exécuteur a enregistré sur ce Mac depuis le 1er décembre, et ce qu'il en a fait
+sf ci events --machine mac-mini --since 2026-12-01
 ```

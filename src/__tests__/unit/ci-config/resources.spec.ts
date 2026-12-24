@@ -9,6 +9,8 @@ import {
   CI_RESERVED_RESOURCE_IDS,
   CI_RESOURCE_GITHUB,
   CI_RESOURCE_LOCAL,
+  CI_WHEN_BUSY,
+  CI_WHEN_BUSY_DEFAULT,
   declaredResourceIds,
   githubRunnerLabelKind,
   githubRunnerLabelProblem,
@@ -580,10 +582,11 @@ describe('the commitment of a machine — a time zone, a load threshold and the 
   const secret = 'value-that-must-not-be-echoed-0123456789'
 
   it('lists the keys of a commitment and of a protected site, the shipped flat names first and in the order the schema holds them', () => {
-    expect(CI_COMMITMENT_KEYS).toEqual(['maxCores', 'maxMemoryGb', 'maxDiskGb', 'windows', 'timezone', 'lowPriority', 'maxLoadPerCore', 'protect'])
+    expect(CI_COMMITMENT_KEYS).toEqual(['maxCores', 'maxMemoryGb', 'maxDiskGb', 'windows', 'timezone', 'lowPriority', 'maxLoadPerCore', 'protect', 'whenBusy'])
     expect(CI_PROTECT_KEYS).toEqual(['label', 'maxResponseMs'])
-    // whenBusy (D9) is not decided: it is a key this release does not know
-    expect(CI_COMMITMENT_KEYS).not.toContain('whenBusy')
+    // whenBusy (#1423, D9) is the last key added: what an executor does with a job when the machine is busy
+    expect(CI_WHEN_BUSY).toEqual(['wait', 'next'])
+    expect(CI_WHEN_BUSY_DEFAULT).toBe('wait')
   })
 
   it('reads a commitment with everything at once, and carries each new key as it was written', () => {
@@ -827,12 +830,55 @@ describe('the commitment of a machine — a time zone, a load threshold and the 
     })
   })
 
-  // D9 is not decided: whenBusy is no key of this release, so it is reported by its name and nothing else
-  it('reports a key of the commitment that a later release adds (whenBusy), by its name and never its value, and reads the rest', () => {
-    const reading = committed({ maxCores: 2, whenBusy: secret })
-    expect(reading.machines[0].commitment).toEqual({ maxCores: 2 })
-    expect(reading.issues).toEqual([expect.objectContaining({ path: 'ci.resources.machines[0].commitment.whenBusy', kind: 'key' })])
-    expect(JSON.stringify(reading)).not.toContain(secret)
+  // #1423 (D9): what an executor does with a job when the machine is busy. Optional, and absent is `wait`, which is what held before the key
+  describe('whenBusy: what an executor does with a job when the machine is busy (#1423)', () => {
+    it.each(['wait', 'next'])('reads %s as it was written', (value) => {
+      const reading = committed({ maxCores: 2, whenBusy: value })
+      expect(reading.machines[0].commitment).toEqual({ maxCores: 2, whenBusy: value })
+      expect(reading.issues).toEqual([])
+    })
+
+    it('reads a commitment without it as before: the key is not added, and absent means wait', () => {
+      const reading = committed({ maxCores: 2 })
+      expect(reading.machines[0].commitment).toEqual({ maxCores: 2 })
+      expect(reading.machines[0].commitment).not.toHaveProperty('whenBusy')
+    })
+
+    it.each([['later'], ['Wait'], [true], [1], [null], [['wait']], [{ when: 'wait' }], ['']])('drops the machine whole for %p, and says which two values hold', (value) => {
+      const reading = committed({ maxCores: 2, whenBusy: value })
+      expect(reading.machines).toEqual([])
+      expect(reading.issues).toHaveLength(1)
+      // a value that does not hold is a plain issue (neither a key nor a state), which blocks `sf ci policy set` as the other values of a commitment do
+      expect(reading.issues[0]).toEqual({
+        path: 'ci.resources.machines[0].commitment.whenBusy',
+        issue: expect.stringContaining('which is not wait or next'),
+        remediation: expect.stringContaining('wait (the default) or next')
+      })
+    })
+
+    it('keeps the key on a machine registered as a runner, and says that nothing reads it, without refusing the machine', () => {
+      const reading = read(machines(machine({ via: 'runner', platform: 'linux', commitment: { maxCores: 2, whenBusy: 'next' } })))
+      expect(reading.machines[0].commitment).toEqual({ maxCores: 2, whenBusy: 'next' })
+      expect(reading.issues).toEqual([
+        expect.objectContaining({
+          path: 'ci.resources.machines[0].commitment.whenBusy',
+          kind: 'state',
+          issue: expect.stringContaining('self-hosted runner, which GitHub queues and no executor reschedules: it is ignored')
+        })
+      ])
+    })
+
+    it('says nothing on a machine an executor drives, whether the via is written or left to its default', () => {
+      for (const via of [{ via: 'executor' }, {}]) {
+        expect(read(machines(machine({ ...via, commitment: { whenBusy: 'next' } }))).issues).toEqual([])
+      }
+    })
+
+    it('never takes a value for an address: the one that does not hold is cut and printed plain', () => {
+      const reading = committed({ whenBusy: `${secret}\u001b[31m` })
+      expect(reading.machines).toEqual([])
+      expect(JSON.stringify(reading.issues)).not.toContain('\u001b')
+    })
   })
 
   it('reports a problem in the new keys of each of several machines and keeps the usable ones', () => {

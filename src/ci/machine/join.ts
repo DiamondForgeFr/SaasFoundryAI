@@ -237,7 +237,8 @@ function executorLines(label: string, writes: boolean): string[] {
     `Nothing is installed or run on ${label}, and this command connects to nothing. What you declare in your executor (any executor that reads sf ci resources list --json):`,
     `  - the machine, under the label ${label}, and how to reach it: the address, the user and the key stay in the executor's own configuration or in your SSH configuration, on your computer, never in this repository;`,
     '  - nothing else of the commitment: the executor reads it from sf ci resources list --json (the caps, the windows and their time zone, the priority, the load limit, the sites to protect by label,',
-    '    and whether secrets may go there) and keeps it. This command does not apply it to the machine;',
+    '    whether secrets may go there, and what to do with a job when the machine is busy: wait, or go to the next resource of kinds[].allowed in sf ci placement --json) and keeps it.',
+    '    This command does not apply it to the machine;',
     '  - the address of each protected site: it is kept in this clone (sf ci machine commit --site-url), outside the manifest, and the executor keeps its own copy.',
     `sf ci placement says what the pull-request-ready gate reads for the work placed on ${label}.${writes ? '' : ' Nothing is recorded by a dry run.'}`
   ]

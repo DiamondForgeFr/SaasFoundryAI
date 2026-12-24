@@ -48,6 +48,7 @@ describe('the guard and sf ci machine analyze', () => {
     ['the help of the group', 'sf ci machine --help'],
     ['the machines as they are recorded', 'sf ci resources list --json'],
     ['the placement', 'sf ci placement --json'],
+    ['the events an executor recorded (#1423)', 'sf ci events --machine mac-mini --since 2026-12-01 --json'],
     ['text that mentions the command', 'git log --grep="ci machine analyze"'],
     ['another analyze', 'sf analyze']
   ])('allows %s from a delegated agent', (_name, command) => {

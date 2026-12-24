@@ -815,6 +815,11 @@
           "items": {
             "$ref": "#/definitions/ciProtectedSite"
           }
+        },
+        "whenBusy": {
+          "type": "string",
+          "enum": ["wait", "next"],
+          "description": "What an executor does with a job when this machine is busy. wait (the default when absent): the job waits for this machine. next: the job goes to the next resource that sf ci placement --json lists for its kind (kinds[].allowed), never to another one, and the executor says so in its journal. Only an executor reads it: a machine registered as a self-hosted runner is queued by GitHub, so the CLI reports the key there and ignores it."
         }
       }
     },

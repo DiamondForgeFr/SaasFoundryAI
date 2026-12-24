@@ -98,7 +98,7 @@ describe('sf ci report through the compiled CLI (#1424)', () => {
 
     expect(run.status).toBe(0)
     expect(run.stdout).toContain('Executor measurements (breaches, suspensions, protected-site incidents): unavailable')
-    expect(run.stdout).toContain('Jobs skipped by the pre-job step: unavailable')
+    expect(run.stdout).toContain('Jobs held back by the commitment of a machine: unavailable')
   })
 
   it('gives the same as a versioned object with --json', () => {
