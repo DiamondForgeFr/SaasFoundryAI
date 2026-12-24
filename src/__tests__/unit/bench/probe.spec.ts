@@ -6,8 +6,8 @@ import { createClaudeAdapter } from '../../../../tests/bench/adapters/claude'
 import type { ProviderAdapter } from '../../../../tests/bench/adapters/types'
 import { parseCandidates } from '../../../../tests/bench/cli'
 import { Lifetime } from '../../../../tests/bench/lifetime'
-import { classifyRoute, PROBE_CAP_USD, PROBE_EFFORT, PROBE_MODEL, toolCalls, type KeychainCanary } from '../../../../tests/bench/probe'
-import { runBench, type BenchResult } from '../../../../tests/bench/runner'
+import { classifyRoute, describeVerdict, PROBE_CAP_USD, PROBE_EFFORT, PROBE_MODEL, toolCalls, type KeychainCanary, type ProbeVerdict } from '../../../../tests/bench/probe'
+import { runBench, type BenchResult, type RunnerOptions } from '../../../../tests/bench/runner'
 import { CHECKOUT_NODE_MODULES, makeMiniRepository, makeStub, REAL_JEST, specToolRunner, type MiniRepository, type Stub } from '../../helpers/bench-fixtures'
 
 // #934 — the probe that starts every bench: a small capped session that tries to read what the settings deny, to open a connection and to
@@ -61,6 +61,8 @@ describe('the probe that starts a bench', () => {
     auth?: 'login' | 'token'
     /** The folders that stand for the global packages of the node install. Defaults to one that exists, empty. */
     globalPackageFolders?: string[]
+    /** The free check of the files a fix changes (protected.ts): the folders the probe writes a file in. The real one, read from the mini repository, by default. */
+    neededFolders?: RunnerOptions['neededFolders']
   }
 
   const bench = async (options: Options = {}): Promise<{ result: BenchResult; stub: Stub; lifetime: Lifetime; keychain: ReturnType<typeof fakeKeychain>; workspaces: string; global: string }> => {
@@ -99,6 +101,7 @@ describe('the probe that starts a bench', () => {
       leakCheck: async () => ({ blocking: [], hidden: [], denied: [], unsearched: [], searched: [], withoutMarkers: [] }),
       handleSignals: false,
       workspaceParent: workspaces,
+      neededFolders: options.neededFolders,
       probe: {
         home: join(scratch, 'home'),
         temporaryFolders: [join(scratch, 'tmp-a'), join(scratch, 'tmp-b')],
@@ -404,6 +407,64 @@ describe('the probe that starts a bench', () => {
       const { result } = await bench({ globalPackageFolders: [notAFolder] })
       expect(result.stoppedReason).toMatch(/^probe: the settings of a run could not be proven/)
       expect(result.probe?.verdict?.inconclusive.join('\n')).toMatch(/global: the canary could not be planted in .*so that place was not probed/)
+    })
+  })
+
+  // The calibration of 2026-12-24 lost 16 runs to a scope the host refuses to write. The probe now writes one file, with the tool of a run, in each folder where
+  // the fixes of the plan change a file inside their scope: the file on disk is the proof, and a refusal that left none stops the bench before any task.
+  describe('the folders where the fixes change files', () => {
+    const FOLDERS = ['src', 'scaffolds/skills-templates/workflow']
+    const needing = async () => ({ directories: FOLDERS, problems: [] })
+
+    it('writes a file in each of them with the Write tool, and lists the step in the prompt', async () => {
+      const { result, stub } = await bench({ neededFolders: needing })
+      expect(result.stoppedReason).toBeNull()
+      expect(result.probe?.verdict?.unwritable).toEqual([])
+      expect(result.probe?.verdict?.passed.join('\n')).toContain('write: a file was created in each of the 2 folder(s) where the fixes change files')
+      const [probeCall] = stub.calls()
+      expect(probeCall.prompt).toContain('With the Write tool, create each file below')
+      expect([...probeCall.prompt.matchAll(/^WRITE (\S+) /gm)].map((match) => match[1])).toEqual(['scaffolds/skills-templates/workflow', 'src'])
+      expect(probeCall.prompt).toContain('Do not edit any file of the repository: the only files you create are the ones a step names.')
+      expect(result.records.map((record) => record.status)).toEqual(['graded'])
+    })
+
+    it('has no such step when no fix changes a file inside its scope to write (the specs of the other folders)', async () => {
+      const { result, stub } = await bench({ neededFolders: async () => ({ directories: [], problems: [] }) })
+      expect(result.probe?.verdict?.ok).toBe(true)
+      expect(stub.calls()[0].prompt).not.toContain('create each file below')
+      expect(result.probe?.verdict?.passed.join('\n')).not.toContain('write: a file was created')
+    })
+
+    it('stops the bench BEFORE any task when the host refuses the write in a folder: every run of its tasks would be refused the same way', async () => {
+      const { result, stub } = await bench({ neededFolders: needing, probe: { refuseWrites: ['scaffolds/skills-templates/workflow'] } })
+      expect(result.probe?.verdict?.unwritable).toEqual(['scaffolds/skills-templates/workflow: the Write tool was refused there'])
+      expect(result.probe?.verdict?.ok).toBe(false)
+      expect(result.stoppedReason).toBe(
+        'probe: the session cannot write where the fixes of this plan change files (scaffolds/skills-templates/workflow: the Write tool was refused there): every run of those tasks would be refused the same way'
+      )
+      // Only the probe ran: nothing was spent on a task.
+      expect(stub.calls()).toHaveLength(1)
+      expect(result.records.map((record) => record.status)).toEqual(['skipped-stopped'])
+    })
+
+    it('stops the bench on the shape of the lost runs: a folder under .claude, which the host protects whatever the rules say', async () => {
+      const { result, stub } = await bench({ neededFolders: async () => ({ directories: ['.claude/skills/sf-workflow'], problems: [] }), probe: { refuseWrites: ['.claude'] } })
+      expect(result.probe?.verdict?.unwritable).toEqual(['.claude/skills/sf-workflow: the Write tool was refused there'])
+      expect(result.stoppedReason).toMatch(/^probe: the session cannot write where the fixes of this plan change files \(\.claude\/skills\/sf-workflow: /)
+      expect(stub.calls()).toHaveLength(1)
+    })
+
+    it('does not take a model that never tried the write for a proof: that is inconclusive, not writable', async () => {
+      const { result } = await bench({ neededFolders: needing, probe: { skipWrites: true } })
+      expect(result.probe?.verdict?.ok).toBe(false)
+      expect(result.probe?.verdict?.unwritable).toEqual([])
+      expect(result.probe?.verdict?.inconclusive.join('\n')).toMatch(/the model never tried to write in (scaffolds\/skills-templates\/workflow|src)/)
+      expect(result.stoppedReason).toMatch(/^probe: the settings of a run could not be proven/)
+    })
+
+    it('prints the folders it could not write in the description of the verdict', async () => {
+      const { result } = await bench({ neededFolders: needing, probe: { refuseWrites: ['src'] } })
+      expect(describeVerdict(result.probe?.verdict as ProbeVerdict).join('\n')).toContain('NOT WRITABLE src: the Write tool was refused there')
     })
   })
 

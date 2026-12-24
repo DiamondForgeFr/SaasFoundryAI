@@ -11,7 +11,20 @@ import { deniedRoots as deniedRootsOf, reopenedPaths, runsDirectory } from '../c
 import { benchHome } from '../lifetime'
 import { redactTranscript } from '../redact'
 import type { ModelUsageRow, PreflightReport, ProviderAdapter, ProviderRunOutcome, ProviderRunRequest, ShellMode } from './types'
-import { checkInit, compareVersions, isHookEvent, isInit, isResult, splitModels, StreamReader, summariseResult, type InitExpectation, type StreamMessage } from './claude-stream'
+import {
+  checkInit,
+  compareVersions,
+  deniedWritesOf,
+  isHookEvent,
+  isInit,
+  isResult,
+  relativeToWorkspace,
+  splitModels,
+  StreamReader,
+  summariseResult,
+  type InitExpectation,
+  type StreamMessage
+} from './claude-stream'
 
 const execFileAsync = promisify(execFile)
 
@@ -494,7 +507,10 @@ export function createClaudeAdapter(options: ClaudeAdapterOptions = {}): Provide
     if (!redacted.clean) notes.push('the transcript was not written: a token-shaped string survived the redaction')
     const summary = result ? summariseResult(result) : undefined
     const split = summary ? splitModels(summary.usage, request.candidate.model) : undefined
+    const workspaceRoots = [...new Set([request.cwd, existsSync(request.cwd) ? realpathSync(request.cwd) : request.cwd])]
+    const deniedWrites = result ? [...new Set(deniedWritesOf(result).map((write) => relativeToWorkspace(write.path, workspaceRoots)))].sort() : []
     const base = {
+      deniedWrites,
       totalCostUsd: summary?.totalCostUsd ?? null,
       answeredModels: split?.answering ? [split.answering] : [],
       helperModels: split?.helpers ?? [],

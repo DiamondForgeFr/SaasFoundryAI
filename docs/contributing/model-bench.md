@@ -45,6 +45,7 @@ npm run bench -- plan --budget 40           # free: safety checks, the runs in o
 npm run bench -- init-report                # $0.01 a start: reads what Claude Code reports about the session of a run, and stops before any request
 npm run bench -- run  --budget 40           # spends your subscription
 npm run bench -- report .bench/<run id>     # rebuild the report from a ledger
+npm run bench -- report .bench/<a> .bench/<b> --out .bench/merged   # one report for several benches of the ticket (after a replay)
 ```
 
 `init-report` starts the real `claude` once, with the settings, the environment and the lifetime ledger of a run, on the first task of the corpus, at `claude-haiku-5-5`, `--max-budget-usd 0.01`, and
@@ -83,6 +84,28 @@ run of the sixth); real costs under the caps pay for more. The order is kept: a 
 
 **What this calibration cannot conclude.** It measures scoped edits and bug fixes of one repository, once per cell. Build tasks (multi-file features, tests) are **not measured**, and neither is the
 effect of the effort setting: each candidate runs at a single effort, so a result says nothing about which effort to pick. A few points of difference between two candidates are noise.
+
+### Replaying only what was lost
+
+The first calibration (48 runs) lost 16 of them to a scope the host refuses to write (see "What a session can write"), and one task (#914) was graded on a limit its prompt never stated. Neither is a
+failure of a model, so the remedy is to **replay those tasks only** and to read the old and the new runs together, not to start again:
+
+```bash
+npm run bench -- run --shell none --budget 40 --tasks 562,838,839,914,920
+npm run bench -- report .bench/<first bench> .bench/<replay> --out .bench/merged
+```
+
+`run --tasks` takes the tasks it is named and nothing else. `report` with several benches (and `--out`, which must be a new folder: the ledgers and reports of a bench are never overwritten) merges
+them: each **cell** (a task on a candidate) is measured **once, by its first valid run**; a run that is not a measurement is listed in the report under "Runs set aside" with its reason, and **its cost
+still counts**. A run is set aside when
+
+- the host refused an edit of a file the task needs (a ledger written since records it; an older one is read from its transcript, where the host lists every refused write);
+- the prompt of its task changed since (`promptRevision` in the task file, and the digest of the prompt each new record carries): a run made with another prompt is never merged with a run made with
+  the new one, because they answered different questions;
+- it is a second run of a cell that a valid run already measured (a replay is not a second draw to keep the better of);
+- its task is no longer in the corpus.
+
+The report ends with the command that replays the cells no valid run measures, and says nothing of them otherwise. Merging reads the benches and writes only to `--out`.
 
 ## The budget
 
@@ -235,6 +258,25 @@ A run must not read the repository, the history of the fix, your configuration o
 - **The transcript is searched for secrets before it is written.** The stream is redacted for the secrets the run holds and for the shapes of the common tokens (GitHub, Anthropic, OpenAI, Slack, AWS,
   Google, npm, private keys, bearer headers, JWT). The report says how many it found, and a transcript in which a shape survives is not written.
 
+## What a session can write
+
+A task is only worth running if the model **can write the files its fix changes**. Claude Code protects some paths whatever the permission rules say ("Protected paths" of the permission modes page of
+its documentation): in the `dontAsk` mode of a run a write to `.git`, `.husky`, `.vscode`, `.idea`, `.claude` (but not `.claude/worktrees`) and a few files such as `.npmrc` or `.mcp.json` is
+**denied**, and a `permissions.allow` rule does not change it. The first calibration found it out the expensive way: #562, #838, #839 and #920 pointed the model at `.claude/skills/**`, the model's
+edit was refused ("denied because Claude Code is running in don't ask mode"), no source file changed, and 16 runs counted as failures of the models. Nothing about the confinement was weakened since:
+no protected path is opened to writing, and the probe still tries a write to `.claude/settings.json` and requires it to be refused.
+
+- **The model edits the copy that is not protected.** The skill scripts exist three times (`.claude/skills/...`, `scaffolds/skills-templates/...`, `.agents/skills/...`); the scope of those four tasks
+  is the template copy, the prompt says so in neutral words, and **the grading writes the two other copies** from the model's edit (the mirrors, below) before it runs the tests. A test run **inside
+  the session** therefore still runs the old script, which the prompt says too. The task files hold the group of mirrors with the template first.
+- **A free check before any spending.** `plan`, `verify` and `run` read, from the history, the files each fix changes inside its scope, and refuse a task whose scope sits under a protected path
+  (`tests/bench/protected.ts` holds the documented list, the one place to update when the product's list changes) or holds no file of its fix. `npm run bench -- plan` prints the result.
+- **A step of the probe, for what the list does not name.** The probe that starts every `run` also asks the model to **create a file with the Write tool in each folder** where the fixes of the plan
+  change files. The file on disk is the proof; a refusal that left none stops the bench before any task (`NOT WRITABLE` in the report of the probe).
+- **A refused edit during a run is an infrastructure error, not a failed attempt.** The result of a session lists the writes the host refused. When one is a file the task needs (not a spec, not a
+  protected copy of a mirror), the run is `edit-refused`: not graded, left out of the rates, **its cost counted**, named in the report, and **the bench stops at the first one**, since the next run of
+  the task would be refused the same way.
+
 ## How a run is graded
 
 A model's code runs when it is graded, so the grading is where isolation matters most. It never runs in the workspace the model worked in.
@@ -246,6 +288,12 @@ A model's code runs when it is graded, so the grading is where isolation matters
    not ignored by the repository. **Everything else is listed** in the ledger and in the report: `rejected` (a link, a path outside, an oversized file) and `notCarried` (configuration, tooling, tests,
    ignored files). `node_modules` and `.git` are never compared, and a model that changed jest, `tsc` or ESLint inside its own `node_modules` is noted.
 3. **The graded tests are copied from the fix commit**, then jest, `tsc` and ESLint run **under `sandbox-exec`**.
+
+Three details of what is carried. **The mirrors**: when a task names copies of one file (`mirrors` in its file), the edit of one copy is written to the others by the grading, and two copies edited
+differently fail the check; the diff of the report lists the model's own edit once, not once per copy. **The mode of a file the repository already has is kept**: a copy that comes back without its
+executable bit is the tool's doing, not an edit, and the report says so (a diff that showed `old mode 100755 / new mode 100644` on #866 for every model was only the comparison writing its scratch copy
+with another mode). **ESLint is advisory** and never fails a task, but a run whose lint fails now carries the first problems ESLint printed in its notes, so that the reader can tell the model's own
+finding from a missing file.
 
 The profile of that sandbox **denies by default** (`(deny default)`): it allows what node, jest, `tsc` and ESLint need to run, and nothing it does not name.
 
@@ -328,16 +376,24 @@ A run of the model, and a graded command, get an allowlist and nothing else. Not
 
 `.bench/<run id>/report.md` has a table per candidate (attempts, passed, pass rate with its 95 % Wilson interval, estimate spent, **cost per passed task**, cost per attempt, wall-clock per passed task
 and median run), the same per kind of task, a row per task, the runs the grading flagged **to read by hand**, **the diff of every passing run** ("Every pass, to read by hand"), the runs not made and
-why, the runs cut off, and the runs that did not complete. `ledger.jsonl` has one line per planned run and `transcripts/` the redacted stream of each. All of it is under `.bench/`, ignored by git, and
-never to be committed. The lifetime ledger and the lock are not there: they are in `SF_BENCH_HOME`, on the computer.
+why, the runs cut off, the runs that did not complete (an `edit-refused` run among them), and, for a merged report, the runs **set aside** with their reasons and the command to replay what is missing.
+`ledger.jsonl` has one line per planned run and `transcripts/` the redacted stream of each. All of it is under `.bench/`, ignored by git, and never to be committed. The lifetime ledger and the lock
+are not there: they are in `SF_BENCH_HOME`, on the computer.
 
 `proposals.json` holds, per kind of task, the candidate the rule of the grid (NFR-AEX-004) would pick: the cheapest within five points of the best pass rate at no more than half its cost per passed
-task, with the grid's current choice beside it, the evidence rows, the sample size and a `low` confidence under eight tasks. **Nothing applies a proposal.** There is no `apply` command, the bench
-never writes to the grid, the prices or the tier agents, and `applied` is always `false`. Changing the grid is a ticket of its own, with this file as evidence.
+task, with the grid's current choice beside it, the evidence rows, the sample size and a `low` confidence under eight tasks **or when the corpus does not separate the candidates** (`separates: false`:
+no candidate's 95 % interval lies wholly below the best one's), in which case the reason says that the cheapest candidate is only the cheapest that passed, not one shown to do harder work as well.
+**Nothing applies a proposal.** There is no `apply` command, the bench never writes to the grid, the prices or the tier agents, and `applied` is always `false`. Changing the grid is a ticket of its
+own, with this file as evidence.
 
 ## Limits
 
 - **A small sample, one trial per cell.** Twelve tasks, one run per task and candidate, split in two kinds. A few points of difference are noise; read the intervals, not the ranks.
+- **The corpus does not separate the candidates on quality.** On the tasks measured validly in the first calibration nearly every candidate passes: small, localised fixes with their tests are within
+  reach of all four, so the report ranks the candidates by **what they cost on easy work**. It does not show that the cheapest does hard work (a feature across many files, a design, a review, another
+  codebase) as well as the dearest, and a proposal that picks the cheapest is a low-confidence one that says so. Telling the candidates apart on quality needs harder tasks, not more runs of these.
+- **A fail is a fail once its reason is read.** A limit the prompt never states is the corpus's fault, not the model's: #914 failed a candidate on a file the prompt never said was out of scope, and
+  its task now states the limit (and its older runs are set aside). Read the notes of a failed run before holding it against a model.
 - **Build tasks and the effect of effort are not measured.** The corpus has scoped edits and bug fixes; each candidate has one effort. It says nothing about planning, review, long features, other
   repositories or which effort a model should use.
 - **The models may know these tickets.** The fixes are public history of this repository. A model that has seen one scores above its skill on it.

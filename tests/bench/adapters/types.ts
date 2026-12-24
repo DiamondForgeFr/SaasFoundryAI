@@ -67,6 +67,8 @@ export interface ProviderRunOutcome {
   chargeAtCap?: boolean
   /** The run was ended because the bench itself was interrupted. */
   aborted?: boolean
+  /** The files whose write (Edit, Write...) the host refused in this session, as repository paths. The runner decides which of them the task needs. */
+  deniedWrites?: string[]
   usage: Record<string, ModelUsageRow>
   wallClockMs: number
   apiDurationMs: number | null

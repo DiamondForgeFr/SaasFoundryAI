@@ -93,7 +93,10 @@ describe('the replay corpus', () => {
       const task = corpus.find((entry) => entry.ticket === ticket) as BenchTask
       expect(task.mirrors).toHaveLength(1)
       expect(task.mirrors[0]).toHaveLength(3)
-      expect(task.mirrors[0][0]).toMatch(/^\.claude\/skills\//)
+      // The model edits the template copy, the first of the group: the `.claude` copy is one the host refuses to write, and the grading writes it (protected.spec.ts).
+      expect(task.mirrors[0][0]).toMatch(/^scaffolds\/skills-templates\//)
+      expect(task.mirrors[0].some((path) => path.startsWith('.claude/skills/'))).toBe(true)
+      expect(task.mirrors[0].some((path) => path.startsWith('.agents/skills/'))).toBe(true)
     }
   })
 

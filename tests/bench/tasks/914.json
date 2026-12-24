@@ -8,7 +8,8 @@
   "pinned": ["--tracker trello: unknown tracker tool", "--docs wiki: unknown docs tool", "--design paint: unknown design tool"],
   "notes": [
     "A category given on the command line (`--tracker`, `--docs`, `--design`) is an answer: the interactive tools step asks nothing for it, `none` included. With `prefill.toolSelections` of `{ tracker: { name: 'none' }, docs: { name: 'notion' } }` only the design question is asked, and the step returns `toolSelections` of `{ docs: { name: 'notion' } }`: `none` is an answer, never a tool kept in the result.",
-    "`buildPrefillFromOptions` refuses an unknown value before any question, with the message `<flag> <value>: unknown <category> tool` followed by the valid names: `--tracker trello: unknown tracker tool`, `--docs wiki: unknown docs tool`, and for `--design figma,paint` the message `--design paint: unknown design tool`. `none` is valid for `--tracker` and `--docs`, not for `--design`; `buildPrefillFromOptions({ tracker: 'none' }).toolSelections` equals `{ tracker: { name: 'none' } }`."
+    "`buildPrefillFromOptions` refuses an unknown value before any question, with the message `<flag> <value>: unknown <category> tool` followed by the valid names: `--tracker trello: unknown tracker tool`, `--docs wiki: unknown docs tool`, and for `--design figma,paint` the message `--design paint: unknown design tool`. `none` is valid for `--tracker` and `--docs`, not for `--design`; `buildPrefillFromOptions({ tracker: 'none' }).toolSelections` equals `{ tracker: { name: 'none' } }`.",
+    "Only `src/commands/new.options.ts` and the files under `src/config-engine/` belong to this change, and your own specs: a change to any other file, `src/index.ts` for instance, is outside the task and fails it."
   ],
   "tests": [
     {
@@ -25,6 +26,7 @@
   "fixFiles": ["src/__tests__/unit/commands/new.options.spec.ts", "src/__tests__/unit/config-engine/tools.step.spec.ts"],
   "inScope": ["src/commands/new.options.ts", "src/config-engine/**"],
   "mirrors": [],
+  "promptRevision": 2,
   "verification": {
     "date": "2026-12-24",
     "node": "v22.15.0",

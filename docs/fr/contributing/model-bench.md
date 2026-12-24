@@ -49,6 +49,7 @@ npm run bench -- plan --budget 40           # gratuit : contrôles de sécurité
 npm run bench -- init-report                # 0,01 $ par démarrage : lit ce que Claude Code rapporte de la session d'un run, et s'arrête avant toute requête
 npm run bench -- run  --budget 40           # consomme votre abonnement
 npm run bench -- report .bench/<id du run>  # reconstruit le rapport depuis un registre
+npm run bench -- report .bench/<a> .bench/<b> --out .bench/merged   # un rapport pour plusieurs bancs du ticket (après un rejeu)
 ```
 
 `init-report` démarre le vrai `claude` une fois, avec les réglages, l'environnement et le registre à vie d'un run, sur la première tâche du corpus, en `claude-haiku-5-5`, avec `--max-budget-usd 0.01`,
@@ -90,6 +91,29 @@ donc **5 tâches complètes sur 12** (cinq lignes de 7,25 $ et un run de la sixi
 **Ce que cette calibration ne peut pas conclure.** Elle mesure des modifications ciblées et des corrections de bug d'un seul dépôt, une fois par cellule. Les tâches de construction (fonctionnalités
 sur plusieurs fichiers, tests) **ne sont pas mesurées**, et l'effet du réglage d'effort non plus : chaque candidat tourne à un seul niveau d'effort, donc un résultat ne dit rien du niveau à choisir.
 Quelques points d'écart entre deux candidats sont du bruit.
+
+### Rejouer seulement ce qui a été perdu
+
+La première calibration (48 runs) en a perdu 16 à cause d'un périmètre que l'hôte refuse d'écrire (voir « Ce qu'une session peut écrire »), et une tâche (#914) a été notée sur une limite que son
+prompt n'énonçait jamais. Ni l'un ni l'autre n'est un échec d'un modèle : le remède est de **rejouer ces tâches seulement** et de lire ensemble les anciens et les nouveaux runs, pas de tout
+recommencer :
+
+```bash
+npm run bench -- run --shell none --budget 40 --tasks 562,838,839,914,920
+npm run bench -- report .bench/<premier banc> .bench/<rejeu> --out .bench/merged
+```
+
+`run --tasks` ne prend que les tâches nommées. `report` avec plusieurs bancs (et `--out`, qui doit être un nouveau dossier : les registres et les rapports d'un banc ne sont jamais écrasés) les
+fusionne : chaque **cellule** (une tâche sur un candidat) est mesurée **une seule fois, par son premier run valide** ; un run qui n'est pas une mesure est listé dans le rapport sous « Runs set aside »
+avec sa raison, et **son coût compte toujours**. Un run est écarté quand
+
+- l'hôte a refusé une modification d'un fichier dont la tâche a besoin (un registre écrit depuis l'enregistre ; un plus ancien est lu dans son transcript, où l'hôte liste chaque écriture refusée) ;
+- le prompt de sa tâche a changé depuis (`promptRevision` dans le fichier de la tâche, et l'empreinte du prompt que porte chaque nouvel enregistrement) : un run fait avec un autre prompt n'est jamais
+  fusionné avec un run fait avec le nouveau, car ils ont répondu à des questions différentes ;
+- c'est un second run d'une cellule qu'un run valide a déjà mesurée (un rejeu n'est pas un second tirage dont garder le meilleur) ;
+- sa tâche n'est plus dans le corpus.
+
+Le rapport se termine par la commande qui rejoue les cellules qu'aucun run valide ne mesure, et n'en dit rien sinon. La fusion lit les bancs et n'écrit que dans `--out`.
 
 ## Le budget
 
@@ -252,6 +276,28 @@ Un run ne doit lire ni le dépôt, ni l'historique du correctif, ni votre config
 - **Le transcript est fouillé à la recherche de secrets avant d'être écrit.** Le flux est expurgé des secrets que le run détient et des formes des jetons courants (GitHub, Anthropic, OpenAI, Slack,
   AWS, Google, npm, clés privées, en-têtes bearer, JWT). Le rapport dit combien il en a trouvé, et un transcript dans lequel une forme survit n'est pas écrit.
 
+## Ce qu'une session peut écrire
+
+Une tâche ne vaut d'être lancée que si le modèle **peut écrire les fichiers que son correctif change**. Claude Code protège certains chemins quelles que soient les règles de permission (« Protected
+paths » de la page des modes de permission de sa documentation) : dans le mode `dontAsk` d'un run, une écriture dans `.git`, `.husky`, `.vscode`, `.idea`, `.claude` (mais pas `.claude/worktrees`) et
+quelques fichiers comme `.npmrc` ou `.mcp.json` est **refusée**, et une règle `permissions.allow` n'y change rien. La première calibration l'a découvert à ses dépens : #562, #838, #839 et #920
+orientaient le modèle vers `.claude/skills/**`, sa modification était refusée (« denied because Claude Code is running in don't ask mode »), aucun fichier source ne changeait, et 16 runs ont été
+comptés comme des échecs des modèles. Rien du confinement n'a été affaibli depuis : aucun chemin protégé n'est ouvert en écriture, et la sonde tente toujours une écriture dans `.claude/settings.json`
+et exige qu'elle soit refusée.
+
+- **Le modèle modifie la copie qui n'est pas protégée.** Les scripts de skills existent en trois exemplaires (`.claude/skills/...`, `scaffolds/skills-templates/...`, `.agents/skills/...`) ; le
+  périmètre de ces quatre tâches est la copie du gabarit, le prompt le dit en termes neutres, et **la notation écrit les deux autres copies** à partir de la modification du modèle (les miroirs, plus
+  bas) avant de lancer les tests. Un test lancé **dans la session** exécute donc encore l'ancien script, ce que le prompt dit aussi. Les fichiers des tâches portent le groupe de miroirs, le gabarit en
+  premier.
+- **Un contrôle gratuit avant toute dépense.** `plan`, `verify` et `run` lisent dans l'historique les fichiers que chaque correctif change dans son périmètre, et refusent une tâche dont le périmètre
+  est sous un chemin protégé (`tests/bench/protected.ts` porte la liste documentée, l'unique endroit à mettre à jour quand celle du produit change) ou ne contient aucun fichier de son correctif.
+  `npm run bench -- plan` affiche le résultat.
+- **Une étape de la sonde, pour ce que la liste ne nomme pas.** La sonde qui démarre chaque `run` demande aussi au modèle de **créer un fichier avec l'outil Write dans chaque dossier** où les
+  correctifs du plan changent des fichiers. Le fichier sur le disque est la preuve ; un refus qui n'en a laissé aucun arrête le banc avant toute tâche (`NOT WRITABLE` dans le rapport de la sonde).
+- **Une modification refusée pendant un run est une erreur d'infrastructure, pas une tentative ratée.** Le résultat d'une session liste les écritures que l'hôte a refusées. Quand l'une est un fichier
+  dont la tâche a besoin (ni un spec, ni la copie protégée d'un miroir), le run est `edit-refused` : non noté, laissé hors des taux, **son coût compté**, nommé dans le rapport, et **le banc s'arrête
+  au premier**, puisque le run suivant de la tâche serait refusé de la même façon.
+
 ## Comment un run est noté
 
 Le code d'un modèle s'exécute au moment de la notation : c'est là que l'isolation compte le plus. Elle ne tourne jamais dans l'espace de travail où le modèle a travaillé.
@@ -264,6 +310,12 @@ Le code d'un modèle s'exécute au moment de la notation : c'est là que l'isola
    un fichier trop gros) et `notCarried` (configuration, outillage, tests, fichiers ignorés). `node_modules` et `.git` ne sont jamais comparés, et un modèle qui a modifié jest, `tsc` ou ESLint dans
    son propre `node_modules` est signalé.
 3. **Les tests notés sont copiés depuis le commit du correctif**, puis jest, `tsc` et ESLint tournent **sous `sandbox-exec`**.
+
+Trois précisions sur ce qui est reporté. **Les miroirs** : quand une tâche nomme des copies d'un même fichier (`mirrors` dans son fichier), la modification d'une copie est écrite dans les autres par
+la notation, et deux copies modifiées différemment font échouer le contrôle ; le diff du rapport liste la modification du modèle une fois, pas une fois par copie. **Le mode d'un fichier que le dépôt a
+déjà est conservé** : une copie qui revient sans son bit d'exécution est le fait de l'outil, pas une modification, et le rapport le dit (un diff qui affichait `old mode 100755 / new mode 100644` sur
+#866 pour tous les modèles n'était que la comparaison écrivant sa copie temporaire avec un autre mode). **ESLint est indicatif** et ne fait jamais échouer une tâche, mais un run dont le lint échoue
+porte désormais dans ses notes les premiers problèmes qu'ESLint a affichés, pour que le lecteur distingue la faute du modèle d'un fichier manquant.
 
 Le profil de ce bac à sable **refuse par défaut** (`(deny default)`) : il autorise ce dont node, jest, `tsc` et ESLint ont besoin pour tourner, et rien de ce qu'il ne nomme pas.
 
@@ -349,18 +401,26 @@ Un run du modèle, et une commande notée, reçoivent une liste blanche et rien 
 
 `.bench/<id du run>/report.md` contient un tableau par candidat (tentatives, réussis, taux de réussite avec son intervalle de Wilson à 95 %, estimation dépensée, **coût par tâche réussie**, coût par
 tentative, temps réel par tâche réussie et run médian), le même par type de tâche, une ligne par tâche, les runs que la notation a signalés **à lire à la main** (section « To read by hand »), **le
-diff de chaque run réussi** (section « Every pass, to read by hand »), les runs non faits et pourquoi, les runs interrompus par une limite, et les runs qui ne se sont pas terminés. `ledger.jsonl` a
-une ligne par run planifié et `transcripts/` le flux expurgé de chacun. Tout est sous `.bench/`, ignoré par git, et ne doit jamais être commité. Le registre à vie et le verrou n'y sont pas : ils sont
-dans `SF_BENCH_HOME`, sur l'ordinateur.
+diff de chaque run réussi** (section « Every pass, to read by hand »), les runs non faits et pourquoi, les runs interrompus par une limite, les runs qui ne se sont pas terminés (un run `edit-refused`
+parmi eux) et, pour un rapport fusionné, les runs **écartés** (« Runs set aside ») avec leurs raisons et la commande qui rejoue ce qui manque. `ledger.jsonl` a une ligne par run planifié et
+`transcripts/` le flux expurgé de chacun. Tout est sous `.bench/`, ignoré par git, et ne doit jamais être commité. Le registre à vie et le verrou n'y sont pas : ils sont dans `SF_BENCH_HOME`, sur
+l'ordinateur.
 
 `proposals.json` contient, par type de tâche, le candidat que la règle de la grille (NFR-AEX-004) retiendrait : le moins cher à moins de cinq points du meilleur taux de réussite, pour au plus la
-moitié de son coût par tâche réussie, avec le choix actuel de la grille à côté, les lignes de preuve, la taille d'échantillon et une confiance `low` sous huit tâches. **Rien n'applique une
-proposition.** Il n'y a aucune commande `apply`, le banc n'écrit jamais dans la grille, les prix ou les agents de palier, et `applied` vaut toujours `false`. Changer la grille est un ticket à part,
-avec ce fichier pour preuve.
+moitié de son coût par tâche réussie, avec le choix actuel de la grille à côté, les lignes de preuve, la taille d'échantillon et une confiance `low` sous huit tâches **ou quand le corpus ne sépare pas
+les candidats** (`separates: false` : l'intervalle à 95 % d'aucun candidat n'est entièrement sous celui du meilleur), auquel cas la raison dit que le candidat le moins cher est seulement le moins cher
+qui a réussi, pas un candidat dont on a montré qu'il fait aussi bien un travail plus difficile. **Rien n'applique une proposition.** Il n'y a aucune commande `apply`, le banc n'écrit jamais dans la
+grille, les prix ou les agents de palier, et `applied` vaut toujours `false`. Changer la grille est un ticket à part, avec ce fichier pour preuve.
 
 ## Limites
 
 - **Un petit échantillon, un essai par cellule.** Douze tâches, un run par tâche et par candidat, réparties en deux types. Quelques points d'écart sont du bruit : lisez les intervalles, pas les rangs.
+- **Le corpus ne sépare pas les candidats sur la qualité.** Sur les tâches mesurées valablement dans la première calibration, presque tous les candidats réussissent : de petites corrections localisées
+  et leurs tests sont à la portée des quatre, donc le rapport classe les candidats par **ce qu'ils coûtent sur du travail facile**. Il ne montre pas que le moins cher fait aussi bien le travail
+  difficile (une fonctionnalité sur beaucoup de fichiers, une conception, une revue, un autre dépôt) que le plus cher, et une proposition qui retient le moins cher est de confiance `low` et le dit.
+  Les départager sur la qualité demande des tâches plus difficiles, pas plus de runs de celles-ci.
+- **Un échec n'en est un qu'une fois sa raison lue.** Une limite que le prompt n'énonce jamais est la faute du corpus, pas du modèle : #914 a fait échouer un candidat sur un fichier que le prompt ne
+  disait pas hors périmètre, et sa tâche énonce désormais la limite (ses anciens runs sont écartés). Lisez les notes d'un run raté avant de le reprocher à un modèle.
 - **Les tâches de construction et l'effet de l'effort ne sont pas mesurés.** Le corpus contient des modifications ciblées et des corrections de bug ; chaque candidat a un seul niveau d'effort. Il ne
   dit rien de la planification, de la revue, des longues fonctionnalités, d'autres dépôts, ni du niveau d'effort à choisir pour un modèle.
 - **Les modèles connaissent peut-être ces tickets.** Les correctifs sont de l'historique public de ce dépôt. Un modèle qui les a vus score au-dessus de son niveau réel sur eux.

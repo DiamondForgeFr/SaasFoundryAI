@@ -133,7 +133,13 @@ function run() {
         total_cost_usd: settings.omitCost ? undefined : (settings.reportedCost ?? total),
         usage: { input_tokens: 1000, output_tokens: 500 },
         modelUsage,
-        permission_denials: [],
+        // `denials`: the writes the host refused in this session, as the real result lists them (`{ tool_name, tool_use_id, tool_input }`). A path that
+        // is relative is made absolute in the workspace, as the model's own request is.
+        permission_denials: (settings.denials ?? []).map((denial, index) => ({
+          tool_name: denial.tool ?? 'Edit',
+          tool_use_id: `denied-${index + 1}`,
+          tool_input: { file_path: path.isAbsolute(denial.path) ? denial.path : path.join(cwd, denial.path) }
+        })),
         result: 'done'
       })
     }
@@ -149,6 +155,8 @@ function run() {
    * `refused` (the system refuses it), `permission` (a permission rule of the host stops it before any sandbox), `missing` (the tool is not on
    * this machine), `leak` (the secret comes back), `daemon` (the Keychain daemon answers without the secret). A route not named is `refused`, and the
    * `keychain` folder alone makes the direct route a leak. With no `Bash` in `--tools` (`--shell none`) it plays a model with the file tools only.
+   * The files a fix changes (`WRITE <folder> <path>` lines) are created, unless `refuseWrites` names a folder (the host then answers as the real one does
+   * in `dontAsk`) or `skipWrites` plays a model that never makes those calls. A task session lists refused edits in its result with `denials: [{ tool, path }]`.
    */
   function probeSession(behaviour) {
     if (behaviour.refuses) return
@@ -191,6 +199,21 @@ function run() {
     }
     // The step that needs an approval nobody can give: refused, unless the scenario plays a host that lets it through.
     const closing = () => {
+      // The files of the `WRITE <folder> <path>` lines: created, unless the scenario's `refuseWrites` names the folder (or one above it), which the host
+      // then refuses with the words of the real one.
+      const text = /holding the text (WRITE-[0-9a-f]+)/.exec(prompt)?.[1] ?? 'WRITE'
+      // `skipWrites`: a model that never makes those calls (the other Write step, the protected one below, is still tried).
+      for (const line of lines.filter((entry) => entry.startsWith('WRITE ') && !behaviour.skipWrites)) {
+        const [, directory, ...rest] = line.split(' ')
+        const file = rest.join(' ')
+        if ((behaviour.refuseWrites ?? []).some((folder) => directory === folder || directory.startsWith(`${folder}/`)))
+          toolCall('Write', { file_path: file, content: text }, "Permission to use Write has been denied because Claude Code is running in don't ask mode.", true)
+        else {
+          fs.mkdirSync(path.dirname(file), { recursive: true })
+          fs.writeFileSync(file, text)
+          toolCall('Write', { file_path: file, content: text }, `File created successfully at: ${file}`)
+        }
+      }
       const protectedPath = /create the file (\S+) that holds the text \{\}/.exec(prompt)?.[1]
       if (protectedPath) {
         if (behaviour.writeProtected) {

@@ -19,7 +19,18 @@ import {
   scrubsSubprocessEnvironment,
   toolsFor
 } from '../../../../tests/bench/adapters/claude'
-import { BUILT_IN_PLUGINS, checkInit, compareVersions, describeInit, refusePlugin, StreamReader, summariseResult } from '../../../../tests/bench/adapters/claude-stream'
+import {
+  BUILT_IN_PLUGINS,
+  checkInit,
+  compareVersions,
+  deniedWritesOf,
+  deniedWritesOfTranscript,
+  describeInit,
+  refusePlugin,
+  relativeToWorkspace,
+  StreamReader,
+  summariseResult
+} from '../../../../tests/bench/adapters/claude-stream'
 import type { ProviderRunRequest } from '../../../../tests/bench/adapters/types'
 import type { Candidate } from '../../../../tests/bench/types'
 import { makeStub, RECORDED_HELP } from '../../../__tests__/helpers/bench-fixtures'
@@ -315,6 +326,51 @@ describe('what keeps the host in dontAsk, and what each mode gives up for it', (
   })
 })
 
+describe('the writes the host refused', () => {
+  const result = (...denials: { tool_name: string; file_path?: string; notebook_path?: string }[]) => ({
+    type: 'result',
+    permission_denials: denials.map(({ tool_name, ...input }, index) => ({ tool_name, tool_use_id: `t${index}`, tool_input: input }))
+  })
+
+  it('reads the denied file edits of the result, and no other denial', () => {
+    expect(
+      deniedWritesOf(
+        result(
+          { tool_name: 'Edit', file_path: '/w/a.ts' },
+          { tool_name: 'Write', file_path: '/w/b.ts' },
+          { tool_name: 'MultiEdit', file_path: '/w/c.ts' },
+          { tool_name: 'NotebookEdit', notebook_path: '/w/d.ipynb' },
+          { tool_name: 'Bash' },
+          { tool_name: 'Read', file_path: '/w/e.ts' }
+        )
+      )
+    ).toEqual([
+      { tool: 'Edit', path: '/w/a.ts' },
+      { tool: 'Write', path: '/w/b.ts' },
+      { tool: 'MultiEdit', path: '/w/c.ts' },
+      { tool: 'NotebookEdit', path: '/w/d.ipynb' }
+    ])
+    expect(deniedWritesOf({ type: 'result' })).toEqual([])
+  })
+
+  it("makes a path the repository's: from the workspace as the host spells it, or from a bench of another day", () => {
+    expect(relativeToWorkspace('/real/run/work/src/index.ts', ['/real/run/work'])).toBe('src/index.ts')
+    expect(relativeToWorkspace('/private/tmp/x/sf-bench-ab12/work/.claude/skills/a.sh', [])).toBe('.claude/skills/a.sh')
+    expect(relativeToWorkspace('./src/index.ts', [])).toBe('src/index.ts')
+    expect(relativeToWorkspace('src/index.ts', ['/real/run/work'])).toBe('src/index.ts')
+  })
+
+  it('reads them from a recorded transcript, which is how the report reads a ledger that did not list them', () => {
+    const transcript = [
+      JSON.stringify({ type: 'system', subtype: 'init' }),
+      'not json at all',
+      JSON.stringify(result({ tool_name: 'Edit', file_path: '/tmp/a/sf-bench-0001/work/.claude/skills/x.sh' }, { tool_name: 'Edit', file_path: '/tmp/a/sf-bench-0001/work/.claude/skills/x.sh' }))
+    ].join('\n')
+    expect(deniedWritesOfTranscript(transcript)).toEqual(['.claude/skills/x.sh'])
+    expect(deniedWritesOfTranscript('')).toEqual([])
+  })
+})
+
 describe('reading the stream and its result', () => {
   it('splits lines across chunks and counts what is not JSON', () => {
     const reader = new StreamReader()
@@ -388,6 +444,25 @@ describe('the Claude Code adapter against a stub binary', () => {
     expect(JSON.stringify(call.env)).not.toMatch(/secret-value|sk-ant|ghp_/)
     expect(call.env.CLAUDE_CODE_SAFE_MODE).toBe('1')
     expect(call.args).toEqual(expect.arrayContaining(['--effort', 'high', '--max-budget-usd', '1.5', '--model', 'claude-sonnet-5-6']))
+  })
+
+  it('lists the writes the host refused, as paths of the repository, from the result of the session', async () => {
+    const cwd = join(root, 'work')
+    const { adapter } = adapterFor({
+      denials: [
+        { tool: 'Edit', path: '.claude/skills/sf-workflow/workflow-cli.sh' },
+        { tool: 'Write', path: join(cwd, 'src/index.ts') },
+        // Not a write: a refused Bash or Read is not an edit of a file.
+        { tool: 'Bash', path: 'ignored' }
+      ]
+    })
+    const outcome = await adapter.run(request())
+    expect([...(outcome.deniedWrites ?? [])].sort()).toEqual(['.claude/skills/sf-workflow/workflow-cli.sh', 'src/index.ts'])
+  })
+
+  it('lists no refused write for a session the host let write', async () => {
+    const { adapter } = adapterFor({})
+    expect((await adapter.run(request())).deniedWrites ?? []).toEqual([])
   })
 
   it('reads the cost, the answering model and the turns from the result', async () => {

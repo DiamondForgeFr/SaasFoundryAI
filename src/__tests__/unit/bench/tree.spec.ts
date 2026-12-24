@@ -35,7 +35,7 @@ describe('comparing the model folder with a fresh export', () => {
     rmSync(join(model, 'src/b.js'))
     const { changes } = await compareTrees(fresh, model)
     expect(changes).toEqual([
-      { path: 'src/a.js', kind: 'modified', type: 'file', executable: false },
+      { path: 'src/a.js', kind: 'modified', type: 'file', executable: false, wasExecutable: false },
       { path: 'src/b.js', kind: 'deleted', type: 'file', executable: false },
       { path: 'src/new.js', kind: 'added', type: 'file', executable: false }
     ])
@@ -47,8 +47,9 @@ describe('comparing the model folder with a fresh export', () => {
     symlinkSync('/etc/hosts', join(model, 'src/b.js'))
     const { changes } = await compareTrees(fresh, model)
     expect(changes).toEqual([
-      { path: 'src/a.js', kind: 'modified', type: 'file', executable: true },
-      { path: 'src/b.js', kind: 'modified', type: 'symlink', executable: false }
+      // `wasExecutable` is the mode of the file in the fresh export: the grading keeps it for a file the model edited (grade.ts).
+      { path: 'src/a.js', kind: 'modified', type: 'file', executable: true, wasExecutable: false },
+      { path: 'src/b.js', kind: 'modified', type: 'symlink', executable: false, wasExecutable: false }
     ])
   })
 

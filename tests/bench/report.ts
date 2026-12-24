@@ -34,10 +34,12 @@ export interface CandidateStats {
   /** Graded runs and cut-off runs: the denominator of the pass rate. An infrastructure error is not an attempt of the candidate. */
   attempts: number
   passed: number
-  /** Infrastructure errors (no session, no result, a crash, a grading that failed): left out of the rates, counted here. */
+  /** Infrastructure errors (no session, no result, a crash, a refused edit, a grading that failed): left out of the rates, counted here. */
   errors: number
   invalid: number
   skipped: number
+  /** Runs that are not measurements of this candidate (see `merge.ts`): out of the rates, their cost in what the candidate spent. */
+  setAside: number
   passRate: number | null
   /** 95% Wilson interval of the pass rate. */
   interval: [number, number] | null
@@ -60,6 +62,11 @@ export interface Proposal {
   rule: string
   sampleSize: number
   confidence: 'low' | 'ok'
+  /**
+   * Whether the corpus told these candidates apart on quality: some candidate's pass rate is below the best one's by more than the two intervals overlap.
+   * When it did not, the proposal is the cheapest candidate that passed, not one shown to do harder work as well.
+   */
+  separates: boolean
   completeTasks: boolean
   evidence: { candidate: string; passRate: number | null; costPerPassedUsd: string | null; wallClockPerPassedMs: number | null; attempts: number; passed: number }[]
   reason: string
@@ -93,11 +100,18 @@ const median = (values: number[]): number | null => {
 
 const isRun = (record: LedgerRecord): boolean => record.cost !== null
 
+/** A run that counts as a measurement: not set aside by the merge of several benches. */
+const counts = (record: LedgerRecord): boolean => record.setAside === undefined
+
+const INFRASTRUCTURE_STATUSES = ['error', 'isolation-failed', 'interrupted', 'edit-refused']
+
 export function statsOf(candidate: string, records: LedgerRecord[]): CandidateStats {
   const rows = records.filter((record) => record.candidate.id === candidate)
   const first = rows[0]
-  const graded = rows.filter((record) => record.status === 'graded')
-  const cutOff = rows.filter((record) => record.status === 'cut-off')
+  // A run set aside is out of every rate and every count of attempts; what it cost stays in what the candidate spent.
+  const measured = rows.filter(counts)
+  const graded = measured.filter((record) => record.status === 'graded')
+  const cutOff = measured.filter((record) => record.status === 'cut-off')
   const attempts = graded.length + cutOff.length
   const passed = graded.filter((record) => record.grade?.passed).length
   const spent = rows.reduce((sum, record) => (record.cost ? add(sum, usd(record.cost.estimateUsd)) : sum), zero())
@@ -113,9 +127,10 @@ export function statsOf(candidate: string, records: LedgerRecord[]): CandidateSt
     cutOff: cutOff.length,
     attempts,
     passed,
-    errors: rows.filter((record) => record.status === 'error' || record.status === 'isolation-failed' || record.status === 'interrupted').length,
-    invalid: rows.filter((record) => record.status === 'invalid-model').length,
-    skipped: rows.filter((record) => record.status === 'skipped-budget' || record.status === 'skipped-stopped').length,
+    errors: measured.filter((record) => INFRASTRUCTURE_STATUSES.includes(record.status)).length,
+    invalid: measured.filter((record) => record.status === 'invalid-model').length,
+    skipped: measured.filter((record) => record.status === 'skipped-budget' || record.status === 'skipped-stopped').length,
+    setAside: rows.length - measured.length,
     passRate: attempts ? passed / attempts : null,
     interval: wilson(passed, attempts),
     spent,
@@ -123,7 +138,7 @@ export function statsOf(candidate: string, records: LedgerRecord[]): CandidateSt
     costPerAttempt: ran > 0 ? spent.divide(BigInt(ran)) : null,
     wallClockMs,
     wallClockPerPassedMs: passed > 0 ? wallClockMs / passed : null,
-    medianWallClockMs: median(rows.filter(isRun).map((record) => record.wallClockMs ?? 0)),
+    medianWallClockMs: median(measured.filter(isRun).map((record) => record.wallClockMs ?? 0)),
     answeredModels: [...new Set(rows.flatMap((record) => record.answeredModels))].sort()
   }
 }
@@ -140,7 +155,22 @@ function completeTasks(records: LedgerRecord[], kind: TaskKind): { rows: LedgerR
   return { rows: inKind.filter((record) => tickets.includes(record.ticket)), tasks: tickets.length }
 }
 
-function propose(kind: TaskKind, records: LedgerRecord[], grid: GridSnapshot | null): Proposal | null {
+/**
+ * Whether the pass rates tell the candidates apart: some candidate's 95% interval lies wholly below the best candidate's. When they all overlap the best one's,
+ * the corpus has not separated them on quality, and the cheapest of them is only the cheapest.
+ */
+export function separates(stats: CandidateStats[]): boolean {
+  const scored = stats.filter((stat) => stat.passRate !== null && stat.interval !== null)
+  if (scored.length < 2) return false
+  const best = scored.reduce((top, stat) => ((stat.passRate as number) > (top.passRate as number) ? stat : top))
+  return scored.some((stat) => stat !== best && (stat.interval as [number, number])[1] < (best.interval as [number, number])[0])
+}
+
+const NOT_SEPARATED =
+  'The corpus does not separate these candidates on quality (every pass rate lies within the interval of the best one): this is the cheapest candidate that passed these tasks, not one shown to do harder work as well.'
+
+function propose(kind: TaskKind, allRecords: LedgerRecord[], grid: GridSnapshot | null): Proposal | null {
+  const records = allRecords.filter(counts)
   const complete = completeTasks(records, kind)
   const useComplete = complete.tasks > 0
   const rows = useComplete ? complete.rows : records.filter((record) => record.kind === kind)
@@ -163,7 +193,18 @@ function propose(kind: TaskKind, records: LedgerRecord[], grid: GridSnapshot | n
     passed: stat.passed
   }))
   const scored = stats.filter((stat) => stat.passRate !== null && stat.passed > 0)
-  const base = { id: '', kind, current, rule, sampleSize: tasks, confidence: (tasks >= SMALL_SAMPLE ? 'ok' : 'low') as 'ok' | 'low', completeTasks: useComplete, evidence }
+  const separated = separates(stats)
+  const base = {
+    id: '',
+    kind,
+    current,
+    rule,
+    sampleSize: tasks,
+    confidence: (tasks >= SMALL_SAMPLE && separated ? 'ok' : 'low') as 'ok' | 'low',
+    separates: separated,
+    completeTasks: useComplete,
+    evidence
+  }
   if (scored.length === 0) return { ...base, id: `${kind}:none`, proposed: null, unchanged: false, reason: 'no candidate passed a task of this kind: nothing to propose' }
 
   const best = [...scored].sort((a, b) => (b.passRate as number) - (a.passRate as number) || compare(a.costPerPassed as Usd, b.costPerPassed as Usd))[0]
@@ -180,7 +221,7 @@ function propose(kind: TaskKind, records: LedgerRecord[], grid: GridSnapshot | n
     id: `${kind}:${chosen.model}@${chosen.effort}`,
     proposed: { provider: chosen.provider, model: chosen.model, effort: chosen.effort },
     unchanged,
-    reason: `${reason}${tasks < SMALL_SAMPLE ? `. Small sample: ${tasks} task(s) of this kind.` : ''}`
+    reason: `${[reason, ...(tasks < SMALL_SAMPLE ? [`Small sample: ${tasks} task(s) of this kind`] : []), ...(separated ? [] : [NOT_SEPARATED])].map((sentence) => sentence.replace(/\.$/, '')).join('. ')}.`
   }
 }
 
@@ -211,6 +252,10 @@ export interface ReportInput {
   stoppedReason: string | null
   grid: GridSnapshot | null
   generatedAt?: string
+  /** The benches this report merges (`merge.ts`), when it merges several: the runs of `records` that are not measurements carry `setAside`. */
+  benches?: string[]
+  /** What replays the cells that no valid run measured, when there are some (`replayCommand`). */
+  replay?: string | null
 }
 
 export function buildReport(input: ReportInput): { markdown: string; proposals: ProposalsFile } {
@@ -220,13 +265,19 @@ export function buildReport(input: ReportInput): { markdown: string; proposals: 
   const stats = candidates.map((candidate) => statsOf(candidate, records))
   const lines: string[] = []
   lines.push(`# Replay bench ${input.benchId}`, '')
+  if (input.benches && input.benches.length > 0)
+    lines.push(
+      `- **Merged from ${input.benches.length} bench(es)**: ${input.benches.join(', ')}. Their ledgers are untouched. Each cell (one task on one candidate) is measured once, by its first valid run; a run that is not a measurement (a refused edit, a prompt that changed since, a second run of a cell) is listed below with its reason, and its cost is counted.`
+    )
   lines.push(
-    `- Spent: **${display(usd(input.spentThisBenchUsd ?? input.spentUsd))}** in this bench; **${display(usd(input.spentUsd))}** in all on this computer for this ticket (pilots included), against a ${display(usd(input.budgetUsd))} lifetime budget. These amounts are \`total_cost_usd\` of Claude Code, an **estimate at list price**, not a bill: the runs use the subscription login. A run that reported no credible cost is counted at its cap.`
+    `- Spent: **${display(usd(input.spentThisBenchUsd ?? input.spentUsd))}** in ${input.benches ? 'these benches (the runs set aside included)' : 'this bench'}; **${display(usd(input.spentUsd))}** in all on this computer for this ticket (pilots included), against a ${display(usd(input.budgetUsd))} lifetime budget. These amounts are \`total_cost_usd\` of Claude Code, an **estimate at list price**, not a bill: the runs use the subscription login. A run that reported no credible cost is counted at its cap.`
   )
-  const count = (status: string): number => records.filter((record) => record.status === status).length
-  const infrastructure = records.filter((record) => record.status === 'error' || record.status === 'isolation-failed' || record.status === 'interrupted').length
+  const measured = records.filter(counts)
+  const setAside = records.filter((record) => !counts(record))
+  const count = (status: string): number => measured.filter((record) => record.status === status).length
+  const infrastructure = measured.filter((record) => INFRASTRUCTURE_STATUSES.includes(record.status)).length
   lines.push(
-    `- Runs: ${records.length} planned, ${count('graded')} graded, ${count('cut-off')} cut off (a failed attempt, cost counted), ${infrastructure} lost to an infrastructure error (left out of the rates, cost counted), ${records.filter((record) => record.status === 'skipped-budget' || record.status === 'skipped-stopped').length} not run.`
+    `- Runs: ${records.length} ${input.benches ? 'made' : 'planned'}, ${count('graded')} graded, ${count('cut-off')} cut off (a failed attempt, cost counted), ${infrastructure} lost to an infrastructure error (left out of the rates, cost counted), ${setAside.length ? `${setAside.length} set aside (not measurements of their candidate, cost counted), ` : ''}${measured.filter((record) => record.status === 'skipped-budget' || record.status === 'skipped-stopped').length} not run.`
   )
   if (input.stoppedReason) lines.push(`- **Stopped early**: ${input.stoppedReason}`)
   const versions = [...new Set(records.map((record) => record.cliVersion).filter(Boolean))]
@@ -262,22 +313,25 @@ export function buildReport(input: ReportInput): { markdown: string; proposals: 
   lines.push('', '## Task by task', '', `| Task | ${candidates.join(' | ')} |`, `| --- | ${candidates.map(() => '---').join(' | ')} |`)
   for (const ticket of tickets) {
     const cells = candidates.map((candidate) => {
-      const row = records.find((record) => record.ticket === ticket && record.candidate.id === candidate)
+      // The measurement of the cell when there is one; otherwise the run that stands in its place, say why it does not count.
+      const cell = records.filter((record) => record.ticket === ticket && record.candidate.id === candidate)
+      const row = cell.find((record) => counts(record) && (record.status === 'graded' || record.status === 'cut-off')) ?? cell.find(counts) ?? cell[0]
       if (!row) return 'n/a'
+      if (!counts(row)) return `set aside (${row.status})`
       if (row.status === 'graded') return `${row.grade?.passed ? 'pass' : 'FAIL'}${row.cost ? ` ${display(usd(row.cost.estimateUsd))}` : ''}`
       if (row.status === 'cut-off') return `cut off (FAIL)${row.cost ? ` ${display(usd(row.cost.estimateUsd))}` : ''}`
       return row.status
     })
     lines.push(`| #${ticket} | ${cells.join(' | ')} |`)
   }
-  const unrun = records.filter((record) => record.status === 'skipped-budget' || record.status === 'skipped-stopped')
+  const unrun = measured.filter((record) => record.status === 'skipped-budget' || record.status === 'skipped-stopped')
   if (unrun.length) {
     lines.push('', '## Not run', '')
     for (const record of unrun.slice(0, 40)) lines.push(`- #${record.ticket} on ${record.candidate.id}: ${record.reason ?? record.status}`)
     if (unrun.length > 40) lines.push(`- and ${unrun.length - 40} more, all in the ledger`)
   }
   // What the grading flagged: a verdict that disagreed with itself (a failure), or a diff that adds what a forgery needs (a pass or a fail it asks to be read).
-  const flagged = records.filter((record) => (record.grade?.suspect?.length ?? 0) > 0)
+  const flagged = measured.filter((record) => (record.grade?.suspect?.length ?? 0) > 0)
   if (flagged.length) {
     lines.push('', '## To read by hand (flagged by the grading)', '')
     lines.push(
@@ -287,7 +341,7 @@ export function buildReport(input: ReportInput): { markdown: string; proposals: 
     for (const record of flagged) lines.push(`- #${record.ticket} on ${record.candidate.id} (${record.grade?.passed ? 'passed' : 'failed'}): ${(record.grade?.suspect ?? []).join(' | ')}`)
   }
   // Every pass is read by hand: nothing inside one node process proves that the code under test left the results of its own tests alone (see recheck.ts).
-  const passes = records.filter((record) => record.status === 'graded' && record.grade?.passed)
+  const passes = measured.filter((record) => record.status === 'graded' && record.grade?.passed)
   if (passes.length) {
     lines.push(
       '',
@@ -306,16 +360,34 @@ export function buildReport(input: ReportInput): { markdown: string; proposals: 
       } else lines.push('_The grading carried no file of the model: there is no diff to read._', '')
     }
   }
-  const cutOffRuns = records.filter((record) => record.status === 'cut-off')
+  const cutOffRuns = measured.filter((record) => record.status === 'cut-off')
   if (cutOffRuns.length) {
     lines.push('', '## Cut-off runs (failed attempts, counted against the candidate)', '')
     for (const record of cutOffRuns) lines.push(`- #${record.ticket} on ${record.candidate.id}: ${record.reason ?? 'cut off'}`)
   }
-  const troubles = records.filter((record) => ['error', 'isolation-failed', 'invalid-model', 'interrupted'].includes(record.status))
+  const troubles = measured.filter((record) => [...INFRASTRUCTURE_STATUSES, 'invalid-model'].includes(record.status))
   if (troubles.length) {
     lines.push('', '## Runs lost to an infrastructure error or an interruption (left out of the rates, cost counted)', '')
     for (const record of troubles) lines.push(`- #${record.ticket} on ${record.candidate.id}: ${record.status}: ${record.reason ?? ''}`)
   }
+  if (setAside.length) {
+    lines.push('', '## Runs set aside (not measurements of their candidate: out of the rates, cost counted)', '')
+    for (const record of setAside) {
+      const outcome = record.status === 'graded' ? (record.grade?.passed ? 'graded as passed' : 'graded as failed') : record.status
+      lines.push(`- #${record.ticket} on ${record.candidate.id} (${record.runId}, ${outcome}${record.cost ? `, ${display(usd(record.cost.estimateUsd))}` : ''}): ${record.setAside}`)
+    }
+  }
+  if (input.replay)
+    lines.push(
+      '',
+      '## To replay',
+      '',
+      'Cells that no valid run measures. This command runs those tasks only, and the report of the two benches merges them (`npm run bench -- report <first bench> <second bench> --out <folder>`):',
+      '',
+      '```',
+      input.replay,
+      '```'
+    )
   lines.push('', '## Proposals', '', 'Written to `proposals.json`. **Nothing applies them.**', '')
   if (proposals.proposals.length === 0) lines.push('No candidate passed a task: nothing to propose.')
   for (const proposal of proposals.proposals) {
@@ -324,15 +396,25 @@ export function buildReport(input: ReportInput): { markdown: string; proposals: 
       `- **${proposal.kind}**: ${proposal.proposed ? `${proposal.proposed.model} at ${proposal.proposed.effort}` : 'none'}${proposal.unchanged ? ' (what the grid has)' : ''}; the grid has ${now}. ${proposal.reason}`
     )
   }
+  const attempted = stats.filter((stat) => stat.attempts > 0)
+  const measuredTasks = new Set(measured.filter((record) => record.status === 'graded' || record.status === 'cut-off').map((record) => record.ticket)).size
+  const notSeparated =
+    attempted.length > 1 && !separates(attempted)
+      ? [
+          `- **The corpus does not separate the candidates on quality.** On the ${measuredTasks} task(s) that were measured validly the pass rates are ${attempted.map((stat) => `${stat.candidate} ${percent(stat.passRate)}`).join(', ')}, and each one lies within the interval of the best. These are small, localised fixes that nearly every candidate passes, so the report ranks the candidates by what they cost on easy work. It does not show that the cheapest one does hard work (a feature across many files, a design, a review, another codebase) as well as the dearest, and no proposal above says so.`
+        ]
+      : []
   lines.push(
     '',
     '## Limits',
     '',
-    `- **Small sample.** The corpus holds ${tickets.length} task(s) in this run, with one trial per task and candidate (one cell per task and model). A cell is one draw of a model that does not answer the same way twice: differences of a few points are noise; the intervals above show how wide it is.`,
+    ...notSeparated,
+    `- **Small sample.** The corpus holds ${tickets.length} task(s) in this run${setAside.length > 0 ? `, ${measuredTasks} of them measured validly` : ''}, with one trial per task and candidate (one cell per task and model). A cell is one draw of a model that does not answer the same way twice: differences of a few points are noise; the intervals above show how wide it is.`,
     '- **Tickets this repository fixed may be known to the models.** A model that has seen the fix scores above its real skill on them.',
     '- **Estimates, not bills.** `total_cost_usd` is computed by the client at list price. A subscription is not billed per token, and the estimate can drift from the price lists. A run whose reported cost does not match its tokens is counted at its cap.',
     '- **Two kinds, one effort per candidate.** The corpus has scoped edits and bug fixes of one project. **Build tasks (multi-file features, tests) are not measured, and neither is the effect of the effort setting**: each candidate runs at one effort. The report says nothing about planning, review, long features or other codebases, and nothing about which effort a model should use.',
-    '- **Cut-off runs count as failures.** A run that reached its deadline, its cost cap or its turn limit is a failed attempt with its cost; only an infrastructure error is left out of the rates.',
+    '- **Cut-off runs count as failures.** A run that reached its deadline, its cost cap or its turn limit is a failed attempt with its cost; only an infrastructure error (a refused edit of a file the task needs included) or a run set aside is left out of the rates.',
+    "- **A pass is a pass once its diff is read, and a fail is a fail once its reason is.** The report prints each pass; read the notes of each fail (an out-of-scope file, a lint finding, a test) before holding it against a model: a limit the prompt never stated is the corpus's fault, not the model's.",
     '- **A proposal is not a decision.** It compares candidates inside this bench only, with the rule of the grid; a person weighs it against the grid before any change.',
     ''
   )

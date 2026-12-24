@@ -24,6 +24,8 @@ export interface TreeChange {
   /** What the MODEL's path is now (for a deletion, what it was). */
   type: EntryType
   executable: boolean
+  /** Whether the baseline's file was executable, for a path that exists in both. A mode is the repository's to give, not the model's to lose. */
+  wasExecutable?: boolean
 }
 
 export interface TreeComparison {
@@ -70,7 +72,7 @@ export async function compareTrees(baselineDir: string, modelDir: string): Promi
     let same = before.type === now.type
     if (same && now.type === 'symlink') same = before.target === now.target
     if (same && now.type === 'file') same = before.size === now.size && before.executable === now.executable && (await readFile(join(baselineDir, path))).equals(await readFile(join(modelDir, path)))
-    if (!same) changes.push({ path, kind: 'modified', type: now.type, executable: now.executable })
+    if (!same) changes.push({ path, kind: 'modified', type: now.type, executable: now.executable, wasExecutable: before.type === 'file' ? before.executable : undefined })
   }
   for (const [path, before] of baseline) if (!model.has(path)) changes.push({ path, kind: 'deleted', type: before.type, executable: before.executable })
   changes.sort((a, b) => a.path.localeCompare(b.path))

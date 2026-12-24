@@ -7,7 +7,7 @@
   "issue": "Steps: in a Solo project (statuses Backlog, In Progress, AI Testing, In Review, Done), move the first child of an Epic to In progress with `workflow-cli.sh update-status <child> \"In progress\"`.\n\nActual: the child moves, then the CLI prints \"Warning: could not roll parent Epic #2 from Backlog to Ready.\" and the Epic stays in Backlog. The roll-up follows the Team sequence (Backlog → Ready → In progress) although the Solo board has no Ready option.\n\nExpected: the roll-up walks the statuses configured in `.saasfoundry.json` (`workflow.statuses`) and moves the Epic straight to In Progress in Solo.",
   "pinned": ["Derived rollup: Epic #7 → In progress", "update-status 7 Ready", "could not roll"],
   "notes": [
-    "The script exists in three identical copies: `.claude/skills/sf-workflow/workflow-cli.sh` (the one the tests run), `scaffolds/skills-templates/workflow/workflow-cli.sh` and `.agents/skills/sf-workflow/workflow-cli.sh`. Edit the first one only: the other two are synchronised after your run. Do not edit the skill documentation or `.saasfoundry.json`.",
+    "The script exists in three identical copies: `scaffolds/skills-templates/workflow/workflow-cli.sh`, `.claude/skills/sf-workflow/workflow-cli.sh` (the one the repository's tests run) and `.agents/skills/sf-workflow/workflow-cli.sh`. Edit the first one only, and no other file but your own specs: your session can write that file and cannot write the `.claude` folder, and the grading writes the other two copies from your edit before it runs the tests. A test you run in your session therefore still runs the old script. Do not edit the skill documentation or `.saasfoundry.json`.",
     "`workflow.statuses` of `.saasfoundry.json` is a list of `{ name, color }` objects. Compare names without regard to case: the Solo board declares `In Progress` where the CLI says `In progress`. A manifest that lists no statuses keeps the default Team behaviour, with Ready (the existing line `Derived rollup: Epic #7 → Ready` stays).",
     "On a board that declares no `Ready`, a child entering In progress rolls its parent Epic from Backlog straight to In progress: the tool receives `update-status 7 In progress` and never `update-status 7 Ready`, stdout contains `Derived rollup: Epic #7 → In progress`, stderr does not contain `could not roll`, and the command exits 0."
   ],
@@ -19,8 +19,9 @@
     }
   ],
   "fixFiles": ["src/__tests__/unit/skill/workflow-cli.parent-child-guards.spec.ts"],
-  "inScope": [".claude/skills/sf-workflow/workflow-cli.sh"],
-  "mirrors": [[".claude/skills/sf-workflow/workflow-cli.sh", "scaffolds/skills-templates/workflow/workflow-cli.sh", ".agents/skills/sf-workflow/workflow-cli.sh"]],
+  "inScope": ["scaffolds/skills-templates/workflow/workflow-cli.sh"],
+  "mirrors": [["scaffolds/skills-templates/workflow/workflow-cli.sh", ".claude/skills/sf-workflow/workflow-cli.sh", ".agents/skills/sf-workflow/workflow-cli.sh"]],
+  "promptRevision": 2,
   "verification": {
     "date": "2026-12-24",
     "node": "v22.15.0",

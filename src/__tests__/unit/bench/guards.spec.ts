@@ -274,6 +274,26 @@ describe('the documentation of the bench states what it does, in both languages'
     expect(page).toMatch(/ancestor|ancêtre/)
   })
 
+  it.each(Object.entries(pages))('says in %s what a session cannot write, what an edit the host refused is, how a replay is merged, and what the corpus does not separate', (_language, page) => {
+    for (const needle of [
+      'protected.ts',
+      '`edit-refused`',
+      'NOT WRITABLE',
+      'scaffolds/skills-templates',
+      '`.claude/settings.json`',
+      '`promptRevision`',
+      '--out .bench/merged',
+      'Runs set aside',
+      '`separates: false`',
+      '--tasks 562,838,839,914,920',
+      '#562, #838, #839 ',
+      'old mode 100755'
+    ])
+      expect(page).toContain(needle)
+    expect(page).toMatch(/does not separate the candidates on quality|ne sépare pas les candidats sur la qualité/)
+    expect(page).toMatch(/first valid run|premier run valide/)
+  })
+
   it('does not claim a cost per run it has not measured', () => {
     for (const page of Object.values(pages)) expect(page).not.toMatch(/(?:\$|\u00a0)\s?0[.,]\d+ (?:sur|on|per)/)
     expect(pages.en).toContain('The cost of a run is unknown until a pilot has measured it')

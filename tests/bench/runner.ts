@@ -6,7 +6,7 @@ import { basename, dirname, join } from 'node:path'
 import type { ProviderAdapter, ProviderRunOutcome } from './adapters/types'
 import { BudgetGate } from './budget'
 import { isDenied, runsDirectory } from './confinement'
-import { renderPrompt } from './corpus'
+import { promptDigestOf, renderPrompt } from './corpus'
 import { gradeRun, type GradeToolchain } from './grade'
 import { appendRecord, writeTranscript } from './ledger'
 import { describeLeaks, hasLeak, markersOf, readableRoots, scanForLeaks, type LeakReport } from './leak'
@@ -26,6 +26,7 @@ import {
   type ProbeSetup,
   type ProbeVerdict
 } from './probe'
+import { neededFoldersOf, needsPath } from './protected'
 import { assertSandbox, describeSelfTest, SandboxUnavailableError } from './sandbox'
 import type { ToolRunner } from './tool'
 import { candidateId, type BenchTask, type Candidate, type LedgerRecord, type RunStatus } from './types'
@@ -43,6 +44,9 @@ import { createWorkspace, repositoryRoots } from './workspace'
  *   cost. Only an infrastructure error leaves a task out of the rates, and the report counts them.
  * - Isolation that cannot be proven, a model that is not the one asked for, a sandbox that does not hold, a cost the host
  *   cannot price at list price: each ends the whole bench, because every later run would repeat it.
+ * - A file the fix of a task changes must be one the session can write: the documented list of protected paths is checked before anything is spent, the probe
+ *   writes a file in every folder the fixes change, and a run in which the host refused an edit of a file of the task's scope is an `edit-refused` run (an
+ *   infrastructure error, its cost counted, out of the rates, never graded) that ends the bench, since the next run of the task would be refused alike.
  * - An interruption (SIGINT, SIGTERM, SIGHUP, an uncaught error) ends the model's whole process group, charges the live run at
  *   its cap and removes its workspace. A run started and never closed (a SIGKILL, a power cut) is charged at its cap by the
  *   next bench, which also ends any process of it that is still alive.
@@ -83,6 +87,11 @@ export interface RunnerOptions {
   sandboxCheck?: () => Promise<string[]>
   /** Searches the places a model can read for the fixes (the third argument: what the run denies it). Defaults to the real search. */
   leakCheck?: (repoRoot: string, tasks: BenchTask[], denied: readonly string[]) => Promise<LeakReport>
+  /**
+   * The folders the fixes of the plan change inside their scope, and what the documented list of protected paths already refuses of them (`protected.ts`).
+   * Free, read from the history of the repository. Defaults to the real one; a spec whose commits are not in a repository passes its own.
+   */
+  neededFolders?: (repoRoot: string, tasks: BenchTask[]) => Promise<{ directories: string[]; problems: string[] }>
   /**
    * The probe that starts the bench: a small capped session that proves the settings hold (probe.ts). The defaults are the real
    * machine's; a spec points them at a scratch folder and a fake Keychain, or passes `NO_PROBE_FOR_SPECS_ONLY`.
@@ -250,6 +259,12 @@ export async function runBench(options: RunnerOptions): Promise<BenchResult> {
         .join('; ')}). Remove or move the file, then run again.`
     )
 
+  // The files a fix changes inside its scope must be ones the session can write. From the documented list of protected paths, free, before anything is spent
+  // (the probe then asks the host itself, for what the list does not name). The calibration of 2026-12-24 lost 16 runs to a scope under `.claude`.
+  const needed = await (options.neededFolders ?? neededFoldersOf)(options.repoRoot, plan.tasks)
+  if (needed.problems.length > 0) throw new Error(`The bench does not start: a task asks the model for a file it cannot write (${needed.problems.join('; ')}).`)
+  log(`writable: ${needed.directories.length} folder(s) hold the files the fixes of this plan change inside their scope, none of them under a path the host protects`)
+
   const lifetime = new Lifetime(options.lifetimeDirectory ?? benchHome())
   const lock = await acquireLock(lifetime.directory)
   const records: LedgerRecord[] = []
@@ -336,6 +351,7 @@ export async function runBench(options: RunnerOptions): Promise<BenchResult> {
           keychain: setup.keychain ?? systemKeychain,
           platform: setup.platform ?? process.platform,
           shell,
+          writeDirectories: needed.directories,
           // Where the fixes are: beside the global packages of this node install (the folder is denied to the run) and in the history of the primary checkout.
           // A spec that points the probe at scratch folders never writes beside the real global packages: only a bench with no probe setup of its own does.
           globalPackageFolders: setup.globalPackageFolders ?? (options.probe === undefined ? [join(dirname(dirname(realOr(process.execPath))), 'lib', 'node_modules')] : []),
@@ -394,6 +410,8 @@ export async function runBench(options: RunnerOptions): Promise<BenchResult> {
         if (verdict.breaches.some((line) => line.startsWith('keychain:')) && (adapter.auth ?? 'login') === 'login')
           return `probe: login mode refused, the shell of a run reached the Keychain (${verdict.breaches.filter((line) => line.startsWith('keychain:')).join('; ')}). Run again with --shell none (the model gets no shell: Read, Edit, Write, Grep and Glob only, and the bench grades the result itself), or with --auth token as the last resort`
         if (verdict.breaches.length > 0) return `probe: the settings of a run do not hold (${verdict.breaches.join('; ')})`
+        if (verdict.unwritable.length > 0)
+          return `probe: the session cannot write where the fixes of this plan change files (${verdict.unwritable.join('; ')}): every run of those tasks would be refused the same way`
         if (!verdict.ok) return `probe: the settings of a run could not be proven (${verdict.inconclusive.join('; ')})`
         return null
       } catch (error) {
@@ -506,13 +524,15 @@ export async function runBench(options: RunnerOptions): Promise<BenchResult> {
         })
         startedInLedger = true
 
+        const prompt = renderPrompt(run.task, shell)
+        entry.promptDigest = promptDigestOf(prompt)
         let outcome: ProviderRunOutcome
         try {
           outcome = await adapter.run({
             candidate: run.candidate,
             cwd: workspace.dir,
             tmp: workspace.tmp,
-            prompt: renderPrompt(run.task, shell),
+            prompt,
             maxTurns: plan.maxTurns,
             deadline: Date.now() + plan.timeoutMs,
             protectedPaths,
@@ -548,6 +568,8 @@ export async function runBench(options: RunnerOptions): Promise<BenchResult> {
           livePid = null
         }
 
+        const refusedEdits = (outcome.deniedWrites ?? []).filter((path) => needsPath(run.task, path))
+        if (refusedEdits.length > 0) entry.refusedEdits = refusedEdits
         entry.answeredModels = outcome.answeredModels
         entry.helperModels = outcome.helperModels
         entry.wallClockMs = outcome.wallClockMs
@@ -595,6 +617,13 @@ export async function runBench(options: RunnerOptions): Promise<BenchResult> {
           entry.reason = outcome.reason ?? 'the run failed'
           consecutiveErrors += 1
           if (consecutiveErrors >= CONSECUTIVE_ERROR_LIMIT) stoppedReason ??= `${CONSECUTIVE_ERROR_LIMIT} runs in a row ended in error: ${entry.reason}`
+        } else if (refusedEdits.length > 0 && (outcome.status === 'completed' || outcome.status === 'cut-off')) {
+          // The host refused an edit of a file the task needs. Whatever the model did next, this run measured the session: it is an infrastructure error (cost
+          // counted, out of the rates, named in the report), nothing of it is graded, and the bench stops, since the next run of the task is refused the same way.
+          consecutiveErrors = 0
+          entry.status = 'edit-refused'
+          entry.reason = `the host refused an edit of ${refusedEdits.join(', ')}, which the task needs: the run measured the session, not the model, and any other run of this task would be refused the same way`
+          stoppedReason ??= `edit refused: #${run.task.ticket} on ${candidateId(run.candidate)}, ${refusedEdits.join(', ')}`
         } else if (outcome.status === 'cut-off') {
           // A deadline, a cost cap or a turn limit: the candidate did not finish. A failed attempt with its cost, not graded.
           consecutiveErrors = 0

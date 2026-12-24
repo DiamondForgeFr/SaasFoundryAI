@@ -61,6 +61,8 @@ describe('a bench run against a stub binary', () => {
     /** The probe that starts a real bench. The specs of the other behaviours run without it; its own specs are in probe.spec.ts. */
     probe?: RunnerOptions['probe']
     workspaceParent?: string
+    /** The free check of the files a fix changes (protected.ts); the real one, read from the history of the mini repository, by default. */
+    neededFolders?: RunnerOptions['neededFolders']
   }
 
   const bench = async (spec: string, options: BenchOptions): Promise<{ result: BenchResult; stub: Stub; directory: string; lifetime: Lifetime }> => {
@@ -90,7 +92,8 @@ describe('a bench run against a stub binary', () => {
       handleSignals: false,
       signal: options.signal,
       probe: options.probe ?? NO_PROBE_FOR_SPECS_ONLY,
-      workspaceParent: options.workspaceParent ?? join(scratch, 'workspaces')
+      workspaceParent: options.workspaceParent ?? join(scratch, 'workspaces'),
+      neededFolders: options.neededFolders
     })
     return { result, stub, directory, lifetime: new Lifetime(lifetimeDirectory) }
   }
@@ -486,6 +489,78 @@ describe('a bench run against a stub binary', () => {
       expect(readFileSync(file, 'utf8')).not.toContain(token)
       expect(readFileSync(file, 'utf8')).toContain('[REDACTED:github-token]')
       expect(result.records[0].notes.join('\n')).toContain('github-token x1')
+    })
+  })
+
+  // The calibration of 2026-12-24 lost 16 runs (#562, #838, #839, #920) to a scope under `.claude`, which the host refuses to write: every model "failed" without
+  // a file changed, and the report counted it against the models. A run in which an edit of a file the task needs was refused measures the session, not the model.
+  describe('an edit the host refused', () => {
+    const refusing = (path: string, tool = 'Edit'): Record<string, unknown> => scenario({ byModel: { [HAIKU]: { cost: 0.05, applyFor: [], denials: [{ tool, path }] }, [SONNET]: { cost: 0.3 } } })
+
+    it('is an infrastructure error, not a failed attempt: not graded, cost counted, named with its file, and the bench stops at the first one', async () => {
+      const { result, stub, lifetime } = await bench(`${HAIKU}@high:0.10,${SONNET}@high:0.40`, { budget: '5', scenario: refusing('src/greet.js') })
+      expect(result.records.map((record) => `${record.ticket}:${record.candidate.model}:${record.status}`)).toEqual([
+        `1:${HAIKU}:edit-refused`,
+        `1:${SONNET}:skipped-stopped`,
+        `2:${HAIKU}:skipped-stopped`,
+        `2:${SONNET}:skipped-stopped`
+      ])
+      const [refused] = result.records
+      expect(refused.grade).toBeNull()
+      expect(refused.refusedEdits).toEqual(['src/greet.js'])
+      expect(refused.reason).toContain('the host refused an edit of src/greet.js, which the task needs')
+      expect(refused.reason).toContain('any other run of this task would be refused the same way')
+      expect(result.stoppedReason).toBe(`edit refused: #1 on claude-code/${HAIKU}/high, src/greet.js`)
+      // The next run would be refused the same way: the host was called once, and the one run is paid for.
+      expect(stub.calls()).toHaveLength(1)
+      expect(refused.cost?.estimateUsd).toBe('0.05')
+      expect(await lifetime.spent()).toBe('0.05')
+      expect(result.spentThisBenchUsd).toBe('0.05')
+    })
+
+    it('counts the edit of a file the task needs, by the Write tool or a path of the workspace as the host spells it', async () => {
+      const absolute = join(scratch, 'workspaces', 'sf-bench-whatever', 'work', 'src', 'greet.js')
+      for (const [tool, path] of [
+        ['Write', 'src/greet.js'],
+        ['MultiEdit', 'src/greet.js'],
+        ['Edit', absolute]
+      ]) {
+        const { result } = await bench(`${HAIKU}@high:0.10`, { budget: '5', scenario: refusing(path, tool), tasks: [1] })
+        expect({ tool, status: result.records[0].status }).toEqual({ tool, status: 'edit-refused' })
+      }
+    })
+
+    it('does not count a refused write of a file the task does not need: the protected copy of a mirror, a spec, a file out of the scope', async () => {
+      for (const path of ['.claude/skills/sf-workflow/workflow-cli.sh', 'src/__tests__/unit/greet.spec.ts', 'docs/notes.md']) {
+        const { result } = await bench(`${HAIKU}@high:0.10`, { budget: '5', scenario: refusing(path), tasks: [1] })
+        expect({ path, status: result.records[0].status }).toEqual({ path, status: 'graded' })
+        expect(result.records[0].refusedEdits).toBeUndefined()
+        expect(result.stoppedReason).toBeNull()
+      }
+    })
+
+    it('is reported as lost to the infrastructure, out of every rate, with its cost', async () => {
+      const { result } = await bench(`${HAIKU}@high:0.10,${SONNET}@high:0.40`, { budget: '5', scenario: refusing('src/greet.js') })
+      const { buildReport } = await import('../../../../tests/bench/report')
+      const report = buildReport({ benchId: 'b', records: result.records, budgetUsd: '5', spentUsd: result.spentUsd, stoppedReason: result.stoppedReason, grid: null })
+      expect(report.markdown).toContain('1 lost to an infrastructure error (left out of the rates, cost counted)')
+      expect(report.markdown).toMatch(/- #1 on claude-code\/claude-haiku-5-5\/high: edit-refused: the host refused an edit of src\/greet\.js/)
+      expect(report.markdown).toContain('**Stopped early**: edit refused: #1')
+      // Not a failure of the model: no attempt, no pass rate.
+      expect(report.markdown).not.toMatch(/claude-haiku-5-5\/high \| .* \| 0% /)
+    })
+
+    it('stops a bench whose scope the host refuses BEFORE any money is spent, when the free check finds it: no session starts, nothing is charged', async () => {
+      const lifetime = join(scratch, 'lifetime-free-check')
+      await expect(
+        bench(`${SONNET}@high:0.40`, {
+          budget: '5',
+          lifetime,
+          neededFolders: async () => ({ directories: [], problems: ['#1: the scope ".claude/skills/**" asks the model for a write the host refuses: .claude is protected'] })
+        })
+      ).rejects.toThrow(/The bench does not start: a task asks the model for a file it cannot write \(#1: the scope "\.claude\/skills\/\*\*"/)
+      expect(makeStubCalls(output)).toHaveLength(0)
+      expect(await new Lifetime(lifetime).spent()).toBe('0')
     })
   })
 
