@@ -117,6 +117,14 @@ describe('readDeclaredJobs', () => {
       const jobs = await readDeclaredJobs(root, {})
       expect(jobs.resolve('job-99')).toBe('job-99')
       expect(jobs.resolve('job-100')).toBeUndefined()
+      expect(jobs.why).toBe('the list of names is not complete (more than 100 workflow files in .github/workflows), so a job that the project declares may be shown as undeclared')
+    })
+
+    it('says nothing of a limit when a folder holds exactly a hundred files', async () => {
+      for (let index = 0; index < 100; index += 1) await write(`.github/workflows/w${String(index).padStart(3, '0')}.yml`, WORKFLOW(`W${index}`, JOB(`job-${index}`)))
+      const jobs = await readDeclaredJobs(root, {})
+      expect(jobs.resolve('job-99')).toBe('job-99')
+      expect(jobs.why).toBeUndefined()
     })
   })
 
@@ -210,6 +218,19 @@ describe('readDeclaredJobs', () => {
       expect(read.resolve('x'.repeat(201))).toBeUndefined()
       expect(read.resolve('job-0')).toBe('job-0')
       expect(read.resolve('job-5099')).toBeUndefined()
+      expect(read.why).toBe('the list of names is not complete (a name is over 200 characters, more than 5000 names), so a job that the project declares may be shown as undeclared')
+    })
+
+    it('says that the list is not complete, beside what could not be read, and when no name was kept at all', async () => {
+      await write('.molten/project.json', '{ nope')
+      const some = await readDeclaredJobs(root, { workflow: { localCi: { requiredStatuses: ['x'.repeat(201)] } } })
+      expect(some.why).toBe(
+        '.molten/project.json (it is not valid JSON) could not be read, so a job that it declares may be shown as undeclared; the list of names is not complete (a name is over 200 characters), so a job that the project declares may be shown as undeclared'
+      )
+
+      const none = await readDeclaredJobs(root, { workflow: { localCi: { requiredStatuses: ['x'.repeat(201)] } } }, { template: async () => 'name: Empty\n' })
+      expect(none.why).toContain('no job name is shown')
+      expect(none.why).toContain('the list of names is not complete (a name is over 200 characters)')
     })
   })
 

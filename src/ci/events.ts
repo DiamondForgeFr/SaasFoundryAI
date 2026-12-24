@@ -1,4 +1,5 @@
 import chalk from 'chalk'
+import { lstat } from 'node:fs/promises'
 
 import type { CiKind, CiResourceId } from '../types'
 import { readDeclaredJobs } from './declared-jobs'
@@ -228,6 +229,20 @@ interface Kept {
   index: number
 }
 
+/**
+ * Whether there is a journal with something in it to name a job: with none (not a checkout, no file, a link, a folder, a pipe, an empty file), the workflow
+ * files of the project are not read, since no job is going to be shown. A file that the system then refuses is read for nothing, which costs one pass.
+ */
+async function hasEvents(journal: string | undefined): Promise<boolean> {
+  if (journal === undefined) return false
+  try {
+    const found = await lstat(journal)
+    return found.isFile() && found.size > 0
+  } catch {
+    return false
+  }
+}
+
 /** The report of the events of a checkout. Reads, never writes. */
 export async function readEvents(root: string, options: EventsOptions = {}, deps: EventsDeps = {}): Promise<EventsReport> {
   const limit = limitOf(options.limit)
@@ -254,6 +269,8 @@ export async function readEvents(root: string, options: EventsOptions = {}, deps
   let index = 0
   const newestFirst = (a: Kept, b: Kept): number => b.event.at - a.event.at || b.index - a.index
   const journal = deps.journal ?? (await executorJournalPath(root))
+  // the project declares its jobs only to name those of an event: with no event to read, the workflow files are left alone
+  const jobs = deps.jobs ?? ((await hasEvents(journal)) ? await readDeclaredJobs(root, manifest) : undefined)
   const scan: JournalScan = await scanExecutorJournal(
     journal,
     machines.map((machine) => machine.label),
@@ -266,7 +283,7 @@ export async function readEvents(root: string, options: EventsOptions = {}, deps
       if (kept.length > limit * 4) kept = kept.sort(newestFirst).slice(0, limit)
     },
     // a job is shown by the name the project declares, or as a job it does not declare: the journal's own spelling is never printed
-    { sites: protectedSites(machines), jobs: deps.jobs ?? (await readDeclaredJobs(root, manifest)), now: (deps.now ?? (() => new Date()))().getTime() }
+    { sites: protectedSites(machines), jobs, now: (deps.now ?? (() => new Date()))().getTime() }
   )
 
   const filters = { machine: wanted ?? null, since: since === undefined ? null : new Date(since).toISOString(), limit }

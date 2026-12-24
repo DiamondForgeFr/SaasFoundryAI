@@ -1,18 +1,25 @@
 import chalk from 'chalk'
-import { execFileSync } from 'node:child_process'
-import { chmodSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 import { EVENTS_LIMIT_DEFAULT, EVENTS_LIMIT_MAX, EVENTS_VERSION, eventsCommand, eventsJson, eventsLines, readEvents, type EventsReport } from '../../../ci/events'
 import { EXECUTOR_EVENT_ACTIONS, EXECUTOR_JOURNAL_FILE, EXECUTOR_UNDECLARED_JOB, EXECUTOR_WITHHELD, type DeclaredJobs } from '../../../ci/executor-journal'
+import { readDeclaredJobs } from '../../../ci/declared-jobs'
 import { CiPlacementError } from '../../../ci/placement-record'
 import { printable } from '../../../ci/usage-core'
+import { execFileSync } from '../../helpers/bounded-child'
 import { CANARY, canaryJournal } from '../../helpers/executor-canary'
 import { reportSandbox, withoutGitEnv, type ReportSandbox } from '../../helpers/report-sandbox'
 
 // #1423 (FR-CIP-008, AC-2) — `sf ci events`: what an executor recorded about the machines the project lends, one event at a time, with what it did and what is
 // left to do. It only reads the journal of the clone and the manifest. A journal that is not there is said as "no executor recorded anything", which is never
 // "nothing happened"; a job that an executor sent elsewhere is said not to move the placement.
+
+// `readDeclaredJobs` is the real one, and is counted: `sf ci events` must read the workflow files of the project only when there is an event to name a job of
+jest.mock('../../../ci/declared-jobs', () => {
+  const actual = jest.requireActual('../../../ci/declared-jobs')
+  return { ...actual, readDeclaredJobs: jest.fn(actual.readDeclaredJobs) }
+})
 
 const CI = {
   resources: {
@@ -93,6 +100,32 @@ describe('sf ci events', () => {
       expect(said).toContain('It says nothing of what happened on the machines you lend')
       // never "nothing happened", which would say that someone watched
       expect(said).not.toMatch(/nothing happened|no event|0 shown|all clear|no breach/i)
+    })
+
+    describe('the workflow files of the project are read only when there is an event to name a job of', () => {
+      const declared = readDeclaredJobs as jest.Mock
+      beforeEach(() => declared.mockClear())
+
+      it('reads none when the journal is not there, is empty, is a link or is a folder', async () => {
+        await readEvents(sandbox.root)
+        raw('')
+        await readEvents(sandbox.root)
+        rmSync(join(sandbox.gitDir, 'saasfoundry', EXECUTOR_JOURNAL_FILE))
+        mkdirSync(join(sandbox.gitDir, 'saasfoundry', EXECUTOR_JOURNAL_FILE))
+        await readEvents(sandbox.root)
+        rmSync(join(sandbox.gitDir, 'saasfoundry', EXECUTOR_JOURNAL_FILE), { recursive: true })
+        symlinkSync(join(sandbox.root, '.saasfoundry.json'), join(sandbox.gitDir, 'saasfoundry', EXECUTOR_JOURNAL_FILE))
+        await readEvents(sandbox.root)
+        expect(declared).not.toHaveBeenCalled()
+      })
+
+      it('reads them when the journal holds something, once, and not when the caller already says which jobs the project declares', async () => {
+        journal(event({ job: 'unit' }))
+        await readEvents(sandbox.root)
+        expect(declared).toHaveBeenCalledTimes(1)
+        await readEvents(sandbox.root, {}, { jobs: everyJob })
+        expect(declared).toHaveBeenCalledTimes(1)
+      })
     })
 
     it('exits 0 and prints a reading: a journal that is not there is a degradation, not an error', async () => {

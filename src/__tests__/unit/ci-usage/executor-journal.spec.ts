@@ -1,4 +1,3 @@
-import { execFileSync } from 'node:child_process'
 import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -24,6 +23,7 @@ import {
   type JournalScanOptions
 } from '../../../ci/executor-journal'
 import { EXECUTOR_MAX_LINES } from '../../../ci/usage-read'
+import { execFileSync } from '../../helpers/bounded-child'
 
 // #1423 (FR-CIP-008, AC-2) — the journal of an executor is read by one parser, for `sf ci report` and for `sf ci events`. Every line of it is hostile data: whoever
 // can write to the Git directory of the clone can write one, and so can a program that is confused. These specs are what the parser has to refuse, keep, cut and
