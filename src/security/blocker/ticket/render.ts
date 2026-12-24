@@ -12,7 +12,7 @@ const HEADLINES: Readonly<Record<TicketOutcome, string>> = {
   'would-reuse': 'would reuse the ticket of the shared blocker',
   'not-shared': 'not a shared blocker: no ticket',
   unsupported: 'the ticket tool cannot file it: nothing was created',
-  refused: 'refused: nothing was created or changed',
+  refused: 'refused: no ticket was created (the message says when one was written)',
   failed: 'failed'
 }
 

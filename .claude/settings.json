@@ -93,6 +93,8 @@
       "Bash(sf security status *)",
       "Bash(sf security scan status)",
       "Bash(sf security scan status *)",
+      "Bash(sf security classify)",
+      "Bash(sf security classify *)",
       "Bash(sf ci queue status)",
       "Bash(sf ci queue status *)",
       "Bash(sf ci placement)",

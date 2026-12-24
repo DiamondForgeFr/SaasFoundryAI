@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 
-import { MAX_ADVISORIES } from '../../../security/blocker/ticket/body'
+import { BLOCK_BEGIN, BLOCK_END, MAX_ADVISORIES } from '../../../security/blocker/ticket/body'
 import {
   FIND_OR_CREATE_CAPABILITY,
   FIND_OR_CREATE_COMMANDS,
@@ -66,7 +66,8 @@ const words = (text: string): string[] => [...text.matchAll(/`([a-z][a-z-]*)`/g)
 /** A real answer for the example of the page: the ticket is created, and links a closed one. */
 async function realAnswer() {
   const board = memoryBoard({ next: 41 })
-  board.seed({ number: 37, open: false, stateReason: 'completed', body: '<!-- sf-security-advisory: GHSA-cccc-2222-dddd -->\n' })
+  // a ticket lists an advisory through the generated block, never through a marker line alone
+  board.seed({ number: 37, open: false, stateReason: 'completed', body: `${BLOCK_BEGIN}\n<!-- sf-security-advisory: GHSA-cccc-2222-dddd -->\n${BLOCK_END}\n` })
   const shared = [classifiedAdvisory('GHSA-cccc-2222-dddd', { package: 'semver', version: '7.5.1', fixedVersion: '7.5.2', location: 'api', reason: 'no-dependency-file-changed' })]
   return fileBlocker({ classified: classifiedAnswer(shared), dryRun: false }, runDeps(board))
 }

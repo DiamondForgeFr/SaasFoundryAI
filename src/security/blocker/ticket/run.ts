@@ -1,9 +1,10 @@
 import { plural } from '../../../ci/usage-core'
 import type { ClassifiedAdvisory, ClassifyAnswer } from '../contract'
 import { clean } from '../text'
-import { BoardError, type TicketBoard } from './board'
-import { holdsAddition, MARKER_NEEDLE, MAX_ADVISORIES, MAX_EARLIER, MAX_ROWS, mergeBody, parseBody, validAdvisoryId, type BodyAddition } from './body'
+import { BoardError, type CloseMode, type TicketBoard } from './board'
+import { additionOfBody, holdsAddition, MARKER_NEEDLE, MAX_ADVISORIES, MAX_EARLIER, MAX_ROWS, mergeBody, parseBody, validAdvisoryId, type BodyAddition, type BodyAdded } from './body'
 import {
+  CREATE_UNCERTAIN_SENTENCE,
   REASON_SENTENCES,
   TICKET_VERSION,
   type FailedReason,
@@ -25,17 +26,23 @@ import { isMaintainerTicket, type FindResult, type FoundTicket } from './found'
  *
  * 1. the ticket tool must declare the capability (`find-or-create`, and the ticket commands the flow sends): a tool that does not creates nothing and
  *    says which command it lacks (AC-6);
- * 2. the open tickets that list one of the advisories are looked for through the tool, once, strictly: a search that is not complete (the tool stopped
- *    reading before the end of its list) creates nothing, because the ticket looked for could be in the rest;
- * 3. only the tickets of someone who can write to the repository count (`isMaintainerTicket`). A marker line is plain text anyone can type into an issue
- *    of a public repository, so a ticket of anyone else is reported (`ignored`) and used for nothing;
- * 4. an open ticket that lists any of the advisories is reused: what it lacks is added (the advisories as rows and marker lines, the pull request in the
- *    list of blocked pull requests), and a ticket that lacks nothing is not written at all (AC-2);
- * 5. with none, one bug is created through the creation rules of the project, in the milestone being prepared, and no SRS page is asked for (AC-3). A
- *    closed ticket that listed an advisory is linked and never reopened (AC-4);
+ * 2. the **open** tickets that list one of the advisories are looked for through the tool, once, strictly: a search that is not complete (the tool stopped
+ *    reading before the end of its list) creates nothing, because the ticket looked for could be in the rest. The closed tickets are not read at this
+ *    point, and are never read when an open ticket is found;
+ * 3. only the tickets of someone who can write to the repository count (`isMaintainerTicket`), and a ticket lists an advisory only through a marker line
+ *    inside one generated block. A marker line is plain text anyone can type into an issue of a public repository, so a ticket of anyone else is reported
+ *    (`ignored`) and used for nothing;
+ * 4. an open ticket that lists any of the advisories is reused: it is read again right before the write, what it lacks is merged into **that** body (the
+ *    advisories as rows and marker lines, the pull request in the list of blocked pull requests), and a ticket that lacks nothing is not written at all
+ *    (AC-2). A ticket that is no longer the ticket by then (closed, rewritten, its author no longer believed) is not written to: the search is made once more;
+ * 5. with none, the closed tickets that listed an advisory are read, to be linked and never reopened (AC-4), and one bug is created through the creation
+ *    rules of the project, in the milestone being prepared, and no SRS page is asked for (AC-3);
  * 6. a run that created a ticket looks again, until the ticket it created is itself in the answer of the search: a ticket of a concurrent run is
  *    then in it too, and of the two the earlier one stays. The later one is, if it is this run's, merged into the earlier and closed as its duplicate,
- *    with a comment (AC-5). A ticket this run did not create is never closed.
+ *    with a comment (AC-5). A ticket this run did not create is never closed, but a ticket a run of this command, with this account, created and could not
+ *    close is closed by the next run.
+ *
+ * The answer never says that nothing was created when a ticket exists: every message about a stop ends with what was done before it (`stop`).
  */
 
 /** How long a run waits for the ticket it created to appear in the search, and how often it asks. */
@@ -45,6 +52,10 @@ export const SEEN_POLL_MS = 2_000
 export const SETTLE_MS = 2_000
 /** How many times a write is retried when a concurrent edit took it. */
 export const WRITE_ATTEMPTS = 3
+/** How many times a ticket of this run, that keeps changing, is folded into the earlier one before it is left open. */
+export const FOLD_PASSES = 3
+/** How many times the search is made when the ticket chosen is gone by the time it is written to. */
+export const SEARCH_ROUNDS = 2
 /** The search after a creation reads what was updated since the start of the run, less this much, for a clock that is not the forge's. */
 const CLOCK_MARGIN_MS = 5 * 60_000
 const MAX_IGNORED = 20
@@ -52,7 +63,10 @@ const TITLE_IDS = 3
 
 export interface TicketDeps {
   board: TicketBoard
-  /** The title of the milestone being prepared, or `null` when the project has none; a failure to read it is `null` too. */
+  /**
+   * The title of the milestone being prepared, or `null` when the project has none. It rejects when the milestone could not be read: that is not the same as
+   * a project with none, and a ticket is not created then.
+   */
   milestone: () => Promise<string | null>
   sleep: (ms: number) => Promise<void>
   now: () => number
@@ -74,9 +88,46 @@ interface State {
   ignored: TicketAnswer['ignored']
   missing: string[]
   warnings: string[]
+  /** The ticket this run created, and the last it wrote to: what a message about a stop says was done. */
+  created: number | null
+  written: number | null
 }
 
+interface Written {
+  ticket: FoundTicket
+  /** What this run meant to add, from the first merge. */
+  added: BodyAdded
+  wrote: boolean
+}
+
+/** The ticket a run was about to write to is no longer the ticket it chose: closed, gone, rewritten, or its author is no longer believed. */
+class Gone extends Error {
+  constructor(readonly ticket: number) {
+    super(`ticket #${ticket} is no longer the ticket this run chose`)
+  }
+}
+
+/** A merge the bodies do not allow. */
+class Refusal extends Error {
+  constructor(
+    readonly reason: RefusedReason,
+    readonly ticket: number
+  ) {
+    super(reason)
+  }
+}
+
+/** A ticket of this run that changed on every pass while it was folded into the earlier one. */
+class Unstable extends Error {
+  constructor(readonly ticket: number) {
+    super(`ticket #${ticket} kept changing`)
+  }
+}
+
+const AGAIN = Symbol('search again')
+
 const byAge = (a: FoundTicket, b: FoundTicket): number => a.createdAt - b.createdAt || a.number - b.number
+const unique = <T>(list: T[]): T[] => [...new Set(list)]
 
 function advisoryOf(advisory: ClassifiedAdvisory): TicketAdvisory {
   const text = (value: string | null, max: number): string | null => (value === null ? null : clean(value, max))
@@ -97,10 +148,33 @@ function titleOf(ids: string[]): string {
   return `Shared dependency blocker: ${shown}${ids.length > TITLE_IDS ? ` and ${ids.length - TITLE_IDS} more` : ''}`
 }
 
-const reasonOutcome = (reason: TicketReason): TicketOutcome => {
-  if (['search-failed', 'create-failed', 'write-failed'].includes(reason)) return 'failed'
-  if (['search-incomplete', 'invalid-advisory', 'too-many-advisories', 'ticket-full'].includes(reason)) return 'refused'
-  return 'unsupported'
+const FAILED: ReadonlySet<string> = new Set(['search-failed', 'create-failed', 'write-failed'])
+const REFUSED: ReadonlySet<string> = new Set([
+  'search-incomplete',
+  'invalid-advisory',
+  'too-many-advisories',
+  'ticket-full',
+  'ambiguous-block',
+  'untrusted-account',
+  'ticket-gate',
+  'milestone-unreadable'
+])
+const reasonOutcome = (reason: TicketReason): TicketOutcome => (FAILED.has(reason) ? 'failed' : REFUSED.has(reason) ? 'refused' : 'unsupported')
+
+/** Why a merge into a ticket that exists was refused, in the words of the answer: it is full, or it holds two generated blocks. */
+const refusalOf = (reason: 'too-many-advisories' | 'too-large' | 'ambiguous-block'): RefusedReason => (reason === 'ambiguous-block' ? 'ambiguous-block' : 'ticket-full')
+
+const fromAdded = (added: BodyAdded): TicketAdded => ({ advisories: added.advisories, pullRequest: added.pullRequests.length > 0 })
+const unionAdded = (a: BodyAdded, b: BodyAdded): BodyAdded => ({
+  advisories: unique([...a.advisories, ...b.advisories]),
+  pullRequests: unique([...a.pullRequests, ...b.pullRequests]),
+  earlier: unique([...a.earlier, ...b.earlier])
+})
+
+/** The lines of a body that a person wrote: those outside its generated block. */
+function personsLines(body: string): string[] {
+  const parsed = parseBody(body)
+  return parsed.lines.filter((line, index) => line.trim() !== '' && !parsed.blocks.some((block) => index >= block.begin && index <= block.end))
 }
 
 /** What a run does, from the verdict to the ticket. Never throws for what the ticket tool does: that is an outcome. */
@@ -109,7 +183,28 @@ export async function fileBlocker(input: TicketInput, deps: TicketDeps): Promise
   const { board } = deps
   const shared = classified.verdict === 'shared' || classified.verdict === 'split' ? classified.shared : []
   const advisories = shared.map(advisoryOf)
-  const state: State = { ticket: null, milestone: null, added: { advisories: [], pullRequest: false }, linked: [], duplicate: null, others: [], ignored: [], missing: [], warnings: [] }
+  const state: State = {
+    ticket: null,
+    milestone: null,
+    added: { advisories: [], pullRequest: false },
+    linked: [],
+    duplicate: null,
+    others: [],
+    ignored: [],
+    missing: [],
+    warnings: [],
+    created: null,
+    written: null
+  }
+  const resetRound = (): void => {
+    state.ticket = null
+    state.milestone = null
+    state.added = { advisories: [], pullRequest: false }
+    state.linked = []
+    state.duplicate = null
+    state.others = []
+    state.ignored = []
+  }
 
   const answer = (outcome: TicketOutcome, reason: TicketReason | null, message: string): TicketAnswer => ({
     securityTicketVersion: TICKET_VERSION,
@@ -131,10 +226,14 @@ export async function fileBlocker(input: TicketInput, deps: TicketDeps): Promise
     missing: state.missing,
     warnings: state.warnings
   })
-  const stop = (reason: UnsupportedReason | RefusedReason | FailedReason): TicketAnswer => {
-    const note = reason === 'search-failed' || state.ticket === null ? '' : ` Ticket #${state.ticket} was written before this.`
-    return answer(reasonOutcome(reason), reason, `${REASON_SENTENCES[reason]}${note}`)
+  /** What was done before the run stopped: a message that says "nothing" when a ticket was created is a lie that sends a person to create it again. */
+  const ledger = (): string => {
+    const notes: string[] = []
+    if (state.created !== null) notes.push(`Ticket #${state.created} was created before this.`)
+    if (state.written !== null && state.written !== state.created) notes.push(`Ticket #${state.written} was written before this.`)
+    return notes.length > 0 ? ` ${notes.join(' ')}` : ' Nothing was created or changed.'
   }
+  const stop = (reason: UnsupportedReason | RefusedReason | FailedReason): TicketAnswer => answer(reasonOutcome(reason), reason, `${REASON_SENTENCES[reason]}${ledger()}`)
 
   if (shared.length === 0) return answer('not-shared', classified.reason ?? classified.verdict, classified.message)
 
@@ -149,98 +248,310 @@ export async function fileBlocker(input: TicketInput, deps: TicketDeps): Promise
   }
 
   const wanted = new Set(ids)
+  /** The advisories of this run that a ticket lists, in its one generated block. */
   const listedBy = (ticket: FoundTicket): string[] => parseBody(ticket.body).advisories.filter((id) => wanted.has(id))
   const addition: BodyAddition = { advisories, pullRequests: [classified.pullRequest], earlier: [] }
+  const note = (number: number): void => {
+    if (state.ignored.length < MAX_IGNORED && !state.ignored.some((entry) => entry.ticket === number)) state.ignored.push({ ticket: number, reason: 'author-not-maintainer' })
+  }
+  /** The tickets the tool dropped, and the ones it kept whose author is not believed: reported, and used for nothing. */
+  const noteIgnored = (found: FindResult, untrusted: FoundTicket[]): void => {
+    for (const entry of found.ignored) note(entry.number)
+    for (const ticket of untrusted) note(ticket.number)
+  }
 
   try {
-    const searchStart = deps.now()
-    const found = await board.find({ contains: MARKER_NEEDLE })
-    if (!found.complete) return stop('search-incomplete')
-
-    const matches = found.tickets.filter((ticket) => listedBy(ticket).length > 0)
-    state.ignored = matches
-      .filter((ticket) => !isMaintainerTicket(ticket))
-      .slice(0, MAX_IGNORED)
-      .map((ticket) => ({ ticket: ticket.number, reason: 'author-not-maintainer' as const }))
-    const trusted = matches.filter(isMaintainerTicket)
-    const open = trusted.filter((ticket) => ticket.open).sort(byAge)
-    const closed = trusted
-      .filter((ticket) => !ticket.open)
-      .sort((a, b) => b.number - a.number)
-      .slice(0, MAX_EARLIER)
-
-    if (open.length > 0) return await reuse(open, addition)
-
-    state.linked = closed.map((ticket) => ticket.number)
-    const created: BodyAddition = { ...addition, earlier: state.linked }
-    const first = mergeBody(null, created)
-    if (!first.ok) return stop('too-many-advisories')
-    state.added = { advisories: ids, pullRequest: true }
-    state.milestone = await deps.milestone().catch(() => null)
-    if (dryRun) return answer('would-create', null, `Would create one bug for ${plural(ids.length, 'advisory', 'advisories')} and list pull request #${classified.pullRequest} in it.`)
-
-    if (state.milestone === null) state.warnings.push('No milestone is being prepared in this project: the ticket was created without one.')
-    const made = await board.create({ title: titleOf(ids), body: first.body, milestone: state.milestone })
-    state.ticket = made.ticket
-    if (!made.complete) state.warnings.push(`Ticket #${made.ticket} was created, but a step after its creation (milestone, label or board) failed: check it.`)
-    return await settle(made.ticket, created, searchStart)
+    for (let round = 1; ; round++) {
+      const result = await attempt(round)
+      if (result !== AGAIN) return result
+    }
   } catch (error) {
     if (error instanceof BoardError) return stop(error.kind === 'search' ? 'search-failed' : error.kind === 'create' ? 'create-failed' : 'write-failed')
+    if (error instanceof Refusal) {
+      state.ticket = error.ticket
+      return stop(error.reason)
+    }
+    if (error instanceof Gone || error instanceof Unstable) {
+      state.ticket = error.ticket
+      return stop('write-failed')
+    }
     throw error
   }
 
+  /** One search, and what follows from it. `AGAIN` when the ticket it chose is gone by the time it is written to, and it is the first round. */
+  async function attempt(round: number): Promise<TicketAnswer | typeof AGAIN> {
+    resetRound()
+    const searchStart = deps.now()
+    // the open tickets first, and nothing else when one of them is the ticket: the closed ones are read only before a creation
+    const open = await board.find({ contains: MARKER_NEEDLE, state: 'open' })
+    if (!open.complete) return stop('search-incomplete')
+
+    const listing = open.tickets.filter((ticket) => ticket.open && listedBy(ticket).length > 0)
+    noteIgnored(
+      open,
+      listing.filter((ticket) => !isMaintainerTicket(ticket))
+    )
+    const trusted = listing.filter(isMaintainerTicket).sort(byAge)
+    if (trusted.length > 0) {
+      try {
+        return await reuse(trusted, open.viewer)
+      } catch (error) {
+        if (!(error instanceof Gone) || error.ticket !== trusted[0].number) throw error
+        if (round < SEARCH_ROUNDS) return AGAIN
+        state.ticket = error.ticket
+        return stop('write-failed')
+      }
+    }
+
+    // a ticket this account created for these advisories that the repository does not believe: it would create one more for every pull request
+    const own = open.viewer === null ? [] : listing.filter((ticket) => ticket.author === open.viewer).sort(byAge)
+    if (own.length > 0) {
+      state.ticket = own[0].number
+      return stop('untrusted-account')
+    }
+    return await create(open, searchStart)
+  }
+
   /** An open ticket lists an advisory: it is the one, and it gets what it lacks. */
-  async function reuse(open: FoundTicket[], adding: BodyAddition): Promise<TicketAnswer> {
+  async function reuse(open: FoundTicket[], viewer: string | null): Promise<TicketAnswer> {
     const target = open[0]
     state.ticket = target.number
-    state.others = open.slice(1).map((ticket) => ticket.number)
-    const merged = mergeBody(target.body, adding)
-    if (!merged.ok) return stop('ticket-full')
-    state.added = { advisories: merged.added.advisories, pullRequest: merged.added.pullRequests.length > 0 }
-    const nothing = !merged.changed
-    if (dryRun)
+    const others = open.slice(1)
+    state.others = others.map((ticket) => ticket.number)
+    if (dryRun) {
+      const merged = mergeBody(target.body, addition)
+      if (!merged.ok) throw new Refusal(refusalOf(merged.reason), target.number)
+      state.added = fromAdded(merged.added)
       return answer(
         'would-reuse',
         null,
-        nothing ? `Would reuse #${target.number}: it lists everything already, nothing would be written.` : `Would add ${describeAdded(state.added)} to #${target.number}.`
+        merged.changed ? `Would add ${describeAdded(state.added)} to #${target.number}.` : `Would reuse #${target.number}: it lists everything already, nothing would be written.`
       )
-    if (nothing) return answer('reused', null, `#${target.number} already tracks this blocker and lists pull request #${classified.pullRequest}: nothing was written.`)
-    await write(target.number, target.body, adding)
-    return answer('reused', null, `Added ${describeAdded(state.added)} to #${target.number}.`)
+    }
+
+    const written = await writeInto(target.number, addition)
+    let added = written.added
+    let wrote = written.wrote
+
+    // a run of this command that created a ticket it could not close left it open: this account created it, it holds one generated block, and it is the only one closed
+    const mine = viewer === null ? undefined : others.find((ticket) => ticket.author === viewer && parseBody(ticket.body).blocks.length === 1)
+    if (mine !== undefined) {
+      try {
+        const folded = await foldAndClose(mine.number, target.number, addition)
+        added = unionAdded(added, folded.added)
+        wrote = wrote || folded.wrote
+        concludeDuplicate(mine.number, target.number, folded.mode)
+      } catch (error) {
+        const warning = foldStop(error, mine.number, target.number)
+        if (warning === null) throw error
+        state.warnings.push(warning)
+      }
+    }
+    state.added = fromAdded(added)
+    const finished = state.duplicate === null ? '' : ` #${state.duplicate.closed}, a duplicate that an earlier run of this command left open, was closed.`
+    if (!wrote && state.duplicate === null) return answer('reused', null, `#${target.number} already tracks this blocker and lists pull request #${classified.pullRequest}: nothing was written.`)
+    return answer('reused', null, `${wrote ? `Added ${describeAdded(state.added)} to #${target.number}.` : `#${target.number} already tracks this blocker.`}${finished}`)
   }
 
   /**
-   * Write the merge into a ticket and read it back: a body edited by someone else between our read and our write is overwritten by ours, or overwrites
-   * ours, and the edit tool says nothing of it. Whatever is not in the ticket afterwards is merged again, on top of what it holds then.
+   * Read the ticket as it is now, merge into **that** body what is missing, write it, and read it back. A body is never merged from the copy a search
+   * returned, minutes ago: a person who typed in the meantime would lose it. The ticket is checked again before every write (open, believed, still listing
+   * an advisory of this run), and what is written is checked after it: a concurrent edit that landed over ours is merged again, on top of what the ticket
+   * holds then, and the text a person wrote that is gone after the write is named in a warning.
    */
-  async function write(ticket: number, current: string, adding: BodyAddition): Promise<FoundTicket> {
-    let body = current
+  async function writeInto(number: number, adding: BodyAddition): Promise<Written> {
+    let first: BodyAdded | null = null
+    let wrote = false
     for (let attempt = 0; attempt < WRITE_ATTEMPTS; attempt++) {
-      const merged = mergeBody(body, adding)
-      if (!merged.ok) throw new BoardError('write')
-      if (merged.changed) await board.edit(ticket, merged.body)
-      let back = await board.read(ticket)
+      const current = await board.read(number)
+      if (current === null || !current.open || !isMaintainerTicket(current) || listedBy(current).length === 0) throw new Gone(number)
+      const merged = mergeBody(current.body, adding)
+      if (!merged.ok) throw new Refusal(refusalOf(merged.reason), number)
+      first ??= merged.added
+      if (!merged.changed) return { ticket: current, added: first, wrote }
+
+      await board.edit(number, merged.body)
+      wrote = true
+      state.written = number
+      let back = await board.read(number)
       if (back === null) throw new BoardError('write')
-      if (holdsAddition(back.body, adding)) {
-        // a concurrent edit that read the old body writes after ours: read once more after a moment
-        await deps.sleep(SETTLE_MS)
-        back = await board.read(ticket)
-        if (back === null) throw new BoardError('write')
-        if (holdsAddition(back.body, adding)) return back
+      if (!back.open) throw new Gone(number)
+      if (!holdsAddition(back.body, adding)) continue
+      // a concurrent edit that read the old body saves after ours: read once more after a moment
+      await deps.sleep(SETTLE_MS)
+      back = await board.read(number)
+      if (back === null) throw new BoardError('write')
+      if (!back.open) throw new Gone(number)
+      if (!holdsAddition(back.body, adding)) continue
+      const lines = new Set(back.body.split('\n').map((line) => line.replace(/\r$/, '')))
+      if (personsLines(current.body).some((line) => !lines.has(line.replace(/\r$/, '')))) {
+        state.warnings.push(`Text that was in #${number} when this run read it is no longer in it: another edit saved over this one. Check the ticket.`)
       }
-      body = back.body
+      return { ticket: back, added: first, wrote }
     }
     throw new BoardError('write')
   }
 
-  /** The ticket this run created exists: wait for the search to return it, then keep the earliest open ticket. */
-  async function settle(mine: number, adding: BodyAddition, searchStart: number): Promise<TicketAnswer> {
+  /** What the ticket `mine` holds, to be added to another ticket: its generated block, or, when it has none or several, only what this run adds. */
+  function foldOf(body: string, base: BodyAddition): BodyAddition {
+    const block = additionOfBody(body)
+    if (block === null) return base
+    return {
+      advisories: base.advisories,
+      rows: block.rows,
+      pullRequests: unique([...base.pullRequests, ...block.pullRequests]),
+      earlier: unique([...base.earlier, ...block.earlier])
+    }
+  }
+
+  async function readOurs(number: number): Promise<FoundTicket> {
+    const ticket = await board.read(number)
+    if (ticket === null) throw new BoardError('search')
+    if (!ticket.open) throw new Gone(number)
+    return ticket
+  }
+
+  /**
+   * Add everything the ticket `mine` holds to `target`, then close `mine` as its duplicate. `mine` is read again after every fold: whatever a concurrent run
+   * added to it meanwhile (it was the only ticket that run saw) is folded too, and `mine` is closed only when it was the same before and after.
+   */
+  async function foldAndClose(mine: number, target: number, base: BodyAddition): Promise<{ added: BodyAdded; wrote: boolean; mode: CloseMode | null }> {
+    let added: BodyAdded | null = null
+    let wrote = false
+    let stable = false
+    for (let pass = 0; pass < FOLD_PASSES && !stable; pass++) {
+      const own = await readOurs(mine)
+      const written = await writeInto(target, foldOf(own.body, base))
+      added = added === null ? written.added : unionAdded(added, written.added)
+      wrote = wrote || written.wrote
+      stable = (await readOurs(mine)).body === own.body
+    }
+    if (!stable || added === null) throw new Unstable(mine)
+    try {
+      const mode = await board.closeDuplicate(
+        mine,
+        target,
+        `Closed as a duplicate of #${target}: both were created by runs of sf security ticket for the same advisories, and #${target} is the earlier. What this ticket listed was added there.`
+      )
+      return { added, wrote, mode }
+    } catch (error) {
+      if (error instanceof BoardError) return { added, wrote, mode: null }
+      throw error
+    }
+  }
+
+  /** What a close says: closed as a duplicate, closed as not planned (a gh with no `--duplicate-of`), or not closed (it stays open, and is named). */
+  function concludeDuplicate(mine: number, target: number, mode: CloseMode | null): void {
+    if (mode === null) {
+      if (!state.others.includes(mine)) state.others = [mine, ...state.others]
+      state.warnings.push(`Ticket #${mine} could not be closed as a duplicate of #${target}: what it lists is in #${target} now, so close #${mine} by hand.`)
+      return
+    }
+    state.duplicate = { closed: mine, of: target }
+    state.others = state.others.filter((number) => number !== mine)
+    if (mode === 'not-planned') {
+      state.warnings.push(`This gh cannot close a ticket as a duplicate (no --duplicate-of): #${mine} was closed as not planned, with a comment that names #${target}.`)
+    }
+  }
+
+  /** The words of a fold that stopped for what the tickets are, `null` for anything else (an error of the ticket tool, which is an outcome of its own). */
+  function foldStop(error: unknown, mine: number, target: number): string | null {
+    if (error instanceof Gone) {
+      return error.ticket === mine
+        ? `Ticket #${mine} was closed while this run was using it: check that #${target} is the ticket of this blocker.`
+        : `Ticket #${target} was closed while this run was using it: #${mine} was kept open.`
+    }
+    if (error instanceof Refusal) {
+      return error.reason === 'ambiguous-block'
+        ? `Ticket #${target} holds more than one generated block, so what #${mine} lists was not added to it: #${mine} was kept open.`
+        : `Ticket #${target} is full, so what #${mine} lists was not added to it: #${mine} was kept open.`
+    }
+    if (error instanceof Unstable) return `Ticket #${mine} kept changing while this run added it to #${target}: it was kept open, and #${target} lists what it held when it was last read.`
+    return null
+  }
+
+  /** No open ticket lists these advisories (and none of this account's is unbelieved): link the closed ones, and create the ticket. */
+  async function create(open: FindResult, searchStart: number): Promise<TicketAnswer> {
+    try {
+      const closed = await board.find({ contains: MARKER_NEEDLE, state: 'closed' })
+      if (closed.complete) {
+        const listing = closed.tickets.filter((ticket) => !ticket.open && listedBy(ticket).length > 0)
+        noteIgnored(
+          closed,
+          listing.filter((ticket) => !isMaintainerTicket(ticket))
+        )
+        state.linked = listing
+          .filter(isMaintainerTicket)
+          .sort((a, b) => b.number - a.number)
+          .slice(0, MAX_EARLIER)
+          .map((ticket) => ticket.number)
+      } else {
+        state.warnings.push('The closed tickets could not be read to the end, so the earlier tickets of these advisories are not linked in the new ticket.')
+      }
+    } catch (error) {
+      if (!(error instanceof BoardError)) throw error
+      state.warnings.push('The closed tickets could not be read, so the earlier tickets of these advisories are not linked in the new ticket.')
+    }
+
+    try {
+      state.milestone = await deps.milestone()
+    } catch {
+      // a milestone that could not be read is not a project with none: the ticket would land in no milestone, and nobody would be told why
+      return stop('milestone-unreadable')
+    }
+    const created: BodyAddition = { ...addition, earlier: state.linked }
+    const first = mergeBody(null, created)
+    if (!first.ok) return stop('too-many-advisories')
+    state.added = { advisories: ids, pullRequest: true }
+    if (dryRun) return answer('would-create', null, `Would create one bug for ${plural(ids.length, 'advisory', 'advisories')} and list pull request #${classified.pullRequest} in it.`)
+
+    if (state.milestone === null) state.warnings.push('No milestone is being prepared in this project: the ticket was created without one.')
     const since = new Date(searchStart - CLOCK_MARGIN_MS).toISOString()
+    let made: { ticket: number; complete: boolean }
+    try {
+      made = await board.create({ title: titleOf(ids), body: first.body, milestone: state.milestone })
+    } catch (error) {
+      if (!(error instanceof BoardError) || error.kind !== 'create') throw error
+      // the creation rules of the project said no: running it again changes nothing, and the gate is the developer's
+      if (error.detail.rules === true) return stop('ticket-gate')
+      if (error.detail.uncertain !== true) return stop('create-failed')
+      // the call was cut before it said whether the issue exists: look for it before saying anything
+      const known = new Set([...open.tickets.map((ticket) => ticket.number), ...open.ignored.map((entry) => entry.number)])
+      const found = await recover(known, since)
+      if (found === null) return answer('failed', 'create-failed', CREATE_UNCERTAIN_SENTENCE)
+      state.warnings.push(`The creation of the ticket did not answer, but #${found}, created by this account for these advisories, was found: it was kept, and no other was created.`)
+      made = { ticket: found, complete: true }
+    }
+    state.ticket = made.ticket
+    state.created = made.ticket
+    if (!made.complete) state.warnings.push(`Ticket #${made.ticket} was created, but a step after its creation (milestone, label or board) failed: check it.`)
+    return await settle(made.ticket, created, since)
+  }
+
+  /** The ticket of this account that a cut creation made, if the search returns it within the time a creation is waited for. */
+  async function recover(known: Set<number>, since: string): Promise<number | null> {
+    const deadline = deps.now() + SEEN_TIMEOUT_MS
+    for (;;) {
+      const result = await board.find({ contains: MARKER_NEEDLE, since, state: 'open' }).catch(() => null)
+      if (result !== null && result.complete && result.viewer !== null) {
+        const mine = result.tickets
+          .filter((ticket) => ticket.open && ticket.author === result.viewer && !known.has(ticket.number) && ids.every((id) => parseBody(ticket.body).advisories.includes(id)))
+          .sort(byAge)[0]
+        if (mine !== undefined) return mine.number
+      }
+      if (deps.now() >= deadline) return null
+      await deps.sleep(SEEN_POLL_MS)
+    }
+  }
+
+  /** The ticket this run created exists: wait for the search to return it, then keep the earliest open ticket. */
+  async function settle(mine: number, adding: BodyAddition, since: string): Promise<TicketAnswer> {
     const deadline = deps.now() + SEEN_TIMEOUT_MS
     let seen: FindResult | null = null
     for (;;) {
-      const result = await board.find({ contains: MARKER_NEEDLE, since }).catch(() => null)
-      if (result !== null && result.complete && result.tickets.some((ticket) => ticket.number === mine)) {
+      const result = await board.find({ contains: MARKER_NEEDLE, since, state: 'all' }).catch(() => null)
+      // the ticket is in the answer, kept or dropped: a dropped one is an account whose tickets the repository does not believe
+      if (result !== null && result.complete && (result.tickets.some((ticket) => ticket.number === mine) || result.ignored.some((entry) => entry.number === mine))) {
         seen = result
         break
       }
@@ -253,32 +564,39 @@ export async function fileBlocker(input: TicketInput, deps: TicketDeps): Promise
       )
       return answer('created', null, `Created #${mine}, but could not check that no concurrent run created another.`)
     }
-    const own = seen.tickets.find((ticket) => ticket.number === mine) as FoundTicket
-    const rivals = seen.tickets.filter((ticket) => ticket.number !== mine && ticket.open && isMaintainerTicket(ticket) && listedBy(ticket).length > 0)
+    const own = seen.tickets.find((ticket) => ticket.number === mine)
+    if (own === undefined || !isMaintainerTicket(own)) {
+      state.warnings.push(
+        `Ticket #${mine} was created, but the repository does not report its author as someone who can write to it: the next run will not find it, and will create another ticket for the same advisories. Use an account that can write to the repository.`
+      )
+      return answer('created', null, `Created #${mine} for ${plural(ids.length, 'advisory', 'advisories')}; pull request #${classified.pullRequest} is listed in it.`)
+    }
+    const listing = seen.tickets.filter((ticket) => ticket.number !== mine && ticket.open && listedBy(ticket).length > 0)
+    noteIgnored(
+      seen,
+      listing.filter((ticket) => !isMaintainerTicket(ticket))
+    )
+    const rivals = listing.filter(isMaintainerTicket)
     const earliest = [own, ...rivals].sort(byAge)[0]
     state.others = rivals.filter((ticket) => ticket.number !== earliest.number).map((ticket) => ticket.number)
     if (earliest.number === mine) return answer('created', null, `Created #${mine} for ${plural(ids.length, 'advisory', 'advisories')}; pull request #${classified.pullRequest} is listed in it.`)
 
     // a ticket of a concurrent run was created before ours: ours joins it, then is closed as its duplicate
-    const merged = mergeBody(earliest.body, adding)
-    if (!merged.ok) {
-      state.warnings.push(`Ticket #${earliest.number} was created before #${mine} and lists the same advisories, but it is full: #${mine} was kept open.`)
+    try {
+      const folded = await foldAndClose(mine, earliest.number, adding)
+      state.ticket = earliest.number
+      state.added = fromAdded(folded.added)
+      concludeDuplicate(mine, earliest.number, folded.mode)
+      if (state.duplicate === null) return answer('reused', null, `A concurrent run created #${earliest.number} first and it lists everything, but #${mine} could not be closed.`)
+      return answer('reused', null, `A concurrent run created #${earliest.number} first: #${mine} was closed as its duplicate, and #${earliest.number} lists everything.`)
+    } catch (error) {
+      const warning = foldStop(error, mine, earliest.number)
+      if (warning === null) throw error
+      state.warnings.push(warning)
+      state.ticket = mine
+      state.others = rivals.map((ticket) => ticket.number)
       return answer('created', null, `Created #${mine}; #${earliest.number} is earlier and lists the same advisories.`)
     }
-    const back = merged.changed ? await write(earliest.number, earliest.body, adding) : earliest
-    if (!back.open) {
-      state.warnings.push(`Ticket #${earliest.number} was closed while this run was using it: #${mine} was kept open.`)
-      return answer('created', null, `Created #${mine}.`)
-    }
-    await board.closeDuplicate(
-      mine,
-      earliest.number,
-      `Closed as a duplicate of #${earliest.number}: a run of sf security ticket for the same advisories created it first. This ticket's advisories and pull requests were added there.`
-    )
-    state.duplicate = { closed: mine, of: earliest.number }
-    state.ticket = earliest.number
-    state.added = { advisories: merged.added.advisories, pullRequest: merged.added.pullRequests.length > 0 }
-    return answer('reused', null, `A concurrent run created #${earliest.number} first: #${mine} was closed as its duplicate, and #${earliest.number} lists everything.`)
   }
 }
 

@@ -38,10 +38,15 @@ export interface SecurityTicketDeps {
 
 const wait = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
 
-/** The title of the milestone being prepared (the active milestone of the working line), or `null`: no line, no milestone, no answer from the forge. */
-async function workingMilestone(manifest: unknown): Promise<string | null> {
+/**
+ * The title of the milestone being prepared (the active milestone of the working line), or `null` when the project has none: no working line, no active
+ * milestone, a ticket tool that has no milestones. It **throws** when the milestones could not be read (the tool did not answer, the lines could not be
+ * resolved): that is not a project with none, and the command creates no ticket then, instead of creating one that lands in no milestone.
+ */
+export async function workingMilestone(manifest: unknown): Promise<string | null> {
   const read = await readLines({ projectRoot: process.cwd(), manifest, distances: false })
-  if (!read.ok) return null
+  if (!read.ok) throw new Error('the lines of the project could not be read')
+  if (read.report.sources.milestones !== 'read' && read.report.sources.milestones !== 'unsupported') throw new Error('the milestones could not be read')
   const title = read.report.lines.find((line) => line.kind === 'working')?.milestone?.title
   return title === undefined || title === '' ? null : clean(title, 100)
 }

@@ -15,16 +15,18 @@
  * | `would-reuse`  | `0`  | `--dry-run`: what `reused` would do. Nothing was written                                                                   |
  * | `not-shared`   | `0`  | The check is not a shared blocker (`own`, `not-scan`, `not-classified`): there is nothing to file, and `reason` says why   |
  * | `unsupported`  | `2`  | The ticket tool cannot do it (`missing` says which commands): nothing was created, `advisories` lists what to file by hand |
- * | `refused`      | `2`  | A rule of the command says no (`reason`): nothing was created or changed                                                   |
- * | `failed`       | `1`  | A call to the ticket tool failed (`reason`): what was done before it is in the answer                                       |
+ * | `refused`      | `2`  | A rule of the command says no (`reason`): nothing was created, and the message says when a ticket was written before it    |
+ * | `failed`       | `1`  | A call to the ticket tool failed (`reason`): the message says which ticket was created or written before it, or that one may exist |
  *
  * ## The safe side
  *
  * The repository can be public: anyone can open an issue, comment on one or write a marker in it. A ticket counts as the ticket of a blocker only
- * when its author can write to the repository (`OWNER`, `MEMBER`, `COLLABORATOR`); the tickets of anyone else are listed in `ignored` and used for
- * nothing: never reused, never a reason not to create one, never the "earlier" ticket that closes ours. Only the ticket this very run created can be
- * closed as a duplicate. Whatever an advisory, a package or a location says is untrusted text: an id is checked against a strict shape, and the rest is
- * cleaned and written inside a code span, so that no mention, reference, link or HTML of a report reaches the ticket.
+ * when a marker line is inside its one generated block and its author can write to the repository (`OWNER`, `MEMBER`, `COLLABORATOR`, and, when the
+ * ticket tool read it, a permission of `admin`, `maintain` or `write`); the tickets of anyone else are listed in `ignored` and used for nothing: never
+ * reused, never a reason not to create one, never the "earlier" ticket that closes ours. Only a ticket this command created (this run's, or one that
+ * an earlier run of the account that runs it left open) is closed as a duplicate. Whatever an advisory, a package or a location says is untrusted
+ * text: an id is checked against a strict shape, and the rest is cleaned and written inside a code span, so that no mention, reference, link or HTML
+ * of a report reaches the ticket.
  */
 
 /** The version of the answer. */
@@ -50,7 +52,7 @@ export const UNSUPPORTED_REASONS = ['no-ticket-tool', 'adapter-not-installed', '
 export type UnsupportedReason = (typeof UNSUPPORTED_REASONS)[number]
 
 /** Which rule of the command refused (`outcome: refused`). */
-export const REFUSED_REASONS = ['search-incomplete', 'invalid-advisory', 'too-many-advisories', 'ticket-full'] as const
+export const REFUSED_REASONS = ['search-incomplete', 'invalid-advisory', 'too-many-advisories', 'ticket-full', 'ambiguous-block', 'untrusted-account', 'ticket-gate', 'milestone-unreadable'] as const
 export type RefusedReason = (typeof REFUSED_REASONS)[number]
 
 /** Which call failed (`outcome: failed`). */
@@ -131,7 +133,10 @@ export interface TicketFailure {
   error: string
 }
 
-/** The words each reason is told in. They are this command's: no word of a report, a ticket or a check is in them. */
+/**
+ * The words each reason is told in. They are this command's: no word of a report, a ticket or a check is in them. None of them says what was or was not
+ * written: that depends on the point of the run where it stopped, and the run adds it (`run.ts`): "Nothing was created or changed", or the ticket that was.
+ */
 export const REASON_SENTENCES: Readonly<Record<UnsupportedReason | RefusedReason | FailedReason, string>> = {
   'no-ticket-tool': 'The project has no ticket tool (workflow.tool in .saasfoundry.json), so there is no ticket to find or create.',
   'adapter-not-installed': 'The adapter of the ticket tool, or the workflow script that applies the rules of ticket creation, is not installed in this project: run sf update.',
@@ -139,11 +144,21 @@ export const REASON_SENTENCES: Readonly<Record<UnsupportedReason | RefusedReason
   'adapter-unreadable': 'The adapter of the ticket tool declares a contract this command cannot read.',
   'missing-capability':
     'The adapter of the ticket tool does not declare the find-or-create capability (or a ticket command this flow needs): refresh it with sf update, or use a tool whose adapter does.',
-  'search-incomplete': 'The ticket tool lists more tickets than this command reads, so an open ticket for these advisories could be among the rest. Nothing was created.',
-  'invalid-advisory': 'An advisory of the report has an id that is not an advisory id, so it is not written in a ticket. Nothing was created.',
-  'too-many-advisories': 'There are more shared advisories than one ticket holds. Nothing was created: file them by hand, or fix the dependencies that bring them.',
-  'ticket-full': 'The ticket already lists as many pull requests or advisories as a ticket body holds, so this run cannot add to it. Nothing was changed.',
-  'search-failed': 'The ticket tool could not be searched. Nothing was created: run the command again.',
-  'create-failed': 'The ticket could not be created. Nothing else was written: run the command again.',
-  'write-failed': 'The ticket could not be updated: run the command again.'
+  'search-incomplete': 'The ticket tool lists more open tickets than this command reads, so an open ticket for these advisories could be among the rest.',
+  'invalid-advisory': 'An advisory of the report has an id that is not an advisory id, so it is not written in a ticket.',
+  'too-many-advisories': 'There are more shared advisories than one ticket holds: file them by hand, or fix the dependencies that bring them.',
+  'ticket-full': 'The ticket already lists as many pull requests or advisories as a ticket body holds, so this run cannot add to it.',
+  'ambiguous-block': 'The ticket holds more than one generated block (two begin and end markers of this command), so this run cannot tell which one to rewrite: remove the one that is not the ticket.',
+  'untrusted-account':
+    'A ticket this account created for these advisories exists, but the repository does not report its author as someone who can write to it, so this command ignores it and would create one more for every pull request: use an account that can write to the repository, or keep that ticket up to date by hand.',
+  'ticket-gate':
+    'The ticket creation rules of this project refused the bug (rule 8, the SRS ticket gate, or a rule file that could not be read): see sf srs ticket-gate status. This command never uses an escape hatch, so the developer decides about the gate.',
+  'milestone-unreadable': 'The milestone being prepared could not be read, so a ticket created now could land in none: run sf workflow line list to see why, then run the command again.',
+  'search-failed': 'The ticket tool could not be searched or read: run the command again.',
+  'create-failed': 'The ticket could not be created: run the command again.',
+  'write-failed': 'A ticket could not be updated or closed, or did not hold what was written, or was closed while this run was writing to it: run the command again.'
 }
+
+/** What a creation says when its call was cut before it said whether the ticket exists, and the search did not return it: the ticket may exist. */
+export const CREATE_UNCERTAIN_SENTENCE =
+  'The ticket could not be created, or its creation did not answer in time, and the search did not return it: the ticket may exist, so look at the open tickets that list these advisories before you run the command again.'

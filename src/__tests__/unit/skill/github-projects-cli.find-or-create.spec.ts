@@ -29,6 +29,7 @@ const issue = (number: number, extra: Record<string, unknown> = {}): Record<stri
   state_reason: null,
   title: `Issue ${number}`,
   body: '',
+  user: { login: 'maintainer' },
   author_association: 'OWNER',
   created_at: '2026-12-23T05:17:00Z',
   updated_at: '2026-12-23T06:00:00Z',
@@ -46,15 +47,33 @@ function sandbox(): Sandbox {
   mkdirSync(fixtures)
   writeFileSync(log, '')
   writeFileSync(path.join(dir, '.saasfoundry.json'), JSON.stringify({ workflow: { projectUrl: 'https://github.com/orgs/Fake/projects/42' } }))
+  // As strict as the real gh where the adapter leans on it: the list is filtered by the state and the time it is asked for, the account and the permission of an
+  // author are separate calls that can fail, and a gh that is too old for `--duplicate-of` (OLD_GH) refuses the flag the way gh does.
   const gh = `#!/bin/bash
 printf '%s\\n' "$*" >> "${log}"
 if [ "$1" = repo ]; then printf 'FakeOrg/FakeRepo'; exit 0; fi
 if [ "$1" = api ]; then
   case "$2" in
+    user)
+      [ -n "$USER_FAILS" ] && { echo "HTTP 403" >&2; exit 1; }
+      if [ -f "${fixtures}/user.json" ]; then cat "${fixtures}/user.json"; else echo '{"login":"dev-account"}'; fi
+      exit 0 ;;
+    repos/FakeOrg/FakeRepo/collaborators/*/permission)
+      login=\${2#repos/FakeOrg/FakeRepo/collaborators/}
+      login=\${login%/permission}
+      [ -n "$PERM_FAILS" ] && { echo "HTTP 403" >&2; exit 1; }
+      if [ -f "${fixtures}/permission-$login.json" ]; then cat "${fixtures}/permission-$login.json"; exit 0; fi
+      echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;;
     repos/FakeOrg/FakeRepo/issues\\?*)
       page=\${2##*page=}
       [ -n "$LIST_FAILS" ] && { echo "HTTP 502" >&2; exit 1; }
-      if [ -f "${fixtures}/page-$page.json" ]; then cat "${fixtures}/page-$page.json"; else echo '[]'; fi
+      state=all
+      [[ "$2" =~ state=([a-z]+) ]] && state=\${BASH_REMATCH[1]}
+      since=""
+      [[ "$2" =~ since=([^&]+) ]] && since=\${BASH_REMATCH[1]}
+      if [ -f "${fixtures}/page-$page.json" ]; then
+        jq -c --arg state "$state" --arg since "$since" '[ .[] | select($state == "all" or .state == $state) | select($since == "" or .updated_at >= $since) ]' "${fixtures}/page-$page.json"
+      else echo '[]'; fi
       exit 0 ;;
     repos/FakeOrg/FakeRepo/issues/*)
       number=\${2##*/}
@@ -64,7 +83,12 @@ if [ "$1" = api ]; then
   esac
 fi
 if [ "$1" = issue ] && [ "$2" = close ]; then
+  case "$*" in *--duplicate-of*) [ -n "$OLD_GH" ] && { echo "unknown flag: --duplicate-of" >&2; exit 1; } ;; esac
   [ -n "$CLOSE_FAILS" ] && { echo "HTTP 403" >&2; exit 1; }
+  exit 0
+fi
+if [ "$1" = issue ] && [ "$2" = comment ]; then
+  [ -n "$COMMENT_FAILS" ] && { echo "HTTP 403" >&2; exit 1; }
   exit 0
 fi
 echo "unexpected gh call: $*" >&2
@@ -79,7 +103,7 @@ exit 1
     fixture: (name, content) => writeFileSync(path.join(fixtures, name), JSON.stringify(content)),
     run: (args, extraEnv = {}) =>
       new Promise((resolve) => {
-        execFile('/bin/bash', [GITHUB_ADAPTER, ...args], { cwd: dir, env: { ...env, ...extraEnv }, encoding: 'utf8' }, (error, stdout, stderr) => {
+        execFile('/bin/bash', [GITHUB_ADAPTER, ...args], { cwd: dir, env: { ...env, ...extraEnv }, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 }, (error, stdout, stderr) => {
           resolve({ code: error === null ? 0 : typeof error.code === 'number' ? error.code : 1, stdout, stderr })
         })
       }),
@@ -102,13 +126,15 @@ describe('github-projects-cli.sh find-tickets and close-duplicate, the capabilit
   })
 
   describe('find-tickets --contains', () => {
-    it('answers the tickets whose body holds the text, as the contract reads them: lower-case state, the association of the author, no pull request', async () => {
+    it('answers the tickets whose body holds the text, as the contract reads them: lower-case state, the author and its association, no pull request, and the tickets of an author the repository does not believe only counted', async () => {
       box.fixture('page-1.json', [
-        issue(14, { body: `A ticket\n\n${MARKER}\n`, author_association: 'NONE', state: 'closed', state_reason: 'NOT_PLANNED' }),
+        issue(14, { body: `A ticket\n\n${MARKER}\n`, author_association: 'MEMBER', state: 'closed', state_reason: 'NOT_PLANNED' }),
         issue(13, { body: 'No marker here' }),
         issue(12, { body: `${MARKER}`, pull_request: { url: 'https://example.invalid/pull/12' } }),
         issue(11, { body: null }),
-        issue(10, { body: `${MARKER}\n`, author_association: null })
+        issue(10, { body: `${MARKER}\n`, author_association: null }),
+        issue(9, { body: `${MARKER}\n`, author_association: 'NONE', user: { login: 'someone' } }),
+        issue(8, { body: `${MARKER}\n`, author_association: 'CONTRIBUTOR', user: null })
       ])
       const result = await box.run(['find-tickets', '--contains', 'sf-security-advisory:'])
       expect(result.code).toBe(0)
@@ -121,18 +147,29 @@ describe('github-projects-cli.sh find-tickets and close-duplicate, the capabilit
           stateReason: 'not_planned',
           title: 'Issue 14',
           body: `A ticket\n\n${MARKER}\n`,
-          authorAssociation: 'NONE',
+          authorAssociation: 'MEMBER',
+          author: 'maintainer',
+          authorPermission: null,
           createdAt: '2026-12-23T05:17:00Z',
           updatedAt: '2026-12-23T06:00:00Z'
-        },
-        { number: 10, state: 'open', stateReason: null, title: 'Issue 10', body: `${MARKER}\n`, authorAssociation: null, createdAt: '2026-12-23T05:17:00Z', updatedAt: '2026-12-23T06:00:00Z' }
+        }
       ])
+      // an author whose association the forge does not say, a stranger and a deleted account: counted, listed by number and author, and never carried
+      expect(answer.ignoredTotal).toBe(3)
+      expect(answer.ignored).toEqual([
+        { number: 10, author: 'maintainer' },
+        { number: 9, author: 'someone' },
+        { number: 8, author: null }
+      ])
+      // the one body in the answer is the one of the believed ticket
+      expect(result.stdout.split('GHSA-aaaa-bbbb-cccc')).toHaveLength(2)
+      expect(answer.viewer).toBe('dev-account')
     })
 
     it('reads the list of issues itself, newest first, all states: never the search index', async () => {
       box.fixture('page-1.json', [])
       await box.run(['find-tickets', '--contains', 'x'])
-      expect(box.calls()).toEqual(['repo view --json nameWithOwner --jq .nameWithOwner', 'api repos/FakeOrg/FakeRepo/issues?state=all&sort=created&direction=desc&per_page=100&page=1'])
+      expect(box.calls()).toEqual(['repo view --json nameWithOwner --jq .nameWithOwner', 'api user', 'api repos/FakeOrg/FakeRepo/issues?state=all&sort=created&direction=desc&per_page=100&page=1'])
       expect(box.calls().join('\n')).not.toContain('search')
     })
 
@@ -146,7 +183,7 @@ describe('github-projects-cli.sh find-tickets and close-duplicate, the capabilit
       const answer = JSON.parse(result.stdout)
       expect(answer.complete).toBe(true)
       expect(answer.tickets.map((ticket: { number: number }) => ticket.number)).toEqual([401, 3])
-      expect(box.calls().filter((call) => call.startsWith('api'))).toHaveLength(2)
+      expect(box.calls().filter((call) => call.startsWith('api repos/FakeOrg/FakeRepo/issues?'))).toHaveLength(2)
     })
 
     it('stops after forty pages and says the list was not read to its end', async () => {
@@ -160,7 +197,7 @@ describe('github-projects-cli.sh find-tickets and close-duplicate, the capabilit
       const answer = JSON.parse(result.stdout)
       expect(answer.complete).toBe(false)
       expect(answer.tickets).toHaveLength(1)
-      expect(box.calls().filter((call) => call.startsWith('api'))).toHaveLength(40)
+      expect(box.calls().filter((call) => call.startsWith('api repos/FakeOrg/FakeRepo/issues?'))).toHaveLength(40)
     })
 
     it('limits the list to what was updated since a time, which is checked', async () => {
@@ -216,6 +253,9 @@ describe('github-projects-cli.sh find-tickets and close-duplicate, the capabilit
       expect(result.code).toBe(0)
       expect(JSON.parse(result.stdout)).toEqual({
         complete: true,
+        viewer: null,
+        ignoredTotal: 0,
+        ignored: [],
         tickets: [
           {
             number: 7,
@@ -224,6 +264,8 @@ describe('github-projects-cli.sh find-tickets and close-duplicate, the capabilit
             title: 'Issue 7',
             body: `${MARKER}\n`,
             authorAssociation: 'OWNER',
+            author: 'maintainer',
+            authorPermission: null,
             createdAt: '2026-12-23T05:17:00Z',
             updatedAt: '2026-12-23T06:00:00Z'
           }
@@ -232,10 +274,17 @@ describe('github-projects-cli.sh find-tickets and close-duplicate, the capabilit
       expect(box.calls()).toContain('api repos/FakeOrg/FakeRepo/issues/7')
     })
 
+    it('does not judge the author of the one ticket it is asked for: it answers it, with who wrote it', async () => {
+      box.fixture('issue-7.json', issue(7, { body: MARKER, author_association: 'NONE', user: { login: 'someone' } }))
+      const answer = JSON.parse((await box.run(['find-tickets', '--ticket', '7'])).stdout)
+      expect(answer.tickets[0]).toMatchObject({ number: 7, authorAssociation: 'NONE', author: 'someone' })
+    })
+
     it('answers no ticket for a pull request, and for a number that is none, and fails for anything else', async () => {
+      const none = { complete: true, viewer: null, ignoredTotal: 0, ignored: [], tickets: [] }
       box.fixture('issue-8.json', issue(8, { pull_request: { url: 'https://example.invalid/pull/8' } }))
-      expect(JSON.parse((await box.run(['find-tickets', '--ticket', '8'])).stdout)).toEqual({ complete: true, tickets: [] })
-      expect(JSON.parse((await box.run(['find-tickets', '--ticket', '99'])).stdout)).toEqual({ complete: true, tickets: [] })
+      expect(JSON.parse((await box.run(['find-tickets', '--ticket', '8'])).stdout)).toEqual(none)
+      expect(JSON.parse((await box.run(['find-tickets', '--ticket', '99'])).stdout)).toEqual(none)
       const broken = await box.run(['find-tickets', '--ticket', '99'], { READ_FAILS: '1' })
       expect(broken.code).toBe(1)
       expect(broken.stdout).toBe('')
@@ -292,6 +341,194 @@ describe('github-projects-cli.sh find-tickets and close-duplicate, the capabilit
       const result = await box.run(['close-duplicate', '13', '--of', '12'], { CLOSE_FAILS: '1' })
       expect(result.code).toBe(1)
       expect(result.stderr).toContain('could not close #13 as a duplicate of #12')
+    })
+
+    describe('with a gh that has no --duplicate-of (M1)', () => {
+      it('comments, then closes as not planned, and says that it did', async () => {
+        const result = await box.run(['close-duplicate', '13', '--of', '12', '--comment', 'Closed as a duplicate of #12.'], { OLD_GH: '1' })
+        expect(result.code).toBe(0)
+        expect(result.stdout).toContain('closed as not planned')
+        expect(result.stdout).toContain('#12')
+        expect(box.calls()).toEqual([
+          'issue close 13 --duplicate-of 12 --comment Closed as a duplicate of #12.',
+          'issue comment 13 --body Closed as a duplicate of #12.',
+          'issue close 13 --reason not planned'
+        ])
+      })
+
+      it('says which ticket it is a duplicate of, in the comment, when it was given none', async () => {
+        expect((await box.run(['close-duplicate', '13', '--of', '12'], { OLD_GH: '1' })).code).toBe(0)
+        expect(box.calls().find((call) => call.startsWith('issue comment'))).toContain('#12')
+      })
+
+      it('closes nothing when it cannot comment: the ticket would be closed with no word of why', async () => {
+        const result = await box.run(['close-duplicate', '13', '--of', '12', '--comment', 'c'], { OLD_GH: '1', COMMENT_FAILS: '1' })
+        expect(result.code).toBe(1)
+        expect(box.calls().filter((call) => call.startsWith('issue close') && call.includes('--reason'))).toEqual([])
+      })
+
+      it('fails when the close itself fails after the comment', async () => {
+        const result = await box.run(['close-duplicate', '13', '--of', '12', '--comment', 'c'], { OLD_GH: '1', CLOSE_FAILS: '1' })
+        expect(result.code).toBe(1)
+        expect(result.stderr).toContain('could not close #13')
+      })
+
+      it('does not take every failure for an old gh: a refusal of the forge is not retried with a comment', async () => {
+        const result = await box.run(['close-duplicate', '13', '--of', '12', '--comment', 'c'], { CLOSE_FAILS: '1' })
+        expect(result.code).toBe(1)
+        expect(box.calls().some((call) => call.startsWith('issue comment'))).toBe(false)
+      })
+    })
+  })
+
+  describe('find-tickets decides whom to believe itself, before any bound (#1523, B3)', () => {
+    const stranger = (number: number, extra: Record<string, unknown> = {}) => issue(number, { author_association: 'NONE', user: { login: 'stranger' }, body: MARKER, ...extra })
+
+    it('drops the tickets of authors who cannot write, however many and however large, reads to the end, and keeps the ticket of a maintainer', async () => {
+      const big = `${MARKER}\n${'x'.repeat(70_000)}`
+      box.fixture('page-1.json', [issue(900, { body: `${MARKER}\n` }), ...Array.from({ length: 99 }, (_, index) => stranger(899 - index, { body: index < 30 ? big : MARKER }))])
+      for (let page = 2; page <= 7; page++)
+        box.fixture(
+          `page-${page}.json`,
+          Array.from({ length: 100 }, (_, index) => stranger(1000 - page * 100 - index))
+        )
+      const result = await box.run(['find-tickets', '--contains', 'sf-security-advisory:'])
+      expect(result.code).toBe(0)
+      const answer = JSON.parse(result.stdout)
+      expect(answer.complete).toBe(true)
+      expect(answer.tickets.map((ticket: { number: number }) => ticket.number)).toEqual([900])
+      expect(answer.ignoredTotal).toBe(99 + 600)
+      expect(answer.ignored.length).toBeLessThanOrEqual(50)
+      expect(answer.ignored[0]).toEqual({ number: 899, author: 'stranger' })
+      expect(result.stdout.length).toBeLessThan(20_000)
+    })
+
+    it('keeps the tickets of maintainers whole, together larger than the arguments of a command can carry (one argument is at most 128 KiB on Linux, all of them 1 MiB on macOS)', async () => {
+      const body = (n: number) => `${MARKER}\n${n}${'y'.repeat(60_000)}`
+      const numbers = Array.from({ length: 20 }, (_, index) => 100 - index)
+      box.fixture(
+        'page-1.json',
+        numbers.map((number) => issue(number, { body: body(number) }))
+      )
+      const result = await box.run(['find-tickets', '--contains', 'sf-security-advisory:'])
+      expect(result.code).toBe(0)
+      const answer = JSON.parse(result.stdout)
+      expect(answer.tickets.map((ticket: { number: number; body: string }) => [ticket.number, ticket.body.length])).toEqual(numbers.map((number) => [number, body(number).length]))
+    })
+
+    it('keeps whole a ticket of the account it runs as, whoever the repository believes, and drops the ticket of any other stranger', async () => {
+      box.fixture('page-1.json', [issue(9, { author_association: 'NONE', user: { login: 'dev-account' }, body: MARKER }), stranger(8)])
+      const answer = JSON.parse((await box.run(['find-tickets', '--contains', 'sf-security-advisory:'])).stdout)
+      expect(answer.viewer).toBe('dev-account')
+      expect(answer.tickets).toHaveLength(1)
+      expect(answer.tickets[0]).toMatchObject({ number: 9, authorAssociation: 'NONE', author: 'dev-account', body: MARKER })
+      expect(answer.ignored).toEqual([{ number: 8, author: 'stranger' }])
+    })
+
+    it('says which account it runs as, and null when it cannot tell, in which case it keeps no stranger', async () => {
+      box.fixture('page-1.json', [issue(9, { author_association: 'NONE', user: { login: 'dev-account' }, body: MARKER })])
+      const answer = JSON.parse((await box.run(['find-tickets', '--contains', 'sf-security-advisory:'], { USER_FAILS: '1' })).stdout)
+      expect(answer.viewer).toBeNull()
+      expect(answer.tickets).toEqual([])
+      expect(answer.ignored).toEqual([{ number: 9, author: 'dev-account' }])
+    })
+
+    it('reads the permission of the author of each ticket it keeps, once per author, and null when the API says nothing', async () => {
+      box.fixture('permission-maintainer.json', { permission: 'admin', role_name: 'admin' })
+      box.fixture('permission-reader.json', { permission: 'read', role_name: 'read' })
+      box.fixture('page-1.json', [
+        issue(5, { body: MARKER }),
+        issue(4, { body: MARKER }),
+        issue(3, { body: MARKER, user: { login: 'reader' }, author_association: 'COLLABORATOR' }),
+        issue(2, { body: MARKER, user: { login: 'unknown-one' } })
+      ])
+      const answer = JSON.parse((await box.run(['find-tickets', '--contains', 'sf-security-advisory:'])).stdout)
+      expect(answer.tickets.map((ticket: { number: number; authorPermission: string | null }) => [ticket.number, ticket.authorPermission])).toEqual([
+        [5, 'admin'],
+        [4, 'admin'],
+        [3, 'read'],
+        [2, null]
+      ])
+      expect(box.calls().filter((call) => call.includes('/permission'))).toHaveLength(3)
+    })
+
+    it('reads no permission for a login it cannot be sure of, and for no more than twenty authors', async () => {
+      const authors = Array.from({ length: 25 }, (_, index) => `author-${index}`)
+      box.fixture(
+        'page-1.json',
+        authors.map((login, index) => issue(100 - index, { body: MARKER, user: { login } }))
+      )
+      const answer = JSON.parse((await box.run(['find-tickets', '--contains', 'sf-security-advisory:'])).stdout)
+      expect(answer.tickets).toHaveLength(25)
+      expect(box.calls().filter((call) => call.includes('/permission'))).toHaveLength(20)
+      expect(answer.tickets.slice(20).every((ticket: { authorPermission: unknown }) => ticket.authorPermission === null)).toBe(true)
+      box.fixture('page-1.json', [issue(7, { body: MARKER, user: { login: 'a/../../b' } }), issue(6, { body: MARKER, user: { login: 'app[bot]' } })])
+      const before = box.calls().length
+      const again = JSON.parse((await box.run(['find-tickets', '--contains', 'sf-security-advisory:'])).stdout)
+      expect(again.tickets.map((ticket: { authorPermission: unknown }) => ticket.authorPermission)).toEqual([null, null])
+      expect(
+        box
+          .calls()
+          .slice(before)
+          .filter((call) => call.includes('/permission'))
+      ).toEqual([])
+    })
+
+    it('reads the permission of the author of the one ticket it reads', async () => {
+      box.fixture('issue-7.json', issue(7, { body: MARKER, user: { login: 'reader' }, author_association: 'COLLABORATOR' }))
+      box.fixture('permission-reader.json', { permission: 'read' })
+      const answer = JSON.parse((await box.run(['find-tickets', '--ticket', '7'])).stdout)
+      expect(answer.tickets[0]).toMatchObject({ number: 7, author: 'reader', authorPermission: 'read' })
+    })
+
+    it('bounds the list of the tickets it dropped, and counts them all', async () => {
+      box.fixture(
+        'page-1.json',
+        Array.from({ length: 80 }, (_, index) => stranger(500 - index))
+      )
+      const answer = JSON.parse((await box.run(['find-tickets', '--contains', 'sf-security-advisory:'])).stdout)
+      expect(answer.ignored).toHaveLength(50)
+      expect(answer.ignoredTotal).toBe(80)
+      expect(answer.tickets).toEqual([])
+    })
+
+    it('says the list is not complete when more tickets are kept than an answer holds', async () => {
+      box.fixture(
+        'page-1.json',
+        Array.from({ length: 100 }, (_, index) => issue(2000 - index, { body: MARKER }))
+      )
+      for (let page = 2; page <= 6; page++)
+        box.fixture(
+          `page-${page}.json`,
+          Array.from({ length: 100 }, (_, index) => issue(2000 - page * 100 - index, { body: MARKER }))
+        )
+      box.fixture('page-7.json', [issue(5, { body: MARKER })])
+      const answer = JSON.parse((await box.run(['find-tickets', '--contains', 'sf-security-advisory:'])).stdout)
+      expect(answer.complete).toBe(false)
+      expect(answer.tickets).toHaveLength(500)
+    })
+  })
+
+  describe('find-tickets reads the open tickets, or the closed ones, when asked (#1523, M4)', () => {
+    it.each([
+      ['open', 'state=open&sort=created'],
+      ['closed', 'state=closed&sort=created'],
+      ['all', 'state=all&sort=created']
+    ])('asks the forge for the %s tickets only', async (state, query) => {
+      box.fixture('page-1.json', [issue(3, { body: MARKER, state: 'closed' }), issue(2, { body: MARKER })])
+      const answer = JSON.parse((await box.run(['find-tickets', '--contains', 'sf-security-advisory:', '--state', state])).stdout)
+      expect(box.calls().some((call) => call.includes(query))).toBe(true)
+      expect(answer.tickets.map((ticket: { number: number }) => ticket.number)).toEqual(state === 'open' ? [2] : state === 'closed' ? [3] : [3, 2])
+    })
+
+    it.each(['', 'opened', 'OPEN', 'open&per_page=1'])('refuses --state %j', async (state) => {
+      const result = await box.run(['find-tickets', '--contains', 'x', '--state', state])
+      expect(result.code).toBe(1)
+      expect(box.calls().filter((call) => call.startsWith('api'))).toEqual([])
+    })
+
+    it('takes no state to read one ticket', async () => {
+      expect((await box.run(['find-tickets', '--ticket', '7', '--state', 'open'])).code).toBe(1)
     })
   })
 })

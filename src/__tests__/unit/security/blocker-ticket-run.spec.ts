@@ -366,7 +366,7 @@ describe('sf security ticket, the decisions (#1523)', () => {
       expect(board.calls.some((call) => call.startsWith('close'))).toBe(false)
     })
 
-    it('reports a failing close as a failure that names the ticket, after the content was merged', async () => {
+    it('answers with the earlier ticket, once the content was merged, and names the one it could not close (M1: it was a failure that sent a person to run it again)', async () => {
       const board = memoryBoard({
         fail: { close: true },
         afterCreate: (ticket, memory) => {
@@ -374,8 +374,8 @@ describe('sf security ticket, the decisions (#1523)', () => {
         }
       })
       const { result } = await run(board)
-      expect(result).toMatchObject({ outcome: 'failed', reason: 'write-failed', ticket: 1 })
-      expect(result.message).toContain('#1')
+      expect(result).toMatchObject({ outcome: 'reused', reason: null, ticket: 30, duplicate: null, others: [1] })
+      expect(result.warnings.join(' ')).toContain('#1 could not be closed')
     })
   })
 
@@ -481,7 +481,8 @@ describe('sf security ticket, the decisions (#1523)', () => {
       const { result } = await run(board, SHARED, { dryRun: true })
       expect(result).toMatchObject({ outcome: 'would-create', dryRun: true, ticket: null, milestone: 'v1.6.0', added: { advisories: ['GHSA-aaaa-bbbb-cccc'], pullRequest: true } })
       expect(board.creations).toEqual([])
-      expect(board.calls.every((call) => call === 'capabilities' || call === 'find')).toBe(true)
+      // it asks, and it does not read a ticket or write one
+      expect(board.calls.every((call) => call === 'capabilities' || call.startsWith('find'))).toBe(true)
     })
 
     it('says what it would add to the ticket it would reuse', async () => {

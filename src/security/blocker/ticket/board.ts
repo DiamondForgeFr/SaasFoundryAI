@@ -23,27 +23,43 @@ import { parseFound, type FindResult, type FoundTicket } from './found'
  * Nothing the tool answers is trusted as text: it is read by `found.ts`, and the project's scripts are started with an argument list, never a shell.
  */
 
+export interface BoardErrorDetail {
+  /** `create`: the call was cut (its time limit, a signal) before it said whether the ticket exists: it may. */
+  uncertain?: boolean
+  /** `create`: the creation rules of the project refused the ticket (rule 8, the SRS ticket gate, or a rule file that could not be read): nothing was created, and running it again changes nothing. */
+  rules?: boolean
+}
+
 export class BoardError extends Error {
-  constructor(readonly kind: 'search' | 'create' | 'write') {
+  constructor(
+    readonly kind: 'search' | 'create' | 'write',
+    readonly detail: BoardErrorDetail = {}
+  ) {
     super(kind)
   }
 }
 
 export type BoardCapabilities = { ok: true } | { ok: false; reason: UnsupportedReason; missing: string[] }
 
+/** Which tickets a search reads: the open ones, the closed ones, or both. */
+export type SearchState = 'open' | 'closed' | 'all'
+
+/** How a duplicate was closed: as a duplicate of the earlier ticket, or (a `gh` that has no `--duplicate-of`) with a comment that says so and as not planned. */
+export type CloseMode = 'duplicate' | 'not-planned'
+
 export interface TicketBoard {
   /** Can the ticket tool do everything the flow needs? Local: it asks no ticket. */
   capabilities(): Promise<BoardCapabilities>
-  /** The tickets whose body holds `contains`, updated since `since` when given. Throws `BoardError('search')`. */
-  find(query: { contains: string; since?: string }): Promise<FindResult>
+  /** The tickets whose body holds `contains`, updated since `since` when given, in the `state` given (all by default). Throws `BoardError('search')`. */
+  find(query: { contains: string; since?: string; state?: SearchState }): Promise<FindResult>
   /** One ticket, read fresh (never from a search index), or `null` when there is none (a pull request is none). Throws `BoardError('search')`. */
   read(ticket: number): Promise<FoundTicket | null>
   /** Create the bug. `complete` is `false` when the ticket exists but a step after its creation (milestone, label, board) failed. Throws `BoardError('create')` when no ticket exists. */
   create(input: { title: string; body: string; milestone: string | null }): Promise<{ ticket: number; complete: boolean }>
   /** Rewrite the body of a ticket. Throws `BoardError('write')`. */
   edit(ticket: number, body: string): Promise<void>
-  /** Comment on a ticket and close it as a duplicate of another. Throws `BoardError('write')`. */
-  closeDuplicate(ticket: number, of: number, comment: string): Promise<void>
+  /** Comment on a ticket and close it as a duplicate of another, and say how it was closed. Throws `BoardError('write')`. */
+  closeDuplicate(ticket: number, of: number, comment: string): Promise<CloseMode>
 }
 
 /** The version of the contract this reads: `WF_CONTRACT_VERSION` of `workflow-cli.sh`, which a spec keeps equal. */
@@ -132,8 +148,9 @@ export function scriptBoard(options: ScriptBoardOptions): TicketBoard {
       return { ok: true }
     },
 
-    async find({ contains, since }) {
-      const outcome = await run(adapterScript(), ['find-tickets', '--contains', contains, ...(since === undefined ? [] : ['--since', since])], FIND_TIMEOUT_MS)
+    async find({ contains, since, state }) {
+      const args = ['find-tickets', '--contains', contains, ...(since === undefined ? [] : ['--since', since]), ...(state === undefined ? [] : ['--state', state])]
+      const outcome = await run(adapterScript(), args, FIND_TIMEOUT_MS)
       if (failedOutcome(outcome) || outcome.kind !== 'exit') throw new BoardError('search')
       const found = parseFound(outcome.stdout)
       if (found === undefined) throw new BoardError('search')
@@ -159,7 +176,12 @@ export function scriptBoard(options: ScriptBoardOptions): TicketBoard {
         const outcome = await run(workflow, args, WRITE_TIMEOUT_MS)
         // the number is printed as soon as the issue exists: a step after it (milestone, label, board) that fails leaves a ticket, and a second one must not follow
         const number = outcome.kind === 'exit' ? /Ticket #(\d{1,9}) created/.exec(outcome.stdout)?.[1] : undefined
-        if (number === undefined) throw new BoardError('create')
+        if (number === undefined) {
+          // exit 2 is the creation rules saying no (rule 8, an unreadable rule file): nothing was created. A call that was cut (its time limit, a signal)
+          // never said whether the issue exists, and one that exited with another code printed no number, because it had created nothing.
+          if (outcome.kind === 'exit' && outcome.code === 2) throw new BoardError('create', { rules: true })
+          throw new BoardError('create', { uncertain: outcome.kind !== 'exit' || outcome.code === null })
+        }
         return { ticket: Number(number), complete: !failedOutcome(outcome) }
       } finally {
         rmSync(dir, { recursive: true, force: true })
@@ -173,7 +195,9 @@ export function scriptBoard(options: ScriptBoardOptions): TicketBoard {
 
     async closeDuplicate(ticket, of, comment) {
       const outcome = await run(adapterScript(), ['close-duplicate', String(ticket), '--of', String(of), '--comment', comment], WRITE_TIMEOUT_MS)
-      if (failedOutcome(outcome)) throw new BoardError('write')
+      if (failedOutcome(outcome) || outcome.kind !== 'exit') throw new BoardError('write')
+      // the adapter says which way it closed: a `gh` older than `--duplicate-of` gets a comment and "not planned"
+      return /closed as not planned/.test(outcome.stdout) ? 'not-planned' : 'duplicate'
     }
   }
 }

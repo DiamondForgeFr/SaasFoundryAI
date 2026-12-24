@@ -2146,32 +2146,85 @@ cmd_edit_ticket() {
 
 # ───────────────────────────────────────────────────────────────────────────
 # Commands: find-tickets, close-duplicate — the capability "find-or-create" (#1523)
-#   find-tickets (--contains <text> [--since <ISO-8601 UTC>] | --ticket <n>)
+#   find-tickets (--contains <text> [--since <ISO-8601 UTC>] [--state open|closed|all] | --ticket <n>)
 #   close-duplicate <ticket> --of <ticket> [--comment <text>]
 # `sf security ticket` files one ticket per shared blocker: it looks for the ticket that already lists an advisory
 # (a marker line in its body) before it creates one, and closes the one it created if a concurrent run created an
 # earlier one. Both read the list of issues itself (REST, newest first, never the search index, which lags behind a
 # creation by seconds and would let two runs each see nothing).
+#
+# Nothing of an issue is ever passed to a command as an argument: an argument is at most 128 KiB on Linux, and an
+# issue body is at most 64 KiB, written by anyone. A page of issues goes to jq on its standard input, and the pages
+# are kept in a file of the run, which jq reads. The tickets of an author the repository does not believe (not an
+# owner, a member or a collaborator, and not the account the command runs as) are dropped as each page is read, before
+# any bound applies: they are counted and listed by number and author, never carried, so that a few hundred issues
+# written by strangers cannot hide the ticket that is looked for, nor stop the command.
 # ───────────────────────────────────────────────────────────────────────────
 
-# The tickets of a repository as the contract reads them, one JSON object per ticket, never a pull request.
-FIND_TICKETS_JQ='
-  [ .[] | select((has("pull_request") | not))
-    | { number: .number,
+# A login as the contract reads it: what GitHub allows, plus the suffix of an app. Anything else is no login (null).
+FIND_TICKETS_LOGIN_JQ='def login: if (type == "string") and test("^[A-Za-z0-9][A-Za-z0-9-]{0,38}(\\[bot\\])?$") then . else null end;'
+
+# One ticket as the contract reads it (the permission of its author is added once the authors are known).
+FIND_TICKETS_FIELDS_JQ='{ number: .number,
         state: ((.state // "") | ascii_downcase),
         stateReason: (if ((.state_reason // "") == "") then null else (.state_reason | ascii_downcase) end),
         title: (.title // ""),
         body: (.body // ""),
         authorAssociation: (if ((.author_association // "") == "") then null else .author_association end),
+        author: ((.user.login // null) | login),
+        authorPermission: null,
         createdAt: .created_at,
-        updatedAt: .updated_at } ]'
+        updatedAt: .updated_at }'
+
+# The tickets of a repository as the contract reads them, one JSON object per ticket, never a pull request.
+FIND_TICKETS_JQ="${FIND_TICKETS_LOGIN_JQ}"'[ .[] | select((has("pull_request") | not)) | '"${FIND_TICKETS_FIELDS_JQ}"' ]'
+
+# One page of a search: the tickets whose body holds the needle, split into the ones to keep (a believed author, or the
+# account the command runs as, whose ticket is kept whole so that a run can tell its own tickets are not believed) and
+# the ones dropped (only their number and their author).
+FIND_TICKETS_PAGE_JQ="${FIND_TICKETS_LOGIN_JQ}"'
+  def believed: ((.author_association // "") | ascii_upcase) as $a
+    | ($a == "OWNER" or $a == "MEMBER" or $a == "COLLABORATOR" or ($viewer != "" and ((.user.login // "") == $viewer)));
+  [ .[] | select((has("pull_request") | not)) | select((.body // "") | contains($needle)) ] as $matches
+  | { kept: [ $matches[] | select(believed) | '"${FIND_TICKETS_FIELDS_JQ}"' ],
+      ignored: [ $matches[] | select((believed) | not) | { number: .number, author: ((.user.login // null) | login) } ] }'
 
 # One page of issues holds at most 100; the walk stops after this many pages (4000 issues) and says it did not reach the end.
 FIND_TICKETS_MAX_PAGES=40
+# The answer holds at most this many tickets and this many dropped ones (the others are counted): the contract bounds both.
+FIND_TICKETS_MAX_KEPT=500
+FIND_TICKETS_MAX_IGNORED=50
+# The permission of an author is read for at most this many authors, once each.
+FIND_TICKETS_MAX_AUTHORS=20
+
+# The account the command runs as, or nothing when the forge does not say: a token of a GitHub App has no account.
+find_tickets_viewer() {
+  local login
+  login=$(gh api user 2>/dev/null | jq -r '.login // empty' 2>/dev/null) || login=""
+  if [[ "$login" =~ ^[A-Za-z0-9][A-Za-z0-9-]{0,38}(\[bot\])?$ ]]; then
+    printf '%s' "$login"
+  fi
+}
+
+# What the repository lets each author do, as a JSON object {login: permission}, read once per author for the first
+# FIND_TICKETS_MAX_AUTHORS authors of the tickets on the standard input. An association is no proof of write access (a
+# member of an organization, or a collaborator, may only read): the permission is. An author whose permission cannot be
+# read is left out, and the run goes by the association.
+find_tickets_permissions() {
+  local repo=$1 tickets_file=$2 login permission perms="{}"
+  while IFS= read -r login; do
+    [ -n "$login" ] || continue
+    permission=$(gh api "repos/${repo}/collaborators/${login}/permission" 2>/dev/null | jq -r '.permission // empty' 2>/dev/null) || permission=""
+    if [[ "$permission" =~ ^(admin|maintain|write|triage|read|none)$ ]]; then
+      perms=$(jq -c --arg login "$login" --arg permission "$permission" '. + {($login): $permission}' <<<"$perms")
+    fi
+  done < <(jq -r --argjson max "$FIND_TICKETS_MAX_AUTHORS" '[.tickets[] | .author // empty | select(test("^[A-Za-z0-9][A-Za-z0-9-]{0,38}$"))] | unique | .[:$max] | .[]' "$tickets_file")
+  printf '%s' "$perms"
+}
 
 cmd_find_tickets() {
-  local usage="Usage: $0 find-tickets (--contains <text> [--since <YYYY-MM-DDTHH:MM:SSZ>] | --ticket <number>)"
-  local needle="" since="" ticket="" has_needle=0
+  local usage="Usage: $0 find-tickets (--contains <text> [--since <YYYY-MM-DDTHH:MM:SSZ>] [--state open|closed|all] | --ticket <number>)"
+  local needle="" since="" ticket="" has_needle=0 state="" has_state=0
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --contains)
@@ -2183,6 +2236,12 @@ cmd_find_tickets() {
       --since)
         [ "$#" -ge 2 ] || { echo "$usage" >&2; exit 1; }
         since=$2
+        shift 2
+        ;;
+      --state)
+        [ "$#" -ge 2 ] || { echo "$usage" >&2; exit 1; }
+        state=$2
+        has_state=1
         shift 2
         ;;
       --ticket)
@@ -2204,10 +2263,15 @@ cmd_find_tickets() {
     echo "$usage" >&2
     exit 1
   fi
-  if [ -n "$ticket" ] && { [[ ! "$ticket" =~ ^[1-9][0-9]{0,8}$ ]] || [ -n "$since" ]; }; then
+  if [ -n "$ticket" ] && { [[ ! "$ticket" =~ ^[1-9][0-9]{0,8}$ ]] || [ -n "$since" ] || [ "$has_state" -eq 1 ]; }; then
     echo "$usage" >&2
     exit 1
   fi
+  if [ "$has_state" -eq 1 ] && [[ ! "$state" =~ ^(open|closed|all)$ ]]; then
+    echo "$usage" >&2
+    exit 1
+  fi
+  [ -n "$state" ] || state=all
   if [ "$has_needle" -eq 1 ] && { [ -z "$needle" ] || [ "${#needle}" -gt 200 ]; }; then
     echo -e "${ERR_RED}Error: --contains needs a text of 1 to 200 characters${ERR_NC}" >&2
     exit 1
@@ -2224,53 +2288,86 @@ cmd_find_tickets() {
     exit 1
   fi
 
+  # The pages of the run, and its answer, live in a folder of their own that goes with the command.
+  local tmp
+  tmp=$(mktemp -d)
+  # shellcheck disable=SC2064
+  trap "rm -rf '${tmp}'" EXIT
+
   if [ -n "$ticket" ]; then
     # One ticket, read fresh. A pull request is no ticket and a missing number is no ticket: both answer an empty list.
+    # It is the ticket the caller asked for, so its author is not judged here: the answer says who it is (association and permission).
     local one one_err
-    one_err=$(mktemp)
+    one_err="${tmp}/read.err"
     if ! one=$(gh api "repos/${repo}/issues/${ticket}" 2>"$one_err"); then
       if grep -q "HTTP 404" "$one_err"; then
-        rm -f "$one_err"
-        echo '{"complete":true,"tickets":[]}'
+        echo '{"complete":true,"viewer":null,"ignoredTotal":0,"ignored":[],"tickets":[]}'
         return 0
       fi
-      rm -f "$one_err"
       echo -e "${ERR_RED}Error: could not read #${ticket}${ERR_NC}" >&2
       exit 1
     fi
-    rm -f "$one_err"
-    echo "[$one]" | jq -c "{complete: true, tickets: (${FIND_TICKETS_JQ})}" || {
+    printf '[%s]' "$one" | jq -c "{complete: true, viewer: null, ignoredTotal: 0, ignored: [], tickets: (${FIND_TICKETS_JQ})}" >"${tmp}/answer.json" || {
       echo -e "${ERR_RED}Error: invalid issue response for #${ticket}${ERR_NC}" >&2
       exit 1
     }
+    find_tickets_emit "$repo" "${tmp}/answer.json"
     return 0
   fi
 
-  local query="state=all&sort=created&direction=desc&per_page=100"
+  local viewer
+  viewer=$(find_tickets_viewer)
+  local query="state=${state}&sort=created&direction=desc&per_page=100"
   [ -n "$since" ] && query="${query}&since=${since}"
-  local found="[]" page=1 complete=false page_json count kept
+  local page=1 complete=false kept_total=0 page_json count page_out page_kept
+  : >"${tmp}/pages.ndjson"
   while [ "$page" -le "$FIND_TICKETS_MAX_PAGES" ]; do
     page_json=$(gh api "repos/${repo}/issues?${query}&page=${page}") || {
       echo -e "${ERR_RED}Error: could not list the issues of ${repo} (page ${page})${ERR_NC}" >&2
       exit 1
     }
-    count=$(echo "$page_json" | jq 'length') || count=""
+    count=$(printf '%s' "$page_json" | jq 'length') || count=""
     if [[ ! "$count" =~ ^[0-9]+$ ]]; then
       echo -e "${ERR_RED}Error: invalid issue list response (page ${page})${ERR_NC}" >&2
       exit 1
     fi
-    kept=$(echo "$page_json" | jq -c --arg needle "$needle" "${FIND_TICKETS_JQ} | map(select(.body | contains(\$needle)))") || {
+    # The page goes to jq on its standard input, and what it keeps goes to a file: nothing of an issue is an argument.
+    page_out=$(printf '%s' "$page_json" | jq -c --arg needle "$needle" --arg viewer "$viewer" "${FIND_TICKETS_PAGE_JQ}") || {
       echo -e "${ERR_RED}Error: invalid issue list response (page ${page})${ERR_NC}" >&2
       exit 1
     }
-    found=$(jq -cn --argjson a "$found" --argjson b "$kept" '$a + $b')
+    printf '%s\n' "$page_out" >>"${tmp}/pages.ndjson"
+    page_kept=$(printf '%s' "$page_out" | jq '.kept | length') || page_kept=""
+    if [[ ! "$page_kept" =~ ^[0-9]+$ ]]; then
+      echo -e "${ERR_RED}Error: invalid issue list response (page ${page})${ERR_NC}" >&2
+      exit 1
+    fi
+    kept_total=$((kept_total + page_kept))
+    # More believed tickets than an answer holds: say that the end was not reached, instead of an answer that is not what was asked.
+    [ "$kept_total" -le "$FIND_TICKETS_MAX_KEPT" ] || break
     if [ "$count" -lt 100 ]; then
       complete=true
       break
     fi
     page=$((page + 1))
   done
-  jq -cn --argjson complete "$complete" --argjson tickets "$found" '{complete: $complete, tickets: $tickets}'
+  jq -cs --argjson complete "$complete" --arg viewer "$viewer" --argjson max_kept "$FIND_TICKETS_MAX_KEPT" --argjson max_ignored "$FIND_TICKETS_MAX_IGNORED" '
+    { complete: $complete,
+      viewer: (if $viewer == "" then null else $viewer end),
+      ignoredTotal: ([.[].ignored | length] | add // 0),
+      ignored: ([.[].ignored[]] | .[:$max_ignored]),
+      tickets: ([.[].kept[]] | .[:$max_kept]) }' "${tmp}/pages.ndjson" >"${tmp}/answer.json" || {
+    echo -e "${ERR_RED}Error: invalid issue list response${ERR_NC}" >&2
+    exit 1
+  }
+  find_tickets_emit "$repo" "${tmp}/answer.json"
+}
+
+# The answer of find-tickets: the tickets of the file, each with the permission its author has on the repository.
+find_tickets_emit() {
+  local repo=$1 answer=$2 perms
+  perms=$(find_tickets_permissions "$repo" "$answer")
+  jq -c --argjson perms "$perms" '.tickets |= map(.authorPermission = (if .author == null then null else ($perms[.author] // null) end))' "$answer"
 }
 
 cmd_close_duplicate() {
@@ -2310,11 +2407,31 @@ cmd_close_duplicate() {
   fi
   local args=(issue close "$ticket" --duplicate-of "$of")
   [ "$has_comment" -eq 1 ] && args+=(--comment "$comment")
-  gh "${args[@]}" >/dev/null || {
+  local close_err
+  close_err=$(mktemp)
+  if gh "${args[@]}" >/dev/null 2>"$close_err"; then
+    rm -f "$close_err"
+    echo -e "${GREEN}✓ #${ticket} closed as a duplicate of #${of}${NC}"
+    return 0
+  fi
+  # A gh older than --duplicate-of says so (an unknown flag), and only then does this fall back: a comment that names the
+  # earlier ticket, then a close as "not planned", and the answer says which way it closed. Any other failure is a failure.
+  if ! grep -qiE 'unknown (shorthand )?flag.*duplicate-of' "$close_err"; then
+    rm -f "$close_err"
     echo -e "${ERR_RED}Error: could not close #${ticket} as a duplicate of #${of}${ERR_NC}" >&2
     exit 1
+  fi
+  rm -f "$close_err"
+  # The comment is posted first: a ticket closed with no word of why would be a ticket nobody knows to look at again.
+  gh issue comment "$ticket" --body "${comment:-Duplicate of #${of}.}" >/dev/null || {
+    echo -e "${ERR_RED}Error: could not close #${ticket} as a duplicate of #${of} (this gh has no --duplicate-of, and the comment that would name #${of} could not be posted)${ERR_NC}" >&2
+    exit 1
   }
-  echo -e "${GREEN}✓ #${ticket} closed as a duplicate of #${of}${NC}"
+  gh issue close "$ticket" --reason "not planned" >/dev/null || {
+    echo -e "${ERR_RED}Error: could not close #${ticket} as a duplicate of #${of} (this gh has no --duplicate-of; the comment naming #${of} was posted, the close was refused)${ERR_NC}" >&2
+    exit 1
+  }
+  echo -e "${GREEN}✓ #${ticket} closed as not planned, a duplicate of #${of} (this gh has no --duplicate-of)${NC}"
 }
 
 # ───────────────────────────────────────────────────────────────────────────
@@ -3267,11 +3384,13 @@ print_usage() {
   echo "                                           (labels, board status, comments with their author association)"
   echo "  edit-ticket <ticket> [--title <t>] [--body-file <f|->]"
   echo "                                           Rewrite the title and/or the body of an issue; nothing else of it changes"
-  echo "  find-tickets (--contains <text> [--since <ISO-8601 UTC>] | --ticket <n>)"
-  echo "                                           The tickets whose body holds the text, as JSON {complete, tickets[]} (REST, never a pull request,"
-  echo "                                           with the author association of each); --ticket reads one ticket fresh (find-or-create)"
+  echo "  find-tickets (--contains <text> [--since <ISO-8601 UTC>] [--state open|closed|all] | --ticket <n>)"
+  echo "                                           The tickets whose body holds the text, as JSON {complete, viewer, tickets[], ignored[], ignoredTotal} (REST, never"
+  echo "                                           a pull request, with the author, association and permission of each; the tickets of an author who cannot"
+  echo "                                           write are only counted); --ticket reads one ticket fresh (find-or-create)"
   echo "  close-duplicate <ticket> --of <ticket> [--comment <text>]"
-  echo "                                           Close a ticket as a duplicate of another, with a comment (find-or-create)"
+  echo "                                           Close a ticket as a duplicate of another, with a comment; a gh without --duplicate-of comments and"
+  echo "                                           closes it as not planned, and says so (find-or-create)"
   echo "  The four pull request commands below moved to the workflow skill (sf-workflow/github-pr-cli.sh, #1513): here they only forward to it,"
   echo "  for one release. Use workflow-cli.sh, which routes to it."
   echo "  create-pr <ticket> [--draft] [--head <branch>] [--base <branch>]"

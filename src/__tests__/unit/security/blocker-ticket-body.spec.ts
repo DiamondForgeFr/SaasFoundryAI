@@ -81,11 +81,13 @@ describe('the body of the ticket of a shared blocker (#1523)', () => {
         '<!--sf-security-advisory: GHSA-nospace-->',
         '<!-- sf-security-advisory:  GHSA-two-spaces -->'
       ]
-      expect(advisoriesOf(lines.join('\n'))).toEqual(['GHSA-ok-1'])
+      // a marker line counts inside one generated block only (B4): the same lines, wrapped in one, are read, and bare they are text
+      expect(advisoriesOf(lines.join('\n'))).toEqual([])
+      expect(advisoriesOf([BLOCK_BEGIN, ...lines, BLOCK_END].join('\n'))).toEqual(['GHSA-ok-1'])
     })
 
     it('reads a body written with Windows line ends', () => {
-      expect(advisoriesOf(`<!-- sf-security-advisory: GHSA-crlf -->\r\ntext\r\n`)).toEqual(['GHSA-crlf'])
+      expect(advisoriesOf(`${BLOCK_BEGIN}\r\n<!-- sf-security-advisory: GHSA-crlf -->\r\ntext\r\n${BLOCK_END}\r\n`)).toEqual(['GHSA-crlf'])
     })
 
     it('accepts the ids of the advisories of npm and Go, and refuses what could leave a comment, a code span or a table', () => {
@@ -143,12 +145,13 @@ describe('the body of the ticket of a shared blocker (#1523)', () => {
       expect(advisoriesOf(other.body)).toEqual(['GHSA-aaaa-bbbb-cccc'])
     })
 
-    it('puts a fresh block after a body whose block a person damaged, and keeps the markers found anywhere in it', () => {
+    it('puts a fresh block after a body whose block a person damaged, keeps all of the damaged text, and lists only what the new block holds', () => {
       const damaged = `Intro\n\n${BLOCK_BEGIN}\n## Shared dependency blocker\n<!-- sf-security-advisory: GHSA-kept -->\nthe end marker is gone\n`
       const merged = mergeBody(damaged, { advisories: [advisory('GHSA-new')], pullRequests: [12], earlier: [] })
       if (!merged.ok) throw new Error('not ok')
       expect(merged.body.startsWith(damaged.trimEnd())).toBe(true)
-      expect(advisoriesOf(merged.body)).toEqual(['GHSA-kept', 'GHSA-new'])
+      // the marker line the damaged block still holds is outside any valid block: it is text, not a listing (B4), and the ticket is not taken for the one that lists it
+      expect(advisoriesOf(merged.body)).toEqual(['GHSA-new'])
       expect(merged.body.trimEnd().endsWith(BLOCK_END)).toBe(true)
     })
 
