@@ -594,6 +594,80 @@ describe('the automatic routing in sf status (#1035)', () => {
       })
     })
 
+    // FR-AEX-018 (AC-3): a version the price table does not list is named, with the version whose price stood in for it
+    describe('the recent runs priced as another version (#1518)', () => {
+      const NOW = new Date('2026-11-07T10:00:00.000Z')
+      const hoursAgo = (hours: number) => new Date(NOW.getTime() - hours * 3_600_000).toISOString()
+      const record = (n: number, model: string, hours: number, extra: { provider?: 'claude-code' | 'codex'; host?: 'claude-code' | 'manual' } = {}) =>
+        buildRunRecord({
+          host: extra.host ?? 'claude-code',
+          eventKey: `estimated-${n}`,
+          provider: extra.provider ?? 'claude-code',
+          tier: 'build',
+          taskKind: 'multi-file-feature',
+          model,
+          effort: 'xhigh',
+          at: hoursAgo(hours),
+          durationMs: 60_000,
+          tokens: { input: 100_000, output: 20_000, cacheRead: 0, cacheWrite: 0 },
+          outcome: 'pass',
+          checks: ['type-check']
+        })
+      const collect = async () => collectStatus(root, { checkNetwork: false, captureProbe: runnable, now: () => NOW })
+      const estimated = async () => ((await collect()).routing as StatusRoutingState).estimatedPrices
+      const SAID =
+        '; estimated prices: claude-sonnet-5-7 priced as claude-sonnet-5-6 (sonnet), 2 runs of the last 7 days (the price table of this CLI does not list it, so their cost is an estimate: sf agents routing report)'
+
+      it('says nothing while every recent run is priced for the version it ran', async () => {
+        await manifest({ version: 4, agents: ['claude-code'] })
+        await appendRun(layer(), record(1, 'claude-sonnet-5-6', 2))
+        await appendRun(layer(), record(2, 'claude-sonnet-5-5', 3))
+        expect(await estimated()).toBeUndefined()
+        expect(routingSummary((await collect()).routing as StatusRoutingState)).not.toContain('estimated prices')
+      })
+
+      it('names the version the table does not list and the one that stood in for it, in the line and in the JSON', async () => {
+        await manifest({ version: 4, agents: ['claude-code'] })
+        await appendRun(layer(), record(1, 'claude-sonnet-5-7', 2))
+        await appendRun(layer(), record(2, 'claude-sonnet-5-7', 3))
+        await appendRun(layer(), record(3, 'claude-sonnet-5-6', 4))
+        const status = await collect()
+        expect(await estimated()).toEqual([{ version: 'claude-sonnet-5-7', pricedAs: 'claude-sonnet-5-6', family: 'sonnet', runs: 2 }])
+        expect(routingSummary(status.routing as StatusRoutingState)).toContain(SAID)
+        // Information on the routing line, never a precondition
+        expect(evaluatePreconditions(status).filter((entry) => entry.status !== 'ok' && entry.status !== 'skip' && /estimated price/.test(`${entry.details ?? ''}`))).toEqual([])
+        expect(JSON.parse(renderJson({ report: status, preconditions: evaluatePreconditions(status) })).routing.estimatedPrices).toEqual([
+          { version: 'claude-sonnet-5-7', pricedAs: 'claude-sonnet-5-6', family: 'sonnet', runs: 2 }
+        ])
+      })
+
+      it('leaves out the runs older than the window and a version with no family to be priced from', async () => {
+        await manifest({ version: 4, agents: ['claude-code', 'codex'] })
+        await appendRun(layer(), record(1, 'claude-sonnet-5-7', 24 * 8))
+        await appendRun(layer(), record(2, 'gpt-6.2-sol', 2, { provider: 'codex' }))
+        expect(await estimated()).toBeUndefined()
+      })
+
+      it('counts a run recorded by hand too: the report counts its cost, and it is as much an estimate', async () => {
+        await manifest({ version: 4, agents: ['claude-code'] })
+        await appendRun(layer(), record(1, 'claude-sonnet-5-7', 2, { host: 'manual' }))
+        expect(await estimated()).toEqual([{ version: 'claude-sonnet-5-7', pricedAs: 'claude-sonnet-5-6', family: 'sonnet', runs: 1 }])
+      })
+
+      it('says nothing of a version the project declared a price for: it is a price, not an estimate', async () => {
+        await manifest({ version: 4, agents: ['claude-code'], routing: { adjust: { prices: { 'claude-sonnet-5-7': { input: '1.00', output: '5.00' } } } } })
+        await appendRun(layer(), record(1, 'claude-sonnet-5-7', 2))
+        expect(await estimated()).toBeUndefined()
+      })
+
+      it('never fails on a ledger it cannot read', async () => {
+        await manifest({ version: 4, agents: ['claude-code'] })
+        await mkdir(layer(), { recursive: true })
+        await writeFile(join(layer(), 'delegations.jsonl'), '{ not json\n')
+        expect(await estimated()).toBeUndefined()
+      })
+    })
+
     // #1105 — the host discards the output of a capture hook, so a failure leaves no other trace than this
     describe('the capture errors', () => {
       const NOW = new Date('2026-11-07T10:00:00.000Z')

@@ -245,6 +245,35 @@ export function versionlessRuns(runs: readonly LedgerRun[], shared: RoutingOverr
   return [...counts.values()].filter((entry) => entry.unversioned > 0).sort((left, right) => left.provider.localeCompare(right.provider))
 }
 
+/** A version the price table does not list that recent runs ran, and the version whose price stood in for it (#1518). */
+export interface EstimatedPrice {
+  version: string
+  pricedAs: string
+  family: string
+  runs: number
+}
+
+/**
+ * The versions with a recent run (no later stop of its agent replaced it, `at` is not before `since`) whose cost is **priced as another version of its
+ * family** (#1518): the price table of this CLI does not list them. `sf status` names them, because an estimate is never to be read as a price, and
+ * says no more once a CLI lists the version or the project declares its price. The runs must have been read with `repriceLedger`; a ledger only folded
+ * has no estimate.
+ */
+export function estimatedPrices(runs: readonly LedgerRun[], since: Date): EstimatedPrice[] {
+  const from = since.toISOString()
+  const found = new Map<string, EstimatedPrice>()
+  for (const run of runs) {
+    if (run.superseded || run.at < from || run.countedCost === null) continue
+    for (const estimate of run.estimates ?? []) {
+      const key = `${estimate.model}\u0000${estimate.pricedAs}`
+      const entry = found.get(key) ?? { version: estimate.model, pricedAs: estimate.pricedAs, family: estimate.family, runs: 0 }
+      entry.runs += 1
+      found.set(key, entry)
+    }
+  }
+  return [...found.values()].sort((left, right) => left.version.localeCompare(right.version) || left.pricedAs.localeCompare(right.pricedAs))
+}
+
 const resolvers = new WeakMap<readonly LedgerRun[], WeakMap<object, VersionResolver>>()
 const NO_OVERRIDES = {}
 

@@ -55,6 +55,7 @@ describe('sf agents routing report (#1035, AC-3)', () => {
       'ledger',
       'policy',
       'unpricedModels',
+      'costs',
       'capture',
       'captureErrors',
       'kinds',
@@ -67,6 +68,7 @@ describe('sf agents routing report (#1035, AC-3)', () => {
       reportVersion: 3,
       generatedAt: NOW.toISOString(),
       ledger: { runs: 0, stops: 0, rated: 0, censored: 0, interim: 0, leftover: 0, manual: 0, unattributed: 0, versionUnknown: 0, skippedLines: 0, unmatchedSignals: 0 },
+      costs: { estimated: [], repriced: { runs: 0, recorded: null, read: null } },
       kinds: [],
       tickets: { byComplexity: [], perTicket: [] },
       localAdjustments: [],
@@ -402,7 +404,8 @@ describe('sf agents routing report (#1035, AC-3)', () => {
           action: 'escalate',
           at: NOW.toISOString(),
           rule: evidence.rule,
-          expectedFeatureCost: { from: '1.428572', to: null }
+          expectedFeatureCost: { from: '1.428572', to: null },
+          estimatedCosts: []
         }
       ])
       expect(report.staleTierAgents).toHaveLength(6)
@@ -557,6 +560,109 @@ describe('sf agents routing report (#1035, AC-3)', () => {
       expect(JSON.parse(JSON.stringify(report))).toEqual(report)
       expect(Object.keys(report.kinds[0].tiers[0])).toEqual(expect.arrayContaining(['currentVersion', 'versions', 'runs', 'rated', 'expectedFeatureCost']))
       expect(Object.keys(report.kinds[0].tiers[0].versions[0])).toEqual(expect.arrayContaining(['version', 'current', 'windowSince']))
+    })
+  })
+
+  // FR-AEX-018 (AC-3): an estimated cost is shown apart and names the version that was priced as another, in the text and in the JSON
+  describe('a cost priced as another version (#1518)', () => {
+    const E = { model: 'claude-sonnet-5-7', pricedAs: 'claude-sonnet-5-6', family: 'sonnet' }
+    // A run of a version the table does not list: the line recorded no cost, the price read from its tokens is the one of the version it is priced as
+    const guessed = (amount: string, spec: RunSpec = {}): LedgerRun => {
+      const run = one({ ...spec, model: E.model, cost: null })
+      const cost = { amount, currency: 'USD' as const }
+      return { ...run, countedCost: cost, readCost: cost, estimates: [E] }
+    }
+    const row = async (all: LedgerRun[]) => {
+      const report = await buildRoutingReport(state(all), NOW, { probe: probe(true) })
+      return { report, row: report.kinds[0].tiers.find((entry) => entry.tier === 'build')! }
+    }
+
+    // Three runs of the version nobody lists take the tier over (the version in use is the one the last three runs agree on): its window is made of them
+    const takeOver = (): LedgerRun[] => history(runs(3, { cost: '1.00000000' }), [guessed('3.00000000'), guessed('5.00000000'), guessed('4.00000000')])
+
+    it('keeps the estimated costs apart from the real ones in the figures of a tier, and names the versions behind them', async () => {
+      const { row: build } = await row(takeOver())
+      expect(build).toMatchObject({ runs: 6, currentVersion: E.model })
+      // The figures of the runs priced for their own version are what they were without the estimates
+      expect(build.cost).toMatchObject({ priced: 3, mean: '1.000000', median: '1.000000', p95: '1.000000' })
+      expect(build.cost.estimated).toEqual({ priced: 3, mean: '4.000000', median: '4.000000', p95: '5.000000', versions: [E] })
+      // The expected feature cost of the tier stands on the version in use, which is the estimated one
+      expect(build.expectedFeatureCost).toBe('4.000000')
+      expect(build.expectedFeatureCostEstimates).toEqual([E])
+    })
+
+    it('does not name an estimate the feature cost of a tier does not stand on: the version in use is a listed one', async () => {
+      const { row: build } = await row(history(runs(3, { cost: '1.00000000' }), [guessed('3.00000000')]))
+      expect(build.cost.estimated).toMatchObject({ priced: 1, versions: [E] })
+      expect(build).toMatchObject({ currentVersion: 'claude-sonnet-5-5', expectedFeatureCost: '1.000000', expectedFeatureCostEstimates: [] })
+    })
+
+    it('has no estimated figure and no estimate when every cost is a real price', async () => {
+      const { report, row: build } = await row(runs(4, { cost: '1.00000000' }))
+      expect(build.cost.estimated).toBeNull()
+      expect(build.expectedFeatureCostEstimates).toEqual([])
+      expect(report.costs.estimated).toEqual([])
+    })
+
+    it('lists each version priced as another one with its runs and what they cost, and no longer calls it unpriced', async () => {
+      const { report } = await row(history(runs(2, { cost: '1.00000000' }), [guessed('3.00000000'), guessed('1.50000000')]))
+      expect(report.costs.estimated).toEqual([{ version: E.model, pricedAs: E.pricedAs, family: E.family, runs: 2, cost: '4.500000' }])
+      expect(report.unpricedModels).toEqual([])
+      // Without the estimate the same runs are unpriced, as before: the model is listed
+      const unpriced = await buildRoutingReport(state(history(runs(2, { cost: '1.00000000' }), runs(2, { model: E.model, cost: null }))), NOW, { probe: probe(true) })
+      expect(unpriced.unpricedModels).toEqual([E.model])
+      expect(unpriced.costs.estimated).toEqual([])
+    })
+
+    it('says in the text which version is priced as which, shows the figure apart and marks it with a tilde', async () => {
+      const text = renderRoutingReport((await row(takeOver())).report)
+      expect(text).toContain('Estimated: claude-sonnet-5-7 priced as claude-sonnet-5-6 (sonnet), 3 runs, ~$12.')
+      expect(text).toContain('The price table of this CLI does not list claude-sonnet-5-7')
+      expect(text).toMatch(/multi-file-feature\s+claude-code\s+build \(shipped\)\s+6\s+100% of 6\s+0\s+\$1 \+ ~\$5 est\.\s+60s\s+~\$4\n/)
+      expect(text).toMatch(/claude-sonnet-5-7 \(current[^)]*\)\s+3\s+100% of 3\s+0\s+~\$5 est\./)
+      // A tier that is estimated all through has no real figure to show beside it
+      const alone = renderRoutingReport((await row([guessed('3.00000000'), guessed('5.00000000'), guessed('4.00000000')])).report)
+      expect(alone).toMatch(/build \(shipped\)\s+3\s+100% of 3\s+0\s+~\$5 est\.\s+60s\s+~\$4\n/)
+    })
+
+    it('keeps a ticket that stands on an estimate out of the medians, and counts it apart', async () => {
+      const all = history(runs(2, { cost: '1.00000000', ticket: 1, complexity: 'medium' }), [guessed('6.00000000', { ticket: 2, complexity: 'medium' })])
+      const { report } = await row(all)
+      const [medium] = report.tickets.byComplexity
+      expect(report.tickets.perTicket.map((entry) => [entry.ticket, entry.costEstimated])).toEqual([
+        [2, true],
+        [1, false]
+      ])
+      expect(medium).toMatchObject({ tickets: 2, withCost: 1, cost: { median: '2.000000' }, estimatedCost: { tickets: 1, median: '6.000000' } })
+      expect(renderRoutingReport(report)).toContain('(+1 with an estimated price, ~$6 / ~$6)')
+    })
+
+    it('says so on a local move whose expected costs stand on an estimate', async () => {
+      const local: LocalRouting = {
+        ...emptyLocalRouting(),
+        kinds: { 'multi-file-feature': { 'claude-code': { tier: 'fix', from: 'build', action: 'escalate', at: NOW.toISOString(), evidence: { ...evidence, estimatedCosts: [E] } } } }
+      }
+      const report = await buildRoutingReport(state(runs(3), { local }), NOW, { probe: probe(true) })
+      expect(report.localAdjustments[0].estimatedCosts).toEqual([E])
+      expect(renderRoutingReport(report)).toContain('Its expected costs stand on an estimated price (claude-sonnet-5-7 priced as claude-sonnet-5-6 (sonnet)).')
+    })
+
+    it('says how many delegations the prices of this CLI priced again, and what they cost before and after', async () => {
+      const again = (list: LedgerRun[]) => list.map((run) => ({ ...run, recordedCost: { amount: '3.00000000', currency: 'USD' as const } }))
+      const { report } = await row(history(again(runs(2, { cost: '2.00000000' })), runs(3, { cost: '1.00000000' })))
+      expect(report.costs.repriced).toEqual({ runs: 2, recorded: '6.000000', read: '4.000000' })
+      expect(renderRoutingReport(report)).toContain('Repriced: 2 delegations cost $6 in the lines that recorded them and $4 at the prices of this CLI.')
+      // Nothing to say when the lines say what the prices say
+      const same = await row(runs(3, { cost: '1.00000000' }))
+      expect(same.report.costs.repriced).toEqual({ runs: 0, recorded: null, read: null })
+      expect(renderRoutingReport(same.report)).not.toContain('Repriced')
+    })
+
+    it('adds its fields without changing the envelope, so a reader of the older report still reads it', async () => {
+      const { report } = await row(history(runs(2, { cost: '1.00000000' }), [guessed('3.00000000')]))
+      expect(JSON.parse(JSON.stringify(report))).toEqual(report)
+      expect(report.reportVersion).toBe(3)
+      expect(report.kinds[0].tiers[0].cost).toEqual(expect.objectContaining({ priced: expect.any(Number), mean: expect.anything(), median: expect.anything(), p95: expect.anything() }))
     })
   })
 

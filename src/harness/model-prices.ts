@@ -7,6 +7,11 @@ import { ExactRational, exactCostEvidence } from '../execution/exact-cost'
  * models whose price is public and dated; any other model is **unpriced** (its cost is `null`, never
  * a guess) until the project declares a price in `modules.harness.routing.adjust.prices`.
  *
+ * One exception, deliberate and always visible (#1518, FR-AEX-018): a version the catalogue does not list, of a family it does, is priced
+ * **when the ledger is read** as the newest listed version of its family, and that cost is an **estimate**: it says so, and names the version
+ * whose price stood in. The estimate is never stored (a line keeps the cost it had, `null` for such a version), so a CLI that lists the version
+ * gives the real price to the same line, and a price the project declares for the exact version always wins and is no estimate.
+ *
  * Money is exact: prices are decimal strings and the amount goes through `ExactRational`, so a float
  * never touches a cost. A price is always above zero: a model that costs nothing is not a price.
  */
@@ -71,6 +76,19 @@ export interface CostResult {
   cost: PricedCost | null
   /** The model is priced but this run cannot be (its long-prompt rate needs the usage of each call). */
   partial: boolean
+}
+
+/** The versions a price table lists, by identifier: the shipped catalogue, or the one a spec stands in for another CLI release with. */
+export type PriceTable = Record<string, CataloguedModelPrice>
+
+/**
+ * A cost priced as another version (#1518): `model` is the version nobody listed, `pricedAs` the listed version of the same `family` whose price
+ * stood in for it. The version is named in the output so that nobody reads the figure as a real price.
+ */
+export interface PriceEstimate {
+  model: string
+  pricedAs: string
+  family: string
 }
 
 const POSITIVE_DECIMAL = /^(?:[1-9]\d*(?:\.\d+)?|0\.\d*[1-9]\d*)$/
@@ -266,4 +284,88 @@ export function costOfUsage(model: string | null | undefined, usage: { tokens: T
 /** Exact cost of a run priced from its totals: the models with one rate. Null for an unpriced model or one that needs its calls. */
 export function costOfTokens(model: string | null | undefined, tokens: TokenUsage | null, overrides?: Record<string, ModelPrice>): PricedCost | null {
   return costOfUsage(model, { tokens }, overrides).cost
+}
+
+// --- the price of a version the table may not list (#1518) --------------------------------------------
+
+/** The family a model belongs to in a table: an alias names its own, a listed version says it. Undefined for a version the table does not list. */
+export function familyInTable(table: PriceTable, model: string | null | undefined): string | undefined {
+  if (!model) return undefined
+  if (Object.values(table).some((price) => price.family === model)) return model
+  for (const key of [model, model.replace(/[-@]\d{8}$/, '')]) if (has(table, key)) return table[key].family
+  return undefined
+}
+
+/**
+ * The version of a family the table lists last: the one no other version of the family follows (`succeeds`). It is the version an unlisted one
+ * is priced as, because **a version the table does not list has no place in the order** (the CLI never reads one from the shape of an id, nor a
+ * release date from the table: the date of an entry is the day its price was read). Undefined when the table lists no version of the family, or
+ * lists several that nothing orders (two versions nobody follows): no version is then the newest, and a price is not guessed between them.
+ */
+export function newestListedOf(family: string, table: PriceTable = catalogue.models): string | undefined {
+  const members = Object.entries(table).filter(([, price]) => price.family === family)
+  const followed = new Set(members.flatMap(([, price]) => (price.succeeds ? [price.succeeds] : [])))
+  const newest = members.map(([id]) => id).filter((id) => !followed.has(id))
+  return newest.length === 1 ? newest[0] : undefined
+}
+
+export interface ReadPriceOptions {
+  /** The project's prices (`routing.adjust.prices`): the price of the exact version, which wins over the table and is no estimate. */
+  overrides?: Record<string, ModelPrice>
+  /** The family the run belongs to when the table cannot say it (the alias its tier names): without one, an unlisted version stays unpriced. */
+  family?: string
+  /** The table to read: the shipped catalogue. A spec stands in for another CLI release with its own. */
+  table?: PriceTable
+}
+
+export interface ReadPrice {
+  price: ModelPrice
+  /** Set when the version is not priced by anyone and the price is its family's newest listed one. */
+  estimate?: PriceEstimate
+}
+
+/**
+ * The price a version is read with: the project's price of the exact version, then the table's (a dated snapshot is its version), and only then,
+ * for a version nobody prices, the newest listed version of its family, as an estimate. Without a family it is `undefined`: the cost stays unknown,
+ * as it was before estimates existed.
+ */
+export function readPrice(model: string | null | undefined, options: ReadPriceOptions = {}): ReadPrice | undefined {
+  if (!model) return undefined
+  const table = options.table ?? catalogue.models
+  const version = model.replace(/[-@]\d{8}$/, '')
+  for (const key of [model, version]) {
+    if (options.overrides && has(options.overrides, key)) return { price: options.overrides[key] }
+    if (has(table, key)) return { price: table[key] }
+  }
+  if (!options.family) return undefined
+  const pricedAs = newestListedOf(options.family, table)
+  if (!pricedAs) return undefined
+  // The price of the version it is estimated from is the price of that version here: the project's own price of it, if it declared one.
+  const price = options.overrides && has(options.overrides, pricedAs) ? options.overrides[pricedAs] : table[pricedAs]
+  return { price, estimate: { model: version, pricedAs, family: options.family } }
+}
+
+/** How an estimate is said wherever it is shown: the version nobody lists, and the version whose price stood in for it. */
+export const describeEstimate = (estimate: PriceEstimate): string => `${estimate.model} priced as ${estimate.pricedAs} (${estimate.family})`
+
+export interface ReadCostResult {
+  /** Whether anything prices the version, exactly or by estimate. */
+  found: boolean
+  /** The cost from the run's totals; null when nothing prices it, or when the price needs the usage of each call (`partial`). */
+  cost: PricedCost | null
+  /** The price needs the usage of each call (a long-prompt rate), which a stored run does not keep: it cannot be priced from its totals. */
+  partial: boolean
+  estimate?: PriceEstimate
+}
+
+/**
+ * The cost of a run read from its stored totals at the price of today (#1518). Every rate, the cache reads, the cache writes and the context tier,
+ * comes from **one** version: the exact one, or the version an estimate stands on, never a mix of two. A price with a long-prompt rate needs the
+ * usage of each call, which the ledger does not keep: such a run is `partial` here, and its stored cost, if any, is what stands.
+ */
+export function costAtRead(model: string | null | undefined, tokens: TokenUsage, options: ReadPriceOptions = {}): ReadCostResult {
+  const read = readPrice(model, options)
+  if (!read) return { found: false, cost: null, partial: false }
+  if (read.price.longPrompt) return { found: true, cost: null, partial: true, ...(read.estimate ? { estimate: read.estimate } : {}) }
+  return { found: true, cost: money(usageCost(tokens, read.price)), partial: false, ...(read.estimate ? { estimate: read.estimate } : {}) }
 }

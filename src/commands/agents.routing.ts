@@ -2,6 +2,7 @@ import { Command } from 'commander'
 
 import { runAgentsSubcommand } from './agents.shared'
 import { promoteLocalRouting } from '../harness/agent-support'
+import { pricingNote } from '../harness/routing-adjust'
 import { parseRoutingProvider, parseTaskKind, TASK_KINDS } from '../harness/routing-grid'
 import { buildRoutingReport, renderRoutingReport } from '../harness/routing-report'
 import { loadRoutingState, resetLocalRouting, runAdjustment, type AdjustmentReport } from '../harness/routing-runtime'
@@ -38,11 +39,14 @@ export function describeAdjustment(report: AdjustmentReport, verbose = false): s
   for (const decision of report.decisions) {
     const evidence = decision.evidence
     if (decision.action === 'hold') {
-      if (verbose) lines.push(`Held ${decision.kind} (${decision.provider}) on ${decision.from}: ${decision.reason}.`)
+      if (verbose) lines.push(`Held ${decision.kind} (${decision.provider}) on ${decision.from}: ${decision.reason}.${pricingNote(decision) ? ` ${pricingNote(decision)}` : ''}`)
       continue
     }
     const cost = evidence ? ` Expected feature cost ${money(evidence.expectedFeatureCost.from)} on ${decision.from}, ${money(evidence.expectedFeatureCost.to)} on ${decision.to}.` : ''
-    lines.push(`${decision.action === 'escalate' ? 'Escalated' : 'De-escalated'} ${decision.kind} (${decision.provider}): ${decision.from} → ${decision.to}. ${decision.reason}.${cost}`)
+    // A move that stands on an estimated price says so on its line (#1518): the line is what the session reads after the capture hook adjusted.
+    lines.push(
+      `${decision.action === 'escalate' ? 'Escalated' : 'De-escalated'} ${decision.kind} (${decision.provider}): ${decision.from} → ${decision.to}. ${decision.reason}.${cost}${pricingNote(decision) ? ` ${pricingNote(decision)}` : ''}`
+    )
   }
   return lines
 }

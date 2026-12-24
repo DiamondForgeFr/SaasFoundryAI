@@ -426,6 +426,48 @@ describe('the routing at work in a clone (#1035)', () => {
     })
   })
 
+  // FR-AEX-018: the costs the routing reads are computed from the tokens when the ledger is read, with the prices the team committed
+  describe('the cost of a run is read from its tokens at the price of today (#1518)', () => {
+    const unlisted = 'claude-sonnet-5-7'
+    const file = () => readFile(join(ledger, 'delegations.jsonl'), 'utf8')
+
+    it('prices a version the table does not list as the newest listed one of its family, names it, and leaves the line as the hook wrote it', async () => {
+      await record('s', { model: unlisted })
+      const before = await file()
+      const [run] = (await loadRoutingState(root)).ledger.runs
+      expect(run.candidate.model).toBe(unlisted)
+      // 100K input and 10K output tokens at 2.00 and 10.00 per million: the price of claude-sonnet-5-6
+      expect(run.countedCost).toEqual({ amount: '0.30000000', currency: 'USD' })
+      expect(run.estimates).toEqual([{ model: unlisted, pricedAs: 'claude-sonnet-5-6', family: 'sonnet' }])
+      expect(JSON.parse(before.trim()).cost).toBeNull()
+      expect(await file()).toBe(before)
+    })
+
+    it('prices it at the price the team committed for that exact version, which is no estimate', async () => {
+      await manifest({ version: 4, agents: ['claude-code'], routing: { adjust: { prices: { [unlisted]: { input: '1.00', output: '1.00' } } } } })
+      await record('s', { model: unlisted })
+      const [run] = (await loadRoutingState(root)).ledger.runs
+      // 100K x 1.00 + 10K x 1.00
+      expect(run.countedCost).toEqual({ amount: '0.11000000', currency: 'USD' })
+      expect(run.estimates).toEqual([])
+    })
+
+    it('reads a ledger the caller just wrote the same way, and leaves it as it was given', async () => {
+      await record('s', { model: unlisted })
+      const written = await readLedger(ledger)
+      const state = await loadRoutingState(root, { ledger: written })
+      expect(state.ledger.runs[0].estimates).toHaveLength(1)
+      expect(written.runs[0]).toMatchObject({ countedCost: null, estimates: [] })
+    })
+
+    it('decides on a ledger of listed versions as it did before: no run is an estimate', async () => {
+      await record('ssssssssff')
+      const state = await loadRoutingState(root)
+      expect(state.ledger.runs.every((run) => run.estimates.length === 0)).toBe(true)
+      expect((await runAdjustment(root, { now: NOW })).decisions[0]).toMatchObject({ action: 'hold' })
+    })
+  })
+
   // #1516 AC-5: a route names the family, and the version the last run of that family resolved to when the clone's ledger knows one
   describe('a route that names a family says which version its last run was on (#1516, AC-5)', () => {
     it('names the family alone while the ledger has no run of it: nothing but the clone says a version', async () => {

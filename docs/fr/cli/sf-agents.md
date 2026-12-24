@@ -425,7 +425,8 @@ sont `moonshot/kimi/<modèle>/<effort>` :
 - **Pas de worktree natif.** Kimi Code n'a pas d'outil de worktree que le harness utilise : la session ouvre donc le worktree elle-même et donne son chemin au délégué (`limitations.worktrees`). Une
   route refusée ou en échec n'envoie jamais la session vers le CLI d'un autre hôte (voir [Livraison déléguée des tickets](#livraison-deleguee-des-tickets-sf-agents-delegation)).
 - **Enregistrement à la main.** Une délégation à Kimi s'enregistre avec `sf agents outcome record --provider kimi …` (hôte `manual` : évaluée dans le rapport, elle ne déplace jamais le routage), et
-  ses modèles ne sont pas valorisés tant que le projet ne déclare pas de prix dans `modules.harness.routing.adjust.prices`.
+  ses modèles ne sont pas valorisés tant que le projet ne déclare pas de prix dans `modules.harness.routing.adjust.prices` (la table de prix ne liste aucune famille Kimi : une version Kimi que
+  personne ne liste n'a donc pas non plus de prix estimé, voir [Un prix estimé](#un-prix-estime-pour-une-version-que-la-table-ne-liste-pas)).
 - **Identité.** L'agent est `kimi`, déclaré explicitement (`sf agents enable kimi`). Aucun chemin ne l'infère d'un nom de modèle, et `kimi-code`, `moonshot` ou `k3` sont refusés comme non enregistrés.
   `kimi-code` (et `Kimi`, `kimi_code`) est refusé avec `Did you mean kimi?` : un hôte qui nomme une session Kimi Code `kimi-code` apprend l'identifiant enregistré par le refus ; `moonshot` et `k3`
   n'ont aucune suggestion.
@@ -487,9 +488,10 @@ changent pas : leurs candidats restent des modèles fixés, comme leurs agents d
 **Un utilisateur sur une version cloud plus ancienne obtient la version antérieure vers laquelle l'alias pointe chez lui**, pas une erreur : le palier tourne, à l'effort que ce modèle gère, et le
 registre enregistre la version qui a tourné. Cette version est une version à part pour le routage : elle ouvre sa propre fenêtre après 3 exécutions de suite (voir
 [la version en service](#l-ajustement)), les échecs de la version d'avant ne comptent pas contre elle, et ses exécutions figurent dans le rapport à côté des autres. Son coût est le prix que le
-catalogue liste pour cette version exacte, et une version non listée n'est **pas valorisée** tant qu'un CLI ne la liste pas ou que le projet ne déclare pas son prix dans
-`modules.harness.routing.adjust.prices` : ses exécutions comptent pour la fiabilité et pas pour le coût, donc une descente qui a besoin d'un coût reste en maintien (`unpriced`). Quand l'hôte ne
-déclare aucune version, l'exécution est de version inconnue et n'est comptée dans aucune fenêtre.
+catalogue liste pour cette version exacte. Une version que le catalogue ne liste pas est valorisée comme la plus récente version listée de sa famille, et ce coût est une **estimation** : le rapport et
+`sf status` la montrent à part et nomment les deux versions (voir [Un prix estimé](#un-prix-estime-pour-une-version-que-la-table-ne-liste-pas)), jusqu'à ce qu'un CLI liste la version ou que le projet
+déclare son prix dans `modules.harness.routing.adjust.prices`. Quand l'hôte ne déclare aucune version, l'exécution est de version inconnue, n'est valorisée par rien et n'est comptée dans aucune
+fenêtre.
 
 **Ce que le changement déplace : rien.** Sur le même registre, un CLI qui nomme les familles prend les mêmes décisions, essais, adoptions et le même journal qu'un CLI qui fixait les versions de la
 grille avant lui. Une exécution enregistrée sous `claude-sonnet-5-5` est une exécution de cette version de la famille Sonnet : le palier qui dit désormais `sonnet` lit donc la fenêtre que ces
@@ -670,8 +672,44 @@ Le coût est les jetons multipliés par un prix, conservé en décimal exact et 
 (`src/harness/model-prices.json`, avec sa source et sa date ; chaque entrée nomme aussi sa `family`, `opus`, `sonnet` ou `haiku`, d'où vient la famille d'une version). Un prix est une chaîne décimale
 strictement positive. Haiku 5.5 facture plus cher un prompt de plus de 100K jetons : un modèle qui a un tel tarif est donc chiffré **appel par appel**, chaque appel selon la taille de son propre
 prompt (jetons d'entrée, de lecture et d'écriture du cache), d'après la transcription ; une exécution dont les appels sont inconnus est `partial` : elle garde ses jetons, n'a pas de coût et reste hors
-des comparaisons de coût. Un modèle sans prix publié, comme les modèles Codex, est **sans prix** : ses exécutions comptent pour la fiabilité mais n'ont pas de coût tant que le projet n'en déclare pas
-un dans `modules.harness.routing.adjust.prices` (USD par million de jetons, avec éventuellement un tarif `longPrompt`). Un coût n'est jamais deviné.
+des comparaisons de coût. Un modèle sans prix publié et sans famille que la table liste, comme les modèles Codex, est **sans prix** : ses exécutions comptent pour la fiabilité mais n'ont pas de coût
+tant que le projet n'en déclare pas un dans `modules.harness.routing.adjust.prices` (USD par million de jetons, avec éventuellement un tarif `longPrompt`). Un coût n'est jamais deviné d'après la forme
+d'un nom : la seule exception est l'estimation ci-dessous, qui dit qu'elle en est une.
+
+#### Un prix estimé pour une version que la table ne liste pas
+
+Une nouvelle version d'une famille de modèles atteint un projet avant que la table de prix de son CLI ne la liste. Ses exécutions ne restent pas sans coût : le coût est **lu depuis leurs jetons à la
+lecture du registre**, au prix de la **version listée la plus récente de la famille**, et il est marqué comme une **estimation** qui nomme les deux versions
+(`claude-sonnet-5-7 priced as claude-sonnet-5-6 (sonnet)`).
+
+- **Quelle version sert de référence.** La version listée la plus récente d'une famille est celle qu'aucune autre version listée ne `succeeds` (l'ordre que la table déclare dans `model-prices.json`) ;
+  elle n'est jamais déduite des numéros d'un identifiant ni de la date d'une entrée. Quand la table ne liste aucune version de la famille, ou plusieurs que rien n'ordonne, il n'y a pas de référence et
+  l'exécution reste sans prix.
+- **Quelle famille.** La famille de l'exécution est celle que son palier nomme : l'alias du palier (`sonnet`), ou la famille que la table donne à la version que le palier fixe. Elle n'est jamais lue
+  dans l'identifiant de la version qui a tourné, et une exécution dont le palier ne nomme aucune famille que la table liste reste **sans prix**, comme avant (les modèles Codex et Kimi, tant qu'un
+  catalogue ne liste pas de famille pour eux).
+- **Une seule version, jamais un mélange.** Chaque tarif d'une exécution, ses lectures de cache, ses écritures de cache et les tarifs de son palier de contexte, vient de la version sur laquelle
+  l'estimation s'appuie. Un prix avec un tarif de long prompt (Haiku 5.5) a besoin de l'usage de chaque appel, que le registre ne garde pas : une telle exécution n'est pas estimée, et une version de
+  Haiku que personne ne liste reste sans prix.
+- **Un vrai prix l'emporte toujours.** Un prix dans `modules.harness.routing.adjust.prices` pour l'identifiant exact de la version, puis le prix de la table pour elle, sont lus avant toute estimation,
+  et le coût n'est pas marqué comme tel. Quand un CLI plus récent liste la version, les mêmes lignes sont lues au vrai prix et l'estimation disparaît du rapport ; le registre n'est jamais modifié.
+- **Lu, pas stocké.** Une exécution garde le coût qu'elle avait quand le hook l'a écrite (aucun pour une telle version), si bien qu'un CLI plus ancien lit le registre comme avant. Un CLI plus récent
+  lit chaque ligne avec ses jetons aux prix du jour. Pour une version que la table liste, c'est le montant que la ligne a enregistré, sauf si la table a été corrigée depuis : les lectures de cache de
+  Sonnet 5.5, listées à 0,20 puis corrigées à 0,10 par million, sont lues à 0,10 pour les exécutions déjà enregistrées, et le rapport dit combien de délégations ont été revalorisées et ce qu'elles
+  coûtaient avant et après (`Repriced: …`). Un coût enregistré tient là où plus rien ne valorise la version (un prix que le projet a retiré), et une estimation ne remplace jamais un coût qu'une ligne
+  a enregistré. Une exécution sans version, une qui ne nomme qu'une famille, un identifiant qui ne peut pas être converti et une exécution dont les jetons ne sont pas connus pour être complets ne sont
+  jamais valorisées.
+- **Où cela se voit.** `sf agents routing report` garde les coûts estimés à part des vrais (`$1 + ~$5 est.` dans une ligne, `~` devant un chiffre estimé, une ligne `Estimated:` qui nomme chaque
+  version, ses exécutions et la version dont elle reprend le prix), et liste à part des médianes un ticket qui repose sur l'une d'elles. `sf status` nomme les versions des 7 derniers jours valorisées
+  ainsi. Le JSON gagne des champs et aucun `reportVersion` ne change : `costs.estimated`, `costs.repriced`, `cost.estimated` et `expectedFeatureCostEstimates` dans les lignes, `estimatedCosts` sur un
+  déplacement local, `estimatedPrices` dans le statut.
+- **Décisions.** Un coût estimé entre dans les coûts attendus comme n'importe quel autre : une descente, une adoption ou un maintien sur la comparaison des coûts peut donc reposer sur lui. Une telle
+  décision le dit dans sa ligne de journal et dans sa preuve (`Rests on an estimated price, not a listed one: claude-sonnet-5-7 priced as claude-sonnet-5-6 (sonnet).`) ; une escalade sur des échecs ne
+  dépend pas du coût, et dit seulement que sa preuve en contient un. La même phrase nomme les exécutions revalorisées à un prix corrigé.
+- **Ce qu'elle ne peut pas savoir.** L'estimation est le prix de la version listée la plus récente de la famille, quelle que soit la version qui a tourné : une version plus ancienne que personne ne
+  liste (une version d'Opus antérieure à la 5.5, sur un cloud qui s'y rabat) est valorisée comme cette version la plus récente, et signalée comme estimation avec les deux noms. Un palier forcé vers
+  une autre famille par `CLAUDE_CODE_SUBAGENT_MODEL` est valorisé comme la famille que son palier nomme. Un identifiant cloud brut qu'une ancienne ligne a stocké reste une version que personne ne peut
+  nommer, et n'est pas valorisé.
 
 Une mesure absente est enregistrée comme **inconnue**. Une délégation sans verdict est `outcome-unknown`, une exécution sans route n'a pas de type de tâche, et une exécution annulée ou interrompue ou
 un candidat indisponible ne disent rien du palier. Toutes sont conservées et affichées mais **censurées** : elles ne comptent jamais comme un succès ni comme un échec. Une exécution en échec ou
@@ -900,8 +938,9 @@ E(palier) = c + (1 - s) x E(palier supérieur)        sommet de l'échelle, ou p
 
 avec `c` le coût moyen d'une délégation sur le palier et `s` son taux de succès. Un palier bon marché qui échoue souvent est donc cher. Une descente exige que le palier moins cher coûte moins cher
 d'au moins la bande de coût (10 %) ; dans la bande, la durée p95 la plus basse départage, et un palier dont la durée p95 dépasse `maxDurationMs` (facultatif) n'est pas choisi. Un candidat sans
-exécution chiffrée n'a pas de coût attendu : un type peut s'en éloigner pour cause de fiabilité, jamais s'y rendre sur le coût. Chaque déplacement consigne le chiffre qui l'a justifié, la fenêtre
-comptée, la règle et les exécutions concernées.
+exécution chiffrée n'a pas de coût attendu : un type peut s'en éloigner pour cause de fiabilité, jamais s'y rendre sur le coût. Un candidat dont le coût est une
+[estimation](#un-prix-estime-pour-une-version-que-la-table-ne-liste-pas) a un coût attendu comme un autre, et la décision qui repose sur lui le dit dans sa ligne de journal. Chaque déplacement
+consigne le chiffre qui l'a justifié, la fenêtre comptée, la règle et les exécutions concernées.
 
 Les **maintiens** sont journalisés aussi. Quand l'ajustement examine un type et le laisse où il est (`top-of-ladder` : il échoue sans palier plus fort ; `cheaper-tier-costs-more` ; `tie-not-faster` ;
 `unpriced` ; `over-duration-ceiling` ; ou une simple attente de preuves), la raison est écrite une fois dans le journal et conservée jusqu'à ce qu'elle change. `sf agents routing report` les liste et
@@ -986,13 +1025,15 @@ pour que les mêmes exécutions ne le déplacent pas de nouveau à la prochaine 
 livraison, puis les mêmes exécutions **par version** (dans l'ordre où les versions sont apparues, celle en service marquée `(current)` et, quand elle a pris la main à une autre, `window since <date>`,
 les exécutions de `version unknown` en dernier, et leur nombre dans les totaux du registre), et, par ticket selon la complexité (et la nature), la médiane et le p95 du coût, du **temps actif** des
 délégations, et du temps **entre le premier In progress et le premier Human testing** (In review pour un ticket qui le saute), tiré des transitions de statut que `workflow-cli.sh` a enregistrées. Un
-ticket qui a une délégation sans coût est une borne basse : il est compté à part des médianes et du p95. Un agent repris est une seule délégation, et le rapport dit combien d'arrêts supplémentaires il
-a comptés. Il nomme aussi les modèles sans prix, l'état de la capture de chaque agent, les erreurs de capture des 7 derniers jours (`Capture errors: 2 in 7 days (last 2026-11-06, ledger: …)`, ou
-`none`), les maintiens et les déplacements locaux que personne n'a promus. `--json` est versionné (`reportVersion: 3` : chaque ligne de palier a gagné `currentVersion` et `versions`, chaque version un
-`windowSince` (l'instant où sa fenêtre commence, `null` pour la première version d'un palier), et les totaux du registre `versionUnknown`). Le coût attendu de livraison d'un palier est celui de sa
-version en service, sur sa fenêtre. Les preuves d'un déplacement, que `promote` copie dans son entrée de journal, nomment la version exacte, jamais la famille ; ce que `promote` écrit dans le
-manifeste est un nom de palier. `sf status` porte une ligne `routing:` avec la version de la grille et les surcharges du projet, les déplacements non promus, les maintiens notables et l'état de la
-capture, et une précondition `tierAgents` pour les agents de palier présents sur le disque (voir [`sf status`](./sf-status.md#agents-de-palier)).
+ticket qui a une délégation sans coût est une borne basse : il est compté à part des médianes et du p95, comme un ticket dont le coût repose sur un
+[prix estimé](#un-prix-estime-pour-une-version-que-la-table-ne-liste-pas). Un agent repris est une seule délégation, et le rapport dit combien d'arrêts supplémentaires il a comptés. Il nomme aussi les
+versions valorisées comme une autre version (`Estimated:`), les délégations revalorisées aux prix de ce CLI (`Repriced:`), les modèles sans prix, l'état de la capture de chaque agent, les erreurs de
+capture des 7 derniers jours (`Capture errors: 2 in 7 days (last 2026-11-06, ledger: …)`, ou `none`), les maintiens et les déplacements locaux que personne n'a promus. `--json` est versionné
+(`reportVersion: 3` : chaque ligne de palier a gagné `currentVersion` et `versions`, chaque version un `windowSince` (l'instant où sa fenêtre commence, `null` pour la première version d'un palier), et
+les totaux du registre `versionUnknown`). Le coût attendu de livraison d'un palier est celui de sa version en service, sur sa fenêtre. Les preuves d'un déplacement, que `promote` copie dans son entrée
+de journal, nomment la version exacte, jamais la famille ; ce que `promote` écrit dans le manifeste est un nom de palier. `sf status` porte une ligne `routing:` avec la version de la grille et les
+surcharges du projet, les déplacements non promus, les maintiens notables et l'état de la capture, et une précondition `tierAgents` pour les agents de palier présents sur le disque (voir
+[`sf status`](./sf-status.md#agents-de-palier)).
 
 Le rapport dit ce qu'il ne voit pas : les jetons que la session dépense à planifier, discuter et relire ne sont mesurés par aucun hook d'hôte, donc le coût d'un ticket est le coût de ses délégations.
 Un ticket est compté dès qu'il a une délégation enregistrée ; le rapport ne sait pas s'il est arrivé à Done, et le temps d'un ticket suppose que les transitions aient été enregistrées dans ce clone.

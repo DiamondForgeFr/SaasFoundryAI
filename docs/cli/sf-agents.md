@@ -401,7 +401,8 @@ Kimi Code is routed by its profile and the grid (`routing: { vendor: "moonshot",
 - **No host-native worktree.** Kimi Code has no worktree tool the harness uses, so the session opens the worktree itself and hands the delegate its path (`limitations.worktrees`). A refused or failed
   route never sends the session to another host's CLI (see [Delegated ticket delivery](#delegated-ticket-delivery-sf-agents-delegation)).
 - **Recording by hand.** A delegation to Kimi is recorded with `sf agents outcome record --provider kimi …` (host `manual`: rated for the report, never moves the routing), and its models are unpriced
-  until the project declares a price in `modules.harness.routing.adjust.prices`.
+  until the project declares a price in `modules.harness.routing.adjust.prices` (the price table lists no Kimi family, so a Kimi version nobody lists has no estimated price either, see
+  [An estimated price](#an-estimated-price-for-a-version-the-table-does-not-list)).
 - **Identity.** The agent is `kimi`, declared explicitly (`sf agents enable kimi`). No path infers it from a model name, and `kimi-code`, `moonshot` or `k3` are refused as unregistered. `kimi-code`
   (and `Kimi`, `kimi_code`) is refused with `Did you mean kimi?`, so a host that names a Kimi Code session `kimi-code` learns the registered id from the refusal; `moonshot` and `k3` get no suggestion.
 
@@ -459,9 +460,10 @@ measures on their own. Codex and Kimi Code are unchanged: their candidates stay 
 
 **A user on an older cloud version gets the earlier release the alias points to there**, not an error: the tier runs, at the effort that model supports, and the ledger records the version that ran.
 That version is a version of its own for the routing: it starts its own window after 3 runs in a row (see [the version in use](#the-adjustment)), the failures of the release before are not counted
-against it, and its runs are in the report next to the others. Its cost is the price the catalogue lists for that exact version, and an unlisted version is **unpriced** until a CLI lists it or the
-project declares its price in `modules.harness.routing.adjust.prices`: its runs count for reliability and not for cost, so a descent that needs a cost holds (`unpriced`). When the host reports no
-version at all, the run is version unknown and is counted in no window.
+against it, and its runs are in the report next to the others. Its cost is the price the catalogue lists for that exact version. A version the catalogue does not list is priced as the newest listed
+version of its family, and that cost is an **estimate**: the report and `sf status` show it apart and name both versions (see
+[An estimated price](#an-estimated-price-for-a-version-the-table-does-not-list)), until a CLI lists the version or the project declares its price in `modules.harness.routing.adjust.prices`. When the
+host reports no version at all, the run is version unknown, is priced for nothing and is counted in no window.
 
 **What the switch moves: nothing.** On the same ledger, a CLI that names the families makes the same decisions, trials, adoptions and log as one that pins the versions of the grid before it. A run
 recorded under `claude-sonnet-5-5` is a run of that version of the Sonnet family, so the tier that now says `sonnet` reads the window those runs already fill; the memory of the ladder is read by
@@ -627,8 +629,37 @@ reads the same history. Git never tracks it, the file has mode 0600 and appends 
 The cost is tokens times a price, kept as an exact decimal and rounded up once at 1e-8 USD. The CLI ships a dated price list for the Claude models of the grid (`src/harness/model-prices.json`, with
 its source and date; each entry also names its `family`, `opus`, `sonnet` or `haiku`, which is where the family of a version comes from). A price is a decimal string above zero. Haiku 5.5 charges more
 for a prompt over 100K tokens, so a model with such a rate is priced **call by call**, each call by the size of its own prompt (input, cache read and cache write tokens), from the transcript; a run
-whose calls are unknown is `partial`: it keeps its tokens, has no cost and stays out of the cost comparisons. A model without a published price, such as the Codex models, is **unpriced**: its runs
-count for reliability but have no cost until the project declares one in `modules.harness.routing.adjust.prices` (USD per million tokens, optionally with a `longPrompt` rate). A cost is never guessed.
+whose calls are unknown is `partial`: it keeps its tokens, has no cost and stays out of the cost comparisons. A model without a published price and with no family the table lists, such as the Codex
+models, is **unpriced**: its runs count for reliability but have no cost until the project declares one in `modules.harness.routing.adjust.prices` (USD per million tokens, optionally with a
+`longPrompt` rate). A cost is never guessed from the shape of a name: the one exception is the estimate below, which says it is one.
+
+#### An estimated price for a version the table does not list
+
+A new release of a model family reaches a project before the price table of its CLI lists it. Its runs are not left without a cost: the cost is **read from their tokens when the ledger is read**, at
+the price of the **newest listed version of the family**, and it is marked as an **estimate** that names both versions (`claude-sonnet-5-7 priced as claude-sonnet-5-6 (sonnet)`).
+
+- **Which version is the reference.** The newest listed version of a family is the one no other listed version `succeeds` (the order the table declares in `model-prices.json`); it is never worked out
+  from the numbers of an id or from the date of an entry. When the table lists no version of the family, or several that nothing orders, there is no reference and the run stays unpriced.
+- **Which family.** The family of the run is the one its tier names: the alias of the tier (`sonnet`), or the family the table gives to the version the tier pins. It is never read from the id of the
+  version that ran, and a run whose tier names no family the table lists stays **unpriced** as it always was (the Codex and Kimi models, until a catalogue lists a family for them).
+- **One version, never a mix.** Every rate of a run, its cache reads, its cache writes and the rates of its context tier, comes from the version the estimate stands on. A price with a long-prompt rate
+  (Haiku 5.5) needs the usage of each call, which the ledger does not keep: such a run is not estimated, and a Haiku version nobody lists stays unpriced.
+- **A real price always wins.** A price in `modules.harness.routing.adjust.prices` for the exact id of the version, and then the table's price for it, are read before any estimate, and the cost is not
+  marked as one. When a later CLI lists the version, the same lines are read at the real price and the estimate disappears from the report; the ledger is never edited.
+- **Read, not stored.** A run still stores the cost it had when the hook wrote it (none for such a version), so an older CLI reads the ledger as it did before. A newer one reads every line with its
+  tokens at the prices of the day. For a version the table lists, that is the amount the line recorded, unless the table was corrected since: Sonnet 5.5 cache reads, listed at 0.20 and corrected to
+  0.10 per million, are read at 0.10 for the runs already recorded, and the report says how many delegations were priced again and what they cost before and after (`Repriced: …`). A recorded cost
+  stands where nothing prices the version any more (a price the project removed), and an estimate never replaces a cost a line recorded. A run with no version, one that names only a family, an id that
+  cannot be mapped and a run whose tokens are not known to be complete are never priced.
+- **Where it shows.** `sf agents routing report` keeps the estimated costs apart from the real ones (`$1 + ~$5 est.` in a row, `~` before an estimated figure, an `Estimated:` line naming each version,
+  its runs and the version it is priced as), and lists a ticket that stands on one apart from the medians. `sf status` names the versions of the last 7 days priced this way. The JSON gains fields and
+  no `reportVersion` changes: `costs.estimated`, `costs.repriced`, `cost.estimated` and `expectedFeatureCostEstimates` in the rows, `estimatedCosts` on a local move, `estimatedPrices` in the status.
+- **Decisions.** An estimated cost takes part in the expected costs like any other, so a descent, an adoption or a hold on the cost comparison can rest on one. Such a decision says so in its log line
+  and its evidence (`Rests on an estimated price, not a listed one: claude-sonnet-5-7 priced as claude-sonnet-5-6 (sonnet).`); an escalation on failures does not depend on cost, and says only that its
+  evidence includes one. The same sentence names the runs priced again at a corrected price.
+- **What it cannot know.** The estimate is the price of the newest listed version of the family, whatever the version that ran: an older version nobody lists (an Opus version before 5.5, on a cloud
+  that falls back to it) is priced as that newest version, and flagged as an estimate with both names. A tier forced to another family by `CLAUDE_CODE_SUBAGENT_MODEL` is priced as the family its tier
+  names. A raw cloud id an older line stored stays a version nobody can name, and is not priced.
 
 A measurement that is missing is recorded as **unknown**. A delegation without a verdict is `outcome-unknown`, a run without a route has no task kind, and a cancelled or killed run or an unavailable
 candidate says nothing about the tier. All of them are kept and shown but **censored**: they never count as a success or as a failure. A failed or timed-out run is an execution failure.
@@ -841,7 +872,8 @@ E(tier) = c + (1 - s) x E(next tier up)        top of the ladder, or a next tier
 
 with `c` the mean cost of a delegation on the tier and `s` its success rate. A cheap tier that fails often is therefore expensive. A move down needs the cheaper tier to cost less by more than the cost
 band (10 %); within the band, the lower p95 duration breaks the tie, and a tier whose p95 duration is over `maxDurationMs` (optional) is not chosen. A candidate with no priced run has no expected
-cost: a kind can move away from it on reliability, never move to it on cost. Every move records the figure that justified it, the window it counted, the rule and the runs behind it.
+cost: a kind can move away from it on reliability, never move to it on cost. A candidate whose cost is an [estimate](#an-estimated-price-for-a-version-the-table-does-not-list) has an expected cost
+like any other, and the decision that rests on it says so in its log line. Every move records the figure that justified it, the window it counted, the rule and the runs behind it.
 
 **Holds** are logged too. When the adjustment looks at a kind and leaves it where it is (`top-of-ladder`: it keeps failing and nothing is stronger; `cheaper-tier-costs-more`; `tie-not-faster`;
 `unpriced`; `over-duration-ceiling`; or an ordinary wait for evidence), the reason is written once to the log and kept until it changes. `sf agents routing report` lists them and `sf status` names the
@@ -917,12 +949,13 @@ override is not changed.
 the same runs **by version** (in the order the versions first appeared, the one in use marked `(current)` and, when it took over from another, `window since <date>`, the runs of a `version unknown`
 last, and their count in the ledger totals), and, per ticket by complexity (and nature), the median and p95 of the cost, of the **active time** of the delegations, and of the time **from the first In
 progress to the first Human testing** (to In review for a ticket that skips it), taken from the status transitions `workflow-cli.sh` recorded. A ticket with a delegation that has no cost is a lower
-bound: it is counted apart from the medians and the p95. A resumed agent is one delegation, and the report says how many further stops it counted. It also names the models without a price, the capture
-state of each agent, the capture errors of the last 7 days (`Capture errors: 2 in 7 days (last 2026-11-06, ledger: …)`, or `none`), the holds and the local moves nobody promoted. `--json` is versioned
-(`reportVersion: 3`: each tier row gained `currentVersion` and `versions`, each version a `windowSince` (the time its window starts, `null` for the first version of a tier), and the ledger totals
-`versionUnknown`). The expected feature cost of a tier is the one of its version in use, over its window. The evidence of a move, which `promote` copies to its log entry, names the exact version,
-never the family; what `promote` writes to the manifest is a tier name. `sf status` carries one `routing:` line with the grid version and the project overrides, the unpromoted moves, the notable holds
-and the capture state, and a `tierAgents` precondition for the tier agents on disk (see [`sf status`](./sf-status.md#tier-agents)).
+bound: it is counted apart from the medians and the p95, and so is a ticket whose cost stands on an [estimated price](#an-estimated-price-for-a-version-the-table-does-not-list). A resumed agent is one
+delegation, and the report says how many further stops it counted. It also names the versions priced as another version (`Estimated:`), the delegations priced again at the prices of this CLI
+(`Repriced:`), the models without a price, the capture state of each agent, the capture errors of the last 7 days (`Capture errors: 2 in 7 days (last 2026-11-06, ledger: …)`, or `none`), the holds and
+the local moves nobody promoted. `--json` is versioned (`reportVersion: 3`: each tier row gained `currentVersion` and `versions`, each version a `windowSince` (the time its window starts, `null` for
+the first version of a tier), and the ledger totals `versionUnknown`). The expected feature cost of a tier is the one of its version in use, over its window. The evidence of a move, which `promote`
+copies to its log entry, names the exact version, never the family; what `promote` writes to the manifest is a tier name. `sf status` carries one `routing:` line with the grid version and the project
+overrides, the unpromoted moves, the notable holds and the capture state, and a `tierAgents` precondition for the tier agents on disk (see [`sf status`](./sf-status.md#tier-agents)).
 
 The report says what it cannot see: the tokens the session spends planning, talking and reviewing are metered by no host hook, so the cost of a ticket is the cost of its delegations. A ticket is
 counted once it has a recorded delegation; the report does not know whether it reached Done, and the time of a ticket needs the transitions to have been recorded in this clone.

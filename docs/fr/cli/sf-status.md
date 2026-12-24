@@ -222,6 +222,17 @@ celles qu'un hook de l'hôte a enregistrées dans les 7 derniers jours (une exé
 porte `routing.versionless` sous la forme `[{ provider, runs, unversioned }]`, absent quand chaque exécution récente nomme sa version. Un palier qui fixe un modèle n'est pas concerné : une exécution
 sans modèle se rabat sur lui. Comme pour les erreurs de capture, il ne fait que lire le registre, et un registre illisible ne dit rien.
 
+### Versions valorisées comme une autre version
+
+Une version que la table de prix de ce CLI ne liste pas (une version plus récente que le CLI) est valorisée, à la lecture du registre, comme la plus récente version listée de sa famille, et ce coût
+est une estimation (voir [Un prix estimé](./sf-agents.md#un-prix-estime-pour-une-version-que-la-table-ne-liste-pas)). `sf status` nomme une telle version, en une ligne et seulement alors : la ligne
+`routing:` gagne
+`; estimated prices: claude-sonnet-5-7 priced as claude-sonnet-5-6 (sonnet), 2 runs of the last 7 days (the price table of this CLI does not list it, so their cost is an estimate: sf agents routing report)`
+pour les versions qui ont une exécution enregistrée dans les 7 derniers jours (une exécution remplacée par un arrêt plus tardif de son agent est laissée de côté). `--json` porte
+`routing.estimatedPrices` sous la forme `[{ version, pricedAs, family, runs }]`, absent quand chaque exécution récente est valorisée pour sa propre version. Une version que le projet valorise lui-même
+dans `modules.harness.routing.adjust.prices` n'est pas concernée, ni une version d'une famille que la table ne liste pas, qui reste sans prix. Comme les autres, il ne fait que lire le registre, et un
+registre illisible ne dit rien.
+
 ### Agents de palier
 
 Les agents de délégation que [`sf agents refresh`](./sf-agents.md#agents-de-palier) écrit sous `.claude/agents/`, `.codex/agents/` et `.kimi-code/agents/` portent chacun un modèle et un effort (un

@@ -3,6 +3,7 @@ import { lstat, mkdir, open, readFile, rename, unlink } from 'fs/promises'
 import { join } from 'path'
 
 import { withLock } from './delegation-ledger'
+import type { PriceEstimate } from './model-prices'
 import { isRoutingProvider, ROUTING_PROVIDERS, TASK_KINDS, type AutoKinds, type RoutingOverrides, type RoutingProvider, type TaskKind } from './routing-grid'
 import { renderTierAgents } from './tier-agents'
 import type { HarnessAgent } from '../types'
@@ -37,6 +38,13 @@ export interface AdjustmentEvidence {
   /** Expected cost of delivering the work on each candidate, failures included; null where a candidate has no priced run. */
   expectedFeatureCost: { from: string | null; to: string | null; currency: 'USD' }
   durationP95Ms: { from: number | null; to: number | null }
+  /**
+   * The versions the expected costs above are an estimate for (#1518): a version the price table does not list, priced as the newest listed version of
+   * its family. Absent when every cost it rests on is a real price, which is what every line written before this field says.
+   */
+  estimatedCosts?: PriceEstimate[]
+  /** How many runs behind the expected costs above are priced at today's prices at an amount other than the one their lines recorded (#1518). Absent when none is. */
+  repricedRuns?: number
   /** Ledger run ids, at most 30. */
   runs: string[]
 }

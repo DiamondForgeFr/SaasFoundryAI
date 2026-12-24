@@ -21,13 +21,17 @@ import {
   LedgerLockTimeout,
   LedgerValidationError,
   readLedger,
+  repriceLedger,
   reportsNoVersion,
   resolveLedgerDir,
   VERSION_UNKNOWN_REF,
   withLock,
   type LedgerEntry,
+  type ReadPricing,
   type RunInput
 } from '../../../harness/delegation-ledger'
+import { getModelPriceCatalogue, type PriceTable } from '../../../harness/model-prices'
+import type { RoutingOverrides } from '../../../harness/routing-grid'
 
 const exec = promisify(execFile)
 // A commit hook exports GIT_* variables: a fixture repository must never inherit them.
@@ -412,6 +416,190 @@ describe('the delegation ledger (#1035)', () => {
       expect(lines[0]).toMatchObject({ type: 'run', candidate: { model: 'sonnet' }, evidenceRefs: [VERSION_UNKNOWN_REF] })
       const { runs } = await readLedger(dir)
       expect(runs[0].candidate.model).toBe('claude-sonnet-5-6')
+    })
+  })
+
+  // FR-AEX-018 (DS-AEX-015): the cost is read from the tokens when the ledger is read, so a line is never edited and a later table reaches it
+  describe('the cost read again at the price of today (#1518)', () => {
+    const NEW_VERSION = 'claude-sonnet-5-7'
+    const stop = (overrides: Partial<RunInput> = {}) => buildRunRecord(run({ eventKey: `claude-code:${AGENT}:100`, agentId: AGENT, segment: { from: 0, to: 100 }, ...overrides }))
+    const priced = (record: ReturnType<typeof buildRunRecord>, amount: string): ReturnType<typeof buildRunRecord> => ({ ...record, cost: { amount, currency: 'USD' } })
+    const reprice = (records: LedgerEntry[], pricing: ReadPricing = {}) => repriceLedger(foldLedger(records), pricing)
+    const ESTIMATE = { model: NEW_VERSION, pricedAs: 'claude-sonnet-5-6', family: 'sonnet' }
+    // 100K input and 20K output tokens, at 2.00 and 10.00 per million
+    const SONNET_COST = { amount: '0.40000000', currency: 'USD' }
+
+    describe('a version the table does not list', () => {
+      it('is priced as the newest listed version of the family its tier names, marked as an estimate that names the version', () => {
+        const [read] = reprice([stop({ model: NEW_VERSION })]).runs
+        expect(read.countedCost).toEqual(SONNET_COST)
+        expect(read.readCost).toEqual(SONNET_COST)
+        expect(read.estimates).toEqual([ESTIMATE])
+        // What the line recorded is what it says: no cost, since nothing priced the version when it ran
+        expect(read.recordedCost).toBeNull()
+        expect(read.cost).toBeNull()
+      })
+
+      it('takes the family from the alias of the tier, not from the shape of the id', () => {
+        const odd = stop({ model: 'claude-nova-1' })
+        expect(reprice([odd]).runs[0].estimates).toEqual([{ model: 'claude-nova-1', pricedAs: 'claude-sonnet-5-6', family: 'sonnet' }])
+        // The project routes the tier to another family: the same line is priced as that one (4.00 and 20.00 per million)
+        const shared: RoutingOverrides = { tiers: { build: { 'claude-code': { model: 'opus', effort: 'xhigh' } } } }
+        const read = reprice([odd], { shared }).runs[0]
+        expect(read.estimates).toEqual([{ model: 'claude-nova-1', pricedAs: 'claude-opus-5-6', family: 'opus' }])
+        expect(read.countedCost).toEqual({ amount: '0.80000000', currency: 'USD' })
+      })
+
+      it('stays unpriced when its family is unknown to the table, as before: a Codex or a Kimi version, no family', () => {
+        for (const provider of ['codex', 'kimi'] as const) {
+          const [read] = reprice([stop({ provider, model: 'gpt-6.2-sol' })]).runs
+          expect({ provider, cost: read.countedCost, estimates: read.estimates }).toEqual({ provider, cost: null, estimates: [] })
+        }
+      })
+
+      it('is priced the same way for Codex where the table lists a family', () => {
+        const table: PriceTable = { 'gpt-6.1-sol': { ...getModelPriceCatalogue().models['claude-sonnet-5-5'], family: 'gpt', input: '1.00', output: '4.00' } }
+        const [read] = reprice([stop({ provider: 'codex', model: 'gpt-6.2-sol' })], { table }).runs
+        expect(read.estimates).toEqual([{ model: 'gpt-6.2-sol', pricedAs: 'gpt-6.1-sol', family: 'gpt' }])
+        // 100K x 1.00 + 20K x 4.00
+        expect(read.countedCost).toEqual({ amount: '0.18000000', currency: 'USD' })
+      })
+
+      it('never prices from the cache rates of one version and the input rate of another', () => {
+        const tokens = { input: 100_000, output: 20_000, cacheRead: 1_000_000, cacheWrite: 200_000 }
+        const [read] = reprice([stop({ model: NEW_VERSION, tokens })]).runs
+        // 5-6: 100K x 2.00 + 20K x 10.00 + 1M x 0.10 + 200K x 2.50 (the write rate derived from its own input rate)
+        expect(read.countedCost).toEqual({ amount: '1.00000000', currency: 'USD' })
+      })
+
+      it('is priced at the price the project declared for the exact version, which is no estimate', () => {
+        const prices = { [NEW_VERSION]: { input: '1.00', output: '1.00' } }
+        const read = reprice([stop({ model: NEW_VERSION })], { prices }).runs[0]
+        expect(read.estimates).toEqual([])
+        // 100K x 1.00 + 20K x 1.00
+        expect(read.countedCost).toEqual({ amount: '0.12000000', currency: 'USD' })
+      })
+
+      it('is priced at the real price once a later table lists it, with the line left as it was (AC-4)', async () => {
+        const models = getModelPriceCatalogue().models
+        const later: PriceTable = { ...models, [NEW_VERSION]: { ...models['claude-sonnet-5-6'], succeeds: 'claude-sonnet-5-6', input: '3.00', output: '15.00' } }
+        await appendRun(dir, stop({ model: NEW_VERSION }))
+        const before = await readFile(join(dir, 'delegations.jsonl'), 'utf8')
+        const estimated = (await readLedger(dir, {})).runs[0]
+        const real = (await readLedger(dir, { table: later })).runs[0]
+        expect(estimated).toMatchObject({ countedCost: SONNET_COST, estimates: [ESTIMATE] })
+        // 100K x 3.00 + 20K x 15.00
+        expect(real).toMatchObject({ countedCost: { amount: '0.60000000', currency: 'USD' }, estimates: [] })
+        expect(await readFile(join(dir, 'delegations.jsonl'), 'utf8')).toBe(before)
+        expect(JSON.parse(before.trim()).cost).toBeNull()
+      })
+
+      it('follows the table of the CLI that reads it: once a later version is listed, it is the reference of the versions above it', () => {
+        const models = getModelPriceCatalogue().models
+        const later: PriceTable = { ...models, 'claude-sonnet-5-7': { ...models['claude-sonnet-5-6'], succeeds: 'claude-sonnet-5-6', input: '3.00', output: '15.00' } }
+        const [read] = reprice([stop({ model: 'claude-sonnet-5-8' })], { table: later }).runs
+        expect(read.estimates).toEqual([{ model: 'claude-sonnet-5-8', pricedAs: 'claude-sonnet-5-7', family: 'sonnet' }])
+        expect(read.countedCost).toEqual({ amount: '0.60000000', currency: 'USD' })
+      })
+    })
+
+    describe('a version the table lists', () => {
+      it('is priced from its tokens at the price of today, whatever its line recorded, which is kept apart (the Sonnet 5.5 cache read, #1519)', () => {
+        const tokens = { input: 100_000, output: 20_000, cacheRead: 1_000_000, cacheWrite: 0 }
+        // The cache read was listed at 0.20 when this line was written: 0.20 + 0.20 + 0.20
+        const [read] = reprice([priced(stop({ model: 'claude-sonnet-5-5', tokens }), '0.60000000')]).runs
+        expect(read.recordedCost).toEqual({ amount: '0.60000000', currency: 'USD' })
+        expect(read.cost).toEqual({ amount: '0.60000000', currency: 'USD' })
+        // 0.20 + 0.20 + 1M x 0.10
+        expect(read.countedCost).toEqual({ amount: '0.50000000', currency: 'USD' })
+        expect(read.estimates).toEqual([])
+      })
+
+      it('keeps the very amount of a line the table has not changed', () => {
+        const record = stop({ model: 'claude-opus-5-5' })
+        const [read] = reprice([record]).runs
+        expect(read.countedCost).toEqual(record.cost)
+        expect(read.recordedCost).toEqual(record.cost)
+      })
+    })
+
+    describe('what is never priced from a guess', () => {
+      it('leaves the cost a line recorded when nothing prices the version now, and never replaces it with an estimate', () => {
+        const [read] = reprice([priced(stop({ model: NEW_VERSION }), '0.77000000')]).runs
+        expect(read.countedCost).toEqual({ amount: '0.77000000', currency: 'USD' })
+        expect(read.estimates).toEqual([])
+      })
+
+      it.each([
+        ['a family alias', { model: 'sonnet' }],
+        ['a version the host did not report', { model: NEW_VERSION, evidenceRefs: [VERSION_UNKNOWN_REF] }],
+        ['a raw cloud identifier, as old lines stored it', { model: 'global.anthropic.claude-sonnet-5-7-v1:0' }],
+        ['no model', { model: null }]
+      ])('does not price a run with %s', (_, overrides) => {
+        const read = reprice([stop(overrides)]).runs[0]
+        expect({ cost: read.countedCost, estimates: read.estimates }).toEqual({ cost: null, estimates: [] })
+      })
+
+      it('does not price a run whose tokens are not known to be complete', () => {
+        expect(reprice([stop({ model: NEW_VERSION, tokens: null })]).runs[0].countedCost).toBeNull()
+        expect(reprice([stop({ model: NEW_VERSION, durationMs: null })]).runs[0].countedCost).toBeNull()
+      })
+
+      it('does not price a version whose price has a long-prompt rate from totals, an estimate included', () => {
+        for (const model of ['claude-haiku-5-5', 'claude-haiku-5-6']) {
+          const read = reprice([stop({ tier: 'edit', model })]).runs[0]
+          expect({ model, cost: read.countedCost, estimates: read.estimates }).toEqual({ model, cost: null, estimates: [] })
+        }
+      })
+    })
+
+    describe('an agent resumed over several stops', () => {
+      const next = (continues: string, overrides: Partial<RunInput> = {}) =>
+        buildRunRecord(
+          run({
+            eventKey: `claude-code:${AGENT}:250`,
+            agentId: AGENT,
+            segment: { from: 100, to: 250 },
+            continues,
+            at: at(30),
+            tokens: { input: 200_000, output: 10_000, cacheRead: 0, cacheWrite: 0 },
+            ...overrides
+          })
+        )
+
+      it('sums the stops on the last one, and is an estimate when one of them is', () => {
+        const one = stop({ model: 'claude-sonnet-5-5' })
+        const [, last] = reprice([one, next(one.id, { model: NEW_VERSION })]).runs
+        // 0.40 for the first stop, 200K x 2.00 + 10K x 10.00 = 0.50 for the second
+        expect(last.countedCost).toEqual({ amount: '0.90000000', currency: 'USD' })
+        expect(last.estimates).toEqual([ESTIMATE])
+      })
+
+      it('cannot price the chain when one stop cannot be priced, as before', () => {
+        const one = stop({ model: 'claude-sonnet-5-5' })
+        expect(reprice([one, next(one.id, { model: 'sonnet' })]).runs[1].countedCost).toBeNull()
+      })
+
+      it('keeps the cost the lines recorded, summed, apart', () => {
+        const one = stop({ model: 'claude-sonnet-5-5' })
+        const [, last] = reprice([one, next(one.id, { model: NEW_VERSION })]).runs
+        expect(last.recordedCost).toBeNull()
+        const both = reprice([one, next(one.id)]).runs[1]
+        expect(both.recordedCost).toEqual(both.countedCost)
+      })
+    })
+
+    it('returns a copy and leaves the state it was given as the fold made it', () => {
+      const state = foldLedger([stop({ model: NEW_VERSION })])
+      const read = repriceLedger(state)
+      expect(read.runs[0]).not.toBe(state.runs[0])
+      expect(state.runs[0]).toMatchObject({ countedCost: null, estimates: [] })
+      expect(read.runs[0]).toMatchObject({ countedCost: SONNET_COST })
+    })
+
+    it('reads the costs as the lines recorded them when no price is asked for: the fold alone is the older reading', async () => {
+      await appendRun(dir, stop({ model: NEW_VERSION }))
+      expect((await readLedger(dir)).runs[0]).toMatchObject({ countedCost: null, estimates: [] })
     })
   })
 
