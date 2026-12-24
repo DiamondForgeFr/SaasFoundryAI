@@ -3,8 +3,9 @@ import type { CiConfigIssue } from './config-issue'
 import { CI_KIND_LABELS, CI_KINDS } from './kinds'
 import { FORK_PR_LABEL, type CiPlacementReading, type PlacedKind, type PlacementChange } from './placement'
 import type { LocalPlatform } from './constraints'
+import { prReadyGateSummary, type PrReadyGate } from './pr-ready-gate'
 import type { RepositoryFacts } from './repo-context'
-import { CI_DAYS, CI_RESOURCE_GITHUB, CI_RESOURCE_LOCAL, type CiResourcesReading } from './resources'
+import { CI_DAYS, CI_MACHINE_VIA_DEFAULT, CI_RESOURCE_GITHUB, CI_RESOURCE_LOCAL, CI_WHEN_BUSY_DEFAULT, type CiResourcesReading } from './resources'
 
 /**
  * What `sf ci placement`, `sf ci resources list` and the preview of `sf ci policy set` print, as text and as JSON. The text and the JSON of
@@ -149,9 +150,13 @@ const placedKindJson = (placed: PlacedKind, allowed: readonly string[]) => ({ ..
  * of version 1 reads (the shell gate of the harness takes `kinds[].resource` and the issues, one jq field at a time), and nothing that was there changes
  * meaning or type, which is what version 1 allows (`placementVersion` stays 1). The journal of an executor is never read to build it: a job that an executor
  * rescheduled does not move a kind, and `sf ci events` is where such a job is told.
+ *
+ * #1425 adds `gate`, the gate of the pull-request-ready check the command resolved, with its one-line `summary` (the one the text prints beside that kind), so that who reads
+ * derives nothing. A caller with no gate to give adds nothing, and no reader of version 1 takes the field.
  */
-export function placementJson(reading: CiPlacementReading, facts?: RepositoryFacts): Record<string, unknown> {
+export function placementJson(reading: CiPlacementReading, facts?: RepositoryFacts, gate?: PrReadyGate): Record<string, unknown> {
   return {
+    ...(gate === undefined ? {} : { gate: { ...gate, summary: prReadyGateSummary(gate) } }),
     placementVersion: PLACEMENT_VERSION,
     source: reading.source,
     policy: reading.policy,
@@ -169,9 +174,19 @@ function resourcesJson(resources: CiResourcesReading): Record<string, unknown> {
   return { github: resources.github, local: {}, machines: resources.machines }
 }
 
+/**
+ * What an interface needs to show a machine without knowing the defaults (#1425): how it is driven, what it does when busy (`null` for a self-hosted runner, which
+ * GitHub queues and no executor reschedules) and the line the text prints. `machines` stays what the manifest records.
+ */
+const machineViews = (resources: CiResourcesReading) =>
+  resources.machines.map((machine) => {
+    const via = machine.via ?? CI_MACHINE_VIA_DEFAULT
+    return { label: machine.label, via, whenBusy: via === 'runner' ? null : (machine.commitment?.whenBusy ?? CI_WHEN_BUSY_DEFAULT), summary: machineText(machine) }
+  })
+
 /** The versioned JSON of `sf ci resources list`. */
 export function resourcesJsonView(resources: CiResourcesReading): Record<string, unknown> {
-  return { resourcesVersion: RESOURCES_VERSION, source: resources.source, ...resourcesJson(resources), issues: resources.issues }
+  return { resourcesVersion: RESOURCES_VERSION, source: resources.source, ...resourcesJson(resources), machineViews: machineViews(resources), issues: resources.issues }
 }
 
 /** The text of `sf ci resources list`, as lines. */

@@ -9,6 +9,7 @@ import { recordQueueLimit } from '../harness/agent-support'
 import { renderCiRulesDocuments } from '../harness/ci-rules'
 import { resolveGitRoot } from '../harness/git-agent-scope'
 import { eventsCommand as runEvents, type EventsOptions } from '../ci/events'
+import { detectExecutor, executorLines } from '../ci/executor'
 import { definitionsStatus, generateCiDefinitions, type GenerateOptions } from '../ci/generate'
 import { runMachineAnalysis, type MachineAnalyzeOptions } from '../ci/machine/analyze-run'
 import { runMachineCommit, type MachineCommitOptions } from '../ci/machine/commit'
@@ -30,7 +31,7 @@ import { usageReportCommand, type UsageReportOptions } from '../ci/usage-run'
  * `sf ci`: the CI commands of the project. `sf ci queue` (#1330) keeps the full test runs of delegated agents within the limit
  * of the clone (`modules.harness.tests.maxConcurrentFullRuns`, default 1). `sf ci placement`, `sf ci policy set` and `sf ci resources list`
  * (#1415) say where each kind of work runs (`ci` of `.saasfoundry.json`), and change it only on the developer's validation. `sf ci generate`
- * (#1419) writes the GitHub workflow that the placement gives. This file is a thin registry: the logic lives in `src/ci/` (`queue.ts` and
+ * (#1419) writes the GitHub workflow that the placement gives. `sf ci executor` (#1425) says whether an executor with an interface is present. This file is a thin registry: the logic lives in `src/ci/` (`queue.ts` and
  * `queue-limit.ts`; `placement.ts`, `resources.ts`, `policy-set.ts`; `generate.ts`, `definitions.ts`, `workflow-plan.ts`, `workflow-render.ts`).
  *
  * Exit codes (.claude/docs/exit-codes.md): the child's code passes through `queue run`; `75` when no slot came in time or was free
@@ -185,11 +186,12 @@ export async function placementCommand(options: { json?: boolean } = {}): Promis
   // the hard constraints read the visibility of the repository from GitHub and the platform of this computer; neither is ever an error (#1416)
   const facts = await readRepositoryFacts({ cwd: root })
   const reading = readCiPlacement(manifest, { context: contextOf(facts) })
+  const gate = resolvePrReadyGate(root, manifest, reading)
   if (options.json) {
-    console.log(JSON.stringify(placementJson(reading, facts), null, 2))
+    console.log(JSON.stringify(placementJson(reading, facts, gate), null, 2))
     return
   }
-  console.log(placementLines(reading, prReadyGateSummary(resolvePrReadyGate(root, manifest, reading)), facts).join('\n'))
+  console.log(placementLines(reading, prReadyGateSummary(gate), facts).join('\n'))
   if (reading.issues.length > 0) console.log(chalk.yellow(issueLines(reading.issues).join('\n')))
 }
 
@@ -239,6 +241,12 @@ export async function generateCommand(options: GenerateOptions = {}): Promise<vo
 /** `sf ci report [--month [YYYY-MM]] [--json]`: the hours each machine ran in a month, and what an executor measured (#1424). Reads only. */
 export async function reportCommand(options: UsageReportOptions = {}): Promise<void> {
   await usageReportCommand(await checkoutRoot(), options)
+}
+
+/** `sf ci executor [--json]`: whether an executor with an interface is present (#1425). Nothing in the CI depends on it, and it changes nothing. */
+export async function executorCommand(options: { json?: boolean } = {}): Promise<void> {
+  const presence = await detectExecutor({ root: await checkoutRoot() })
+  console.log(options.json ? JSON.stringify(presence, null, 2) : executorLines(presence).join('\n'))
 }
 
 /**
@@ -471,6 +479,10 @@ export function registerCiCommands(ci: Command): Command {
     .option('--limit <n>', 'the most recent events shown, a whole number from 1 to 500 (default 20)')
     .option('--json', 'Output the versioned events')
     .action((options: EventsOptions) => runCiCli('sf ci events', () => eventsCommand(options)))
+  ci.command('executor')
+    .description('Say whether an executor with an interface (MoltenTerm) is present, so that a session can point to it. Nothing in the CI depends on it')
+    .option('--json', 'Output the versioned answer')
+    .action((options: { json?: boolean }) => runCiCli('sf ci executor', () => executorCommand(options)))
   const queue = ci.command('queue').description('Keep the full test runs of delegated agents within the limit of the clone (#1330)')
   queue
     .command('run')

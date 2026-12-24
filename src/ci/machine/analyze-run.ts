@@ -130,23 +130,24 @@ type Reported = Extract<AnalysisOutcome, { report: AnalysisReport }>
 /**
  * What to do next, as a step that works: `commit --from-analysis` records the proposal of this analysis, so it is offered only when there is one that
  * the commit accepts. A machine that looks like shared hosting has none (the terms of its host decide first), and an interrupted run has one that the
- * commit refuses (it rests on part of the readings).
+ * commit refuses (it rests on part of the readings). The text ends on this sentence and `--json` carries it as `nextStep` (#1425): one source for both.
  */
-function nextStepLines(label: string, { report, status }: Reported): string[] {
-  const kept = 'The SSH alias and a summary of this analysis are kept in the Git directory of this clone, outside version control.'
+function nextStep(label: string, { report, status }: Reported): string {
   const own = `sf ci machine commit ${label} --platform ${report.platform} --max-cores <n> --max-memory-gb <n> --max-disk-gb <n>`
   if (report.proposal === null) {
-    return [
-      '',
-      kept,
-      `No commitment is proposed for ${label}: the terms of its host decide first, and only you can read them. Once they allow CI jobs, record it with your own values: ${own} --terms-allow-ci (it shows the change first, and writes only what you validate).`
-    ]
+    return `No commitment is proposed for ${label}: the terms of its host decide first, and only you can read them. Once they allow CI jobs, record it with your own values: ${own} --terms-allow-ci (it shows the change first, and writes only what you validate).`
   }
   if (status === 'interrupted') {
-    return ['', kept, `This run ended early, so sf ci machine commit does not take its proposal. Run the analysis again (sf ci machine analyze ${label}), or give the values yourself: ${own}.`]
+    return `This run ended early, so sf ci machine commit does not take its proposal. Run the analysis again (sf ci machine analyze ${label}), or give the values yourself: ${own}.`
   }
-  return ['', kept, `To record a commitment for ${label}: sf ci machine commit ${label} --from-analysis (it shows the change first, and writes only what you validate).`]
+  return `To record a commitment for ${label}: sf ci machine commit ${label} --from-analysis (it shows the change first, and writes only what you validate).`
 }
+
+const nextStepLines = (label: string, reported: Reported): string[] => [
+  '',
+  'The SSH alias and a summary of this analysis are kept in the Git directory of this clone, outside version control.',
+  nextStep(label, reported)
+]
 
 /**
  * Analyse a machine once the developer consented, and keep what the clone keeps. Returns what happened; a refusal or a failure is a `CiPlacementError`
@@ -237,7 +238,8 @@ export async function runMachineAnalysis(params: { root: string; label: string; 
   }
 
   if (options.json) {
-    show(JSON.stringify({ ...analysisJson(reported), label, kept: keptError === undefined ? ['ssh', 'analysis'] : [] }, null, 2))
+    const next = keptError === undefined ? nextStep(label, reported) : null
+    show(JSON.stringify({ ...analysisJson(reported), label, kept: keptError === undefined ? ['ssh', 'analysis'] : [], nextStep: next }, null, 2))
   } else {
     show(analysisLines(reported).join('\n'))
     if (keptError === undefined) show(nextStepLines(label, reported).join('\n'))
