@@ -26,6 +26,7 @@ export type GuardHost = HookProvider
 
 export type GuardRule =
   | 'bypass-variable'
+  | 'routing-marker'
   | 'skip-local-ci'
   | 'nature-label'
   | 'delegation-consent'
@@ -295,13 +296,20 @@ const ASSIGNING = new Set(['export', 'declare', 'typeset', 'local', 'readonly'])
  * arguments know all three, and a script missing here is a way past them.
  */
 const SCRIPTS = new Set(['workflow-cli.sh', 'github-projects-cli.sh', 'github-pr-cli.sh'])
-const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/
-const BYPASS_ASSIGNMENT = /^SF_WORKFLOW_BYPASS_([A-Za-z0-9_]*)=/
+/** `NAME=value`, and `NAME+=value`, which a shell takes for an assignment as well (it sets the variable when it was not set). */
+const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*\+?=/
+const BYPASS_ASSIGNMENT = /^SF_WORKFLOW_BYPASS_([A-Za-z0-9_]*)\+?=/
 /** The reason recorded next to a bypass switches nothing off. */
 const isBypassAssignment = (word: string): boolean => {
   const match = BYPASS_ASSIGNMENT.exec(word)
   return match !== null && match[1] !== 'REASON'
 }
+/**
+ * The marker by which `workflow-cli.sh` tells the board adapter that a ticket creation went through the rules of ticket creation (#1543). The adapter
+ * creates nothing without it, so setting it by hand is the way past those rules: rule 8 first, which asks the developer's `--bypass-srs`.
+ */
+const ROUTING_MARKER = 'SF_WORKFLOW_ROUTED'
+const ROUTING_ASSIGNMENT = new RegExp(`^${ROUTING_MARKER}\\+?=`)
 const WORKTREE_PATH = /(^|\/)\.(claude|codex)\/worktrees\//
 
 const basename = (word: string | undefined): string => (word === undefined ? '' : word.slice(word.lastIndexOf('/') + 1))
@@ -519,13 +527,27 @@ interface Finding {
   queued?: string
 }
 
-/** R1: a `SF_WORKFLOW_BYPASS_<X>=…` assignment in front of a command, in `export`/`declare`/`env`, or on its own. */
-function bypassVariable(command: SimpleCommand): Finding | undefined {
+/** The words of a command that assign a variable: the ones in front of it, and the arguments of `export`/`declare` and of a wrapper such as `env`. */
+function assignmentWords(command: SimpleCommand): string[] {
   const { assignments, rest } = splitPrefix(command.words)
   const program = basename(rest[0])
-  const candidates = ASSIGNING.has(program) || WRAPPERS.has(program) ? [...assignments, ...rest.slice(1)] : assignments
-  const word = candidates.find(isBypassAssignment)
-  return word === undefined ? undefined : { rule: 'bypass-variable', detail: word.slice(0, word.indexOf('=')) }
+  return ASSIGNING.has(program) || WRAPPERS.has(program) ? [...assignments, ...rest.slice(1)] : assignments
+}
+
+/** R1: a `SF_WORKFLOW_BYPASS_<X>=…` assignment in front of a command, in `export`/`declare`/`env`, or on its own. */
+function bypassVariable(command: SimpleCommand): Finding | undefined {
+  const word = assignmentWords(command).find(isBypassAssignment)
+  return word === undefined ? undefined : { rule: 'bypass-variable', detail: word.slice(0, word.indexOf('=')).replace(/\+$/, '') }
+}
+
+/**
+ * R10: a `SF_WORKFLOW_ROUTED=…` assignment, in every place R1 reads: in front of a command, in `export`/`declare`/`env`, in a script handed to a
+ * shell, in a command a wrapper or the queue runs. Whoever sets it calls the board adapter as `workflow-cli.sh` does, after the rules of ticket
+ * creation: the same call, without them. It is not an escape hatch (nobody may apply it), so it is refused to the developer's own session as well as
+ * to a delegated agent, and the reason points to the entry point.
+ */
+function routingMarker(command: SimpleCommand): Finding | undefined {
+  return assignmentWords(command).some((word) => ROUTING_ASSIGNMENT.test(word)) ? { rule: 'routing-marker', detail: ROUTING_MARKER } : undefined
 }
 
 /** R2: `--skip-local-ci` given to one of the workflow scripts. */
@@ -880,7 +902,7 @@ function lineWrite(command: SimpleCommand): Finding | undefined {
   return undefined
 }
 
-const EVERYWHERE = [bypassVariable, skipLocalCi, natureLabel]
+const EVERYWHERE = [bypassVariable, routingMarker, skipLocalCi, natureLabel]
 const DELEGATED_ONLY = [delegationConsent, securityChoice, ciPolicy, ciGenerate, ciMachine, queueLimit, unqueuedFullRun, readyPr, mergePr, natureAtCreation, lineWrite]
 
 /** Whether a path lies in a worktree an agent was given: `.claude/worktrees/…` or `.codex/worktrees/…`. */
@@ -917,6 +939,8 @@ function reasonFor(finding: Finding, host: GuardHost): string {
   switch (finding.rule) {
     case 'bypass-variable':
       return `${HEAD} this command sets ${finding.detail ?? 'SF_WORKFLOW_BYPASS_*'}, which switches a workflow guard off. ${hatch} If this is text (a commit message, a comment body), pass it through a file (git commit -F, --body-file) instead of writing it in the command.`
+    case 'routing-marker':
+      return `${HEAD} this command sets ${finding.detail ?? ROUTING_MARKER}, the marker by which ${getSkillDirectory(host)}/sf-workflow/workflow-cli.sh tells the board script that a ticket creation passed the rules of ticket creation (rule 8, the SRS ticket gate, what a ticket cannot be, the milestone of a child). Setting it by hand calls the board script as if those rules had run: they are the workflow's and nobody sets the marker. Create the ticket through ${getSkillDirectory(host)}/sf-workflow/workflow-cli.sh create-ticket | create-subtask | create-epic, without it. If a rule refuses the ticket, that refusal stands: report it to the developer, whose decision it is. If this is text (a commit message, a comment body), pass it through a file (git commit -F, --body-file) instead of writing it in the command.`
     case 'skip-local-ci':
       return `${HEAD} this command passes --skip-local-ci, which skips the local CI gate. ${hatch} Run the project's local CI on the pull request head instead, through the queue (\`sf ci queue run --ticket <n> -- molten ci run <branch>\`, or \`sf ci queue run --ticket <n> -- npm test\` and \`sf ci queue run --ticket <n> -- npm run test:pre-push\`): a delegated agent never starts a full test run outside it.`
     case 'nature-label':
@@ -1382,7 +1406,8 @@ function shellShapeDecision(call: ToolCall, mode: 'refuse' | 'warn'): GuardDecis
  * Whether a tool call is one the guard refuses. `undefined` is "no objection": the host's normal permission flow
  * goes on, the guard never allows anything on its own.
  *
- * Rules 1 to 3 (a bypass variable, `--skip-local-ci`, a nature label) hold everywhere. Rules 4 to 7 (the delegation
+ * Rules 1 to 3 (a bypass variable, `--skip-local-ci`, a nature label) hold everywhere, and so does the routing marker of a ticket
+ * creation (#1543, `routingMarker`), which is read in the same places as the bypass variable. Rules 4 to 7 (the delegation
  * consent, `ready-pr`, a merge, a nature at creation) hold only for a delegated agent: a call that carries an
  * `agentId`, or that runs in a worktree of `.claude/worktrees/` or `.codex/worktrees/`, by its working directory or
  * by a `cd`/`git -C` in the command. From the primary checkout, the session and the developer run them. The same holds for the

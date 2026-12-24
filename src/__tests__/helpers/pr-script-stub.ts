@@ -50,8 +50,9 @@ export function installWorkflowWithPrStub(
   const prScript = path.join(skillDir, 'github-pr-cli.sh')
   copyFileSync(REAL_WORKFLOW_CLI, cli)
   chmodSync(cli, 0o755)
-  // What the workflow script reads from its own directory (the status documents, the guides it prints, the scripts it runs): the real ones
-  for (const name of ['statuses', 'scripts', 'SKILL.md', 'escape-hatches.md']) {
+  // What the workflow script reads from its own directory (the status documents, the guides it prints, the scripts it runs, the rules of
+  // ticket creation it applies, #1543): the real ones
+  for (const name of ['statuses', 'scripts', 'SKILL.md', 'escape-hatches.md', 'ticket-rules.sh']) {
     cpSync(path.join(path.dirname(REAL_WORKFLOW_CLI), name), path.join(skillDir, name), { recursive: true })
   }
   writeFileSync(prScript, `#!/bin/bash\nprintf '%s\\n' "$*" >> '${logPath}'\n${body}\n`)

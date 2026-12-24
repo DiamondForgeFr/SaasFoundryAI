@@ -1054,12 +1054,16 @@ dans la session principale comme dans un agent délégué :
 
 - une affectation `SF_WORKFLOW_BYPASS_<X>=…` devant une commande, dans `export`, `env`, `bash -c` ou `eval` (la variable de raison seule n’est pas refusée) ;
 - `--skip-local-ci` passé à `workflow-cli.sh`, à `github-pr-cli.sh` (le script de l’hébergeur de code, par où passent les commandes de pull request) ou à `github-projects-cli.sh` ;
-- `nature:internal` ou `nature:bundled-pr` posé sur un ticket avec `gh issue edit` ou `gh api`.
+- `nature:internal` ou `nature:bundled-pr` posé sur un ticket avec `gh issue edit` ou `gh api` ;
+- une affectation `SF_WORKFLOW_ROUTED=…`, aux mêmes endroits qu’une variable de contournement : `workflow-cli.sh create-ticket | create-subtask | create-epic` applique les règles de création (dont la
+  règle 8) puis remet au script du board cette seule variable pour ce seul appel, afin que le script du board refuse une création qui n’est pas passée par elles. Ce n’est ni un secret ni une frontière
+  de sécurité ; personne d’autre ne la pose.
 
 Pour un **agent délégué** seulement (un identifiant d’agent dans l’événement, ou un répertoire de travail sous `.claude/worktrees/` ou `.codex/worktrees/`), il refuse aussi
 `sf agents delegation allow|decline|clear`, `ready-pr` (appelé par `workflow-cli.sh`, par `github-pr-cli.sh` ou par le raccourci de `github-projects-cli.sh`) et `gh pr ready`, `gh pr merge`, et
-`create-ticket … --nature internal`. Les mêmes appels depuis le checkout principal sont permis. Les scripts ajoutent une seconde barrière qui ne dépend pas du hook : `update-status`, `create-pr`,
-`ready-pr`, `draft-pr` et `local-ci-gate` refusent eux-mêmes une échappatoire, `--skip-local-ci` et `ready-pr` quand ils s’exécutent dans un worktree délégué, chacun des trois scripts pour son compte.
+`create-ticket … --nature internal` (par `workflow-cli.sh` ou par `github-projects-cli.sh`). Les mêmes appels depuis le checkout principal sont permis. Les scripts ajoutent une seconde barrière qui ne
+dépend pas du hook : `update-status`, `create-pr`, `ready-pr`, `draft-pr` et `local-ci-gate` refusent eux-mêmes une échappatoire, `--skip-local-ci` et `ready-pr` quand ils s’exécutent dans un worktree
+délégué, chacun des trois scripts pour son compte.
 
 Vous appliquez une échappatoire depuis le checkout principal, de l’une de ces deux façons :
 

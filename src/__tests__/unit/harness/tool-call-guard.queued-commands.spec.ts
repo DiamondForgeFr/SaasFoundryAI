@@ -46,6 +46,9 @@ const HIDDEN: [string, string, GuardRule][] = [
   ['a bypass variable', 'env SF_WORKFLOW_BYPASS_NATURE_GUARD=1 true', 'bypass-variable'],
   ['a bypass variable in front of a command', 'SF_WORKFLOW_BYPASS_PR_MERGED_GUARD=1 git status', 'bypass-variable'],
   ['a nature at creation', '.claude/skills/sf-tool-github-projects/github-projects-cli.sh create-ticket task "T" --nature internal', 'nature-at-creation'],
+  // #1543 — the marker that says the rules of a ticket creation ran: set by hand, in front of the board script, it is the creation without them
+  ['the routing marker of a ticket creation', 'SF_WORKFLOW_ROUTED=create-ticket .claude/skills/sf-tool-github-projects/github-projects-cli.sh create-ticket task "T"', 'routing-marker'],
+  ['the routing marker behind env', 'env SF_WORKFLOW_ROUTED=create-epic .claude/skills/sf-tool-github-projects/github-projects-cli.sh create-epic "T"', 'routing-marker'],
   ['the delegation consent', 'node bin/sf.js agents delegation allow', 'delegation-consent'],
   ['a security choice', 'sf security scan keep', 'security-choice'],
   ['the CI placement', 'sf ci policy set fixed github --yes', 'ci-policy'],
@@ -118,7 +121,7 @@ describe('the guard and a command that sf ci queue run starts (#1471)', () => {
       expect(rule(call(command))).toBeUndefined()
     })
 
-    it.each(HIDDEN.filter(([, , expected]) => ['nature-label', 'skip-local-ci', 'bypass-variable'].includes(expected)))(
+    it.each(HIDDEN.filter(([, , expected]) => ['nature-label', 'skip-local-ci', 'bypass-variable', 'routing-marker'].includes(expected)))(
       'refuses %s from the primary checkout as well, queued or not: an escape hatch is the developer’s, whoever runs it',
       (_what, command, expected) => {
         expect(rule(call(`sf ci queue run --ticket 1471 -- ${command}`))).toBe(expected)

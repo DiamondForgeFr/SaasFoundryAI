@@ -123,6 +123,14 @@
       "source": "workflow-cli.srs-drafting.spec.ts, github-projects-cli.srs-ticket-gate.spec.ts, github-projects-cli.drafting-internal.spec.ts"
     },
     {
+      "id": "ticket-creation-rules",
+      "summary": "A ticket is created through workflow-cli.sh, which applies ticket-rules.sh (rule 8, what a ticket cannot be, a child's milestone) before the board adapter, which refuses a creation made without it",
+      "owner": "SKILL.md",
+      "tier": "reference",
+      "tokens": ["ticket-rules.sh", "create-epic \"<title>\"", "the board script refuses a creation made without it"],
+      "source": "workflow-cli.ticket-rules.spec.ts"
+    },
+    {
       "id": "draft-pr-lifecycle",
       "summary": "A draft pull request at the latest during AI Testing; Resolves and Part of lines; who leaves draft",
       "owner": "SKILL.md",

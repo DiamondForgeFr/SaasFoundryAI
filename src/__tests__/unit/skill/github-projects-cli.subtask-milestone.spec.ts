@@ -4,28 +4,34 @@ import { mkdir, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 
-const CLI = path.resolve(__dirname, '../../../../.claude/skills/sf-tool-github-projects/github-projects-cli.sh')
+import { installCreationScripts } from '../../helpers/creation-scripts'
+
 const BASH = '/bin/bash'
 
 interface Sandbox {
   dir: string
   env: NodeJS.ProcessEnv
   logPath: string
+  workflow: string
   cleanup: () => Promise<void>
 }
 
 /**
  * A `gh` that knows parent #42, creates child #999, links it, and holds one
  * milestone (v1.0.1, number 3). `--jq` runs through real jq. FAKE_PARENT is the
- * parent issue as `gh issue view` returns it; FAKE_PATCH_FAILS makes the
- * milestone PATCH fail.
+ * parent issue as `gh issue view` and `gh api repos/.../issues/42` return it;
+ * FAKE_PATCH_FAILS makes the milestone PATCH fail.
+ *
+ * #1543: the milestone of the parent is asked by the rules of the workflow skill (`milestone of 42`), so the creation goes
+ * through workflow-cli.sh and the parent is read through the REST issue.
  */
 async function sandbox(parent: unknown): Promise<Sandbox> {
   const dir = mkdtempSync(path.join(tmpdir(), 'sf-gh-subtask-ms-'))
   const binDir = path.join(dir, 'bin')
   await mkdir(binDir, { recursive: true })
   const logPath = path.join(dir, 'gh.log')
-  writeFileSync(path.join(dir, '.saasfoundry.json'), JSON.stringify({ workflow: { projectUrl: 'https://github.com/orgs/FakeOrg/projects/42' } }))
+  const { workflow } = installCreationScripts(dir)
+  writeFileSync(path.join(dir, '.saasfoundry.json'), JSON.stringify({ workflow: { tool: 'github-projects', projectUrl: 'https://github.com/orgs/FakeOrg/projects/42' } }))
 
   const shim = `#!/bin/bash
 printf '%s\\n' "$*" >> '${logPath}'
@@ -42,6 +48,7 @@ case "$1 $2" in
   "issue create") echo "https://github.com/FakeOrg/FakeRepo/issues/999" ;;
   "api graphql") echo '{"data":{"addSubIssue":{"issue":{"number":42,"title":"p"},"subIssue":{"number":999,"title":"c"}}}}' ;;
   "api repos/FakeOrg/FakeRepo/milestones?state=all&per_page=100") out '[{"number":3,"title":"v1.0.1"}]' ;;
+  "api repos/FakeOrg/FakeRepo/issues/42") out "\${FAKE_PARENT}" ;;
   "api repos/FakeOrg/FakeRepo/issues/999")
     [ -n "\${FAKE_PATCH_FAILS:-}" ] && exit 1
     out '{"number":999,"milestone":{"number":3}}' ;;
@@ -51,12 +58,12 @@ esac
   writeFileSync(path.join(binDir, 'gh'), shim)
   chmodSync(path.join(binDir, 'gh'), 0o755)
   const env = { ...process.env, PATH: `${binDir}:${process.env.PATH}`, PWD: dir, FAKE_PARENT: JSON.stringify(parent) }
-  return { dir, env, logPath, cleanup: () => rm(dir, { recursive: true, force: true }) }
+  return { dir, env, logPath, workflow, cleanup: () => rm(dir, { recursive: true, force: true }) }
 }
 
 async function run(box: Sandbox, args: string[]): Promise<{ stdout: string; stderr: string; code: number }> {
   return new Promise((resolve) => {
-    execFile(BASH, [CLI, 'create-subtask', '42', 'Child', ...args], { cwd: box.dir, env: box.env }, (error, stdout, stderr) => {
+    execFile(BASH, [box.workflow, 'create-subtask', '42', 'Child', ...args], { cwd: box.dir, env: box.env }, (error, stdout, stderr) => {
       resolve({ stdout, stderr, code: error ? Number(error.code) || 1 : 0 })
     })
   })

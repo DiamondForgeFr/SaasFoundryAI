@@ -5,25 +5,29 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
 
+import { installCreationScripts } from '../../helpers/creation-scripts'
+
 const execFileP = promisify(execFile)
 
-const CLI = path.resolve(__dirname, '../../../../.claude/skills/sf-tool-github-projects/github-projects-cli.sh')
 const BASH = '/bin/bash'
 
 // Sandbox focused on the Rule 8 guard : write a manifest with or without
 // tools.srs.backend, then invoke create-subtask through a gh shim that
 // short-circuits to success — so any code path that reaches the issue
 // creation would succeed, letting us assert only on the guard outcome.
-async function buildSandbox(manifest: object): Promise<{
+// #1543: the guard is the workflow's, so the creation goes through workflow-cli.sh.
+async function buildSandbox(manifest: { workflow?: object; tools?: object }): Promise<{
   dir: string
   env: NodeJS.ProcessEnv
+  workflow: string
   cleanup: () => Promise<void>
 }> {
   const dir = mkdtempSync(path.join(tmpdir(), 'sf-gh-bypass-srs-'))
   const binDir = path.join(dir, 'bin')
   await mkdir(binDir, { recursive: true })
+  const { workflow } = installCreationScripts(dir)
 
-  await writeFile(path.join(dir, '.saasfoundry.json'), JSON.stringify(manifest))
+  await writeFile(path.join(dir, '.saasfoundry.json'), JSON.stringify({ ...manifest, workflow: { tool: 'github-projects', ...manifest.workflow } }))
 
   // Minimal gh shim — the guard runs before any gh call, but we still need
   // the create-subtask happy path to succeed when the guard is disarmed.
@@ -44,7 +48,13 @@ case "$1" in
     esac
     ;;
   api)
-    echo '{"data":{"addSubIssue":{"issue":{"number":42,"title":"p"},"subIssue":{"number":999,"title":"c"}}}}'
+    case "$2" in
+      repos/*) echo "" ;;
+      *) echo '{"data":{"addSubIssue":{"issue":{"number":42,"title":"p"},"subIssue":{"number":999,"title":"c"}}}}' ;;
+    esac
+    ;;
+  repo)
+    echo "FakeOrg/FakeRepo"
     ;;
   *)
     echo '{}'
@@ -61,12 +71,12 @@ esac
     PWD: dir
   }
 
-  return { dir, env, cleanup: () => rm(dir, { recursive: true, force: true }) }
+  return { dir, env, workflow, cleanup: () => rm(dir, { recursive: true, force: true }) }
 }
 
-async function runCli(args: string[], sandbox: { dir: string; env: NodeJS.ProcessEnv }): Promise<{ stdout: string; stderr: string; code: number }> {
+async function runCli(args: string[], sandbox: { dir: string; env: NodeJS.ProcessEnv; workflow: string }): Promise<{ stdout: string; stderr: string; code: number }> {
   try {
-    const { stdout, stderr } = await execFileP(BASH, [CLI, ...args], { cwd: sandbox.dir, env: sandbox.env })
+    const { stdout, stderr } = await execFileP(BASH, [sandbox.workflow, ...args], { cwd: sandbox.dir, env: sandbox.env })
     return { stdout, stderr, code: 0 }
   } catch (err) {
     const e = err as NodeJS.ErrnoException & { stdout?: string; stderr?: string; code?: number }
@@ -74,7 +84,7 @@ async function runCli(args: string[], sandbox: { dir: string; env: NodeJS.Proces
   }
 }
 
-describe('sf-tool-github-projects — create-subtask Rule 8 guard', () => {
+describe('workflow-cli.sh — create-subtask Rule 8 guard (#1543)', () => {
   describe('SRS-enabled project (tools.srs.backend is set)', () => {
     let sandbox: Awaited<ReturnType<typeof buildSandbox>>
 

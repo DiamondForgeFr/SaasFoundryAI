@@ -33,7 +33,9 @@ Toutes les interactions passent par `.claude/skills/sf-tool-github-projects/gith
 
 | Commande                                                  | Rôle                                                                                  |
 | --------------------------------------------------------- | ------------------------------------------------------------------------------------- |
+| `create-ticket <type> <titre> [corps]`                    | Créer un ticket de premier niveau dans Backlog, typé et étiqueté en complexité        |
 | `create-subtask <parent> <titre> [corps]`                 | Créer une sous-issue et établir sa relation native avec le parent                     |
+| `create-epic <titre> [corps]`                             | Créer un Epic dans Backlog                                                            |
 | `status <ticket>`                                         | Lire le statut Projects V2                                                            |
 | `update-status <ticket> <statut>`                         | Modifier le statut selon les options du tableau                                       |
 | `set-complexity <ticket> <niveau>`                        | Remplacer le label de complexité                                                      |
@@ -51,6 +53,19 @@ Toutes les interactions passent par `.claude/skills/sf-tool-github-projects/gith
 | `list-incomplete-children <ticket>`                       | Lister les enfants qui ne sont pas `Done`                                             |
 
 Les noms de statut sont résolus à partir du tableau et du manifeste ; ils ne doivent pas être codés en dur dans l'orchestration.
+
+### Un ticket se crée par le workflow, pas par le board
+
+On crée un ticket avec `.claude/skills/sf-workflow/workflow-cli.sh create-ticket | create-subtask | create-epic`, quel que soit l'outil de tickets (#1543). Avant de router vers l'adaptateur,
+`workflow-cli.sh` applique les règles de création, qui vivent dans `ticket-rules.sh` à côté de lui et sont les mêmes pour tous les boards : la règle 8 (avec `tools.srs.backend` renseigné, un ticket
+d'un type non exempté vient d'une page SRS rédigée, ou porte `--bypass-srs <raison>` ; les types exemptés sont `tools.srs.ticketGate.exempt`), ce qu'un ticket ne peut pas être (`--drafting`,
+`--internal` et une nature sont confrontés entre eux) et la milestone qu'un enfant hérite de son parent. L'adaptateur écrit ensuite le board et rien d'autre : il ne lit pas le SRS, donc un board autre
+que GitHub Projects reçoit les mêmes règles sans les recopier.
+
+`github-projects-cli.sh create-ticket | create-subtask | create-epic`, lancé directement, ne crée rien : il sort en code `2` et affiche la commande `workflow-cli.sh` à lancer. L'environnement que
+`workflow-cli.sh` pose pour cet appel (`SF_WORKFLOW_ROUTED`) n'est pas un secret ni une frontière de sécurité ; il dit à un script que les règles ont tourné, et le hook de garde refuse un agent qui le
+pose, comme une variable de contournement. Un `workflow-cli.sh` ou un `ticket-rules.sh` illisible, ou un manifeste que les règles ne savent pas lire, sort en code `2` et ne crée rien : un garde-fou
+qui ne peut pas lire son entrée n'est jamais ignoré. La fermeture d'un ticket (`update-status … Done`) et sa réouverture sur tout autre statut restent dans l'adaptateur.
 
 Les quatre commandes de pull request de ce tableau (`create-pr`, `draft-pr`, `ready-pr` et `local-ci-gate`) sont celles de l'hébergeur du code, pas du board : elles passent par `github-pr-cli.sh`, et
 `github-projects-cli.sh` ne fait que lui transmettre l'appel. Voir plus bas la section « Commandes de pull request : l'hébergeur du code, pas le board ».
@@ -464,8 +479,8 @@ CI, de revue et de fusion restent actives.
 
 ## Sous-issues natives
 
-`create-subtask` crée l'issue puis établit la relation native `addSubIssue`. Cette relation est indispensable au roll-up des Epics et au blocage de `Done`. Un préfixe de titre, une mention dans le
-corps ou une case Markdown ne la remplace pas.
+`create-subtask` (par `workflow-cli.sh`) crée l'issue puis établit la relation native `addSubIssue`. Cette relation est indispensable au roll-up des Epics et au blocage de `Done`. Un préfixe de titre,
+une mention dans le corps ou une case Markdown ne la remplace pas.
 
 `list-incomplete-children` parcourt cette relation et vérifie le statut Projects V2 de chaque enfant ; l'état ouvert/fermé de l'issue ne suffit pas.
 

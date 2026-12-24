@@ -10,6 +10,7 @@ import { hashFileContent } from '../../../utils'
 import { SRS_INTENT_HOOK_COMMAND } from '../../../utils/claude-settings'
 import { version as cliVersion } from '../../../../package.json'
 import { spawnSync } from '../../helpers/bounded-child'
+import { creationGhShim } from '../../helpers/creation-scripts'
 
 jest.mock('inquirer')
 
@@ -191,6 +192,149 @@ describe('updateCommand — harness deposits refresh (FLOW 1b)', () => {
     const ran = spawnSync('/bin/bash', [join(projectDir, board), 'create-pr'], { cwd: projectDir, encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' } })
     expect(ran.status).toBe(1)
     expect(ran.stderr).toContain('github-pr-cli.sh create-pr <ticket-number>')
+  })
+
+  // #1543: the rules of ticket creation moved from the board script to `ticket-rules.sh` of the workflow skill, which `workflow-cli.sh` applies before it calls
+  // the board script. It is a refresh and no migration: nothing is renamed, split or removed, the new file is deposited with the workflow skill, and the two
+  // scripts that changed are refreshed together. A project edits one of the two scripts now and then; its copy is kept, with the new one beside it as a
+  // sidecar, and what runs then is one new script and one old one. Neither pair may create a ticket without the rules.
+  describe('the rules of ticket creation, a refresh behind (#1543)', () => {
+    const WORKFLOW_SCRIPT = '.claude/skills/sf-workflow/workflow-cli.sh'
+    const RULES = '.claude/skills/sf-workflow/ticket-rules.sh'
+    const BOARD = '.claude/skills/sf-tool-github-projects/github-projects-cli.sh'
+    const SHARED = (file: string) => file.replace('.claude/', '.agents/')
+    const TEMPLATES = join(__dirname, '../../../../scaffolds/skills-templates')
+    const SRS = { enabled: true, backend: 'notion' as const }
+
+    /** A project of the previous release: the harness installed, the rules file not there, and the manifest of a Solo project on GitHub Projects. */
+    const previousRelease = async (extra: Partial<SaaSFoundryManifest> = {}) => {
+      const { workflow } = workflowConfigFromPreset('solo', 'github-projects')
+      const agents: ('claude-code' | 'codex')[] = ['claude-code', 'codex']
+      const report = await installHarness({ targetPath: projectDir, projectName: 'acme', version: FRESH_VERSION, workflow, agents })
+      const { computeHarnessFileHashes } = jest.requireActual<typeof import('../../../installers/harness.installer')>('../../../installers/harness.installer')
+      const hashes: Record<string, string> = { ...(await computeHarnessFileHashes(projectDir)), ...report?.fileHashes }
+      for (const added of [RULES, SHARED(RULES)]) {
+        await rm(join(projectDir, added), { force: true })
+        delete hashes[added]
+      }
+      const manifest = {
+        modules: { harness: { version: harnessInstallerMeta.currentVersion - 1, managed: true, agents } },
+        workflow: { ...workflow, projectUrl: 'https://github.com/orgs/FakeOrg/projects/42' },
+        fileHashes: hashes
+      }
+      return { hashes, manifest: { ...manifest, ...extra } as Partial<SaaSFoundryManifest> }
+    }
+
+    /** What the previous release deposited as a script, edited by the project: it is the project's own copy, so the refresh keeps it. */
+    const editedCopy = async (file: string, content: string, hashes: Record<string, string>) => {
+      const baseline = hashFileContent(`${content}# the deposit of the previous release\n`)
+      for (const copy of [file, SHARED(file)]) {
+        await writeFile(join(projectDir, copy), content, { mode: 0o755 })
+        hashes[copy] = baseline
+      }
+    }
+
+    const withGh = async () => {
+      await mkdir(join(projectDir, 'bin'), { recursive: true })
+      const log = join(projectDir, 'gh-calls.log')
+      await writeFile(join(projectDir, 'bin/gh'), creationGhShim(log), { mode: 0o755 })
+      return { log, env: { ...process.env, PATH: `${join(projectDir, 'bin')}:${process.env.PATH}`, SF_CACHE_DIR: join(projectDir, 'cache'), NO_COLOR: '1' } }
+    }
+    const created = async (log: string): Promise<boolean> => (await readFile(log, 'utf8').catch(() => '')).split('\n').some((call) => call.startsWith('issue create'))
+    const runScript = (script: string, args: string[], env: NodeJS.ProcessEnv) => spawnSync('/bin/bash', [join(projectDir, script), ...args], { cwd: projectDir, encoding: 'utf8', env })
+
+    it('gives a project one version behind the rules file, and the two scripts that apply it, and a ticket is created through them', async () => {
+      const { hashes, manifest } = await previousRelease()
+      const previous = '#!/bin/bash\n# a script of the previous release, with the rules of creation inside\n'
+      for (const old of [WORKFLOW_SCRIPT, SHARED(WORKFLOW_SCRIPT), BOARD, SHARED(BOARD)]) {
+        await writeFile(join(projectDir, old), previous, { mode: 0o755 })
+        hashes[old] = hashFileContent(previous)
+      }
+      await writeManifest(manifest)
+
+      await updateCommand({ nonInteractive: true })
+
+      const after = await readManifest()
+      const template = await readFile(join(TEMPLATES, 'workflow/ticket-rules.sh'), 'utf8')
+      for (const added of [RULES, SHARED(RULES)]) {
+        expect({ added, content: await readFile(join(projectDir, added), 'utf8') }).toEqual({ added, content: template })
+        expect(after.fileHashes[added]).toBe(hashFileContent(template))
+      }
+      for (const [copy, source] of [
+        [WORKFLOW_SCRIPT, 'workflow/workflow-cli.sh'],
+        [BOARD, 'tools/github-projects/github-projects-cli.sh']
+      ]) {
+        expect({ copy, content: await readFile(join(projectDir, copy), 'utf8') }).toEqual({ copy, content: await readFile(join(TEMPLATES, source), 'utf8') })
+        expect(existsSync(join(projectDir, `${copy}.saasfoundry.new`))).toBe(false)
+      }
+
+      const { log, env } = await withGh()
+      const ran = runScript(WORKFLOW_SCRIPT, ['create-epic', 'Exports - v1'], env)
+      expect(ran.status).toBe(0)
+      expect(await created(log)).toBe(true)
+      // The habit of calling the board script is told where the entry point is, and creates nothing
+      const direct = runScript(BOARD, ['create-epic', 'Exports - v2'], env)
+      expect(direct.status).toBe(2)
+      expect(direct.stderr).toContain('Run: .claude/skills/sf-workflow/workflow-cli.sh create-epic')
+    })
+
+    it('keeps a board script the project edited, and the refreshed workflow script still applies the rules in front of it', async () => {
+      const { hashes, manifest } = await previousRelease({ tools: { srs: SRS } })
+      // An adapter of the previous release that the project edited: it declares no contract, takes no marker, and records what it is handed
+      const edited = '#!/bin/bash\n[ "$1" = capabilities ] && exit 1\necho "old adapter: $*" >> "$(dirname "$0")/calls.log"\necho "https://github.com/FakeOrg/FakeRepo/issues/12"\n'
+      await editedCopy(BOARD, edited, hashes)
+      await writeManifest(manifest)
+
+      await updateCommand({ nonInteractive: true })
+
+      expect(await readFile(join(projectDir, BOARD), 'utf8')).toBe(edited)
+      expect(await readFile(join(projectDir, `${BOARD}.saasfoundry.new`), 'utf8')).toBe(await readFile(join(TEMPLATES, 'tools/github-projects/github-projects-cli.sh'), 'utf8'))
+      expect(await readFile(join(projectDir, WORKFLOW_SCRIPT), 'utf8')).toBe(await readFile(join(TEMPLATES, 'workflow/workflow-cli.sh'), 'utf8'))
+      expect(existsSync(join(projectDir, RULES))).toBe(true)
+
+      const { env } = await withGh()
+      const adapterLog = join(projectDir, '.claude/skills/sf-tool-github-projects/calls.log')
+      // rule 8 is applied by the refreshed workflow script: an SRS project is refused a story before the old adapter is called
+      const refused = runScript(WORKFLOW_SCRIPT, ['create-ticket', 'story', 'Export the list as CSV'], env)
+      expect(refused.status).toBe(2)
+      expect(refused.stderr).toContain('Rule 8: this project has SRS enabled (tools.srs.backend=notion)')
+      expect(existsSync(adapterLog)).toBe(false)
+      // and a ticket the rules let through is created by it, with a notice that its adapter predates the contract
+      const allowed = runScript(WORKFLOW_SCRIPT, ['create-ticket', 'issue', 'Login fails on Safari'], env)
+      expect(allowed.status).toBe(0)
+      expect(allowed.stderr).toContain('predates the adapter contract')
+      expect(await readFile(adapterLog, 'utf8')).toBe('old adapter: create-ticket issue Login fails on Safari\n')
+    })
+
+    it('keeps a workflow script the project edited: the refreshed board script then refuses a creation, says what to do, and the merge makes it work', async () => {
+      const { hashes, manifest } = await previousRelease()
+      // A workflow script of the previous release that the project edited: it sends the creation straight to the board script, as the previous release did
+      const edited = '#!/bin/bash\nexec "$(dirname "$0")/../sf-tool-github-projects/github-projects-cli.sh" "$@"\n'
+      await editedCopy(WORKFLOW_SCRIPT, edited, hashes)
+      await writeManifest(manifest)
+
+      await updateCommand({ nonInteractive: true })
+
+      expect(await readFile(join(projectDir, WORKFLOW_SCRIPT), 'utf8')).toBe(edited)
+      const sidecar = join(projectDir, `${WORKFLOW_SCRIPT}.saasfoundry.new`)
+      expect(await readFile(sidecar, 'utf8')).toBe(await readFile(join(TEMPLATES, 'workflow/workflow-cli.sh'), 'utf8'))
+      expect(await readFile(join(projectDir, BOARD), 'utf8')).toBe(await readFile(join(TEMPLATES, 'tools/github-projects/github-projects-cli.sh'), 'utf8'))
+
+      const { log, env } = await withGh()
+      const refused = runScript(WORKFLOW_SCRIPT, ['create-epic', 'Exports - v1'], env)
+      expect(refused.status).toBe(2)
+      expect(refused.stderr).toContain('✗ create-epic is not run on the board script')
+      expect(refused.stderr).toContain('Run: .claude/skills/sf-workflow/workflow-cli.sh create-epic Exports\\ -\\ v1')
+      expect(refused.stderr).toContain('refresh the skills with `sf update`')
+      expect(refused.stderr).toContain('.saasfoundry.new')
+      expect(await created(log)).toBe(false)
+
+      // The developer merges the sidecar, as the message says: the creation goes through the rules
+      await writeFile(join(projectDir, WORKFLOW_SCRIPT), await readFile(sidecar, 'utf8'), { mode: 0o755 })
+      const merged = runScript(WORKFLOW_SCRIPT, ['create-epic', 'Exports - v1'], env)
+      expect(merged.status).toBe(0)
+      expect(await created(log)).toBe(true)
+    })
   })
 
   it('gives a harness without an agents list its Claude Code tier agents, and leaves its other instruction files alone (#929)', async () => {

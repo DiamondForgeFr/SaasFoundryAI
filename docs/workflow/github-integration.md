@@ -41,26 +41,41 @@ status documents and guard extensions before use.
 
 GitHub operations are implemented by `.claude/skills/sf-tool-github-projects/github-projects-cli.sh` and orchestrated through `sf-workflow`:
 
-| Command                                                | Purpose                                                            |
-| ------------------------------------------------------ | ------------------------------------------------------------------ |
-| `create-subtask <parent> <title> [body]`               | Create an issue and attach it as a native sub-issue                |
-| `status <ticket>`                                      | Read its Projects V2 status                                        |
-| `update-status <ticket> <status>`                      | Move it to a configured board option                               |
-| `set-complexity <ticket> <level>`                      | Replace its complexity label                                       |
-| `get-complexity <ticket>`                              | Read its current complexity                                        |
-| `get-ticket <ticket>`                                  | Read its title and body                                            |
-| `get-ticket <ticket> --json`                           | Read it fresh as JSON: body, state, labels, board status, comments |
-| `edit-ticket <ticket> --title … --body-file <file\|->` | Rewrite its title and body (a body comes from a file or stdin)     |
-| `comment <ticket> <file\|->`                           | Post a comment from a file or stdin                                |
-| `create-pr <ticket> --draft`                           | Open or reuse the draft PR for feature testing                     |
-| `draft-pr <ticket>`                                    | Return an existing ready PR to draft for retesting                 |
-| `create-pr <ticket>`                                   | Create or mark the PR ready for code review                        |
-| `create-pr <ticket> --base <branch>`                   | Open the PR against that branch (a line), not the PR target        |
-| `milestone of <ticket>`                                | Print the title of the ticket's milestone                          |
-| `milestone open-tickets <name> --json`                 | List the open tickets of a milestone, for the milestone gate       |
-| `list-incomplete-children <ticket>`                    | List native children whose board status is not `Done`              |
+| Command                                                | Purpose                                                             |
+| ------------------------------------------------------ | ------------------------------------------------------------------- |
+| `create-ticket <kind> <title> [body]`                  | Create a top-level ticket in Backlog, typed and complexity-labelled |
+| `create-subtask <parent> <title> [body]`               | Create an issue and attach it as a native sub-issue                 |
+| `create-epic <title> [body]`                           | Create an Epic in Backlog                                           |
+| `status <ticket>`                                      | Read its Projects V2 status                                         |
+| `update-status <ticket> <status>`                      | Move it to a configured board option                                |
+| `set-complexity <ticket> <level>`                      | Replace its complexity label                                        |
+| `get-complexity <ticket>`                              | Read its current complexity                                         |
+| `get-ticket <ticket>`                                  | Read its title and body                                             |
+| `get-ticket <ticket> --json`                           | Read it fresh as JSON: body, state, labels, board status, comments  |
+| `edit-ticket <ticket> --title … --body-file <file\|->` | Rewrite its title and body (a body comes from a file or stdin)      |
+| `comment <ticket> <file\|->`                           | Post a comment from a file or stdin                                 |
+| `create-pr <ticket> --draft`                           | Open or reuse the draft PR for feature testing                      |
+| `draft-pr <ticket>`                                    | Return an existing ready PR to draft for retesting                  |
+| `create-pr <ticket>`                                   | Create or mark the PR ready for code review                         |
+| `create-pr <ticket> --base <branch>`                   | Open the PR against that branch (a line), not the PR target         |
+| `milestone of <ticket>`                                | Print the title of the ticket's milestone                           |
+| `milestone open-tickets <name> --json`                 | List the open tickets of a milestone, for the milestone gate        |
+| `list-incomplete-children <ticket>`                    | List native children whose board status is not `Done`               |
 
 Status names come from the board and manifest. The orchestration layer must not invent them.
+
+### A ticket is created through the workflow, not the board
+
+You create a ticket with `.claude/skills/sf-workflow/workflow-cli.sh create-ticket | create-subtask | create-epic`, whatever the ticket tool (#1543). Before it routes to the adapter, `workflow-cli.sh`
+applies the rules of creation, which live in `ticket-rules.sh` next to it and are the same for every board: rule 8 (with `tools.srs.backend` set, a ticket of no exempt kind comes from a drafted SRS
+page, or carries `--bypass-srs <reason>`; the exempt kinds are `tools.srs.ticketGate.exempt`), what a ticket cannot be (`--drafting`, `--internal` and a nature are checked against each other) and the
+milestone a child inherits from its parent. The adapter then writes the board and nothing else: it does not read the SRS, so a board other than GitHub Projects gets the same rules without copying
+them.
+
+`github-projects-cli.sh create-ticket | create-subtask | create-epic`, run directly, creates nothing: it exits `2` and prints the `workflow-cli.sh` command to run. The environment that
+`workflow-cli.sh` sets for that one call (`SF_WORKFLOW_ROUTED`) is no secret and no security boundary; it tells a script that the rules ran, and the guard hook refuses an agent that sets it, like a
+bypass variable. A `workflow-cli.sh` or `ticket-rules.sh` that cannot be read, or a manifest the rules cannot read, exits `2` and creates nothing: a guard that cannot read its input is never skipped.
+Closing a ticket (`update-status … Done`) and reopening it on any other status stay in the adapter.
 
 The four pull request commands in this table (`create-pr`, `draft-pr`, `ready-pr` and `local-ci-gate`) are the code host's, not the board's: they run through `github-pr-cli.sh`, and
 `github-projects-cli.sh` only forwards to it. See the section "Pull request commands: the code host, not the board" below.
@@ -461,8 +476,8 @@ After automated testing, PR review is the human gate. The developer can still ru
 
 ## Native sub-issues
 
-`create-subtask` creates the issue and establishes the native `addSubIssue` relationship. That relationship powers Epic roll-up and the parent `Done` guard. A title prefix, body reference, or Markdown
-checkbox is not a substitute.
+`create-subtask` (through `workflow-cli.sh`) creates the issue and establishes the native `addSubIssue` relationship. That relationship powers Epic roll-up and the parent `Done` guard. A title prefix,
+body reference, or Markdown checkbox is not a substitute.
 
 `list-incomplete-children` follows those native relationships and checks each child's Projects V2 status. An issue being closed does not prove that its board status is `Done`.
 

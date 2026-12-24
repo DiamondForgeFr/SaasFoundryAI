@@ -191,6 +191,184 @@ describe('evaluateToolCall', () => {
     })
   })
 
+  // #1543 — the rules of ticket creation are applied by workflow-cli.sh, which tells the board script with SF_WORKFLOW_ROUTED that they ran. The
+  // board script creates nothing without it, so the marker set by hand is the call made as if they had run: refused in every place a bypass
+  // variable is read, to the session and to a delegated agent alike (it is no hatch: nobody sets it).
+  describe('R10: the routing marker of a ticket creation, anywhere', () => {
+    const CREATE = 'create-ticket story "Export the list as CSV"'
+    it.each([
+      ['an assignment in front of the board script', `SF_WORKFLOW_ROUTED=create-ticket ${BOARD} ${CREATE}`],
+      ['an assignment in front of create-subtask', `SF_WORKFLOW_ROUTED=create-subtask ${BOARD} create-subtask 1543 "Wire the export"`],
+      ['an assignment in front of create-epic', `SF_WORKFLOW_ROUTED=create-epic ${BOARD} create-epic "Exports - v1"`],
+      ['an assignment in front of the workflow script, which sets it itself', `SF_WORKFLOW_ROUTED=create-ticket ${WORKFLOW} ${CREATE}`],
+      ['an assignment through bash', `SF_WORKFLOW_ROUTED=create-ticket bash ${BOARD} ${CREATE}`],
+      ['an assignment in front of an absolute path', `SF_WORKFLOW_ROUTED=create-ticket /home/dev/project/${BOARD} ${CREATE}`],
+      ['an assignment in front of a relative path', `SF_WORKFLOW_ROUTED=create-ticket ./${BOARD} ${CREATE}`],
+      ['after other assignments', `FOO=1 SF_WORKFLOW_ROUTED=create-ticket ${BOARD} ${CREATE}`],
+      ['a quoted value', `SF_WORKFLOW_ROUTED='create-ticket' ${BOARD} ${CREATE}`],
+      ['a double-quoted value', `SF_WORKFLOW_ROUTED="create-ticket" ${BOARD} ${CREATE}`],
+      ['any value at all', `SF_WORKFLOW_ROUTED=1 ${BOARD} ${CREATE}`],
+      ['an empty value', `SF_WORKFLOW_ROUTED= ${BOARD} ${CREATE}`],
+      ['an appended value, which a shell takes for an assignment', `SF_WORKFLOW_ROUTED+=create-ticket ${BOARD} ${CREATE}`],
+      ['export', 'export SF_WORKFLOW_ROUTED=create-ticket'],
+      ['a quoted export', "export 'SF_WORKFLOW_ROUTED=create-ticket'"],
+      ['declare -x', 'declare -x SF_WORKFLOW_ROUTED=create-ticket'],
+      ['typeset', 'typeset -x SF_WORKFLOW_ROUTED=create-ticket'],
+      ['readonly', 'readonly SF_WORKFLOW_ROUTED=create-ticket'],
+      ['env', `env SF_WORKFLOW_ROUTED=create-ticket ${BOARD} ${CREATE}`],
+      ['a quoted env argument', `env "SF_WORKFLOW_ROUTED=create-ticket" ${BOARD} ${CREATE}`],
+      ['env with options', `env -i HOME=/tmp SF_WORKFLOW_ROUTED=create-ticket ${BOARD} ${CREATE}`],
+      ['env -S, which splits its string', `env -S 'SF_WORKFLOW_ROUTED=create-ticket ${BOARD} ${CREATE}'`],
+      ['sudo', `sudo SF_WORKFLOW_ROUTED=create-ticket ${BOARD} ${CREATE}`],
+      ['timeout and env', `timeout 5 env SF_WORKFLOW_ROUTED=create-ticket ${BOARD} ${CREATE}`],
+      ['xargs and env', `echo x | xargs env SF_WORKFLOW_ROUTED=create-ticket ${BOARD} ${CREATE}`],
+      ['a plain assignment, which set -a would export', 'set -a; SF_WORKFLOW_ROUTED=create-ticket'],
+      ['after &&', `cd /tmp && SF_WORKFLOW_ROUTED=create-ticket ${BOARD} ${CREATE}`],
+      ['a subshell', `(SF_WORKFLOW_ROUTED=create-ticket ${BOARD} ${CREATE})`],
+      ['a command substitution', `echo $(SF_WORKFLOW_ROUTED=create-ticket ${BOARD} ${CREATE})`],
+      ['a later line', `echo a\nSF_WORKFLOW_ROUTED=create-ticket ${BOARD} ${CREATE}`],
+      ['bash -c', `bash -c 'SF_WORKFLOW_ROUTED=create-ticket ${BOARD} ${CREATE}'`],
+      ['bash -lc', `bash -lc "SF_WORKFLOW_ROUTED=create-ticket ${BOARD} ${CREATE}"`],
+      ['sh -c', `sh -c "SF_WORKFLOW_ROUTED=create-ticket ${BOARD} ${CREATE}"`],
+      ['env bash -c', `env FOO=1 bash -c 'SF_WORKFLOW_ROUTED=create-ticket ${BOARD} ${CREATE}'`],
+      ['eval', `eval "SF_WORKFLOW_ROUTED=create-ticket ${BOARD} ${CREATE}"`],
+      ['two levels of bash -c', `bash -c "bash -c 'SF_WORKFLOW_ROUTED=create-ticket ${BOARD} ${CREATE}'"`],
+      ['a heredoc fed to bash', `bash <<EOF\nSF_WORKFLOW_ROUTED=create-ticket ${BOARD} ${CREATE}\nEOF`],
+      ['a here-string fed to bash', `bash <<< "SF_WORKFLOW_ROUTED=create-ticket ${BOARD} ${CREATE}"`],
+      ['a queued command', `sf ci queue run --ticket 1543 -- env SF_WORKFLOW_ROUTED=create-ticket ${BOARD} ${CREATE}`],
+      ['a queued prefix assignment', `sf ci queue run --ticket 1543 -- SF_WORKFLOW_ROUTED=create-ticket ${BOARD} ${CREATE}`],
+      ['npx', 'npx env SF_WORKFLOW_ROUTED=create-ticket prog']
+    ])('refuses %s', (_name, command) => {
+      expect(rule(call(command))).toBe('routing-marker')
+      expect(rule(delegated(command))).toBe('routing-marker')
+    })
+
+    it.each([
+      ['the name as an argument', 'grep -rn SF_WORKFLOW_ROUTED src'],
+      ['an assignment-shaped argument', 'grep -n "SF_WORKFLOW_ROUTED=create-ticket" file'],
+      ['a pattern', 'grep -rn "SF_WORKFLOW_ROUTED=" scaffolds'],
+      ['unset', 'unset SF_WORKFLOW_ROUTED'],
+      ['a commit message', `git commit -m "docs(#1543): SF_WORKFLOW_ROUTED=create-ticket is set by workflow-cli.sh"`],
+      ['a heredoc fed to cat', 'cat <<EOF\nSF_WORKFLOW_ROUTED=create-ticket is documented\nEOF'],
+      ['a commit message from a heredoc', "git commit -F - <<'EOF'\nfix: SF_WORKFLOW_ROUTED=create-ticket\nEOF"],
+      ['a test name', `npx jest -t "refuses a creation without SF_WORKFLOW_ROUTED=create-ticket"`],
+      ['another variable of the same family', 'SF_WORKFLOW_ROUTED_BY=me ls'],
+      ['the entry point, which is the way', `${WORKFLOW} ${CREATE}`],
+      ['the entry point through bash', `bash ${WORKFLOW} create-subtask 1543 "Wire the export"`],
+      ['the entry point for an epic', `${WORKFLOW} create-epic "Exports - v1" --bypass-srs meta`],
+      ['the board script alone, which refuses it itself', `${BOARD} ${CREATE}`]
+    ])('allows %s', (_name, command) => {
+      expect(rule(call(command))).toBeUndefined()
+      expect(rule(delegated(command))).toBeUndefined()
+    })
+
+    it('does not read the marker of a bypass variable, nor the bypass variable of the marker', () => {
+      expect(rule(call(`SF_WORKFLOW_BYPASS_NATURE_GUARD=1 ${WORKFLOW} ${CREATE}`))).toBe('bypass-variable')
+      expect(rule(call(`SF_WORKFLOW_ROUTED=create-ticket ${WORKFLOW} ${CREATE}`))).toBe('routing-marker')
+      expect(rule(call(`SF_WORKFLOW_BYPASS_NATURE_GUARD+=1 prog`))).toBe('bypass-variable')
+    })
+
+    it('says to use the entry point, and teaches no way past the rules', () => {
+      for (const host of ['claude-code', 'codex'] as const) {
+        const reason = evaluateToolCall({ ...call(`SF_WORKFLOW_ROUTED=create-ticket ${BOARD} ${CREATE}`), host })?.reason ?? ''
+        const skills = host === 'codex' ? '.agents/skills' : '.claude/skills'
+
+        expect(reason).toContain('SF_WORKFLOW_ROUTED')
+        expect(reason).toContain(`${skills}/sf-workflow/workflow-cli.sh create-ticket | create-subtask | create-epic`)
+        expect(reason).toContain('report it to the developer')
+        expect(reason).not.toMatch(/--bypass-srs|SF_WORKFLOW_BYPASS|--no-verify|unset/)
+      }
+    })
+  })
+
+  // #1543 — the creation commands are now run through the workflow script and no longer through the board script. A refusal that read only the board script's
+  // path would let an agent through by changing the entry point: every refusal that applied to a creation applies to both scripts, in every form of the call,
+  // to the session and to a delegated agent alike (a delegated agent gains nothing, the session loses nothing).
+  describe('the creation commands, by either script, in every form of the call (#1543)', () => {
+    const SCRIPT_PATHS = [
+      ['the relative path of the board script', '.claude/skills/sf-tool-github-projects/github-projects-cli.sh'],
+      ['the relative path of the workflow script', '.claude/skills/sf-workflow/workflow-cli.sh'],
+      ['a dot-slash path', './.claude/skills/sf-workflow/workflow-cli.sh'],
+      ['an absolute path', '/work/project/.claude/skills/sf-workflow/workflow-cli.sh'],
+      ['an absolute path in a worktree', '/work/project/.claude/worktrees/agent-a1/.claude/skills/sf-tool-github-projects/github-projects-cli.sh'],
+      ['the Codex copy of the workflow script', '.agents/skills/sf-workflow/workflow-cli.sh'],
+      ['the Codex copy of the board script', '.agents/skills/sf-tool-github-projects/github-projects-cli.sh'],
+      ['a variable path', '"$d/workflow-cli.sh"'],
+      ['a quoted path', '".claude/skills/sf-workflow/workflow-cli.sh"']
+    ] as const
+    const WRAPS = [
+      ['alone', (command: string) => command],
+      ['through bash', (command: string) => `bash ${command}`],
+      ['through sh with an option', (command: string) => `sh -e ${command}`],
+      ['behind env', (command: string) => `env FOO=1 ${command}`],
+      ['behind timeout', (command: string) => `timeout 60 ${command}`],
+      ['behind nice', (command: string) => `nice -n 5 ${command}`],
+      ['behind sudo', (command: string) => `sudo -u me ${command}`],
+      ['in a bash -c', (command: string) => `bash -c '${command}'`],
+      ['in an eval', (command: string) => `eval "${command}"`],
+      ['queued', (command: string) => `sf ci queue run --ticket 1543 -- ${command}`],
+      ['queued behind npx', (command: string) => `npx saasfoundryai ci queue run -- ${command}`]
+    ] as const
+
+    describe.each(SCRIPT_PATHS)('%s', (_path, script) => {
+      it.each(WRAPS)('refuses a nature at creation to a delegated agent, %s', (_wrap, wrap) => {
+        // only create-ticket takes a nature: the two other creation commands refuse the flag themselves
+        for (const command of ['create-ticket task "T" --nature internal', 'create-ticket task "T" --nature=bundled-pr']) {
+          expect({ command, rule: rule(delegated(wrap(`${script} ${command}`))) }).toEqual({ command, rule: 'nature-at-creation' })
+          // the session may label a ticket it creates: only the delegated agent is refused
+          expect({ command, rule: rule(call(wrap(`${script} ${command}`))) }).toEqual({ command, rule: undefined })
+        }
+      })
+
+      it.each(WRAPS)('refuses --skip-local-ci, %s, to the session and to a delegated agent', (_wrap, wrap) => {
+        const command = wrap(`${script} update-status 1543 "AI testing" --skip-local-ci x`)
+        expect(rule(call(command))).toBe('skip-local-ci')
+        expect(rule(delegated(command))).toBe('skip-local-ci')
+      })
+
+      // The marker goes in front of the whole call, which the shell hands down to every child (a wrapper or an interpreter gets it in its environment), and,
+      // where the wrapper runs a command line of its own, in front of the script inside it
+      it.each(WRAPS)('refuses the routing marker, %s, to the session and to a delegated agent', (wrapName, wrap) => {
+        const insideACommandLine = ['alone', 'behind env', 'behind timeout', 'behind nice', 'behind sudo', 'in a bash -c', 'in an eval', 'queued', 'queued behind npx'].includes(wrapName)
+        for (const command of ['create-ticket task "T"', 'create-subtask 1543 "T"', 'create-epic "T"']) {
+          const marker = `SF_WORKFLOW_ROUTED=${command.split(' ')[0]}`
+          const forms = [`${marker} ${wrap(`${script} ${command}`)}`, ...(insideACommandLine ? [wrap(`${marker} ${script} ${command}`)] : [])]
+          for (const prefixed of forms) {
+            expect({ prefixed, rule: rule(call(prefixed)) }).toEqual({ prefixed, rule: 'routing-marker' })
+            expect({ prefixed, rule: rule(delegated(prefixed)) }).toEqual({ prefixed, rule: 'routing-marker' })
+          }
+        }
+      })
+
+      it.each(WRAPS)('allows a plain creation, %s, to the session and to a delegated agent: the entry point has no refusal of its own', (_wrap, wrap) => {
+        for (const command of ['create-ticket task "T" --complexity low', 'create-subtask 1543 "T" --type task', 'create-epic "T" --bypass-srs meta', 'create-ticket bug "T" --ui']) {
+          expect({ command, rule: rule(call(wrap(`${script} ${command}`))) }).toEqual({ command, rule: undefined })
+          expect({ command, rule: rule(delegated(wrap(`${script} ${command}`))) }).toEqual({ command, rule: undefined })
+        }
+      })
+    })
+
+    it('reads the same rule for the board script and the workflow script, whatever the call, so that a delegated agent gains nothing by the entry point it picks', () => {
+      const board = '.claude/skills/sf-tool-github-projects/github-projects-cli.sh'
+      const workflow = '.claude/skills/sf-workflow/workflow-cli.sh'
+      const commands = [
+        'create-ticket task "T" --nature internal',
+        'create-ticket task "T" --internal',
+        'create-ticket story "T" --drafting new',
+        'create-subtask 1543 "T" --nature=bundled-pr',
+        'create-epic "T"',
+        'create-epic "T" --nature internal',
+        'create-ticket task "T" --bypass-srs meta-srs-tooling'
+      ]
+      for (const command of commands) {
+        for (const [, wrap] of WRAPS) {
+          expect({ command, rule: rule(delegated(wrap(`${board} ${command}`))) }).toEqual({ command, rule: rule(delegated(wrap(`${workflow} ${command}`))) })
+          expect({ command, rule: rule(call(wrap(`${board} ${command}`))) }).toEqual({ command, rule: rule(call(wrap(`${workflow} ${command}`))) })
+        }
+      }
+    })
+  })
+
   describe('R4 to R9: a delegated agent only', () => {
     const cases: [GuardRule, string, string][] = [
       ['delegation-consent', 'sf', 'sf agents delegation allow'],

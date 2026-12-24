@@ -180,7 +180,7 @@ Backlog → In progress → AI testing → In review → Done
 - Read `.claude/skills/sf-workflow/statuses/<N>-<name>.md` before any transition — the file lists the steps and the exit conditions.
 - Use the workflow CLI: `.claude/skills/sf-workflow/workflow-cli.sh update-status <ticket> <status> --reason "..."`. Don't drag cards in the GitHub Projects UI manually — the CLI runs the guards (PR
   existence, complexity label, parent-status mirror, …) the UI doesn't know about.
-- Child tickets are native GitHub sub-issues, not checkboxes. Create them via `.claude/skills/sf-tool-github-projects/github-projects-cli.sh create-subtask`.
+- Child tickets are native GitHub sub-issues, not checkboxes. Create them via `.claude/skills/sf-workflow/workflow-cli.sh create-subtask`.
 - Normal children own a branch and PR. A bundled child is one atomic commit on its delivery parent's branch, carries `nature:bundled-pr`, and may go AI Testing → Done after validation — see
   `.claude/skills/sf-workflow/SKILL.md` "Nature axis".
 

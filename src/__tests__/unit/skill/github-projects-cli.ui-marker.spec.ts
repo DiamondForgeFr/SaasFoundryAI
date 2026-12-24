@@ -5,9 +5,10 @@ import { tmpdir } from 'os'
 import path from 'path'
 import { promisify } from 'util'
 
+import { installCreationScripts } from '../../helpers/creation-scripts'
+
 const execFileP = promisify(execFile)
 
-const CLI = path.resolve(__dirname, '../../../../.claude/skills/sf-tool-github-projects/github-projects-cli.sh')
 const BASH = '/bin/bash'
 const MARKER = '<!-- sf-ui-validation:v1 -->'
 
@@ -17,6 +18,10 @@ interface Sandbox {
   logPath: string
   commentPath: string
   commentsFile: string
+  /** The board adapter, run directly for what it still answers alone (the marker and its record). */
+  board: string
+  /** The workflow script: a creation goes through it (#1543). */
+  workflow: string
   cleanup: () => Promise<void>
 }
 
@@ -36,6 +41,7 @@ async function buildSandbox(): Promise<Sandbox> {
   const commentsFile = path.join(dir, 'comments.json')
   await mkdir(binDir, { recursive: true })
   await mkdir(cacheDir, { recursive: true })
+  const { board, workflow } = installCreationScripts(dir)
   await writeFile(path.join(dir, '.saasfoundry.json'), JSON.stringify({ workflow: { tool: 'github-projects', projectUrl: 'https://github.com/orgs/FakeOrg/projects/42', workingBranch: 'develop' } }))
   await writeFile(commentsFile, '[[]]')
 
@@ -66,6 +72,7 @@ case "$1 $2" in
       *"--json milestone"*) echo "" ;;
       *) echo "https://github.com/FakeOrg/FakeRepo/issues/12" ;;
     esac ;;
+  "api repos/FakeOrg/FakeRepo/issues/7") echo "" ;;
   "api graphql") echo '{"data":{"addSubIssue":{"issue":{"number":7,"title":"p"},"subIssue":{"number":12,"title":"c"}},"repository":{"issue":{"title":"T","state":"OPEN","projectItems":{"nodes":[]}}}}}' ;;
   "api --paginate")
     case "$*" in
@@ -85,6 +92,8 @@ esac
     logPath,
     commentPath,
     commentsFile,
+    board,
+    workflow,
     cleanup: () => rm(dir, { recursive: true, force: true })
   }
 }
@@ -109,15 +118,18 @@ describe('github-projects-cli.sh — the ui marker and the mockup validation rec
     await sandbox.cleanup()
   })
 
-  const run = async (args: string[], env: NodeJS.ProcessEnv = {}) => {
+  const runScript = async (script: string, args: string[], env: NodeJS.ProcessEnv = {}) => {
     try {
-      const { stdout, stderr } = await execFileP(BASH, [CLI, ...args], { cwd: sandbox.dir, env: { ...sandbox.env, ...env } })
+      const { stdout, stderr } = await execFileP(BASH, [script, ...args], { cwd: sandbox.dir, env: { ...sandbox.env, ...env } })
       return { stdout, stderr, code: 0 }
     } catch (error) {
       const e = error as { stdout?: string; stderr?: string; code?: number }
       return { stdout: e.stdout ?? '', stderr: e.stderr ?? '', code: e.code ?? 1 }
     }
   }
+  const run = (args: string[], env: NodeJS.ProcessEnv = {}) => runScript(sandbox.board, args, env)
+  // A creation goes through the workflow script, which applies the rules of ticket creation before the board adapter (#1543)
+  const create = (args: string[], env: NodeJS.ProcessEnv = {}) => runScript(sandbox.workflow, args, env)
   const posted = (): string => readFileSync(sandbox.commentPath, 'utf8')
   /** Serve `bodies` as the comments of ticket 12, in one page. */
   const serveComments = async (...bodies: (string | null)[]): Promise<void> => writeFile(sandbox.commentsFile, JSON.stringify([bodies.map((body) => ({ body }))]))
@@ -182,7 +194,7 @@ describe('github-projects-cli.sh — the ui marker and the mockup validation rec
 
   describe('--ui on create-ticket and create-subtask', () => {
     it('create-ticket --ui labels the new ticket ui', async () => {
-      const result = await run(['create-ticket', 'story', 'Redesign the login', '--ui'])
+      const result = await create(['create-ticket', 'story', 'Redesign the login', '--ui'])
 
       expect(result.code).toBe(0)
       expect(result.stdout).toContain('✓ Ticket #12 marked ui')
@@ -190,14 +202,14 @@ describe('github-projects-cli.sh — the ui marker and the mockup validation rec
     })
 
     it('create-ticket without --ui puts no marker', async () => {
-      const result = await run(['create-ticket', 'story', 'Show the version'])
+      const result = await create(['create-ticket', 'story', 'Show the version'])
 
       expect(result.code).toBe(0)
       expect(calls(sandbox.logPath).some((call) => call.includes('label ui') || call.startsWith('label create'))).toBe(false)
     })
 
     it('create-ticket --ui names the command that finishes the ticket when the marker cannot be set', async () => {
-      const result = await run(['create-ticket', 'story', 'Redesign the login', '--ui'], { FAKE_UI_EDIT_FAILS: '1' })
+      const result = await create(['create-ticket', 'story', 'Redesign the login', '--ui'], { FAKE_UI_EDIT_FAILS: '1' })
 
       expect(result.code).toBe(1)
       expect(result.stdout).toContain('✓ Ticket #12 created')
@@ -206,7 +218,7 @@ describe('github-projects-cli.sh — the ui marker and the mockup validation rec
     })
 
     it('create-ticket accepts --ui next to the other options, wherever it stands', async () => {
-      const result = await run(['create-ticket', '--ui', 'task', 'Restyle the table', '--complexity', 'low'])
+      const result = await create(['create-ticket', '--ui', 'task', 'Restyle the table', '--complexity', 'low'])
 
       expect(result.code).toBe(0)
       const log = calls(sandbox.logPath)
@@ -215,7 +227,7 @@ describe('github-projects-cli.sh — the ui marker and the mockup validation rec
     })
 
     it('create-subtask --ui labels the new subtask ui', async () => {
-      const result = await run(['create-subtask', '7', 'Settings page', '--ui'])
+      const result = await create(['create-subtask', '7', 'Settings page', '--ui'])
 
       expect(result.code).toBe(0)
       expect(result.stdout).toContain('✓ Subtask #12 linked to parent #7')
@@ -224,14 +236,14 @@ describe('github-projects-cli.sh — the ui marker and the mockup validation rec
     })
 
     it('create-subtask without --ui puts no marker', async () => {
-      const result = await run(['create-subtask', '7', 'Settings page'])
+      const result = await create(['create-subtask', '7', 'Settings page'])
 
       expect(result.code).toBe(0)
       expect(calls(sandbox.logPath).some((call) => call.includes('--add-label ui'))).toBe(false)
     })
 
     it('create-subtask --ui is an error naming set-ui when the marker cannot be set', async () => {
-      const result = await run(['create-subtask', '7', 'Settings page', '--ui'], { FAKE_UI_EDIT_FAILS: '1' })
+      const result = await create(['create-subtask', '7', 'Settings page', '--ui'], { FAKE_UI_EDIT_FAILS: '1' })
 
       expect(result.code).toBe(1)
       expect(result.stderr).toContain('Subtask #12 exists, but the ui marker could not be set')

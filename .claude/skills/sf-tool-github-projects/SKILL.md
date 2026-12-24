@@ -8,64 +8,65 @@ description: >-
 # GitHub Projects Tool
 
 Every board and ticket call goes through `.claude/skills/sf-tool-github-projects/github-projects-cli.sh <cmd> [args]`, never through raw `gh api graphql` or `gh issue create`: the CLI runs the guards
-those skip. A command run without its arguments prints its usage, and `workflow-cli.sh` routes its tool calls here (`retag` runs `set-complexity`). It needs `gh` signed in with the `project` and
-`repo` scopes, and reads `workflow.projectUrl` and `workflow.workingBranch` from `.saasfoundry.json` ([manifest schema](../../docs/manifest-schema.md)).
+those skip. A command run without its arguments prints its usage, and `workflow-cli.sh` routes its tool calls here (`retag` runs `set-complexity`). A ticket is created through
+`workflow-cli.sh create-ticket | create-subtask | create-epic`, which applies the rules of creation first: run here, those three exit `2` and create nothing. It needs `gh` signed in with the `project`
+and `repo` scopes, and reads `workflow.projectUrl` and `workflow.workingBranch` from `.saasfoundry.json` ([manifest schema](../../docs/manifest-schema.md)).
 
 ## Data model
 
-Three axes on every ticket, each kept in one place:
+Three axes on every ticket, each in one place:
 
 - **Status**: the Projects V2 `Status` field, the workflow phase. Never encode status in a label.
 - **Complexity**: the label `complexity: bug|low|medium|complex`, the rigor of each phase. Never on the board.
-- **Type**: the organisation-level issue type `sf-epic`/`sf-story`/`sf-task`/`sf-issue`; the `sf-` prefix keeps them apart from the organisation's own types.
+- **Type**: the organisation-level issue type `sf-epic`/`sf-story`/`sf-task`/`sf-issue`, apart from the organisation's own types.
 
-Ticket titles, bodies and comments follow `language.tickets` in `.saasfoundry.json` (English by default), never the language of the conversation.
+Ticket titles, bodies and comments follow `language.tickets` in `.saasfoundry.json` (English by default), never the conversation's language.
 
 ## Commands
 
 - `create-ticket <story|task|issue> <title> [--body-file <f>] [--complexity <c>] [--nature <n>] [--milestone <m>] [--ui] [--internal | --drafting <new|update>]`: a top-level ticket on the board in
-  Backlog, typed and labelled.
+  Backlog.
 - `create-epic <title> [body]`: a top-level Epic.
 - `create-subtask <parent> <title> [body] [--milestone <m>] [--ui]`: a native sub-issue of `<parent>`, typed, in the parent's milestone unless `--milestone` names another. A checkbox, a title prefix
-  or a `gh issue create` makes no child: the parent's Done guard reads only the native links.
+  or a `gh issue create` makes no child: the Done guard reads native links only.
 - `unlink-subtask <parent> <child>`: detach a child; the issue stays open, and a child of another parent is refused.
 - `list-incomplete-children <parent>`: the native children whose board Status is not exactly `Done`.
-- `status <ticket>` reads the board Status. `update-status <ticket> <status-name>` writes it (case-insensitive; an unknown name prints the board's options) and, on `Done`, also closes the issue and
-  fails if it stays open.
+- `status <ticket>` reads the board Status. `update-status <ticket> <status-name>` writes it (case-insensitive; an unknown name prints the options) and, on `Done`, closes the issue and fails if it
+  stays open.
 - `add-to-project <ticket> [--status <s>] [--json]`: put an issue on the board, in Backlog by default; one already there keeps its status. `--json` prints the status the board holds afterwards.
-- `set-complexity <ticket> <bug|low|medium|complex>` replaces the `complexity:` label. `get-complexity`, `get-labels`, `get-parent`, `get-issue-type` and `get-ticket` read the complexity, every label,
-  the native parent, the issue type, and the title and body.
+- `set-complexity <ticket> <bug|low|medium|complex>` replaces the `complexity:` label. `get-complexity`, `get-labels`, `get-parent`, `get-issue-type` and `get-ticket` read the complexity, the labels,
+  the native parent, the issue type, the title and body.
 - `list [status]`: the board items, optionally of one status.
 
 ## Tickets on an SRS project
 
-With `tools.srs.backend` set in `.saasfoundry.json`, `create-ticket`, `create-subtask` and `create-epic` exit with code `2` unless the ticket comes from the SRS spawner (`sf-srs`), drafts the SRS
-(`task --drafting <new|update>`, label `srs:*`), is of an exempt kind or carries `--bypass-srs <reason>`. Exempt by default (`sf srs ticket-gate`): a bug (`issue`, or `--complexity bug`) and a
-`task --internal` (label `internal`, no nature); the CLI posts `srs-exempt: <kind>`. No hatch for these. `--bypass-srs` is the developer's ([escape-hatches.md](../sf-workflow/escape-hatches.md)), with
-a grep-able reason (`meta-srs-tooling`, `bootstrap-epic-<N>`).
+With `tools.srs.backend` set in `.saasfoundry.json`, rule 8 (`ticket-rules.sh`, run by `workflow-cli.sh`) makes `create-ticket`, `create-subtask` and `create-epic` exit with code `2` unless the ticket
+comes from the SRS spawner (`sf-srs`), drafts the SRS (`task --drafting <new|update>`, label `srs:*`), is of an exempt kind or carries `--bypass-srs <reason>`. Exempt by default
+(`sf srs ticket-gate`): a bug and a `task --internal`; this CLI posts `srs-exempt: <kind>`, and they need no hatch. `--bypass-srs` is the developer's
+([escape-hatches.md](../sf-workflow/escape-hatches.md)), with a grep-able reason (`meta-srs-tooling`, `bootstrap-epic-<N>`).
 
 ## Pull requests
 
-The four commands are the code host's, not the board's: `sf-workflow/github-pr-cli.sh` runs them for any ticket tool, and this script only forwards to it.
+The four commands are the code host's, not the board's: `sf-workflow/github-pr-cli.sh` runs them for any ticket tool; this script only forwards to it.
 
 - `create-pr <ticket> [--draft] [--head <branch>] [--base <branch>]`: push the branch and open the ticket's PR against `workingBranch`, or `--base` (the line `workflow-cli.sh` finds), or reuse it.
 - `ready-pr <ticket> [--head <branch> | --pr <number>]` takes the ticket's PR out of draft, through the local CI gate; `draft-pr <ticket> [...]` returns it to draft.
 - `local-ci-gate <ticket> [--head <branch> | --pr <number>]`: check that the PR's head carries every required local CI status; it changes nothing.
 - **The ticket's branch** is the current branch when it follows `workflow.branchNaming`. On a branch the host named (`worktree-agent-<id>`), push first with
-  `git push origin HEAD:feature/<N>-<description>`: `create-pr` then finds the ticket's branch at `HEAD` on `origin`, or takes `--head <branch>`. A branch that is missing, behind `HEAD`, another
-  ticket's or one of several is refused, and the message names `--head`.
+  `git push origin HEAD:feature/<N>-<description>`: `create-pr` then finds that branch at `HEAD` on `origin`, or takes `--head <branch>`. A branch that is missing, behind `HEAD`, another ticket's or
+  one of several is refused, naming `--head`.
 - **The primary checkout**, with the ticket branch in an agent's worktree: `ready-pr` and `draft-pr` find the ticket's one open PR there; `--pr <number>` picks one of several.
-- **`Resolves #<ticket>`** is the body line `create-pr` writes: keep it as written. Before the first `ready-pr`, read "Draft PR lifecycle" in [the workflow skill](../sf-workflow/SKILL.md): it says who
-  takes a PR out of draft, and how a PR for several tickets, a stacked one, a `Part of #<ticket>` one and a release one are linked.
-- **The local CI gate**: `create-pr` without `--draft`, `ready-pr` and `local-ci-gate` refuse a head without every required local CI status green, naming the status, its source and the command that
-  publishes it ("Local CI guard" in the workflow skill). `--skip-local-ci "<reason>"` is the developer's, never an agent's.
+- **`Resolves #<ticket>`** is the body line `create-pr` writes: keep it as written. Before the first `ready-pr`, read "Draft PR lifecycle" in [the workflow skill](../sf-workflow/SKILL.md): who takes a
+  PR out of draft, and how a PR for several tickets, a stacked, a `Part of #<ticket>` and a release one are linked.
+- **The local CI gate**: `create-pr` without `--draft`, `ready-pr` and `local-ci-gate` refuse a head without every required local CI status green, naming the status and the command that publishes it
+  ("Local CI guard" in the workflow skill). `--skip-local-ci "<reason>"` is the developer's, never an agent's.
 
 ## The `ui` marker
 
 `set-ui <ticket>` and `clear-ui <ticket>` (or `--ui` at creation) put and remove the label `ui`.
-`record-ui-validation <ticket> (--mockup <link-or-path> --approved-by <name> | --supplied "<what the developer supplied>") [--date <d>]` records the developer's validation as a ticket comment that
-starts with `<!-- sf-ui-validation:v1 -->`, and `get-ui-validation <ticket>` prints the latest complete record as one line of JSON (nothing when there is none, exit 1 when the comments cannot be
-read). The guard of `update-status` reads that record; to know who sets the label and when to record a validation, read "UI mockup gate" in [the workflow skill](../sf-workflow/SKILL.md).
+`record-ui-validation <ticket> (--mockup <link-or-path> --approved-by <name> | --supplied "<what the developer supplied>") [--date <d>]` records the developer's validation as a ticket comment starting
+with `<!-- sf-ui-validation:v1 -->`, and `get-ui-validation <ticket>` prints the latest complete record as one line of JSON (nothing when there is none, exit 1 when the comments cannot be read). The
+guard of `update-status` reads that record; who sets the label and when to record are in "UI mockup gate" of [the workflow skill](../sf-workflow/SKILL.md).
 
 ## Issue types
 
