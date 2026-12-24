@@ -6,7 +6,7 @@ import { resolveTierCandidate, type RoutingOverrides, type RoutingProvider } fro
  * Which version a statistic is about (#1517, FR-AEX-017, DS-AEX-014).
  *
  * The routing measures a **candidate** (a model at an effort) and keeps one window of runs for it. When a tier pins a model, the candidate is that
- * version and nothing here changes anything. When a tier names a **family alias** (`sonnet`), the host runs the latest release of the family, and
+ * version and nothing here changes anything. When a tier names a **family alias** (`sonnet`), the host runs the version of the family it resolves, and
  * the version that ran is only known from the ledger. So:
  *
  * - a run is keyed by the exact version the host reported, at its effort: `claude-sonnet-5-6/xhigh`;
@@ -200,22 +200,49 @@ class LedgerVersions implements VersionResolver {
 
 /**
  * The version the last run of a family alias resolved to, for what `sf agents route` says next to the alias (#1516): the run recorded by a host
- * hook that came last, of a coding agent, whose version the host reported and the catalogue (or the alias of its tier) puts in the family. It is
- * information, never a statistic: it is not the version in use (that one changes after three runs in a row, `currentOf`), a run no route attributed
- * counts, and a run with no version, recorded by hand or replaced by a later stop of its agent does not. Undefined when the ledger knows none.
+ * hook that came last, of a coding agent, on a tier that **names the alias** (`opus`), whose version the host reported and the catalogue puts in
+ * the family. A run of a tier the project pinned to a version of the same family (`claude-opus-5-5`) says what that pin ran, not what the alias
+ * resolved to, so it is not read. It is information, never a statistic: it is not the version in use (that one changes after three runs in a row,
+ * `currentOf`), and a run with no version, recorded by hand or replaced by a later stop of its agent does not count. Undefined when the ledger knows none.
  */
 export function lastRunVersion(runs: readonly LedgerRun[], shared: RoutingOverrides | undefined, provider: RoutingProvider, family: string): string | undefined {
-  const tierFamilies = new Map<string, string | undefined>()
+  const namesAlias = new Map<string, boolean>()
   let last: { run: LedgerRun; version: string } | undefined
   for (const run of runs) {
     if (run.provider !== provider || run.host === 'manual' || run.superseded) continue
     const version = runVersion(run, shared)
-    if (!version) continue
-    if (!tierFamilies.has(run.tier)) tierFamilies.set(run.tier, familyOf(resolveTierCandidate(run.tier, run.provider, shared)?.model))
-    if ((familyOf(version) ?? tierFamilies.get(run.tier)) !== family) continue
+    // A version nobody lists has no family to compare: the alias its tier names says which family it is of.
+    if (!version || (familyOf(version) ?? family) !== family) continue
+    if (!namesAlias.has(run.tier)) namesAlias.set(run.tier, resolveTierCandidate(run.tier, run.provider, shared)?.model === family)
+    if (!namesAlias.get(run.tier)) continue
     if (!last || later(run, last.run)) last = { run, version }
   }
   return last?.version
+}
+
+/** What `sf status` says about the recent runs of a coding agent that carry no version (#1516): how many, out of how many. */
+export interface VersionlessRuns {
+  provider: RoutingProvider
+  runs: number
+  unversioned: number
+}
+
+/**
+ * The coding agents with a recent run (a host hook recorded it, no later stop of its agent replaced it, `at` is not before `since`) that carries no
+ * version: the host reported none, or an id that cannot be mapped. Such a run is kept and counted in no window, so when they are most of what an
+ * agent records the routing learns nothing from it, and `sf status` says so. An agent whose recent runs all carry a version is not listed.
+ */
+export function versionlessRuns(runs: readonly LedgerRun[], shared: RoutingOverrides | undefined, since: Date): VersionlessRuns[] {
+  const from = since.toISOString()
+  const counts = new Map<RoutingProvider, VersionlessRuns>()
+  for (const run of runs) {
+    if (run.host === 'manual' || run.superseded || run.at < from) continue
+    const entry = counts.get(run.provider) ?? { provider: run.provider, runs: 0, unversioned: 0 }
+    entry.runs += 1
+    if (runVersion(run, shared) === undefined) entry.unversioned += 1
+    counts.set(run.provider, entry)
+  }
+  return [...counts.values()].filter((entry) => entry.unversioned > 0).sort((left, right) => left.provider.localeCompare(right.provider))
 }
 
 const resolvers = new WeakMap<readonly LedgerRun[], WeakMap<object, VersionResolver>>()

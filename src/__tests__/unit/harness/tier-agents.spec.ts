@@ -35,9 +35,9 @@ describe('tier agent rendering (#929)', () => {
     expect(files[3].content).toContain('Follow the project instructions in AGENTS.md')
   })
 
-  // #1516 AC-1: a Claude Code tier agent carries the family alias and says it runs the latest release of the family
+  // #1516 AC-1: a Claude Code tier agent carries the family alias and says it runs the version of the family Claude Code resolves
   describe('a Claude Code tier agent names a family (#1516, FR-AEX-016)', () => {
-    it('carries the alias in `model:` and says in its description that the tier runs the latest release of the family', () => {
+    it('carries the alias in `model:` and says in its description that the tier runs the version of the family that Claude Code resolves', () => {
       const files = renderTierAgents(['claude-code'])
       expect(files.map((file) => [frontmatter(file.content).model, frontmatter(file.content).effort])).toEqual([
         ['haiku', 'medium'],
@@ -47,9 +47,11 @@ describe('tier agent rendering (#929)', () => {
         ['opus', 'high'],
         ['opus', 'xhigh']
       ])
-      expect(frontmatter(files[2].content).description).toContain('SaaSFoundry build tier: the latest release of the sonnet family at xhigh effort.')
-      expect(frontmatter(files[3].content).description).toContain('SaaSFoundry fix tier: the latest release of the opus family at medium effort.')
-      expect(frontmatter(files[0].content).description).toContain('SaaSFoundry light tier: the latest release of the haiku family at medium effort.')
+      expect(frontmatter(files[2].content).description).toContain('SaaSFoundry build tier: the version of the sonnet family that Claude Code resolves, at xhigh effort.')
+      expect(frontmatter(files[3].content).description).toContain('SaaSFoundry fix tier: the version of the opus family that Claude Code resolves, at medium effort.')
+      expect(frontmatter(files[0].content).description).toContain('SaaSFoundry light tier: the version of the haiku family that Claude Code resolves, at medium effort.')
+      // The wording does not promise the latest release: Claude Code resolves it (the session's own version when it is of the same family)
+      for (const file of files) expect(String(frontmatter(file.content).description)).not.toMatch(/latest/i)
     })
 
     // NFR-AEX-007: what the harness writes for Claude Code names no version, so a new release needs no release of the CLI
@@ -61,7 +63,7 @@ describe('tier agent rendering (#929)', () => {
       const codex = renderTierAgents(['codex'])
       expect(codex.map((file) => toml(file.content).model)).toEqual(Array(6).fill('gpt-6.1-sol'))
       expect(toml(codex[5].content).description).toContain('SaaSFoundry terminal tier: gpt-6.1-sol at high effort.')
-      for (const file of renderTierAgents(['codex', 'kimi'])) expect(file.content).not.toContain('latest release of the')
+      for (const file of renderTierAgents(['codex', 'kimi'])) expect(file.content).not.toContain('that Claude Code resolves')
     })
 
     it('writes the id of a tier a project pins: the file is that version, and says so', () => {
@@ -69,7 +71,7 @@ describe('tier agent rendering (#929)', () => {
       const plan = renderTierAgents(['claude-code'], pinned).find((file) => file.path === '.claude/agents/sf-plan.md')!
       expect(frontmatter(plan.content)).toMatchObject({ model: 'claude-opus-5-5', effort: 'high' })
       expect(String(frontmatter(plan.content).description)).toContain('SaaSFoundry plan tier: claude-opus-5-5 at high effort.')
-      expect(String(frontmatter(plan.content).description)).not.toContain('latest release')
+      expect(String(frontmatter(plan.content).description)).not.toContain('that Claude Code resolves')
       // The other tiers still name their family
       const fix = renderTierAgents(['claude-code'], pinned).find((file) => file.path === '.claude/agents/sf-fix.md')!
       expect(frontmatter(fix.content)).toMatchObject({ model: 'opus' })

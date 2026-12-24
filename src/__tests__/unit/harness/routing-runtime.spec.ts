@@ -458,6 +458,20 @@ describe('the routing at work in a clone (#1035)', () => {
       expect(routeKind(await loadRoutingState(root), 'multi-file-feature', 'claude-code', { now: NOW, trial: false })).not.toHaveProperty('lastVersion')
     })
 
+    // #1516 point 4: the version is what the alias resolved to, so a pinned tier of the same family is no evidence of it
+    it('does not borrow the version a pinned tier of the same family ran, however recent that run is', async () => {
+      await manifest({ version: 4, agents: ['claude-code'], routing: { tiers: { plan: { 'claude-code': { model: 'claude-opus-5-5', effort: 'high' } } } } })
+      const bugFix = async () => routeKind(await loadRoutingState(root), 'bug-fix', 'claude-code', { now: NOW, trial: false })
+      await record('s', { taskKind: 'planning', tier: 'plan', model: 'claude-opus-5-5' } as Partial<RunInput>)
+      // Only the pinned plan tier ran Opus: the fix tier names the alias, and nothing says what the alias resolved to
+      expect((await bugFix()).candidate.model).toBe('opus')
+      expect(await bugFix()).not.toHaveProperty('lastVersion')
+      // A run of the tier that names the alias is what says it, and a later run of the pinned tier does not replace it
+      await record('s', { taskKind: 'bug-fix', tier: 'fix', model: 'claude-opus-5-6' } as Partial<RunInput>)
+      await record('s', { taskKind: 'planning', tier: 'plan', model: 'claude-opus-5-5' } as Partial<RunInput>)
+      expect((await bugFix()).lastVersion).toBe('claude-opus-5-6')
+    })
+
     it('says nothing for Codex, whose candidates are models', async () => {
       await record('ss', { provider: 'codex', host: 'codex', model: 'gpt-6.1-sol', effort: 'medium' } as Partial<RunInput>)
       expect(routeKind(await loadRoutingState(root), 'multi-file-feature', 'codex', { now: NOW, trial: false })).not.toHaveProperty('lastVersion')

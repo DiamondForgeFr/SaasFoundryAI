@@ -45,7 +45,7 @@ import { ExactRational, exactCostEvidence } from '../execution/exact-cost'
  * Only decisive runs count: rated, recorded by a host hook (a run recorded by hand asks nothing of the
  * routing), and, for a descent, only the runs the routing itself offered as a trial.
  *
- * A tier can name a **family alias** (`sonnet`) instead of a version (#1517, FR-AEX-017): the host runs the latest release of it. A candidate is
+ * A tier can name a **family alias** (`sonnet`) instead of a version (#1517, FR-AEX-017): the host runs the version of the family it resolves. A candidate is
  * then keyed by the **version in use** at its effort, which changes when the last three attributed runs are all of one other version (one or two
  * odd runs change nothing), so a version that takes over starts an empty window and escalation, de-escalation and trials read only the runs of
  * the version in use since it took over; the other versions' runs stay in the ledger and the reports. A run whose host reported no

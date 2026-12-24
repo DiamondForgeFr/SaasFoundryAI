@@ -118,13 +118,13 @@ async function routeTask(options: AgentCommandOptions): Promise<void> {
           ? `${route.adjustment.action} from ${route.adjustment.from} on ${route.adjustment.at.slice(0, 10)} — ${route.adjustment.rule}`
           : route.evidence
             ? route.evidence.status === 'measured'
-              ? `measured: ${route.evidence.source}, score ${route.evidence.score}, $${route.evidence.costPerTaskUsd} per task`
+              ? `measured${route.evidence.measuredOn ? ` on ${route.evidence.measuredOn}` : ''}: ${route.evidence.source}, score ${route.evidence.score}, $${route.evidence.costPerTaskUsd} per task`
               : `provisional: ${route.evidence.note}`
             : 'project choice, no shipped evidence'
     const label = route.trial ? `${route.source}, trial` : route.source
     const id = route.routeId ? ` route=${route.routeId}` : ''
     const alias = route.alias ? `, alias ${route.alias}` : ''
-    // A family alias (`opus`) is the latest release the host offers: the version its last run resolved to is said when this clone's ledger knows one (#1516).
+    // A family alias (`opus`) is the version of the family the host resolves: the version the last run of a tier that names it ran on is said when this clone's ledger knows one (#1516).
     const ran = route.lastVersion ? ` (last run on ${route.lastVersion})` : ''
     process.stdout.write(`${route.kind} → ${route.tier} (${label}) ${route.provider}: ${route.candidate.model}${ran}, effort ${route.candidate.effort}${alias} — ${evidence}${id}\n`)
     if (route.excluded)

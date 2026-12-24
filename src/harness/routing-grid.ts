@@ -50,6 +50,11 @@ export interface RoutingEvidence {
   /** Decimal USD amount, kept as a string so it never passes through a float. */
   costPerTaskUsd: string | null
   note: string
+  /**
+   * The version the score was measured on (#1516), when the candidate it seeds names a family and not a version: `claude-opus-5-5`. A family alias
+   * runs whichever version the host resolves, so the evidence says which one it speaks for, and claims nothing about a later one.
+   */
+  measuredOn?: string
 }
 
 export interface RoutingExclusion {
@@ -126,8 +131,10 @@ function candidateIssue(value: unknown, label: string, provider: RoutingProvider
 }
 
 function evidenceIssue(value: unknown, label: string): string | undefined {
-  if (!object(value) || !exactKeys(value, ['status', 'source', 'url', 'date', 'score', 'costPerTaskUsd', 'note']))
-    return `${label} must declare status, source, url, date, score, costPerTaskUsd and note`
+  if (!object(value) || !exactKeys(value, ['status', 'source', 'url', 'date', 'score', 'costPerTaskUsd', 'note'], ['measuredOn']))
+    return `${label} must declare status, source, url, date, score, costPerTaskUsd and note (and may declare measuredOn)`
+  if (value.measuredOn !== undefined && (value.status !== 'measured' || typeof value.measuredOn !== 'string' || !SAFE_ID.test(value.measuredOn)))
+    return `${label}.measuredOn must be the model identifier a measured entry was measured on`
   if (value.status !== 'measured' && value.status !== 'provisional') return `${label}.status must be measured or provisional`
   if (typeof value.source !== 'string' || !value.source.trim() || typeof value.note !== 'string' || !value.note.trim()) return `${label} needs a source and a note`
   let url: URL
@@ -154,12 +161,15 @@ function evidenceIssue(value: unknown, label: string): string | undefined {
  * version it was written for would lapse the day a tier names the family. The family comes from the alias a name is or from the price
  * catalogue; a model nobody listed is also kept off when its name plainly says it is of the family (`claude-haiku-5-6`, a cloud form of it
  * included): a floor only ever excludes, so that guess can only keep a candidate away, which is the safe way to be wrong. A statistic never
- * reads a family from a name.
+ * reads a family from a name. A floor reads a name without its case and its spaces (`HAIKU`, `Haiku`, `CLAUDE-HAIKU-5-5`) and knows the older
+ * `claude-3-5-haiku-…` and `claude-3-haiku-…` ids: it only ever excludes, so those can only keep a candidate away. The attribution of a stored line
+ * is not read this way.
  */
 export function excludedBy(exclusions: readonly RoutingExclusion[], provider: RoutingProvider, candidate: RoutingCandidate): boolean {
+  const name = candidate.model.trim().toLowerCase()
   return exclusions.some((rule) => {
     if (rule.provider !== provider || (rule.efforts && !rule.efforts.includes(candidate.effort))) return false
-    if (sameFamily(rule.model, candidate.model)) return true
+    if (sameFamily(rule.model, name)) return true
     const family = familyOf(rule.model)
     return family !== undefined && plainlyOfFamily(family, candidate.model)
   })
@@ -290,7 +300,7 @@ export function tierRank(tier: string): number {
 
 /**
  * Whether the shipped grid names a family alias (`opus`, `sonnet`, `haiku`) for a coding agent's tiers (#1516): those are the agents whose host
- * resolves the latest release itself, so a project candidate that names a full model id for them **pins** the tier, which `sf status` reports.
+ * resolves the version of the family itself, so a project candidate that names a full model id for them **pins** the tier, which `sf status` reports.
  * Codex and Kimi Code name models, so a model id there pins nothing the grid did not.
  */
 export function shipsFamilyAliases(provider: RoutingProvider): boolean {

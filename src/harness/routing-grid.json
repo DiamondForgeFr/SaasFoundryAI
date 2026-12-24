@@ -1,7 +1,7 @@
 {
   "gridVersion": 1,
   "updated": "2026-12-24",
-  "rule": "The cheapest candidate within 5 points of the best measured score at no more than half its cost per task (NFR-AEX-004), compared within one source. A Claude Code candidate names a family alias (opus, sonnet, haiku), which the host resolves to the latest release it offers; Codex and Kimi Code candidates name a model.",
+  "rule": "The cheapest candidate within 5 points of the best measured score at no more than half its cost per task (NFR-AEX-004), compared within one source. A Claude Code candidate names a family alias (opus, sonnet, haiku), which Claude Code resolves to a version of that family (normally the latest one, the session's own version when it is of the same family) and each measured entry says the version it was measured on; Codex and Kimi Code candidates name a model.",
   "tiers": {
     "light": {
       "claude-code": { "model": "haiku", "effort": "medium" },
@@ -112,7 +112,8 @@
           "date": "2026-10-09",
           "score": 54.6,
           "costPerTaskUsd": "0.80",
-          "note": "Best and cheapest strong Claude row; nothing else reaches 49.6 for $0.40 or less (Haiku 5.5 max 46.4 at $1.33)."
+          "note": "Best and cheapest strong Claude row; nothing else reaches 49.6 for $0.40 or less (Haiku 5.5 max 46.4 at $1.33).",
+          "measuredOn": "claude-opus-5-5"
         },
         "codex": {
           "status": "measured",
@@ -148,7 +149,8 @@
           "date": "2026-10-07",
           "score": 53.1,
           "costPerTaskUsd": "2.81",
-          "note": "Best is Opus 5.5 max (57.8, $13.43); Sonnet 5.5 xhigh is the cheapest candidate within 5 points at half the cost."
+          "note": "Best is Opus 5.5 max (57.8, $13.43); Sonnet 5.5 xhigh is the cheapest candidate within 5 points at half the cost.",
+          "measuredOn": "claude-sonnet-5-5"
         },
         "codex": {
           "status": "measured",
@@ -247,7 +249,8 @@
           "date": "2026-10-08",
           "score": 54,
           "costPerTaskUsd": "1.82",
-          "note": "General-reasoning proxy; within 5 points of Opus 5.5 max (58, $5.98) at under half its cost."
+          "note": "General-reasoning proxy; within 5 points of Opus 5.5 max (58, $5.98) at under half its cost.",
+          "measuredOn": "claude-opus-5-5"
         },
         "codex": {
           "status": "measured",
@@ -283,7 +286,8 @@
           "date": "2026-10-13",
           "score": 65.15,
           "costPerTaskUsd": "13.20",
-          "note": "No candidate within 5 points at half the cost; xhigh because Anthropic's table puts it above max (66.4 vs 64.8). Haiku 5.5 scores 36.4."
+          "note": "No candidate within 5 points at half the cost; xhigh because Anthropic's table puts it above max (66.4 vs 64.8). Haiku 5.5 scores 36.4.",
+          "measuredOn": "claude-opus-5-5"
         },
         "codex": {
           "status": "measured",

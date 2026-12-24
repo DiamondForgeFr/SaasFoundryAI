@@ -1,6 +1,6 @@
 ---
 name: sf-terminal
-description: "SaaSFoundry terminal tier: the latest release of the opus family at xhigh effort. Use for terminal-ci (shell, build and CI work). Do not use for exploration, prose (use sf-light); scoped-edit (use sf-edit); bug-fix, review (use sf-fix); multi-file-feature, tests (use sf-build); planning (use sf-plan)."
+description: "SaaSFoundry terminal tier: the version of the opus family that Claude Code resolves, at xhigh effort. Use for terminal-ci (shell, build and CI work). Do not use for exploration, prose (use sf-light); scoped-edit (use sf-edit); bug-fix, review (use sf-fix); multi-file-feature, tests (use sf-build); planning (use sf-plan)."
 model: opus
 effort: xhigh
 ---

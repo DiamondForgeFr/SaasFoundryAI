@@ -384,7 +384,8 @@ describe('updateCommand — harness deposits refresh (FLOW 1b)', () => {
   // already runs carries the alias: an untouched file is rewritten, an edited one keeps its edit and gets a sidecar, and nothing migrates
   describe('a project whose Claude Code tier agents still pin a version (#1516)', () => {
     /** What a CLI before #1516 deposited for a tier of that family: the version in `model:` and in the description. */
-    const asPinned = (content: string, family: string, version: string) => content.replace(`the latest release of the ${family} family`, version).replace(`model: ${family}\n`, `model: ${version}\n`)
+    const asPinned = (content: string, family: string, version: string) =>
+      content.replace(`the version of the ${family} family that Claude Code resolves`, version).replace(`model: ${family}\n`, `model: ${version}\n`)
 
     it('rewrites an untouched tier agent with the alias, and leaves a sidecar next to an edited one', async () => {
       const hashes = await installTrackedHarness()
@@ -408,10 +409,10 @@ describe('updateCommand — harness deposits refresh (FLOW 1b)', () => {
 
       await updateCommand({ nonInteractive: true })
 
-      // Untouched: rewritten with the family alias, its description says the tier runs the latest release, and its baseline follows
+      // Untouched: rewritten with the family alias, its description says the tier runs the version Claude Code resolves, and its baseline follows
       expect(await read(fixPath)).toBe(current.fix)
       expect(await read(fixPath)).toContain('model: opus')
-      expect(await read(fixPath)).toContain('the latest release of the opus family')
+      expect(await read(fixPath)).toContain('the version of the opus family that Claude Code resolves')
       const manifest = await readManifest()
       expect(manifest.fileHashes[fixPath]).toBe(hashFileContent(current.fix))
       // Edited: the file is the team's, the alias is beside it

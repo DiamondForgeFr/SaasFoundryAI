@@ -133,9 +133,14 @@ On the same projects, a `routing:` line (and a `routing` object in `--json`) say
 [`sf agents routing`](./sf-agents.md#measured-delegations-and-the-adjusted-routing)). It starts with the grid and what the project replaces in it:
 `grid v1, 2 overrides (multi-file-feature → plan; tier build for claude-code)` is the version of the grid this CLI ships, then one entry per kind that `modules.harness.routing` sends to another tier
 and one per tier it gives other candidates (`grid v1, 0 overrides` when the project keeps the shipped routing). A tier that names a full model id for a coding agent whose shipped candidates name a
-family (Claude Code: `haiku`, `sonnet`, `opus`) is **pinned** to that version, not to the latest release of the family, and the line says so: `tier plan for claude-code (pinned to claude-opus-5-5)`.
-`--json` carries them in the `routing` object as `gridVersion` and `overrides` (`{ kinds: [{ kind, tier }], tiers: [{ tier, providers, pinned? }] }`, `pinned` being `[{ provider, model }]`), next to
-`tierAgents` ([below](#tier-agents)). The line goes on with the moves the adjustment made that nobody promoted yet, so a session knows the route it gets is not the shipped one, for example
+family (Claude Code: `haiku`, `sonnet`, `opus`) is **pinned** to that version, not to the version Claude Code resolves for the family, and the line says so:
+`tier plan for claude-code (pinned to claude-opus-5-5)`. When the pinned version is older than one the price catalogue lists for its family, the line also says how to follow the family again, as
+information and not as a warning:
+`tier plan for claude-code (pinned to claude-opus-5-5; claude-opus-5-6 is listed, to follow the family write opus in its place, then sf agents refresh --scope shared)`. A project that only wanted
+another effort writes the alias with that effort, and the tier follows the family again; a pin to the newest listed version, to a version nobody lists, or to the only listed version of a family says
+nothing. `--json` carries them in the `routing` object as `gridVersion` and `overrides` (`{ kinds: [{ kind, tier }], tiers: [{ tier, providers, pinned? }] }`, `pinned` being
+`[{ provider, model, newer?, family? }]`), next to `tierAgents` ([below](#tier-agents)). The line goes on with the moves the adjustment made that nobody promoted yet, so a session knows the route it
+gets is not the shipped one, for example
 `routing: grid v1, 0 overrides; 1 local automatic adjustment not promoted (multi-file-feature → fix for claude-code, escalate on 2026-10-20; sf agents routing report, promote or reset)`. It names a
 kind the adjustment looked at and cannot move (`terminal-ci (claude-code) held: top-of-ladder since 2026-10-20`) and counts the ones that only wait for evidence. It also says, for each declared coding
 agent, whether the hooks that record every delegation are in place **and can run**: `claude-code capture enforced` only when the hook is declared and the project's own CLI answers
@@ -197,6 +202,15 @@ The hooks write to the same log themselves when the CLI they reach fails on thei
 of stage `cli`, such as `saasfoundryai cannot run agents guard (exit 1): upgrade saasfoundryai-cli in the project or on the PATH`, and the same line on stderr, instead of exiting in silence.
 
 It only reads the log: nothing is written, and a log that is missing or unreadable counts as empty, so the status never fails on it. Outside a Git checkout there is no log.
+
+### Runs that carry no version
+
+A tier that names a family (Claude Code: `opus`, `sonnet`, `haiku`) is measured by the exact version the host says ran. A run for which the host reported none (a transcript that is missing, an id that
+cannot be mapped, an Amazon Bedrock ARN) is kept in the ledger and the report but counted in no window, so the routing learns nothing from it. `sf status` says so when it happens, in one line and only
+then: the `routing:` line gains `; claude-code: 2 of its 5 runs of the last 7 days carry no version, so nothing is learnt from them (sf agents routing report)` for each coding agent that has at least
+one such run among the runs a host hook recorded in the last 7 days (a run recorded by hand, and one replaced by a later stop of its agent, are left out). `--json` carries `routing.versionless` as
+`[{ provider, runs, unversioned }]`, absent when every recent run names its version. A tier that pins a model is not concerned: a run with no model falls back to it. Like the capture errors it only
+reads the ledger, and a ledger it cannot read says nothing.
 
 ### Tier agents
 

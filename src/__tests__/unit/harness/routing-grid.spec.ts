@@ -54,7 +54,7 @@ describe('shipped task-kind allocation grid (#930)', () => {
     expect(resolveRoute('terminal-ci', 'claude-code', { tiers: { terminal: { 'claude-code': { model: 'claude-haiku-5-5', effort: 'max' } } } }).excluded).toBe(true)
   })
 
-  // #1516 AC-1: a Claude Code candidate names a family, which the host resolves to the latest release it offers
+  // #1516 AC-1: a Claude Code candidate names a family, which Claude Code resolves to a version of the family
   describe('Claude Code names a family, never a version (#1516, FR-AEX-016)', () => {
     it('names opus, sonnet or haiku for every tier, and no catalogued version', () => {
       expect(Object.entries(grid.tiers).map(([tier, candidates]) => [tier, candidates['claude-code'].model, candidates['claude-code'].effort])).toEqual([
@@ -102,8 +102,20 @@ describe('shipped task-kind allocation grid (#930)', () => {
       ])
     })
 
-    it('keeps Haiku off terminal-ci in every form: the alias, a version, a cloud id and a dated snapshot', () => {
-      for (const model of ['haiku', 'claude-haiku-5-5', 'claude-haiku-5-6', 'claude-haiku-9-9', 'us.anthropic.claude-haiku-5-6-v1:0', 'claude-haiku-5-5-20261001']) {
+    it('keeps Haiku off terminal-ci in every form: the alias, a version, a cloud id, a dated snapshot, any case and the older generations of ids', () => {
+      for (const model of [
+        'haiku',
+        'claude-haiku-5-5',
+        'claude-haiku-5-6',
+        'claude-haiku-9-9',
+        'us.anthropic.claude-haiku-5-6-v1:0',
+        'claude-haiku-5-5-20261001',
+        'HAIKU',
+        'Haiku',
+        'CLAUDE-HAIKU-5-5',
+        'claude-3-5-haiku-20241022',
+        'claude-3-haiku-20240307'
+      ]) {
         for (const effort of ['low', 'medium', 'high', 'xhigh', 'max'] as const) {
           expect({ model, effort, excluded: resolveRoute('terminal-ci', 'claude-code', { tiers: { terminal: { 'claude-code': { model, effort } } } }).excluded }).toEqual({
             model,
@@ -112,9 +124,43 @@ describe('shipped task-kind allocation grid (#930)', () => {
           })
         }
       }
-      // Sonnet and Opus are not excluded for it, nor is the Haiku of another host
-      expect(resolveRoute('terminal-ci', 'claude-code', { tiers: { terminal: { 'claude-code': { model: 'sonnet', effort: 'xhigh' } } } }).excluded).toBe(false)
+      // Sonnet and Opus are not excluded for it, in any form, nor is the Haiku of another host
+      for (const model of ['sonnet', 'SONNET', 'opus', 'claude-sonnet-5-5', 'CLAUDE-OPUS-5-5', 'claude-3-5-sonnet-20241022', 'claude-3-opus-20240229']) {
+        expect({ model, excluded: resolveRoute('terminal-ci', 'claude-code', { tiers: { terminal: { 'claude-code': { model, effort: 'xhigh' } } } }).excluded }).toEqual({ model, excluded: false })
+      }
       expect(resolveRoute('terminal-ci', 'claude-code').excluded).toBe(false)
+    })
+
+    // #1516 point 7: a family alias runs whichever version Claude Code resolves, so the evidence says the version it was measured on and claims no other
+    it('says on which version each measured Claude Code entry was measured, and none of a later one', () => {
+      const measured = TASK_KINDS.map((kind) => [kind, resolveRoute(kind, 'claude-code').evidence!] as const).filter(([, evidence]) => evidence.status === 'measured')
+      expect(measured.map(([kind, evidence]) => [kind, evidence.measuredOn])).toEqual([
+        ['bug-fix', 'claude-opus-5-5'],
+        ['multi-file-feature', 'claude-sonnet-5-5'],
+        ['planning', 'claude-opus-5-5'],
+        ['terminal-ci', 'claude-opus-5-5']
+      ])
+      for (const [, evidence] of measured) expect(JSON.stringify(evidence)).not.toMatch(/5[.-]6/)
+      // Nothing is claimed for Codex and Kimi Code: their evidence is exactly what it was
+      for (const kind of TASK_KINDS) for (const provider of ['codex', 'kimi'] as const) expect(resolveRoute(kind, provider).evidence).not.toHaveProperty('measuredOn')
+    })
+
+    it('refuses a measuredOn that is not a model, or that sits on an entry nothing was measured for', () => {
+      const withEvidence = (change: (evidence: Fixture) => void): Fixture => {
+        const data = clone()
+        change(data.kinds['bug-fix'].evidence['claude-code'])
+        return data
+      }
+      expect(() => validateRoutingGrid(withEvidence((evidence) => (evidence.measuredOn = 'claude-opus-5-5')))).not.toThrow()
+      expect(() => validateRoutingGrid(withEvidence((evidence) => (evidence.measuredOn = 'not a model')))).toThrow(/measuredOn/)
+      expect(() => validateRoutingGrid(withEvidence((evidence) => (evidence.measuredOn = 5)))).toThrow(/measuredOn/)
+      expect(() =>
+        validateRoutingGrid(
+          withEvidence((evidence) => {
+            Object.assign(evidence, { status: 'provisional', score: null, costPerTaskUsd: null })
+          })
+        )
+      ).toThrow(/measuredOn/)
     })
 
     it('applies the exclusion of a kind to the efforts it names, whatever the version of the family', () => {

@@ -11,6 +11,7 @@ import {
   runVersion,
   sameLadderCandidate,
   VERSION_SWITCH_RUNS,
+  versionlessRuns,
   versionResolverOf
 } from '../../../harness/routing-versions'
 
@@ -364,10 +365,13 @@ describe('which version a statistic is about (#1517, FR-AEX-017)', () => {
 
   // #1516 AC-5: `sf agents route` says next to the alias which version its last run resolved to, from the clone's ledger alone
   describe('the version the last run of a family resolved to (#1516)', () => {
-    it('is the version of the latest run of the family, whatever the tier or the effort it ran at', () => {
+    it('is the version of the latest run of the family, whichever tier that names the alias it ran on, and at whatever effort', () => {
+      const alsoSonnet: RoutingOverrides = { tiers: { edit: { 'claude-code': { model: 'sonnet', effort: 'high' } } } }
       const all = [run({ model: 'claude-sonnet-5-5', minute: 1 }), run({ model: 'claude-sonnet-5-6', minute: 2, tier: 'edit', effort: 'high' })]
-      expect(lastRunVersion(all, undefined, 'claude-code', 'sonnet')).toBe('claude-sonnet-5-6')
-      expect(lastRunVersion([...all].reverse(), undefined, 'claude-code', 'sonnet')).toBe('claude-sonnet-5-6')
+      expect(lastRunVersion(all, alsoSonnet, 'claude-code', 'sonnet')).toBe('claude-sonnet-5-6')
+      expect(lastRunVersion([...all].reverse(), alsoSonnet, 'claude-code', 'sonnet')).toBe('claude-sonnet-5-6')
+      // A tier that names another family's alias is no run of this one, whatever version its run reported
+      expect(lastRunVersion(all, undefined, 'claude-code', 'sonnet')).toBe('claude-sonnet-5-5')
     })
 
     it('is not the version in use: it follows the last run, not the three that take a version over', () => {
@@ -406,6 +410,61 @@ describe('which version a statistic is about (#1517, FR-AEX-017)', () => {
 
     it('counts a run no route attributed: it ran that version all the same', () => {
       expect(lastRunVersion([run({ model: 'claude-sonnet-5-6', kind: null, minute: 1 })], undefined, 'claude-code', 'sonnet')).toBe('claude-sonnet-5-6')
+    })
+
+    // A tier the project pinned to a version of the family runs that version whatever the alias resolves to: its runs say nothing of the alias
+    describe('comes from a tier that names the alias, never from a pinned tier of the same family', () => {
+      const PLAN_PINNED: RoutingOverrides = { tiers: { plan: { 'claude-code': { model: 'claude-opus-5-5', effort: 'high' } } } }
+
+      it('does not read the later run of a pinned tier of the family', () => {
+        const all = [run({ model: 'claude-opus-5-6', tier: 'fix', effort: 'medium', minute: 1 }), run({ model: 'claude-opus-5-5', tier: 'plan', effort: 'high', minute: 2 })]
+        expect(lastRunVersion(all, PLAN_PINNED, 'claude-code', 'opus')).toBe('claude-opus-5-6')
+        // Without the pin the same two runs are both runs of the alias, and the later one is read
+        expect(lastRunVersion(all, undefined, 'claude-code', 'opus')).toBe('claude-opus-5-5')
+      })
+
+      it('says nothing when the only runs of the family are those of a pinned tier', () => {
+        const all = [run({ model: 'claude-opus-5-5', tier: 'plan', effort: 'high', minute: 1 }), run({ model: null, tier: 'plan', effort: 'high', minute: 2 })]
+        expect(lastRunVersion(all, PLAN_PINNED, 'claude-code', 'opus')).toBeUndefined()
+      })
+    })
+  })
+
+  // #1516 point 5: `sf status` says when a coding agent's recent runs carry no version, since the routing learns nothing from them
+  describe('the recent runs that carry no version (#1516)', () => {
+    const SINCE = new Date(T0)
+
+    it('counts them per coding agent, out of the recent runs recorded by a host', () => {
+      const all = [
+        run({ model: 'claude-sonnet-5-6', minute: 1 }),
+        run({ model: 'sonnet', minute: 2 }),
+        run({ model: 'claude-sonnet-5-6', refs: [VERSION_UNKNOWN_REF], minute: 3 }),
+        run({ model: 'us.anthropic.claude-sonnet-5-6-v1:0', minute: 4 })
+      ]
+      expect(versionlessRuns(all, ALIASES, SINCE)).toEqual([{ provider: 'claude-code', runs: 4, unversioned: 3 }])
+    })
+
+    it('says nothing when every recent run names its version', () => {
+      expect(versionlessRuns([run({ model: 'claude-sonnet-5-6', minute: 1 }), run({ model: 'claude-opus-5-5', tier: 'fix', effort: 'medium', minute: 2 })], ALIASES, SINCE)).toEqual([])
+      expect(versionlessRuns([], ALIASES, SINCE)).toEqual([])
+    })
+
+    it('leaves out a run before the window, a run recorded by hand and a run a later stop of its agent replaced', () => {
+      const all = [run({ model: 'sonnet', minute: -60 }), run({ model: 'sonnet', host: 'manual', minute: 2 }), run({ model: 'claude-sonnet-5-6', minute: 3 })]
+      expect(versionlessRuns(all, ALIASES, SINCE)).toEqual([])
+      expect(versionlessRuns([{ ...run({ model: 'sonnet', minute: 4 }), superseded: true }], ALIASES, SINCE)).toEqual([])
+    })
+
+    it('does not count a run that carries no model on a tier that pins one: it ran that version', () => {
+      expect(versionlessRuns([run({ model: null, tier: 'plan', effort: 'high', minute: 1 })], PINNED, SINCE)).toEqual([])
+      // On a tier that names its family the same run says nothing about the version
+      expect(versionlessRuns([run({ model: null, tier: 'plan', effort: 'high', minute: 1 })], ALIASES, SINCE)).toEqual([{ provider: 'claude-code', runs: 1, unversioned: 1 }])
+    })
+
+    it('reads each coding agent apart and lists the ones that have some, in order', () => {
+      const all = [run({ model: 'claude-sonnet-5-6', minute: 1 }), run({ model: null, provider: 'codex', tier: 'build', effort: 'medium', minute: 2 }), run({ model: 'sonnet', minute: 3 })]
+      // Codex's tier pins a model, so a run with none falls back to it and is not versionless
+      expect(versionlessRuns(all, ALIASES, SINCE)).toEqual([{ provider: 'claude-code', runs: 2, unversioned: 1 }])
     })
   })
 })

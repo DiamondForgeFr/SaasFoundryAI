@@ -10,13 +10,15 @@ import { captureErrorWindowStart, readCaptureErrors, type CaptureErrorSummary } 
 import { type PrReadyGate, resolvePrReadyGate } from '../ci/pr-ready-gate'
 import { type DelegationState, loadDelegationState } from '../harness/delegation'
 import { captureStanding, type CaptureProbe, type CaptureState } from '../harness/delegation-hooks'
-import { resolveLedgerDir } from '../harness/delegation-ledger'
+import { readLedger, resolveLedgerDir } from '../harness/delegation-ledger'
 import { guardStanding, type GuardProbe, type GuardState } from '../harness/guard-hook'
 import { DEFAULT_SHELL_SHAPE, recordedShellShape } from '../harness/shell-guard-mode'
 import type { ShellShapeMode } from '../harness/tool-call-guard'
-import { isFamilyAlias } from '../harness/model-versions'
+import { newerListedVersion } from '../harness/model-prices'
+import { declaredVersionKey, familyOf, isFamilyAlias } from '../harness/model-versions'
 import { isRoutingProvider, ROUTING_GRID_VERSION, shipsFamilyAliases, type RoutingOverrides } from '../harness/routing-grid'
 import { emptyLocalRouting, listLocalAdjustments, listLocalHolds, readLocalRouting } from '../harness/routing-local'
+import { versionlessRuns } from '../harness/routing-versions'
 import { type LocalCiGateResult, resolveLocalCiGate } from '../local-ci-gate'
 import { readMoltenCiJobs } from '../molten-pipeline'
 import { canConnect, DEFAULT_PORTS } from '../ports'
@@ -151,9 +153,11 @@ export interface StatusRoutingOverrides {
   kinds: { kind: string; tier: string }[]
   /**
    * `pinned` (#1516): the coding agents whose candidate for the tier names a full model id where the shipped grid names a family alias, so the tier
-   * runs that version and not the latest release of the family. Absent when the project pins nothing.
+   * runs that version and not the version Claude Code resolves for the family. Absent when the project pins nothing. `newer` is the newest version the
+   * price catalogue lists after the pinned one, with the `family` whose alias follows it: said when the pin is older than a listed version, so a
+   * project that only wanted another effort knows how to follow the family again.
    */
-  tiers: { tier: string; providers: string[]; pinned?: { provider: string; model: string }[] }[]
+  tiers: { tier: string; providers: string[]; pinned?: { provider: string; model: string; newer?: string; family?: string }[] }[]
 }
 
 /**
@@ -191,6 +195,12 @@ export interface StatusRoutingState {
    * the host discards its output. Optional for a caller that builds a report without reading the log.
    */
   captureErrors?: CaptureErrorSummary
+  /**
+   * The coding agents whose runs of the last 7 days include some that carry no version (#1516): the host reported none, or an id that cannot be
+   * mapped. Such a run counts in no window, so the routing learns nothing from it. Absent when every recent run names its version, and for a caller
+   * that builds a report without reading the ledger.
+   */
+  versionless?: { provider: string; runs: number; unversioned: number }[]
 }
 export type StatusRouting = StatusRoutingState | { error: string }
 
@@ -480,12 +490,26 @@ function routingOverrides(routing: RoutingOverrides | undefined): StatusRoutingO
         const pinned = providers.flatMap((provider) => {
           const candidate = declared[provider]
           const model = isRecord(candidate) ? candidate.model : undefined
-          return typeof model === 'string' && isRoutingProvider(provider) && shipsFamilyAliases(provider) && !isFamilyAlias(model) ? [{ provider, model }] : []
+          if (typeof model !== 'string' || !isRoutingProvider(provider) || !shipsFamilyAliases(provider) || isFamilyAlias(model)) return []
+          // A cloud id of a version (`us.anthropic.claude-opus-5-5-v1:0`) is that version for the catalogue.
+          const version = declaredVersionKey(model)
+          const newer = newerListedVersion(version)
+          const family = familyOf(version)
+          return [{ provider, model, ...(newer && family ? { newer, family } : {}) }]
         })
         return { tier, providers, ...(pinned.length ? { pinned } : {}) }
       })
     : []
   return { kinds, tiers }
+}
+
+/** The agents with recent runs that carry no version (#1516). A ledger that cannot be read says nothing here: status never fails on it. */
+async function recentVersionlessRuns(dir: string, routing: RoutingOverrides | undefined, since: Date): Promise<{ provider: string; runs: number; unversioned: number }[]> {
+  try {
+    return versionlessRuns((await readLedger(dir)).runs, routing, since)
+  } catch {
+    return []
+  }
 }
 
 async function collectRouting(
@@ -503,6 +527,7 @@ async function collectRouting(
     const local = dir ? await readLocalRouting(dir) : emptyLocalRouting()
     const since = captureErrorWindowStart(now())
     const captureErrors = dir ? await readCaptureErrors(dir, { since }) : { count: 0, since: since.toISOString() }
+    const versionless = dir ? await recentVersionlessRuns(dir, harness.routing, since) : []
     // The effective declaration (shared and local) when the instruction files let it be read, otherwise what the manifest says.
     const tiers = await inspectTierAgents(projectRoot, manifest, declaredAgents ?? harnessAgents(harness.agents))
     return {
@@ -524,7 +549,8 @@ async function collectRouting(
       capture: await Promise.all(harnessAgents(harness.agents).map(async (agent) => ({ agent, ...(await captureStanding(projectRoot, agent, probe, manifest.version)) }))),
       guard: await Promise.all(harnessAgents(harness.agents).map(async (agent) => ({ agent, ...(await guardStanding(projectRoot, agent, guardProbe, manifest.version)) }))),
       shellShape: recordedShellShape(manifest) ?? DEFAULT_SHELL_SHAPE,
-      captureErrors
+      captureErrors,
+      ...(versionless.length ? { versionless } : {})
     }
   } catch (error) {
     return { error: error instanceof Error ? error.message : String(error) }

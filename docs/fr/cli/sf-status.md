@@ -138,10 +138,14 @@ Sur les mêmes projets, une ligne `routing:` (et un objet `routing` dans `--json
 [`sf agents routing`](./sf-agents.md#delegations-mesurees-et-routage-ajuste)). Elle commence par la grille et ce que le projet y remplace :
 `grid v1, 2 overrides (multi-file-feature → plan; tier build for claude-code)` donne la version de la grille que ce CLI livre, puis une entrée par type que `modules.harness.routing` envoie vers un
 autre palier et une par palier auquel il donne d'autres candidats (`grid v1, 0 overrides` quand le projet garde le routage livré). Un palier qui nomme un identifiant de modèle complet pour un agent de
-code dont les candidats livrés nomment une famille (Claude Code : `haiku`, `sonnet`, `opus`) est **fixé** à cette version, pas à la dernière version de la famille, et la ligne le dit :
-`tier plan for claude-code (pinned to claude-opus-5-5)`. `--json` les porte dans l'objet `routing` sous `gridVersion` et `overrides`
-(`{ kinds: [{ kind, tier }], tiers: [{ tier, providers, pinned? }] }`, `pinned` valant `[{ provider, model }]`), à côté de `tierAgents` ([plus bas](#agents-de-palier)). La ligne continue avec les
-déplacements que l'ajustement a faits et que personne n'a encore promus, pour qu'une session sache que la route qu'elle obtient n'est pas celle livrée, par exemple
+code dont les candidats livrés nomment une famille (Claude Code : `haiku`, `sonnet`, `opus`) est **fixé** à cette version, pas à la version que Claude Code résout pour la famille, et la ligne le dit :
+`tier plan for claude-code (pinned to claude-opus-5-5)`. Quand la version fixée est plus ancienne qu'une version que le catalogue de prix liste pour sa famille, la ligne dit aussi comment suivre de
+nouveau la famille, comme une information et non un avertissement :
+`tier plan for claude-code (pinned to claude-opus-5-5; claude-opus-5-6 is listed, to follow the family write opus in its place, then sf agents refresh --scope shared)`. Un projet qui voulait seulement
+un autre effort écrit l'alias avec cet effort, et le palier suit de nouveau la famille ; une fixation sur la version listée la plus récente, sur une version que personne ne liste ou sur l'unique
+version listée d'une famille ne dit rien. `--json` les porte dans l'objet `routing` sous `gridVersion` et `overrides` (`{ kinds: [{ kind, tier }], tiers: [{ tier, providers, pinned? }] }`, `pinned`
+valant `[{ provider, model, newer?, family? }]`), à côté de `tierAgents` ([plus bas](#agents-de-palier)). La ligne continue avec les déplacements que l'ajustement a faits et que personne n'a encore
+promus, pour qu'une session sache que la route qu'elle obtient n'est pas celle livrée, par exemple
 `routing: grid v1, 0 overrides; 1 local automatic adjustment not promoted (multi-file-feature → fix for claude-code, escalate on 2026-10-20; sf agents routing report, promote or reset)`. Elle nomme un
 type que l'ajustement a examiné et ne peut pas déplacer (`terminal-ci (claude-code) held: top-of-ladder since 2026-10-20`) et compte ceux qui attendent seulement des preuves. Elle dit aussi, pour
 chaque agent de code déclaré, si les hooks qui enregistrent chaque délégation sont en place **et peuvent s'exécuter** : `claude-code capture enforced` seulement quand le hook est déclaré et que le CLI
@@ -207,6 +211,16 @@ sortir en silence.
 
 Il ne fait que lire le journal : rien n'est écrit, et un journal absent ou illisible compte pour vide, si bien que le statut n'échoue jamais à cause de lui. Hors d'un dépôt Git il n'y a pas de
 journal.
+
+### Exécutions sans version
+
+Un palier qui nomme une famille (Claude Code : `opus`, `sonnet`, `haiku`) est mesuré par la version exacte que l'hôte dit avoir fait tourner. Une exécution pour laquelle l'hôte n'a déclaré aucune
+version (une transcription absente, un identifiant qui ne peut pas être converti, un ARN Amazon Bedrock) est gardée dans le registre et le rapport mais n'est comptée dans aucune fenêtre : le routage
+n'en apprend donc rien. `sf status` le dit quand cela arrive, en une ligne et seulement alors : la ligne `routing:` gagne
+`; claude-code: 2 of its 5 runs of the last 7 days carry no version, so nothing is learnt from them (sf agents routing report)` pour chaque agent de code qui a au moins une telle exécution parmi
+celles qu'un hook de l'hôte a enregistrées dans les 7 derniers jours (une exécution enregistrée à la main, et une remplacée par un arrêt plus tardif de son agent, sont laissées de côté). `--json`
+porte `routing.versionless` sous la forme `[{ provider, runs, unversioned }]`, absent quand chaque exécution récente nomme sa version. Un palier qui fixe un modèle n'est pas concerné : une exécution
+sans modèle se rabat sur lui. Comme pour les erreurs de capture, il ne fait que lire le registre, et un registre illisible ne dit rien.
 
 ### Agents de palier
 

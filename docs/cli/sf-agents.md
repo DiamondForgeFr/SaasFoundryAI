@@ -411,38 +411,51 @@ provider is `kimi` as an invalid line, which it skips and counts. Upgrade the CL
 ### Claude Code: a family alias, never a version
 
 The shipped candidates of Claude Code name a **family alias**, `haiku`, `sonnet` or `opus`, and never a version. Its tier agents carry `model: sonnet` (and so on), their description says that the tier
-runs the latest release of the family, and `sf agents route` prints the alias:
+runs the version of the family that Claude Code resolves, and `sf agents route` prints the alias:
 
 ```text
-multi-file-feature → build (shipped) claude-code: sonnet, effort xhigh — measured: CursorBench 4.0, score 53.1, $2.81 per task
-# once a run of that family is in the ledger of the clone, the version it ran is said next to the alias:
-multi-file-feature → build (shipped) claude-code: sonnet (last run on claude-sonnet-5-6), effort xhigh — …
+multi-file-feature → build (shipped) claude-code: sonnet, effort xhigh — measured on claude-sonnet-5-5: CursorBench 4.0, score 53.1, $2.81 per task
+# once a run of a tier that names that alias is in the ledger of the clone, the version it ran is said next to the alias:
+multi-file-feature → build (shipped) claude-code: sonnet (last run on claude-sonnet-5-6), effort xhigh — measured on claude-sonnet-5-5: …
 ```
 
-A new release of a family reaches every delegation the day the developer's Claude Code offers it, with no release of this CLI. The version in that parenthesis is read from the ledger (the last run of
-the coding agent, recorded by a hook, whose host reported a version of the family), never from the grid: `--json` carries it as the optional `lastVersion` of the route (additive, so `routeVersion`
-stays 2), and a route says nothing of a version while no run has resolved the family. The grid, the tier agents and every instruction the harness writes for Claude Code name no version. Codex and Kimi
-Code are unchanged: their candidates stay pinned models, and so do their tier agents and the Kimi alias pool.
+A new release of a family reaches every delegation as soon as the developer's Claude Code resolves the alias to it, with no release of this CLI. Which version that is, is Claude Code's decision and
+not this CLI's: normally the latest one the provider offers, and the session's own version when it is of the same family (see below). The version in the parenthesis is read from the ledger (the last
+run recorded by a hook, of a tier that names the alias, whose host reported a version of the family; a run of a tier the project pinned to a version of the same family says what that pin ran, so it is
+not read), never from the grid: `--json` carries it as the optional `lastVersion` of the route (additive, so `routeVersion` stays 2), and a route says nothing of a version while no run has resolved
+the family. The grid, the tier agents and every instruction the harness writes for Claude Code name no version. The evidence of the grid was **measured on `claude-opus-5-5` and `claude-sonnet-5-5`**:
+each measured entry carries `measuredOn`, and the route says it (`measured on claude-sonnet-5-5`) where it shows the evidence. Nothing in it is a claim about a later version, whose runs the ledger
+measures on their own. Codex and Kimi Code are unchanged: their candidates stay pinned models, and so do their tier agents and the Kimi alias pool.
 
-**What the alias does in an agent file.** This comes from Claude Code's own documentation ([Choose a model](https://code.claude.com/docs/en/sub-agents#choose-a-model) and
+**Which version an alias runs.** This comes from Claude Code's own documentation ([Choose a model](https://code.claude.com/docs/en/sub-agents#choose-a-model) and
 [Model configuration](https://code.claude.com/docs/en/model-config), read on 2026-12-24); it is theirs to change, so read them for the current answer:
 
-- **On the Anthropic API**, `opus` resolves to Opus 5.6, `sonnet` to Sonnet 5.6 and `haiku` to Haiku 5.5 (Claude Code 2.1.354 or later for the 5.6 versions). **On Amazon Bedrock, Google Cloud's Agent
-  Platform and Microsoft Foundry**, `opus` and `sonnet` resolve to the same two and `haiku` to **Haiku 4.5, an earlier release**. Claude Code's page lists the cases where an alias gives an earlier
-  version: Amazon Bedrock on Mantle or in a region that keeps an older version, an organisation that has not allowed the listed version, and fast mode on a saved `opus` alias.
+- **On the Anthropic API**, `opus` resolves to Opus 5.6, `sonnet` to Sonnet 5.6 and `haiku` to Haiku 5.5. **On Claude Platform on AWS, Claude Models on Google Cloud (Anthropic managed), Amazon Bedrock
+  (Mantle included), Google Cloud's Agent Platform and Microsoft Foundry**, `opus` and `sonnet` resolve to the same two and `haiku` to **Haiku 4.5, an earlier release**. On a Claude apps gateway the
+  gateway sets `opus` and `sonnet`, and `haiku` is Haiku 4.5 if the gateway offers it, otherwise (Claude Code 2.1.354 or later) the newest Haiku that it offers. Claude Code 2.1.354 or later is the
+  first to resolve `opus` and `sonnet` to the 5.6 versions. The page also lists the cases where an alias gives an earlier version: Amazon Bedrock on Mantle or in a region that keeps an older version,
+  an organisation that has not allowed the listed version, and fast mode on a saved `opus` alias.
+- **A family alias follows the session.** When the model of the conversation is of the same family, a subagent with `model: opus` runs that exact version, not the one the alias points to: a session on
+  Opus 4.7 runs `sf-plan` on Opus 4.7. This is why the tier agents do not promise the latest release. Where Claude Code cannot tell the family of the session's model (an Amazon Bedrock ARN it cannot
+  look up), the `opus` alias, on a provider other than the Anthropic API, takes the version `ANTHROPIC_DEFAULT_OPUS_MODEL` names. A full model ID in the `model` field of the file is the way to run
+  another version: a project override that names one **pins** the tier (below).
 - **Order of a subagent's model.** The per-invocation `model` parameter of the `Agent` tool, then the `model` field of the agent file, then `CLAUDE_CODE_SUBAGENT_MODEL`, then the model of the
-  conversation. So the delegation of a tier agent runs the alias of its file unless the session passes a model itself.
-- **A family alias follows the session.** When the model of the conversation is of the same family, a subagent with `model: opus` runs that exact version: a session on Opus 4.7 runs `sf-plan` on Opus
-  4.7. Where Claude Code cannot tell the family of the session's model (an Amazon Bedrock ARN it cannot look up), the `opus` alias takes the version `ANTHROPIC_DEFAULT_OPUS_MODEL` names. A full model
-  ID in the `model` field is the way to run another version: a project override that names one **pins** the tier (below).
+  conversation. So the delegation of a tier agent runs the alias of its file unless the session passes a model itself. On an `Agent` call that parameter takes a model **alias**, never a full model ID
+  or `inherit`, so a session cannot pin a version that way.
 - **What changes an alias.** `ANTHROPIC_DEFAULT_OPUS_MODEL`, `ANTHROPIC_DEFAULT_SONNET_MODEL` and `ANTHROPIC_DEFAULT_HAIKU_MODEL` set the model each alias resolves to, and Claude Code recommends
   pinning them before a rollout on a cloud provider. `CLAUDE_CODE_SUBAGENT_MODEL` is the default for a subagent that has no model of its own; with `CLAUDE_CODE_SUBAGENT_MODEL_FORCE=1` Claude Code
-  ignores the `model` field of **every** subagent definition, so every tier agent runs that one model (the routing then measures one model under six tier names). An `availableModels` allowlist in the
-  settings of an organisation replaces a blocked family alias by the newest permitted version of the family, `deniedModels` blocks a version, and `modelOverrides` maps a version to a provider's own
-  ID. A provider can also lag the newest release: without a pin, an alias resolves to the default of that provider, which the model of the account may not have enabled yet, and Claude Code then falls
-  back to an earlier version (Amazon Bedrock and Agent Platform after a startup check, Microsoft Foundry with an older model or a failed request).
+  ignores the `model` field of **every** subagent definition, so every tier agent runs that one model (the routing then measures one model under six tier names). `modelOverrides` maps a version to a
+  provider's own ID, and `deniedModels` (managed settings) blocks a version.
+- **An `availableModels` allowlist.** On the **Anthropic API and Claude Platform on AWS only**, a family alias whose usual model the allowlist blocks is replaced by the newest version of the family
+  that the allowlist permits, with a notice naming both. Elsewhere, a subagent whose model the allowlist blocks runs on the first of: the model in `CLAUDE_CODE_SUBAGENT_MODEL` if it is set (under the
+  same rules), then the model of the conversation.
+- **A model the account cannot use, and a provider that lags.** When the provider refuses the model for the account (the Anthropic API, Amazon Bedrock, Google Cloud's Agent Platform and Microsoft
+  Foundry, and from Claude Code 2.1.354 Claude Platform on AWS and Claude Models on Google Cloud), Claude Code retries the request on another model and says so;
+  `CLAUDE_CODE_DISABLE_MODEL_ACCESS_FALLBACK=1` makes the request fail instead. Without a pin, an alias resolves to the default of the provider, which can lag the newest release and may not be enabled
+  for the account: on Amazon Bedrock and Google Cloud's Agent Platform Claude Code falls back to an earlier version after a startup check, and on Microsoft Foundry it switches to an older model or the
+  request fails.
 - **An effort the model lacks.** Claude Code falls back to the highest effort the model supports at or below the one the file says (`xhigh` runs as `high` on a model that has no `xhigh`), and a model
-  that is not in its table, Haiku 4.5 for one, supports no effort at all.
+  that is not in its table (Haiku 4.5, for one) supports no effort at all.
 
 **A user on an older cloud version gets the earlier release the alias points to there**, not an error: the tier runs, at the effort that model supports, and the ledger records the version that ran.
 That version is a version of its own for the routing: it starts its own window after 3 runs in a row (see [the version in use](#the-adjustment)), the failures of the release before are not counted
@@ -456,17 +469,24 @@ family and left as it is, and the moves, holds and boundaries kept in `routing.j
 pinned Opus 5.5) is an odd run until it has company, and starts a window of its own only at its third run in a row.
 
 **A pinned tier.** A project override in `modules.harness.routing.tiers` that names a full model id (`"model": "claude-opus-5-5"`) instead of a family pins that tier: the tier agent carries the id and
-runs that version. `sf status` says so, `tier plan for claude-code (pinned to claude-opus-5-5)`, so a session knows the route is not the latest release. Pinning stays the developer's decision, and the
-automatic adjustment never writes one.
+runs that version. `sf status` says so, `tier plan for claude-code (pinned to claude-opus-5-5)`, so a session knows the route is not the version Claude Code resolves for the family. Pinning stays the
+developer's decision, and the automatic adjustment never writes one.
+
+A pin does not follow the family. An override that only wanted another effort has to name the alias with it (`{ "model": "opus", "effort": "high" }`), because writing the full id keeps the tier on
+that version for ever. When the pinned version is older than one the price catalogue lists for its family, `sf status` adds how to follow the family again, as information and not as a warning:
+`tier plan for claude-code (pinned to claude-opus-5-5; claude-opus-5-6 is listed, to follow the family write opus in its place, then sf agents refresh --scope shared)`. Which version follows which is
+declared in the catalogue (`succeeds`), never read from the numbers of an id, so a pin to the newest listed version, to a version nobody lists or to the only listed version of a family says nothing.
 
 **The floors hold by family.** A rule of the grid names a family (`haiku`) and applies to every version of it, an alias included: Haiku stays off `terminal-ci` whether a tier names `haiku`, a
-catalogued version of it, or a model whose name plainly says it is a Haiku. A rule an older CLI wrote for one version (`claude-haiku-5-5`) keeps its whole family off the same kinds.
+catalogued version of it, or a model whose name plainly says it is a Haiku, in any case (`HAIKU`, `Haiku`, `CLAUDE-HAIKU-5-5`) and in the older id forms (`claude-3-5-haiku-20241022`,
+`claude-3-haiku-20240307`). A rule an older CLI wrote for one version (`claude-haiku-5-5`) keeps its whole family off the same kinds. Only the floor reads names this widely: it only ever excludes, and
+the version a stored run is attributed to is read exactly as before.
 
 **What `sf update` does.** The tier agents of Claude Code are the same files at the same paths with another text, so `sf update` and `sf agents refresh` rewrite an untouched one with the alias and
 leave an edited one beside a `.saasfoundry.new` sidecar, like every tier agent. The manifest does not change shape and the deposited file set does not change, so there is **no manifest migration and
 no module migration**: `harness.currentVersion` stays where it was. The local state (the ledger, `routing.json`) is read, never rewritten. A CLI one version behind still reads the project: the ledger
 lines and the memory of the ladder are the same, and it takes a tier agent that names the alias for one that differs from its own grid, so its `sf status` warns that it is outdated until the CLI is
-updated.
+updated. Its own remedy, `sf agents refresh`, would rewrite the aliases as the pinned ids of its grid: upgrade the CLI instead of following it.
 
 ### Tier agents
 

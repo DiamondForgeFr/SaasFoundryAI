@@ -4,7 +4,8 @@ import { catalogueFamilies, modelFamily } from './model-prices'
  * Versions and families of models (#1517, FR-AEX-017).
  *
  * A **version** is the exact model a host ran (`claude-sonnet-5-6`, a dated snapshot of it being the same version). A **family** is what a
- * tier can name instead of a version (`sonnet`): the host then runs the latest release of it. The two are kept apart on purpose:
+ * tier can name instead of a version (`sonnet`): the host then runs the version of the family it resolves (normally the latest, the session's own
+ * version when it is of the same family). The two are kept apart on purpose:
  *
  * - the ledger keeps the version that ran, as the host reports it;
  * - the family comes from the alias a tier names or from the price catalogue, **never from the shape of an id**: a vendor can rename its
@@ -16,7 +17,7 @@ export const versionKey = (model: string): string => model.replace(/[-@]\d{8}$/,
 
 const FAMILIES: ReadonlySet<string> = new Set(catalogueFamilies())
 
-/** Whether a model name is a family alias (`opus`, `sonnet`, `haiku`): a request for the latest release, not a version. */
+/** Whether a model name is a family alias (`opus`, `sonnet`, `haiku`): a request for the version of the family the host resolves, not a version. */
 export const isFamilyAlias = (model: string | null | undefined): model is string => typeof model === 'string' && FAMILIES.has(model)
 
 /** The family of a model: an alias names its own, a version says it in the price catalogue. Undefined when nothing says it. */
@@ -60,11 +61,13 @@ export function mapReportedModel(reported: unknown): string | null {
 export const declaredVersionKey = (model: string): string => versionKey(mapReportedModel(model) ?? model)
 
 /**
- * Whether a model's name plainly puts it in a family: `claude-<family>-…`, a cloud decoration removed. It is the other way to know a family, and
- * it is used only where a mistake is harmless: a floor excludes, so an uncatalogued `claude-haiku-5-6` stays off the kinds Haiku is kept off,
- * where a statistic would be filed under a family nobody confirmed. A statistic never reads a family from a name.
+ * Whether a model's name plainly puts it in a family: `claude-<family>-…`, or the older `claude-3-5-<family>-…` and `claude-3-<family>-…`, in any
+ * case, a cloud decoration removed. It is the other way to know a family, and it is used only where a mistake is harmless: a floor excludes, so an
+ * uncatalogued `claude-haiku-5-6`, a `CLAUDE-HAIKU-5-5` or a `claude-3-5-haiku-20241022` stays off the kinds Haiku is kept off, where a statistic
+ * would be filed under a family nobody confirmed. A statistic never reads a family from a name, and nothing here changes the version a stored run
+ * is attributed to (`mapReportedModel`, `familyOf` and `sameFamily` read names exactly as they did).
  */
 export function plainlyOfFamily(family: string, model: string): boolean {
-  const id = mapReportedModel(model)
-  return id !== null && /^[a-z][a-z0-9-]*$/.test(family) && new RegExp(`^claude-${family}(?:-|$)`).test(id)
+  const id = mapReportedModel(model.trim().toLowerCase())
+  return id !== null && /^[a-z][a-z0-9-]*$/.test(family) && new RegExp(`^claude-(?:\\d+(?:-\\d+)?-)?${family}(?:-|$)`).test(id)
 }

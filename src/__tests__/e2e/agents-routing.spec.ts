@@ -174,7 +174,10 @@ describe('compiled sf agents routing and the adjusted route (#1035)', () => {
       expect(route('--no-trial')).not.toHaveProperty('lastVersion')
       const text = sf(['route', '--task', 'multi-file-feature', '--provider', 'claude-code', '--no-trial']).stdout
       expect(text).toContain('claude-code: sonnet, effort xhigh')
-      expect(text).not.toMatch(/claude-(opus|sonnet|haiku)-\d/)
+      // The only version in the line is the one the evidence was measured on (#1516), after the candidate
+      const [candidate, evidence] = text.split(' — ')
+      expect(candidate).not.toMatch(/claude-(opus|sonnet|haiku)-\d/)
+      expect(evidence).toMatch(/^measured on claude-sonnet-5-5: /)
     })
 
     it('adds the version the last run resolved to, and follows a newer one', async () => {
