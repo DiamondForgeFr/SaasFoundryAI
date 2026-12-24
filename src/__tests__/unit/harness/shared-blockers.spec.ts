@@ -8,7 +8,6 @@ import {
   recordSharedBlocker,
   settledVerdict,
   SHARED_BLOCKERS_FILE,
-  takenBack,
   ticketsDeliveredBy,
   type BlockerVerdict,
   type SharedBlockerRecord
@@ -61,6 +60,12 @@ describe('the record of the shared blockers of a clone', () => {
       { v: 1, ...entry, pullRequest: 13 }
     ])
     expect(Object.keys(JSON.parse((await readFile(join(dir, SHARED_BLOCKERS_FILE), 'utf8')).split('\n')[0]))).toEqual(['v', 'ticket', 'pullRequest', 'verdict', 'delivers', 'at'])
+  })
+
+  it('keeps a line said of the pull request alone, which names no ticket', async () => {
+    const line = { ticket: null, pullRequest: 12, verdict: 'own' as const, delivers: [], at: entry.at }
+    await recordSharedBlocker(dir, line)
+    expect(await readSharedBlockers(dir)).toEqual([{ v: 1, ...line }])
   })
 
   it('reads nothing from a clone that has none', async () => {
@@ -120,6 +125,29 @@ describe('the claim of a delegate', () => {
   it('holds again once a later filing says every advisory is shared', () => {
     expect(blockerClaimFault([record({ verdict: 'split' }), record({ at: '2026-12-24T11:00:00.000Z' })], claim)).toBeUndefined()
   })
+
+  // a verdict other than `shared` is said of the pull request, with no ticket
+  const later = (verdict: BlockerVerdict, extra: Partial<SharedBlockerRecord> = {}): SharedBlockerRecord => record({ ticket: null, delivers: [], verdict, at: '2026-12-24T11:00:00.000Z', ...extra })
+
+  it('goes by the time of a line, not by its place in the file', () => {
+    expect(blockerClaimFault([later('own'), record()], claim)).toBe('own-advisories')
+    expect(blockerClaimFault([record({ at: '2026-12-24T12:00:00.000Z' }), later('own')], claim)).toBeUndefined()
+  })
+
+  it.each<[string, SharedBlockerRecord[], string | undefined]>([
+    ['one has advisories of its own, whatever was said of the other after it', [record(), later('own'), record({ pullRequest: 13, at: '2026-12-24T12:00:00.000Z' })], 'own-advisories'],
+    ['one is split', [record({ verdict: 'split' }), record({ pullRequest: 13, at: '2026-12-24T12:00:00.000Z' })], 'own-advisories'],
+    ['one changes what is checked', [record(), later('unverifiable'), record({ pullRequest: 13, at: '2026-12-24T12:00:00.000Z' })], 'no-longer-verifiable'],
+    ['one is green and the other still blocked', [record(), record({ pullRequest: 13 }), later('not-blocked', { pullRequest: 13 })], undefined],
+    ['both are green', [record(), record({ pullRequest: 13 }), later('not-blocked'), later('not-blocked', { pullRequest: 13 })], 'no-longer-blocked']
+  ])('takes the latest line of each pull request of the ticket: %s', (_what, records, fault) => {
+    expect(blockerClaimFault(records, claim)).toBe(fault)
+  })
+
+  it('reads nothing of a pull request that was never filed under the blocker', () => {
+    expect(blockerClaimFault([record(), later('own', { pullRequest: 99 })], claim)).toBeUndefined()
+    expect(blockerClaimFault([record(), record({ ticket: 43, pullRequest: 99, verdict: 'split', delivers: [1035] })], claim)).toBeUndefined()
+  })
 })
 
 // A run takes something back only when it says something about the pull request: one that could not tell, for a passing cause, says nothing of the blocker
@@ -128,7 +156,6 @@ describe('what a run of the classification settles', () => {
     ['shared', null, 'shared'],
     ['split', null, 'split'],
     ['own', null, 'own'],
-    ['not-classified', 'check-not-failing', 'not-blocked'],
     ['not-classified', 'no-blocking-advisory', 'not-blocked'],
     ['not-classified', 'scan-changed', 'unverifiable'],
     ['not-classified', 'declaration-changed', 'unverifiable']
@@ -136,40 +163,15 @@ describe('what a run of the classification settles', () => {
     expect(settledVerdict(verdict, reason)).toBe(settled)
   })
 
+  // the same reason answers a cancelled or skipped run, which says nothing
+  it('reads a check that is not failing only when a run of it succeeded', () => {
+    expect(settledVerdict('not-classified', 'check-not-failing', true)).toBe('not-blocked')
+    expect(settledVerdict('not-classified', 'check-not-failing')).toBeUndefined()
+  })
+
   it('reads nothing from another check, nor from any other reason a check was not classified', () => {
-    const settling = ['check-not-failing', 'no-blocking-advisory', 'scan-changed', 'declaration-changed']
+    const settling = ['no-blocking-advisory', 'scan-changed', 'declaration-changed']
     expect(settledVerdict('not-scan', 'check-not-declared')).toBeUndefined()
     for (const reason of NOT_CLASSIFIED_REASONS.filter((one) => !settling.includes(one))) expect([reason, settledVerdict('not-classified', reason)]).toEqual([reason, undefined])
-  })
-})
-
-// A verdict that is no longer `shared` takes back what an earlier run wrote, or the stale line excuses a failure that is the delegate's own
-describe('what a later verdict takes back', () => {
-  const at = '2026-12-24T11:00:00.000Z'
-  const record = (extra: Partial<SharedBlockerRecord> = {}): SharedBlockerRecord => ({
-    v: 1,
-    ticket: 41,
-    pullRequest: 12,
-    verdict: 'shared',
-    delivers: [1035],
-    at: '2026-12-24T10:00:00.000Z',
-    ...extra
-  })
-  const records = [record(), record({ ticket: 43, delivers: [1035, 7] }), record({ ticket: 44, pullRequest: 13 })]
-
-  it('is one line for each ticket this clone had written for the pull request, with what it delivered', () => {
-    expect(takenBack(records, { pullRequest: 12, verdict: 'own', at })).toEqual([
-      { ticket: 41, pullRequest: 12, verdict: 'own', delivers: [1035], at },
-      { ticket: 43, pullRequest: 12, verdict: 'own', delivers: [1035, 7], at }
-    ])
-  })
-
-  it('leaves out the ticket the run files, and writes nothing that already stands', () => {
-    expect(takenBack(records, { pullRequest: 12, verdict: 'split', at, except: 41 }).map((line) => line.ticket)).toEqual([43])
-    expect(takenBack([record(), record({ verdict: 'own', at })], { pullRequest: 12, verdict: 'own', at })).toEqual([])
-  })
-
-  it('is nothing for a pull request this clone wrote nothing for', () => {
-    expect(takenBack(records, { pullRequest: 99, verdict: 'own', at })).toEqual([])
   })
 })

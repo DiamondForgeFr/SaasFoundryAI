@@ -71,6 +71,8 @@ export interface ClassifyInput {
 
 export interface ClassifyDeps {
   gh: GhApi
+  /** Called when the answer is `check-not-failing` and a run of the check concluded `success`: a cancelled or skipped run ends with the same reason. */
+  checkPassed?: () => void
 }
 
 /** What stops the classification, with the answer it gives. */
@@ -247,7 +249,11 @@ async function classify(input: ClassifyInput, deps: ClassifyDeps, context: Conte
   context.scan = true
   checkReport()
   const failing = candidates.filter(({ check }) => check.status === 'completed' && check.conclusion !== null && FAILING.has(check.conclusion))
-  if (failing.length === 0) throw new Stop(candidates.some(({ check }) => check.status !== 'completed') ? 'check-pending' : 'check-not-failing')
+  if (failing.length === 0) {
+    if (candidates.some(({ check }) => check.status !== 'completed')) throw new Stop('check-pending')
+    if (candidates.some(({ check }) => check.conclusion === 'success')) deps.checkPassed?.()
+    throw new Stop('check-not-failing')
+  }
   if (new Set(failing.map(({ check }) => check.runId ?? check.name)).size > 1) throw new Stop('ambiguous-check')
   const runId = failing[0].check.runId
   const run = runId === null ? undefined : runs.get(runId)

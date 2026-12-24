@@ -746,20 +746,21 @@ SF-DELEGATION: fail route=0a1b2c3d4e5f60718293 checks=none blocker=1541
 ```
 
 `blocker=<ticket>` is checked, never believed alone. It holds when `sf security ticket` wrote down in this clone that it filed or found that ticket, **after** the route of this delegation was issued,
-for a pull request that delivers the ticket of the route (its branch or its closing keywords), with `shared` as the latest verdict written for it (so nothing of the pull request's own is left), and
-the ticket is not the delegation's own. The run is then recorded with no outcome, **censored**: neither a success nor a failure, with the evidence reference `shared-blocker:<ticket>`. A later
-`sf agents outcome mark <ticket> rework` or `human-defect`, or a retry with `--retry-of`, still counts it as a failure. A claim that does not hold stays a failure and says why in
-`shared-blocker-unverified:<ticket>:<reason>`: `not-filed`, `other-delivery`, `before-route`, `own-advisories`, `no-longer-blocked` (a later run found no advisory blocking the check any more),
-`no-longer-verifiable` (a later run found that the pull request changes the scan or its declaration), `own-blocker`, or `no-delegation-ticket` when no route names the ticket the delegation serves. On
-a `pass` the key changes nothing.
+for a pull request that delivers the ticket of the route (its branch or its closing keywords), with `shared` as the latest word on that pull request (so nothing of its own is left), and the ticket is
+not the delegation's own. The claim names no pull request: when several of the ticket's were filed under that blocker, each is read on its latest word, one with advisories of its own or that changes
+what is checked refuses the claim, and one whose check passed leaves the others standing. The run is then recorded with no outcome, **censored**: neither a success nor a failure, with the evidence
+reference `shared-blocker:<ticket>`. A later `sf agents outcome mark <ticket> rework` or `human-defect`, or a retry with `--retry-of`, still counts it as a failure. A claim that does not hold stays a
+failure and says why in `shared-blocker-unverified:<ticket>:<reason>`: `not-filed`, `other-delivery`, `before-route`, `own-advisories`, `no-longer-blocked` (a later run found no advisory blocking the
+check any more), `no-longer-verifiable` (a later run found that the pull request changes the scan or its declaration), `own-blocker`, or `no-delegation-ticket` when no route names the ticket the
+delegation serves. On a `pass` the key changes nothing.
 
 A resumed agent is judged on its latest verdict. A failure whose claim did not hold is left out once a later stop of the same agent is excused on the same blocker: the claim was early, not false. A
 success and any other failure stand. The routing report counts each delegation once, on that outcome, and not at all once it went past the block.
 
-What this does not check: the capture reads no network. It believes the last line this clone wrote, so a change of the pull request that nobody ran `sf security ticket` on again, or one that run could
-not classify (a rate limit, no network, a check still running), and a ticket closed or fixed since, are not seen. Nor is another red check of the same delegation, which the same claim covers. Only a
-ticket tool that files the blocker (GitHub Projects today) can make a claim hold, and a block met only in a local run, with no pull request, cannot be claimed. A delegation recorded by hand leaves out
-`--outcome` and passes `--evidence shared-blocker:<ticket>`; it never moves the routing.
+What this does not check: the capture reads no network. It believes the latest lines this clone wrote, so a change of the pull request that nobody ran `sf security ticket` on again, or one that run
+could not classify (a rate limit, no network, a check still running, cancelled or skipped), and a ticket closed or fixed since, are not seen. Nor is another red check of the same delegation, which the
+same claim covers. Only a ticket tool that files the blocker (GitHub Projects today) can make a claim hold, and a block met only in a local run, with no pull request, cannot be claimed. A delegation
+recorded by hand leaves out `--outcome` and passes `--evidence shared-blocker:<ticket>`; it never moves the routing.
 
 ### Interim stops
 

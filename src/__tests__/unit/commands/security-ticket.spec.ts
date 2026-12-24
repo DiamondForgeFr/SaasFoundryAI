@@ -9,6 +9,7 @@ import { registerSecurityCommands } from '../../../commands/security'
 import { securityTicketCommand, type SecurityTicketDeps, type SecurityTicketOptions } from '../../../commands/security-ticket'
 import { advisoriesOf } from '../../../security/blocker/ticket/body'
 import { TICKET_EXIT_CODES, TICKET_OUTCOMES } from '../../../security/blocker/ticket/contract'
+import type { GhApi } from '../../../security/blocker/forge'
 import { blockerClaimFault, readSharedBlockers } from '../../../harness/shared-blockers'
 import { harnessScanDeclaration } from '../../../security/scan-declaration'
 import { blockedReport, finding, MERGE_BASE, REPOSITORY, scenario } from '../../helpers/blocker-forge'
@@ -202,8 +203,63 @@ describe('sf security ticket, the command (#1523)', () => {
     ])('takes back what it wrote when %s', async (_what, later, verdict, fault) => {
       const records = await filedThenAsked(later)
       expect(records.map((record) => record.verdict)).toEqual(['shared', verdict])
-      expect(records[1]).toMatchObject({ ticket: 1, pullRequest: 12, delivers: [1035] })
+      // a verdict other than `shared` is said of the pull request, whatever tickets were filed for it
+      expect(records[1]).toMatchObject({ ticket: null, pullRequest: 12 })
       expect(blockerClaimFault(records, { blocker: 1, ticket: 1035, since: null })).toBe(fault)
+    })
+
+    it('takes it back when the check passed beside a run that was cancelled', async () => {
+      const extraChecks = [{ name: 'Dependency security', status: 'completed', conclusion: 'success', details_url: 'https://github.com/acme/app/actions/runs/555/job/778' }]
+      expect((await filedThenAsked({ conclusion: 'cancelled', extraChecks })).map((record) => record.verdict)).toEqual(['shared', 'not-blocked'])
+    })
+
+    // the time of a line is the one its reading started at, so that a slow run does not pass for the latest word
+    it('dates a line at the start of the classification', async () => {
+      await scanned()
+      const ledgerDir = join(root, 'ledger')
+      const forge = scenario({ headRef: 'feature/1035-thing' })
+      let time = Date.parse('2026-12-23T12:00:00Z')
+      const gh: GhApi = async (args) => {
+        time += 60_000
+        return forge.gh(args)
+      }
+      // the ticket tool is waited for by this clock too, or a wait for a deadline would never end
+      const sleep = async (ms: number): Promise<void> => {
+        time += ms
+      }
+      await run({ pr: '12', check: CHECK, json: true }, { forge: { ...forge, gh }, deps: { ledgerDir: async () => ledgerDir, now: () => time, sleep } })
+      expect((await readSharedBlockers(ledgerDir)).map((record) => record.at)).toEqual(['2026-12-23T12:00:00.000Z'])
+    })
+
+    it('keeps the word of the later run when an older one, still reading, writes last', async () => {
+      await scanned()
+      const ledgerDir = join(root, 'ledger')
+      const board = memoryBoard()
+      let time = Date.parse('2026-12-23T12:00:00Z')
+      const sleep = async (ms: number): Promise<void> => {
+        time += ms
+      }
+      const deps = { ledgerDir: async () => ledgerDir, now: () => time, sleep }
+      const older = scenario({ headRef: 'feature/1035-thing' })
+      let reached = (): void => undefined
+      let release = (): void => undefined
+      const reading = new Promise<void>((resolve) => (reached = resolve))
+      const held = new Promise<void>((resolve) => (release = resolve))
+      const gh: GhApi = async (args) => {
+        reached()
+        await held
+        return older.gh(args)
+      }
+      const first = run({ pr: '12', check: CHECK, json: true }, { forge: { ...older, gh }, board, deps })
+      await reading
+      time += 60_000
+      // nothing is written for the pull request yet: the later run still has to leave its word
+      await run({ pr: '12', check: CHECK, json: true }, { forge: scenario({ headRef: 'feature/1035-thing', files: ['package-lock.json'] }), board, deps })
+      release()
+      await first
+      const records = await readSharedBlockers(ledgerDir)
+      expect(records.map((record) => record.verdict)).toEqual(['own', 'shared'])
+      expect(blockerClaimFault(records, { blocker: 1, ticket: 1035, since: null })).toBe('own-advisories')
     })
 
     it('takes it back for a split verdict it could not file', async () => {
@@ -220,7 +276,13 @@ describe('sf security ticket, the command (#1523)', () => {
       ['a rate limit', { fail: { 'pulls/12': 'rate-limited' as const } }, {}],
       ['no network', { fail: { 'pulls/12': 'no-network' as const } }, {}],
       ['a check still running', { status: 'in_progress', conclusion: null }, {}],
-      ['a run that left no report', { artifacts: [] }, {}]
+      ['a run that left no report', { artifacts: [] }, {}],
+      // none of these says the check passed
+      ['a check that was cancelled', { conclusion: 'cancelled' }, {}],
+      ['a check that was skipped', { conclusion: 'skipped' }, {}],
+      ['a neutral check', { conclusion: 'neutral' }, {}],
+      ['a stale check', { conclusion: 'stale' }, {}],
+      ['a check that waits for an action', { conclusion: 'action_required' }, {}]
     ])('keeps what stands on %s', async (_what, later, extra) => {
       expect((await filedThenAsked(later, extra)).map((record) => record.verdict)).toEqual(['shared'])
     })
